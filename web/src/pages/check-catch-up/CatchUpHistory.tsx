@@ -96,7 +96,7 @@ function HistoryItem({ companyId, record, onReversed }: {
             </Link>
             {record.reversed_at && <Badge variant="warning">Reversed</Badge>}
           </div>
-          <p>Assumed paid {formatDate(record.assumed_date)} · Recorded {formatGuamDate(record.created_at)}</p>
+          <p>Paid {formatDate(record.assumed_date)} · Recorded {formatGuamDate(record.created_at)}</p>
           <p className="text-neutral-600">Confirmed by {confirmedByLabel(record.confirmed_by)} · {record.note}</p>
         </div>
         {!record.reversed_at && reason === null && <Button ref={reverseButton} variant="outline" onClick={() => setReason('')}>Reverse catch-up</Button>}

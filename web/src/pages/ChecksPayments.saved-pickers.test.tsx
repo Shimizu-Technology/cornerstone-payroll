@@ -262,6 +262,38 @@ describe('ChecksPayments saved payee and template pickers', () => {
     expect(textbox('Memo').value).toBe('Late GRT');
   });
 
+  it('says the period the form has now after the tax month changes, not the one the template filled in', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    await pick(user, /Monthly GRT/);
+    await waitFor(() => expect(screen.getByText(/The period is November 2026, the last full month/)).toBeTruthy());
+
+    await user.selectOptions(select('Tax month'), '10');
+    expect(screen.queryByText(/The period is November 2026/)).toBeNull();
+    expect(screen.getByText(/You changed the period to October 2026\./)).toBeTruthy();
+
+    // Back to the template's month, the note says so again.
+    await user.selectOptions(select('Tax month'), '11');
+    expect(screen.getByText(/The period is November 2026, the last full month/)).toBeTruthy();
+    expect(screen.queryByText(/You changed the period/)).toBeNull();
+  });
+
+  it('gives Payable to and Memo two columns, with Memo up beside the payee fields', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    // Two of the four columns at laptop widths, so a payee name isn't cut off.
+    expect(textbox('Payable to').closest('.md\\:col-span-2')).not.toBeNull();
+    expect(textbox('Memo').closest('.md\\:col-span-2')).not.toBeNull();
+    // Memo comes right after Check type, ahead of the method, period and dates,
+    // so a template's memo is in view when it fills in.
+    const order = (element: Element) => Array.from(document.querySelectorAll('input, select, textarea')).indexOf(element);
+    expect(order(textbox('Memo'))).toBeGreaterThan(order(select('Check type')));
+    expect(order(textbox('Memo'))).toBeLessThan(order(select('Payment method')));
+    expect(order(textbox('Memo'))).toBeLessThan(order(select('Tax month')));
+  });
+
   it('closes the form when the client changes, so nothing picked for one client is saved for another', async () => {
     const user = userEvent.setup();
     const view = renderPage();

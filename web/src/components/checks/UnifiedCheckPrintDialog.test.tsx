@@ -200,6 +200,33 @@ describe('UnifiedCheckPrintDialog', () => {
     vi.restoreAllMocks();
   });
 
+  it('moves keyboard focus inside the dialog as it opens, and keeps it there when loading finishes', async () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    // No animation frame runs (a background tab, or a scripted open), so the
+    // shared Dialog's own initial focus never happens.
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 0);
+    const loading = deferred<CheckPrintQueueResponse>();
+    apiMocks.printQueue.mockReturnValue(loading.promise);
+    try {
+      const view = renderDialog({ open: false });
+      act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+      expect(document.activeElement).toBe(document.body);
+      view.rerender(<MemoryRouter><UnifiedCheckPrintDialog open payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter>);
+      const dialog = screen.getByRole('dialog', { name: 'Print checks' });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+
+      // Loading swaps the workspace out and back; focus must not fall to the page.
+      await act(async () => { loading.resolve(queue); });
+      await screen.findAllByText('Ada Trainer');
+      expect(document.activeElement).not.toBe(document.body);
+      expect(screen.getByRole('dialog', { name: 'Print checks' }).contains(document.activeElement)).toBe(true);
+    } finally {
+      frames.mockRestore();
+      opener.remove();
+    }
+  });
+
   describe('payment release hold', () => {
     const UNSEALED = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
     const STALE = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
@@ -296,6 +323,32 @@ describe('UnifiedCheckPrintDialog', () => {
       } finally {
         authMocks.capabilities = new Set();
       }
+    });
+
+    it('hides the printer, numbering and slot controls while printing is paused, and shows them when a check can print', async () => {
+      apiMocks.printQueue.mockResolvedValue({ ...heldQueue(UNSEALED), meta: { ...heldQueue(UNSEALED).meta, printer_profile: null, check_stock_type: 'first_hawaiian_4up' } });
+      const view = renderDialog();
+      await screen.findByText('Demo Worker 8');
+      const printer = screen.getByRole('region', { name: 'Printer' });
+      expect(within(printer).getByText(/Printing is paused, so there is no printer to choose yet/)).toBeTruthy();
+      expect(within(printer).queryByRole('combobox', { name: 'Printer profile' })).toBeNull();
+      expect(within(printer).queryByRole('button', { name: /Choose a printer|Change printer/ })).toBeNull();
+      expect(screen.queryByText('No printer chosen yet')).toBeNull();
+      expect(screen.queryByText(/Choose a printer before you save the package/)).toBeNull();
+      expect(screen.queryByText('Number checks starting from')).toBeNull();
+      expect(screen.queryByText('First sheet starts at slot')).toBeNull();
+      // The way to set printers up stays.
+      expect(within(printer).getByRole('link', { name: /Check printing setup/ })).toBeTruthy();
+      view.unmount();
+
+      // A hold on one paycheck leaves the rest printable: the controls are back.
+      const correction = 'Connect corrected hours and wait for Source confirmation before preparing or issuing payment';
+      apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, correction), paycheck(8, null)]));
+      renderDialog();
+      await screen.findByText('Demo Worker 8');
+      expect(screen.getByRole('combobox', { name: 'Printer profile' })).toBeTruthy();
+      expect(screen.getByText('Number checks starting from')).toBeTruthy();
+      expect(screen.queryByText(/Printing is paused, so there is no printer to choose yet/)).toBeNull();
     });
 
     it('says 1 paycheck for a single held paycheck', async () => {

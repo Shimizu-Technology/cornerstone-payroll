@@ -1,0 +1,191 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Link, MemoryRouter, useLocation } from 'react-router';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+import type { NonEmployeeCheck } from '@/types';
+import { ChecksPayments } from './ChecksPayments';
+
+// Walkthrough fixes on the Payments list: catch-up payments, landing on a new
+// payment, and the payment a link opened. Fictional demo payments only.
+// (Harness shared with ChecksPayments.list-requests.test.tsx.)
+const fetchMock = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>();
+const companyState = vi.hoisted(() => ({ id: 7 }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: companyState.id, activeOrganizationId: 1 }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ hasCapability: () => false }) }));
+vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => <p>Register body</p> }));
+vi.mock('@/components/payroll/PayrollLiabilityCenter', () => ({
+  PayrollLiabilityCenter: ({ center }: { center: { as_of: string } | null }) => <p>Taxes owed as of {center?.as_of ?? 'nothing yet'}</p>,
+}));
+
+const json = (data: unknown, status = 200): Response => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+function payment(id: number, payable_to: string, extra: Partial<NonEmployeeCheck> = {}): NonEmployeeCheck {
+  return {
+    id, pay_period_id: null, company_id: 7, check_number: String(4000 + id), payable_to, amount: 50 + id, check_type: 'vendor',
+    payment_period_type: 'none', payment_method: 'check', line_items: [], print_count: 0, printed_at: null, voided: false,
+    check_status: 'unprinted', list_status: 'draft', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', version: 'v1',
+    ...extra,
+  } as NonEmployeeCheck;
+}
+const listBody = (rows: NonEmployeeCheck[], { page = 1, totalPages = 1, count = rows.length } = {}) => ({
+  non_employee_checks: rows,
+  summary: { count, active_count: count, active_amount: rows.reduce((sum, row) => sum + Number(row.amount), 0) },
+  pagination: { page, per_page: 25, total_count: count, total_pages: totalPages, next_page: page < totalPages ? page + 1 : null },
+});
+
+type Handler = (url: URL, options?: RequestInit) => Promise<Response> | Response | undefined;
+let handler: Handler;
+let calls: Array<{ url: URL; method: string }> = [];
+beforeEach(() => {
+  calls = [];
+  fetchMock.mockReset().mockImplementation(async (raw, options) => {
+    const url = new URL(raw, 'http://localhost');
+    calls.push({ url, method: options?.method ?? 'GET' });
+    const answer = await handler(url, options);
+    if (answer) return answer;
+    if (url.pathname.endsWith('/next_check_number')) return json({ suggested_check_number: '4100', next_check_number: 4100 });
+    if (url.pathname.endsWith('/payroll_liability_center')) return json({ payroll_liability_center: null });
+    return json({}, 404);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); companyState.id = 7; });
+
+const isList = (url: URL) => url.pathname.endsWith('/admin/non_employee_checks');
+function deferred() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function renderPage(path = '/checks-payments', extra: React.ReactNode = null) {
+  return render(<MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments />{extra}</FeedbackProvider></MemoryRouter>);
+}
+
+function Location() {
+  const location = useLocation();
+  return <p data-testid="location">{location.search}</p>;
+}
+
+it('offers Void but not Delete on a payment with catch-up history, even after the catch-up was reversed', async () => {
+  handler = (url) => (isList(url) ? json(listBody([
+    payment(1, 'Harbor Supply Demo'),
+    payment(2, 'Reef Repairs Demo', { catch_up_history: true }),
+  ])) : undefined);
+  renderPage();
+  const plain = (await screen.findByText('Harbor Supply Demo')).closest('[data-payment-id]') as HTMLElement;
+  const reversed = screen.getByText('Reef Repairs Demo').closest('[data-payment-id]') as HTMLElement;
+  expect(within(plain).getByRole('button', { name: 'Delete payment' })).toBeTruthy();
+  expect(within(reversed).queryByRole('button', { name: 'Delete payment' })).toBeNull();
+  expect(within(reversed).getByRole('button', { name: 'Void' })).toBeTruthy();
+});
+
+it('does not offer Mark Printed on a payment caught up as issued outside the app', async () => {
+  const caughtUp = payment(2, 'Reef Repairs Demo', {
+    caught_up: true, issued_outside_app: true, paid_at: '2026-12-10T01:00:00Z', payment_date: '2026-12-10',
+    check_status: 'paid', list_status: 'paid', catch_up: { id: 5, confirmed_by: 'client' }, catch_up_history: true,
+  });
+  handler = (url) => (isList(url) ? json(listBody([payment(1, 'Harbor Supply Demo'), caughtUp])) : undefined);
+  renderPage();
+  const plain = (await screen.findByText('Harbor Supply Demo')).closest('[data-payment-id]') as HTMLElement;
+  const outside = screen.getByText('Reef Repairs Demo').closest('[data-payment-id]') as HTMLElement;
+  expect(within(plain).getByRole('button', { name: 'Mark Printed' })).toBeTruthy();
+  expect(within(outside).queryByRole('button', { name: 'Mark Printed' })).toBeNull();
+});
+
+it('lands on a new payment after Create Payment, outlined, even when it is not on this page of the list', async () => {
+  const created = payment(77, 'Lagoon Paper Demo', { check_type: 'grt', check_number: '4100' });
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return json({ non_employee_check: created }, 201);
+    if (url.pathname.endsWith('/non_employee_checks/77')) return json({ non_employee_check: created });
+    // The list's first page is full of older payments.
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments', <Location />);
+  await screen.findByText('Harbor Supply Demo');
+  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Lagoon Paper Demo');
+  await user.type(screen.getByRole('textbox', { name: 'Amount' }), '127');
+  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+
+  const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
+  expect(within(pinned).getByText(/Your new payment\. It isn’t on this page of the list\./)).toBeTruthy();
+  expect(within(pinned).getAllByText('Lagoon Paper Demo').length).toBeGreaterThan(0);
+  expect(pinned.querySelector('[data-linked-payment]')).not.toBeNull();
+  expect(screen.getByTestId('location').textContent).toContain('payment=77');
+  // Close takes the new payment's card away, as it does for a link.
+  await user.click(within(pinned).getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Payment from a link' })).toBeNull());
+});
+
+it('puts a saved change on the linked payment’s card before its first read answers, and drops that older read', async () => {
+  const firstRead = deferred();
+  const laterRead = deferred();
+  let reads = 0;
+  let printed = false;
+  const draft = payment(3, 'Harbor Supply Demo');
+  const afterPrint = { ...draft, printed_at: '2026-12-18T01:00:00Z', check_status: 'printed', list_status: 'printed' } as NonEmployeeCheck;
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/3/mark_printed') && options?.method === 'POST') {
+      printed = true;
+      return json({ non_employee_check: afterPrint });
+    }
+    if (url.pathname.endsWith('/non_employee_checks/3')) {
+      reads += 1;
+      return reads === 1 ? firstRead.promise : laterRead.promise;
+    }
+    // After the print, the payment is no longer on this page of the list.
+    if (isList(url)) return json(listBody(printed ? [] : [draft]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=3');
+  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+
+  // Neither read has answered, and the card already shows the printed copy.
+  const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
+  expect(within(pinned).queryByRole('button', { name: 'Mark Printed' })).toBeNull();
+  await act(async () => { firstRead.resolve(json({ non_employee_check: draft })); });
+  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).queryByRole('button', { name: 'Mark Printed' })).toBeNull();
+  await act(async () => { laterRead.resolve(json({ non_employee_check: afterPrint })); });
+  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).queryByRole('button', { name: 'Mark Printed' })).toBeNull();
+});
+
+it('reads the payment linked now, not the one linked when a refused change started', async () => {
+  const refusal = deferred();
+  const lookups: number[] = [];
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/1/mark_printed') && options?.method === 'POST') return refusal.promise;
+    const linked = url.pathname.match(/\/non_employee_checks\/(\d+)$/);
+    if (linked && options?.method !== 'POST') {
+      const id = Number(linked[1]);
+      lookups.push(id);
+      return json({ non_employee_check: id === 9 ? payment(9, 'Coral Office Supply Demo') : payment(10, 'Reef Repairs Demo') });
+    }
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=9', <Link to="/checks-payments?tab=payments&payment=10">Open the other payment</Link>);
+  await screen.findByRole('region', { name: 'Payment from a link' });
+  const listed = screen.getByText('Harbor Supply Demo').closest('[data-payment-id]') as HTMLElement;
+  await user.click(within(listed).getByRole('button', { name: 'Mark Printed' }));
+
+  // The link changes while Mark Printed is on its way.
+  await user.click(screen.getByRole('link', { name: 'Open the other payment' }));
+  await waitFor(() => expect(within(screen.getByRole('region', { name: 'Payment from a link' })).getAllByText('Reef Repairs Demo').length).toBeGreaterThan(0));
+  const before = lookups.length;
+
+  await act(async () => {
+    refusal.resolve(json({ code: 'check_changed', error: 'Check #4001 (now #4011) changed.', changed: [{ id: 1, shown_number: '4001', current_number: '4011' }] }, 409));
+  });
+  await waitFor(() => expect(lookups.length).toBeGreaterThan(before));
+  expect(lookups.slice(before)).not.toContain(9);
+  const pinned = screen.getByRole('region', { name: 'Payment from a link' });
+  expect(within(pinned).getAllByText('Reef Repairs Demo').length).toBeGreaterThan(0);
+  expect(screen.queryAllByText('Coral Office Supply Demo')).toHaveLength(0);
+});

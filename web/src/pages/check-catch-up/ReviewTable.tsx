@@ -86,7 +86,7 @@ function CheckRow({ row, editor }: { row: PreviewRow; editor?: Editor }) {
       <td className={cell + ' col-span-2 space-y-1'}>
         <p>Created {formatGuamDate(before.created_at)}</p>
         {row.original_date && <p className="text-neutral-600">Original {formatDate(row.original_date)}</p>}
-        {choice && editor && <Input label="Assumed paid date" aria-label={'Assumed paid date for ' + label}
+        {choice && editor && <Input label="Paid date" aria-label={'Paid date for ' + label}
           type="date" aria-describedby={issueId} min={row.end_date ?? earliest} max={editor.today} value={date}
           onChange={event => {
             const next = event.target.value;

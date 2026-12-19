@@ -3357,6 +3357,9 @@ export interface NonEmployeeCheck {
   // The active catch-up. Its confirmed_by says who confirmed the payment;
   // paid_by is then the staff member who recorded it.
   catch_up?: { id: number; confirmed_by: 'client' | 'staff' } | null;
+  // A catch-up recorded it, even one reversed since: the server keeps the
+  // payment for that history, so it can be voided but not deleted.
+  catch_up_history?: boolean;
   paid_by_id?: number | null;
   paid_by_name?: string | null;
   liability_payment?: boolean;

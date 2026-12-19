@@ -310,6 +310,72 @@ test('a time-changed hold says who clears it and links to the pay run', async ({
   }
 });
 
+test('a paused pay run hides the printer and numbering controls, and focus starts inside the dialog', async ({ page }): Promise<void> => {
+  const hold = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, {
+    ...queueResponse,
+    items: [
+      { ...queueResponse.items[0], eligible: false, disabled_reason: hold },
+      { ...queueResponse.items[0], key: 'payroll_item:902', source_id: 902, check_number: '1002', payee: 'Sample Worker', amount: 250, eligible: false, disabled_reason: hold },
+    ],
+    meta: { ...queueResponse.meta, total: 2, eligible: 0, unprinted: 2, printer_profile: null },
+  }));
+  await mountHarness(page);
+  const workspace = page.getByRole('dialog', { name: 'Print checks' });
+  await expect(workspace.getByRole('alert', { name: /Printing is paused/ })).toBeVisible();
+  // Keyboard focus is inside the dialog, never left on the page behind it.
+  await expect.poll(() => workspace.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const printer = workspace.getByRole('region', { name: 'Printer' });
+    await expect(printer).toContainText('Printing is paused, so there is no printer to choose yet. Choose one after the hold is cleared.');
+    await expect(workspace.getByText('No printer chosen yet')).toHaveCount(0);
+    await expect(workspace.getByText(/Choose a printer before you save the package/)).toHaveCount(0);
+    await expect(workspace.getByRole('combobox', { name: 'Printer profile' })).toHaveCount(0);
+    await expect(workspace.getByText('Number checks starting from')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (process.env.EVIDENCE_DIR) {
+      await printer.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/paused-print-dialog-${viewport.width}.png`, animations: 'disabled' });
+    }
+  }
+});
+
+test('Check printing setup names the pay run tab Checks & payments', async ({ page }): Promise<void> => {
+  await page.route('**/api/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
+      id: 1, role: 'admin', name: 'Demo Admin', company_id: 1, organization_id: 1, assigned_company_ids: [1],
+      capabilities: ['use_printer_profiles', 'manage_printer_profile_library', 'manage_client_check_settings'],
+    } } });
+    if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [{ id: 1, name: 'Sample Client Co', active: true, client_capabilities: ['manage_client_check_settings'] }], can_switch_company: false, current_company_id: 1 } });
+    if (path.endsWith('/check_settings')) return route.fulfill({ json: { check_settings: {
+      check_stock_type: 'bottom_check', check_offset_x: 0, check_offset_y: 0, bank_name: 'Sample Bank', bank_address: '', check_layout_config: {},
+      check_memo_template: '', auto_create_fit_check: false, require_distinct_check_print_confirmer: false, next_check_number: 1044,
+      active_printer_profile_id: 8, active_printer_profile_name: printerProfile.name, active_printer_profile_lock_version: 3,
+    } } });
+    if (path.endsWith('/check_layout')) return route.fulfill({ json: { check_layout: null } });
+    if (path.endsWith('/printer_profiles')) return route.fulfill({ json: { printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 } });
+    return route.fulfill({ json: {} });
+  });
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/check-settings');
+    const howItWorks = page.locator('#how-check-printing-works');
+    await expect(howItWorks).toContainText('Open the pay run and go to its Checks & payments tab.');
+    await expect(howItWorks).toContainText("choose Record Issued for it on the pay run's Checks & payments tab.");
+    await expect(page.locator('main')).not.toContainText(/Checks tab|Checks section/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (process.env.EVIDENCE_DIR) {
+      await howItWorks.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/check-setup-tab-name-${viewport.width}.png`, animations: 'disabled' });
+    }
+  }
+});
+
 // WCAG contrast of an element's text against its composited sRGB background (handles oklch/rgba).
 async function textContrast(page: Page, selector: string): Promise<{ foreground: string; background: string; ratio: number }> {
   return page.evaluate((target) => {

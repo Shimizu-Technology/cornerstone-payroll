@@ -37,7 +37,7 @@ for (const width of [1280, 390]) {
     const listed = (entry: typeof active[number]) => ({
       ...before(entry.non_employee_check_id), id: entry.non_employee_check_id, catch_up: entry, company_id: 7, payment_method: 'check',
       payment_period_type: 'month', line_items: [], print_count: 0, voided: false, check_status: 'paid', caught_up: true,
-      list_status: 'paid', issued_outside_app: true,
+      list_status: 'paid', issued_outside_app: true, catch_up_history: true,
       payment_date: entry.assumed_date, paid_at: entry.created_at, paid_by_id: 1, paid_by_name: 'Firm admin', created_at: '2026-12-02T16:00:00Z',
     });
     await page.route('**/api/v1/**', async route => {
@@ -106,6 +106,9 @@ for (const width of [1280, 390]) {
       if (process.env.PR_E_EVIDENCE) {
         await page.screenshot({ path: `../docs/evidence/pr-e-catch-up/${step}-${width}.png`, animations: 'disabled' });
       }
+      if (process.env.EVIDENCE_DIR) {
+        await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/catch-up-${step}-${width}.png`, animations: 'disabled' });
+      }
     };
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const checkFailure = async (action: string, endpoint: string, message: string) => {
@@ -136,14 +139,14 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole('heading', { name: /2 of 3/ })).toBeFocused();
     await button('Select all').click();
     await expect(button('Save selection')).toBeDisabled();
-    await page.getByLabel('Assumed paid date for #0081').fill(decision.assumed_date);
+    await page.getByLabel('Paid date for #0081').fill(decision.assumed_date);
     await page.getByLabel(/Approve 2026/).check();
     await page.getByLabel('This is a separate check').check();
     await page.getByLabel('Reason for separate check').fill(separate.separate_reason);
     await expect(page.getByText(/2 of 2 selected · \$821.25/)).toBeVisible();
     await expect(page.getByText('In a current print package.')).toBeVisible();
     await capture('review');
-    const wording = page.getByText(/Assumed paid dates default to the day each check was created/);
+    const wording = page.getByText(/Each paid date starts as the day the check was created in Guam. Change it to the day the check was actually paid/);
     await expect(wording).toBeVisible();
     await wording.scrollIntoViewIfNeeded();
     await evidence('1-review-wording');
@@ -198,6 +201,10 @@ for (const width of [1280, 390]) {
     // The row opens expanded: who recorded it, and who confirmed it.
     await expect(row.getByText(/Confirmed by Client through Catch up past payments/)).toBeVisible();
     await expect(row.getByText(/^Firm admin, /)).toBeVisible();
+    // Issued outside the app and kept for its catch-up history: no Mark Printed, and Void instead of Delete.
+    await expect(row.getByRole('button', { name: 'Mark Printed' })).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Delete payment' })).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Void', exact: true })).toBeVisible();
     const banner = row;
     // It lands below the sticky bars, not under them.
     const covered = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-app-top-bar], [data-page-header]')]

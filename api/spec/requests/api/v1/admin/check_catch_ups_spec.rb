@@ -148,6 +148,21 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(rows.second["reversed_at"]).to be_present
   end
 
+  it "flags a payment with catch-up history, reversed included, so the page offers Void instead of Delete" do
+    other = create(:non_employee_check, company:)
+    reverse(execute(save(check)).sole)
+    get "/api/v1/admin/non_employee_checks", as: :json
+    expect(response).to have_http_status(:ok), response.body
+    rows = response.parsed_body["non_employee_checks"].index_by { |row| row["id"] }
+    expect(rows.fetch(check.id)).to include("catch_up_history" => true, "paid_at" => nil, "printed_at" => nil)
+    expect(rows.fetch(other.id)).to include("catch_up_history" => false)
+    get "/api/v1/admin/non_employee_checks/#{check.id}", as: :json
+    expect(response.parsed_body["non_employee_check"]).to include("catch_up_history" => true)
+    delete "/api/v1/admin/non_employee_checks/#{check.id}", as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to eq("Keep this payment for its catch-up history")
+  end
+
   it "keeps who confirmed (the catch-up's choice) apart from who recorded it (paid_by) on the payment" do
     workflow.execute!(preview_id: save(check).id, confirmed_by: "client", note: "Client sent bank statement")
     get "/api/v1/admin/non_employee_checks", as: :json

@@ -135,6 +135,15 @@ describe('selected client check controls', () => {
     expect(step.textContent).toBe('If you need another copy, open Print checks, choose Create another package, then Select all checks, and save the new package.');
   });
 
+  it('names the pay run tab the way the pay run does: Checks & payments', async () => {
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const open = (await screen.findByText(/Open the pay run and go to its/)).closest('li')!;
+    expect(open.textContent).toBe('Open the pay run and go to its Checks & payments tab.');
+    const issued = screen.getByText(/After each check is handed over/).closest('li')!;
+    expect(issued.textContent).toBe('After each check is handed over, choose Record Issued for it on the pay run\'s Checks & payments tab.');
+    expect(document.body.textContent).not.toMatch(/Checks tab|Checks section/);
+  });
+
   describe('saving a new printer when the answer is lost', () => {
     const saved = { id: 31, name: 'Office HP', check_stock_type: 'top_check', check_offset_x: 0, check_offset_y: 0, check_layout_config: {}, lock_version: 0 };
     // jsdom has no scrolling; the form scrolls itself into view when it opens.

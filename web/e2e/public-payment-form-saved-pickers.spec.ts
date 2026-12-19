@@ -50,6 +50,7 @@ async function mockApi(page: Page) {
       creates.push(request.postDataJSON());
       return route.fulfill({ status: 201, json: { non_employee_check: created } });
     }
+    if (path.endsWith('/non_employee_checks/40')) return route.fulfill({ json: { non_employee_check: created } });
     if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: [] } });
     if (path.endsWith('/check_payment_templates/1/prefill')) return route.fulfill({ json: { prefill } });
     if (path.endsWith('/check_payment_templates')) return route.fulfill({ json: { check_payment_templates: templates, memo_placeholders: ['{Month}', '{Quarter}', '{Year}'], can_manage: true } });
@@ -120,6 +121,46 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
         payment_period_type: 'month', tax_year: 2026, tax_month: 11, check_number: '3147', payment_method: 'check',
       } });
       expect(JSON.stringify(creates[0])).not.toMatch(/template|check_payee/);
+      // The page lands on the new payment, outlined, instead of leaving it far down the list.
+      await expect(page).toHaveURL(/payment=40/);
+      const landed = page.getByRole('region', { name: 'Payment from a link' });
+      await expect(landed.getByText('Your new payment. It isn’t on this page of the list.')).toBeVisible();
+      await expect(landed.locator('[data-linked-payment]')).toBeInViewport();
+      await page.getByRole('button', { name: /Dismiss|Close notification/ }).first().click().catch(() => undefined);
+      await shot(page, '05-new-payment-landed');
+    });
+
+    test('keeps the note on the period the form has, with Payable to wide enough and Memo in view', async ({ page }) => {
+      await mockApi(page);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: 'New Payment' }).click();
+      // A new GRT payment starts on the month before, like the template does.
+      const month = page.getByRole('combobox', { name: 'Tax month' });
+      const lastMonth = await page.evaluate(() => {
+        const [year, monthNow] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit' }).format(new Date()).split('-').map(Number);
+        return { month: String(monthNow === 1 ? 12 : monthNow - 1), year: String(monthNow === 1 ? year - 1 : year) };
+      });
+      await expect(month).toHaveValue(lastMonth.month);
+      await expect(page.getByRole('textbox', { name: 'Tax year' })).toHaveValue(lastMonth.year);
+
+      const picker = page.getByRole('combobox', { name: 'Start from a saved payee or template' });
+      await picker.click();
+      await page.getByRole('option', { name: /Monthly GRT/ }).click();
+      await expect(page.getByText(/The period is November 2026, the last full month/)).toBeVisible();
+      await month.selectOption('10');
+      await expect(page.getByText(/You changed the period to October 2026\./)).toBeVisible();
+      await expect(page.getByText(/The period is November 2026/)).toHaveCount(0);
+      const memo = page.getByRole('textbox', { name: 'Memo' });
+      await expect(memo).toHaveValue('GRT October 2026');
+      // The payee's name fits its field, and the memo that changed is on screen.
+      const payee = page.getByRole('textbox', { name: 'Payable to' });
+      await payee.fill('Treasurer of Guam - Department of Revenue');
+      expect(await payee.evaluate((input) => input.scrollWidth <= input.clientWidth)).toBe(true);
+      await page.getByText(/You changed the period/).scrollIntoViewIfNeeded();
+      // At laptop width the memo sits beside the payee, in view with the note.
+      // A phone stacks every field, so there it is a short scroll down.
+      if (viewport.width >= 1024) await expect(memo).toBeInViewport();
+      await shot(page, '06-template-month-changed');
     });
 
     test('keeps the saved list closed after Replace, so it never covers the filled fields', async ({ page }) => {

@@ -892,6 +892,9 @@ module Api
             # the HISTORICAL RECORD watermark, even without a check number.
             caught_up: check.caught_up?,
             catch_up: check.current_catch_up&.as_json(only: %i[id confirmed_by note assumed_date original_date recorded_by_id created_at]),
+            # Any catch-up, reversed ones included, keeps the payment: destroy
+            # refuses it, so the page offers Void instead of Delete.
+            catch_up_history: details.catch_up_history?(check),
             paid_at: check.paid_at,
             paid_by_id: check.paid_by_id,
             paid_by_name: check.paid_by&.name,
