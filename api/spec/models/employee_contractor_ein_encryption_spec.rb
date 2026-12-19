@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe "Employee contractor EIN encryption" do
+  include W9SpecHelpers
+
   let(:company) { create(:company) }
 
   def raw_ein(employee)
@@ -130,6 +132,8 @@ RSpec.describe "Employee contractor EIN encryption" do
   end
 
   it "does not let decrypt overwrite an EIN that changed after it was read" do
+    # The concurrent edit replaces an EIN, which keeps the old one in tax ID history.
+    stub_w9_fingerprint_key!
     employee = create(:employee, :business_contractor, company: company, contractor_ein: "98-8888888")
     allow(ContractorEinEncryption).to receive(:stored_eins).and_wrap_original do |original|
       stale = original.call.to_a
