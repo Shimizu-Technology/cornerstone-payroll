@@ -872,6 +872,10 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response.parsed_body["refused"]).to match([
         { "shift_id" => s_stale.to_s, "code" => "stale_review_revision", "message" => a_string_including("Refresh") }
       ])
+      # No edit or decision is newer, so it says the clock details changed, never "review evidence".
+      expect(response.parsed_body["refused"].first["message"]).to eq(
+        "This shift changed after you opened it: new clock, break or alert details came in. Refresh the list to see the latest before saving."
+      )
       current_token = shift_detail(s_stale, user: org_admin)["source_revision"]["revision_token"]
       expect(refusal_body).not_to include(current_token)
       expect(refusal_body).not_to include("review_group_id")

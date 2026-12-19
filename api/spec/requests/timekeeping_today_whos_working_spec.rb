@@ -1214,6 +1214,18 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       get "/api/v1/supervisor/context", headers: staff_headers(real_sup, target: real_company)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "today_available" => false))
+      # Pay stub links are off here too: the context says so, so the shell never makes the refused
+      # (404) /supervisor/statements call that opening Review shifts used to log.
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "statements_available" => false))
+      get "/api/v1/supervisor/statements", headers: staff_headers(real_sup, target: real_company)
+      expect(response).to have_http_status(:not_found)
+
+      # Wherever the context offers pay stub links, the statements call answers.
+      get "/api/v1/supervisor/context", headers: staff_headers(supervisor)
+      demo_row = response.parsed_body["companies"].find { |row| row["id"] == company.id }
+      expect(demo_row["statements_available"]).to eq(WorkerStatements.available?(company))
+      get "/api/v1/supervisor/statements", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(demo_row["statements_available"] ? :ok : :not_found), response.body
 
       # 3. Real company opted into cutoff_controls (Phase 3 rollout) opens Today on both endpoints.
       TenantScope.with_company(real_company.id) do

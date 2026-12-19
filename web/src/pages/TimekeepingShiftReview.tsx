@@ -77,9 +77,11 @@ import {
   shiftStatusLabel,
   shiftNeedsAttention,
   shiftSourceLabel,
+  stillClockedInNames,
   toGuamLocalInput,
   workerDisplayName,
   workerEnteredStop,
+  workerAvatarTone,
   workerInitials,
 } from './timekeeping-review/review-formatters';
 
@@ -131,13 +133,14 @@ const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>([
   'missing_category',
 ]);
 
-const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: ReviewStatusFilter; label: string }> = [
-  { value: 'all', label: 'All' },
-  { value: 'needs_review', label: 'Needs review' },
-  { value: 'pending', label: 'Waiting' },
-  { value: 'needs_correction', label: 'Needs a fix' },
-  { value: 'approved', label: 'Approved' },
-  { value: 'denied', label: 'Denied' },
+// "To do" is everything still open (waiting + needs a fix); "Waiting" is only shifts nobody has decided yet.
+const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: ReviewStatusFilter; label: string; help: string }> = [
+  { value: 'all', label: 'All', help: 'Every shift on this page.' },
+  { value: 'needs_review', label: 'To do', help: 'Everything still open: waiting shifts plus shifts sent back for a fix.' },
+  { value: 'pending', label: 'Waiting', help: 'Shifts nobody has approved or sent back yet.' },
+  { value: 'needs_correction', label: 'Needs a fix', help: 'Shifts sent back for a fix, still to be corrected.' },
+  { value: 'approved', label: 'Approved', help: 'Shifts approved and ready for payroll.' },
+  { value: 'denied', label: 'Denied', help: 'Shifts that were denied.' },
 ];
 
 const FLAG_FILTER_OPTIONS: ReadonlyArray<{ value: ReviewQueueFlag; label: string }> = [
@@ -284,6 +287,10 @@ function TimekeepingShiftReviewContent({
 
   // Bulk review & locked-period state (p2.09 + p1.18c)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  // Shifts a refused bulk approval named (they changed, or can't be saved as loaded). The next list
+  // refresh unchecks them, so none is approved again unseen, and says which ones to look at first.
+  const bulkRefusedRef = useRef<Map<string, string>>(new Map());
+  const [uncheckedAfterRefusal, setUncheckedAfterRefusal] = useState<Map<string, string>>(() => new Map());
   const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
   const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
   const [knownShiftLabels, setKnownShiftLabels] = useState<Map<string, string>>(() => new Map());
@@ -464,11 +471,22 @@ function TimekeepingShiftReviewContent({
       // The batch panel follows every accepted refresh (Refresh button, 30 s poll, filters); its own
       // sequence check drops an older reply.
       setBatchesRefreshToken((token) => token + 1);
+      // The 30 s poll also recounts the cutoff card, so its waiting count follows new shifts. Saves,
+      // undos, change requests and the Refresh button recount it themselves.
+      if (silent) setCutoffRefreshToken((token) => token + 1);
       setCanCorrectLocked(data?.can_correct_locked_time === true);
-      // Keep selected shift IDs across refreshes, pruning only shifts that disappeared or stopped being eligible.
+      // Keep selected shift IDs across refreshes, pruning only shifts that disappeared or stopped being
+      // eligible, and any shift a refused bulk approval named.
+      const refused = bulkRefusedRef.current;
+      bulkRefusedRef.current = new Map();
+      if (refused.size > 0) setUncheckedAfterRefusal(refused);
       setSelectedIds((current) => {
         if (current.size === 0) return current;
-        const next = new Set(shifts.filter((shift) => current.has(shift.id) && isBulkReviewEligible(shift)).map((shift) => shift.id));
+        const next = new Set(
+          shifts
+            .filter((shift) => current.has(shift.id) && !refused.has(shift.id) && isBulkReviewEligible(shift))
+            .map((shift) => shift.id),
+        );
         return next.size === current.size ? current : next;
       });
       if (selectionAtStart !== selectionSeqRef.current) return;
@@ -1345,7 +1363,25 @@ function TimekeepingShiftReviewContent({
       }));
   }, [selectedIds, workspace]);
 
+  // Checked shifts that Approve leaves out because they aren't waiting (already approved, or sent back).
+  const selectedNotApprovable = useMemo(() => {
+    const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
+    return shifts.filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift) && !isBulkApproveEligible(shift));
+  }, [selectedIds, workspace]);
+  const approveSkipNote = selectedNotApprovable.length === 0
+    ? ''
+    : selectedNotApprovable.every((shift) => shift.current_review_status === 'approved')
+      ? `${selectedNotApprovable.length} already-approved ${selectedNotApprovable.length === 1 ? "shift won't" : "shifts won't"} be included in Approve.`
+      : `${selectedNotApprovable.length} ${selectedNotApprovable.length === 1 ? "shift isn't" : "shifts aren't"} waiting (already approved or sent back) and won't be included in Approve.`;
+
   const toggleShiftSelected = (shiftId: string, checked: boolean) => {
+    if (checked && uncheckedAfterRefusal.has(shiftId)) {
+      setUncheckedAfterRefusal((current) => {
+        const next = new Map(current);
+        next.delete(shiftId);
+        return next;
+      });
+    }
     setSelectedIds((current) => {
       const next = new Set(current);
       if (checked) next.add(shiftId);
@@ -1354,10 +1390,13 @@ function TimekeepingShiftReviewContent({
     });
   };
 
-  const stillClockedInShift = useMemo(
-    () => workspace?.shifts.find((shift) => isShiftStillClockedIn(shift)) ?? null,
+  const stillClockedInShifts = useMemo(
+    () => workspace?.shifts.filter((shift) => isShiftStillClockedIn(shift)) ?? [],
     [workspace],
   );
+  const stillClockedInShift = stillClockedInShifts[0] ?? null;
+  // Everyone still clocked in, not just the first: the server's open count also covers other pages.
+  const stillClockedInTotal = Math.max(stillClockedInShifts.length, workspace?.summary.open_count ?? 0);
 
   const statusChipCount = (value: ReviewStatusFilter): number | null => {
     if (!workspace) return null;
@@ -1442,7 +1481,10 @@ function TimekeepingShiftReviewContent({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void loadWorkspace({ preserveSelection: true })}
+              onClick={() => {
+                refreshCutoff();
+                void loadWorkspace({ preserveSelection: true });
+              }}
               disabled={loading || detailLoading || saving}
             >
               <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -1543,11 +1585,20 @@ function TimekeepingShiftReviewContent({
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning-700" aria-hidden="true" />
-            <p className="min-w-0 break-words">
-              <strong className="font-semibold">{workerDisplayName(stillClockedInShift)}</strong> is still clocked in from{' '}
-              {formatGuamWorkDate(stillClockedInShift.effective.clock_in_work_date)} at{' '}
-              {formatGuamClockTime(stillClockedInShift.effective.clocked_in_at)}. Confirm their clock-out before approving.
-            </p>
+            {stillClockedInTotal <= 1 ? (
+              <p className="min-w-0 break-words">
+                <strong className="font-semibold">{workerDisplayName(stillClockedInShift)}</strong> is still clocked in from{' '}
+                {formatGuamWorkDate(stillClockedInShift.effective.clock_in_work_date)} at{' '}
+                {formatGuamClockTime(stillClockedInShift.effective.clocked_in_at)}. Confirm their clock-out before approving.
+              </p>
+            ) : (
+              <p className="min-w-0 break-words" data-testid="still-clocked-in-names">
+                <strong className="font-semibold">
+                  {stillClockedInNames(stillClockedInShifts.map(workerDisplayName), stillClockedInTotal)}
+                </strong>{' '}
+                are still clocked in. Confirm their clock-outs before approving.
+              </p>
+            )}
           </div>
           <Button
             type="button"
@@ -1556,7 +1607,7 @@ function TimekeepingShiftReviewContent({
             className="shrink-0 border-warning-300 bg-warning-100 text-warning-900 hover:bg-warning-200"
             onClick={() => void openShiftDrawer(stillClockedInShift.id)}
           >
-            Review shift
+            {stillClockedInTotal <= 1 ? 'Review shift' : `Review ${workerDisplayName(stillClockedInShift)}'s shift`}
           </Button>
         </div>
       )}
@@ -1707,6 +1758,7 @@ function TimekeepingShiftReviewContent({
                     <button
                       key={chip.value}
                       type="button"
+                      title={chip.help}
                       aria-pressed={active}
                       onClick={() => {
                         if (statusFilter === chip.value) return;
@@ -1762,6 +1814,9 @@ function TimekeepingShiftReviewContent({
                   </span>
                 </button>
               </div>
+              <p className="text-xs text-neutral-500" data-testid="review-filter-help">
+                {STATUS_FILTER_CHIPS.find((chip) => chip.value === statusFilter)?.help}
+              </p>
             </CardContent>
           </Card>
 
@@ -1832,6 +1887,33 @@ function TimekeepingShiftReviewContent({
                   </Button>
                 )}
               </div>
+              {approveSkipNote && (
+                <p className="mt-1.5 text-xs text-neutral-600" role="status" data-testid="bulk-approve-skip-note">
+                  {approveSkipNote}
+                </p>
+              )}
+              {uncheckedAfterRefusal.size > 0 && (
+                <div
+                  role="status"
+                  data-testid="bulk-unchecked-note"
+                  className="mt-2 flex flex-wrap items-start justify-between gap-2 rounded-xl border border-warning-300 bg-warning-50 px-3 py-2 text-xs text-warning-900"
+                >
+                  <p className="min-w-0 break-words">
+                    Unchecked {Array.from(uncheckedAfterRefusal.values()).join(', ')}{' '}
+                    because {uncheckedAfterRefusal.size === 1 ? 'it' : 'they'} changed. Open{' '}
+                    {uncheckedAfterRefusal.size === 1 ? 'it' : 'each one'} to check the latest before approving.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="min-h-11 sm:min-h-8"
+                    onClick={() => setUncheckedAfterRefusal(new Map())}
+                  >
+                    Dismiss
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1849,7 +1931,11 @@ function TimekeepingShiftReviewContent({
           <ShiftChangeRequestsPanel
             reviewsApi={reviewsApi}
             refreshToken={batchesRefreshToken}
-            onDecided={() => void loadWorkspace({ preserveSelection: true })}
+            onDecided={() => {
+              // An applied change can move a shift's hours or status, so the cutoff card recounts too.
+              refreshCutoff();
+              void loadWorkspace({ preserveSelection: true });
+            }}
           />
 
           {/* Shift Queue List */}
@@ -1902,14 +1988,10 @@ function TimekeepingShiftReviewContent({
                     new Set(shift.exceptions.map((exc) => exceptionTypeLabel(exc.exception_type))),
                   );
 
-                  const avatarTone =
-                    needsAttn
-                      ? 'bg-warning-100 text-warning-800'
-                      : shift.current_review_status === 'approved'
-                        ? 'bg-success-100 text-success-800'
-                        : shift.current_review_status === 'denied'
-                          ? 'bg-danger-100 text-danger-700'
-                          : 'bg-primary-100 text-primary-800';
+                  // A per-worker color (status is on the card's badges); a ring marks shifts that need attention.
+                  const avatarTone = `${workerAvatarTone(shift.clock_subject_id || name)}${
+                    needsAttn ? ' ring-2 ring-warning-400' : ''
+                  }`;
 
                   return (
                     <li key={shift.id}>
@@ -1955,6 +2037,9 @@ function TimekeepingShiftReviewContent({
                                   <h2 className="break-words text-sm font-semibold text-neutral-900">
                                     {name}
                                   </h2>
+                                  {uncheckedAfterRefusal.has(shift.id) && (
+                                    <Badge variant="warning" className="mt-1">Changed, check first</Badge>
+                                  )}
                                   <p className="mt-0.5 text-xs text-neutral-500">
                                     {shift.review_group?.name || 'Unassigned'}
                                     {' · '}
@@ -2230,7 +2315,15 @@ function TimekeepingShiftReviewContent({
           open={bulkStatus !== null}
           status={bulkStatus ?? 'approved'}
           items={bulkStatus === 'approved' ? selectedBulkApproveItems : selectedBulkItems}
+          skippedNote={bulkStatus === 'approved' ? approveSkipNote : ''}
           bulkDecide={reviewsApi.bulkDecide}
+          onRefused={(rows) => {
+            bulkRefusedRef.current = new Map(rows.map((row) => [row.shift_id, row.label]));
+          }}
+          onRefreshList={() => {
+            setBulkStatus(null);
+            void loadWorkspace({ preserveSelection: true });
+          }}
           allOrNothing={workspace?.review_batches_available === true}
           onClose={(changed) => {
             setBulkStatus(null);

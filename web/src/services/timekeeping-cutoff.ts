@@ -89,6 +89,27 @@ export function formatCutoffTime(iso: string, timeZone: string): string {
   }).format(new Date(iso));
 }
 
+const NAMED_ZONES: Record<string, string> = {
+  'Pacific/Guam': 'Guam time (ChST)',
+  'Pacific/Saipan': 'Saipan time (ChST)',
+};
+
+/** A time zone people can read: "Guam time (ChST)", never the raw "Pacific/Guam" code. */
+export function timeZoneLabel(timeZone: string): string {
+  const named = NAMED_ZONES[timeZone];
+  if (named) return named;
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'long' })
+      .formatToParts(new Date())
+      .find((item) => item.type === 'timeZoneName');
+    if (part?.value) return part.value;
+  } catch {
+    // An unknown zone falls through to a readable form of its code.
+  }
+  const city = timeZone.split('/').pop() ?? timeZone;
+  return `${city.replace(/_/g, ' ')} time`;
+}
+
 /** "Dec 1–15" (or "Dec 16–Jan 1" across months). */
 export function formatCutoffPeriod(period: { start_date: string; end_date: string }): string {
   const parse = (value: string) => new Date(`${value}T00:00:00Z`);

@@ -165,6 +165,9 @@ export default function SupervisorWorkspace(): ReactElement {
   // demo companies, or real companies opted into cutoff controls.
   const leaveOpen = company?.leave_requests_available === true;
   const todayOpen = company?.today_available === true;
+  // Pay stub links can be off for a company; then nothing asks for pay stub requests (no refused call).
+  const statementsOpen = company?.statements_available === true;
+  const statementsHidden = company?.statements_available === false;
   // The auth payload's URL only stands in until the context loads; after that
   // the context is the answer, including "none".
   const employeeViews: EmployeeViewLink[] = context
@@ -204,7 +207,7 @@ export default function SupervisorWorkspace(): ReactElement {
                 <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
                 <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
                 <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
-                <NavLink to={PAY_STUBS_PATH} className={navLinkClass}>Pay stubs</NavLink>
+                {!statementsHidden && <NavLink to={PAY_STUBS_PATH} className={navLinkClass}>Pay stubs</NavLink>}
                 <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
                 <NavLink to="/supervisor/location-rules" className={navLinkClass}>Location rules</NavLink>
               </nav>
@@ -232,7 +235,7 @@ export default function SupervisorWorkspace(): ReactElement {
           {context && companyId !== null && pathname !== KIOSK_PINS_PATH && !(todayOpen && pathname === TODAY_PATH) && (
             <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
           )}
-          {context && companyId !== null && pathname !== PAY_STUBS_PATH && !(todayOpen && pathname === TODAY_PATH) && (
+          {context && companyId !== null && statementsOpen && pathname !== PAY_STUBS_PATH && !(todayOpen && pathname === TODAY_PATH) && (
             <StatementRequestsBanner key={`stubs-${companyId}`} statementsApi={supervisorStatementsApi} to={PAY_STUBS_PATH} />
           )}
           {context && companyId !== null && (

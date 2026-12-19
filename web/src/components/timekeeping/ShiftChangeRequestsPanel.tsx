@@ -13,7 +13,7 @@ import {
 } from '@/services/timekeeping-reviews';
 
 // Workers' requests to change a pending shift (AP-6). Approving applies the
-// requested times as an audited correction; rejecting keeps the shift as
+// requested times as an audited correction (shown as "Shift updated"); rejecting keeps the shift as
 // recorded. Client viewers see the list without decision buttons, and the
 // server never lists or decides a reviewer's own time.
 
@@ -59,7 +59,7 @@ function ChangeRequestRow({
   request: ShiftChangeRequestItem;
   canDecide: boolean;
   reviewsApi: ChangeRequestApi;
-  onDone: (approved: boolean) => void;
+  onDone: (approved: boolean, request: ShiftChangeRequestItem) => void;
   onConflict: () => void;
 }): ReactElement {
   const [mode, setMode] = useState<'approve' | 'reject' | null>(null);
@@ -122,7 +122,7 @@ function ChangeRequestRow({
         await reviewsApi.rejectChangeRequest(request.id, { action_key: keyRef.current, reason: text.trim() });
       }
       setMode(null);
-      onDone(mode === 'approve');
+      onDone(mode === 'approve', request);
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
         keyRef.current = generateReviewActionKey(`change-${mode}-${request.id}`);
@@ -177,7 +177,7 @@ function ChangeRequestRow({
           </label>
           <p className="text-xs text-muted-foreground">
             {mode === 'approve'
-              ? 'The requested times are saved as a correction. The shift still needs your approval in the queue.'
+              ? 'The shift is updated to the times asked for. It still needs your approval in the list below.'
               : 'The shift stays as recorded and the worker sees your reason.'}
           </p>
           {error && <Alert tone="error">{error}</Alert>}
@@ -240,8 +240,13 @@ export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }
   // reload after it fails; only the list itself hides on a refusal or outage.
   if (!notice && (requests === null || requests.length === 0)) return null;
 
-  const done = (approved: boolean): void => {
-    setNotice(approved ? 'Change applied as a correction.' : 'Change not approved. The shift stays as recorded.');
+  const done = (approved: boolean, request: ShiftChangeRequestItem): void => {
+    const hasNewTimes = Boolean(request.requested_clocked_in_at && request.requested_clocked_out_at);
+    setNotice(approved
+      ? `Shift updated${request.worker_name ? ` for ${request.worker_name}` : ''}${hasNewTimes
+        ? `: ${timeRange(request.requested_clocked_in_at, request.requested_clocked_out_at)}.`
+        : '.'}`
+      : 'Change not approved. The shift stays as recorded.');
     setDecisionCount((count) => count + 1);
     void load();
     if (approved) onDecided();

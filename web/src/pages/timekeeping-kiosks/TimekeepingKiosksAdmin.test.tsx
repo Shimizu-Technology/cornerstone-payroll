@@ -866,6 +866,10 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(within(row).queryByRole('button', { name: 'Unlock' })).toBeNull();
 
       fireEvent.click(screen.getByRole('button', { name: /Unlock all time clocks/ }));
+      // It asks first, as Lock all does; nothing is unlocked until the reviewer confirms.
+      const confirm = await screen.findByRole('dialog', { name: 'Unlock all time clocks?' });
+      expect(unlockAll).not.toHaveBeenCalled();
+      fireEvent.click(within(confirm).getByRole('button', { name: /Unlock all time clocks/ }));
       await waitFor(() => expect(unlockAll).toHaveBeenCalled());
       expect(await screen.findByText('Unlocked all time clocks (1). They take sign-ins again.')).toBeTruthy();
       await waitFor(() => expect(screen.queryByText('All time clocks are paused')).toBeNull());
@@ -911,6 +915,34 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       expect(within(screen.getByTestId('kiosk-lock-actions')).queryByRole('button', { name: /^Lock all time clocks$/ })).toBeNull();
       expect(within(screen.getByTestId('kiosk-lock-actions')).getByRole('button', { name: /Unlock all time clocks/ })).toBeTruthy();
+      // The tab counts a manager lock as locked, never with the wrong-PIN word "paused".
+      const badge = screen.getByTestId('kiosk-tab-count-devices');
+      expect(badge.textContent).toBe('1 locked');
+      expect(badge.getAttribute('aria-label')).toBe('1 locked');
+    });
+
+    it('offers Unlock all time clocks only while something is locked, and Cancel keeps the lock', async () => {
+      const managerLock = {
+        state: 'paused' as const, scope: 'company' as const, paused_until: null, retry_after_seconds: 3600, requires_manager: true,
+        trigger: 'manager_lock' as const, pause_count_24h: 0,
+        manager_lock: { locked_at: '2026-12-07T09:00:00+10:00', locked_by: 'Demo Admin', reason: 'Front tablet is missing' },
+      };
+      const getWorkspace = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const unlockAll = vi.spyOn(timekeepingKiosksApi, 'unlockAllDevices').mockResolvedValue({ unlocked: true, devices_count: 1 });
+      const first = renderPage();
+      await screen.findByRole('button', { name: /^Lock all time clocks$/ });
+      expect(screen.queryByRole('button', { name: /Unlock all time clocks/ })).toBeNull();
+      first.unmount();
+
+      getWorkspace.mockResolvedValue(workspace({ company_lock: managerLock }));
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: /Unlock all time clocks/ }));
+      const confirm = await screen.findByRole('dialog', { name: 'Unlock all time clocks?' });
+      expect(confirm.textContent).toContain('Locked because: Front tablet is missing');
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(unlockAll).not.toHaveBeenCalled();
+      expect(screen.getByTestId('kiosk-manager-lock')).toBeTruthy();
     });
 
     it('shows Setup ends in N days from 7 days out and renews', async () => {

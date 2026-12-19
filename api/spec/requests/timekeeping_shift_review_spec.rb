@@ -320,6 +320,9 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body["code"]).to eq("stale_review_revision")
     expect(response.parsed_body["current_decision_number"]).to eq(1)
+    # Plain words: who already reviewed it, never "review evidence" (row 13).
+    expect(response.parsed_body).to include("change" => "review_decision", "changed_by" => manager_north.name)
+    expect(response.parsed_body["error"]).to start_with("This shift changed after you opened it: #{manager_north.name} already reviewed it at ")
     TenantScope.with_company(company.id) do
       expect(TimekeepingShiftReviewDecision.where(shift_id: ctx[:shift_a_id]).count).to eq(1)
     end

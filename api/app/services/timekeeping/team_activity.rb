@@ -279,7 +279,34 @@ module Timekeeping
         end
         covered << row.id if overlaps
       end
-      covered
+      covered.merge(worked_and_left_scheduled_ids(company, scheduled.reject { |row| covered.include?(row.id) }))
+    end
+
+    # A worker who already worked and clocked out on the scheduled date, before
+    # the scheduled start (an early clock-in and out), is never "Starting now".
+    # Only a finished shift that attendance did not match to a different
+    # scheduled shift counts, so a split shift's later half still shows.
+    def worked_and_left_scheduled_ids(company, rows)
+      return Set.new if rows.empty?
+
+      finished = TimekeepingShift.not_undone
+        .where(company_id: company.id, clock_subject_id: rows.map(&:clock_subject_id).uniq, clock_in_work_date: rows.map(&:work_date).uniq)
+        .where.not(clocked_out_at: nil)
+        .where("timekeeping_shifts.clocked_out_at <= ?", rows.map(&:starts_at).max)
+        .pluck(:id, :clock_subject_id, :clock_in_work_date, :clocked_out_at)
+      return Set.new if finished.empty?
+
+      matched = TimekeepingShiftAttendance.where(company_id: company.id, shift_id: finished.map(&:first))
+        .where.not(scheduled_shift_id: nil)
+        .pluck(:shift_id, :scheduled_shift_id)
+        .to_h
+      rows.each_with_object(Set.new) do |row, ids|
+        left = finished.any? do |(shift_id, subject_id, work_date, clocked_out_at)|
+          subject_id == row.clock_subject_id && work_date == row.work_date && clocked_out_at <= row.starts_at &&
+            [ nil, row.id ].include?(matched[shift_id])
+        end
+        ids << row.id if left
+      end
     end
 
     # Active non-terminated workers currently assigned to one of this reviewer's

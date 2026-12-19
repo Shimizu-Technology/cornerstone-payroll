@@ -1127,6 +1127,44 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
       end
     end
 
+    it "never lists a worker who already worked and clocked out that day as Starting now, but keeps a split shift's later half" do
+      ana_user, ana_link = make_worker(ana, "user_p3sup_ana")
+      set_up_groups!
+      # Dev and Ana are both scheduled 1:00-5:00 PM. Ana also has a morning shift, 7:00-10:00 AM.
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts",
+        { employee_ids: [ dev.id, ana.id ], work_dates: %w[2026-12-07], start_time_minutes: 780, end_time_minutes: 1020 }, staff_headers(org_admin))
+      expect(response).to have_http_status(:created), response.body
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts",
+        { employee_ids: [ ana.id ], work_dates: %w[2026-12-07], start_time_minutes: 420, end_time_minutes: 600 }, staff_headers(org_admin))
+      expect(response).to have_http_status(:created), response.body
+
+      # Ana works her morning shift through the phone clock, so attendance matches it to the morning slot.
+      at(7, 6, 58) { clock_in(ana_user, ana_link, "p3sup-ana-in") }
+      expect(response).to have_http_status(:created), response.body
+      at(7, 10, 0) { clock_out(ana_user, ana_link, "p3sup-ana-out") }
+      expect(response).to have_http_status(:ok), response.body
+
+      # Dev came in early and left before the scheduled start, with no attendance match.
+      TenantScope.with_company(demo_company.id) do
+        activation = CompanyModuleSwitch.where(company_id: demo_company.id, key: Timekeeping::PhoneClock::SWITCH_KEY).order(:id).last!
+        dev_subject = TimekeepingClockSubject.find_by!(company_id: demo_company.id, employee_id: dev.id)
+        TimekeepingShift.create!(
+          company: demo_company, clock_subject: dev_subject, module_switch: activation, status: "completed", entry_source: "phone",
+          clocked_in_at: guam.local(2026, 12, 7, 9, 0), clocked_out_at: guam.local(2026, 12, 7, 12, 0),
+          clock_in_work_date: Date.new(2026, 12, 7), clock_out_work_date: Date.new(2026, 12, 7), workweek_started_on: Date.new(2026, 12, 6),
+          timezone: "Pacific/Guam", worked_seconds: 10_800, paid_break_seconds: 0, unpaid_break_seconds: 0
+        )
+      end
+
+      at(7, 13, 5) do
+        get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        rows = response.parsed_body["scheduled_not_clocked_in"].map { |row| [ row["employee_id"], row["state"], row.dig("scheduled_shift", "starts_at") ] }
+        expect(rows).to eq([ [ ana.id, "starting", "2026-12-07T13:00:00+10:00" ] ])
+        expect(response.parsed_body["summary"]).to include("starting_count" => 1, "late_count" => 0, "missed_count" => 0)
+      end
+    end
+
     it "selects weekly team activity by effective corrected date and returns reviewer-scoped recordable_workers" do
       at(4, 12, 0) { set_up_groups! }
       # Create a worker in reviewer's group with zero shifts/schedules/refusals, plus a terminated worker and an out-of-scope worker (ben).

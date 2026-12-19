@@ -8,6 +8,9 @@ import {
   isBreakInputChanged,
   isBulkApproveEligible,
   isBulkReviewEligible,
+  stillClockedInNames,
+  workerAvatarTone,
+  workerInitials,
 } from './review-formatters';
 
 describe('recorded meal minimum', () => {
@@ -85,5 +88,32 @@ describe('bulk eligibility helpers', () => {
 
   it('formats shift labels with worker name and Guam date', () => {
     expect(formatShiftLabel(baseShift)).toBe('Ana Cruz · Fri, Dec 18');
+  });
+});
+
+describe('worker avatars (row 48)', () => {
+  it('keeps a trailing number, so numbered workers never all read "E0"', () => {
+    expect(workerInitials('Employee 01')).toBe('E1');
+    expect(workerInitials('Employee 02')).toBe('E2');
+    expect(workerInitials('Employee 12')).toBe('E12');
+    expect(workerInitials('Employee 105')).toBe('105');
+    expect(workerInitials('Ana Cruz')).toBe('AC');
+    expect(workerInitials('Ana')).toBe('AN');
+  });
+
+  it('gives each worker the same color every time, and not one color for everyone', () => {
+    expect(workerAvatarTone('41')).toBe(workerAvatarTone('41'));
+    const tones = new Set(['1', '2', '3', '4', '5', '6', '7', '8'].map(workerAvatarTone));
+    expect(tones.size).toBeGreaterThan(3);
+  });
+});
+
+describe('still clocked in names (row 19)', () => {
+  it('names everyone up to three, then counts the rest', () => {
+    expect(stillClockedInNames(['Ana Cruz', 'Ben Santos'], 2)).toBe('Ana Cruz and Ben Santos');
+    expect(stillClockedInNames(['Ana Cruz', 'Ben Santos', 'Cal Reyes'], 3)).toBe('Ana Cruz, Ben Santos and Cal Reyes');
+    expect(stillClockedInNames(['Ana Cruz', 'Ben Santos', 'Cal Reyes', 'Dee Lim'], 4)).toBe('Ana Cruz, Ben Santos, Cal Reyes and 1 other');
+    // The server's open count can include people on other pages.
+    expect(stillClockedInNames(['Ana Cruz'], 3)).toBe('Ana Cruz and 2 others');
   });
 });
