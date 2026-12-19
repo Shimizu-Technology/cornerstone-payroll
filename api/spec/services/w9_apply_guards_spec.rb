@@ -25,7 +25,7 @@ RSpec.describe W9ApplyGuards do
     ceremony = W9CeremonyVersion.where(status: "approved").first || create_approved_w9_ceremony!
     invite = W9InviteService.create!(company: company, employee: employee, actor: admin,
       recipient_email: employee.email, email_binding_confirmed: true).invite
-    verified = W9InviteService.verify_otp!(invite: invite, code: W9InviteService.send_otp!(invite: invite))
+    verified = verify_w9_code!(invite, send_w9_code!(invite))
     args = {
       company: company, employee: employee, entries: entries, ceremony_version_id: ceremony.id, invite: verified.invite,
       auth_method: "invite_email_otp", session_ref_sha256: verified.invite.otp_session_digest,
