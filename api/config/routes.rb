@@ -406,6 +406,7 @@ Rails.application.routes.draw do
         get "statements/workers/:employee_id", to: "statements#worker"
         post "statements/workers/:employee_id/deliver", to: "statements#deliver"
         post "statements/requests/:request_id/dismiss", to: "statements#dismiss"
+        post "statements/links/:link_id/revoke", to: "statements#revoke_link"
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge"
       end if payroll_routes
@@ -1262,6 +1263,7 @@ Rails.application.routes.draw do
         get "timekeeping_statements/workers/:employee_id", to: "timekeeping_statements#worker"
         post "timekeeping_statements/workers/:employee_id/deliver", to: "timekeeping_statements#deliver"
         post "timekeeping_statements/requests/:request_id/dismiss", to: "timekeeping_statements#dismiss"
+        post "timekeeping_statements/links/:link_id/revoke", to: "timekeeping_statements#revoke_link"
         get  "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
         post "timekeeping_leave_requests/:id/approve", to: "timekeeping_leave_requests#approve"
         post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"

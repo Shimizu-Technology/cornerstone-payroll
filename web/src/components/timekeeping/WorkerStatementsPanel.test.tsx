@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkerStatementsPanel } from '@/components/timekeeping/WorkerStatementsPanel';
 import { ApiError } from '@/services/api';
-import type { StatementsApi, StatementsHelp, WorkerStatements } from '@/services/timekeeping-statements';
+import type { StatementLinkSummary, StatementsApi, StatementsHelp, WorkerStatements } from '@/services/timekeeping-statements';
 
 const HELP: StatementsHelp = {
   scope: 'review_groups',
@@ -26,8 +26,15 @@ const KAI: WorkerStatements = {
   recent_links: [],
 };
 
+const ACTIVE_LINK: StatementLinkSummary = {
+  id: '88', statement_id: '501', pay_date: '2026-11-27', period_start: '2026-11-14', period_end: '2026-11-21', origin: 'staff',
+  email_status: 'captured', state: 'active', sent_at: '2026-12-07T23:00:00Z', expires_at: '2026-12-10T23:00:00Z', max_uses: 3, uses_left: 3,
+};
+const EXPIRED_LINK: StatementLinkSummary = { ...ACTIVE_LINK, id: '87', state: 'expired', uses_left: 3 };
+const FAILED_LINK: StatementLinkSummary = { ...ACTIVE_LINK, id: '86', email_status: 'failed', state: 'failed', sent_at: null };
+
 function fakeApi(): StatementsApi & { [K in keyof StatementsApi]: ReturnType<typeof vi.fn> } {
-  return { getHelp: vi.fn(), getWorker: vi.fn(), send: vi.fn(), dismiss: vi.fn() } as never;
+  return { getHelp: vi.fn(), getWorker: vi.fn(), send: vi.fn(), dismiss: vi.fn(), revoke: vi.fn() } as never;
 }
 
 function renderPanel(statementsApi: StatementsApi, audience: 'staff' | 'supervisor' = 'supervisor') {
@@ -102,6 +109,57 @@ describe('WorkerStatementsPanel (#880)', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(within(chooser).queryByText(/Ana Cruz/)).toBeNull();
     expect(within(chooser).queryByRole('alert')).toBeNull();
+  });
+
+  it('revokes an active link only with a reason and shows it Revoked at once, with nothing about the stub or address', async () => {
+    statementsApi.getWorker.mockResolvedValue({ ...KAI, recent_links: [ACTIVE_LINK, EXPIRED_LINK, FAILED_LINK] });
+    statementsApi.revoke.mockResolvedValue({ link: { ...ACTIVE_LINK, state: 'revoked' } });
+    renderPanel(statementsApi);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose a pay stub for Kai Reyes' }));
+    const dialog = await screen.findByRole('dialog');
+    const links = await within(dialog).findByRole('list', { name: 'Recent links' });
+    const rows = within(links).getAllByRole('listitem');
+    expect(within(rows[0]).getByText('Active')).toBeTruthy();
+    expect(within(rows[1]).getByText('Expired')).toBeTruthy();
+    // A link whose email never went out says so, with no "Sent" line under it.
+    expect(within(rows[2]).getByText('Not sent')).toBeTruthy();
+    expect(within(rows[2]).queryByText(/^Sent/)).toBeNull();
+    // Only the active link can be revoked.
+    expect(within(links).getAllByRole('button', { name: 'Revoke the Nov 27, 2026 link' })).toHaveLength(1);
+    expect(within(rows[1]).queryByRole('button')).toBeNull();
+
+    fireEvent.click(within(rows[0]).getByRole('button', { name: 'Revoke the Nov 27, 2026 link' }));
+    const confirm = within(rows[0]).getByRole('button', { name: 'Revoke link' });
+    fireEvent.click(confirm);
+    expect(within(rows[0]).getByText("Say why you're turning off this link.")).toBeTruthy();
+    expect(statementsApi.revoke).not.toHaveBeenCalled();
+
+    fireEvent.change(within(rows[0]).getByLabelText('Why turn it off?'), { target: { value: '  Forwarded by mistake ' } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(statementsApi.revoke).toHaveBeenCalledWith('88', 'Forwarded by mistake'));
+    expect(await within(rows[0]).findByText('Revoked')).toBeTruthy();
+    expect(within(rows[0]).queryByRole('button')).toBeNull();
+    expect(within(dialog).getByText('Turned off the Nov 27, 2026 link for Kai Reyes. It no longer opens.')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\$|@|https?:|token/i);
+  });
+
+  it('keeps the link and shows a refused revoke plainly, and Keep link closes the form', async () => {
+    statementsApi.getWorker.mockResolvedValue({ ...KAI, recent_links: [ACTIVE_LINK] });
+    statementsApi.revoke.mockRejectedValue(new ApiError('That link has already expired.', 409, undefined, { code: 'link_not_active' }));
+    renderPanel(statementsApi, 'staff');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose a pay stub for Ana Cruz' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Revoke the Nov 27, 2026 link' }));
+    fireEvent.change(within(dialog).getByLabelText('Why turn it off?'), { target: { value: 'Wrong person' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke link' }));
+    expect(await within(dialog).findByText('That link has already expired.')).toBeTruthy();
+    expect(within(dialog).getByText('Active')).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep link' }));
+    expect(within(dialog).queryByLabelText('Why turn it off?')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: 'Revoke the Nov 27, 2026 link' })).toBeTruthy();
   });
 
   it('says pay stub sending is unavailable where pay stub links are switched off', async () => {

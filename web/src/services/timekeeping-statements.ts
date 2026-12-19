@@ -90,6 +90,9 @@ export function createStatementsApi(base: string) {
       }),
     dismiss: (requestId: string, reason: string) =>
       api.post<{ request: StatementRequest }>(`${base}/requests/${encodeURIComponent(requestId)}/dismiss`, { reason }),
+    /** Turns off an active emailed link at once; the answer is the same blind link summary. */
+    revoke: (linkId: string, reason: string) =>
+      api.post<{ link: StatementLinkSummary }>(`${base}/links/${encodeURIComponent(linkId)}/revoke`, { reason }),
   };
 }
 
