@@ -129,14 +129,12 @@ module EmployeeLinks
 
       if @delivery == "email"
         # The address checks (format, demo list, placeholder, shared email)
-        # come first; the M4-3 login checks are about other people's logins,
-        # so they run only when the address isn't an earlier login's own.
+        # come first, before anything names whose login an address is.
         check_email!(login_identity: false)
         owner = email_owner
         if owner && earlier.include?(owner)
-          return audit_route!(owner, "invite_kept_earlier_login", earlier) if usable_login?(owner)
-
-          refuse_closed!(earlier)
+          route_to_earlier_address!(owner, earlier)
+          return audit_route!(owner, "invite_kept_earlier_login", earlier)
         elsif owner
           route_to_different_login!(owner, earlier)
           return audit_route!(owner, "invite_routed_to_staff_confirmed_login", earlier)
@@ -209,14 +207,39 @@ module EmployeeLinks
 
     # A different login than the earlier ones: only Cornerstone staff, for a
     # login that isn't their own, after confirming it as the same person.
+    # The actor's own login is refused at once. Otherwise the M4-3 guard
+    # runs as it always did, so whatever it refused before is refused with
+    # the same message (now audited); what it would let through is refused
+    # too, except a login Cornerstone staff confirmed as this person.
     def route_to_different_login!(owner, earlier)
-      refuse!(DIFFERENT_LOGIN, "different_login", earlier, owner) unless staff_actor?
-      refuse!(DIFFERENT_LOGIN_OWN, "different_login", earlier, owner) if owner.id == @actor.id
+      if owner.id == @actor.id
+        refuse!(staff_actor? ? DIFFERENT_LOGIN_OWN : DIFFERENT_LOGIN, "different_login", earlier, owner)
+      end
 
-      matched = check_email!
-      return if matched&.id == owner.id && @staff_confirmed_login
+      matched = guarded_check_email!(owner, earlier, "different_login")
+      return if staff_actor? && matched&.id == owner.id && @staff_confirmed_login
 
-      refuse!(DIFFERENT_LOGIN_STAFF, "different_login", earlier, owner)
+      refuse!(staff_actor? ? DIFFERENT_LOGIN_STAFF : DIFFERENT_LOGIN, "different_login", earlier, owner)
+    end
+
+    # An earlier login's own address: the M4-3 guard runs as it always did
+    # (a client manager can't re-invite to a turned-off login of someone
+    # else's; staff confirm it), and only that same login can be reached.
+    def route_to_earlier_address!(owner, earlier)
+      matched = guarded_check_email!(owner, earlier, "earlier_login_address")
+      return if matched&.id == owner.id
+
+      refuse_closed!(earlier) unless usable_login?(owner)
+      refuse!(staff_actor? ? DIFFERENT_LOGIN_STAFF : DIFFERENT_LOGIN, "earlier_login_address", earlier, owner)
+    end
+
+    # The M4-3 guard with its own message; a refusal is audited.
+    def guarded_check_email!(owner, earlier, reason)
+      check_email!
+    rescue EarlierLoginRefused
+      raise
+    rescue Error => error
+      refuse!(error.message, reason, earlier, owner)
     end
 
     # A code resend's login that staff routed the invite to after confirming
@@ -237,8 +260,6 @@ module EmployeeLinks
       Reactivate.eligible_login?(login, @employee) || login.payroll_access_allowed?
     end
 
-    # The person's own earlier records never count as someone else sharing
-    # the address.
     def record_chain_ids
       @record_chain_ids ||= EmployeeLinks.record_chain_ids(@employee)
     end
@@ -274,7 +295,7 @@ module EmployeeLinks
     def check_email!(login_identity: true)
       validation = EmployeeContactValidator.validate_for_invite(
         @employee, company: @employee.company, allow_same_person_login: @confirm_same_person_email, actor: @actor,
-        check_login_identity: login_identity, exclude_employee_ids: record_chain_ids
+        check_login_identity: login_identity
       )
       unless validation.valid?
         messages = validation.errors.flat_map do |field, errors|

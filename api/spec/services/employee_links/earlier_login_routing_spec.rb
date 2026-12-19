@@ -105,14 +105,38 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
         .to have_attributes(user_id: staff.id)
     end
 
-    it "goes to an earlier login when the email on file is that login's own, with no confirmation needed" do
+    it "lets staff invite at an earlier login's own address once they confirm it, as before" do
       login = earlier_login!(role: :client, email: "drew.work@example.net")
       employee.update!(email: "drew.work@example.net")
 
-      invite = invite!(employee, actor: manager)
+      expect { invite!(employee, actor: staff) }.to raise_error(EmployeeLinks::Error, /confirm this is the same person/)
+      invite = invite!(employee, actor: staff, confirm_same_person_email: true)
 
       expect(invite.link.claim_user_id).to eq(login.id)
       expect(routing_audits("invite_kept_earlier_login").sole.metadata).to include("routed_login_id" => login.id)
+    end
+
+    it "leaves a manager's invite at another person's earlier login address to staff, as before, and audits it" do
+      login = earlier_login!(role: :client, email: "drew.work@example.net")
+      employee.update!(email: "drew.work@example.net")
+
+      expect { invite!(employee, actor: manager, confirm_same_person_email: true) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR)
+      expect(routing_audits("invite_refused_earlier_login").sole.metadata)
+        .to include("reason" => "earlier_login_address", "matched_login_id" => login.id)
+    end
+
+    it "lets a manager re-attach their own earlier login once they confirm it" do
+      manager.update_columns(name: "Drew Lopez")
+      employee.update_columns(email: manager.email)
+      as_staff_in(company) do
+        EmployeeAccountLink.create!(employee: employee, company: company, user: manager, status: "revoked", activated_at: 2.days.ago)
+      end
+
+      invite = invite!(employee, actor: manager, confirm_same_person_email: true)
+
+      expect(invite).to have_attributes(path: "claim")
+      expect(invite.link.claim_user_id).to eq(manager.id)
     end
 
     it "refuses and audits a manager's own email before the email check asks them to confirm it" do
@@ -188,36 +212,6 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
       expect(invite).to have_attributes(path: "reactivate")
       expect(invite.link.claim_user_id).to eq(login.id)
       expect(EmployeeLinks::Reactivate.eligible_login?(login, employee)).to be(true)
-    end
-
-    it "re-invites at the same address when every record in the chain kept it" do
-      first = create(:employee, company: company, first_name: "Drew", last_name: "Lopez", email: "drew@example.net",
-        date_of_birth: Date.new(1991, 3, 4), status: "terminated")
-      middle = create(:employee, :contractor, company: company, first_name: "Drew", last_name: "Lopez",
-        email: "drew@example.net", date_of_birth: Date.new(1991, 3, 4), status: "terminated")
-      middle.update_columns(previous_employee_id: first.id)
-      employee.update_columns(previous_employee_id: middle.id)
-      login = earlier_login!(role: :client, record: first)
-
-      invite = invite!(employee, actor: manager)
-
-      expect(invite).to have_attributes(path: "claim")
-      expect(invite.link.claim_user_id).to eq(login.id)
-    end
-
-    it "finds the login on a later record when an earlier, replaced record is brought back" do
-      first = create(:employee, :contractor, company: company, first_name: "Drew", last_name: "Lopez",
-        email: "drew@example.net", date_of_birth: Date.new(1991, 3, 4))
-      employee.update_columns(previous_employee_id: first.id)
-      login = earlier_login!(role: :portal_employee)
-
-      first.update!(email: "new.address@example.net")
-      expect(EmployeeEmailChangeNotice.where(employee: first).pluck(:recipient_email)).to eq([ "drew@example.net" ])
-
-      invite = invite!(first.reload, actor: manager)
-      expect(invite).to have_attributes(path: "reactivate")
-      expect(invite.link.claim_user_id).to eq(login.id)
-      expect(EmployeeLinks.record_chain_ids(first)).to eq([ first.id, employee.id ])
     end
 
     it "follows replaced records only within the same company" do
