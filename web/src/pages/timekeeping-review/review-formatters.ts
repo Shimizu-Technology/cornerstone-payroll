@@ -131,12 +131,15 @@ export function workerInitials(name: string): string {
   if (parts.length === 0) return '?';
   const last = parts[parts.length - 1];
   // "Employee 01" and "Employee 02" must not both read "E0": a trailing number is kept whole.
+  // Characters, not UTF-16 units, so a name starting with an emoji or astral letter stays whole.
+  const firstOf = (part: string) => Array.from(part)[0] ?? '';
   if (parts.length > 1 && /^\d+$/.test(last)) {
-    const number = String(Number(last));
-    return number.length <= 2 ? `${parts[0][0].toUpperCase()}${number}` : number.slice(-3);
+    // Strip leading zeros as text: Number() would turn a long digit run into "1e+21".
+    const number = last.replace(/^0+/, '') || '0';
+    return number.length <= 2 ? `${firstOf(parts[0]).toUpperCase()}${number}` : number.slice(-3);
   }
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${last[0]}`.toUpperCase();
+  if (parts.length === 1) return Array.from(parts[0]).slice(0, 2).join('').toUpperCase();
+  return `${firstOf(parts[0])}${firstOf(last)}`.toUpperCase();
 }
 
 const AVATAR_TONES = [

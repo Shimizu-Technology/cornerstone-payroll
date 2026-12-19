@@ -3510,6 +3510,92 @@ describe('TimekeepingShiftReview', () => {
       expect(within(screen.getByTestId('shift-row-102')).getByText('Changed, check first')).toBeTruthy();
     });
 
+    describe('the "Unchecked ... because it changed" note after a refused bulk approval (row 14)', () => {
+      const ana = () => buildShift();
+      const ben = (overrides: Partial<TimekeepingShiftReviewItem> = {}) =>
+        buildCleanWaitingShift({ id: '102', employee: { id: 11, full_name: 'Ben Diaz', status: 'active' }, ...overrides });
+
+      async function refuseBenAndRefresh(api: { getWorkspace: ReturnType<typeof vi.fn> }) {
+        const bulkBar = await screen.findByTestId('bulk-review-bar');
+        fireEvent.click(within(bulkBar).getByLabelText('Select every eligible shift on this page'));
+        fireEvent.click(within(bulkBar).getByRole('button', { name: 'Approve selected' }));
+        const dialog = await screen.findByRole('dialog');
+        fireEvent.change(within(dialog).getByLabelText('Bulk review reason'), { target: { value: 'Verified' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Approve 2' }));
+        await within(dialog).findByText(/Nothing was saved/);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh list' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        await waitFor(() => expect(api.getWorkspace).toHaveBeenCalledTimes(2));
+        return screen.findByTestId('bulk-unchecked-note');
+      }
+
+      function apiWith(workspaces: TimekeepingShiftReviewItem[][]) {
+        const getWorkspace = vi.fn();
+        workspaces.forEach((shifts, index) => {
+          const value = { ...buildWorkspace(shifts), review_batches_available: true };
+          if (index === workspaces.length - 1) getWorkspace.mockResolvedValue(value);
+          else getWorkspace.mockResolvedValueOnce(value);
+        });
+        return {
+          getWorkspace,
+          getShiftDetail: vi.fn().mockResolvedValue({ shift: ben() }),
+          createDecision: vi.fn().mockResolvedValue({
+            decision: { id: '9', review_status: 'approved', decision_number: 1 },
+            shift: ben({ current_review_status: 'approved' }),
+          }),
+          createCorrection: vi.fn(),
+          attestException: vi.fn(),
+          bulkDecide: vi.fn().mockRejectedValue(new ApiError('Nothing was saved.', 409, undefined, {
+            code: 'bulk_review_refused', requested: 2, saved: 0,
+            refused: [{ shift_id: '102', code: 'stale_review_revision', message: 'This shift changed after you opened it.' }],
+          })),
+          listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+          undoBatch: vi.fn(),
+        };
+      }
+
+      it('goes away once the changed shift is quick-approved', async () => {
+        const api = apiWith([[ana(), ben()]]);
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+        await refuseBenAndRefresh(api);
+        fireEvent.click(screen.getByRole('button', { name: "Approve Ben Diaz's shift" }));
+        await waitFor(() => expect(screen.queryByTestId('bulk-unchecked-note')).toBeNull());
+        expect(within(screen.getByTestId('shift-row-102')).queryByText('Changed, check first')).toBeNull();
+      });
+
+      it('goes away once the changed shift is opened to check it', async () => {
+        const api = apiWith([[ana(), ben()]]);
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+        await refuseBenAndRefresh(api);
+        const row = screen.getByTestId('shift-row-102');
+        const open = within(row).getAllByRole('button').find((button) => /Ben Diaz's shift$/.test(button.getAttribute('aria-label') ?? '')
+          && !(button.getAttribute('aria-label') ?? '').startsWith('Approve '));
+        fireEvent.click(open!);
+        await waitFor(() => expect(screen.queryByTestId('bulk-unchecked-note')).toBeNull());
+      });
+
+      it('goes away once Select every eligible shift checks it again', async () => {
+        const api = apiWith([[ana(), ben()]]);
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+        await refuseBenAndRefresh(api);
+        const bulkBar = screen.getByTestId('bulk-review-bar');
+        const selectAll = within(bulkBar).getByLabelText('Select every eligible shift on this page') as HTMLInputElement;
+        expect(selectAll.checked).toBe(false);
+        fireEvent.click(selectAll);
+        expect((screen.getByLabelText(/^Select Ben Diaz on/) as HTMLInputElement).checked).toBe(true);
+        expect(screen.queryByTestId('bulk-unchecked-note')).toBeNull();
+      });
+
+      it('drops a shift another reviewer decided by the next reload', async () => {
+        const api = apiWith([[ana(), ben()], [ana(), ben()], [ana(), ben({ current_review_status: 'approved' })]]);
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+        expect((await refuseBenAndRefresh(api)).textContent).toContain('Unchecked Ben Diaz');
+        fireEvent.click(screen.getByRole('button', { name: /^Refresh/ }));
+        await waitFor(() => expect(api.getWorkspace).toHaveBeenCalledTimes(3));
+        await waitFor(() => expect(screen.queryByTestId('bulk-unchecked-note')).toBeNull());
+      });
+    });
+
     it('says when a checked, already-approved shift is left out of Approve (row 15)', async () => {
       const waiting = buildShift();
       const approved = buildShift({ id: '103', current_review_status: 'approved', employee: { id: 12, full_name: 'Cal Reyes', status: 'active' } });

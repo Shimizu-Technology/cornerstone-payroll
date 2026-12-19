@@ -265,7 +265,8 @@ export default function SupervisorWorkspace(): ReactElement {
                 element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
               />
               <Route path={KIOSK_PINS_PATH} element={<SupervisorKioskPins key={companyId} />} />
-              <Route path={PAY_STUBS_PATH} element={<SupervisorPayStubs key={companyId} />} />
+              {/* Where pay stub links are off the page has nothing to load, so the route falls through to the redirect. */}
+              {!statementsHidden && <Route path={PAY_STUBS_PATH} element={<SupervisorPayStubs key={companyId} />} />}
               <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
               <Route path="/supervisor/location-rules" element={<SupervisorLocationRules key={companyId} />} />
               <Route path="*" element={<Navigate to="/supervisor" replace />} />

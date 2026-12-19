@@ -99,6 +99,12 @@ describe('worker avatars (row 48)', () => {
     expect(workerInitials('Employee 105')).toBe('105');
     expect(workerInitials('Ana Cruz')).toBe('AC');
     expect(workerInitials('Ana')).toBe('AN');
+    // A long digit run stays digits (never "1e+21"), and all zeros reads "0".
+    expect(workerInitials('Employee 0000001234567890123456789')).toBe('789');
+    expect(workerInitials('Employee 00')).toBe('E0');
+    // Astral characters stay whole instead of splitting into half a surrogate pair.
+    expect(workerInitials('𝒜na Cruz')).toBe('𝒜C');
+    expect(workerInitials('😀 Cruz')).toBe('😀C');
   });
 
   it('gives each worker the same color every time, and not one color for everyone', () => {

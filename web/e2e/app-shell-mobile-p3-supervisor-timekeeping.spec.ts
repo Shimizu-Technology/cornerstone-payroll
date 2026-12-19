@@ -143,7 +143,7 @@ for (const viewport of VIEWPORTS) {
       await expect(chips.getByRole('button', { name: /^Waiting/ })).toBeVisible();
       await expect(page.getByTestId('review-filter-help')).toHaveText('Every shift on this page.');
       await chips.getByRole('button', { name: /^Waiting/ }).click();
-      await expect(page.getByTestId('review-filter-help')).toHaveText('Shifts nobody has approved or sent back yet.');
+      await expect(page.getByTestId('review-filter-help')).toHaveText('Shifts currently waiting for review, including shifts that need re-approval.');
       await chips.getByRole('button', { name: /^All/ }).click();
 
       const recent = page.getByTestId('recent-approvals');

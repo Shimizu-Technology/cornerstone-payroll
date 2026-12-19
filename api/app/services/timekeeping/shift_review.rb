@@ -3511,10 +3511,10 @@ module Timekeeping
                               latest_correction:, latest_decision:, timezone:)
       change, actor, changed_at =
         if expected_correction_revision != current_correction_revision && latest_correction
-          [ "times_edited", latest_correction.actor_user&.name.presence, latest_correction.created_at ]
+          [ "times_edited", conflict_actor_name(latest_correction.actor_user_id), latest_correction.created_at ]
         elsif expected_decision_number != current_decision_number && latest_decision
-          actor = latest_decision.auto_approval? ? "Auto-approval" : latest_decision.actor_user&.name.presence
-          [ "review_decision", actor, latest_decision.decided_at ]
+          actor = latest_decision.auto_approval? ? "Auto-approval" : conflict_actor_name(latest_decision.actor_user_id)
+          [ latest_decision.batch_undo? ? "approval_undone" : "review_decision", actor, latest_decision.decided_at ]
         else
           [ "clock_details", nil, nil ]
         end
@@ -3523,6 +3523,7 @@ module Timekeeping
       what =
         case change
         when "times_edited" then "#{actor || 'Another reviewer'} edited its times#{at}"
+        when "approval_undone" then "#{actor || 'Another reviewer'} undid its approval#{at}, so it is back in Waiting"
         when "review_decision" then "#{actor || 'Another reviewer'} already reviewed it#{at}"
         else "new clock, break or alert details came in"
         end
@@ -3542,6 +3543,17 @@ module Timekeeping
           "expected_revision_token" => expected_revision_token
         }
       )
+    end
+
+    # Names in stale-review conflicts, read once per user for this service
+    # object, so a bulk refusal never looks up the same reviewer per row.
+    def conflict_actor_name(user_id)
+      return nil if user_id.blank?
+
+      @conflict_actor_names ||= {}
+      return @conflict_actor_names[user_id] if @conflict_actor_names.key?(user_id)
+
+      @conflict_actor_names[user_id] = User.where(id: user_id).pick(:name).presence
     end
 
     def decision_actor_name(decision)

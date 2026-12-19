@@ -249,6 +249,8 @@ export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }
       : 'Change not approved. The shift stays as recorded.');
     setDecisionCount((count) => count + 1);
     void load();
+    // Only an applied change updates the shift, so only it reloads the list and recounts the cutoff card;
+    // a rejected one leaves the shift exactly as it was.
     if (approved) onDecided();
   };
 

@@ -179,8 +179,10 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     api.change.mockResolvedValue(base);
     render(<TimekeepingCutoffPanel cutoffApi={api} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Move cutoff' }));
+    // The current cutoff names the zone as it is on that date; the picker, which can cross the change, names it generically.
+    expect(screen.getByText('(Eastern Standard Time)')).toBeTruthy();
     const form = screen.getByRole('form', { name: 'Move cutoff' });
-    fireEvent.change(within(form).getByLabelText(/^New cutoff \(Eastern (Standard|Daylight) Time\)$/), { target: { value: '2027-03-15T09:00' } });
+    fireEvent.change(within(form).getByLabelText('New cutoff (Eastern Time)'), { target: { value: '2027-03-15T09:00' } });
     fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'After the clocks change' } });
     fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.change).toHaveBeenCalled());

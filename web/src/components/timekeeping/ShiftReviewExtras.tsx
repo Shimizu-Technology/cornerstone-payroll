@@ -173,6 +173,8 @@ export function BulkReviewDialog({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    // After a refusal nothing can be resubmitted as loaded (Enter included): the list must refresh first.
+    if (refusedRows && refusedRows.length > 0) return;
     if (!reason.trim() || items.length === 0 || items.length > BULK_REVIEW_LIMIT) return;
     setSaving(true);
     setError('');
@@ -275,7 +277,7 @@ export function BulkReviewDialog({
             {skippedNote && !refusedRows && <p className="text-sm text-neutral-600">{skippedNote}</p>}
             <label className="block space-y-1 text-sm">
               <span className="font-medium text-neutral-800">Reason (required)</span>
-              <Input aria-label="Bulk review reason" value={reason} maxLength={1000} disabled={retained} onChange={(event) => setReason(event.target.value)} />
+              <Input aria-label="Bulk review reason" value={reason} maxLength={1000} disabled={retained || Boolean(refusedRows && refusedRows.length > 0)} onChange={(event) => setReason(event.target.value)} />
             </label>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={saving} onClick={() => onClose(false)}>Cancel</Button>

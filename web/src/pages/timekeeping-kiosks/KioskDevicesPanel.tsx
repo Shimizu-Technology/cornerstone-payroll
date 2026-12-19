@@ -80,6 +80,16 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
   const [unlockingAll, setUnlockingAll] = useState(false);
   // Unlock all asks first, as Lock all does: one slip would reopen every tablet.
   const [unlockConfirmOpen, setUnlockConfirmOpen] = useState(false);
+  // After the dialog closes focus goes back to Unlock all if it is still there (Cancel), or to the
+  // panel heading once a successful unlock has removed the button.
+  const unlockAllButtonRef = useRef<HTMLButtonElement>(null);
+  const devicesHeadingRef = useRef<HTMLHeadingElement>(null);
+  const [unlockReturnFocusRef] = useState<{ readonly current: HTMLElement | null }>(() => ({
+    get current() {
+      const button = unlockAllButtonRef.current;
+      return button && button.isConnected ? button : devicesHeadingRef.current;
+    },
+  }));
   // Lock all time clocks (AP-2): a confirmation with a required reason.
   const [lockOpen, setLockOpen] = useState(false);
   const [lockReason, setLockReason] = useState('');
@@ -257,7 +267,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
     <section aria-labelledby="kiosk-devices-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h2 id="kiosk-devices-heading" className="text-lg font-semibold text-neutral-900">Paired and pending kiosks</h2>
+          <h2 id="kiosk-devices-heading" ref={devicesHeadingRef} tabIndex={-1} className="text-lg font-semibold text-neutral-900 focus:outline-none">Paired and pending kiosks</h2>
           <p className="mt-1 text-sm text-neutral-600">
             A time clock pauses after too many wrong PINs. Unlock it here once you know why. Lock all time clocks stops every sign-in at once, for example when a tablet goes missing.
           </p>
@@ -277,6 +287,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
             )}
             {anythingLocked && (
               <Button
+                ref={unlockAllButtonRef}
                 type="button"
                 variant={companyPaused ? 'danger' : 'outline'}
                 className="min-h-11 whitespace-nowrap sm:min-h-11"
@@ -584,7 +595,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
         </DialogContent>
       </Dialog>
 
-      <Dialog open={unlockConfirmOpen} onOpenChange={(next) => { if (!next && !unlockingAll) setUnlockConfirmOpen(false); }}>
+      <Dialog open={unlockConfirmOpen} returnFocusRef={unlockReturnFocusRef} onOpenChange={(next) => { if (!next && !unlockingAll) setUnlockConfirmOpen(false); }}>
         <DialogContent className="w-full max-w-md overflow-x-hidden">
           <DialogHeader>
             <DialogTitle>Unlock all time clocks?</DialogTitle>

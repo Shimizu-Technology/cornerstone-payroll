@@ -66,6 +66,12 @@ describe('BulkReviewDialog', () => {
     expect(onRefused).toHaveBeenCalledWith([{ shift_id: items[0].shift_id, label: items[0].label }]);
     // The approve button gives way to Refresh list, so the same stale selection can't be sent again.
     expect(screen.queryByRole('button', { name: 'Approve 1' })).toBeNull();
+    // Enter in the reason box can't resend it either: the box is locked and submitting does nothing.
+    const reasonBox = screen.getByLabelText('Bulk review reason') as HTMLInputElement;
+    expect(reasonBox.disabled).toBe(true);
+    fireEvent.submit(reasonBox.closest('form')!);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(bulkDecide).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Refresh list' }));
     expect(onRefreshList).toHaveBeenCalledTimes(1);
   });

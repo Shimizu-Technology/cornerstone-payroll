@@ -873,6 +873,8 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(unlockAll).toHaveBeenCalled());
       expect(await screen.findByText('Unlocked all time clocks (1). They take sign-ins again.')).toBeTruthy();
       await waitFor(() => expect(screen.queryByText('All time clocks are paused')).toBeNull());
+      // Unlock all is gone now, so focus lands on the panel heading instead of the page body.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Paired and pending kiosks' })));
     });
 
     it('locks every time clock only with a reason, then shows who locked them and why (AP-2)', async () => {
@@ -942,6 +944,8 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       expect(unlockAll).not.toHaveBeenCalled();
+      // Cancel leaves the button in place, so focus goes back to it.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Unlock all time clocks/ })));
       expect(screen.getByTestId('kiosk-manager-lock')).toBeTruthy();
     });
 

@@ -137,7 +137,7 @@ const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>([
 const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: ReviewStatusFilter; label: string; help: string }> = [
   { value: 'all', label: 'All', help: 'Every shift on this page.' },
   { value: 'needs_review', label: 'To do', help: 'Everything still open: waiting shifts plus shifts sent back for a fix.' },
-  { value: 'pending', label: 'Waiting', help: 'Shifts nobody has approved or sent back yet.' },
+  { value: 'pending', label: 'Waiting', help: 'Shifts currently waiting for review, including shifts that need re-approval.' },
   { value: 'needs_correction', label: 'Needs a fix', help: 'Shifts sent back for a fix, still to be corrected.' },
   { value: 'approved', label: 'Approved', help: 'Shifts approved and ready for payroll.' },
   { value: 'denied', label: 'Denied', help: 'Shifts that were denied.' },
@@ -291,6 +291,21 @@ function TimekeepingShiftReviewContent({
   // refresh unchecks them, so none is approved again unseen, and says which ones to look at first.
   const bulkRefusedRef = useRef<Map<string, string>>(new Map());
   const [uncheckedAfterRefusal, setUncheckedAfterRefusal] = useState<Map<string, string>>(() => new Map());
+  // Drops shifts from the "Unchecked ... because it changed" note once the reviewer acts on them.
+  const forgetUnchecked = useCallback((ids: Iterable<string>) => {
+    const list = Array.from(ids);
+    if (list.length === 0) return;
+    setUncheckedAfterRefusal((current) => {
+      if (!list.some((id) => current.has(id))) return current;
+      const next = new Map(current);
+      list.forEach((id) => next.delete(id));
+      return next;
+    });
+  }, []);
+  // A different filter, sort or page shows other shifts, so the note about the old list goes away.
+  useEffect(() => {
+    setUncheckedAfterRefusal((current) => (current.size === 0 ? current : new Map()));
+  }, [groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor]);
   const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
   const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
   const [knownShiftLabels, setKnownShiftLabels] = useState<Map<string, string>>(() => new Map());
@@ -479,7 +494,16 @@ function TimekeepingShiftReviewContent({
       // eligible, and any shift a refused bulk approval named.
       const refused = bulkRefusedRef.current;
       bulkRefusedRef.current = new Map();
-      if (refused.size > 0) setUncheckedAfterRefusal(refused);
+      // The note keeps only shifts still on this page and still waiting; one decided since is done.
+      const waitingIds = new Set(
+        shifts.filter((shift) => shift.current_review_status === 'pending').map((shift) => shift.id),
+      );
+      setUncheckedAfterRefusal((current) => {
+        const base = refused.size > 0 ? refused : current;
+        const next = new Map(Array.from(base).filter(([id]) => waitingIds.has(id)));
+        if (next.size === current.size && Array.from(next.keys()).every((id) => current.has(id))) return current;
+        return next;
+      });
       setSelectedIds((current) => {
         if (current.size === 0) return current;
         const next = new Set(
@@ -651,6 +675,7 @@ function TimekeepingShiftReviewContent({
 
   const openShiftDrawer = async (shiftId: string) => {
     const reqSeq = ++selectionSeqRef.current;
+    forgetUnchecked([shiftId]);
     if (selectedShiftIdRef.current !== shiftId) setSelectedShift(null);
     selectedShiftIdRef.current = shiftId;
     drawerReturnFocusRef.current = null;
@@ -763,6 +788,7 @@ function TimekeepingShiftReviewContent({
 
     approvingIdsRef.current.add(shift.id);
     setApprovingShiftIds(new Set(approvingIdsRef.current));
+    forgetUnchecked([shift.id]);
     setError('');
     setConflictMessage('');
     try {
@@ -874,6 +900,7 @@ function TimekeepingShiftReviewContent({
     reasonText: string,
     onConflict?: () => void,
   ): Promise<TimekeepingShiftReviewItem | null> => {
+    forgetUnchecked([targetShift.id]);
     if (corrExportRequired && !corrExportConfirmed) {
       setError(EXPORT_CONFIRM_MISSING);
       return null;
@@ -999,6 +1026,7 @@ function TimekeepingShiftReviewContent({
   const handleDecisionSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedShift) return;
+    forgetUnchecked([selectedShift.id]);
     if (refreshBlockedShiftId === selectedShift.id) return;
     if (staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id) return;
     if (staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id) return;
@@ -1363,7 +1391,7 @@ function TimekeepingShiftReviewContent({
       }));
   }, [selectedIds, workspace]);
 
-  // Checked shifts that Approve leaves out because they aren't waiting (already approved, or sent back).
+  // Checked shifts that Approve leaves out because they aren't waiting (approved, sent back or denied).
   const selectedNotApprovable = useMemo(() => {
     const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
     return shifts.filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift) && !isBulkApproveEligible(shift));
@@ -1372,16 +1400,10 @@ function TimekeepingShiftReviewContent({
     ? ''
     : selectedNotApprovable.every((shift) => shift.current_review_status === 'approved')
       ? `${selectedNotApprovable.length} already-approved ${selectedNotApprovable.length === 1 ? "shift won't" : "shifts won't"} be included in Approve.`
-      : `${selectedNotApprovable.length} ${selectedNotApprovable.length === 1 ? "shift isn't" : "shifts aren't"} waiting (already approved or sent back) and won't be included in Approve.`;
+      : `${selectedNotApprovable.length} ${selectedNotApprovable.length === 1 ? "shift isn't" : "shifts aren't"} waiting and won't be included in Approve. Approve only includes Waiting shifts.`;
 
   const toggleShiftSelected = (shiftId: string, checked: boolean) => {
-    if (checked && uncheckedAfterRefusal.has(shiftId)) {
-      setUncheckedAfterRefusal((current) => {
-        const next = new Map(current);
-        next.delete(shiftId);
-        return next;
-      });
-    }
+    if (checked) forgetUnchecked([shiftId]);
     setSelectedIds((current) => {
       const next = new Set(current);
       if (checked) next.add(shiftId);
@@ -1840,11 +1862,11 @@ function TimekeepingShiftReviewContent({
                       && approvableVisibleShifts.every((shift) => selectedIds.has(shift.id))
                     }
                     disabled={approvableVisibleShifts.length === 0}
-                    onChange={(e) =>
-                      setSelectedIds(
-                        e.target.checked ? new Set(approvableVisibleShifts.map((shift) => shift.id)) : new Set(),
-                      )
-                    }
+                    onChange={(e) => {
+                      const ids = approvableVisibleShifts.map((shift) => shift.id);
+                      if (e.target.checked) forgetUnchecked(ids);
+                      setSelectedIds(e.target.checked ? new Set(ids) : new Set());
+                    }}
                   />
                   <span className="font-medium tabular-nums">{selectedBulkItems.length} selected</span>
                 </label>
@@ -2322,6 +2344,8 @@ function TimekeepingShiftReviewContent({
           }}
           onRefreshList={() => {
             setBulkStatus(null);
+            // Another reviewer may have decided a refused shift, so the cutoff card recounts too.
+            refreshCutoff();
             void loadWorkspace({ preserveSelection: true });
           }}
           allOrNothing={workspace?.review_batches_available === true}
@@ -2329,6 +2353,7 @@ function TimekeepingShiftReviewContent({
             setBulkStatus(null);
             if (changed) {
               setSelectedIds(new Set());
+              setUncheckedAfterRefusal(new Map());
               refreshCutoff();
               setBatchesRefreshToken((token) => token + 1);
               void loadWorkspace({ preserveSelection: true });

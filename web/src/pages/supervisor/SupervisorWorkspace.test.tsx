@@ -354,4 +354,16 @@ describe('SupervisorWorkspace', () => {
     expect(screen.queryByRole('link', { name: 'Pay stubs' })).toBeNull();
     expect(supervisorStatementsApi.getHelp).not.toHaveBeenCalled();
   });
+  it('sends a saved Pay stubs link back to Review shifts where pay stub links are off, without a refused call', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Demo Bakery Co', demo: true, statements_available: false }],
+      employee_app_url: null,
+    });
+    vi.mocked(supervisorStatementsApi.getHelp).mockClear();
+    renderAt('/supervisor/pay-stubs');
+    expect(await screen.findByText('Review page for supervisor')).toBeTruthy();
+    expect(supervisorStatementsApi.getHelp).not.toHaveBeenCalled();
+    expect(supervisorStatementsApi.getWorker).not.toHaveBeenCalled();
+  });
 });

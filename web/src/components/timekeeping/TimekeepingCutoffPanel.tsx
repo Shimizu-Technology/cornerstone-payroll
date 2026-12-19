@@ -235,7 +235,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
               <p className="text-sm text-neutral-700">
                 {formatCutoffPeriod(cutoff.period)} {cutoff.state === 'locked' ? 'cutoff passed' : 'cutoff is'}{' '}
                 <span className="font-medium">{formatCutoffTime(cutoff.cutoff_at, cutoff.time_zone)}</span>{' '}
-                <span className="text-neutral-500">({timeZoneLabel(cutoff.time_zone)})</span>
+                <span className="text-neutral-500">({timeZoneLabel(cutoff.time_zone, cutoff.cutoff_at)})</span>
               </p>
             ) : (
               <p className="text-sm text-neutral-700">No open pay period has a cutoff yet. Check the pay schedule.</p>

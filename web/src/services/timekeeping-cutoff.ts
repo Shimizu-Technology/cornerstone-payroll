@@ -94,18 +94,28 @@ const NAMED_ZONES: Record<string, string> = {
   'Pacific/Saipan': 'Saipan time (ChST)',
 };
 
-/** A time zone people can read: "Guam time (ChST)", never the raw "Pacific/Guam" code. */
-export function timeZoneLabel(timeZone: string): string {
+/**
+ * A time zone people can read: "Guam time (ChST)", never the raw "Pacific/Guam" code. Given the
+ * time being shown, it names the zone as it is at that moment ("Eastern Daylight Time" on March 15,
+ * even if read in winter); with no time, it uses the zone's generic name ("Eastern Time").
+ */
+export function timeZoneLabel(timeZone: string, at?: string | Date): string {
   const named = NAMED_ZONES[timeZone];
   if (named) return named;
-  try {
-    const part = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'long' })
-      .formatToParts(new Date())
-      .find((item) => item.type === 'timeZoneName');
-    if (part?.value) return part.value;
-  } catch {
-    // An unknown zone falls through to a readable form of its code.
-  }
+  const when = at === undefined ? null : new Date(at);
+  const instant = when && !Number.isNaN(when.getTime()) ? when : null;
+  const zoneName = (style: 'long' | 'longGeneric', date: Date): string | undefined => {
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: style })
+        .formatToParts(date)
+        .find((item) => item.type === 'timeZoneName')?.value;
+    } catch {
+      return undefined;
+    }
+  };
+  const name = instant ? zoneName('long', instant) : zoneName('longGeneric', new Date());
+  if (name) return name;
+  // An unknown zone falls through to a readable form of its code.
   const city = timeZone.split('/').pop() ?? timeZone;
   return `${city.replace(/_/g, ' ')} time`;
 }
