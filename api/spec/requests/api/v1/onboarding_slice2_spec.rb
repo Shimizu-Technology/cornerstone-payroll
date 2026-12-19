@@ -242,6 +242,28 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
         expect(deliveries.size).to eq(1)
       end
 
+      it "checks access again under the lock, so access lost mid-request stops a quarantine and a release" do
+        review = signed_review_for(contractor, admin)
+        allow(W9Quarantine).to receive(:quarantine!).and_wrap_original do |original, **args, &block|
+          User.where(id: args[:actor].id).update_all(client_access_level: "viewer")
+          original.call(**args, &block)
+        end
+        post "/api/v1/client/w9_reviews/#{review.id}/quarantine", headers: headers(manager), as: :json
+        expect(response).to have_http_status(:forbidden)
+        expect(review.reload.status).to eq("pending")
+
+        allow(W9Quarantine).to receive(:quarantine!).and_call_original
+        in_company { W9Quarantine.quarantine!(review: review, actor: admin) }
+        allow(W9Quarantine).to receive(:release!).and_wrap_original do |original, **args, &block|
+          User.where(id: args[:actor].id).update_all(role: "accountant")
+          original.call(**args, &block)
+        end
+        post "/api/v1/admin/w9_reviews/#{review.id}/release_quarantine", params: { reason: "Owner confirmed the address" },
+          headers: headers(admin), as: :json
+        expect(response).to have_http_status(:forbidden)
+        expect(review.reload.status).to eq("quarantined")
+      end
+
       it "refuses a viewer and a manager whose company turned quarantine_w9 off" do
         review = signed_review_for(contractor, admin)
         ClientOperatingProfile.where(company_id: company.id).delete_all

@@ -578,6 +578,21 @@ RSpec.describe "Client manager form reviews", type: :request do
       expect(response.parsed_body.fetch("data").map { |upload| upload.fetch("can_download") }).to all(be(false))
     end
 
+    it "refuses the scan if the W-9 is quarantined while the file is being fetched" do
+      open_gates!
+      review = upload_paper_w9!
+      allow_any_instance_of(SignedFormUploadDownloadService).to receive(:fetch_verified_bytes!).and_wrap_original do |original|
+        result = original.call
+        TenantScope.with_company(company.id) { W9Quarantine.quarantine!(review: review, actor: admin) }
+        result
+      end
+
+      post scan_download_path(review), params: { reason: "Agency asked for a copy" }, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to include("code" => "w9_quarantined")
+      expect(AuditLog.where(action: "signed_form_upload#download")).to be_empty
+    end
+
     it "refuses the scan if the full-copy setting turns off while the file is being fetched" do
       open_gates!
       review = upload_paper_w9!

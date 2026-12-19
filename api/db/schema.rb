@@ -5315,8 +5315,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
     t.check_constraint "tax_quarter IS NULL OR tax_quarter >= 1 AND tax_quarter <= 4", name: "non_employee_checks_tax_quarter_check"
   end
 
-  create_table "operational_queue_probes", force: :cascade do |t|
-    t.integer "attempt_count", default: 0, null: false
   create_table "onboarding_form_requests", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
@@ -5358,6 +5356,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
     t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'closed'::character varying, 'cancelled'::character varying, 'superseded'::character varying]::text[])", name: "onboarding_form_requests_status_check"
   end
 
+  create_table "operational_queue_probes", force: :cascade do |t|
+    t.integer "attempt_count", default: 0, null: false
     t.datetime "completed_at"
     t.datetime "created_at", null: false
     t.integer "effect_count", default: 0, null: false
@@ -12336,9 +12336,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
   add_foreign_key "employee_w9_review_requests", "companies", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "employee_w9_submissions", column: ["employee_w9_submission_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_w9_review_requests_submission", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_w9_review_requests_employee", on_delete: :restrict
+  add_foreign_key "employee_w9_review_requests", "users", column: "quarantined_by_id", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "users", column: "reviewed_by_id", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "companies", on_delete: :restrict
-  add_foreign_key "employee_w9_review_requests", "users", column: "quarantined_by_id", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_w9_submissions_employee_account_link", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "employee_signed_form_uploads", column: ["signed_form_upload_id", "company_id", "employee_id", "upload_form_kind"], primary_key: ["id", "company_id", "employee_id", "form_kind"], name: "fk_w9_submissions_signed_form_upload", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "employee_tax_id_history", column: ["employee_id", "company_id", "w9_tin_key"], primary_key: ["employee_id", "company_id", "w9_tin_key"], name: "fk_w9_submissions_tin_version", on_delete: :restrict
@@ -12368,9 +12368,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
   add_foreign_key "employees", "departments"
   add_foreign_key "employees", "employees", column: "previous_employee_id"
   add_foreign_key "employees", "employees", column: "test_workspace_source_employee_id", on_delete: :restrict
+  add_foreign_key "employees", "users", column: "w9_intake_created_by_id", name: "fk_employees_w9_intake_created_by", on_delete: :restrict
   add_foreign_key "expense_artifacts", "expenses"
   add_foreign_key "expense_artifacts", "organizations"
-  add_foreign_key "employees", "users", column: "w9_intake_created_by_id", name: "fk_employees_w9_intake_created_by", on_delete: :restrict
   add_foreign_key "expense_artifacts", "users", column: "created_by_id"
   add_foreign_key "expense_payments", "expenses"
   add_foreign_key "expense_payments", "organizations"
@@ -12642,8 +12642,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
   add_foreign_key "non_employee_checks", "pay_periods"
   add_foreign_key "non_employee_checks", "users", column: "created_by_id"
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
-  add_foreign_key "organization_compliance_clearances", "organizations", on_delete: :restrict
-  add_foreign_key "organization_compliance_clearances", "users", column: "granted_by_id", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "companies", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_onboarding_form_requests_app_link", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "employee_w9_invites", column: ["employee_w9_invite_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_onboarding_form_requests_w9_invite", on_delete: :restrict
@@ -12651,6 +12649,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
   add_foreign_key "onboarding_form_requests", "onboarding_form_requests", column: ["superseded_by_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_requests_superseded_by", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "users", column: "closed_by_id", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "users", column: "requested_by_id", on_delete: :restrict
+  add_foreign_key "organization_compliance_clearances", "organizations", on_delete: :restrict
+  add_foreign_key "organization_compliance_clearances", "users", column: "granted_by_id", on_delete: :restrict
   add_foreign_key "organization_compliance_clearances", "users", column: "revoked_by_id", on_delete: :restrict
   add_foreign_key "organization_config_defaults", "organizations", on_delete: :restrict
   add_foreign_key "organization_config_defaults", "users", column: "changed_by_id", on_delete: :nullify
