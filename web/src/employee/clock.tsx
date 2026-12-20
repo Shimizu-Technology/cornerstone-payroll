@@ -1977,8 +1977,10 @@ function WorkCategorySwitcher({
     if (data && confirmingId !== null && confirmingId !== onlyOptionId) {
       setConfirmingId(null);
       setAttempt(null);
+      // "Tap Switch again" has no Switch left to tap. A refusal (no attempt kept) still needs reading.
+      if (attempt) setNotice(null);
     }
-  }, [data, confirmingId, onlyOptionId]);
+  }, [data, confirmingId, onlyOptionId, attempt]);
   useEffect(() => {
     if (confirming || !returnFocusRef.current) return;
     returnFocusRef.current = false;
@@ -2067,7 +2069,7 @@ function WorkCategorySwitcher({
         <SwitchWorkConfirm
           clock={data}
           timezone={data.activeShift?.timezone ?? data.timezone}
-          currentName={data.workCategory?.current?.name ?? null}
+          currentName={data.workCategory?.current?.name?.trim() || null}
           nextName={onlyOption.name}
           saving={saving}
           switchDisabled={disabled || saving || waiting}

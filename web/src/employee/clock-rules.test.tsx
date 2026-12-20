@@ -386,14 +386,14 @@ describe('switching work on the phone clock with one other job', () => {
   };
 
   /** The clock card with the switch mocked: `answers` are the POST's answers in order, the last one repeating. */
-  async function openSwitcher({ choices = workChoices, serverNow = '2026-12-07T10:00:00+10:00', answers = ['ok'] }: {
-    choices?: typeof workChoices; serverNow?: string; answers?: ('ok' | 'down' | 'locked')[];
+  async function openSwitcher({ choices = workChoices, serverNow = '2026-12-07T10:00:00+10:00', answers = ['ok'], currentName = 'Kitchen' }: {
+    choices?: typeof workChoices; serverNow?: string; answers?: ('ok' | 'down' | 'lost' | 'locked')[]; currentName?: string;
   } = {}) {
     signedIn();
     const bodies: Record<string, unknown>[] = [];
     let reads = 0;
     let switched = false;
-    const category = () => (switched ? { ...workCategory('2', 'Prep'), switches: [entry] } : workCategory('1', 'Kitchen'));
+    const category = () => (switched ? { ...workCategory('2', 'Prep'), switches: [entry] } : workCategory('1', currentName));
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,
       'GET /employee/clock': () => {
@@ -404,10 +404,13 @@ describe('switching work on the phone clock with one other job', () => {
           clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null, work_category: category(),
         });
       },
+      'POST /employee/clock/breaks/start': () => Response.json({ code: 'already_on_break', error: 'Already on a break' }, { status: 409 }),
       'POST /employee/clock/category_switches': ({ body }) => {
         const answer = answers[Math.min(bodies.length, answers.length - 1)];
         bodies.push(body ?? {});
-        if (answer === 'down') throw new TypeError('Failed to fetch');
+        // Saved on the server, but the answer never arrived.
+        if (answer === 'lost') switched = true;
+        if (answer === 'down' || answer === 'lost') throw new TypeError('Failed to fetch');
         if (answer === 'locked') return Response.json({ code: 'period_locked', error: 'Locked' }, { status: 409 });
         switched = true;
         return Response.json({ action: 'switch_work_category', switch: entry, work_category: category() }, { status: 201 });
@@ -486,6 +489,26 @@ describe('switching work on the phone clock with one other job', () => {
     await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
     await switcher.findByText('Switched to Prep.');
     expect(bodies[1].action_key).not.toBe(bodies[0].action_key);
+  });
+
+  it('drops the unconfirmed notice once a refresh shows the switch saved', async () => {
+    const { card, switcher } = await openSwitcher({ answers: ['lost'] });
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
+    await switcher.findByText(/Tap Switch again/);
+    // A refused break reads the clock again.
+    await userEvent.click(within(card).getByRole('button', { name: /^Rest break/ }));
+    expect(await within(card).findByText('Harbor Yard · Prep')).toBeTruthy();
+    expect(switcher.queryByRole('heading', { name: /^Switch to/ })).toBeNull();
+    expect(switcher.queryByText(/Tap Switch again/)).toBeNull();
+  });
+
+  it('names only the new job when the current job has a blank name', async () => {
+    const { switcher } = await openSwitcher({
+      choices: { ...workChoices, allowed_work_categories: [{ id: '2', name: 'Prep', code: 'PR' }] }, currentName: '   ',
+    });
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
+    expect(switcher.getByText('Prep starts at 10:00 AM ChST.')).toBeTruthy();
   });
 
   it('shows a refusal under the question', async () => {

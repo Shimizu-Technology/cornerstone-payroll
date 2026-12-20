@@ -272,6 +272,15 @@ describe('switch work mid-shift (AP-2)', () => {
       expect(body()).toBe('Front counter starts at 9:00 AM. You stay clocked in.');
     });
 
+    it('names only the new job when the current job has a blank name', async () => {
+      await boot(workingSession({
+        allowed_work_categories: TWO,
+        work_switch: { current_work_category: { id: '1', name: '   ' }, segment_started_at: '2026-12-07T07:00:00+10:00', min_segment_seconds: 60 },
+      }));
+      await openSwitch();
+      expect(body()).toBe('Front counter starts at 9:00 AM. You stay clocked in.');
+    });
+
     it('turns both buttons off while saving', async () => {
       await boot(workingSession({ allowed_work_categories: TWO }));
       await openSwitch();

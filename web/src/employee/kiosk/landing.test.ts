@@ -66,7 +66,7 @@ export const LANDING_MAP: LandingTransition[] = [
   { id: 'chainedForgotBreak→actions', from: 'breakCheck', to: 'worker', trigger: '[data-chained] [data-kiosk-answer="forgot_break_end"]', spot: 'Q:chained', allowed: [], owner: 'W3', guardCovered: SHORT_PHONE },
   // Switch work with one other job asks first; Switch and Cancel sit in band Q.
   { id: 'switchTo(one job)→confirm', from: 'worker', to: 'switchWork', trigger: '[data-kiosk-action="switchWork"]', spot: 'A', allowed: [] },
-  { id: 'cancel(switch)→actions', from: 'switchWork', to: 'worker', trigger: '[data-kiosk-answer="cancel"]', spot: 'Q', allowed: [] },
+  { id: 'cancel(switch)→actions', from: 'switchWork', to: 'worker', trigger: '[data-kiosk-answer="cancel"]', spot: 'Q', allowed: [], guardCovered: ['667x375+40%'] },
   { id: 'switch→switched', from: 'switchWork', to: 'switchWork', trigger: '[data-kiosk-answer="switch"]', spot: 'Q', allowed: [] },
   { id: 'moreJobs→page 2', from: 'worker', to: 'worker', trigger: '[data-kiosk-page="next"]', spot: 'A:pager-r', allowed: ['[data-kiosk-page="prev"]'] },
   // Direct 1-tap immediate saves: actions in band A or answers in band Q go straight to success (band B holds Undo / Done).

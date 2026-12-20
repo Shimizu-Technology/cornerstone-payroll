@@ -16,9 +16,10 @@ const SHORT_LANDSCAPE = '(min-width: 600px) and (orientation: landscape) and (ma
 /**
  * Switch work mid-shift (AP-2): the worker's other jobs as tiles in band Q, Back and Exit in
  * band B. With only one other job there is nothing to pick, so it asks "Switch to Prep?" with
- * Switch and Cancel in band Q instead (laid out like the short-shift check). The first minute after clock-in or the last switch, the choices wait with a countdown,
- * as on the phone ("You can switch in a moment"). A saved switch replaces them with the
- * confirmation and a single Done; the worker stays clocked in.
+ * Switch and Cancel side by side in band Q instead, and only Exit in band B. The first minute
+ * after clock-in or the last switch, the choices wait with a countdown, as on the phone ("You
+ * can switch in a moment"). A saved switch replaces them with the confirmation and a single
+ * Done; the worker stays clocked in.
  */
 export function SwitchWorkScreen({
   worker,
@@ -113,8 +114,9 @@ export function SwitchWorkScreen({
     const onlyChoice = choices[0];
     const cat = onlyChoice.name;
     const time = nowMs === null ? null : formatClock(nowMs, timeZone);
-    const body = current
-      ? time === null ? t('switch.confirm.bNoTime', { current: current.name, cat }) : t('switch.confirm.b', { current: current.name, time, cat })
+    const currentName = current?.name?.trim();
+    const body = currentName
+      ? time === null ? t('switch.confirm.bNoTime', { current: currentName, cat }) : t('switch.confirm.b', { current: currentName, time, cat })
       : time === null ? t('switch.confirm.bNoneNoTime', { cat }) : t('switch.confirm.bNone', { time, cat });
     // There is no list of jobs here, so "Tap the same job again" names the button instead.
     const confirmNotice: WorkerNotice | null = notice?.titleKey === 'notice.switchUnconfirmed.t'

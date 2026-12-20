@@ -89,7 +89,7 @@ const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
     'undo(meal go home)→actions', 'undo→actions',
   ],
   '667x375 +40%': [
-    'back(mealQuestion)→actions', 'continue→actions', 'continue→breakCheck', 'continue→lost clock-in',
+    'back(mealQuestion)→actions', 'cancel(switch)→actions', 'continue→actions', 'continue→breakCheck', 'continue→lost clock-in',
     'continue→shiftCheck', 'goBack(short)→actions', 'goHome(meal)→mealQuestion', 'stillHereYes→worker',
     'stillOnBreak→actions', 'stillWorking(long break)→chained check', 'stillWorking→actions',
     'undo(break start)→actions', 'undo(meal go home)→actions', 'undo→actions',
@@ -179,6 +179,7 @@ for (const vp of LANDING_VIEWPORTS) {
           const sentBefore = punches(state).length;
           await tapAt(page, tapPoint);
           await screenIs(page, t.to);
+          if (t.ready) await page.locator(t.ready).waitFor();
           // The fake clock is paused, so the destination is measured inside its lock and guard.
           const controls = await enabledControls(page);
           const allowed = await allowedKeys(page, t.allowed ?? []);

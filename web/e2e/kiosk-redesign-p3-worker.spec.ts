@@ -76,8 +76,13 @@ for (const size of SIZES) {
 
     test('with one other job, Switch to Prep asks first: Cancel goes back, Switch saves', async ({ page }) => {
       const errors = collectErrors(page);
-      const switches: string[] = [];
-      page.on('request', (request) => { if (request.url().includes('/category_switches')) switches.push(request.method()); });
+      // The mock answers Prep whatever it is sent, so the job posted is checked here.
+      const switches: { method: string; work_category_id: unknown }[] = [];
+      page.on('request', (request) => {
+        if (!request.url().includes('/category_switches')) return;
+        const body = request.postDataJSON() as { work_category_id?: unknown } | null;
+        switches.push({ method: request.method(), work_category_id: body?.work_category_id });
+      });
       await openKiosk(page, { worker: 'twoJobsEarly' });
       await signIn(page);
       await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
@@ -94,24 +99,9 @@ for (const size of SIZES) {
       await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
       await step(page, '[data-kiosk-answer="switch"]');
       await expect(page.locator('main h1')).toContainText("You're now working on Prep.");
-      expect(switches).toEqual(['POST']);
+      expect(switches).toEqual([{ method: 'POST', work_category_id: '41' }]);
       await switchShot(page, size.name, '02-two-jobs-switched');
       expect(errors).toEqual([]);
-    });
-
-    // The landing map's rule (4.22) for Cancel: nothing on the actions screen sits where it was tapped.
-    test('Cancel lands on nothing the actions screen can tap', async ({ page }) => {
-      await openKiosk(page, { worker: 'twoJobsEarly' });
-      await signIn(page);
-      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
-      await settle(page);
-      const cancel = await step(page, '[data-kiosk-answer="cancel"]', 'worker');
-      // Each button's hit area reaches 4 px past its box.
-      const under = await page.locator('.kiosk button:visible').evaluateAll((els, c) => els.filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.left - 4 < c.x + c.width && r.right + 4 > c.x && r.top - 4 < c.y + c.height && r.bottom + 4 > c.y;
-      }).map((el) => el.textContent), cancel);
-      expect(under).toEqual([]);
     });
 
     test('on the first-minute wait, the buttons stay put when it ends', async ({ page }) => {

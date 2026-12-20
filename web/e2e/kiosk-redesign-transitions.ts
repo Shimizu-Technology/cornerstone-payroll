@@ -29,6 +29,8 @@ export interface Transition {
   from: string;
   trigger: string;
   to: string;
+  /** What shows once `to` has arrived, when its name alone can't tell (a switch saves on the screen it was confirmed on). */
+  ready?: string;
   /** Controls the map allows under the tap on `to`. */
   allowed?: string[];
   /** A manager or offline step: idle's keypad may sit under the tap at every size, covered by the guard (4.22). */
@@ -101,7 +103,8 @@ export const TRANSITIONS: Transition[] = [
   { id: 'back(mealQuestion)→actions', worker: 'meal', reach: afterTap(act('endBreak')), from: 'mealQuestion', trigger: '[data-kiosk-back]', to: 'worker', taps: true },
   // ----- Switch work with one other job: the confirmation -----
   { id: 'switchTo(one job)→confirm', worker: 'twoJobsEarly', reach: signedIn, from: 'worker', trigger: act('switchWork'), to: 'switchWork', taps: true },
-  { id: 'switch→switched', worker: 'twoJobsEarly', reach: afterTap(act('switchWork')), from: 'switchWork', trigger: answer('switch'), to: 'switchWork' },
+  { id: 'cancel(switch)→actions', worker: 'twoJobsEarly', reach: afterTap(act('switchWork')), from: 'switchWork', trigger: answer('cancel'), to: 'worker', taps: true },
+  { id: 'switch→switched', worker: 'twoJobsEarly', reach: afterTap(act('switchWork')), from: 'switchWork', trigger: answer('switch'), to: 'switchWork', ready: '[data-kiosk-switched]' },
   // ----- Job pager -----
   { id: 'moreJobs→page 2', worker: 'out', reach: signedIn, from: 'worker', trigger: '[data-kiosk-page="next"]', to: 'worker', allowed: [PREV], taps: true },
   // ----- Immediate durable saves (Item 5) -----
