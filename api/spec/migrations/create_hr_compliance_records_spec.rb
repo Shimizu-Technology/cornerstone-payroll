@@ -6,7 +6,7 @@ require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_u
 require Rails.root.join("db/migrate/20261206220000_create_employee_signed_form_upload_scans")
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
-require Rails.root.join("db/migrate/20261219200000_add_onboarding_form_requests_and_w9_intake")
+require Rails.root.join("db/migrate/20261220130000_add_onboarding_form_requests_and_w9_intake")
 
 RSpec.describe CreateHrComplianceRecords do
   [ false, true ].each do |enforced|

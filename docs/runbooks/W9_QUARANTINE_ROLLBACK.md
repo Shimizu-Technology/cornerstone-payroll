@@ -23,7 +23,7 @@ While `hr.w9_digital` is off, the first, second and fourth answer 404, W-9 scans
 
 If the query below returns no rows, the rollback needs nothing more for quarantined W-9s.
 
-A deploy guard outside this repo also refuses to deploy a build without migration `20261219200000` while quarantined rows exist. It checks the target at the moment of the deploy. It doesn't stop a quarantine made later, or an older instance that is already running, so the rules here still apply.
+A deploy guard outside this repo also refuses to deploy a build without migration `20261220130000` while quarantined rows exist. It checks the target at the moment of the deploy. It doesn't stop a quarantine made later, or an older instance that is already running, so the rules here still apply.
 
 ## When this release first goes out
 
