@@ -6,6 +6,7 @@ require "pdf/reader"
 RSpec.describe "Digital W-9 API endpoints", type: :request do
   include W9SpecHelpers
   include EmployeeLinkHelpers
+  include OnboardingSlice2Helpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company) }
@@ -356,6 +357,59 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     post "/api/v1/employee/w9/sign", params: sign_params, headers: portal_headers, as: :json
     expect(response).to have_http_status(:conflict)
     expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_SSN)
+  end
+
+  it "refuses an app preview that cancelling the request or a quarantine couldn't clear" do
+    enable_portal_tax_forms!
+    ceremony = create_approved_w9_ceremony!
+    portal_user = create(:user, role: :portal_employee, company: company, organization: company.organization, clerk_id: "clerk_w9_cancel")
+    link = EmployeeAccountLink.create!(company: company, employee: contractor, user: portal_user, status: "active")
+    headers = bearer(portal_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Employee-Link-Id" => link.id.to_s)
+    entries = synthetic_w9_entries
+    preview = lambda do
+      post "/api/v1/employee/w9/preview", params: { w9: entries }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      response.parsed_body.fetch("data").slice("preview_token", "payload_sha256")
+        .merge(w9: entries, typed_name: "Casey Synthetic", ceremony_version_id: ceremony.id)
+    end
+    sign = ->(reviewed) { post "/api/v1/employee/w9/sign", params: reviewed, headers: headers, as: :json }
+    # What W9Routes leaves behind when another transaction holds the app link.
+    skipping_the_app_link = lambda do |change|
+      saved = link.reload.w9_signing_preview
+      expect(saved).to be_present
+      change.call
+      link.update_columns(w9_signing_preview: saved)
+    end
+    submissions = -> { TenantScope.with_company(company.id) { EmployeeW9Submission.where(employee: contractor).count } }
+    TenantScope.with_company(company.id) { enable_w9_digital!(company, admin) }
+    slice2_form_requests_on!(company, admin)
+    TenantScope.with_company(company.id) do
+      W9InviteService.create!(company: company, employee: contractor, actor: admin,
+        recipient_email: contractor.email, email_binding_confirmed: true)
+    end
+
+    reviewed = preview.call
+    TenantScope.with_company(company.id) do
+      request = OnboardingFormRequest.open_requests.sole
+      skipping_the_app_link.call(-> { OnboardingFormRequests.cancel!(request: request, actor: admin) })
+      expect(request.reload.status).to eq("cancelled")
+    end
+    sign.call(reviewed)
+    expect(response).to have_http_status(:conflict)
+    expect(submissions.call).to eq(0)
+
+    # Reviewing the form again works.
+    sign.call(preview.call)
+    expect(response).to have_http_status(:created)
+
+    reviewed = preview.call
+    TenantScope.with_company(company.id) do
+      review = EmployeeW9ReviewRequest.find_by!(employee: contractor, status: "pending")
+      skipping_the_app_link.call(-> { W9Quarantine.quarantine!(review: review, actor: admin) })
+    end
+    sign.call(reviewed)
+    expect(response).to have_http_status(:conflict)
+    expect(submissions.call).to eq(1)
   end
 
   it "closes the emailed link when the app signs, and ends an app preview when paper arrives" do

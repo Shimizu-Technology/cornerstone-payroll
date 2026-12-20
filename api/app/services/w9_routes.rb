@@ -33,7 +33,8 @@ module W9Routes
     # the link and then needs the company row this caller already has. A
     # skipped preview still can't sign, because W9SigningService ties each
     # preview to the newest W-9 and link it was made after and rechecks the
-    # worker. A reason that adds neither (cancelled) needs its own check.
+    # worker. A cancelled request or a quarantine adds neither, so the preview
+    # is tied to those too (W9SigningService#withdrawn_since).
     links = EmployeeAccountLink.where(company_id: employee.company_id, employee_id: employee.id)
       .where.not(w9_signing_preview: nil).order(:id).lock("FOR UPDATE SKIP LOCKED").to_a
     requests = OnboardingFormRequests::ROUTE_OUTCOMES.key?(reason) ? OnboardingFormRequests.lock_open_w9(employee) : []
