@@ -215,7 +215,9 @@ class EmployeeChangeRequest < ApplicationRecord
     end
 
     self.class.transaction do
-      Company.lock.find(company_id) if profile_address_origin?
+      # Company first, as in apply! and W9IntakeContractors::RequestW9First: the
+      # audit record's foreign key needs the company row after this row is locked.
+      Company.lock.find(company_id)
       lock!
       ensure_pending!
       actor = authorized_review_actor!(actor)
