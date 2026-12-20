@@ -193,7 +193,13 @@ describe('FormsTrackerPage', () => {
     await screen.findByText('Avery Synthetic');
 
     expect(screen.getByText(/If they don't complete one, their current withholding stays the same/)).toBeTruthy();
+    // After the change, the rows suggest Blake too, and the selection follows.
+    const after = tracker({ setting: { redo_all: true, redo_all_since: '2026-12-21T00:00:00Z' } });
+    after.rows = after.rows.map((item) => (item.employee_id === 2 ? { ...item, redo_needed: true, default_selected: true } : item));
+    api.get.mockResolvedValue({ data: after });
+    expect(screen.getByText('1 selected for a W-4 invite')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
     await waitFor(() => expect(api.updateSetting).toHaveBeenCalledWith(true));
+    expect(await screen.findByText('2 selected for a W-4 invite')).toBeTruthy();
   });
 });

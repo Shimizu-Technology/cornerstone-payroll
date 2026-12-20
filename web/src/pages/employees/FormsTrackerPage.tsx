@@ -202,7 +202,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
 
             {!viewOnly && (
               <RedoSetting tracker={tracker} canChange={Boolean(permissions?.can_change_setting)} api={api}
-                onChanged={(text) => { setNotice({ tone: 'success', text }); void load(); }}
+                onChanged={(text) => {
+                  setNotice({ tone: 'success', text });
+                  // The suggested selection follows the setting: pick it again from the fresh rows.
+                  seeded.current = false;
+                  void load();
+                }}
                 onError={(text) => setNotice({ tone: 'error', text })} />
             )}
 
