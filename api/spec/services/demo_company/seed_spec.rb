@@ -174,6 +174,79 @@ RSpec.describe DemoCompany::Seed do
     expect(PayrollItem.where(company: kitchen).group(:pay_period_id, :employee_id).count.values).to all(eq(1))
   end
 
+  describe "time seal ordering" do
+    def committed_runs = PayPeriod.where(company: [ kitchen, catering ], status: "committed").order(:company_id, :start_date).to_a
+
+    def release_blockers
+      committed_runs.filter_map do |period|
+        blocker = TenantScope.with_company(period.company_id) { PayrollSourceFreshness.release_blocker(period) }
+        "#{period.company.name} #{period.pay_date}: #{blocker}" if blocker
+      end
+    end
+
+    # A completed December shift, as a timekeeping walkthrough leaves behind.
+    def walkthrough_shift!(company, employee)
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil) unless
+          ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: employee)
+        work_date = Date.new(2026, 12, 15)
+        started = Time.find_zone!("Pacific/Guam").local(2026, 12, 15, 8)
+        TimekeepingShift.create!(company: company, clock_subject: subject, module_switch: activation, status: "completed",
+          entry_source: "manual_recovery", clocked_in_at: started, clocked_out_at: started + 8.hours,
+          clock_in_work_date: work_date, clock_out_work_date: work_date, workweek_started_on: work_date - work_date.wday,
+          timezone: "Pacific/Guam", worked_seconds: 8 * 3600)
+      end
+    end
+
+    it "gives every worker a clock subject before the first approval, so later clock records hold no committed run" do
+      seed!
+
+      seeded = Employee.where(company: [ kitchen, catering ])
+      expect(TimekeepingClockSubject.where(employee_id: seeded.select(:id)).count).to eq(seeded.count)
+      runs = committed_runs
+      expect(runs.size).to eq(16)
+      expect(runs.map { |period| PayrollSourceFreshness.applies?(period) }).to all(be(true))
+      expect(PayrollSourceSeal.where(pay_period_id: runs.map(&:id), stage: "commit").distinct.count(:pay_period_id)).to eq(16)
+      expect(release_blockers).to be_empty
+
+      walkthrough_shift!(kitchen, person(kitchen, "Employee", "01"))
+      walkthrough_shift!(kitchen, person(kitchen, "Employee", "02"))
+      expect(release_blockers).to be_empty
+
+      # Both break paths stay on the demo employers.
+      [ kitchen, catering ].each do |company|
+        expect(TimekeepingKioskSetting.find_by!(company_id: company.id).break_types).to eq(%w[paid_rest unpaid_meal])
+      end
+    end
+
+    it "never adds clock subjects beside runs an older seed committed without a time seal" do
+      allow_any_instance_of(described_class).to receive(:ensure_clock_subjects!).and_return(nil)
+      seed!
+      expect(TimekeepingClockSubject.where(company: [ kitchen, catering ])).to be_empty
+      expect(release_blockers).to be_empty
+
+      allow_any_instance_of(described_class).to receive(:ensure_clock_subjects!).and_call_original
+      seed!
+      expect(TimekeepingClockSubject.where(company: [ kitchen, catering ])).to be_empty
+      expect(release_blockers).to be_empty
+    end
+
+    it "restores both break types unless an operator saved a choice" do
+      seed!
+      kitchen_setting = TimekeepingKioskSetting.find_by!(company_id: kitchen.id)
+      catering_setting = TimekeepingKioskSetting.find_by!(company_id: catering.id)
+      # A lunch-only default on the Kitchen; an operator's lunch-only choice on Catering.
+      kitchen_setting.update_columns(break_types: %w[unpaid_meal])
+      catering_setting.update_columns(break_types: %w[unpaid_meal], updated_by_user_id: admin.id)
+
+      seed!
+      expect(kitchen_setting.reload.break_types).to eq(%w[paid_rest unpaid_meal])
+      expect(catering_setting.reload.break_types).to eq(%w[unpaid_meal])
+    end
+  end
+
   it "never reseeds a voided window" do
     seed!
     period = kitchen.pay_periods.order(:start_date).second
