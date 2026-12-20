@@ -55,7 +55,8 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     observation = EmployeeAppSwitch::ServiceAttestation::Observation.new(**{
       revision: "abc123", process_role: "employee_web", rls_guard_mode: "raise", rls_runtime_role_verified: true,
       rls_kill_switch_bypass: false, require_mfa: true, mfa_evidence_recorded: true, authorized_parties_valid: true,
-      dependencies_healthy: true, service_checks_passed: true, failed_checks: [], issued_at: Time.current, w4_drt_answer_recorded: false
+      dependencies_healthy: true, service_checks_passed: true, failed_checks: [], issued_at: Time.current, w4_drt_answer_recorded: false,
+      w4_agency_position_basis: nil
     }.merge(overrides))
     @ping = { configured: true, ok: true, observation: observation, attestation_error: nil }
   end
@@ -343,6 +344,7 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     before do
       allow(ENV).to receive(:[]).and_call_original
       allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(nil)
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::AGENCY_POSITION_REFERENCE_ENV).and_return(nil)
       turn_on_directly!(company, %w[employee_portal_enabled employee_portal.features.tax_forms])
     end
 
@@ -366,12 +368,43 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       switch!({ key => true })
       expect(blocked_checks).to eq([ "drt_answer" ])
 
-      observe!(w4_drt_answer_recorded: true)
+      observe!(w4_drt_answer_recorded: true, w4_agency_position_basis: :drt_answer)
       switch!({ key => true })
       expect(response).to have_http_status(:ok), response.body
       expect(EmployeeAppActivation.find_by!(company: company, part: key).checks).to include(
         { "key" => "counsel_text", "status" => "passed" }, { "key" => "drt_answer", "status" => "passed" })
       expect(EmployeeAppSwitch.effective_values(company).fetch(key)).to be(true)
+    end
+
+    it "opens on an in-house position only when both services have one, and never calls it DRT's answer" do
+      enable_w4_review!(company, org_admin)
+      W4CeremonyVersion.create!(company: company, version: "approved-12a", text: W4EmployeeSigning::DRAFT_TEXT,
+        status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic in-house approval")
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::AGENCY_POSITION_REFERENCE_ENV).and_return("synthetic position")
+      switch!({ key => true })
+      expect(blocked_checks).to eq([ "drt_answer" ])
+
+      observe!(w4_agency_position_basis: :in_house)
+      switch!({ key => true })
+      expect(response).to have_http_status(:ok), response.body
+      check = response.parsed_body.dig("data", "readiness", "w4_checks").find { |row| row.fetch("key") == "drt_answer" }
+      expect(check).to include("status" => "passed", "name" => "Guam DRT answer or in-house position",
+        "detail" => /\AIn-house position \(DRT not confirmed\)/)
+      expect(check.fetch("detail")).not_to include("reference to the Guam DRT answer")
+    end
+
+    it "fails closed, in both directions, when the two services have different bases" do
+      enable_w4_review!(company, org_admin)
+      [ [ "DRT answer", :in_house ], [ nil, :drt_answer ] ].each do |payroll_answer, employee_basis|
+        allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(payroll_answer)
+        allow(ENV).to receive(:[]).with(W4GoLiveGates::AGENCY_POSITION_REFERENCE_ENV).and_return("synthetic position")
+        observe!(w4_agency_position_basis: employee_basis)
+        check = EmployeeAppSwitch::Readiness.new(company: company).w4_checks.find { |row| row.key == "drt_answer" }
+        expect(check).to have_attributes(status: "failed", detail: /Payroll API and the employee API don't agree.*Both must carry the same setting/)
+        expect(check.detail).not_to include("on both APIs")
+        switch!({ key => true })
+        expect(blocked_checks).to include("drt_answer")
+      end
     end
 
     it "revokes self-service when Tax forms turns off and leaves it off when Tax forms comes back" do

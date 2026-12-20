@@ -214,7 +214,7 @@ class W9SigningService
 
     ceremony = resolve_ceremony!
     unless ceremony.usable_for_company?(@company)
-      raise GateBlocked.new("Electronic Form W-9 signing requires approved wording and Guam DRT confirmation.",
+      raise GateBlocked.new("Electronic Form W-9 signing needs approved signing wording and a recorded Guam DRT answer or in-house position. Paper Form W-9 still works.",
         code: "w9_ceremony_not_approved")
     end
     ceremony

@@ -687,6 +687,17 @@ module ModuleSwitch
       end
     end
 
+    # Recording the shared W-9 wording opens signing for every company with
+    # Digital W-9 on (CeremonyApproval::W9), so that list must hold still until
+    # the wording commits. Switch changes share this lock with one another;
+    # recording the wording takes it alone. Held to the end of the transaction.
+    def lock_w9_signing_wording!(shared: false)
+      function = shared ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock"
+      CompanyModuleSwitch.with_connection do |connection|
+        connection.execute("SELECT #{function}(hashtextextended('w9-signing-wording', 0))")
+      end
+    end
+
     def parse_catch_up_date(raw_date, now: Time.current)
       raise Invalid, "Enter a valid catch-up date" unless raw_date.to_s.match?(/\A\d{4}-\d{2}-\d{2}\z/)
 
@@ -829,6 +840,7 @@ module ModuleSwitch
         #   Organization (FOR SHARE)
         #   -> Company (FOR KEY SHARE)
         #   -> module-switch family advisory lock
+        #   -> W-9 signing wording lock (shared, Digital W-9 only)
         #   -> CompanyModuleSwitch (FOR UPDATE)
         OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock("FOR KEY SHARE").find(company.id)
@@ -839,6 +851,7 @@ module ModuleSwitch
         raise Invalid, "Modules stay off in practice copies" if locked_company.practice_copy?
 
         acquire_family_advisory_locks!([ [ locked_company.id, key ] ])
+        lock_w9_signing_wording!(shared: true) if key == W9Digital::KEY
 
         latest = history.order(id: :desc).lock.first
         # A real company's Phone clock row without go-live results is inert,

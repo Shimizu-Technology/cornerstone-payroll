@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_19_160100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -11579,10 +11579,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_160100) do
     t.datetime "drt_confirmed_at"
     t.string "drt_confirmation_reference"
     t.datetime "created_at", null: false
+    t.datetime "in_house_position_at"
+    t.string "in_house_position_reference"
     t.index ["id", "digest"], name: "index_w9_ceremony_versions_on_id_and_digest", unique: true
     t.index ["version"], name: "index_w9_ceremony_versions_on_version", unique: true
     t.check_constraint "digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_ceremony_digest_check"
     t.check_constraint "drt_confirmed_at IS NULL AND drt_confirmation_reference IS NULL OR drt_confirmed_at IS NOT NULL AND drt_confirmation_reference IS NOT NULL AND length(btrim(drt_confirmation_reference::text)) > 0", name: "w9_ceremony_drt_check"
+    t.check_constraint "in_house_position_at IS NULL AND in_house_position_reference IS NULL OR in_house_position_at IS NOT NULL AND in_house_position_reference IS NOT NULL AND length(btrim(in_house_position_reference::text)) > 0", name: "w9_ceremony_in_house_check"
     t.check_constraint "status::text = 'draft'::text AND approved_at IS NULL AND approval_reference IS NULL OR status::text = 'approved'::text AND approved_at IS NOT NULL AND approval_reference IS NOT NULL AND length(btrim(approval_reference::text)) > 0", name: "w9_ceremony_approval_check"
   end
 

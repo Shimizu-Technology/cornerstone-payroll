@@ -189,7 +189,7 @@ export function ContractorW9Section({
               </div>
               {overview.ceremony_gate_blocked ? (
                 <Alert tone="info">
-                  Electronic Form W-9 invites require counsel-approved ceremony wording and recorded Guam DRT confirmation before inviting real contractors. Paper W-9 uploads remain available when enabled.
+                  Electronic Form W-9 invites need approved signing wording and a recorded Guam DRT answer or in-house position. Paper W-9 uploads remain available when enabled.
                 </Alert>
               ) : (
                 <div className="space-y-3">
