@@ -76,6 +76,7 @@ module W9IntakeContractors
           assign_tin(employee, input[:tin_type], input[:tin])
         end
         employee.w9_intake_pending = false
+        employee.w9_engaged_at = Time.current
         employee.status = "active"
         Rails.logger.silence { employee.save! }
 

@@ -7,6 +7,8 @@
 #   row out of every pay, readiness and intake path: an inactive contractor at
 #   a zero rate, not waiting on a client request, not readiness-gated, with no
 #   intake exception. Only Engage clears it.
+# - employees.w9_engaged_at: when Engage did. The row is older than the
+#   engagement, so checklists count the hire from here, not from created_at.
 # - onboarding_form_requests: one row per W-9 (later W-4) request, company
 #   isolated, with same-company composite keys to the worker, the W-9 link and
 #   the app link. One open request per worker and form.
@@ -14,8 +16,8 @@
 #   quarantined (status, who and when, reason misdirected_recipient).
 #
 # New constraints on existing tables are added NOT VALID, then validated.
-# Rolling back refuses while a pre-engagement contractor, a request or a
-# quarantined review exists, because each would lose its meaning.
+# Rolling back refuses while a pre-engagement or engaged contractor, a request
+# or a quarantined review exists, because each would lose its meaning.
 class AddOnboardingFormRequestsAndW9Intake < ActiveRecord::Migration[8.1]
   TABLE = "onboarding_form_requests"
   FORM_KINDS = %w[w4 w9].freeze
@@ -30,6 +32,7 @@ class AddOnboardingFormRequestsAndW9Intake < ActiveRecord::Migration[8.1]
     add_column :employees, :w9_intake_pending, :boolean, null: false, default: false
     add_column :employees, :w9_intake_created_by_id, :bigint
     add_column :employees, :w9_intake_closed_at, :datetime
+    add_column :employees, :w9_engaged_at, :datetime
     add_foreign_key :employees, :users, column: :w9_intake_created_by_id, on_delete: :restrict,
       name: :fk_employees_w9_intake_created_by, validate: false
     validate_foreign_key :employees, name: :fk_employees_w9_intake_created_by
@@ -50,6 +53,10 @@ class AddOnboardingFormRequestsAndW9Intake < ActiveRecord::Migration[8.1]
         w9_intake_closed_at IS NULL OR w9_intake_pending = true
       ) NOT VALID;
       ALTER TABLE employees VALIDATE CONSTRAINT employees_w9_intake_closed_check;
+      ALTER TABLE employees ADD CONSTRAINT employees_w9_engaged_check CHECK (
+        w9_engaged_at IS NULL OR w9_intake_pending = false
+      ) NOT VALID;
+      ALTER TABLE employees VALIDATE CONSTRAINT employees_w9_engaged_check;
     SQL
 
     create_request_table
@@ -63,6 +70,8 @@ class AddOnboardingFormRequestsAndW9Intake < ActiveRecord::Migration[8.1]
       execute "SET LOCAL row_security = off"
       refuse_if!("SELECT EXISTS (SELECT 1 FROM employees WHERE w9_intake_pending)",
         "Pre-engagement contractors exist. Engage or keep them; roll back application code instead.")
+      refuse_if!("SELECT EXISTS (SELECT 1 FROM employees WHERE w9_engaged_at IS NOT NULL)",
+        "Contractors engaged after a W-9 request exist. Roll back application code instead.")
       refuse_if!("SELECT EXISTS (SELECT 1 FROM #{TABLE})",
         "Onboarding form requests exist. Roll back application code instead.")
       refuse_if!("SELECT EXISTS (SELECT 1 FROM employee_w9_review_requests WHERE status = 'quarantined')",
@@ -85,12 +94,14 @@ class AddOnboardingFormRequestsAndW9Intake < ActiveRecord::Migration[8.1]
     drop_table TABLE
 
     execute <<~SQL
+      ALTER TABLE employees DROP CONSTRAINT IF EXISTS employees_w9_engaged_check;
       ALTER TABLE employees DROP CONSTRAINT IF EXISTS employees_w9_intake_closed_check;
       ALTER TABLE employees DROP CONSTRAINT IF EXISTS employees_w9_intake_pending_check;
     SQL
     remove_index :employees, name: :idx_employees_w9_intake_pending
     remove_index :employees, name: :idx_employees_w9_intake_created_by
     remove_foreign_key :employees, name: :fk_employees_w9_intake_created_by
+    remove_column :employees, :w9_engaged_at
     remove_column :employees, :w9_intake_closed_at
     remove_column :employees, :w9_intake_created_by_id
     remove_column :employees, :w9_intake_pending

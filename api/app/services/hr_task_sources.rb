@@ -98,7 +98,7 @@ module HrTaskSources
     source_scopes(company_id).to_h do |type, scope|
       # Each seed transaction creates an anchor, including when all optional
       # items are omitted. Completed anchors still count as seeded.
-      scope = scope.where(created_at: range) if range
+      scope = scope.where(happened_at(scope).between(range)) if range
       [ type, scope.where.not(id: seeded_sources(company_id, type).select(:source_id)) ]
     end
   end
@@ -130,8 +130,8 @@ module HrTaskSources
     switches = CompanyModuleSwitch.arel_table
     scopes = key == KEY ? missing_sources(company_id) : HrComplianceTasks.missing_sources(company_id, key)
     scopes.values.sum do |scope|
-      created_at = scope.klass.arel_table[:created_at]
-      window = windows.where(switches[:turned_on_at].lteq(created_at).and(switches[:turned_off_at].gt(created_at)))
+      at = happened_at(scope)
+      window = windows.where(switches[:turned_on_at].lteq(at).and(switches[:turned_off_at].gt(at)))
       scope.where(window.arel.exists).count
     end
   end
@@ -141,7 +141,18 @@ module HrTaskSources
   end
 
   def in_window?(source, switch)
-    source.created_at >= cutoff(switch) && (!switch.turned_off_at || source.created_at < switch.turned_off_at)
+    at = source.is_a?(Employee) ? source.w9_engaged_at || source.created_at : source.created_at
+    at >= cutoff(switch) && (!switch.turned_off_at || at < switch.turned_off_at)
+  end
+
+  # When a source happened, in SQL; in_window? is the same rule in Ruby. A
+  # contractor added for a W-9 request is a hire from Engage, not from the day
+  # the row was made.
+  def happened_at(scope)
+    table = scope.klass.arel_table
+    return table[:created_at] unless scope.klass == Employee
+
+    Arel::Nodes::NamedFunction.new("COALESCE", [ table[:w9_engaged_at], table[:created_at] ])
   end
 
   def guam_midnight(date)

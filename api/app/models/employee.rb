@@ -723,7 +723,7 @@ class Employee < ApplicationRecord
     [ address_line1, address_line2, city_state_zip_line ].compact_blank.join("\n")
   end
 
-  W9_INTAKE_ATTRIBUTES = %w[w9_intake_pending w9_intake_created_by_id w9_intake_closed_at].freeze
+  W9_INTAKE_ATTRIBUTES = %w[w9_intake_pending w9_intake_created_by_id w9_intake_closed_at w9_engaged_at].freeze
 
   # Pre-engagement contractor fields appear in JSON only on such a row, so
   # every other employee response is unchanged while the onboarding gate is

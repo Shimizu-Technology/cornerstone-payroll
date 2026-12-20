@@ -21,6 +21,7 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
   end
 
   before { stub_w9_fingerprint_key! }
+  after { travel_back }
 
   def in_company(&block)
     TenantScope.with_company(company.id, &block)
@@ -301,6 +302,8 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
       in_company do
         expect(engaged).to have_attributes(w9_intake_pending: false, status: "active", pay_rate: 750,
           pay_frequency: "semimonthly", contractor_pay_type: "flat_fee", hire_date: PayrollBusinessClock.today)
+        expect(engaged.w9_engaged_at).to be_within(1.minute).of(Time.current)
+        expect(engaged.as_json.keys).not_to include("w9_engaged_at")
         expect(engaged.compensation_on(PayrollBusinessClock.today)).to have_attributes(pay_rate: 750, employment_type: "contractor")
         expect(engaged.employee_status_events.pluck(:event_type, :previous_status, :resulting_status))
           .to eq([ [ "reactivated", "inactive", "active" ] ])

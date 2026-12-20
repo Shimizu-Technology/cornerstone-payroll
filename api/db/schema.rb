@@ -3348,6 +3348,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
     t.boolean "w9_intake_pending", default: false, null: false
     t.bigint "w9_intake_created_by_id"
     t.datetime "w9_intake_closed_at"
+    t.datetime "w9_engaged_at"
     t.index "lower(btrim((email)::text, ' \t\n\v\f\r'::text))", name: "index_employees_on_lower_email", where: "(email IS NOT NULL)"
     t.index ["company_id", "id"], name: "idx_employees_readiness_gate_enforced", where: "(readiness_gate_enforced = true)"
     t.index ["company_id", "id"], name: "idx_employees_w9_intake_pending", where: "(w9_intake_pending = true)"
@@ -3369,6 +3370,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
     t.check_constraint "jsonb_typeof(configuration_review_items) = 'array'::text", name: "employees_configuration_review_items_array"
     t.check_constraint "payment_delivery_method IS NULL OR (payment_delivery_method::text = ANY (ARRAY['paper_check'::character varying::text, 'direct_deposit'::character varying::text]))", name: "employees_payment_delivery_method_check"
     t.check_constraint "portal_pending_approval = false OR status::text = 'inactive'::text", name: "employees_portal_pending_inactive_check"
+    t.check_constraint "w9_engaged_at IS NULL OR w9_intake_pending = false", name: "employees_w9_engaged_check"
     t.check_constraint "w9_intake_closed_at IS NULL OR w9_intake_pending = true", name: "employees_w9_intake_closed_check"
     t.check_constraint "w9_intake_pending = false OR employment_type::text = 'contractor'::text AND status::text = 'inactive'::text AND pay_rate = 0::numeric AND portal_pending_approval = false AND readiness_gate_enforced = false AND intake_exception = '{}'::jsonb", name: "employees_w9_intake_pending_check"
   end

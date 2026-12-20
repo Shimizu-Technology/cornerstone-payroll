@@ -37,6 +37,36 @@ RSpec.describe HrTaskSources do
     expect(EmployeeDocumentRequirement.where(employee: worker)).to be_empty
   end
 
+  it "counts a contractor added for a W-9 request from Engage, not from the day the row was made" do
+    travel_to(Time.utc(2026, 11, 30, 1)) do
+      attrs = { company: company, employment_type: "contractor", contractor_type: "individual" }
+      early = create(:employee, **attrs)
+      travel 1.minute
+      a = activate
+      travel 1.minute
+      early.update_columns(w9_engaged_at: Time.current)
+      gap = create(:employee, **attrs)
+      expect(described_class.in_window?(early.reload, a)).to be(true)
+      travel 1.minute
+      close(a)
+      travel 1.minute
+      gap.update_columns(w9_engaged_at: Time.current)
+
+      expect(described_class.in_window?(gap.reload, a.reload)).to be(false)
+      expect(described_class.missed_while_on(company.id)).to eq(1)
+      travel 1.minute
+      b = activate(a.id)
+      expect(described_class.missing_sources(company.id, described_class.cutoff(b)..Time.current)["employee_created"]).to be_empty
+      travel 1.minute
+      gap.update_columns(w9_engaged_at: Time.current)
+      travel 1.minute
+      RepairHrTasksJob.perform_now
+      expect(EmployeeHrTask.where(company: company).pluck(:employee_id)).to eq([ gap.id ])
+      expect { RepairHrTasksJob.perform_now }.not_to change(EmployeeHrTask, :count)
+      expect(described_class.preview(company.id, PayrollBusinessClock.today)).to eq(employees: 1, sources: 1)
+    end
+  end
+
   it "recovers only the current activation and never seeds a hire from the off gap by default" do
     travel_to(Time.utc(2026, 11, 30, 1)) do
       before = create(:employee, company: company, created_at: 1.minute.ago)
