@@ -12,8 +12,11 @@ module OnboardingForms
       EmployeeLinks.require_invitation_management!(actor, company)
       on = ActiveModel::Type::Boolean.new.cast(redo_all) == true
       ApplicationRecord.transaction do
-        setting = OnboardingFormSetting.lock.find_by(company_id: company.id) || OnboardingFormSetting.new(company: company)
-        next setting if setting.persisted? && setting.redo_all? == on
+        # Two first changes at once: one inserts, the other finds that row
+        # (the unique company_id index decides), then both lock it.
+        OnboardingFormSetting.create_or_find_by!(company_id: company.id)
+        setting = OnboardingFormSetting.lock.find_by!(company_id: company.id)
+        next setting if setting.redo_all? == on
 
         setting.update!(redo_all_since: (Time.current if on), updated_by: actor)
         AuditLog.record!(
