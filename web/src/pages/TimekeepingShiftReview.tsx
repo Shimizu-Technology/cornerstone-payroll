@@ -13,7 +13,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
 import { EXPORT_CONFIRM_MISSING, isExportAcknowledgementRequired } from '@/lib/work-line-corrections';
-import { ApiError } from '@/services/api';
+import { ApiError, getActiveCompanyId } from '@/services/api';
 import {
   initialRealBreakDrafts,
   previewLongBreakCorrection,
@@ -154,6 +154,32 @@ const FLAG_FILTER_OPTIONS: ReadonlyArray<{ value: ReviewQueueFlag; label: string
   { value: 'hours_alert', label: 'Hours alert' },
   { value: 'missing_category', label: 'Missing work category' },
 ];
+
+/** Finished and still waiting, as the server counts it. A shift still clocked in can't be approved yet. */
+const isWaitingShift = (shift: TimekeepingShiftReviewItem) =>
+  shift.status === 'completed' && shift.current_review_status === 'pending';
+const isOpenShift = (shift: TimekeepingShiftReviewItem) => shift.status === 'working' || shift.status === 'on_break';
+
+/**
+ * Moves one saved shift between the counts until the list reloads. The counts cover shifts a filter
+ * hides, so they can't be recounted from the list on screen.
+ */
+function moveShiftInSummary(
+  summary: TimekeepingReviewWorkspace['summary'],
+  previous: TimekeepingShiftReviewItem,
+  updated: TimekeepingShiftReviewItem,
+): TimekeepingReviewWorkspace['summary'] {
+  const moved = (count: number, belongs: (shift: TimekeepingShiftReviewItem) => boolean) =>
+    Math.max(0, count + Number(belongs(updated)) - Number(belongs(previous)));
+  return {
+    ...summary,
+    pending_count: moved(summary.pending_count, isWaitingShift),
+    ...(summary.open_count === undefined ? {} : { open_count: moved(summary.open_count, isOpenShift) }),
+    approved_count: moved(summary.approved_count, (shift) => shift.current_review_status === 'approved'),
+    denied_count: moved(summary.denied_count, (shift) => shift.current_review_status === 'denied'),
+    needs_correction_count: moved(summary.needs_correction_count, (shift) => shift.current_review_status === 'needs_correction'),
+  };
+}
 
 export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
   const inRouter = useInRouterContext();
@@ -766,17 +792,12 @@ function TimekeepingShiftReviewContent({
   const updateShiftInWorkspace = (updatedShift: TimekeepingShiftReviewItem) => {
     setWorkspace((current) => {
       if (!current) return current;
-      const nextShifts = current.shifts.map((item) => (item.id === updatedShift.id ? updatedShift : item));
+      const previousShift = current.shifts.find((item) => item.id === updatedShift.id);
+      if (!previousShift) return current;
       return {
         ...current,
-        shifts: nextShifts,
-        summary: {
-          ...current.summary,
-          pending_count: nextShifts.filter((s) => s.current_review_status === 'pending').length,
-          approved_count: nextShifts.filter((s) => s.current_review_status === 'approved').length,
-          denied_count: nextShifts.filter((s) => s.current_review_status === 'denied').length,
-          needs_correction_count: nextShifts.filter((s) => s.current_review_status === 'needs_correction').length,
-        },
+        shifts: current.shifts.map((item) => (item.id === updatedShift.id ? updatedShift : item)),
+        summary: moveShiftInSummary(current.summary, previousShift, updatedShift),
       };
     });
   };
@@ -1420,6 +1441,12 @@ function TimekeepingShiftReviewContent({
   // Everyone still clocked in, not just the first: the server's open count also covers other pages.
   const stillClockedInTotal = Math.max(stillClockedInShifts.length, workspace?.summary.open_count ?? 0);
 
+  // Requests go to the active company, so a list still showing the last company never says whether
+  // the new one uses cutoffs.
+  const activeCompanyId = getActiveCompanyId();
+  const cutoffCompanyMatches = workspace !== null
+    && (activeCompanyId === null || workspace.company_id === activeCompanyId);
+
   const statusChipCount = (value: ReviewStatusFilter): number | null => {
     if (!workspace) return null;
     switch (value) {
@@ -1590,7 +1617,7 @@ function TimekeepingShiftReviewContent({
       {cutoffApi && (
         <TimekeepingCutoffPanel
           cutoffApi={cutoffApi}
-          enabled={workspace === null ? false : workspace.cutoff_controls_enabled}
+          enabled={cutoffCompanyMatches ? workspace.cutoff_controls_enabled : false}
           refreshToken={cutoffRefreshToken}
         />
       )}

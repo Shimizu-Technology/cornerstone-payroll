@@ -483,6 +483,13 @@ module Timekeeping
 
       attach_kiosk_unsaved_actions!(company.id, page_candidates, serialized)
 
+      # The counts cover every shift loaded for the chosen dates, group and
+      # employee, so they are taken before the status, alert, overtime and
+      # hours-alert filters below narrow the list. The flags apply_flag_filter
+      # handles in SQL (stuck, auto-closed and the like) never load other shifts,
+      # so under those the counts cover the flagged shifts.
+      summary = workspace_summary(serialized, include_hours_alerts: clock_rules_view)
+
       if requested_status == "needs_review"
         serialized.select! { |row| %w[pending needs_correction].include?(row["current_review_status"]) }
       elsif requested_status && requested_status != "all"
@@ -509,22 +516,7 @@ module Timekeeping
             "status" => group.status
           }
         end,
-        "summary" => {
-          "total_shifts" => bounded_shifts.length,
-          # Waiting for review means a finished shift, as on Today and the cutoff.
-          # A shift still in progress can't be approved yet, so it counts apart.
-          "pending_count" => bounded_shifts.count { |r| r["status"] == "completed" && r["current_review_status"] == "pending" },
-          "open_count" => bounded_shifts.count { |r| %w[working on_break].include?(r["status"]) },
-          "approved_count" => bounded_shifts.count { |r| r["current_review_status"] == "approved" },
-          "denied_count" => bounded_shifts.count { |r| r["current_review_status"] == "denied" },
-          "needs_correction_count" => bounded_shifts.count { |r| r["current_review_status"] == "needs_correction" },
-          "exceptions_count" => bounded_shifts.count { |r| r["has_exceptions"] },
-          "overtime_flagged_count" => bounded_shifts.count { |r| r.dig("compensable_time", "overtime_flagged") },
-          "auto_closed_count" => bounded_shifts.count { |r| r["auto_closure"] },
-          "stuck_count" => bounded_shifts.count { |r| r["stuck"] },
-          "period_locked_count" => bounded_shifts.count { |r| r["period_lock"] },
-          **(clock_rules_view ? { "hours_alert_count" => bounded_shifts.count { |r| r.dig("hours_alert", "triggered") } } : {})
-        },
+        "summary" => summary,
         "filters" => { "flag" => flag, "sort" => sort },
         "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company),
         "review_batches_available" => review_batches_available?(company),
@@ -1983,6 +1975,25 @@ module Timekeeping
       end
 
       scope
+    end
+
+    def workspace_summary(rows, include_hours_alerts:)
+      {
+        "total_shifts" => rows.length,
+        # Waiting for review means a finished shift, as on Today and the cutoff.
+        # A shift still in progress can't be approved yet, so it counts apart.
+        "pending_count" => rows.count { |r| r["status"] == "completed" && r["current_review_status"] == "pending" },
+        "open_count" => rows.count { |r| %w[working on_break].include?(r["status"]) },
+        "approved_count" => rows.count { |r| r["current_review_status"] == "approved" },
+        "denied_count" => rows.count { |r| r["current_review_status"] == "denied" },
+        "needs_correction_count" => rows.count { |r| r["current_review_status"] == "needs_correction" },
+        "exceptions_count" => rows.count { |r| r["has_exceptions"] },
+        "overtime_flagged_count" => rows.count { |r| r.dig("compensable_time", "overtime_flagged") },
+        "auto_closed_count" => rows.count { |r| r["auto_closure"] },
+        "stuck_count" => rows.count { |r| r["stuck"] },
+        "period_locked_count" => rows.count { |r| r["period_lock"] },
+        **(include_hours_alerts ? { "hours_alert_count" => rows.count { |r| r.dig("hours_alert", "triggered") } } : {})
+      }
     end
 
     def apply_flag_filter(scope, flag, now)
@@ -4395,9 +4406,17 @@ module Timekeeping
       "correction" => "this shift was corrected",
       "exceptions" => "a meal waiver or attestation that covers this shift changed",
       "workweek_rules" => "the workweek, overtime rule, or this worker's pay setup changed",
-      "overtime" => "the week's overtime now crosses (or no longer crosses) the overtime line",
+      "overtime" => {
+        now: "the week's hours now cross the overtime line",
+        no_longer: "the week's hours no longer cross the overtime line",
+        # Neither then nor now: a time edit moved the shift into another workweek.
+        neither: "the workweek this shift counts in changed"
+      },
       "meal" => "the day's total hours crossed a meal-break line (5 hours, the 6-hour waiver limit, or the 8-hour daily alert)",
-      "split" => "the time between this shift and another shift on the same day now exceeds (or no longer exceeds) the 14-hour split-shift limit"
+      "split" => {
+        now: "the time between this shift and another shift on the same day now exceeds the 14-hour split-shift limit",
+        no_longer: "the time between this shift and another shift on the same day no longer exceeds the 14-hour split-shift limit"
+      }
     }.freeze
 
     def digest_of(value)
@@ -4496,7 +4515,7 @@ module Timekeeping
         if topic == "neighbors"
           "another shift on the same day or week that counts toward this shift changed"
         else
-          COMPONENT_CHANGE_TEXT[topic]
+          component_change_text(topic, decision: decision, snapshot: snapshot)
         end
       end
 
@@ -4513,6 +4532,21 @@ module Timekeeping
         "changes" => changes,
         "caused_by" => caused_by.uniq
       }
+    end
+
+    # Overtime and the split-shift span change in one direction or the other, so
+    # say which one applies to the shift as it is now.
+    def component_change_text(topic, decision:, snapshot:)
+      text = COMPONENT_CHANGE_TEXT[topic]
+      return text if text.is_a?(String)
+
+      if topic == "split"
+        text[snapshot.dig(:full_split, :split_shift_exceeds_14_hours) ? :now : :no_longer]
+      elsif snapshot.dig(:policy_facts, :overtime_flagged)
+        text[:now]
+      else
+        text[decision.metadata&.dig("overtime_flagged") == false ? :neither : :no_longer]
+      end
     end
 
     def reapproval_neighbor_label(shift_id, info, zone, accessible_shift_ids)

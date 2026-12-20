@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '@/services/api';
+import api, { ApiError } from '@/services/api';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import type { TimekeepingWorkforceExportsApi, WorkforceHoursPreview } from '@/services/timekeeping-workforce-exports';
@@ -4473,5 +4473,141 @@ describe('still clocked in banner (row 19)', () => {
     const names = await screen.findByTestId('still-clocked-in-names');
     expect(names.textContent).toContain('Ana Cruz, Ben Santos and Cal Reyes');
     expect(names.textContent).toContain('are still clocked in');
+  });
+});
+
+describe('counts beyond the filtered list (rows 65 and 66)', () => {
+  afterEach(() => cleanup());
+
+  it('moves one shift from Waiting to Approved after an approval, leaving clocked-in and hidden shifts in their counts', async () => {
+    const named = (id: string, name: string, overrides: Partial<TimekeepingShiftReviewItem> = {}) =>
+      buildCleanWaitingShift({ id, employee: { id: Number(id), full_name: name, status: 'active' }, ...overrides });
+    const ana = named('401', 'Ana Cruz');
+    // What the server sends under Waiting: 2 finished shifts and 3 people still on the clock, with
+    // the 5 approved shifts only in the counts.
+    const shifts = [
+      ana, named('402', 'Ben Santos'),
+      named('403', 'Cal Reyes', { status: 'working' }), named('404', 'Dee Flores', { status: 'working' }), named('405', 'Eli Perez', { status: 'on_break' }),
+    ];
+    const loaded: TimekeepingReviewWorkspace = {
+      ...buildWorkspace(shifts),
+      summary: { ...buildWorkspace(shifts).summary, total_shifts: 10, pending_count: 2, open_count: 3, approved_count: 5 },
+    };
+    const reviewsApi = {
+      // The reload after the approval never answers, so the counts on screen are the page's own.
+      getWorkspace: vi.fn().mockResolvedValue(loaded),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn().mockResolvedValue({
+        action: 'decide_shift', decision: { review_status: 'approved' }, shift: { ...ana, current_review_status: 'approved' },
+      }),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(
+      <MemoryRouter initialEntries={['/?status=pending']}>
+        <TimekeepingShiftReview audience="client" reviewsApi={reviewsApi} />
+      </MemoryRouter>,
+    );
+    const count = (chip: string) => within(screen.getByTestId('review-filter-chips')).getByRole('button', { name: new RegExp(`^${chip}`) }).textContent;
+    await screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
+    expect(reviewsApi.getWorkspace).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending' }));
+    expect([count('All'), count('Waiting'), count('Approved')]).toEqual(['All10', 'Waiting2', 'Approved5']);
+
+    const seen: (string | null)[] = [];
+    const observer = new MutationObserver(() => seen.push(count('Waiting')));
+    observer.observe(screen.getByTestId('review-filter-chips'), { subtree: true, childList: true, characterData: true });
+    reviewsApi.getWorkspace.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: "Approve Ana Cruz's shift" }));
+    await waitFor(() => expect(count('Approved')).toBe('Approved6'));
+    expect([count('All'), count('To do'), count('Waiting'), count('Denied')]).toEqual(['All10', 'To do1', 'Waiting1', 'Denied0']);
+    await act(async () => {});
+    observer.disconnect();
+    expect(new Set(seen)).toEqual(new Set(['Waiting1']));
+  });
+
+  it('keeps the counts when the saved shift is no longer in the list', async () => {
+    const shift = buildCleanWaitingShift();
+    const loaded = { ...buildWorkspace([shift]), summary: { ...buildWorkspace([shift]).summary, total_shifts: 6, approved_count: 5 } };
+    const reviewsApi = {
+      getWorkspace: vi.fn().mockResolvedValue(loaded),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn().mockResolvedValue({
+        action: 'decide_shift', decision: { review_status: 'approved' }, shift: { ...shift, id: '999', current_review_status: 'approved' },
+      }),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    render(<TimekeepingShiftReview audience="client" reviewsApi={reviewsApi} />);
+    const approve = await screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
+    reviewsApi.getWorkspace.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(approve);
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenCalledTimes(2));
+    const chips = screen.getByTestId('review-filter-chips').textContent;
+    expect(chips).toContain('Waiting1');
+    expect(chips).toContain('Approved5');
+  });
+});
+
+describe('no cutoff request while cutoff notices are off (row 68)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    api.setActiveCompanyId(null);
+  });
+
+  function reviewsFor(workspaces: Record<number, Promise<TimekeepingReviewWorkspace>>) {
+    return {
+      getWorkspace: vi.fn(() => workspaces[api.getActiveCompanyId() ?? 0]),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+  }
+  const workspaceFor = (companyId: number, cutoffOn: boolean) =>
+    ({ ...buildWorkspace([buildCleanWaitingShift()]), company_id: companyId, cutoff_controls_enabled: cutoffOn });
+
+  it('asks nothing for a company with notices off, even while the last company is still on screen', async () => {
+    let answerB: (value: TimekeepingReviewWorkspace) => void = () => {};
+    const reviewsApi = reviewsFor({
+      1: Promise.resolve(workspaceFor(1, true)),
+      2: new Promise((resolve) => { answerB = resolve; }),
+    });
+    const askedFor: (number | null)[] = [];
+    const cutoffApi = {
+      get: vi.fn(() => { askedFor.push(api.getActiveCompanyId()); return Promise.resolve({ enabled: false, can_manage: false, cutoff: null, notice: null }); }),
+      acknowledge: vi.fn(), change: vi.fn(),
+    };
+    api.setActiveCompanyId(1);
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} cutoffApi={cutoffApi} />);
+    await waitFor(() => expect(askedFor).toEqual([1]));
+
+    // Requests already go to company 2, while the page still holds company 1's shifts.
+    api.setActiveCompanyId(2);
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenCalledTimes(2));
+    expect(askedFor).toEqual([1]);
+
+    await act(async () => { answerB(workspaceFor(2, false)); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenCalledTimes(3));
+    expect(askedFor).toEqual([1]);
+  });
+
+  it('asks nothing on load, on Refresh, on the 30-second refresh or after leaving', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const reviewsApi = reviewsFor({ 2: Promise.resolve(workspaceFor(2, false)) });
+    const cutoffApi = { get: vi.fn(), acknowledge: vi.fn(), change: vi.fn() };
+    api.setActiveCompanyId(2);
+    const view = render(<TimekeepingShiftReview audience="supervisor" reviewsApi={reviewsApi} cutoffApi={cutoffApi} />);
+    await screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(reviewsApi.getWorkspace).toHaveBeenCalledTimes(2));
+    await screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+    expect(reviewsApi.getWorkspace.mock.calls.length).toBeGreaterThan(2);
+    view.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(cutoffApi.get).not.toHaveBeenCalled();
   });
 });
