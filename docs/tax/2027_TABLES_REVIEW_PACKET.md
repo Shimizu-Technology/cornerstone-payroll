@@ -19,7 +19,7 @@ The IRS posted the **final 2027 Publication 15-T** on **December 9, 2026** (IRS 
 
 The independent auditor (`audit_worksheet_1a_manifest.rb`, run in final mode, without `--allow-draft`) passed the final manifest against the final PDF. Its rule dataset SHA-256 is the same as the draft's (`e8e77ed2…`), which confirms that the rates, brackets, line 1g amounts and FICA figures are unchanged.
 
-The final **2027 Form W-4** is still a draft (IRS draft list, posted 12/10/2026). The current final link still serves the 2026 form. That affects electronic W-4 signing (PR #811), not the withholding tables.
+The final **2027 Form W-4** is also out: the IRS has served it at `https://www.irs.gov/pub/irs-pdf/fw4.pdf` since December 19, 2026 (Guam), "Created 12/17/26", Cat. No. 10220Q. Cornerstone already registers it (`api/app/services/w4_form_edition.rb`): paper entry from December 19, 2026, electronic signing from January 1, 2027. The W-4 affects employee forms, not the withholding tables.
 
 **Nothing has been marked verified or enabled.** 2027 payroll stays blocked until you sign off and we follow the activation runbook (PR #941).
 
@@ -197,7 +197,7 @@ In addition to the 11 examples above, we ran Cornerstone's Worksheet 1A engine a
 ### Related 2027 Inflation Parameters (IRS Rev. Proc. 2026-35 — Reference Only)
 
 - **Standard deductions:** $16,600 (Single / MFS), $33,200 (MFJ / QSS), $24,925 (Head of Household).
-- **Child tax credit (Form W-4 Step 3(a)):** **$2,300** per qualifying child (§3.05; awaiting final 2027 Form W-4 before electronic W-4 registration).
+- **Child tax credit (Form W-4 Step 3(a)):** **$2,300** per qualifying child (§3.05; matches the final 2027 Form W-4, which Cornerstone registers with $2,300 per child).
 - **Form 1099-NEC reporting threshold:** **$2,100** (§3.52; held pending Guam DRT applicability confirmation).
 
 ---
