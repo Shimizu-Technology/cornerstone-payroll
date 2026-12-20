@@ -61,7 +61,7 @@ function limitSkippedText(skipped: number, limit: number): string {
 }
 
 function unsealedSkippedText(skipped: number): string {
-  return `${skipped} ${skipped === 1 ? 'worker is' : 'workers are'} new to time tracking and didn’t get a PIN: this company has earlier payroll that time tracking can’t start with yet. See Phone clock in Modules for the list.`;
+  return `${skipped} ${skipped === 1 ? 'worker is' : 'workers are'} new to time tracking and didn’t get a PIN: this company has earlier payroll that time tracking can’t start with yet. Cornerstone staff can see the pay runs involved under Modules, Phone clock.`;
 }
 
 function skippedText(limitSkipped: number, unsealedSkipped: number, limit: number): string {
