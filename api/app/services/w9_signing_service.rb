@@ -237,7 +237,9 @@ class W9SigningService
           refusal = invite_refusal(now)
           yield @invite, now, @invite.otp_verified_at unless refusal
         else
-          raise MissingPortalAccess, "Contractor not found." if !@employee.contractor? || @employee.status == "terminated"
+          if !@employee.contractor? || @employee.status == "terminated" || @employee.w9_intake_closed?
+            raise MissingPortalAccess, "Contractor not found."
+          end
 
           locked_link, now, verified_at = lock_portal!
           yield locked_link, now, verified_at
@@ -280,7 +282,12 @@ class W9SigningService
     [ link, now, now - age.minutes ]
   end
 
+  # Uncached: the check under the lock must see what committed since the first.
   def preview_binding(built, ceremony, token)
+    EmployeeW9Submission.uncached { build_preview_binding(built, ceremony, token) }
+  end
+
+  def build_preview_binding(built, ceremony, token)
     {
       "token_digest" => EmployeeW9Invite.digest_token(token),
       "session_digest" => @session_ref_sha256,
@@ -290,7 +297,18 @@ class W9SigningService
       # A W-9 received or a link sent since the review ends this preview.
       "after_submission_id" => EmployeeW9Submission.where(company_id: @company.id, employee_id: @employee.id).maximum(:id),
       "after_invite_id" => EmployeeW9Invite.where(company_id: @company.id, employee_id: @employee.id).maximum(:id)
-    }
+    }.merge(withdrawn_since)
+  end
+
+  # Cancelling a request or quarantining a W-9 ends earlier previews, even one
+  # W9Routes couldn't clear because its app link was locked. Counts, left out
+  # while zero, so a preview made before either exists keeps the same shape.
+  def withdrawn_since
+    worker = { company_id: @company.id, employee_id: @employee.id }
+    {
+      "after_cancelled_requests" => OnboardingFormRequest.w9.where(worker.merge(status: "cancelled")).count.nonzero?,
+      "after_quarantined_reviews" => EmployeeW9ReviewRequest.quarantined.where(worker).count.nonzero?
+    }.compact
   end
 
   def validate_preview!(saved, built, ceremony, now)

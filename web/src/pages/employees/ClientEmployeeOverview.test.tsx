@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { onboardingApi } from '@/services/onboarding-requests';
 import { ClientEmployeeOverview } from './ClientEmployeeOverview';
 
 const apiMocks = vi.hoisted(() => ({
@@ -74,6 +75,38 @@ describe('ClientEmployeeOverview', () => {
       : { data: { enabled: false, status: 'not_invited' } });
     return renderOverview();
   }
+
+  it('engages a pre-engagement contractor while digital W-9 is off, then refreshes the whole page', async () => {
+    const contractor = { ...dina, employment_type: 'contractor', contractor_type: 'individual', status: 'inactive', pay_rate: 0 };
+    let engaged = false;
+    companyState.activeCompany = { id: 1, w9_digital_enabled: false };
+    apiMocks.get.mockImplementation(async () => ({
+      data: engaged ? { ...contractor, status: 'active', pay_rate: 500 } : { ...contractor, w9_intake_pending: true },
+    }));
+    const permissions = { add_contractor: true, close_intake: true, cancel_request: true, request_w9_first: true, engage: true, quarantine: true };
+    const state = vi.spyOn(onboardingApi, 'state').mockImplementation(async () => ({ data: {
+      permissions, open_request: null, quarantined_at: null,
+      w9_intake: engaged ? null : { pending: true as const, closed_at: null, w9_applied: false },
+    } }));
+    const engage = vi.spyOn(onboardingApi, 'engage').mockImplementation(async () => { engaged = true; return { data: {} as never }; });
+    renderOverview();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Engage' }));
+    for (const [label, value] of [
+      ['Amount per pay period', '500'], ['Taxpayer ID type', 'ssn'], ['Taxpayer ID', '900-55-1234'],
+      ["Why there's no applied W-9", 'Paper W-9 at the office'], ['Street address', '1 Fictional Way'],
+      ['City', 'Hagatna'], ['State', 'GU'], ['ZIP', '96910'],
+    ]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const appLoads = () => apiMocks.appGet.mock.calls.filter(([url]) => String(url).includes('employee_app')).length;
+    const before = appLoads();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Engage' }).at(-1)!);
+
+    await waitFor(() => expect(screen.queryByTestId('w9-intake-panel')).toBeNull());
+    expect(engage).toHaveBeenCalledWith(1, 'client', 2, expect.objectContaining({ tin: '900-55-1234', tin_type: 'ssn' }));
+    expect(await screen.findByText('$500.00 / period')).toBeTruthy();
+    await waitFor(() => expect(appLoads()).toBeGreaterThan(before));
+    state.mockRestore();
+  });
 
   it('preserves approval-first even if a rolled-back employee still has a readiness result', async () => {
     companyState.activeCompany = { id: 1, employee_lifecycle_mode: 'approval_first' };

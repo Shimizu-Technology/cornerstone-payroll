@@ -33,6 +33,7 @@ class W9PaperUploadService
   end
 
   def call!(&revalidate_write_access)
+    refuse_closed_intake!
     submission = nil
     review_request = nil
     upload = SignedFormUploadService.new(
@@ -55,9 +56,20 @@ class W9PaperUploadService
 
   private
 
+  # Close intake ends the W-9 request for good (onboarding spec v5 §4): like
+  # sending and signing, a paper W-9 can't reopen it. Checked before the file
+  # is stored, and again under the employee lock.
+  def refuse_closed_intake!
+    return unless @employee.w9_intake_closed?
+
+    raise SignedFormUploadService::Error.new("This W-9 request was closed. Add the contractor again to record a W-9.",
+      field: :employee_id, code: "w9_intake_closed")
+  end
+
   # Runs inside SignedFormUploadService's transaction, which already holds the
   # company and then the employee.
   def record_submission!(upload)
+    refuse_closed_intake!
     W9Routes.close_others!(employee: @employee, reason: "paper_received", actor: @actor)
     EmployeeW9ReviewRequest.where(company_id: @company.id, employee_id: @employee.id, status: "pending")
       .lock.find_each do |existing|

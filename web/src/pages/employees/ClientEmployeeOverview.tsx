@@ -8,6 +8,7 @@ import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockC
 import { clientEmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
+import { ContractorOnboardingSection } from '@/components/employees/ContractorOnboardingSection';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
@@ -106,6 +107,18 @@ export function ClientEmployeeOverview() {
   const payRate = employee.employment_type === 'salary' && employee.salary_type === 'variable'
     ? 'Set each pay period'
     : `${formatCurrency(Number(dates?.current_rate ?? employee.pay_rate) || 0)}${employee.employment_type === 'hourly' || (employee.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly') ? ' / hour' : employee.salary_type === 'per_period' || employee.employment_type === 'contractor' ? ' / period' : ' / year'}`;
+
+  // Engage also changes the app panel, returned items and tasks.
+  const reloadAfterOnboarding = () => {
+    setAppPanelVersion((version) => version + 1);
+    setLifecycleVersion((version) => version + 1);
+    void clientEmployeesApi.get(employeeId).then(
+      // The API leaves the intake fields out once engaged, so drop the old ones.
+      ({ data }) => setEmployee((previous) => previous?.id === data.id
+        ? { ...previous, w9_intake_pending: false, w9_intake_closed_at: null, ...data } : previous),
+      () => {},
+    );
+  };
 
   return (
     <div>
@@ -217,9 +230,14 @@ export function ClientEmployeeOverview() {
                     audience="client"
                     readOnly={viewOnly}
                     defaultEmail={employee.email}
+                    onEmployeeChanged={reloadAfterOnboarding}
                   />
                 </CardContent>
               </Card>
+            )}
+            {activeCompany?.w9_digital_enabled !== true && employee.w9_intake_pending && (
+              <ContractorOnboardingSection companyId={companyId} employeeId={employeeId} audience="client" readOnly={viewOnly}
+                onEmployeeChanged={reloadAfterOnboarding} />
             )}
             {activeCompany?.w4_summary_enabled === true && employee.employment_type !== 'contractor' && (
               <EmployeeW4SummaryPanel

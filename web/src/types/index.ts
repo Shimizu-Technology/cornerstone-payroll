@@ -602,6 +602,9 @@ export interface PayrollAdjustment {
 }
 
 export interface Employee {
+  /** Pre-engagement contractor waiting on a W-9 (onboarding slice 2); sent only while true. */
+  w9_intake_pending?: boolean;
+  w9_intake_closed_at?: string | null;
   readiness_gate_enforced?: boolean;
   readiness?: import('@/services/clientEmployeeLifecycle').EmployeeReadiness;
   lifecycle_edit_context?: import('@/services/clientEmployeeLifecycle').LifecycleEditContext | null;

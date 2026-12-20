@@ -90,6 +90,13 @@ production:
     queue: default
     schedule: every 15 minutes
 
+  # Sends notices that a W-9 was quarantined and are still owed
+  # (W9Notifications::QuarantinedNotice).
+  retry_w9_quarantined_notices:
+    class: SendW9QuarantinedNoticeJob
+    queue: default
+    schedule: every 15 minutes
+
   # Sends withdrawal confirmations for electronic-delivery consents that are
   # still pending or due a retry.
   retry_delivery_consent_withdrawal_confirmations:

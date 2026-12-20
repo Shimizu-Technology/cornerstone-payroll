@@ -46,6 +46,6 @@ RSpec.describe AddInHousePositionToW9CeremonyVersions, :ddl do
   end
 
   it "adds no table" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(322)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(323)
   end
 end

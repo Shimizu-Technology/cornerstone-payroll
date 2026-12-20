@@ -40,8 +40,10 @@ module EmployeeW9Actions
   def show
     ceremony = W9CeremonyVersion.ensure_draft!
     invites = EmployeeW9Invite.where(company_id: current_company_id, employee_id: @contractor.id).recent_first.limit(5)
+    quarantined = EmployeeW9ReviewRequest.quarantined.where(company_id: current_company_id, employee_id: @contractor.id)
     submissions = EmployeeW9Submission
       .where(company_id: current_company_id, employee_id: @contractor.id)
+      .where.not(id: quarantined.select(:employee_w9_submission_id))
       .includes(:review_request, :signed_form_upload)
       .recent_first
       .limit(10)
@@ -55,7 +57,7 @@ module EmployeeW9Actions
 
     skip_default_audit_log!
     render json: {
-      data: {
+      data: onboarding_w9_details.merge(
         employee_id: @contractor.id,
         w9_on_file: @contractor.w9_on_file?,
         recipient_email_default: @contractor.email,
@@ -65,12 +67,12 @@ module EmployeeW9Actions
         paper_uploads_enabled: uploads_enabled,
         can_invite: !read_only && ceremony.usable_for_company?(current_company) && blocked_invite.nil?,
         ceremony_gate_blocked: !ceremony.usable_for_company?(current_company),
-        can_upload_paper: !read_only && uploads_enabled,
+        can_upload_paper: !read_only && uploads_enabled && !@contractor.w9_intake_closed?,
         can_download_paper: can_download_paper_scan?,
         paper_retention_notice: SignedFormUploadActions::PAPER_RETENTION_NOTICE,
         invites: invites.map { |invite| serialize_invite(invite) },
         submissions: submissions.map { |sub| serialize_submission(sub) }
-      }
+      )
     }
   end
 
@@ -156,6 +158,15 @@ module EmployeeW9Actions
     return if @contractor.contractor?
 
     render json: { error: "Digital W-9 applies only to 1099 contractors." }, status: :unprocessable_entity
+  end
+
+  # Onboarding slice 2, only while the company's hr.form_requests gate is
+  # open, so the response is unchanged otherwise. A quarantined W-9 shows only
+  # that it reached the wrong person, and when.
+  def onboarding_w9_details
+    return {} unless OnboardingFormAccess.gate_open?(current_company)
+
+    { onboarding: W9IntakeContractors.onboarding_state(@contractor, actor: current_user) }
   end
 
   def serialize_invite(invite)

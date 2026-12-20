@@ -41,6 +41,27 @@ function buildOverview(overrides: Partial<ContractorW9Overview> = {}): Contracto
   };
 }
 
+it('keeps the newest overview when an earlier load answers last', async () => {
+  const answers: Array<(value: { data: ContractorW9Overview }) => void> = [];
+  vi.spyOn(contractorW9Api, 'get').mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+  const { rerender } = render(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></MemoryRouter>);
+  answers[0]({ data: buildOverview() });
+  await screen.findByText('Send digital W-9 request', { selector: 'h4' });
+
+  // The reload after sending is still waiting when a newer load starts.
+  vi.spyOn(contractorW9Api, 'sendInvite').mockResolvedValue({ data: { masked_email: 'c***@example.test', delivery_status: 'sent' } as never });
+  await userEvent.click(screen.getByRole('checkbox'));
+  await userEvent.click(screen.getByRole('button', { name: 'Send digital W-9 request' }));
+  await waitFor(() => expect(answers).toHaveLength(2));
+  rerender(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="client" /></MemoryRouter>);
+  await waitFor(() => expect(answers).toHaveLength(3));
+  answers[2]({ data: buildOverview({ recipient_email_default: 'newest@example.test' }) });
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Contractor email').value).toBe('newest@example.test'));
+  answers[1]({ data: buildOverview({ recipient_email_default: 'stale@example.test' }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.getByLabelText<HTMLInputElement>('Contractor email').value).toBe('newest@example.test');
+});
+
 function paperScan(id: number, uploadId: number): W9SubmissionSummary {
   return {
     id,

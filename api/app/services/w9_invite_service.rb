@@ -45,6 +45,7 @@ class W9InviteService
     token_digest = EmployeeW9Invite.digest_token(raw_token)
     now = Time.current
     invite = nil
+    request = nil
 
     EmployeeW9Invite.transaction do
       company = Company.lock.find(company.id)
@@ -53,6 +54,10 @@ class W9InviteService
       raise Error.new("Digital W-9 invites apply only to contractors.", field: :employee_id) unless employee.contractor?
       if employee.status == "terminated"
         raise Error.new("This contractor's record is terminated. Use a signed paper Form W-9 instead.", field: :employee_id)
+      end
+      if employee.w9_intake_closed?
+        raise Error.new("This W-9 request was closed. Add the contractor again to send a new one.", field: :employee_id,
+          code: "w9_intake_closed")
       end
       email = EmployeeLinks.normalized_email(employee.email)
       unless EmployeeLinks.email_format?(email) &&
@@ -106,10 +111,12 @@ class W9InviteService
             email_binding_confirmed: true
           }
         )
+        request = OnboardingFormRequests.record_w9_sent!(employee: employee, invite: invite, actor: actor, at: now)
       end
     end
 
     delivery_status = W9Notifications::InviteEmail.deliver_invite(invite: invite, token: raw_token)
+    OnboardingFormRequests.start_deadline!(request, delivery_status: delivery_status)
     CreateResult.new(invite: invite, raw_token: raw_token, delivery_status: delivery_status)
   end
 
@@ -255,6 +262,7 @@ class W9InviteService
 
     stale = if !employee.contractor? then "reclassified"
     elsif employee.status == "terminated" then "terminated"
+    elsif employee.w9_intake_closed? then "cancelled"
     elsif !EmployeeLinks.same_email?(invite.recipient_email, employee.email) then "email_changed"
     end
     return true unless stale

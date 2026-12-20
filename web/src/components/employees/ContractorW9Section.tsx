@@ -21,6 +21,7 @@ import {
   validateSignedFormFileClientSide,
 } from '@/services/signed-form-uploads';
 import { contractorW9Api, type ContractorW9Overview } from '@/services/w9-digital';
+import { W9IntakePanel } from './W9IntakePanel';
 
 interface ContractorW9SectionProps {
   companyId: number;
@@ -28,6 +29,8 @@ interface ContractorW9SectionProps {
   audience: 'staff' | 'client';
   readOnly?: boolean;
   defaultEmail?: string | null;
+  /** Called after Engage or Close intake, so the page can reload the worker. */
+  onEmployeeChanged?: () => void;
 }
 
 const msg = (err: unknown) => (err instanceof Error ? err.message : 'The request could not be completed.');
@@ -38,6 +41,7 @@ export function ContractorW9Section({
   audience,
   readOnly = false,
   defaultEmail,
+  onEmployeeChanged,
 }: ContractorW9SectionProps) {
   const scans = useScanDownload(audience, companyId);
   const [overview, setOverview] = useState<ContractorW9Overview>();
@@ -60,19 +64,23 @@ export function ContractorW9Section({
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  // Sending, uploading and Engage each reload. Only the newest load may write,
+  // so a slow earlier answer can't put back what has changed since.
+  const latestLoadRef = useRef(0);
   const load = useCallback((signal?: AbortSignal) => {
+    const requestId = ++latestLoadRef.current;
+    const stale = () => signal?.aborted || requestId !== latestLoadRef.current;
     setLoading(true);
     setLoadError('');
     return contractorW9Api.get(companyId, employeeId, audience, signal)
       .then(({ data }) => {
-        if (signal?.aborted) return;
-        setOverview(data);
+        if (!stale()) setOverview(data);
       })
       .catch((err: unknown) => {
-        if (!signal?.aborted) setLoadError(msg(err));
+        if (!stale()) setLoadError(msg(err));
       })
       .finally(() => {
-        if (!signal?.aborted) setLoading(false);
+        if (!stale()) setLoading(false);
       });
   }, [companyId, employeeId, audience]);
 
@@ -181,7 +189,20 @@ export function ContractorW9Section({
 
       {overview && (
         <div className="space-y-4">
-          {!readOnly && (
+          {overview.onboarding && (
+            <W9IntakePanel
+              companyId={companyId}
+              employeeId={employeeId}
+              audience={audience}
+              onboarding={overview.onboarding}
+              readOnly={readOnly}
+              onChanged={async () => {
+                await load();
+                onEmployeeChanged?.();
+              }}
+            />
+          )}
+          {!readOnly && !overview.onboarding?.w9_intake?.closed_at && (
             <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <Send className="h-4 w-4 text-primary-700" />

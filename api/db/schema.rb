@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -3063,14 +3063,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
     t.date "tin_follow_up_due_on"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.datetime "quarantined_at"
+    t.bigint "quarantined_by_id"
     t.index ["company_id", "status", "created_at"], name: "idx_w9_review_requests_company_status"
     t.index ["employee_id"], name: "idx_w9_review_requests_one_pending", unique: true, where: "((status)::text = 'pending'::text)"
     t.index ["employee_w9_submission_id"], name: "idx_w9_review_requests_once_per_submission", unique: true
     t.index ["id", "company_id"], name: "idx_w9_review_requests_tenant_key", unique: true
+    t.index ["quarantined_by_id"], name: "idx_w9_review_requests_quarantined_by", where: "(quarantined_by_id IS NOT NULL)"
     t.index ["reviewed_by_id"], name: "index_employee_w9_review_requests_on_reviewed_by_id"
+    t.check_constraint "(status::text = 'quarantined'::text) = (quarantined_at IS NOT NULL AND quarantined_by_id IS NOT NULL) AND (status::text <> 'quarantined'::text OR review_reason_code::text = 'misdirected_recipient'::text)", name: "w9_review_requests_quarantine_check"
     t.check_constraint "review_notes IS NULL OR char_length(review_notes) <= 500", name: "w9_review_requests_notes_length_check"
-    t.check_constraint "review_reason_code IS NULL OR (review_reason_code::text = ANY (ARRAY['tin_mismatch'::character varying::text, 'incomplete_or_illegible'::character varying::text, 'foreign_payee_w8_required'::character varying::text, 'identity_doubt'::character varying::text, 'payee_says_false'::character varying::text, 'other'::character varying::text]))", name: "w9_review_requests_reason_check"
-    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'applied'::character varying::text, 'applied_for_pending_tin'::character varying::text, 'rejected'::character varying::text, 'superseded'::character varying::text])", name: "w9_review_requests_status_check"
+    t.check_constraint "review_reason_code IS NULL OR (review_reason_code::text = ANY (ARRAY['tin_mismatch'::text, 'incomplete_or_illegible'::text, 'foreign_payee_w8_required'::text, 'identity_doubt'::text, 'payee_says_false'::text, 'other'::text, 'misdirected_recipient'::text]))", name: "w9_review_requests_reason_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::text, 'applied'::text, 'applied_for_pending_tin'::text, 'rejected'::text, 'superseded'::text, 'quarantined'::text])", name: "w9_review_requests_status_check"
   end
 
   create_table "employee_w9_submissions", force: :cascade do |t|
@@ -3341,8 +3345,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
     t.boolean "readiness_gate_enforced", default: false, null: false
     t.string "ssa_address_line1"
     t.string "ssa_address_line2"
+    t.boolean "w9_intake_pending", default: false, null: false
+    t.bigint "w9_intake_created_by_id"
+    t.datetime "w9_intake_closed_at"
+    t.datetime "w9_engaged_at"
     t.index "lower(btrim((email)::text, ' \t\n\v\f\r'::text))", name: "index_employees_on_lower_email", where: "(email IS NOT NULL)"
     t.index ["company_id", "id"], name: "idx_employees_readiness_gate_enforced", where: "(readiness_gate_enforced = true)"
+    t.index ["company_id", "id"], name: "idx_employees_w9_intake_pending", where: "(w9_intake_pending = true)"
     t.index ["company_id", "last_name", "first_name"], name: "index_employees_on_company_id_and_last_name_and_first_name"
     t.index ["company_id", "test_workspace_source_employee_id"], name: "idx_employees_training_source_unique", unique: true, where: "(test_workspace_source_employee_id IS NOT NULL)"
     t.index ["company_id"], name: "index_employees_on_company_id"
@@ -3354,12 +3363,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
     t.index ["previous_employee_id"], name: "index_employees_on_previous_employee_id", unique: true
     t.index ["status"], name: "index_employees_on_status"
     t.index ["test_workspace_source_employee_id"], name: "idx_employees_training_source", where: "(test_workspace_source_employee_id IS NOT NULL)"
+    t.index ["w9_intake_created_by_id"], name: "idx_employees_w9_intake_created_by", where: "(w9_intake_created_by_id IS NOT NULL)"
     t.check_constraint "configuration_review_status::text = ANY (ARRAY['complete'::character varying::text, 'needs_review'::character varying::text])", name: "employees_configuration_review_status_check"
     t.check_constraint "configuration_source IS NULL OR configuration_source::text = 'quickbooks_history'::text", name: "employees_configuration_source_check"
     t.check_constraint "contact_source IS NULL OR (contact_source::text = ANY (ARRAY['client'::character varying::text, 'staff'::character varying::text, 'employee'::character varying::text, 'import'::character varying::text]))", name: "employees_contact_source_check"
     t.check_constraint "jsonb_typeof(configuration_review_items) = 'array'::text", name: "employees_configuration_review_items_array"
     t.check_constraint "payment_delivery_method IS NULL OR (payment_delivery_method::text = ANY (ARRAY['paper_check'::character varying::text, 'direct_deposit'::character varying::text]))", name: "employees_payment_delivery_method_check"
     t.check_constraint "portal_pending_approval = false OR status::text = 'inactive'::text", name: "employees_portal_pending_inactive_check"
+    t.check_constraint "w9_engaged_at IS NULL OR w9_intake_pending = false", name: "employees_w9_engaged_check"
+    t.check_constraint "w9_intake_closed_at IS NULL OR w9_intake_pending = true", name: "employees_w9_intake_closed_check"
+    t.check_constraint "w9_intake_pending = false OR employment_type::text = 'contractor'::text AND status::text = 'inactive'::text AND pay_rate = 0::numeric AND portal_pending_approval = false AND readiness_gate_enforced = false AND intake_exception = '{}'::jsonb", name: "employees_w9_intake_pending_check"
   end
 
   create_table "expense_artifacts", force: :cascade do |t|
@@ -5302,6 +5315,47 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
     t.check_constraint "payment_period_type::text = ANY (ARRAY['none'::character varying::text, 'pay_period'::character varying::text, 'month'::character varying::text, 'quarter'::character varying::text, 'year'::character varying::text])", name: "non_employee_checks_payment_period_type_check"
     t.check_constraint "tax_month IS NULL OR tax_month >= 1 AND tax_month <= 12", name: "non_employee_checks_tax_month_check"
     t.check_constraint "tax_quarter IS NULL OR tax_quarter >= 1 AND tax_quarter <= 4", name: "non_employee_checks_tax_quarter_check"
+  end
+
+  create_table "onboarding_form_requests", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "form_kind", null: false
+    t.string "channel", null: false
+    t.bigint "employee_w9_invite_id"
+    t.bigint "employee_account_link_id"
+    t.bigint "requested_by_id", null: false
+    t.datetime "requested_at", null: false
+    t.date "due_on"
+    t.string "request_key", null: false
+    t.string "status", default: "open", null: false
+    t.string "close_reason"
+    t.string "cancel_reason"
+    t.bigint "superseded_by_id"
+    t.datetime "closed_at"
+    t.bigint "closed_by_id"
+    t.integer "reminder_count", default: 0, null: false
+    t.date "next_reminder_on"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["closed_by_id"], name: "idx_onboarding_form_requests_closed_by", where: "(closed_by_id IS NOT NULL)"
+    t.index ["company_id", "employee_id", "form_kind"], name: "idx_onboarding_form_requests_one_open", unique: true, where: "((status)::text = 'open'::text)"
+    t.index ["company_id", "request_key"], name: "idx_onboarding_form_requests_key", unique: true
+    t.index ["company_id", "status", "created_at"], name: "idx_onboarding_form_requests_company_status"
+    t.index ["employee_account_link_id"], name: "idx_onboarding_form_requests_app_link", where: "(employee_account_link_id IS NOT NULL)"
+    t.index ["employee_w9_invite_id"], name: "idx_onboarding_form_requests_w9_invite", where: "(employee_w9_invite_id IS NOT NULL)"
+    t.index ["id", "company_id"], name: "idx_onboarding_form_requests_tenant_key", unique: true
+    t.index ["requested_by_id"], name: "idx_onboarding_form_requests_requested_by"
+    t.check_constraint "(status::text = 'cancelled'::text) = (cancel_reason IS NOT NULL) AND (cancel_reason IS NULL OR (cancel_reason::text = ANY (ARRAY['sender_cancelled'::character varying, 'intake_closed'::character varying, 'deactivated'::character varying, 'terminated'::character varying, 'reclassified'::character varying]::text[])))", name: "onboarding_form_requests_cancel_reason_check"
+    t.check_constraint "(status::text = 'closed'::text) = (close_reason IS NOT NULL) AND (close_reason IS NULL OR (close_reason::text = ANY (ARRAY['signed'::character varying, 'paper_received'::character varying]::text[])))", name: "onboarding_form_requests_close_reason_check"
+    t.check_constraint "(status::text = 'open'::text) = (closed_at IS NULL)", name: "onboarding_form_requests_closed_at_check"
+    t.check_constraint "(status::text = 'superseded'::text) = (superseded_by_id IS NOT NULL) AND superseded_by_id IS DISTINCT FROM id", name: "onboarding_form_requests_superseded_check"
+    t.check_constraint "channel::text = ANY (ARRAY['w9_link'::character varying, 'app_email'::character varying, 'app_code'::character varying, 'paper'::character varying]::text[])", name: "onboarding_form_requests_channel_check"
+    t.check_constraint "char_length(request_key::text) >= 8 AND char_length(request_key::text) <= 100", name: "onboarding_form_requests_key_length_check"
+    t.check_constraint "form_kind::text = 'w9'::text AND (channel::text = ANY (ARRAY['w9_link'::character varying, 'paper'::character varying]::text[])) AND employee_account_link_id IS NULL OR form_kind::text = 'w4'::text AND (channel::text = ANY (ARRAY['app_email'::character varying, 'app_code'::character varying, 'paper'::character varying]::text[])) AND employee_w9_invite_id IS NULL", name: "onboarding_form_requests_kind_channel_check"
+    t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying]::text[])", name: "onboarding_form_requests_kind_check"
+    t.check_constraint "reminder_count >= 0", name: "onboarding_form_requests_reminder_count_check"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'closed'::character varying, 'cancelled'::character varying, 'superseded'::character varying]::text[])", name: "onboarding_form_requests_status_check"
   end
 
   create_table "operational_queue_probes", force: :cascade do |t|
@@ -12284,6 +12338,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
   add_foreign_key "employee_w9_review_requests", "companies", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "employee_w9_submissions", column: ["employee_w9_submission_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_w9_review_requests_submission", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_w9_review_requests_employee", on_delete: :restrict
+  add_foreign_key "employee_w9_review_requests", "users", column: "quarantined_by_id", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "users", column: "reviewed_by_id", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "companies", on_delete: :restrict
   add_foreign_key "employee_w9_submissions", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_w9_submissions_employee_account_link", on_delete: :restrict
@@ -12315,6 +12370,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
   add_foreign_key "employees", "departments"
   add_foreign_key "employees", "employees", column: "previous_employee_id"
   add_foreign_key "employees", "employees", column: "test_workspace_source_employee_id", on_delete: :restrict
+  add_foreign_key "employees", "users", column: "w9_intake_created_by_id", name: "fk_employees_w9_intake_created_by", on_delete: :restrict
   add_foreign_key "expense_artifacts", "expenses"
   add_foreign_key "expense_artifacts", "organizations"
   add_foreign_key "expense_artifacts", "users", column: "created_by_id"
@@ -12588,6 +12644,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_120000) do
   add_foreign_key "non_employee_checks", "pay_periods"
   add_foreign_key "non_employee_checks", "users", column: "created_by_id"
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
+  add_foreign_key "onboarding_form_requests", "companies", on_delete: :restrict
+  add_foreign_key "onboarding_form_requests", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_onboarding_form_requests_app_link", on_delete: :restrict
+  add_foreign_key "onboarding_form_requests", "employee_w9_invites", column: ["employee_w9_invite_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_onboarding_form_requests_w9_invite", on_delete: :restrict
+  add_foreign_key "onboarding_form_requests", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_requests_employee", on_delete: :restrict
+  add_foreign_key "onboarding_form_requests", "onboarding_form_requests", column: ["superseded_by_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_requests_superseded_by", on_delete: :restrict
+  add_foreign_key "onboarding_form_requests", "users", column: "closed_by_id", on_delete: :restrict
+  add_foreign_key "onboarding_form_requests", "users", column: "requested_by_id", on_delete: :restrict
   add_foreign_key "organization_compliance_clearances", "organizations", on_delete: :restrict
   add_foreign_key "organization_compliance_clearances", "users", column: "granted_by_id", on_delete: :restrict
   add_foreign_key "organization_compliance_clearances", "users", column: "revoked_by_id", on_delete: :restrict

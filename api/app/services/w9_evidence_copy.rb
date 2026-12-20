@@ -13,7 +13,10 @@ class W9EvidenceCopy
     @storage = storage
   end
 
+  QUARANTINED = "This Form W-9 reached the wrong person and can't be opened."
+
   def masked!
+    refuse_quarantined!
     authorize!(:payroll_operations)
     submission = load_submission!
     raise Unavailable, "For a paper Form W-9, download the uploaded signed original." if submission.paper_upload?
@@ -22,6 +25,8 @@ class W9EvidenceCopy
     unless bytes && Digest::SHA256.hexdigest(bytes) == submission.pdf_sha256
       raise Unavailable, "The signed Form W-9 copy could not be verified."
     end
+    # Again after the download: it can be quarantined while the file is fetched.
+    refuse_quarantined!
     audit!("masked_copy", submission)
     bytes
   rescue R2StorageService::DownloadError
@@ -29,9 +34,10 @@ class W9EvidenceCopy
   end
 
   def agency!(reason: nil)
+    refuse_quarantined!
     submission = review_request.submission
     EmployeeTaxIdHistory.with_audited_w9_agency_tin(review_request, actor: actor, reason: reason) do |verified_tin|
-      W9OfficialPdf.new(
+      bytes = W9OfficialPdf.new(
         form_revision: submission.form_revision,
         payload: submission.payload,
         signed_on: submission.received_on,
@@ -40,12 +46,24 @@ class W9EvidenceCopy
         requester: submission.requester_text,
         agency: { submission: submission, tin: verified_tin }
       ).generate
+      # Inside the audit's transaction, so a refused copy rolls its audit back.
+      refuse_quarantined!
+      bytes
     end
   end
 
   private
 
   attr_reader :review_request, :actor
+
+  # A quarantined W-9 is closed to every copy (onboarding spec v5 §8.4). Read
+  # fresh, so a quarantine committed mid-request still applies.
+  def refuse_quarantined!
+    status = EmployeeW9ReviewRequest.uncached do
+      EmployeeW9ReviewRequest.where(company_id: review_request.company_id, id: review_request.id).pick(:status)
+    end
+    raise AccessDenied, QUARANTINED if status == EmployeeW9ReviewRequest::QUARANTINED
+  end
 
   def load_submission!
     EmployeeW9Submission

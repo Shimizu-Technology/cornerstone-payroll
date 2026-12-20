@@ -154,6 +154,9 @@ module Api
         end
 
         def update
+          blocked = W9IntakeContractors.engage_only_fields(@employee, employee_params.to_h.keys,
+            extra: ClientEmployeeUpdateService::APPROVAL_FIELDS)
+          return render json: W9IntakeContractors.engage_first_payload(blocked), status: :unprocessable_entity if blocked.any?
           return unless ensure_scheduled_lifecycle_mode_attempted!
 
           result = with_employee_audit(action: "client_employees#update") do
@@ -691,6 +694,13 @@ module Api
 
         def apply_filters(scope)
           scope = scope.intake_incomplete if params[:intake_status] == "incomplete"
+          # Pre-engagement contractors (onboarding spec v5 §3.1) are hidden unless
+          # asked for: w9_intake=include shows them too, w9_intake=only shows just them.
+          scope = case params[:w9_intake].to_s
+          when "only" then scope.w9_intake
+          when "include" then scope
+          else scope.not_w9_intake
+          end
           scope = scope.where(department_id: params[:department_id]) if params[:department_id].present?
           scope = scope.where(status: params[:status]) if params[:status].present?
           scope = scope.where(employment_type: params[:employment_type]) if params[:employment_type].present?
