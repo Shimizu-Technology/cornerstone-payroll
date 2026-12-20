@@ -18,7 +18,7 @@ module OnboardingForms
     module_function
 
     def record!(employee:, actor:, form_kind:, reason:, request: nil)
-      Current.prevent_view_as_side_effects!
+      Guard.prevent_impersonated_writes!
       company = employee.company
       EmployeeLinks.require_invitation_management!(actor, company)
       form_kind = form_kind.to_s

@@ -12,10 +12,14 @@ module OnboardingFormTrackerActions
   include RecentVerification
 
   REQUEST_KEY = /\A[A-Za-z0-9-]{16,64}\z/
+  # Every action that writes, or previews a write. Refused under "Sign in as"
+  # and in a view-only support session.
+  WRITE_ACTIONS = %i[preview start_batch cancel_batch w4_invite paper_search update_settings].freeze
 
   included do
     before_action :disable_tracker_caching
     before_action :check_tracker_company
+    before_action :refuse_impersonated_session!, only: WRITE_ACTIONS
     before_action :require_batch_step_up!, only: :start_batch
 
     rescue_from ActiveRecord::RecordNotFound do
@@ -108,6 +112,17 @@ module OnboardingFormTrackerActions
     )
   end
 
+  def refuse_impersonated_session!
+    return unless impersonated?
+
+    message = Current.view_as_grant ? "Not available in a view-only support session." : OnboardingForms::Guard::IMPERSONATION_MESSAGE
+    render json: { code: "view_as_read_only", error: message }, status: :forbidden
+  end
+
+  def impersonated?
+    Current.impersonated_session?
+  end
+
   def disable_tracker_caching
     response.headers["Cache-Control"] = "private, no-store"
   end
@@ -127,7 +142,7 @@ module OnboardingFormTrackerActions
   end
 
   def can_send?
-    !viewer? && !Current.view_as_grant && EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
+    !viewer? && !impersonated? && EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
   end
 
   def tracker_payload(tracker, latest)
@@ -145,11 +160,11 @@ module OnboardingFormTrackerActions
       max_batch_size: OnboardingForms::Batch::MAX_SIZE,
       daily_remaining: OnboardingForms::Batch.daily_remaining(current_company),
       permissions: {
-        view_only: viewer? || Current.view_as_grant.present?,
+        view_only: viewer? || impersonated?,
         can_send: can_send?,
         can_record_search: can_send?,
         can_change_setting: can_send?,
-        can_print_codes: !Current.view_as_grant && EmployeeLinks.staff_management_allowed?(current_user, current_company),
+        can_print_codes: !impersonated? && EmployeeLinks.staff_management_allowed?(current_user, current_company),
         staff: staff?
       }
     }

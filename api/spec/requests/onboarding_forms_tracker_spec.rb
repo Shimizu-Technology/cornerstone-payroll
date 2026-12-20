@@ -55,6 +55,59 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
     allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
   end
 
+  describe "Sign in as" do
+    let(:act) { { act: { "sub" => "user_support_agent" } } }
+
+    def act_headers(actor)
+      headers(actor).merge(bearer(actor.clerk_id, **act))
+    end
+
+    it "shows the tracker read-only and refuses every write and preview, for staff and managers" do
+      employee = create(:employee, company: company, email: "sign.in.as@example.test")
+      batch = OnboardingFormBatch.create!(company: company, form_kind: "w4", request_key: SecureRandom.uuid, status: "running",
+        started_by: staff, started_by_staff: true, selected_count: 1, started_at: Time.current)
+
+      [ staff, manager ].each do |actor|
+        get base(actor), headers: act_headers(actor)
+        expect(response).to have_http_status(:ok)
+        expect(data["permissions"]).to include("view_only" => true, "can_send" => false, "can_record_search" => false,
+          "can_change_setting" => false)
+
+        requests = [
+          [ :post, "#{base(actor)}/preview", { employee_ids: [ employee.id ] } ],
+          [ :post, "#{base(actor)}/batches", { employee_ids: [ employee.id ], request_key: SecureRandom.uuid } ],
+          [ :post, "#{base(actor)}/batches/#{batch.id}/cancel", {} ],
+          [ :post, "#{base(actor)}/employees/#{employee.id}/w4_invite", {} ],
+          [ :post, "#{base(actor)}/employees/#{employee.id}/paper_search", { form_kind: "w4", reason: "Checked the cabinet" } ],
+          [ :put, "#{base(actor)}/settings", { redo_all: true } ]
+        ]
+        requests.each do |verb, path, params|
+          public_send(verb, path, headers: act_headers(actor), params: params, as: :json)
+          expect(response).to have_http_status(:forbidden), "#{verb} #{path} answered #{response.status}"
+          expect(response.parsed_body).to include("code" => "view_as_read_only")
+        end
+      end
+      expect(OnboardingFormSend.count).to eq(0)
+      expect(EmployeeFormSearch.count).to eq(0)
+      expect(batch.reload).to be_running
+      expect(OnboardingFormSetting.where(company: company)).not_to exist
+    end
+
+    it "is refused again inside the services" do
+      employee = create(:employee, company: company, email: "service.guard@example.test")
+      Current.set(clerk_impersonated: true) do
+        expect { OnboardingForms::W4Invite.call(employee: employee, actor: staff) }
+          .to raise_error(EmployeeLinks::Forbidden, /Exit Sign in as/)
+        expect { OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true) }
+          .to raise_error(EmployeeLinks::Forbidden)
+        expect { OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "Looked") }
+          .to raise_error(EmployeeLinks::Forbidden)
+        expect { OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ]) }
+          .to raise_error(EmployeeLinks::Forbidden)
+      end
+    end
+  end
+
   describe "viewing" do
     it "shows a client viewer names, form, status and due date only, and refuses every send (acceptance 11)" do
       employee = create(:employee, company: company, email: "viewer.case@example.test")

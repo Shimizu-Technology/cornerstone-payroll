@@ -35,6 +35,7 @@ module OnboardingForms
 
     # What a batch for these people would do, without sending anything.
     def preview(company:, actor:, employee_ids:, tracker: Tracker.new(company))
+      Guard.prevent_impersonated_writes!
       EmployeeLinks.require_invitation_management!(actor, company)
       ids = normalize_ids!(employee_ids)
       recipients = []
@@ -59,7 +60,7 @@ module OnboardingForms
     end
 
     def start!(company:, actor:, employee_ids:, request_key:, request: nil)
-      Current.prevent_view_as_side_effects!
+      Guard.prevent_impersonated_writes!
       EmployeeLinks.require_invitation_management!(actor, company)
       ids = normalize_ids!(employee_ids)
       batch = nil
@@ -108,7 +109,7 @@ module OnboardingForms
 
     # Stops what hasn't gone out and revokes the open invites this batch sent.
     def cancel!(batch:, actor:, request: nil)
-      Current.prevent_view_as_side_effects!
+      Guard.prevent_impersonated_writes!
       company = batch.company
       EmployeeLinks.require_invitation_management!(actor, company)
       revoke = []

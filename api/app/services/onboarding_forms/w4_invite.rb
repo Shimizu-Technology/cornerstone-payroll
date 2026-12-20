@@ -31,7 +31,7 @@ module OnboardingForms
     end
 
     def call
-      Current.prevent_view_as_side_effects!
+      Guard.prevent_impersonated_writes!
       company = @employee.company
       EmployeeLinks.require_invitation_management!(@actor, company)
       row = tracker.row_for(@employee.id, form: "w4")

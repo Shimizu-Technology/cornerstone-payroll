@@ -8,7 +8,7 @@ module OnboardingForms
     module_function
 
     def update!(company:, actor:, redo_all:, request: nil)
-      Current.prevent_view_as_side_effects!
+      Guard.prevent_impersonated_writes!
       EmployeeLinks.require_invitation_management!(actor, company)
       on = ActiveModel::Type::Boolean.new.cast(redo_all) == true
       ApplicationRecord.transaction do
