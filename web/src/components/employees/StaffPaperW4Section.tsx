@@ -11,6 +11,7 @@ import { formatCurrency } from '@/lib/utils';
 import { formatW4FilingStatus, formatW4RunSummary } from '@/lib/w4-display';
 import {
   DEFAULT_W4_EDITIONS,
+  defaultW4EditionYear,
   w4PaperEntryApi,
   type StaffPaperW4Value,
   type W4EditionOption,
@@ -95,6 +96,25 @@ export function StaffPaperW4Section({
       : DEFAULT_EDITIONS;
   const selectedEdition = availableEditions.find((edition) => edition.year === value.w4_form_version)
     ?? availableEditions[availableEditions.length - 1];
+  const availableEditionYears = availableEditions.map((edition) => edition.year).join(',');
+  // Until someone picks an edition, keep the current Guam year's edition, including after the
+  // edition list arrives or the parent form resets its draft.
+  const [editionChosen, setEditionChosen] = useState(false);
+
+  useEffect(() => {
+    if (editionChosen) return;
+    const defaultYear = defaultW4EditionYear(availableEditions, guamToday);
+    onChange((current) => {
+      if (current.w4_corrects_election_id || current.w4_form_version === defaultYear) return current;
+      const followsEdition = current.withholding_exempt && current.exempt_tax_year === current.w4_form_version;
+      return {
+        ...current,
+        w4_form_version: defaultYear,
+        exempt_tax_year: followsEdition ? defaultYear : current.exempt_tax_year,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availableEditionYears, editionChosen, guamToday, value.w4_form_version]);
 
   const getFieldError = (field: string): string | undefined => errors[field]?.[0];
 
@@ -232,6 +252,7 @@ export function StaffPaperW4Section({
   };
 
   const handleEditionChange = (nextYear: number) => {
+    setEditionChosen(true);
     update({
       w4_form_version: nextYear,
       exempt_tax_year: value.withholding_exempt ? nextYear : null,
@@ -239,6 +260,7 @@ export function StaffPaperW4Section({
   };
 
   const startCorrection = (election: EmployeeW4Election) => {
+    setEditionChosen(true);
     const parsedRef = parseSourceReference(election.w4_source_reference);
     const editionYear = availableEditions.some((item) => item.year === election.w4_form_version)
       ? election.w4_form_version

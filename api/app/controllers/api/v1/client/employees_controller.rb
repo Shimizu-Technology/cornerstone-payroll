@@ -70,6 +70,11 @@ module Api
           if can_edit_compensation_timing?
             data["compensation_effective_dates"] = ClientCompensationEffectiveDatesSerializer.new(@employee).as_json
           end
+          if !current_user.client_viewer? && ModuleSwitch.on?(current_company, W4PaperEntryService::KEY)
+            # Clients submitting paper W-4s for review need the editions staff can accept today.
+            data["w4_digital_enabled"] = true
+            data["w4_editions"] = W4PaperEntryService.editions_payload
+          end
           if client_managed
             data["current_w4_election"] = client_w4_election(@employee)
             if current_user.client? && !current_user.client_viewer?

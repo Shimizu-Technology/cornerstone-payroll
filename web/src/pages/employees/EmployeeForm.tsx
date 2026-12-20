@@ -342,9 +342,11 @@ export function EmployeeForm() {
   const [w4ChangeReason, setW4ChangeReason] = useState('');
   const [payChangeTiming, setPayChangeTiming] = useState<PayChangeEffectiveDateValue>(emptyPayChangeEffectiveDate);
   const [w4ElectionReceived, setW4ElectionReceived] = useState(false);
-  const [staffPaperW4, setStaffPaperW4] = useState<StaffPaperW4Value>(() => initialStaffPaperW4Value());
+  const [staffPaperW4, setStaffPaperW4] = useState<StaffPaperW4Value>(() => initialStaffPaperW4Value(activeCompany?.w4_editions));
   const [staffPaperW4Timing, setStaffPaperW4Timing] = useState<W4TimingResponse | null>(null);
   const w4DigitalEnabled = activeCompany?.w4_digital_enabled === true || loadedEmployee?.w4_digital_enabled === true;
+  // New hires have no loaded employee; the company list carries the editions offered today.
+  const w4Editions = loadedEmployee?.w4_editions?.length ? loadedEmployee.w4_editions : activeCompany?.w4_editions;
   const clientPaperReview = isClient && w4DigitalEnabled && (!clientManaged || Boolean(lifecycleContext?.own_record));
   const [paperScan, setPaperScan] = useState<File | null>(null);
   const [paperScanLegible, setPaperScanLegible] = useState(false);
@@ -2723,7 +2725,7 @@ export function EmployeeForm() {
                   hireDate={form.hire_date}
                   currentW4={currentW4}
                   elections={loadedEmployee?.w4_elections || []}
-                  editions={loadedEmployee?.w4_editions}
+                  editions={w4Editions}
                   value={staffPaperW4}
                   onChange={setStaffPaperW4}
                   onTimingChange={setStaffPaperW4Timing}

@@ -1007,7 +1007,9 @@ class EmployeeW4SummaryBuilder
       pay_date = raw_pay_date.to_date
       year = pay_date.year
       other_registered_year = other_registered_years.include?(year)
-      zero_override = override_years.include?(year) && override.present? && override.to_d.zero?
+      # Overrides on later-year pay dates count only once the paycheck is on or before the as-of date.
+      zero_override = override_years.include?(year) && (year == 2026 || pay_date <= as_of_pay_date) &&
+        override.present? && override.to_d.zero?
       taxable_wages = fit_wages.nil? ? (gross_pay.to_d - non_taxable_pay.to_d) : fit_wages.to_d
       zero_fit = (year == 2026 || (other_registered_year && pay_date <= as_of_pay_date)) &&
         taxable_wages.positive? &&
@@ -1248,8 +1250,10 @@ class EmployeeW4SummaryBuilder
       end)
     end
 
-    # A newer year's signal can coexist with an older lapsed claim in the election history.
+    # A newer year's signal replaces an older claim only after that claim has lapsed. While the
+    # older claim is still awaiting renewal or overdue, it stays the item staff must act on.
     newer_signal = candidate && possible_exempt_signal[:detected] &&
+      candidate.dig(:exempt_claim, :renewal_status) == "lapsed" &&
       possible_exempt_signal[:year] != 2026 &&
       possible_exempt_signal[:year] > candidate.dig(:exempt_claim, :exempt_year) &&
       W4FormEdition.for(possible_exempt_signal[:year])

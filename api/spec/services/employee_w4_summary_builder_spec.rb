@@ -591,6 +591,35 @@ RSpec.describe EmployeeW4SummaryBuilder do
       expect(summary[:effective_election]).to include(source: "system_exempt_lapse")
       expect(summary[:elections].find { |row| row[:id] == prior.id }.dig(:exempt_claim, :renewal_status)).to eq("lapsed")
     end
+
+    it "keeps an overdue 2026 claim ahead of a 2027 zero-withholding paycheck until the claim lapses" do
+      prior = add_exempt_paper_election(year: 2026, effective_on: Date.new(2026, 2, 1))
+      pay_date = Date.new(2027, 2, 19)
+      add_zero_fit_paycheck(pay_date)
+
+      renewal = summary_at(pay_date).fetch(:exempt_renewal)
+      expect(renewal).to include(possible_exempt: false, status: "overdue", election_id: prior.id,
+        exempt_year: 2026, renewal_due_on: "2027-02-16")
+    end
+
+    it "keeps a 2026 claim awaiting renewal ahead of a future-dated 2027 zero override" do
+      prior = add_exempt_paper_election(year: 2026, effective_on: Date.new(2026, 2, 1))
+      as_of = Date.new(2027, 1, 8)
+      add_zero_fit_paycheck(as_of)
+      add_zero_fit_paycheck(Date.new(2027, 2, 26)).update!(withholding_tax_override: 0)
+
+      renewal = summary_at(as_of).fetch(:exempt_renewal)
+      expect(renewal).to include(possible_exempt: false, status: "renewal_required", election_id: prior.id,
+        exempt_year: 2026)
+    end
+
+    it "ignores a 2027 zero override dated after the as-of pay date" do
+      as_of = Date.new(2027, 1, 8)
+      add_zero_fit_paycheck(Date.new(2027, 2, 26)).update!(withholding_tax_override: 0)
+
+      expect(summary_at(as_of)[:exempt_renewal]).to include(possible_exempt: false, status: "none")
+      expect(summary_at(Date.new(2027, 2, 26))[:exempt_renewal]).to include(possible_exempt: true, exempt_year: 2027)
+    end
   end
 
   it "treats a December 15, 2026 signing on the 2027 form as a 2027 renewal and marks edition_after_signed_year as info" do
