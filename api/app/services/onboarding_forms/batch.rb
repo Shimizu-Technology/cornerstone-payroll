@@ -32,6 +32,7 @@ module OnboardingForms
     # request) but whose run stopped before recording the result: it isn't
     # sent again, so nobody gets a second email.
     UNCONFIRMED = "This email may have gone out, but it wasn't confirmed. If they didn't get it, send it again."
+    CANCELLED_UNCONFIRMED = "Batch cancelled. This email may have gone out, but it wasn't confirmed."
 
     module_function
 
@@ -136,6 +137,10 @@ module OnboardingForms
         queued = locked.sends.where(status: "queued").order(:id).lock.to_a
         OnboardingFormSend.where(id: queued.reject(&:employee_account_link_id).map(&:id))
           .update_all(status: "cancelled", message: "Batch cancelled", updated_at: now)
+        # An app user's email recorded but never confirmed (its run stopped):
+        # settled here, never revoked. Their app login stays.
+        OnboardingFormSend.where(id: queued.select { |send| send.employee_account_link_id && send.channel == "app_request" }.map(&:id))
+          .update_all(status: "cancelled", reason_code: "unconfirmed", message: CANCELLED_UNCONFIRMED, updated_at: now)
         # Every link this batch issued is owed a revoke, recorded in this
         # commit: a stop after it leaves the sweep to finish.
         owed = locked.sends.where(status: %w[queued sent failed], channel: %w[invite resend])

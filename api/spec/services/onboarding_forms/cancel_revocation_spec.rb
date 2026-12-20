@@ -128,6 +128,24 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(batch.reload.status).to eq("finished")
   end
 
+  it "settles an app user's unconfirmed email when the batch is cancelled, and keeps their login" do
+    link = make_app_user!
+    batch = start_batch
+    send = batch.sends.first
+    allow(OnboardingForms::W4RequestEmail).to receive(:deliver).and_raise(ProcessStopped)
+    expect { send_invite(send) }.to raise_error(ProcessStopped)
+    expect(send.reload).to have_attributes(status: "queued", channel: "app_request")
+    allow(EmployeeLinks::Close).to receive(:revoke!).and_call_original
+
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+    expect(send.reload).to have_attributes(status: "cancelled", reason_code: "unconfirmed",
+      message: OnboardingForms::Batch::CANCELLED_UNCONFIRMED, revoke_due_at: nil)
+    expect(link.reload).to be_active
+    expect(EmployeeLinks::Close).not_to have_received(:revoke!)
+    row = as_staff_in(company) { OnboardingForms::Tracker.new(company).row_for(employee.id, form: "w4") }
+    expect(row.open_request).to be_nil
+  end
+
   it "gives an app user's email one provider key per send" do
     make_app_user!
     send = start_batch.sends.first
