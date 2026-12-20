@@ -174,6 +174,18 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByRole('button', { name: /Review and send/ })).toBeNull();
   });
 
+  it('lets a manager ask a done worker for a new form when Ask everyone is on', async () => {
+    const data = tracker({ setting: { redo_all: true, redo_all_since: '2026-12-20T00:00:00Z' } });
+    data.rows = [row({ employee_id: 9, name: 'Devon Synthetic', status: 'signed_in_app', status_label: 'Signed in the app',
+      never_received: false, redo_needed: true, wording: 'redo_requested', default_selected: true })];
+    api.get.mockResolvedValue({ data });
+    renderPage();
+    await screen.findByText('Devon Synthetic');
+
+    expect(screen.getByRole('button', { name: 'Send W-4 invite' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
+  });
+
   it('turns on asking everyone for a new form', async () => {
     api.get.mockResolvedValue({ data: tracker() });
     api.updateSetting.mockResolvedValue({ data: { redo_all: true, redo_all_since: '2026-12-21T00:00:00Z' } });

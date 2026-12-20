@@ -37,6 +37,8 @@ module OnboardingForms
     W4_MISSING = %w[missing missing_no_paper_found missing_exempt_expired].freeze
     W9_MISSING = %w[missing_tin_on_file missing_no_tin out_of_date].freeze
     IMPORTED_SOURCES = %w[legacy_profile quickbooks_history].freeze
+    # The W-9 TIN types that match the profile's 1099 TIN type (an ITIN files as an SSN).
+    W9_TIN_TYPES = { "SSN" => %w[ssn itin], "EIN" => %w[ein] }.freeze
     NEXT_ACTIONS = {
       "keyed_scan_missing" => "Upload the scan",
       "on_file_elsewhere" => "Upload the paper, or mark Searched, not found",
@@ -110,14 +112,14 @@ module OnboardingForms
       election = employee.w4_election_on(today)
       search = latest_search(employee, "w4")
       status, due_on = w4_status(employee, election, search)
-      redo_needed = setting.redo_all? && !w4_received_since?(election, setting.redo_all_since)
+      redo_needed = setting.redo_all? && !w4_received_since?(employee, election, setting.redo_all_since)
       never = W4_MISSING.include?(status) && status != "missing_exempt_expired" && !w4_ever_received?(employee)
       send = last_send(employee)
       block = w4_send_block(employee, status)
       open_since = open_request_on(send)
       wording = if W4_MISSING.include?(status) then "please_complete"
       elsif status == "exempt_renew" then "exempt_renewal"
-      elsif setting.redo_all? then "redo_requested"
+      elsif redo_needed then "redo_requested"
       else "optional_update"
       end
       Row.new(
@@ -145,8 +147,7 @@ module OnboardingForms
 
       return [ "signed_in_app", nil ] if election.source == "employee_esigned"
 
-      scanned = scanned_election_ids(employee).include?(election.id) ||
-        (election.employee_change_request_id && scanned_request_ids(employee).include?(election.employee_change_request_id))
+      scanned = scanned?(employee, election)
       return [ "paper_on_file", nil ] if election.source == "paper" || (scanned && EmployeeW4Election::SIGNED_FORM_SOURCES.include?(election.source))
 
       status = if EmployeeW4Election::SIGNED_FORM_SOURCES.include?(election.source) && election.w4_signed_on.present?
@@ -168,14 +169,27 @@ module OnboardingForms
       employee.employee_w4_elections.any? do |election|
         election.source == "employee_esigned" || election.source == "paper" ||
           (EmployeeW4Election::SIGNED_FORM_SOURCES.include?(election.source) &&
-            (election.w4_signed_on.present? || scanned_election_ids(employee).include?(election.id)))
+            (election.w4_signed_on.present? || scanned?(employee, election)))
       end
     end
 
-    def w4_received_since?(election, since)
+    # The election in effect came from a form received since `since`: signed
+    # in the app or entered from paper since then, or a staff-keyed or
+    # employee_creation form whose scan was uploaded since then.
+    def w4_received_since?(employee, election, since)
       return false unless election && since
+      return election.created_at >= since if %w[employee_esigned paper].include?(election.source)
+      return false unless EmployeeW4Election::SIGNED_FORM_SOURCES.include?(election.source)
 
-      %w[employee_esigned paper].include?(election.source) && election.created_at >= since
+      (w4_uploads[employee.id] || []).any? do |_employee_id, election_id, request_id, created_at|
+        created_at >= since && (election_id == election.id ||
+          (request_id && request_id == election.employee_change_request_id))
+      end
+    end
+
+    def scanned?(employee, election)
+      scanned_election_ids(employee).include?(election.id) ||
+        (election.employee_change_request_id.present? && scanned_request_ids(employee).include?(election.employee_change_request_id))
     end
 
     def w4_send_block(employee, status)
@@ -200,6 +214,8 @@ module OnboardingForms
       paper = latest_w4_upload_at(employee)
       return "Paper received" if send&.sent_at && paper && paper >= send.sent_at
       return unless send
+      # Signed in the app since the request: it's done, nothing is open.
+      return if send.sent_at && signed_in_app_since?(employee, send.sent_at)
 
       date = send.sent_at || send.created_at
       day = date.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
@@ -217,6 +233,10 @@ module OnboardingForms
           "Sent #{day}#{send.email_status == 'sent' ? '' : " · #{send.email_status}" if send.email_status}"
         end
       end
+    end
+
+    def signed_in_app_since?(employee, time)
+      employee.employee_w4_elections.any? { |election| election.source == "employee_esigned" && election.created_at >= time }
     end
 
     # ---------- W-9 ----------
@@ -254,14 +274,21 @@ module OnboardingForms
       employee.form_1099_tin ? [ "missing_tin_on_file", nil ] : [ "missing_no_tin", nil ]
     end
 
-    # The profile's name or TIN changed after the W-9 was applied.
+    # The profile's payee name, TIN or TIN type changed after the W-9 was
+    # applied. The payee is the business name for a business contractor
+    # (Line 2 counts for a disregarded entity), otherwise the legal name.
     def w9_out_of_date?(employee, submission)
       tin = employee.form_1099_tin
       return true if tin.nil? || submission.tin_last4.to_s != tin[:digits].last(4)
-      return false if employee.business_contractor?
+      return true unless W9_TIN_TYPES.fetch(tin[:type]).include?(submission.tin_type)
 
       line1 = submission.payload["line1_name"]
-      line1.present? && W9ReviewIdentity.normalize(line1) != W9ReviewIdentity.normalize(employee.legal_name)
+      return false if line1.blank?
+
+      payee = (employee.business_contractor? && employee.business_name.presence) || employee.legal_name
+      names = [ line1 ]
+      names << submission.payload["line2_business_name"] if employee.business_contractor?
+      names.compact_blank.none? { |name| W9ReviewIdentity.normalize(name) == W9ReviewIdentity.normalize(payee) }
     end
 
     def w9_request_line(employee, pending)

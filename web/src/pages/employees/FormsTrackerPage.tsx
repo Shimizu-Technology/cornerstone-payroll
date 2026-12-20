@@ -37,8 +37,8 @@ type Filter = 'all' | 'w4' | 'w9' | 'missing' | 'elsewhere' | 'never' | 'redo' |
 const DONE = new Set(['signed_in_app', 'paper_on_file', 'signed_electronically', 'paper_w9_on_file']);
 const MISSING = new Set(['missing', 'missing_no_paper_found', 'missing_exempt_expired', 'missing_tin_on_file', 'missing_no_tin', 'out_of_date']);
 const SEARCHABLE: Record<'w4' | 'w9', Set<string>> = {
-  w4: new Set(['on_file_elsewhere', 'keyed_scan_missing']),
-  w9: new Set(['marked_on_file', 'missing_tin_on_file', 'missing_no_tin', 'out_of_date']),
+  w4: new Set(['on_file_elsewhere']),
+  w9: new Set(['missing_tin_on_file', 'missing_no_tin', 'out_of_date']),
 };
 const WORDING: Record<string, string> = {
   please_complete: 'Please complete',
@@ -366,7 +366,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canPrintCode
         )}
         {!viewOnly && (
           <div className="flex flex-wrap gap-2 pt-1">
-            {canSend && row.form === 'w4' && !row.send_block && !DONE.has(row.status) && (
+            {canSend && row.form === 'w4' && !row.send_block && (!DONE.has(row.status) || row.redo_needed) && (
               <Button size="sm" variant="secondary" onClick={onSend}>{row.open_request_on ? 'Send again' : 'Send W-4 invite'}</Button>
             )}
             {canSearch && SEARCHABLE[row.form].has(row.status) && (

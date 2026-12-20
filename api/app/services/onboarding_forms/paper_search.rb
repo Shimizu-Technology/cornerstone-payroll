@@ -11,8 +11,11 @@ module OnboardingForms
     class Refused < StandardError; end
 
     ALLOWED_STATUSES = {
-      "w4" => %w[on_file_elsewhere keyed_scan_missing],
-      "w9" => %w[marked_on_file missing_tin_on_file missing_no_tin out_of_date]
+      # Only where a search changes the status. A keyed W-4 with a signed date
+      # was received, and a W-9 ticked on file stays ticked: for those, upload
+      # the scan or untick the box on the employee page instead.
+      "w4" => %w[on_file_elsewhere],
+      "w9" => %w[missing_tin_on_file missing_no_tin out_of_date]
     }.freeze
 
     module_function

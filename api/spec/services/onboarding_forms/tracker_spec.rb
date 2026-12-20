@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe OnboardingForms::Tracker do
   include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company, name: "Example Bakery") }
   let(:staff) { create(:user, company: company, role: :admin) }
@@ -15,6 +16,19 @@ RSpec.describe OnboardingForms::Tracker do
         company: company, employee: employee, effective_on: effective_on, w4_signed_on: signed_on, source: source,
         reason: "Synthetic tracker fixture", **attributes
       )
+    )
+  end
+
+  def scan!(employee, election: nil, request: nil, at: Time.current)
+    bytes = "%PDF-1.4 synthetic scan #{SecureRandom.hex(4)}"
+    EmployeeSignedFormUpload.create!(
+      company: company, employee: employee, uploaded_by: staff, form_kind: "w4", employee_w4_election: election,
+      employee_change_request: request, received_on: at.to_date, form_year: 2026,
+      linked_to_legacy_source: election ? election.source.in?(EmployeeSignedFormUpload::LEGACY_PAPER_W4_SOURCES) : false,
+      legibility_confirmed_at: at, original_filename: "w4.pdf", content_type: "application/pdf", byte_size: bytes.bytesize,
+      sha256: Digest::SHA256.hexdigest(bytes),
+      storage_key: "signed_forms/company_#{company.id}/w4/2026/12/#{SecureRandom.uuid}.pdf", scan_status: "not_scanned",
+      created_at: at
     )
   end
 
@@ -171,6 +185,67 @@ RSpec.describe OnboardingForms::Tracker do
       create(:user, company: other, organization: other.organization, role: :super_admin, email: "platform@example.test")
       employee.update_columns(email: "platform@example.test")
       expect(row(employee).send_block).to eq("Address belongs to a staff member or manager")
+    end
+  end
+
+  describe "status accuracy" do
+    it "counts a staff-keyed form scanned after Ask everyone was turned on as the new form" do
+      election = elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      expect(row(employee)).to have_attributes(redo_needed: true, wording: "redo_requested")
+
+      scan!(employee, election: election, at: 1.minute.from_now)
+      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: false, wording: "optional_update",
+        default_selected: false)
+    end
+
+    it "uses the redo wording only for people who still need a new form" do
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      travel_to(1.minute.from_now) do
+        elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
+          effective_on: Date.new(2026, 12, 20))
+      end
+      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: false, wording: "optional_update")
+    end
+
+    it "closes the request line once the worker signs in the app after the request" do
+      send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee).request_line).to start_with("Sent")
+      # An app-signed election needs a full signing ceremony; the row only asks whether one exists since the send.
+      allow_any_instance_of(described_class).to receive(:signed_in_app_since?).with(employee, send.sent_at).and_return(true)
+      expect(row(employee).request_line).to be_nil
+      expect(send.reload.status).to eq("sent")
+    end
+
+    it "refuses Searched, not found where it wouldn't change the status" do
+      elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
+      expect(row(employee).status).to eq("keyed_scan_missing")
+      expect do
+        OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "Looked in the binder")
+      end.to raise_error(OnboardingForms::PaperSearch::Refused)
+
+      contractor = create(:employee, :contractor, company: company, email: "ticked@example.test", w9_on_file: true)
+      expect(row(contractor, form: "w9").status).to eq("marked_on_file")
+      expect do
+        OnboardingForms::PaperSearch.record!(employee: contractor, actor: staff, form_kind: "w9", reason: "Looked in the binder")
+      end.to raise_error(OnboardingForms::PaperSearch::Refused)
+    end
+
+    it "reads a business contractor's W-9 as out of date when the payee name or TIN type changed" do
+      contractor = create(:employee, :contractor, company: company, email: "biz@example.test")
+      allow(contractor).to receive_messages(business_contractor?: true, business_name: "Harbor Synthetic LLC",
+        form_1099_tin: { type: "EIN", digits: "123456789" })
+      tracker = described_class.new(company, today: today)
+      submission = ->(tin_type:, line1:, line2: nil) do
+        Struct.new(:tin_last4, :tin_type, :payload).new("6789", tin_type, { "line1_name" => line1, "line2_business_name" => line2 })
+      end
+
+      expect(tracker.send(:w9_out_of_date?, contractor, submission.call(tin_type: "ein", line1: "Harbor Synthetic LLC"))).to be(false)
+      expect(tracker.send(:w9_out_of_date?, contractor,
+        submission.call(tin_type: "ein", line1: "Owner Synthetic", line2: "Harbor Synthetic LLC"))).to be(false)
+      expect(tracker.send(:w9_out_of_date?, contractor, submission.call(tin_type: "ein", line1: "Old Synthetic Co"))).to be(true)
+      expect(tracker.send(:w9_out_of_date?, contractor, submission.call(tin_type: "ssn", line1: "Harbor Synthetic LLC"))).to be(true)
     end
   end
 
