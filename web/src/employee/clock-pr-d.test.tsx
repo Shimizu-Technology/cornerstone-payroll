@@ -228,4 +228,69 @@ describe('phone clock fixes (PR-D)', () => {
     expect(within(form).getByRole('button', { name: 'Save note' })).toBeTruthy();
     expect(form.textContent).not.toMatch(/attestation|Exception type|Supporting documentation/i);
   });
+
+  // Row 69: the legal words stay on the manager's side.
+  const LEGAL_WORDS = /mutual|waiver|split-shift|split shift|documented|extraordinary|employer a|attest|ineligible|evidence/i;
+  const savedNote = (id: string, overrides: Record<string, unknown>) => ({
+    id, exception_type: 'meal_waiver', authority_kind: 'worker_report', capture_channel: 'phone', related_shift_id: null,
+    recorded_at: '2026-12-06T10:05:00+10:00', work_date: '2026-12-06', workweek_started_on: '2026-12-06', timezone: 'Pacific/Guam',
+    worker_consented: true, employer_consented: false, extraordinary_emergency: false,
+    reason: 'Short day', evidence_summary: 'Agreed with Rosa', actor_name: 'Ana Cruz',
+    authorization_status: 'pending_employer_attestation', effective_eligible: false, ...overrides,
+  });
+
+  it('shows saved notes and their status in plain words (row 69)', async () => {
+    const done = shift({
+      id: '791', status: 'completed', clocked_out_at: '2026-12-06T10:00:00+10:00', clock_out_work_date: '2026-12-06', worked_seconds: 7200,
+      exceptions: [
+        savedNote('1', {}),
+        savedNote('2', { exception_type: 'split_shift_emergency', authorization_status: 'pending_employer_approval' }),
+        savedNote('3', { authority_kind: 'employer_attestation', authorization_status: 'effective', effective_eligible: true, actor_name: 'Rosa Admin' }),
+        savedNote('4', { authorization_status: 'ineligible' }),
+      ],
+    });
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ status: 'clocked_out', active_shift: null, recent_shifts: [done] })),
+    }));
+    render(<EmployeeApp />);
+    const list = await screen.findByRole('list', { name: 'Shift notes' });
+    const rows = within(list).getAllByRole('listitem').map((row) => row.textContent ?? '');
+    expect(rows[0]).toContain('Waiting for manager');
+    expect(rows[0]).toContain('What happened: Short day · Reference: Agreed with Rosa');
+    expect(rows[0]).toContain('Reported by Ana Cruz');
+    expect(rows[1]).toContain('Emergency long day (over 14 hours)');
+    expect(rows[1]).toContain('Waiting for manager');
+    expect(rows[2]).toContain('Confirmed by Rosa Admin');
+    expect(rows[3]).toContain('Over 6-hour limit');
+    expect(document.body.textContent).not.toMatch(LEGAL_WORDS);
+    expect(document.body.textContent).not.toMatch(/Documented exceptions|Pending employer/i);
+  });
+
+  // The statuses the API sends: 409 for a shift that can't take the note, 422 for a missing check box.
+  it.each([
+    ['meal_waiver_ineligible_duration', 409, 'You can only note a skipped meal break on a workday of 6 hours or less.'],
+    ['work_date_required', 409, 'Choose which workday (ChST) this skipped meal break is for.'],
+    ['split_shift_required', 409, 'A long-day note needs another shift within 24 hours.'],
+    ['split_shift_not_completed', 409, 'Finish both shifts before saving a long-day note.'],
+    ['ambiguous_split_shift_pair', 409, 'More than one shift fits this 24-hour span. Pick which shift it goes with.'],
+    ['mutual_consent_required', 422, 'Check the box to confirm you agreed to skip your meal break.'],
+    ['extraordinary_emergency_required', 422, 'Check the box to confirm an emergency required working past 14 hours.'],
+  ])('explains the %s refusal (%i) in plain words (row 69)', async (code, status, message) => {
+    const done = shift({ id: '792', status: 'completed', clocked_out_at: '2026-12-06T10:00:00+10:00', clock_out_work_date: '2026-12-06', worked_seconds: 7200 });
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ status: 'clocked_out', active_shift: null, recent_shifts: [done] })),
+      'POST /employee/clock/exceptions': () => Response.json({ code, error: 'A mutual meal waiver needs employer attestation.' }, { status }),
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Add a skipped-meal or long-day note' }));
+    const form = screen.getByRole('form', { name: 'Skipped meal or long-day note' });
+    await user.type(within(form).getByLabelText('What happened'), 'Short day');
+    await user.type(within(form).getByLabelText('Who agreed, or a reference'), 'Rosa');
+    await user.click(within(form).getByRole('button', { name: 'Save note' }));
+    expect(await within(form).findByText(message)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(LEGAL_WORDS);
+  });
 });

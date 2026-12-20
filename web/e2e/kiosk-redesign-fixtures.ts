@@ -257,6 +257,8 @@ export interface MockState {
   pairError: string | null;
   /** The paired site's name, when it isn't the fixture's. */
   siteName: string | null;
+  /** The sign-in carries a time cutoff notice (#879). */
+  cutoffNotice: boolean;
   /** Every request the time clock sent, in order; `attended` is false once the worker has left (X-Kiosk-Attended). */
   calls: { method: string; path: string; body: Record<string, unknown> | null; attended: boolean }[];
 }
@@ -293,6 +295,12 @@ function sessionFor(state: MockState) {
     },
     session_max_expires_at: iso(900_000),
     commit_grant: { token: COMMIT_GRANT, expires_at: iso(state.grantSeconds * 1000) },
+    ...(state.cutoffNotice ? {
+      cutoff_notice: {
+        notice_id: '1.0.1796659200', stage: '24h', cutoff_at: '2026-12-07T17:00:00+10:00', time_zone: TZ,
+        period: { start_date: '2026-11-22', end_date: '2026-12-05' }, acknowledged: false,
+      },
+    } : {}),
   };
 }
 
@@ -456,6 +464,8 @@ export interface KioskOptions {
   pairError?: string;
   /** The paired site's name, when it isn't the fixture's (a site named like its company). */
   siteName?: string;
+  /** Show the time cutoff card after sign-in. */
+  cutoffNotice?: boolean;
 }
 
 /** Answers every held punch (see `holdPunches`). */
@@ -532,6 +542,7 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
     lock: options.lock ?? null,
     pairError: options.pairError ?? null,
     siteName: options.siteName ?? null,
+    cutoffNotice: Boolean(options.cutoffNotice),
     calls: [],
   };
   const existing = mocks.get(page);

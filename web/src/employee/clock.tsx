@@ -517,23 +517,23 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'exception_already_recorded':
       return 'You already saved that note for this shift.';
     case 'meal_waiver_ineligible_duration':
-      return 'A mutual meal waiver is only eligible for a workday of 6 hours or less.';
+      return 'You can only note a skipped meal break on a workday of 6 hours or less.';
     case 'work_date_required':
-      return 'Choose which workday (Guam time) this meal waiver applies to.';
+      return 'Choose which workday (ChST) this skipped meal break is for.';
     case 'work_date_not_covered_by_shift':
       return 'That workday (Guam time) has no worked time on this shift.';
     case 'invalid_work_date':
       return 'Choose a valid workday (Guam time).';
     case 'split_shift_required':
-      return 'A split-shift emergency exception requires another shift within the same 24-hour span.';
+      return 'A long-day note needs another shift within 24 hours.';
     case 'split_shift_not_completed':
-      return 'Both shifts in a split-shift pair must be completed before emergency attestation.';
+      return 'Finish both shifts before saving a long-day note.';
     case 'ambiguous_split_shift_pair':
-      return 'Multiple qualifying split-shift pairs exist; select the specific related shift.';
+      return 'More than one shift fits this 24-hour span. Pick which shift it goes with.';
     case 'mutual_consent_required':
-      return 'A meal waiver requires explicit mutual consent from both the worker and the employer.';
+      return 'Check the box to confirm you agreed to skip your meal break.';
     case 'extraordinary_emergency_required':
-      return 'A 14-hour split-shift exception requires a documented extraordinary emergency.';
+      return 'Check the box to confirm an emergency required working past 14 hours.';
     case 'future_recovery_time':
       return 'Recovered clock-out time cannot be in the future.';
     case 'invalid_recovery_interval':
@@ -2112,13 +2112,12 @@ function exceptionStatusChip(exc: ClockShiftException): { label: string; tone: '
   if (isClockReviewException(exc.exceptionType)) return { label: 'Sent to your manager to check', tone: 'neutral' };
   switch (exc.authorizationStatus) {
     case 'effective':
-      return { label: 'Effective (attested)', tone: 'good' };
+      return { label: 'Confirmed', tone: 'good' };
     case 'pending_employer_attestation':
-      return { label: 'Pending employer attestation', tone: 'warn' };
     case 'pending_employer_approval':
-      return { label: 'Pending employer approval', tone: 'warn' };
+      return { label: 'Waiting for manager', tone: 'warn' };
     case 'ineligible':
-      return { label: 'Ineligible (>6h)', tone: 'warn' };
+      return { label: 'Over 6-hour limit', tone: 'warn' };
     case 'not_applicable':
       return { label: 'Not applicable', tone: 'neutral' };
   }
@@ -2129,7 +2128,7 @@ function exceptionLabel(exc: ClockShiftException): string {
     case 'meal_waiver':
       return `Skipped meal break (${shortDate(exc.workDate)})`;
     case 'split_shift_emergency':
-      return 'Emergency long day (split shift over 14 hours)';
+      return 'Emergency long day (over 14 hours)';
     case 'long_break_review':
       return 'Long break';
     case 'stale_shift_review':
@@ -2143,8 +2142,8 @@ function ExceptionEvidenceList({ exceptions }: { exceptions: ClockShiftException
   if (exceptions.length === 0) return null;
   return (
     <div className="mt-2 border-t border-neutral-100 pt-2">
-      <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Documented exceptions</p>
-      <ul className="mt-1 space-y-1.5 text-sm text-neutral-700" aria-label="Recorded exceptions">
+      <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Shift notes</p>
+      <ul className="mt-1 space-y-1.5 text-sm text-neutral-700" aria-label="Shift notes">
         {exceptions.map((exc) => {
           const status = exceptionStatusChip(exc);
           return (
@@ -2156,10 +2155,10 @@ function ExceptionEvidenceList({ exceptions }: { exceptions: ClockShiftException
                 <Chip tone={status.tone}>{status.label}</Chip>
               </div>
               <p className="mt-0.5 text-xs text-neutral-600">
-                Reason: {exc.reason} · Evidence: {exc.evidenceSummary}
+                What happened: {exc.reason} · Reference: {exc.evidenceSummary}
               </p>
               <p className="text-xs text-neutral-500">
-                {exc.authorityKind === 'employer_attestation' ? 'Attested' : 'Reported'} by {exc.actorName} at {formatClockDateTime(exc.recordedAt, exc.timezone)}
+                {exc.authorityKind === 'employer_attestation' ? 'Confirmed' : 'Reported'} by {exc.actorName} at {formatClockDateTime(exc.recordedAt, exc.timezone)}
               </p>
             </li>
           );

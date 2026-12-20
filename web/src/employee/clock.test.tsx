@@ -2064,7 +2064,7 @@ describe('employee phone clock UI', () => {
       employer_consented: true,
       extraordinary_emergency: false,
       reason: 'Short 5.5h day',
-      evidence_summary: 'Signed waiver',
+      evidence_summary: 'Signed note',
       actor_name: 'Rosa Admin',
       authorization_status: 'effective',
       effective_eligible: true,
@@ -2135,15 +2135,18 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<EmployeeApp />);
-    expect(await screen.findByText('Effective (attested)')).toBeTruthy();
+    const notes = await screen.findByRole('list', { name: 'Shift notes' });
+    expect(within(notes).getByText('Confirmed')).toBeTruthy();
+    expect(notes.textContent).toContain('What happened: Short 5.5h day · Reference: Signed note');
+    expect(notes.textContent).toContain('Confirmed by Rosa Admin');
 
     await userEvent.click(screen.getByRole('button', { name: /Add missed time/i }));
     await userEvent.type(screen.getByLabelText(/What happened/i), 'Extra 2h recovered shift');
     await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
 
-    // Reconciled from authoritative GET /employee/clock: prior shift's waiver is now Ineligible (>6h)
-    expect(await screen.findByText('Ineligible (>6h)')).toBeTruthy();
-    expect(screen.queryByText('Effective (attested)')).toBeNull();
+    // Reconciled from authoritative GET /employee/clock: prior shift's note is now over the 6-hour limit
+    expect(await screen.findByText('Over 6-hour limit')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Shift notes' })).queryByText('Confirmed')).toBeNull();
   });
 
   it('does not request /employee/clock/cutoff_notice on Home when cutoff_controls_enabled is false', async () => {

@@ -1052,3 +1052,40 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-early-steps { gap: 8px; }
   .k-btn.k-early-step { min-height: 44px; }
 }
+
+/* ===== Roomy landscape tablets (row 30): the jobs and action screens use the height =====
+   The left column has nothing to tap, so its greeting and hours grow freely. The buttons grow only
+   into space the landing map leaves empty (4.22): an action stops above the question screens' first
+   answer (Band Q), and the jobs stop above idle's Continue. */
+@media (min-width: 900px) and (orientation: landscape) and (min-height: 661px) {
+  .k-wk-actions {
+    --k-roomy-tile: max(var(--k-tile-h), min(calc((var(--k-vh) - 480px) / 3), 88px));
+    --k-roomy-act: max(var(--k-btn-h), min(calc((var(--k-vh) - 520px) / 2), 120px));
+    --k-roomy-act3: max(var(--k-btn-h), min(calc((var(--k-vh) - 540px) / 2), 120px));
+  }
+  .k-wk-actions .k-tiles { --k-tile-h: var(--k-roomy-tile); }
+  /* Six jobs or fewer have no pager, so the tiles share the height it would take. */
+  .k-wk-actions .k-tiles:last-child { --k-tile-h: calc(var(--k-roomy-tile) + 34px); }
+  .k-wk-actions .k-band-a > [data-kiosk-action="clockIn"] { min-height: calc(var(--k-btn-h) * 1.6); }
+  .k-wk-busy .k-band-a { --k-btn-h: var(--k-roomy-act); }
+  .k-wk-busy .k-band-a:has([data-kiosk-action="switchWork"]) { --k-btn-h: var(--k-roomy-act3); }
+  .k-wk-busy .k-band-a .k-break-row:not(:has(> :nth-child(3))) > .k-btn-brk,
+  .k-wk-busy .k-band-a .k-break-single > .k-btn-brk { min-height: var(--k-btn-h); }
+
+  /* A notice and the cutoff card together: closer together, so "Got it" is never cut off. */
+  .k-wk-actions > .k-info:has([data-kiosk-notice]):has([data-kiosk-cutoff]) .k-notice { margin-top: 6px; }
+  /* With a notice or the cutoff card, the left column keeps its compact size so both always fit. */
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-hi { font-size: calc(var(--k-fs-title) * 1.2); }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-detail { margin-top: 14px; font-size: var(--k-fs-btn); }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-metrics { grid-template-columns: 1fr; gap: 14px; margin-top: 24px; }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-metric { gap: 6px; padding: 16px 20px; }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-metric-lbl { font-size: var(--k-fs-body); }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-metric-val { font-size: calc(var(--k-fs-title) * 1.1); }
+}
+@media (min-width: 900px) and (orientation: landscape) and (min-height: 761px) {
+  .k-wk-actions {
+    --k-roomy-tile: max(var(--k-tile-h), min(calc((var(--k-vh) - 506px) / 3), 120px));
+    --k-roomy-act: max(var(--k-btn-h), min(calc((var(--k-vh) - 576px) / 2), 132px));
+    --k-roomy-act3: max(var(--k-btn-h), min(calc((var(--k-vh) - 640px) / 2), 132px));
+  }
+}
