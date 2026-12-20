@@ -411,15 +411,13 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
         end
       end
 
-      it "emails the organization's admins without names or taxpayer IDs" do
+      it "hands the admins' notice to a job, and stays quarantined when the job can't be queued" do
         review = signed_review_for(contractor, admin)
-        deliveries = []
-        allow(W9Notifications::QuarantinedEmail).to receive(:deliver).and_wrap_original do |original, **args|
-          deliveries << original.call(**args)
-        end
+        allow(SendW9QuarantinedNoticeJob).to receive(:perform_later).and_raise("queue unavailable")
         post "/api/v1/admin/w9_reviews/#{review.id}/quarantine", headers: headers(admin), as: :json
         expect(response).to have_http_status(:ok)
-        expect(deliveries.size).to eq(1)
+        expect(SendW9QuarantinedNoticeJob).to have_received(:perform_later).with(review.id).once
+        expect(review.reload.status).to eq("quarantined")
       end
 
       it "checks access again under the lock, so access lost mid-request stops a quarantine and a release" do

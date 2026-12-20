@@ -5,7 +5,8 @@
 # A staff member or client manager quarantines a pending W-9 review that a
 # stranger signed. The review becomes quarantined (reason
 # misdirected_recipient), any open W-9 request for the worker closes with the
-# link, and the incident owner is emailed after commit.
+# link, and the incident owner is emailed after commit, with retries until it
+# goes out (W9Notifications::QuarantinedNotice).
 #
 # Afterwards the W-9 is closed to everyone: Apply, the masked and agency
 # copies, the staff and client review screens, the company W-9 tab, the
@@ -57,7 +58,7 @@ module W9Quarantine
       quarantined = locked
     end
 
-    W9Notifications::QuarantinedEmail.deliver(review: quarantined)
+    W9Notifications::QuarantinedNotice.enqueue_after_commit(quarantined)
     quarantined
   end
 
