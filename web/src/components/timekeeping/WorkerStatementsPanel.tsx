@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/services/api';
 import type {
   SendableStatement,
+  StatementLinkSummary,
   StatementRequest,
   StatementsApi,
   StatementsHelp,
@@ -36,20 +37,47 @@ function periodLabel(statement: Pick<SendableStatement, 'period_start' | 'period
   return `${dateLabel(statement.period_start)} to ${dateLabel(statement.period_end)}`;
 }
 
+const LINK_STATE: Record<StatementLinkSummary['state'], { label: string; variant: 'success' | 'warning' | 'danger' | 'info' | 'default' }> = {
+  active: { label: 'Active', variant: 'success' },
+  pending: { label: 'Sending', variant: 'info' },
+  failed: { label: 'Not sent', variant: 'danger' },
+  revoked: { label: 'Revoked', variant: 'warning' },
+  expired: { label: 'Expired', variant: 'default' },
+  used_up: { label: 'Used up', variant: 'default' },
+};
+
+function sentLabel(link: StatementLinkSummary): string | null {
+  const date = link.sent_at ? new Date(link.sent_at) : null;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return `${link.origin === 'self' ? 'Sent by the worker' : 'Sent'} ${GUAM_TIME.format(date)}`;
+}
+
 function failureMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.status === 404) {
     const code = (error.data as { code?: unknown } | undefined)?.code;
     if (code === 'statement_not_found') return "That pay stub isn't available to send anymore. Refresh and choose another.";
+    if (code === 'link_not_found') return "That link isn't in this worker's list anymore. Refresh to see the current list.";
     return 'This worker or request is no longer in your list. Refresh to see the current list.';
   }
   if (error instanceof ApiError && error.status === 403 && (error.data as { code?: unknown } | undefined)?.code === 'impersonated') {
-    return 'Exit Sign in as to send pay stubs.';
+    return 'Exit Sign in as to manage pay stub links.';
   }
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+/** The inline "turn off this link" form inside the chooser. */
+type Revoking = { linkId: string; reason: string; error: string | null };
+
 type Dialogue =
-  | { step: 'choose'; worker: StatementWorker; requestId: string | null; data: WorkerStatements | null; error: string | null; sent: string | null }
+  | {
+    step: 'choose';
+    worker: StatementWorker;
+    requestId: string | null;
+    data: WorkerStatements | null;
+    error: string | null;
+    sent: string | null;
+    revoking: Revoking | null;
+  }
   | { step: 'dismiss'; request: StatementRequest; reason: string; error: string | null };
 
 /**
@@ -100,7 +128,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
   const openChooser = async (worker: StatementWorker, requestId: string | null): Promise<void> => {
     setActionError(null);
     const seq = ++chooserSeq.current;
-    setDialogue({ step: 'choose', worker, requestId, data: null, error: null, sent: null });
+    setDialogue({ step: 'choose', worker, requestId, data: null, error: null, sent: null, revoking: null });
     try {
       const data = await statementsApi.getWorker(worker.employee_id);
       if (seq !== chooserSeq.current) return;
@@ -137,6 +165,44 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
       if (seq !== chooserSeq.current) return;
       const message = failureMessage(error, `Could not send ${worker.full_name}'s pay stub.`);
       setDialogue((current) => (current?.step === 'choose' ? { ...current, error: message, sent: null } : current));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setRevoking = (revoking: Revoking | null): void => {
+    setDialogue((current) => (current?.step === 'choose' ? { ...current, revoking } : current));
+  };
+
+  // Turns off one active link. The row shows "Revoked" from the answer at
+  // once; nothing about the stub, the address or the link itself is shown.
+  const revoke = async (link: StatementLinkSummary): Promise<void> => {
+    if (dialogue?.step !== 'choose' || dialogue.revoking?.linkId !== link.id) return;
+    const { worker, revoking } = dialogue;
+    const reason = revoking.reason.trim();
+    if (!reason) {
+      setRevoking({ ...revoking, error: "Say why you're turning off this link." });
+      return;
+    }
+    const seq = chooserSeq.current;
+    setBusy(`link-${link.id}`);
+    try {
+      const result = await statementsApi.revoke(link.id, reason);
+      if (seq !== chooserSeq.current) return;
+      setDialogue((current) => (current?.step === 'choose' && current.data ? {
+        ...current,
+        revoking: null,
+        error: null,
+        sent: `Turned off the ${dateLabel(link.pay_date)} link for ${worker.full_name}. It no longer opens.`,
+        data: {
+          ...current.data,
+          recent_links: current.data.recent_links.map((row) => (row.id === result.link.id ? result.link : row)),
+        },
+      } : current));
+    } catch (error) {
+      if (seq !== chooserSeq.current) return;
+      const message = failureMessage(error, 'Could not turn off the link.');
+      setDialogue((current) => (current?.step === 'choose' && current.revoking ? { ...current, revoking: { ...current.revoking, error: message } } : current));
     } finally {
       setBusy(null);
     }
@@ -326,6 +392,71 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                   ))}
                 </ul>
               </>
+            )}
+            {dialogue.data && dialogue.data.recent_links.length > 0 && (
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-900">Recent links</h3>
+                <ul className="divide-y divide-neutral-100" aria-label="Recent links">
+                  {dialogue.data.recent_links.map((link) => {
+                    const state = LINK_STATE[link.state] ?? LINK_STATE.expired;
+                    const confirming = dialogue.revoking?.linkId === link.id ? dialogue.revoking : null;
+                    return (
+                      <li key={link.id} className="py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="flex flex-wrap items-center gap-2 font-medium text-neutral-900">
+                              Paid {dateLabel(link.pay_date)}
+                              <Badge variant={state.variant}>{state.label}</Badge>
+                            </p>
+                            {sentLabel(link) && <p className="text-sm text-neutral-600">{sentLabel(link)}</p>}
+                          </div>
+                          {link.state === 'active' && !confirming && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              className="shrink-0"
+                              disabled={busy !== null}
+                              onClick={() => setRevoking({ linkId: link.id, reason: '', error: null })}
+                              aria-label={`Revoke the ${dateLabel(link.pay_date)} link`}
+                            >
+                              Revoke link
+                            </Button>
+                          )}
+                        </div>
+                        {confirming && (
+                          <div className="mt-2 space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+                            <p className="text-sm text-neutral-700">The link stops working right away. The worker can be sent a new one.</p>
+                            <label className="block text-sm font-medium text-neutral-800" htmlFor={`statement-revoke-reason-${link.id}`}>
+                              Why turn it off?
+                            </label>
+                            <Textarea
+                              id={`statement-revoke-reason-${link.id}`}
+                              value={confirming.reason}
+                              maxLength={REASON_MAX}
+                              rows={2}
+                              onChange={(event) => setRevoking({ ...confirming, reason: event.target.value, error: null })}
+                              placeholder="For example: sent to the wrong person"
+                            />
+                            <p role="status" aria-live="polite" className="min-h-5 text-sm text-danger-700">{confirming.error ?? ''}</p>
+                            <div className="flex flex-wrap justify-end gap-2">
+                              <Button type="button" variant="ghost" disabled={busy !== null} onClick={() => setRevoking(null)}>Keep link</Button>
+                              <Button
+                                type="button"
+                                variant="danger"
+                                loading={busy === `link-${link.id}`}
+                                disabled={busy !== null && busy !== `link-${link.id}`}
+                                onClick={() => { void revoke(link); }}
+                              >
+                                Revoke link
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             )}
             <DialogFooter>
               <Button type="button" variant="ghost" disabled={busy !== null} onClick={closeDialogue}>Done</Button>

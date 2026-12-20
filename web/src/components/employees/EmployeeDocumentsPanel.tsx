@@ -10,6 +10,8 @@ import { DocumentPreviewModal } from '@/components/documents/DocumentPreviewModa
 import { LoadMoreFooter } from '@/components/ui/load-more';
 import { appendUniqueById, hasMorePages } from '@/lib/paged-list';
 import { prepareDocumentPreview } from '@/lib/documentPreview';
+import { ClientVisibilityField } from '@/components/documents/ClientVisibilityField';
+import { clientSharing, clientVisibilityLabel } from '@/lib/client-document-sharing';
 import {
   isCurrentEmployeeDocumentRequest,
   isCurrentEmployeeDocumentScope,
@@ -26,6 +28,7 @@ import {
   clientEmployeeDocumentRequirementsApi,
 } from '@/services/api';
 import type {
+  AdminClientDocumentListMeta,
   BoundedListMeta,
   ClientDocument,
   EmployeeDocumentReadinessResponse,
@@ -106,6 +109,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
   const canReviewDocuments = !isClient && canWrite && canReview;
   const [documents, setDocuments] = useState<ClientDocument[]>([]);
   const [documentsMeta, setDocumentsMeta] = useState<BoundedListMeta | null>(null);
+  const [sensitiveVisible, setSensitiveVisible] = useState<boolean | undefined>(undefined);
   const [documentListUnavailable, setDocumentListUnavailable] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
@@ -126,7 +130,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
     title: '',
     category: 'employee_onboarding',
     notes: '',
-    visible_to_client: true,
+    visible_to_client: false,
     requirement_id: '',
     files: [] as File[],
   });
@@ -144,6 +148,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
       requirementBaselinesRef.current = {};
       setDocuments([]);
       setDocumentsMeta(null);
+      setSensitiveVisible(undefined);
       setDocumentListUnavailable(false);
       setLoadingMore(false);
       setLoadMoreError(null);
@@ -159,7 +164,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
       setPreviewOpen(false);
       setPreviewLoading(false);
       setPreviewPayload(null);
-      setForm({ title: '', category: 'employee_onboarding', notes: '', visible_to_client: true, requirement_id: '', files: [] });
+      setForm({ title: '', category: 'employee_onboarding', notes: '', visible_to_client: false, requirement_id: '', files: [] });
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
     activeEmployeeIdRef.current = employeeId;
@@ -231,9 +236,10 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
       const loaded = reconcileEmployeeDocumentLoads(documentsResult, requirementsResult);
       setDocumentListUnavailable(!loaded.documents);
       if (loaded.documents) {
-        const listed: { data: ClientDocument[]; meta?: BoundedListMeta } = loaded.documents;
+        const listed: { data: ClientDocument[]; meta?: AdminClientDocumentListMeta } = loaded.documents;
         setDocuments(listed.data);
         setDocumentsMeta(listed.meta ?? null);
+        setSensitiveVisible(listed.meta?.sensitive_documents_visible);
         setLoadMoreError(null);
       }
       if (loaded.readiness) {
@@ -301,7 +307,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
       payload.append('employee_id', String(employeeId));
       payload.append('category', form.category);
       if (form.requirement_id) payload.append('requirement_id', form.requirement_id);
-      if (!isClient) payload.append('visible_to_client', String(form.visible_to_client));
+      if (!isClient) payload.append('visible_to_client', String(clientSharing(form.category, sensitiveVisible).canShare && form.visible_to_client));
       if (supportsSingleTitle && form.title.trim()) payload.append('title', form.title.trim());
       if (form.notes.trim()) payload.append('notes', form.notes.trim());
 
@@ -309,7 +315,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
       if (!isCurrentScope(requestScope, requestEmployeeId)) return;
 
       setSuccess(response.message || 'Employee document uploaded');
-      setForm({ title: '', category: 'employee_onboarding', notes: '', visible_to_client: true, requirement_id: '', files: [] });
+      setForm({ title: '', category: 'employee_onboarding', notes: '', visible_to_client: false, requirement_id: '', files: [] });
       if (fileInputRef.current) fileInputRef.current.value = '';
       await loadDocuments();
     } catch (err) {
@@ -638,22 +644,19 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
             </div>
             <div>
               <label htmlFor={`employee-document-category-${employeeId}`} className="mb-1 block text-sm font-medium text-neutral-700">Document type</label>
-              <Select id={`employee-document-category-${employeeId}`} value={form.category} onChange={(event) => setForm((current) => ({ ...current, category: event.target.value }))}>
+              <Select id={`employee-document-category-${employeeId}`} value={form.category} onChange={(event) => {
+                const next = event.target.value;
+                setForm((current) => ({ ...current, category: next, visible_to_client: clientSharing(next, sensitiveVisible).startsShared }));
+              }}>
                 {documentCategories.map((category) => (
                   <option key={category.value} value={category.value}>{category.label}</option>
                 ))}
               </Select>
             </div>
             {!isClient && (
-              <label className="flex min-h-11 items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-700">
-                <input
-                  type="checkbox"
-                  checked={form.visible_to_client}
-                  onChange={(event) => setForm((current) => ({ ...current, visible_to_client: event.target.checked }))}
-                  className="h-4 w-4 rounded border-neutral-300 text-primary-600 focus:ring-primary-500"
-                />
-                Visible in client portal
-              </label>
+              <ClientVisibilityField label="Visible in client portal"
+                category={form.category} sensitiveVisible={sensitiveVisible} checked={form.visible_to_client}
+                onChange={(checked) => setForm((current) => ({ ...current, visible_to_client: checked }))} />
             )}
             <div className={cn('min-w-0', isClient && 'md:col-span-2')}>
               <label htmlFor={`employee-document-files-${employeeId}`} className="mb-1 block text-sm font-medium text-neutral-700">Files</label>
@@ -744,7 +747,7 @@ export function EmployeeDocumentsPanel({ employeeId, isClient, canWrite, canRevi
                       </p>
                       <p className="text-xs text-neutral-500">
                         Uploaded {formatGuamDateTime(document.created_at)} by {document.uploaded_by_name || '—'}
-                        {!isClient && (document.visible_to_client ? ' · Visible to client' : ' · Staff only')}
+                        {!isClient && ` · ${clientVisibilityLabel(document)}`}
                       </p>
                       {(scanLabel || document.archived_at) && (
                         <p className="mt-1 text-xs font-medium text-neutral-700">

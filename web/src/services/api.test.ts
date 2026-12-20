@@ -622,7 +622,7 @@ describe('ApiClient company identity', (): void => {
       payment_method: 'eftps',
       liability_entry_ids: [11, 12],
     });
-    await nonEmployeeChecksApi.markPaid(9, {
+    await nonEmployeeChecksApi.markPaid({ id: 9, check_number: null, version: '2026-09-14T00:00:00.000000Z~abc' }, {
       payment_date: '2026-09-14',
       confirmation_number: 'EFTPS-123',
     });
@@ -637,6 +637,8 @@ describe('ApiClient company identity', (): void => {
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
       payment_date: '2026-09-14',
       confirmation_number: 'EFTPS-123',
+      expected_check_number: '',
+      expected_version: '2026-09-14T00:00:00.000000Z~abc',
     });
   });
 
@@ -779,6 +781,16 @@ describe('actionable API errors', () => {
     'This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset it.',
   ])('preserves the accepted sign-up next step: %s', (message) => {
     expect(apiErrorMessage({ code: 'sign_up_accepted', error: message }, 409)).toBe(message);
+  });
+  it('keeps non-stale shift-review 409 refusals plain without appending a reload hint', () => {
+    const overlap = 'This overlaps their 7:15 PM shift.';
+    expect(apiErrorMessage({ code: 'overlapping_shift', error: overlap }, 409)).toBe(overlap);
+    expect(apiErrorMessage({ code: 'period_locked', error: 'This shift is in a locked period.' }, 409)).toBe(
+      'This shift is in a locked period.',
+    );
+    expect(apiErrorMessage({ code: 'stale_review_revision', error: 'This shift was updated.' }, 409)).toContain(
+      'Reload the record',
+    );
   });
   it('gives specific payroll next steps without treating unknown wages as zero', () => {
     expect(errorRecovery('Verify prior-year employer wages before catch-up payroll')).toContain('Do not enter zero');

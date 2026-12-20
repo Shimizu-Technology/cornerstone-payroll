@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -9,8 +9,15 @@ import type { RecordingContext } from '@/services/remittance-recording';
 import { ApiError } from '@/services/api';
 import { RecordPaymentDialog, RemittanceRecordingPanel } from './RecordPaymentDialog';
 
-const { record, get } = vi.hoisted(() => ({ record: vi.fn(), get: vi.fn() }));
-vi.mock('@/services/remittance-recording', () => ({ remittanceRecording: { record, get } }));
+const { record, get, withdraw, center: fetchCenter } = vi.hoisted(() => ({
+  record: vi.fn(),
+  get: vi.fn(),
+  withdraw: vi.fn(),
+  center: vi.fn(),
+}));
+vi.mock('@/services/remittance-recording', () => ({
+  remittanceRecording: { record, get, withdraw, center: fetchCenter },
+}));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 9, scopeChangePending: false }) }));
 
 const authority = 'Guam Department of Revenue and Taxation';
@@ -46,6 +53,8 @@ afterEach(() => {
   cleanup();
   record.mockReset();
   get.mockReset();
+  withdraw.mockReset();
+  fetchCenter.mockReset();
   vi.restoreAllMocks();
 });
 
@@ -138,18 +147,97 @@ const proof = {
   payment_ids: [], intended_allocation: [], unapplied_amount: '100', review_message: null,
 };
 
-it('exposes withdrawal when unresolved proof appears with recording switched off', async () => {
-  get.mockRejectedValue(new ApiError('Recording is off', 404));
-  const onUpdated = vi.fn();
-  const { rerender } = render(<RemittanceRecordingPanel center={center} onUpdated={onUpdated} />);
+it('skips fetching remittance recording when the switch is off', () => {
+  const { container } = render(<RemittanceRecordingPanel center={{ ...center, remittance_recording_enabled: false }} onUpdated={vi.fn()} />);
+  expect(get).not.toHaveBeenCalled();
+  expect(container.textContent).toBe('');
+});
+
+it('fetches when an older API omits remittance_recording_enabled and silences legacy 404', async () => {
+  const legacyCenter: PayrollLiabilityCenter = { ...center, remittance_recording_enabled: undefined };
+  get.mockResolvedValueOnce(recording);
+  const { rerender } = render(<RemittanceRecordingPanel center={legacyCenter} onUpdated={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: 'Record payment' })).toBeTruthy();
+
+  get.mockRejectedValueOnce(new ApiError('Remittance recording is off for this client', 404));
+  rerender(<RemittanceRecordingPanel center={{ ...legacyCenter }} onUpdated={vi.fn()} />);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('shows an error on a real 404 when remittance recording is switched on and clears it on recovery or disable', async () => {
+  const enabledCenter = { ...center, remittance_recording_enabled: true };
+  get.mockRejectedValueOnce(new ApiError('Remittance recording is off for this client', 404))
+    .mockResolvedValueOnce(recording);
+  const { rerender } = render(<RemittanceRecordingPanel center={enabledCenter} onUpdated={vi.fn()} />);
   await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+  expect((await screen.findByRole('alert')).textContent).toContain('Remittance recording is off for this client');
+
+  rerender(<RemittanceRecordingPanel center={{ ...enabledCenter }} onUpdated={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: 'Record payment' })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+
+  get.mockRejectedValueOnce(new ApiError('Remittance recording is off for this client', 404));
+  rerender(<RemittanceRecordingPanel center={{ ...enabledCenter }} onUpdated={vi.fn()} />);
+  expect((await screen.findByRole('alert')).textContent).toContain('Remittance recording is off for this client');
+
+  rerender(<RemittanceRecordingPanel center={{ ...center, remittance_recording_enabled: false }} onUpdated={vi.fn()} />);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('keeps the recording panel visible when a subsequent refresh fails with a non-404 error', async () => {
+  const enabledCenter = { ...center, remittance_recording_enabled: true };
+  get.mockResolvedValueOnce(recording).mockRejectedValueOnce(new ApiError('Temporary server error', 500));
+  const { rerender } = render(<RemittanceRecordingPanel center={enabledCenter} onUpdated={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: 'Record payment' })).toBeTruthy();
+
+  rerender(<RemittanceRecordingPanel center={{ ...enabledCenter }} onUpdated={vi.fn()} />);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect((await screen.findByRole('alert')).textContent).toContain('Temporary server error');
+  expect(screen.getByRole('button', { name: 'Record payment' })).toBeTruthy();
+});
+
+it('removes the withdrawn proof locally even when the center refresh fails in withdraw-only mode', async () => {
+  get.mockResolvedValueOnce({ ...recording, withdraw_only: true, periods: [], reservations: [], settlements: [proof] });
+  withdraw.mockResolvedValueOnce(undefined);
+  fetchCenter.mockRejectedValueOnce(new Error('Network down'));
+
+  render(<RemittanceRecordingPanel center={{ ...center, remittance_recording_enabled: true }} onUpdated={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Withdraw proof' }));
+  const dialog = screen.getByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText('Why are you withdrawing this proof?'), { target: { value: 'duplicate' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Withdraw proof' }));
+
+  await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Refresh the Liability Center for updated balances.'));
+  expect(screen.queryByText(/TEST-ACH/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Withdraw proof' })).toBeNull();
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it('exposes withdrawal when unresolved proof appears with recording switched off', async () => {
+  const onUpdated = vi.fn();
+  const { rerender } = render(<RemittanceRecordingPanel center={{ ...center, remittance_recording_enabled: false }} onUpdated={onUpdated} />);
+  expect(get).not.toHaveBeenCalled();
 
   get.mockResolvedValue({ ...recording, withdraw_only: true, periods: [], reservations: [], settlements: [proof] });
-  rerender(<RemittanceRecordingPanel center={{ ...center }} onUpdated={onUpdated} />);
+  rerender(<RemittanceRecordingPanel center={{ ...center, remittance_recording_enabled: true }} onUpdated={onUpdated} />);
   expect(await screen.findByRole('button', { name: 'Withdraw proof' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Correct evidence' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Attest wage delivery' })).toBeNull();
+
+  withdraw.mockResolvedValue(undefined);
+  const afterWithdraw = { ...center, remittance_recording_enabled: false };
+  fetchCenter.mockResolvedValue({ payroll_liability_center: afterWithdraw });
+  fireEvent.click(screen.getByRole('button', { name: 'Withdraw proof' }));
+  const dialog = screen.getByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText('Why are you withdrawing this proof?'), { target: { value: 'duplicate' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Withdraw proof' }));
+  await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(afterWithdraw));
+  rerender(<RemittanceRecordingPanel center={afterWithdraw} onUpdated={onUpdated} />);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('status').textContent).toContain('Payment proof withdrawn.');
 });
 
 it('merges overlapping pages using the latest row for each proof, payroll, and reservation', async () => {
@@ -161,7 +249,7 @@ it('merges overlapping pages using the latest row for each proof, payroll, and r
       reservations: [{ ...payment, payment_method: 'check', check_number: '7000', prepared_at: '2026-10-15' }],
     });
 
-  render(<RemittanceRecordingPanel center={center} onUpdated={vi.fn()} />);
+  render(<RemittanceRecordingPanel center={{ ...center, remittance_recording_enabled: true }} onUpdated={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Load more evidence and payrolls' }));
   await screen.findByText(/UPDATED-ACH/);
   expect(screen.queryByText(/TEST-ACH/)).toBeNull();

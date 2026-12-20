@@ -1,7 +1,12 @@
 # frozen_string_literal: true
 
 class TimekeepingShift < ApplicationRecord
-  STATUSES = %w[working on_break completed undone].freeze
+  STATUSES = %w[working on_break completed undone withdrawn].freeze
+  # Rows that no longer count as time: a kiosk punch undone within its window,
+  # or a worker's own pending manual entry they withdrew (AP-6). A withdrawn
+  # shift keeps its recorded times for the history, so it is excluded here
+  # and from every overlap check rather than collapsed like an undone one.
+  UNCOUNTED_STATUSES = %w[undone withdrawn].freeze
   ACTIVE_STATUSES = %w[working on_break].freeze
   ENTRY_SOURCES = %w[phone manual_recovery].freeze
 
@@ -16,6 +21,7 @@ class TimekeepingShift < ApplicationRecord
   has_many :clock_actions, class_name: "TimekeepingClockAction", foreign_key: :shift_id, dependent: :restrict_with_error
   has_many :corrections, class_name: "TimekeepingShiftCorrection", foreign_key: :shift_id, dependent: :restrict_with_error
   has_many :review_decisions, class_name: "TimekeepingShiftReviewDecision", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_many :change_requests, class_name: "TimekeepingShiftChangeRequest", foreign_key: :shift_id, dependent: :restrict_with_error
   has_one :work_choice_record, class_name: "TimekeepingWorkChoiceRecord", foreign_key: :shift_id, dependent: :restrict_with_error
   has_one :attendance, class_name: "TimekeepingShiftAttendance", foreign_key: :shift_id, dependent: :restrict_with_error
   has_one :auto_closure, class_name: "TimekeepingShiftAutoClosure", foreign_key: :shift_id, dependent: :restrict_with_error
@@ -24,10 +30,11 @@ class TimekeepingShift < ApplicationRecord
     dependent: :restrict_with_error
 
   scope :active, -> { where(status: ACTIVE_STATUSES) }
-  scope :not_undone, -> { where.not(status: "undone") }
+  scope :not_undone, -> { where.not(status: UNCOUNTED_STATUSES) }
+  scope :not_withdrawn, -> { where.not(status: "withdrawn") }
   scope :recent_first, -> { order(clocked_in_at: :desc, id: :desc) }
   scope :overlapping_interval, ->(starts_at, ends_at) do
-    where("tsrange(clocked_in_at, clocked_out_at, '[)') && tsrange(?, ?, '[)')", starts_at, ends_at)
+    not_withdrawn.where("tsrange(clocked_in_at, clocked_out_at, '[)') && tsrange(?, ?, '[)')", starts_at, ends_at)
   end
   scope :with_latest_correction_bounds, -> do
     joins(
@@ -46,7 +53,7 @@ class TimekeepingShift < ApplicationRecord
   # [a,b) and [b,c) do not overlap, empty intervals [a,a) never overlap, and
   # NULL end bounds represent unbounded active intervals [a, +infinity).
   scope :overlapping_effective_interval, ->(starts_at, ends_at) do
-    with_latest_correction_bounds.where(
+    with_latest_correction_bounds.not_withdrawn.where(
       "tsrange(COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at), " \
       "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at), '[)') " \
       "&& tsrange(?, ?, '[)')",
@@ -58,7 +65,7 @@ class TimekeepingShift < ApplicationRecord
   # latest reviewer-corrected effective intervals under the same tsrange '[)'
   # half-open/touching, unbounded-active, and empty-interval semantics.
   scope :overlapping_raw_or_effective_interval, ->(starts_at, ends_at) do
-    with_latest_correction_bounds.where(
+    with_latest_correction_bounds.not_withdrawn.where(
       "(tsrange(timekeeping_shifts.clocked_in_at, timekeeping_shifts.clocked_out_at, '[)') && tsrange(?, ?, '[)')) " \
       "OR (tsrange(COALESCE(latest_corr.corrected_clocked_in_at, timekeeping_shifts.clocked_in_at), " \
       "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at), '[)') && tsrange(?, ?, '[)'))",
@@ -77,6 +84,7 @@ class TimekeepingShift < ApplicationRecord
   validate :tenant_relations_match
   validate :lifecycle_fields_consistent
   validate :workweek_on_or_before_clock_in_date
+  validate :withdrawal_fields_consistent
 
   def self.rounded_interval_seconds(starts_at, ends_at)
     (ends_at.to_r - starts_at.to_r).round
@@ -102,6 +110,10 @@ class TimekeepingShift < ApplicationRecord
     status == "undone"
   end
 
+  def withdrawn?
+    status == "withdrawn"
+  end
+
   def crosses_midnight?
     clock_out_work_date.present? && clock_out_work_date > clock_in_work_date
   end
@@ -124,7 +136,7 @@ class TimekeepingShift < ApplicationRecord
       errors.add(:worked_seconds, "must be blank while shift is active") unless worked_seconds.nil?
       errors.add(:undone_at, "must be blank while shift is active") if undone_at.present?
       errors.add(:undone_action_key, "must be blank while shift is active") if undone_action_key.present?
-    elsif completed?
+    elsif completed? || withdrawn?
       errors.add(:clocked_out_at, "must be present when shift is completed") if clocked_out_at.blank?
       errors.add(:clock_out_work_date, "must be present when shift is completed") if clock_out_work_date.blank?
       errors.add(:worked_seconds, "must be present when shift is completed") if worked_seconds.nil?
@@ -151,6 +163,15 @@ class TimekeepingShift < ApplicationRecord
       errors.add(:unpaid_break_seconds, "must be 0 when shift is undone") unless unpaid_break_seconds == 0
       errors.add(:undone_at, "must be present when shift is undone") if undone_at.blank?
       errors.add(:undone_action_key, "must be present when shift is undone") if undone_action_key.blank?
+    end
+  end
+
+  def withdrawal_fields_consistent
+    if withdrawn?
+      errors.add(:withdrawn_at, "must be present when shift is withdrawn") if withdrawn_at.blank?
+      errors.add(:entry_source, "must be manual_recovery when shift is withdrawn") unless entry_source == "manual_recovery"
+    elsif withdrawn_at.present?
+      errors.add(:withdrawn_at, "must be blank unless shift is withdrawn")
     end
   end
 

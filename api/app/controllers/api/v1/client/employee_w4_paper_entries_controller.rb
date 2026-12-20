@@ -47,6 +47,7 @@ module Api
         def prepare_paper_entry!
           response.headers["Cache-Control"] = "private, no-store"
           raise ModuleSwitch::Off, "Digital W-4 is not enabled for this company" unless ModuleSwitch.on?(current_company, W4PaperEntryService::KEY)
+          return if refuse_impersonated_client_form_write!
 
           if current_user.client_viewer? || Current.view_as_grant
             return render json: { error: "A client manager must submit a paper W-4." }, status: :forbidden

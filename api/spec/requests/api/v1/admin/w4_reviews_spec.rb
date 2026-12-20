@@ -202,4 +202,52 @@ RSpec.describe "Staff W-4 review", type: :request do
     expect(pending.employee).to eq(employee)
     expect(employee.employee_w4_elections).to be_empty
   end
+  describe "Form W-4 editions for client managers" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    def edition_years(payload)
+      Array(payload).map { |edition| edition.fetch("year") }
+    end
+
+    def company_summary
+      get "/api/v1/companies", headers: headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      Array(response.parsed_body["companies"] || response.parsed_body["data"]).find { |row| row["id"] == company.id }
+    end
+
+    it "lists the 2027 edition for client review from its paper release and accepts a 2027 exempt renewal" do
+      travel_to(Time.utc(2026, 12, 20, 2)) do # December 20, 2026 in Guam
+        enable_digital!
+
+        get "/api/v1/client/employees/#{employee.id}", headers: headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("data", "w4_digital_enabled")).to be(true)
+        expect(edition_years(response.parsed_body.dig("data", "w4_editions"))).to eq([ 2026, 2027 ])
+        expect(edition_years(company_summary["w4_editions"])).to eq([ 2026, 2027 ])
+
+        paper.merge!(w4_form_version: 2027, w4_signed_on: "2026-12-19", received_on: "2026-12-20",
+          filing_status: "single", withholding_exempt: true, exempt_tax_year: 2027)
+        request = submit_paper
+        expect(request).to be_pending
+        expect(request.proposed_changes.transform_keys(&:to_s).values_at("w4_form_version", "exempt_tax_year").map(&:to_i)).to eq([ 2027, 2027 ])
+      end
+    end
+
+    it "keeps listing both editions after the Guam new year" do
+      travel_to(Time.utc(2027, 1, 2, 2)) do # January 2, 2027 in Guam
+        enable_digital!
+
+        get "/api/v1/client/employees/#{employee.id}", headers: headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        expect(edition_years(response.parsed_body.dig("data", "w4_editions"))).to eq([ 2026, 2027 ])
+        expect(edition_years(company_summary["w4_editions"])).to eq([ 2026, 2027 ])
+      end
+    end
+
+    it "omits editions while the digital W-4 module is off" do
+      get "/api/v1/client/employees/#{employee.id}", headers: headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["data"]).not_to have_key("w4_editions")
+    end
+  end
 end

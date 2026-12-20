@@ -61,7 +61,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
         changes: [
           { source_type: "payroll_item", source_id: item_a.id, check_number: "3001" },
           { source_type: "payroll_item", source_id: item_b.id, check_number: "3000" },
-          { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "3600" }
+          { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "3600" }
         ],
         **confirm_advance(to: 3601)
       }
@@ -277,7 +277,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       patch worksheet_path, params: {
         changes: [
           { source_type: "payroll_item", source_id: item_a.id, check_number: "5003" },
-          { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "05003" }
+          { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "05003" }
         ]
       }
       expect(response).to have_http_status(:unprocessable_entity)
@@ -286,8 +286,34 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       create(:check_event, payroll_item: item_b, user: admin_user, event_type: "voided", check_number: "5004")
       patch worksheet_path, params: { changes: changes_to_5000s }
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to eq(Company.retired_check_number_message("5004"))
+      expect(response.parsed_body["error"]).to start_with("Check number 5004 belongs to voided check #5004")
+      expect(response.parsed_body.dig("conflict", "kind")).to eq("voided_paycheck")
       expect(unchanged_checks).to eq([ "3000", "3001", 3002 ])
+    end
+
+    it "names and links the record that uses a number, leaving out the checks this save renumbers" do
+      other = create(:non_employee_check, :standalone, company: company, check_number: "03600", check_type: "grt",
+        payment_period_type: "month", tax_year: 2026, tax_month: 11)
+
+      patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3600" } ] }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      body = response.parsed_body
+      expect(body.fetch("code")).to eq("check_number_conflict")
+      expect(body.fetch("error")).to eq("Check number 3600 is already used by the GRT check for November 2026 (#03600). Use a different number.")
+      expect(body.fetch("conflict")).to include("source_id" => other.id,
+        "link" => { "path" => "/checks-payments?tab=payments&payment=#{other.id}", "label" => "Open that check" })
+
+      # Swapping two numbers within one save is not a conflict.
+      patch worksheet_path, params: { changes: [
+        { source_type: "payroll_item", source_id: item_a.id, check_number: "3001" },
+        { source_type: "payroll_item", source_id: item_b.id, check_number: "3000" }
+      ] }
+      expect(response).to have_http_status(:ok)
+
+      patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3500" } ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("conflict", "source_id")).to eq(non_employee_check.id)
     end
   end
 
@@ -322,7 +348,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
         changes: [
           { source_type: "payroll_item", source_id: item_a.id, check_number: "3100" },
-          { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "3999" }
+          { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "3999" }
         ]
       }
     }.not_to change { AuditLog.count }
@@ -339,7 +365,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
     patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
       changes: [
         { source_type: "payroll_item", source_id: item_a.id, check_number: "3100" },
-        { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "3100" }
+        { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "3100" }
       ]
     }
 
@@ -347,6 +373,28 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
     expect(response.parsed_body["error"]).to eq("Check number 3100 is entered more than once")
     expect(item_a.reload.check_number).to eq("3000")
     expect(non_employee_check.reload.check_number).to eq("3500")
+  end
+
+  it "refuses to clear a prepared other-payment check's number but renumbers it to match the stock" do
+    non_employee_check.mark_package_prepared!
+
+    patch worksheet_path, params: { changes: [ { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "" } ] }
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("number can't be cleared")
+    expect(non_employee_check.reload.check_number).to eq("3500")
+
+    patch worksheet_path, params: { changes: [ { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "2900" } ] }
+
+    expect(response).to have_http_status(:ok)
+    expect(non_employee_check.reload.check_number).to eq("2900")
+  end
+
+  it "lets an unprepared other-payment check be cleared to a draft from the worksheet" do
+    patch worksheet_path, params: { changes: [ { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "" } ] }
+
+    expect(response).to have_http_status(:ok)
+    expect(non_employee_check.reload.check_number).to be_nil
   end
 
   it "does not allow a blank payroll check number" do
@@ -364,7 +412,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
         changes: [
           { source_type: "payroll_item", source_id: item_a.id, check_number: "3000" },
-          { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "3500" }
+          { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "3500" }
         ]
       }
     }.not_to change { AuditLog.count }
@@ -581,7 +629,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
         reason: "Match physical stock before printing",
         changes: [
           { source_type: "payroll_item", source_id: item_a.id, check_number: "4100" },
-          { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "4101" }
+          { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "4101" }
         ],
         **confirm_advance(to: 4102)
       }
@@ -636,7 +684,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
         patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
           changes: [
             { source_type: "payroll_item", source_id: item_a.id, check_number: "4100" },
-            { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "4101" }
+            { source_type: "non_employee_check", source_id: non_employee_check.id, **reviewed_worksheet_row(non_employee_check), check_number: "4101" }
           ]
         }
       }.not_to change { AuditLog.count }

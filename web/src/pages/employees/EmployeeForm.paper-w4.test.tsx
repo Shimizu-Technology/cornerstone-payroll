@@ -8,7 +8,7 @@ import { EmployeeForm } from './EmployeeForm';
 const mocks = vi.hoisted(() => ({
   auth: { user: { company_id: 1, role: 'manager' }, isClient: false, isSuperAdmin: true, isManager: true },
   activeCompanyId: 1,
-  activeCompany: { employee_lifecycle_mode: undefined as string | undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] },
+  activeCompany: { employee_lifecycle_mode: undefined as string | undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'], w4_editions: undefined as unknown[] | undefined },
   get: vi.fn(),
   clientGet: vi.fn(),
   update: vi.fn(),
@@ -199,7 +199,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     vi.clearAllMocks();
     mocks.auth = { user: { company_id: 1, role: 'manager' }, isClient: false, isSuperAdmin: true, isManager: true };
     mocks.activeCompanyId = 1;
-    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] };
+    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'], w4_editions: undefined };
     mocks.get.mockResolvedValue({ data: baseEmployee });
     mocks.clientGet.mockResolvedValue({ data: baseEmployee });
     mocks.update.mockResolvedValue({ data: baseEmployee });
@@ -280,7 +280,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
   });
 
   it('keeps the legacy W-4 form unchanged when hr.w4_digital is off', async () => {
-    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'] };
+    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 1, name: 'Synthetic Co', w4_digital_enabled: false, client_capabilities: ['manage_client_configuration'], w4_editions: undefined };
     mocks.get.mockResolvedValue({ data: { ...baseEmployee, w4_digital_enabled: false } });
     renderEdit();
 
@@ -385,7 +385,7 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
     fireEvent.change(screen.getByLabelText(/Filing location/i), { target: { value: 'Company 1 binder' } });
 
     mocks.activeCompanyId = 2;
-    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 2, name: 'Second Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'] };
+    mocks.activeCompany = { employee_lifecycle_mode: undefined, id: 2, name: 'Second Synthetic Co', w4_digital_enabled: true, client_capabilities: ['manage_client_configuration'], w4_editions: undefined };
     view.rerender(
       <MemoryRouter initialEntries={['/companies/1/employees/new']}>
         <Routes>
@@ -398,5 +398,103 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
       expect((screen.getByRole('checkbox', { name: /Record a paper Form W-4 with this hire/i }) as HTMLInputElement).checked).toBe(false);
     });
     expect(screen.queryByDisplayValue('Company 1 binder')).toBeNull();
+  });
+
+  describe('Form W-4 edition choices', () => {
+    const editions2027 = [
+      ...timingFixture.editions,
+      { year: 2027, available_on: '2026-12-19', exempt_renewal_deadline: '2028-02-15',
+        step3_child_amount: 2300, source_url: 'https://www.irs.gov/pub/irs-pdf/fw4.pdf' },
+    ];
+
+    function editionSelect(): HTMLSelectElement {
+      return screen.getByLabelText(/Form edition year/i) as HTMLSelectElement;
+    }
+
+    function renderNewHire() {
+      return render(
+        <MemoryRouter initialEntries={['/companies/1/employees/new']}>
+          <Routes>
+            <Route path="/companies/:companyId/employees/new" element={<EmployeeForm />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('offers Form W-4 (2027) to an approval-first client manager on December 20, 2026, defaulting to 2026', async () => {
+      vi.setSystemTime(new Date('2026-12-20T02:00:00Z'));
+      mocks.auth = { user: { company_id: 1, role: 'client_admin' }, isClient: true, isSuperAdmin: false, isManager: false };
+      mocks.clientGet.mockResolvedValue({ data: { ...baseEmployee, w4_editions: editions2027 } });
+      renderEdit();
+
+      await screen.findByTestId('staff-paper-w4-section');
+      fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+      expect(Array.from(editionSelect().options).map((option) => option.value)).toEqual(['2026', '2027']);
+      expect(editionSelect().value).toBe('2026');
+      expect(mocks.timing).not.toHaveBeenCalled();
+    });
+
+    it('defaults an approval-first client manager to Form W-4 (2027) on January 2, 2027', async () => {
+      vi.setSystemTime(new Date('2027-01-02T02:00:00Z'));
+      mocks.auth = { user: { company_id: 1, role: 'client_admin' }, isClient: true, isSuperAdmin: false, isManager: false };
+      mocks.clientGet.mockResolvedValue({ data: { ...baseEmployee, w4_editions: editions2027 } });
+      renderEdit();
+
+      await screen.findByTestId('staff-paper-w4-section');
+      fireEvent.click(screen.getByRole('checkbox', { name: /Record a new paper Form W-4/i }));
+      await waitFor(() => expect(editionSelect().value).toBe('2027'));
+    });
+
+    it('starts a new hire on the company editions: 2026 on December 20, 2026 and 2027 on January 2, 2027', async () => {
+      mocks.activeCompany.w4_editions = editions2027;
+      mocks.timing.mockResolvedValue({ data: { ...timingFixture, editions: editions2027 } });
+
+      vi.setSystemTime(new Date('2026-12-20T02:00:00Z'));
+      const december = renderNewHire();
+      await screen.findByTestId('staff-paper-w4-section');
+      fireEvent.click(screen.getByRole('checkbox', { name: /Record a paper Form W-4 with this hire/i }));
+      expect(Array.from(editionSelect().options).map((option) => option.value)).toEqual(['2026', '2027']);
+      expect(editionSelect().value).toBe('2026');
+      december.unmount();
+
+      vi.setSystemTime(new Date('2027-01-02T02:00:00Z'));
+      renderNewHire();
+      await screen.findByTestId('staff-paper-w4-section');
+      fireEvent.click(screen.getByRole('checkbox', { name: /Record a paper Form W-4 with this hire/i }));
+      expect(editionSelect().value).toBe('2027');
+      await waitFor(() => expect(mocks.timing).toHaveBeenCalled());
+      expect(editionSelect().value).toBe('2027');
+    });
+
+    it('keeps a picked 2027 edition and exempt year after switching a new hire to 1099 Contractor and back', async () => {
+      vi.setSystemTime(new Date('2026-12-20T02:00:00Z'));
+      mocks.activeCompany.w4_editions = editions2027;
+      mocks.timing.mockResolvedValue({ data: { ...timingFixture, editions: editions2027 } });
+      renderNewHire();
+      await screen.findByTestId('staff-paper-w4-section');
+      fireEvent.click(screen.getByRole('checkbox', { name: /Record a paper Form W-4 with this hire/i }));
+      expect(editionSelect().value).toBe('2026');
+
+      fireEvent.change(editionSelect(), { target: { value: '2027' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: /Exempt from income tax withholding/i }));
+      expect((screen.getByLabelText(/Exempt tax year/i) as HTMLInputElement).value).toBe('2027');
+
+      const employmentType = screen.getByLabelText(/^Employment Type/i);
+      fireEvent.change(employmentType, { target: { value: 'contractor' } });
+      await waitFor(() => expect(screen.queryByTestId('staff-paper-w4-section')).toBeNull());
+      fireEvent.change(employmentType, { target: { value: 'hourly' } });
+      await screen.findByTestId('staff-paper-w4-section');
+
+      await waitFor(() => expect(mocks.timing).toHaveBeenCalled());
+      expect(editionSelect().value).toBe('2027');
+      expect((screen.getByLabelText(/Exempt tax year/i) as HTMLInputElement).value).toBe('2027');
+    });
   });
 });

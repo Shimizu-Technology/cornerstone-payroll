@@ -1,10 +1,24 @@
+import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 import { apiClient } from '@/services/api';
 import type { EmployeeAgreements } from '@/services/employee-app-status-api';
 
 export type EmployeeAppStatus = 'not_invited' | 'invited' | 'active' | 'locked' | 'former' | 'revoked';
 export type InviteDelivery = 'email' | 'code';
 export type EmailStatus = 'sent' | 'captured' | 'skipped' | 'failed';
-export type EmployeeAppOperation = 'invite' | 'resend' | 'unlock' | 'revoke' | 'reset_sign_up';
+/**
+ * Replace phone login, sent with a fresh token so the staff member's own
+ * second factor can be asked for first (useOptionalStepUpRequest).
+ */
+export function sendReplacePhoneLogin(
+  token: string,
+  companyId: number,
+  employeeId: number,
+  body: { access_id: number | null; reason: string; identity_check_method: 'in_person' },
+): Promise<Response> {
+  return sendPayrollApprovalRequest(token, companyId, `/admin/employees/${employeeId}/employee_app/replace_phone_login`, 'POST', body);
+}
+
+export type EmployeeAppOperation = 'invite' | 'resend' | 'unlock' | 'revoke' | 'reset_sign_up' | 'replace_phone_login';
 
 interface EmployeeName {
   id: number;
@@ -30,6 +44,11 @@ export interface EmployeeAppAccess extends EmployeeName {
   former_access_until: string | null;
   invite_expires_at: string | null;
   invite_delivery: InviteDelivery | null;
+  /** How the link's login signs in; a phone login shows only its last 4 digits. */
+  sign_in_method?: 'email' | 'phone' | null;
+  sign_in_phone_last4?: string | null;
+  /** Organization admins only (the people who can reset two-step sign-in). */
+  can_replace_phone_login?: boolean;
   locked_until: string | null;
   reset_pending: boolean;
   can_invite: boolean;
@@ -42,6 +61,8 @@ export interface PrintedInvite {
   code: string;
   url: string;
   expires_at: string;
+  /** The company lets employees sign up with a phone number instead of an email. */
+  phone_sign_in?: boolean;
 }
 
 export interface InviteOutcome {
@@ -130,6 +151,8 @@ export function employeeAppRolloutApi(companyId: number, audience: 'admin' | 'cl
       delivery?: InviteDelivery;
       reason?: string;
       confirm_same_person_email?: boolean;
+      /** Replace phone login: only an in-person check counts. */
+      identity_check_method?: 'in_person';
     }) => apiClient.post<{ data: EmployeeAppAccess } & InviteOutcome>(`${employeePath(employeeId)}/${operation}`, payload, options),
     inviteWave: (employeeIds: number[], delivery: InviteDelivery) => apiClient.post<{ data: WaveOutcome[] }>(
       `${path}/invite`, { employee_ids: employeeIds, delivery }, options,

@@ -70,6 +70,12 @@ export function isoFromGuamLocalInput(local: string): string {
   return /T\d{2}:\d{2}$/.test(local) ? `${local}:00+10:00` : `${local}+10:00`;
 }
 
+/** Same datetime-local second; browsers may write 18:00:00 as "18:00" or "18:00:00.000". */
+export function sameLocalSecond(a: string, b: string): boolean {
+  const normalize = (local: string) => (/T\d{2}:\d{2}$/.test(local) ? `${local}:00` : local.replace(/\.0+$/, ''));
+  return normalize(a) === normalize(b);
+}
+
 function wholeSecond(micros: number): number {
   return Math.floor(micros / 1_000_000);
 }
@@ -93,6 +99,21 @@ export function initialRealBreakDrafts(shift: TimekeepingShiftReviewItem): RealB
   }));
 }
 
+/** Whether any real-break row now differs from what is saved; switching one on and off again does not count. */
+export function realBreakDraftsChanged(shift: TimekeepingShiftReviewItem, drafts: RealBreakDrafts): boolean {
+  const initial = initialRealBreakDrafts(shift);
+  return Object.entries(drafts).some(([id, draft]) => {
+    const start = initial[id];
+    if (!draft.touched || !start) return false;
+    if (draft.enabled !== start.enabled) return true;
+    return draft.enabled && (
+      !sameLocalSecond(draft.start, start.start)
+      || !sameLocalSecond(draft.end, start.end)
+      || draft.reliefBasis !== start.reliefBasis
+    );
+  });
+}
+
 interface CandidateRow {
   sourceBreakId: string;
   startIso: string;
@@ -108,8 +129,11 @@ function candidateRows(shift: TimekeepingShiftReviewItem, source: TimekeepingLon
       sourceBreakId: source.source_break_id, startIso: row.started_at, endIso: row.ended_at, reliefBasis: row.relief_basis,
     }));
   }
-  let startIso = draft.startEdited ? isoFromGuamLocalInput(draft.start) : (saved[0]?.started_at ?? source.started_at);
-  const endIso = draft.endEdited ? isoFromGuamLocalInput(draft.end) : (saved[0]?.ended_at ?? source.ended_at);
+  // A typed time put back to the second the form started with means the exact recorded time again.
+  const exactUnlessChanged = (edited: boolean, typed: string, recordedIso: string) =>
+    (edited && !sameLocalSecond(typed, guamLocalInputFromIso(recordedIso)) ? isoFromGuamLocalInput(typed) : recordedIso);
+  let startIso = exactUnlessChanged(draft.startEdited, draft.start, saved[0]?.started_at ?? source.started_at);
+  const endIso = exactUnlessChanged(draft.endEdited, draft.end, saved[0]?.ended_at ?? source.ended_at);
   // A typed start in the same second the break began means the break's start: the input can't hold
   // the recorded microseconds, and the whole second alone would fall just before the break.
   const typedStart = draft.startEdited ? microsFromIso(startIso) : null;
@@ -244,6 +268,7 @@ export function previewLongBreakCorrection({
 
 /** "4 h 35 min", "45 min", "0 min": durations in words, never decimals. */
 export function formatDurationWords(seconds: number): string {
+  if (seconds > 0 && seconds < 60) return '< 1 min';
   const totalMinutes = Math.floor(Math.max(seconds, 0) / 60);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;

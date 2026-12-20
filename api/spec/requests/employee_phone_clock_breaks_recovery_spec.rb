@@ -587,6 +587,14 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
 
       # Append-only trigger prevents mutating recovery events or shift entry_source
       recovery_row = TimekeepingRecoveryEvent.sole
+
+      # Reviewers are told the worker entered this stop time, and when (a staff entry is not marked).
+      punch = TimekeepingPunch.find_by!(shift_id: shift_id, punch_type: "clock_out")
+      review = Timekeeping::ShiftReview.new
+      expect(review.send(:worker_entered_stop_recorded_at, punch, [ recovery_row ])).to eq(Time.iso8601("2026-12-05T18:00:00+10:00"))
+      staff_punch = punch.dup.tap { |copy| copy.metadata = punch.metadata.merge("staff_assisted" => true) }
+      expect(review.send(:worker_entered_stop_recorded_at, staff_punch, [ recovery_row ])).to be_nil
+
       expect do
         ActiveRecord::Base.connection.execute(
           "UPDATE timekeeping_recovery_events SET reason = 'tampered' WHERE id = #{recovery_row.id}"

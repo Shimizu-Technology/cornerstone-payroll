@@ -201,6 +201,52 @@ RSpec.describe "Close-out checklist admin APIs", type: :request do
       expect(retirement).to include("source" => "firm_override", "label" => "401(k) remittance", "enabled" => false)
     end
 
+    it "refuses a save from a stale revision with 409 and writes nothing" do
+      sign_in(manager)
+
+      get path
+      loaded = response.parsed_body.fetch("revision")
+      expect(loaded).to match(/\A\h{64}\z/)
+      get path
+      expect(response.parsed_body.fetch("revision")).to eq(loaded)
+
+      patch path, params: { items: items, expected_revision: loaded }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      saved = response.parsed_body.fetch("revision")
+      expect(saved).not_to eq(loaded)
+      get path
+      expect(response.parsed_body.fetch("revision")).to eq(saved)
+      overrides = CompanyChecklistItemOverride.where(company: company).order(:id).map(&:attributes)
+      audits = AuditLog.where(action: "company_checklist_items#updated").count
+
+      # A second editor still holding the first revision.
+      patch path, params: { items: [ items.second ], expected_revision: loaded }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "code" => "stale_closeout_checklist_revision", "current_revision" => saved,
+        "error" => "This client's closeout checklist was changed by someone else. Refresh to review the latest settings before saving."
+      )
+      expect(CompanyChecklistItemOverride.where(company: company).order(:id).map(&:attributes)).to eq(overrides)
+      expect(AuditLog.where(action: "company_checklist_items#updated").count).to eq(audits)
+
+      # A save that changes nothing keeps the revision.
+      patch path, params: { items: items, expected_revision: saved }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("revision")).to eq(saved)
+
+      # Blank, null, non-string and malformed revisions are refused; an older caller that sends none still saves.
+      [ "", nil, 42, "not-a-revision", saved.upcase ].each do |value|
+        patch path, params: { items: [ items.second ], expected_revision: value }, as: :json
+        expect(response).to have_http_status(:unprocessable_content), value.inspect
+        expect(response.parsed_body["error"]).to include("expected_revision")
+      end
+      expect(CompanyChecklistItemOverride.where(company: company).order(:id).map(&:attributes)).to eq(overrides)
+
+      patch path, params: { items: [ items.second ] }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("revision")).not_to eq(saved)
+    end
+
     it "refuses unknown firm keys, cross-organization assignees, out-of-range positions and malformed lists" do
       sign_in(admin)
       outsider = create(:user, organization: other_org, company: other_company, role: :admin)

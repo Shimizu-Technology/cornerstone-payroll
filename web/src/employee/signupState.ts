@@ -132,3 +132,17 @@ export function rateLimitedText(retryAfterSeconds: number | null | undefined): s
   if (!retryAfterSeconds || retryAfterSeconds <= 60) return 'Too many tries. Wait a minute, then try again.';
   return `Too many tries. Wait about ${Math.ceil(retryAfterSeconds / 60)} minutes, then try again.`;
 }
+
+/**
+ * A typed mobile number as E.164, or null: 10 digits (or 11 starting with 1)
+ * are +1; anything else needs its + and country code. Which places are
+ * allowed is the API's call (phone_number_unsupported).
+ */
+export function signInPhone(raw: string): string | null {
+  const trimmed = raw.trim();
+  const digits = trimmed.replace(/[\s().+-]/g, '');
+  if (!/^\d+$/.test(digits)) return null;
+  if (trimmed.startsWith('+')) return /^[1-9]\d{6,14}$/.test(digits) ? `+${digits}` : null;
+  const national = digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits;
+  return /^[2-9]\d{2}[2-9]\d{6}$/.test(national) ? `+1${national}` : null;
+}

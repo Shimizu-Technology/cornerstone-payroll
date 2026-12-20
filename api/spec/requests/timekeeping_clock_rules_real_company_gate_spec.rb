@@ -2,11 +2,13 @@
 
 require "rails_helper"
 
-# p3.02 (#875) stays demo-only after Phone clock went GA (#1308): a real
-# company that has gone live on Phone clock gets no clock rules page, no
-# category switches, no hours alerts and no clock rule enforcement on the
-# phone or the kiosk, even when clock rule and switch rows exist in its
-# database (Timekeeping::ClockRules.available?).
+# p3.02 (#875) stays off for a real company after Phone clock went GA
+# (#1308) until an admin turns on timekeeping.clock_rules for it (AP-1, see
+# timekeeping_clock_rules_real_company_opt_in_spec.rb): a real company that
+# has gone live on Phone clock gets no clock rules page, no category
+# switches, no hours alerts and no clock rule enforcement on the phone or the
+# kiosk, even when clock rule and switch rows exist in its database
+# (Timekeeping::ClockRules.available?).
 RSpec.describe "Clock rules stay demo-only for a real Phone clock company", type: :request do
   include EmployeeLinkHelpers
   include ActiveSupport::Testing::TimeHelpers
@@ -178,6 +180,10 @@ RSpec.describe "Clock rules stay demo-only for a real Phone clock company", type
       # The open shift still reads as the clock-in category; the inserted switch never shows.
       expect(response.parsed_body.fetch("active_shift").to_json).to include("Desk")
       expect(response.parsed_body.fetch("active_shift").to_json).not_to include("Phones")
+      expect(response.parsed_body.dig("active_shift", "work_category_switches")).to eq([])
+      # Recent shifts (PR-D #7) never names the switch either.
+      expect(response.parsed_body.fetch("recent_shifts").map { |row| row["work_category_switches"] }).to all(eq([]))
+      expect(response.parsed_body.fetch("recent_shifts").to_json).not_to include("Phones")
 
       post "/api/v1/employee/clock/category_switches", params: { action_key: "rr-phone-switch", work_category_id: @desk.id.to_s }.to_json,
         headers: phone_headers

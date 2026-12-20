@@ -511,6 +511,38 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
       expect(audit.metadata).to include("shift_id" => shift.id, "capture_channel" => "phone")
     end
 
+    it "lists every switch on the worker's own Recent shifts, in order, with names and times only (PR-D #7)" do
+      ids = setup_team!
+      at(7, 8, 0) do
+        clock_in(worker_a, link_a, "prd-in", ids)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "work_category_switches")).to eq([])
+      end
+      at(7, 10, 0) { switch_category(worker_a, link_a, "prd-switch-1", ids[:prep]) }
+      at(7, 11, 30) { switch_category(worker_a, link_a, "prd-switch-2", ids[:kitchen]) }
+      at(7, 12, 0) do
+        clock_out(worker_a, link_a, "prd-out")
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("shift", "work_category_switches").size).to eq(2)
+      end
+
+      at(7, 12, 5) do
+        get "/api/v1/employee/clock", headers: worker_headers(worker_a, link_a)
+        expect(response).to have_http_status(:ok), response.body
+        recent = response.parsed_body.fetch("recent_shifts").first
+        expect(recent.dig("work_choice", "work_category_name")).to eq("Kitchen")
+        switches = recent.fetch("work_category_switches")
+        expect(switches.map { |row| row.except("id") }).to eq([
+          { "sequence_number" => 1, "from_work_category_name" => "Kitchen", "to_work_category_id" => ids[:prep].to_s,
+            "to_work_category_name" => "Prep", "switched_at" => "2026-12-07T10:00:00+10:00", "capture_channel" => "phone" },
+          { "sequence_number" => 2, "from_work_category_name" => "Prep", "to_work_category_id" => ids[:kitchen].to_s,
+            "to_work_category_name" => "Kitchen", "switched_at" => "2026-12-07T11:30:00+10:00", "capture_channel" => "phone" }
+        ])
+        # Who recorded a switch stays on the staff screens.
+        expect(switches.flat_map(&:keys)).not_to include("actor_name", "reason")
+      end
+    end
+
     it "refuses a switch after midnight when the date the overnight shift started is period locked" do
       ids = setup_team!
       at(7, 22, 0) do

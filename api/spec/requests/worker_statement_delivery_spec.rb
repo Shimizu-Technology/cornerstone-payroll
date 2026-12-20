@@ -321,6 +321,29 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(link_post("lookup", nil)).to have_http_status(:not_found)
     end
 
+    it "shows a link whose pay stub is withdrawn, or isn't the worker's, as inactive on its page and on download, naming nothing" do
+      inactive_keys = %w[state message uses_left]
+      email_own(stub_a.id.to_s)
+      withdrawn = emailed_token
+      TenantScope.with_company(company.id) { stub_a.payroll_item.pay_period.update_columns(correction_status: "voided") }
+      body = link_post("lookup", withdrawn).parsed_body
+      expect(body).to include("state" => "inactive", "uses_left" => 0)
+      expect(body.keys).to match_array(inactive_keys)
+      expect(link_post("download", withdrawn)).to have_http_status(:gone)
+      expect(response.parsed_body.fetch("code")).to eq("link_statement_unavailable")
+      expect(audits("worker_statement#link_denied").map { |audit| audit.metadata["reason"] }).to include("statement_unavailable")
+      TenantScope.with_company(company.id) { stub_a.payroll_item.pay_period.update_columns(correction_status: nil) }
+
+      email_own(stub_a.id.to_s)
+      wrong_worker = emailed_token
+      TenantScope.with_company(company.id) { links.last.update_columns(employee_id: employee_k.id) }
+      body = link_post("lookup", wrong_worker).parsed_body
+      expect(body).to include("state" => "inactive", "uses_left" => 0)
+      expect(body.keys).to match_array(inactive_keys)
+      expect(link_post("download", wrong_worker)).to have_http_status(:gone)
+      expect(TenantScope.with_company(company.id) { links.last.reload.use_count }).to eq(0)
+    end
+
     it "refuses a Clerk sign-in-as session and an address outside the demo allow-list" do
       expect(email_own(stub_a.id.to_s, act: { sub: admin.clerk_id })).to have_http_status(:not_found)
 
@@ -697,6 +720,197 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(deliver(base, employee_k, headers: supervisor_headers, request_id: kai_request.id.to_s)).to have_http_status(:created)
       expect(response.parsed_body.dig("request", "status")).to eq("fulfilled")
       expect(TenantScope.with_company(company.id) { ben_request.reload.status }).to eq("open")
+    end
+  end
+
+  # ap.7: a sender turns off a live link they or anyone sent, with a reason.
+  # Same reach as a send; the answer and the audit stay blind.
+  describe "revoking a sent link" do
+    let!(:stub_a) { post_stub!(employee_a, Date.new(2026, 11, 27)) }
+    let!(:stub_b) { post_stub!(employee_b, Date.new(2026, 11, 27)) }
+    let!(:stub_k) { post_stub!(employee_k, Date.new(2026, 11, 27)) }
+    let(:staff_base) { "/api/v1/admin/timekeeping_statements" }
+    let(:supervisor_base) { "/api/v1/supervisor/statements" }
+
+    def send_link!(base, employee, headers:, stub:)
+      expect(deliver(base, employee, headers: headers, statement_id: stub.id.to_s)).to have_http_status(:created), response.body
+      [ response.parsed_body.dig("link", "id"), emailed_token ]
+    end
+
+    def revoke(base, link_id, headers:, reason: "Sent to the wrong worker")
+      post "#{base}/links/#{link_id}/revoke", params: { reason: reason }.to_json, headers: headers
+      response
+    end
+
+    def link_row(id)
+      TenantScope.with_company(company.id) { WorkerStatementLink.find(id) }
+    end
+
+    def seed_link!(employee, stub, **attributes)
+      TenantScope.with_company(company.id) do
+        WorkerStatementLink.create!({
+          company_id: company.id, employee_id: employee.id, origin: "staff", sent_by_user_id: admin.id, statement_ref: stub.id.to_s,
+          pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: SecureRandom.hex(32),
+          expires_at: 1.day.from_now, max_uses: 3, email_status: "captured", emailed_at: Time.current
+        }.merge(attributes))
+      end
+    end
+
+    it "lets staff turn off a live link with a reason, audited blind, and the emailed link stops at once" do
+      link_id, token = send_link!(staff_base, employee_k, headers: staff_headers, stub: stub_k)
+      expect(link_post("download", token)).to have_http_status(:ok)
+
+      expect(revoke(staff_base, link_id, headers: staff_headers, reason: "   ")).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("reason_required")
+      expect(revoke(staff_base, link_id, headers: staff_headers, reason: "x" * (WorkerStatements::REASON_MAX + 1)))
+        .to have_http_status(:unprocessable_entity)
+      expect(link_row(link_id).revoked_at).to be_nil
+
+      expect(revoke(staff_base, link_id, headers: staff_headers, reason: "  Kai forwarded   the email  ")).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("link")).to include("id" => link_id, "state" => "revoked", "pay_date" => "2026-11-27")
+      expect(response.parsed_body.fetch("link").keys).to match_array(WorkerStatements.serialize_link(link_row(link_id)).keys.map(&:to_s))
+      expect_blind!(response.body, token)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      revoked_at = link_row(link_id).revoked_at
+      expect(revoked_at).to eq(Time.current)
+
+      audit = audits("worker_statement#link_revoked").sole
+      expect(audit.user_id).to eq(admin.id)
+      expect(audit.record_id).to eq(link_id.to_i)
+      expect(audit.metadata).to include("link_id" => link_id.to_i, "employee_id" => employee_k.id, "statement_id" => stub_k.id.to_s,
+        "pay_date" => "2026-11-27", "reason" => "Kai forwarded the email", "actor_scope" => "staff")
+      expect(audit.metadata.to_json).not_to include(token, "kai.stub@", "1234.56")
+
+      # The public page and download refuse it right away.
+      expect(link_post("lookup", token).parsed_body).to include("state" => "revoked", "uses_left" => 0)
+      expect(link_post("download", token)).to have_http_status(:gone)
+      expect(response.parsed_body.fetch("code")).to eq("link_revoked")
+      expect(response.body).not_to include("%PDF")
+
+      # A second revoke is refused and never moves revoked_at.
+      travel 5.minutes
+      expect(revoke(staff_base, link_id, headers: staff_headers)).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("link_already_revoked")
+      expect(link_row(link_id).revoked_at).to eq(revoked_at)
+      expect(audits("worker_statement#link_revoked").size).to eq(1)
+
+      # The worker's list shows it revoked, still blind.
+      get "#{staff_base}/workers/#{employee_k.id}", headers: staff_headers
+      expect(response.parsed_body.fetch("recent_links").first).to include("id" => link_id, "state" => "revoked")
+      expect_blind!(response.body, token)
+    end
+
+    it "refuses links that already stopped working, and unknown or malformed IDs" do
+      expired = seed_link!(employee_k, stub_k, created_at: 2.hours.ago, emailed_at: 2.hours.ago, expires_at: 1.minute.ago)
+      used_up = seed_link!(employee_k, stub_k, use_count: 3)
+      failed = seed_link!(employee_k, stub_k, email_status: "failed", emailed_at: nil)
+      suppressed = seed_link!(employee_k, stub_k, email_status: "suppressed", emailed_at: nil)
+      pending = seed_link!(employee_k, stub_k, email_status: "pending", emailed_at: nil)
+
+      {
+        expired => "expired", used_up => "used the most times", failed => "didn't go out", suppressed => "didn't go out",
+        pending => "still on its way"
+      }.each do |link, words|
+        expect(revoke(staff_base, link.id, headers: staff_headers)).to have_http_status(:conflict)
+        expect(response.parsed_body.fetch("code")).to eq("link_not_active")
+        expect(response.parsed_body.fetch("error")).to include(words)
+        expect(link_row(link.id).revoked_at).to be_nil
+      end
+
+      expect(revoke(staff_base, 9_999_999, headers: staff_headers)).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("link_not_found")
+      expect(revoke(staff_base, "abc", headers: staff_headers)).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("invalid_link")
+      expect(audits("worker_statement#link_revoked")).to be_empty
+    end
+
+    it "lets a supervisor revoke only their review groups' workers, never their own record" do
+      link_a_id, token_a = send_link!(supervisor_base, employee_a, headers: supervisor_headers, stub: stub_a)
+      ben_link = seed_link!(employee_b, stub_b)
+      own_link = seed_link!(employee_s, post_stub!(employee_s, Date.new(2026, 11, 27)))
+
+      # Out of their groups, their own record, and an ID that doesn't exist all get the same answer.
+      expect(revoke(supervisor_base, 9_999_999, headers: supervisor_headers)).to have_http_status(:not_found)
+      unknown = response.parsed_body
+      expect(unknown).to eq("code" => "link_not_found", "error" => "Link not found.")
+      [ ben_link, own_link ].each do |outside|
+        expect(revoke(supervisor_base, outside.id, headers: supervisor_headers)).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq(unknown)
+        expect(link_row(outside.id).revoked_at).to be_nil
+      end
+
+      expect(revoke(supervisor_base, link_a_id, headers: supervisor_headers, reason: "Ana asked")).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("link", "state")).to eq("revoked")
+      expect_blind!(response.body, token_a)
+      expect(audits("worker_statement#link_revoked").sole.metadata).to include("actor_scope" => "supervisor", "reason" => "Ana asked")
+      expect(link_post("download", token_a)).to have_http_status(:gone)
+
+      # Staff never reach their own record either.
+      rosa = create(:employee, company: company, department: nil, first_name: "Rosa", last_name: "Admin", email: "rosa.stub@demo-stub.example")
+      EmployeeAccountLink.create!(user: admin, company: company, employee: rosa, status: "active")
+      rosa_link = seed_link!(rosa, post_stub!(rosa, Date.new(2026, 11, 27)))
+      expect(revoke(staff_base, rosa_link.id, headers: staff_headers)).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq(unknown)
+      expect(link_row(rosa_link.id).revoked_at).to be_nil
+
+      # A link in another company is the same not-found, for staff and supervisor alike.
+      other = create(:company, organization: organization, name: "Other Stub Co")
+      other_employee = create(:employee, company: other, department: nil, first_name: "Oli", last_name: "Mesa", email: "oli.stub@demo-stub.example")
+      other_link = TenantScope.with_company(other.id) do
+        WorkerStatementLink.create!(
+          company_id: other.id, employee_id: other_employee.id, origin: "staff", sent_by_user_id: admin.id, statement_ref: "1",
+          pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: SecureRandom.hex(32),
+          expires_at: 1.day.from_now, max_uses: 3, email_status: "captured", emailed_at: Time.current
+        )
+      end
+      [ [ staff_base, staff_headers ], [ supervisor_base, supervisor_headers ] ].each do |base, headers|
+        expect(revoke(base, other_link.id, headers: headers)).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq(unknown)
+      end
+      expect(TenantScope.with_company(other.id) { WorkerStatementLink.find(other_link.id).revoked_at }).to be_nil
+    end
+
+    it "refuses Sign in as, support view-as, roles without access, and a switched-off module" do
+      live = seed_link!(employee_k, stub_k)
+      expect(revoke(staff_base, live.id, headers: staff_headers(act: { sub: "user_support" }))).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("impersonated")
+      expect(revoke(supervisor_base, live.id, headers: supervisor_headers(act: { sub: "user_support" }))).to have_http_status(:forbidden)
+      expect(revoke(staff_base, live.id, headers: staff_headers.merge(ViewAsGrant::HEADER => "grant-token")).status).to be_in([ 403, 404 ])
+      expect(revoke(staff_base, live.id, headers: staff_headers(accountant))).to have_http_status(:forbidden)
+      expect(link_row(live.id).revoked_at).to be_nil
+
+      TenantScope.with_company(company.id) do
+        open_id = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY).id
+        ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: open_id, reason: "Spec pause")
+      end
+      expect(revoke(staff_base, live.id, headers: staff_headers)).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+      expect(link_row(live.id).revoked_at).to be_nil
+      expect(audits("worker_statement#link_revoked")).to be_empty
+    end
+
+    it "checks the actor under the company lock before touching the link (service)" do
+      live = seed_link!(employee_k, stub_k)
+      delivery = WorkerStatements::Delivery.new
+      expect do
+        delivery.revoke_link!(company: company, link_id: live.id, reason: "x", scope: :worker, authorize: ->(_locked) { admin })
+      end.to raise_error(ArgumentError)
+
+      refusal = Class.new(StandardError)
+      expect do
+        TenantScope.with_company(company.id) do
+          delivery.revoke_link!(company: company, link_id: live.id, reason: "x", scope: WorkerStatements::STAFF_SCOPE,
+            authorize: ->(_locked) { raise refusal })
+        end
+      end.to raise_error(refusal)
+      expect(link_row(live.id).revoked_at).to be_nil
+
+      result = TenantScope.with_company(company.id) do
+        delivery.revoke_link!(company: company, link_id: live.id.to_s, reason: "Wrong person", scope: WorkerStatements::STAFF_SCOPE,
+          authorize: ->(locked) { locked.id == company.id ? admin : raise("wrong company") })
+      end
+      expect(result.fetch(:link)).to include(id: live.id.to_s, state: "revoked")
+      expect(result.fetch(:link).keys).to match_array(Timekeeping::Cutover::StatementContinuityVerifier::BLIND_LINK_KEYS)
     end
   end
 

@@ -107,7 +107,7 @@ RSpec.describe "Kiosk PIN help RLS isolation", :rls, type: :model do
     TenantScope.with_company(company_a.id) do
       payload = help.help_payload(company: company_a, actor: supervisor, scope: :supervisor)
       expect(payload).to include(identification_mode: "pin_only", can_reset: true)
-      expect(payload[:kiosk_pauses]).to eq(company_paused: false, paused_device_count: 0, requires_manager: false)
+      expect(payload[:kiosk_pauses]).to eq(company_paused: false, paused_device_count: 0, requires_manager: false, manager_locked: false)
 
       expect { help.reset_worker_pin!(company: company_a, employee_id: employee_b.id, scope: :staff, authorize: auth) }
         .to raise_error(Timekeeping::Kiosk::NotFoundError)

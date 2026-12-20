@@ -35,10 +35,16 @@ module WorkerStatements
       @link_id = link_id
     end
 
+    # A link whose pay stub no longer resolves for its own worker (withdrawn,
+    # or never theirs) shows as inactive, so the page names no employer,
+    # worker, pay date or allowance a download would refuse anyway.
     def summary
       link = WorkerStatementLink.includes(:company, :employee).find(@link_id)
       state = state_for(link)
-      deny!(link, state) unless state == "active"
+      reason = state
+      reason = "statement_unavailable" if state == "active" && !current_document(link)
+      state = "inactive" if reason == "statement_unavailable"
+      deny!(link, reason) unless state == "active"
       return { state: state, message: UNAVAILABLE[state], uses_left: 0 } unless state == "active"
 
       {
@@ -102,10 +108,13 @@ module WorkerStatements
 
     private
 
-    # A link stops for a worker who is no longer current, or once the company
-    # leaves the program, whatever its own state.
+    # A link stops for a worker who is no longer current or not in the link's
+    # company, or once the company leaves the program, whatever its own state.
     def state_for(link)
-      return "inactive" unless WorkerStatements.available?(link.company) && WorkerStatements.current_worker?(link.employee)
+      unless WorkerStatements.available?(link.company) && link.employee&.company_id == link.company_id &&
+          WorkerStatements.current_worker?(link.employee)
+        return "inactive"
+      end
 
       link.state
     end

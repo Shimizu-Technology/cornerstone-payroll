@@ -2,10 +2,10 @@
 
 # Pay stub requests and links (#880), shared by the staff controller and the
 # company-scoped supervisor controller: the open kiosk requests, one worker's
-# sendable statements, a send to the address on file and an audited
-# dismissal. WorkerStatements::Delivery decides who each actor may reach,
-# under the same locks as the change. Nothing here carries pay, a PDF, a
-# link token or an email address. A Clerk "Sign in as" or support view-as
+# sendable statements, a send to the address on file, an audited
+# dismissal and an audited link revoke. WorkerStatements::Delivery decides
+# who each actor may reach, under the same locks as the change. Nothing here
+# carries pay, a PDF, a link token or an email address. A Clerk "Sign in as" or support view-as
 # session is refused on every action, reads included.
 module WorkerStatementActions
   extend ActiveSupport::Concern
@@ -47,6 +47,14 @@ module WorkerStatementActions
     skip_default_audit_log!
     render json: statement_delivery.dismiss_request!(
       company: current_company, request_id: params[:request_id], reason: request.request_parameters["reason"],
+      scope: statement_scope, authorize: statement_authorizer
+    )
+  end
+
+  def revoke_link
+    skip_default_audit_log!
+    render json: statement_delivery.revoke_link!(
+      company: current_company, link_id: params[:link_id], reason: request.request_parameters["reason"],
       scope: statement_scope, authorize: statement_authorizer
     )
   end

@@ -38,7 +38,11 @@ module Api
           input = request.request_parameters
           result = phone_clock.clock_out!(
             action_key: extract_action_key!,
-            shift_id: input["shift_id"]
+            shift_id: input["shift_id"],
+            end_active_break: input["end_active_break"],
+            break_id: input["break_id"],
+            fully_relieved: input["fully_relieved"],
+            interrupted: input["interrupted"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
@@ -182,8 +186,8 @@ module Api
           body_value.presence || header_value
         end
 
-        # Category switches (p3.02) are demo-only, even where the phone clock
-        # is open for a real company.
+        # Category switches (p3.02) need clock rules open: a demo company, or
+        # a real company with timekeeping.clock_rules on.
         def require_clock_rules_available!
           module_switched_off unless Timekeeping::ClockRules.available?(@employee_link.company)
         end

@@ -13,7 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { clientPayPeriodsApi, type PayrollHistoryRecord, type ClientOpenPayrollPeriod } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import { currentAppPath, importedPayRunPath, payRunPath } from '@/lib/routes';
-import { clientPayrollStatus, clientPayRunStatus, clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
+import { OpenPeriodStatus } from '@/components/payroll/OpenPeriodStatus';
+import { clientPayRunStatus, clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { parsePositiveRouteId } from '@/lib/route-params';
 
 
@@ -122,7 +123,7 @@ export function ClientPayPeriods(): ReactElement {
         {!error && !loading && openPeriodSummary && !openPeriodSummary.review_pay_period_id && (
           <Card className="space-y-2 p-4">
             <h2 className="font-semibold">{formatDateRange(openPeriodSummary.start_date, openPeriodSummary.end_date)}</h2>
-            <p className="text-sm">{openPeriodSummary.pay_date ? `Pay date ${formatDate(openPeriodSummary.pay_date)}` : 'Pay date to be set'} · {clientPayrollStatus(openPeriodSummary.client_payroll_status)}</p>
+            <OpenPeriodStatus period={openPeriodSummary} />
             <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/payroll-files/${encodeURIComponent(openPeriodSummary.ref)}`}>
               Open pay period files
             </Link>

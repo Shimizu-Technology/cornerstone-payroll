@@ -93,13 +93,16 @@ class ClientPortalMessage < ApplicationRecord
     return yield if documents.empty?
 
     locked = ClientDocument.where(id: documents.map(&:id)).order(:id).lock.to_a.index_by(&:id)
+    # A client may attach their own private file; staff may only attach what
+    # everyone at the client may see.
+    access = ClientDocumentAccess.new(company: company, user: author)
     documents.each do |document|
       current = locked[document.id]
       unless current && current.company_id == company_id
         errors.add(:client_document, "not found")
         raise ActiveRecord::RecordInvalid.new(self)
       end
-      unless current.visible_to_client?
+      unless access.visible?(current)
         errors.add(:client_document, "must be visible to the client")
         raise ActiveRecord::RecordInvalid.new(self)
       end

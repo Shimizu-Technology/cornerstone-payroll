@@ -3,7 +3,8 @@
 # Shared gate for the worker separation preview and final pay rehearsal
 # endpoints (p3.11). Admin-only by the base controller and the staff role
 # policy; a time supervisor, an employee, a client and a View As or Clerk "act"
-# session are all refused, and a company outside the demo gate gets a 404.
+# session are all refused, and a company outside the gate
+# (Timekeeping::FinalPayRehearsal.enabled_for?) gets a 404.
 module FinalPayRehearsalAccess
   extend ActiveSupport::Concern
 
@@ -12,7 +13,7 @@ module FinalPayRehearsalAccess
     include RecentVerification
     prepend_before_action :prevent_caching
     before_action :refuse_impersonation
-    # Before any parameter or worker lookup: a company outside the demo gate
+    # Before any parameter or worker lookup: a company outside the gate
     # answers 404 module_switched_off whatever was sent. The service re-checks
     # under the Company lock.
     before_action :ensure_enabled!

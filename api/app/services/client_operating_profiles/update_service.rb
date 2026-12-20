@@ -23,6 +23,9 @@ module ClientOperatingProfiles
   #   audit says provenance_only and records the resolved values it changed
   #   (resolved_before_values / resolved_after_values), so
   #   operating_profiles:parity keeps replaying stored options.
+  # - a change to nothing but TodayForwardWriter::KEYS (settings pay never
+  #   reads) may start today. Saved with anything else, it follows the
+  #   draft pay period rule above and the whole save is refused without one.
   class UpdateService
     class Invalid < StandardError; end
     class Forbidden < StandardError; end
@@ -33,6 +36,7 @@ module ClientOperatingProfiles
     # Profile flags that turn on a plan-gated module (Portals & HR).
     ENTITLEMENT_GATED_IDS = ([ EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL ] | EmployeeAppSwitch::KEYS).freeze
     LIFECYCLE_MODE = "client_portal.employee_lifecycle_mode"
+    PHONE_SIGN_IN = "employee_portal.phone_sign_in"
 
     def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:, reset_override_keys: nil,
       adopt_firm_defaults: false)
@@ -48,6 +52,7 @@ module ClientOperatingProfiles
 
     def call
       validate_request!
+      check_phone_sign_in!
       Company.transaction(requires_new: true) do
         # Organization FOR SHARE before the company, matching the entitlement
         # writers, so the re-read in save_profile! sees a committed plan.
@@ -59,16 +64,19 @@ module ClientOperatingProfiles
         unless @lock_version == (previous&.lock_version || 0)
           raise Conflict, "The operating profile changed. Reload the latest version before saving."
         end
+        confirm_phone_sign_in_check!
 
         blocked = blocked_lifecycle_revert_profile
         next save_profile!(blocked, amend: true) if blocked
         next save_provenance_today!(previous) if provenance_only? && @effective_on == PayrollBusinessClock.today
 
+        next save_today_forward! if today_forward_only? && @effective_on == PayrollBusinessClock.today
+
         # Reset keys count as changes, so a lifecycle rollback riding with a
         # reset never takes the immediate-rollback or failed-activation amend.
         dates = EffectiveDates.new(company: @company, latest: previous, changed_keys: (@changes.keys + @reset_keys).uniq,
           changes: @changes)
-        dates.validate!(@effective_on)
+        validate_dates!(dates)
         previous ||= create_baseline!
         save_profile!(previous, amend: dates.amend?(@effective_on))
       end
@@ -76,8 +84,60 @@ module ClientOperatingProfiles
 
     private
 
+    # Phone sign-in turns on only once a phone sign-up works at Clerk and its
+    # password can't be reset by text. It calls Clerk, so it runs before any
+    # lock, for someone allowed to make the change (checked again under them).
+    # A save that starts today can turn on today's version and any scheduled
+    # one, so it's skipped only when all of them already have it on.
+    def check_phone_sign_in!
+      return unless @changes[PHONE_SIGN_IN] == true
+
+      authorize!
+      return if phone_sign_in_on_from_today?
+
+      result = PhoneSignInReadiness.check
+      raise Invalid, "Phone sign-in can't be turned on yet. #{result.problem}" unless result.ready?
+
+      @phone_sign_in_checked = true
+    end
+
+    # Under the company's lock: if the check was skipped because the setting
+    # was already on, and another save has turned it off since, stop.
+    def confirm_phone_sign_in_check!
+      return if @changes[PHONE_SIGN_IN] != true || @phone_sign_in_checked || phone_sign_in_on_from_today?
+
+      raise Conflict, "The operating profile changed. Reload the latest version before saving."
+    end
+
+    def phone_sign_in_on_from_today?
+      # Uncached: the second read, under the lock, must not replay the first.
+      versions = ClientOperatingProfile.uncached do
+        @company.client_operating_profiles.where("ends_on IS NULL OR ends_on >= ?", PayrollBusinessClock.today).to_a
+      end
+      versions.any? && versions.all? { |version| version.option_value(PHONE_SIGN_IN) == true }
+    end
+
     def provenance_only?
       @changes.empty?
+    end
+
+    def today_forward_only?
+      @reset_keys.empty? && TodayForwardWriter.only?(@changes.keys)
+    end
+
+    def save_today_forward!
+      require_setting_modules!
+      TodayForwardWriter.new(company: @company, actor: @actor, changes: @changes, reason: @reason.strip,
+        lock_version: @lock_version, today: @effective_on).call
+    end
+
+    def validate_dates!(dates)
+      dates.validate!(@effective_on)
+    rescue Invalid
+      raise unless @effective_on == PayrollBusinessClock.today && (@changes.keys & TodayForwardWriter::KEYS).any?
+
+      raise Invalid, "Nothing was saved. Phone sign-in, former employee access and the year-end contact can start today only when " \
+        "you save them on their own. Save the other changes separately, from the start of a draft pay period."
     end
 
     # A reset or adoption alone, effective today. See the class comment.
@@ -215,8 +275,8 @@ module ClientOperatingProfiles
       after = base.merge(@changes)
       require_entitled!(before, after)
       provenance = next_provenance(previous)
-      materialize_coupled_partners!(previous, after)
-      apply_workbook_overtime_defaults(previous, after)
+      materialize_coupled_partners!(previous, after, provenance)
+      apply_workbook_overtime_defaults(previous, after, provenance)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
       # an ordinary profile edit; every other forthcoming switch stays at its locked default.
       if PROFILE_SWITCH_IDS.any? { |key| after[key] != OperatingProfileCatalog.locked_default_for(key) && !switch_kept_on?(key, before, after) }
@@ -323,6 +383,10 @@ module ClientOperatingProfiles
       if after[LIFECYCLE_MODE] == "client_managed" && before[LIFECYCLE_MODE] != "client_managed"
         PlatformEntitlements.require_switch!(@company, EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL)
       end
+      require_setting_modules!
+    end
+
+    def require_setting_modules!
       @changes.each do |key, value|
         option = PlatformConfigCatalog.option_for(key)
         next unless option && option.owning_module != "core.payroll"
@@ -351,15 +415,24 @@ module ClientOperatingProfiles
     end
 
     # A coupled setting becoming an explicit override on an unpinned version
-    # takes its partner at the value it resolves to now, not a stale stored one.
-    def materialize_coupled_partners!(previous, after)
-      return if previous.legacy_pinned || previous.inherits_legacy_workbook_defaults?
+    # takes its partner at the value payroll resolves for it now, not a stale
+    # stored one: an intake setting through the version's intake format
+    # (PayrollIntake::EffectiveSettings), so an inherited workbook schedule
+    # (source_reports on semimonthly and monthly) isn't swapped for the
+    # platform default.
+    def materialize_coupled_partners!(previous, after, provenance)
+      return if provenance[:legacy_pinned]
 
       resolver = PlatformConfigResolver.new(company: @company, profile: previous, as_of: @effective_on)
+      format = previous.effective_intake_rules_format
+      intake = if format.present? && PayrollIntake::Registry.keys.include?(format)
+        PayrollIntake::EffectiveSettings.for(company: @company, source_type: format, on: @effective_on, preloaded_profile: previous)
+      end
       PlatformConfigCatalog.coupled_keys(@changes.keys & PlatformConfigCatalog::SETTING_KEYS).each do |key|
         next if @changes.key?(key) || resolver.explicit?(key)
 
-        after[key] = resolver.resolve(key).value
+        intake_field = ResolvedSettings::INTAKE_FIELDS[key]
+        after[key] = intake_field && intake ? intake.public_send(intake_field) : resolver.resolve(key).value
       end
     end
 
@@ -429,13 +502,17 @@ module ClientOperatingProfiles
       format == "inherit" ? values.fetch("intake_adapter") : format
     end
 
-    def apply_workbook_overtime_defaults(previous, after)
+    def apply_workbook_overtime_defaults(previous, after, provenance)
       adapter = intake_rules_format(after)
       return unless adapter == "cornerstone_workbook"
 
       # A mode saved for the previous hours source isn't a workbook choice.
       workbook_options = previous.effective_intake_rules_format == adapter ? previous.options : {}
       return if workbook_options.dig("overtime", "mode").present?
+      # An unpinned workbook version already resolves its current pair through
+      # materialize_coupled_partners!; don't rewrite an untouched alignment
+      # when only overtime.mode changes.
+      return if previous.effective_intake_rules_format == adapter && !provenance[:legacy_pinned]
 
       defaults = if previous.inherits_legacy_workbook_defaults?
         PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: @company, start_date: @effective_on)

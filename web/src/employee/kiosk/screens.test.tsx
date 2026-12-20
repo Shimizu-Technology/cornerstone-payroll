@@ -74,6 +74,15 @@ describe('StopScreen (11.2 #14)', () => {
     expect(screen.getByText('In Payroll, open the company, then Time-clock kiosks › Kitchen Main. Check the alert, then tap Unlock.')).toBeTruthy();
   });
 
+  it("names a manager's Lock all as a lock, never as wrong PINs (AP-2)", () => {
+    render(<StopScreen {...stopProps({ reason: 'paused', requiresManager: true, managerLock: true })} />);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('This time clock is locked');
+    expect(screen.getByText('A manager locked every time clock. It stays locked until a manager unlocks it.')).toBeTruthy();
+    expect(screen.getByText('In Payroll, open the company, then Time-clock kiosks, then Unlock all time clocks.')).toBeTruthy();
+    expect(screen.queryByText(/wrong PINs/)).toBeNull();
+    expect(screen.getByRole('main').hasAttribute('data-manager-lock')).toBe(true);
+  });
+
   it('offers the phone line, covering clock out and breaks, only offline or paused and only when allowed', () => {
     const phone = 'You can use your phone instead. Sign in on your phone to clock in, clock out or end a break.';
     for (const reason of ['offline', 'paused'] as const) {

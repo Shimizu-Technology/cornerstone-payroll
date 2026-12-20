@@ -16,7 +16,26 @@ class PayrollReminderService
   # A lost answer (the email may have gone out) as opposed to a refusal.
   DELIVERY_UNKNOWN_ERRORS = [ Net::ReadTimeout, Net::OpenTimeout, Net::WriteTimeout, Timeout::Error, Errno::ECONNRESET, EOFError ].freeze
 
+  # In a local production copy, each reminder is one message in the mail
+  # decision log (LocalDeployment::MailEvents), opened before
+  # allowed_recipients filters anyone. Elsewhere it calls the method and
+  # nothing else, so the method's own rescue still covers everything.
+  module LocalMailMessages
+    SENDERS = %i[send_period_reminder send_create_reminder send_cycle_reminder send_pay_period_not_ready_reminder].freeze
+
+    SENDERS.each do |name|
+      define_method(name) do |config, *args|
+        return super(config, *args) unless LocalDeployment::MailEvents.enabled?
+
+        LocalDeployment::MailEvents.message(channel: "payroll_reminder", company: -> { config.company }) { super(config, *args) }
+      end
+    end
+    private(*SENDERS)
+  end
+
   class << self
+    prepend LocalMailMessages
+
     # Main entry point: called daily by SendPayrollRemindersJob.
     def run_all!
       return unless email_configured?
@@ -417,8 +436,10 @@ class PayrollReminderService
         _email, response = deliver_to_recipients(config, subject, html, log: log, recipients: [ email ],
           reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}").first
         # Staging capture or suppression sends nothing, so it isn't delivered.
+        # A local production copy's capture is recorded as captured instead.
         sent = !(response.is_a?(Hash) && (response["staging_failed"] || response["staging_captured"] || response["suppressed"]))
-        record_outcome(log, sent ? "delivered" : "not_delivered", email)
+        captured = response.is_a?(Hash) && response["local_captured"]
+        record_outcome(log, captured ? PayrollReminderLog::LOCAL_CAPTURED : (sent ? "delivered" : "not_delivered"), email)
       rescue *DELIVERY_UNKNOWN_ERRORS => e
         record_outcome(log, "unknown", email)
         Rails.logger.error("[PayrollReminder] #{PAY_PERIOD_NOT_READY_TYPE} answer lost for company=#{company.id}; not resending: #{e.class}")
@@ -450,6 +471,7 @@ class PayrollReminderService
     # Written per recipient, so an interruption leaves every finished send recorded.
     def record_outcome(log, outcome, email)
       log.update!(recipients_snapshot: log.recipients_snapshot.merge(outcome => Array(log.recipients_snapshot[outcome]) | [ email ]))
+      LocalDeployment::MailEvents.record("skipped", recipient: email, reason: outcome) if LocalDeployment::MailEvents.enabled? && outcome.start_with?("skipped_")
     end
 
     def pay_period_not_ready_subject(company, alert, cutoff)
@@ -460,7 +482,10 @@ class PayrollReminderService
       end
     end
 
+    # A local production copy records the configured recipients first, so the
+    # ones DemoOutbound drops show up in its mail decision log.
     def allowed_recipients(config)
+      LocalDeployment::MailEvents.upstream!(config.recipients) if LocalDeployment::MailEvents.enabled?
       DemoOutbound.filter(company: config.company, emails: config.recipients, channel: "payroll_reminder")
     end
 

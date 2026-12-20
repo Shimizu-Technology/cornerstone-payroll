@@ -242,11 +242,11 @@ At the end of `demo_company:enable_features` (and `demo_company:enable_all_harbo
 | Mode | Gate key | Status (default / Clerk Free, no proxy secret) | Refusal code (when failed) | Notes |
 |---|---|---|---|---|
 | `self_service` | `w4_digital` | **PASS** | `module_switched_off` | `hr.w4_digital` enabled by task. |
-| `self_service` | `drt_answer` | **PASS** | `w4_drt_answer_missing` | Demo approval for synthetic workers (`W4_DRT_ANSWER_REFERENCE` still required for real companies). |
+| `self_service` | `drt_answer` | **PASS** | `w4_drt_answer_missing` | Demo approval for synthetic workers (real companies still need `W4_DRT_ANSWER_REFERENCE` or `W4_AGENCY_POSITION_REFERENCE`). |
 | `self_service` | `counsel_text` | **PASS** | `w4_ceremony_unavailable` | Demo draft `self-service-2026-demo-draft-v1` created by task (`DEMO — draft wording, not counsel-approved`). |
 | `self_service` | `w4_mfa` | **FAIL** | `w4_mfa_not_enforced` | Intentionally left failing until Clerk Pro + `REQUIRE_MFA=true` are enabled on both APIs; not bypassed. |
 | `assisted_in_person` | `w4_digital` | **PASS** | `module_switched_off` | `hr.w4_digital` enabled by task. |
-| `assisted_in_person` | `drt_answer` | **PASS** | `w4_drt_answer_missing` | Demo approval for synthetic workers (`W4_DRT_ANSWER_REFERENCE` still required for real companies). |
+| `assisted_in_person` | `drt_answer` | **PASS** | `w4_drt_answer_missing` | Demo approval for synthetic workers (real companies still need `W4_DRT_ANSWER_REFERENCE` or `W4_AGENCY_POSITION_REFERENCE`). |
 | `assisted_in_person` | `counsel_assisted_text` | **PASS** | `w4_ceremony_unavailable` | Demo draft `assisted-in-person-2026-demo-draft-v1` created by task (`DEMO — draft wording, not counsel-approved`). |
 | `assisted_in_person` | `lock_in_guard` | **PASS** | `w4_lock_in_guard_unavailable` | Deployed W4-5 pre-sign withholding lock-in guard verified. |
 | `assisted_in_person` | `assisted_proxy` | **FAIL** | `w4_assisted_proxy_unavailable` | Intentionally left failing until `ASSISTED_W4_PROXY_SIGNING_SECRET` is configured on Payroll API (`W4GoLiveGates` checks the Payroll API secret; production launch and redemption separately verify the staff site's signed `X-Assisted-W4-Proxy-Assertion` header). `hr.w4_assisted_signing` stays off until it passes. |

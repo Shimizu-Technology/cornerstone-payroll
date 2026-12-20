@@ -29,6 +29,7 @@ import {
   ChartLine,
   ClipboardCheck,
   ClipboardList,
+  Contact,
   ClipboardPen,
   Clock,
   Clock3,
@@ -164,6 +165,10 @@ export interface NavigationCompany {
   phone_clock_on?: boolean;
   /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
   cutoff_controls_on?: boolean;
+  /** Staff only: clock rules, hours alerts and review batches are on for a real client (timekeeping.clock_rules). */
+  clock_rules_on?: boolean;
+  /** Staff only: the Workforce history workspace is open for this client (ExternalWorkforceHistory::Gate). */
+  external_workforce_history_enabled?: boolean;
   /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
   timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;
@@ -487,9 +492,23 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'payroll',
     scope: 'client',
     href: () => '/checks-payments',
+    // The sidebar matches this entry exactly (Saved payees has its own); its other child pages stay under it.
+    alsoAt: ['/checks-payments/catch-up'],
     visible: (ctx) => !ctx.isClient,
     icon: WalletCards,
     keywords: ['checks', 'payments', 'deposits', 'direct deposit'],
+  },
+  {
+    id: 'saved-payees',
+    label: 'Saved payees & templates',
+    hint: 'Payees and payment templates',
+    description: 'Names you pay often and templates for payments you make every month, quarter or year.',
+    group: 'payroll',
+    scope: 'client',
+    href: () => '/checks-payments/saved-payees',
+    visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations'),
+    icon: Contact,
+    keywords: ['payees', 'saved payees', 'payable to', 'templates', 'payment templates', 'grt', 'memo'],
   },
   {
     id: 'check-settings',
@@ -1003,9 +1022,14 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/workforce-history` : '/workforce-history',
-    // The page and API are dark unless the phone clock is on right now, so a missing hint hides the link.
+    // Mirrors ExternalWorkforceHistory::Gate: a demo with the phone clock on, or a real client the
+    // server marks open (AIRE source active, or phone clock with cutoff notices). Staff only; a missing
+    // hint hides the link.
     visible: (ctx) =>
-      permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.phone_clock_on === true &&
+      permitsTimekeeping(ctx) && Boolean(ctx.activeCompanyId) && !ctx.isClient &&
+      (isDemoCompanyStaff(ctx)
+        ? ctx.activeCompany?.phone_clock_on === true
+        : ctx.activeCompany?.external_workforce_history_enabled === true) &&
       ctx.hasCapability('manage_external_workforce_history'),
     icon: DatabaseBackup,
     keywords: ['workforce history', 'snapshot', 'identity', 'worker mapping', 'external', 'import'],
@@ -1200,9 +1224,10 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-clock-rules` : '/timekeeping-clock-rules',
-    // Demo companies only, even where the phone clock is open for a real company (#875).
+    // Demo companies, and a real client only once timekeeping.clock_rules is on (Timekeeping::ClockRules.opted_in?).
     visible: (ctx) =>
-      isDemoCompanyStaff(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+      (isDemoCompanyStaff(ctx) || (ctx.activeCompany?.active === true && ctx.activeCompany?.clock_rules_on === true)) &&
+      usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
     icon: AlarmClockCheck,
     keywords: ['timekeeping', 'clock rules', 'early clock-in', 'schedule required', 'hours alerts', 'overtime warning'],
   },

@@ -30,7 +30,7 @@ function openPanel(access: EmployeeAppAccess, audience: 'client' | 'admin' = 'cl
 }
 
 describe('Employee app panel', () => {
-  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); auth.isClientViewer = false; });
+  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); auth.isClientViewer = false; });
 
   it('lets a client manager unlock and turn off access, and sends resets and printed codes to Cornerstone', async () => {
     const manager = { ...employee, invite_delivery: 'email' as const, status: 'locked' as const, locked_until: '2099-06-30T09:00:00Z', can_unlock: true, can_revoke: true };
@@ -196,6 +196,50 @@ describe('Employee app panel', () => {
     expect(screen.queryByRole('link', { name: 'Edit contact details' })).toBeNull();
   });
 
+  it('lets staff replace a phone login only after an in-person check and a reason, with their own step-up, then prints the new code', async () => {
+    const active = { ...employee, status: 'active' as const, staff_actions: true, can_print_codes: true, activated_at: '2026-12-01T00:00:00Z',
+      sign_in_method: 'phone' as const, sign_in_phone_last4: '0123', can_replace_phone_login: true };
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
+      data: { ...active, status: 'invited' },
+      print: { name: employee.name, code: 'ABCDEFGHJK', url: 'https://employees.example.test/activate', expires_at: employee.invite_expires_at },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const user = openPanel(active, 'admin');
+    expect(await screen.findByText('Signs in with phone ending 0123')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Replace phone login' }));
+    const dialog = screen.getByRole('dialog');
+    const submit = within(dialog).getByRole('button', { name: 'Replace and create code' });
+    await user.type(within(dialog).getByLabelText('Reason (required)'), 'New number');
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    await user.click(within(dialog).getByRole('checkbox', { name: 'I checked who this employee is in person.' }));
+    await user.click(submit);
+
+    expect(await screen.findByRole('dialog', { name: 'Print sign-up code' })).toBeTruthy();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/admin\/employees\/5\/employee_app\/replace_phone_login$/);
+    expect(JSON.parse(String(init?.body))).toEqual({ access_id: 10, reason: 'New number', identity_check_method: 'in_person' });
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+
+  it('never offers Replace phone login to staff who may not reset two-step sign-in', async () => {
+    openPanel({ ...employee, status: 'active', staff_actions: true, can_print_codes: true, sign_in_method: 'phone',
+      sign_in_phone_last4: '0123', can_replace_phone_login: false }, 'admin');
+    await screen.findByText('Signs in with phone ending 0123');
+    expect(screen.queryByRole('button', { name: 'Replace phone login' })).toBeNull();
+  });
+
+  it('never offers Replace phone login on the client portal', async () => {
+    openPanel({ ...employee, status: 'active', staff_actions: true, can_print_codes: true, sign_in_method: 'phone' }, 'client');
+    await screen.findByText('Signs in with phone');
+    expect(screen.queryByRole('button', { name: 'Replace phone login' })).toBeNull();
+  });
+
+  it('never offers Replace phone login for an email login', async () => {
+    openPanel({ ...employee, status: 'active', staff_actions: true, sign_in_method: 'email' }, 'admin');
+    await screen.findByRole('button', { name: 'Turn off app access' });
+    expect(screen.queryByRole('button', { name: 'Replace phone login' })).toBeNull();
+  });
+
   it('requires a reason before staff can revoke', async () => {
     const user = openPanel({ ...employee, staff_actions: true }, 'admin');
     mocks.post.mockResolvedValue({ data: { ...employee, staff_actions: true, status: 'revoked' } });
@@ -328,6 +372,9 @@ describe('Employee app panel', () => {
     });
     const facts = await screen.findByLabelText('Agreements');
     expect(facts.textContent).toContain('Not asked yet');
+    // Nobody is asked while paperless is off, so it isn't a missing answer.
+    expect(within(facts).getAllByText('Not applicable')).toHaveLength(2);
+    expect(facts.textContent).not.toContain('Not answered');
     expect(facts.textContent).not.toContain('Not accepted');
   });
 

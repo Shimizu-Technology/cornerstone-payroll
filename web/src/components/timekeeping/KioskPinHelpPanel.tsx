@@ -34,6 +34,13 @@ function failureMessage(error: unknown, fallback: string): string {
 
 /** Null when no time clock is paused. A pause that needs a manager says who unlocks it. */
 function pauseMessage(pauses: KioskPauses, audience: 'staff' | 'supervisor' | 'client'): string | null {
+  if (pauses.manager_locked) {
+    const what = 'A manager locked every time clock.';
+    if (audience === 'client') return `${what} Unlock all time clocks in the Devices tab reopens them.`;
+    return audience === 'supervisor'
+      ? `${what} It stays locked until a Payroll administrator unlocks it. Tell your administrator.`
+      : `${what} It stays locked until Payroll unlocks all time clocks.`;
+  }
   if (!pauses.company_paused && pauses.paused_device_count === 0) return null;
   const what = pauses.company_paused
     ? 'Every time clock is paused after too many wrong PINs.'

@@ -11,6 +11,8 @@ module Timekeeping
     MAX_NOTES_LENGTH = 500
     MAX_REASON_LENGTH = 1000
     MAX_RECOVERY_SHIFT_SECONDS = 24 * 3600
+    COMPLETED_WORK_ENTRY = "completed_work"
+    COMPLETED_WORK_DEFAULT_REASON = "Logged completed work after finishing."
     ACTION_KEY_PATTERN = /\A[A-Za-z0-9._:-]{1,128}\z/
     POSITIVE_ID_PATTERN = /\A[1-9]\d{0,18}\z/
     LOCATION_BLOCK_CODES = {
@@ -188,7 +190,7 @@ module Timekeeping
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
             .eager_load(:punches)
-            .preload(:breaks, :attendance, :corrections, :work_category_switches, shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
+            .preload(:clock_subject, :breaks, :attendance, :corrections, :review_decisions, :work_category_switches, shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
               work_choice_record: %i[site work_category schedule review_group],
               work_attribution: %i[client_choice category_choice task_choice])
             .to_a
@@ -197,6 +199,7 @@ module Timekeeping
 
         active_shift = snapshot.find(&:active?)
         recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
+        review_statuses = worker_review_statuses(recent_shifts, now)
         rules_open = Timekeeping::ClockRules.available?(company)
         rules = rules_open ? Timekeeping::ClockRules.for(company) : Timekeeping::ClockRules::DEFAULT
         {
@@ -216,7 +219,10 @@ module Timekeeping
           "server_now" => format_instant(now, calendar[:timezone]),
           "local_date" => calendar[:work_date].iso8601,
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
-          "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
+          "recent_shifts" => recent_shifts.map do |shift|
+            payload = serialize_shift(shift, related_shifts: related_context, now: now)
+            review_statuses.key?(shift.id) ? payload.merge("review_status" => review_statuses[shift.id]) : payload
+          end,
           "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject, now: now),
           "schedule_window" => Timekeeping::Attendance.window_payload(company: company, clock_subject: subject, now: now, rules: rules),
           "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company),
@@ -414,17 +420,43 @@ module Timekeeping
       end
     end
 
-    def clock_out!(action_key:, shift_id: nil)
+    # end_active_break: true is the phone's "End break & clock out": an open
+    # break ends at the clock-out time and the shift ends with it, in one
+    # transaction, like the kiosk's Go home. Without it a clock-out on break
+    # is still refused, and its fingerprint is unchanged.
+    def clock_out!(action_key:, shift_id: nil, end_active_break: nil, break_id: nil, fully_relieved: nil, interrupted: nil)
       key = normalize_action_key!(action_key)
       requested_shift_id = normalize_optional_shift_id!(shift_id)
+      ending_break = parse_strict_boolean!(
+        end_active_break,
+        code: "invalid_end_active_break",
+        message: "Supply true or false for end_active_break."
+      ) == true
+      requested_break_id = normalize_optional_id!(break_id, code: "invalid_break_id", message: "Supply a valid break ID.")
+      requested_relief = normalize_break_relief!(fully_relieved: fully_relieved, interrupted: interrupted)
+      if !ending_break && (requested_break_id || !requested_relief.nil?)
+        raise ValidationError.new("invalid_clock_out_parameters", "Break details only apply when ending an active break with the clock-out.")
+      end
 
       with_fenced_write_locks(create_subject: true) do |locked_company, activation, fresh_employee, fresh_link, fresh_user, subject|
-        fingerprint = build_fingerprint(
-          action_type: "clock_out",
-          company_id: locked_company.id,
-          clock_subject_id: subject.id,
-          shift_id: requested_shift_id
-        )
+        fingerprint = if ending_break
+          fp_params = { shift_id: requested_shift_id, end_active_break: true, break_id: requested_break_id }
+          fp_params[:fully_relieved] = requested_relief unless requested_relief.nil?
+          build_extended_fingerprint(
+            channel: "phone",
+            action_type: "clock_out",
+            company_id: locked_company.id,
+            clock_subject_id: subject.id,
+            params: fp_params
+          )
+        else
+          build_fingerprint(
+            action_type: "clock_out",
+            company_id: locked_company.id,
+            clock_subject_id: subject.id,
+            shift_id: requested_shift_id
+          )
+        end
 
         if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_out", fingerprint))
           next replayed
@@ -449,7 +481,7 @@ module Timekeeping
           )
         end
 
-        if shift.on_break?
+        if shift.on_break? && !ending_break
           next record_rejected_outcome!(
             action_type: "clock_out",
             code: "shift_on_break",
@@ -518,6 +550,50 @@ module Timekeeping
           )
         end
 
+        # A named break that is no longer open means the worker's screen is
+        # stale: refuse rather than clock out as if the break never mattered.
+        if ending_break && requested_break_id && !shift.on_break?
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "not_on_break",
+            message: "You are not currently on a break.",
+            details: { "active_shift" => serialize_shift(shift) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
+        closed_break = nil
+        if ending_break && shift.on_break?
+          closing = close_active_break_for_clock_out!(
+            locked_company: locked_company, subject: subject, shift: shift, occurred_at: occurred_at, calendar: calendar,
+            action_key: key, requested_break_id: requested_break_id, requested_relief: requested_relief,
+            user: fresh_user, link: fresh_link
+          )
+          if closing[:rejection]
+            code, message = closing[:rejection]
+            next record_rejected_outcome!(
+              action_type: "clock_out",
+              code: code,
+              message: message,
+              details: { "active_shift" => serialize_shift(shift) },
+              company: locked_company,
+              subject: subject,
+              employee: fresh_employee,
+              user: fresh_user,
+              link: fresh_link,
+              action_key: key,
+              fingerprint: fingerprint
+            )
+          end
+          closed_break = closing
+        end
+
         completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
         computed = PolicyEvaluator.worked_seconds_for(
           clocked_in_at: shift.clocked_in_at,
@@ -548,7 +624,8 @@ module Timekeeping
           calendar: calendar,
           action_key: key,
           fingerprint: fingerprint,
-          existing_punches: nil
+          existing_punches: nil,
+          closed_break: closed_break
         )
       end
     end
@@ -1161,9 +1238,25 @@ module Timekeeping
       breaks: [], exceptions: [], site_id: nil, work_category_id: nil, assignment_version: nil
     )
       key = normalize_action_key!(action_key)
-      kind = normalize_recovery_kind!(recovery_kind)
-      source = normalize_recovery_source!(recovery_source)
-      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this manual recovery.", max: MAX_REASON_LENGTH)
+      # "completed_work" is the routine "Log completed work" entry: a whole
+      # finished shift the worker records afterwards, not an incident. It is
+      # stored as an outage_shift recovery from a missed_punch source (the
+      # values the database allows) and marked entry_kind completed_work, and
+      # like every recovery it waits for review and is never auto-approved.
+      completed_work = recovery_kind.is_a?(String) && recovery_kind.strip == COMPLETED_WORK_ENTRY
+      if completed_work
+        unless recovery_source.nil? || (recovery_source.is_a?(String) && [ "", "missed_punch" ].include?(recovery_source.strip))
+          raise ValidationError.new("invalid_recovery_source", "Logged completed work has no incident source. Leave the source out.")
+        end
+        kind = "outage_shift"
+        source = "missed_punch"
+        normalized_reason = normalize_optional_text!(reason, code: "invalid_reason", message: "Keep the note to #{MAX_REASON_LENGTH} characters or fewer.",
+          max: MAX_REASON_LENGTH) || COMPLETED_WORK_DEFAULT_REASON
+      else
+        kind = normalize_recovery_kind!(recovery_kind)
+        source = normalize_recovery_source!(recovery_source)
+        normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this manual recovery.", max: MAX_REASON_LENGTH)
+      end
       parsed_out_at = parse_required_instant!(clocked_out_at, code: "invalid_clock_out_time", message: "Supply a valid clock-out timestamp.")
       parsed_in_at = kind == "outage_shift" ? parse_required_instant!(clocked_in_at, code: "invalid_clock_in_time", message: "Supply a valid clock-in timestamp.") : nil
       requested_shift_id = kind == "missed_clock_out" ? normalize_required_id!(shift_id, code: "invalid_shift_id", message: "Supply the active shift ID to recover.") : nil
@@ -1197,6 +1290,10 @@ module Timekeeping
         if parsed_out_at < parsed_in_at
           raise ValidationError.new("invalid_recovery_interval", "Recovered clock-out time cannot be earlier than clock-in time.")
         end
+        # Logged work is a real stretch of work: an end equal to its start is a mistake.
+        if completed_work && parsed_out_at == parsed_in_at
+          raise ValidationError.new("invalid_recovery_interval", "The end time must be after the start time.")
+        end
         if (parsed_out_at - parsed_in_at) > MAX_RECOVERY_SHIFT_SECONDS
           raise ValidationError.new("invalid_recovery_interval", "Recovered shift cannot exceed 24 hours.")
         end
@@ -1226,6 +1323,7 @@ module Timekeeping
           end
         }
         # Only when present, so recoveries without a choice keep their fingerprints.
+        fp_params[:entry_kind] = COMPLETED_WORK_ENTRY if completed_work
         fp_params[:work_choice] = requested_choice if requested_choice
         fp_params[:active_break_id] = requested_active_break_id if requested_active_break_id
         fp_params[:active_break_ended_at] = parsed_active_break_ended_at.iso8601(6) if parsed_active_break_ended_at
@@ -1294,7 +1392,8 @@ module Timekeeping
             parsed_breaks: parsed_breaks,
             parsed_exceptions: parsed_exceptions,
             validated_choice: validated_choice,
-            now: now
+            now: now,
+            completed_work: completed_work
           )
         else
           recover_missed_clock_out!(
@@ -1575,10 +1674,76 @@ module Timekeeping
       raise AuthorizationError if termination && termination <= PayrollBusinessClock.date_for(instant)
     end
 
+    # Ends the open break at the clock-out time for "End break & clock out".
+    # Every refusal is decided before the first write, so a refused request
+    # saves only its stored rejection. The long-break rule runs as on End
+    # break, and the worker's lunch relief answer is kept.
+    def close_active_break_for_clock_out!(
+      locked_company:, subject:, shift:, occurred_at:, calendar:, action_key:,
+      requested_break_id:, requested_relief:, user:, link:
+    )
+      brk = shift.breaks.where(company_id: locked_company.id).active.lock("FOR UPDATE").first
+      return { rejection: [ "not_on_break", "You are not currently on a break." ] } unless brk
+      if requested_break_id && brk.id != requested_break_id
+        return { rejection: [ "break_mismatch", "Your active break changed. Refresh your clock status and try again." ] }
+      end
+      if occurred_at < brk.started_at
+        return { rejection: [ "invalid_break_time", "Break end time cannot be earlier than break start time." ] }
+      end
+      if shift.breaks.where(company_id: locked_company.id).where.not(id: brk.id)
+          .overlapping_interval(brk.started_at, occurred_at).exists?
+        return { rejection: [ "overlapping_break", "This break overlaps an existing break on this shift." ] }
+      end
+      if brk.on_duty_meal? && requested_relief == true
+        raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
+      end
+
+      rule = LongBreakRule.apply(
+        break_type: brk.break_type,
+        started_at: brk.started_at,
+        ended_at: occurred_at,
+        requested_relief: requested_relief,
+        worker_answer: nil,
+        policy: PolicySettings.for(locked_company),
+        break_id: brk.id
+      )
+      comp = TimekeepingBreak.evaluate_compensation(
+        minimum_unpaid_meal_seconds: brk.minimum_unpaid_meal_seconds,
+        break_type: brk.break_type,
+        started_at: brk.started_at,
+        ended_at: occurred_at,
+        fully_relieved: rule[:fully_relieved]
+      )
+      brk.update!(
+        status: "completed",
+        ended_at: occurred_at,
+        end_work_date: calendar[:work_date],
+        duration_seconds: comp[:duration_seconds],
+        fully_relieved: comp[:fully_relieved],
+        paid: comp[:paid],
+        qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
+        end_action_key: derived_child_action_key(action_key, "break_end"),
+        end_capture_channel: "phone"
+      )
+      reviews = []
+      if rule[:long]
+        reviews << LongBreakRule.record_review!(
+          brk: brk,
+          exception: rule[:exception],
+          recorded_at: occurred_at,
+          client_action_key: derived_child_action_key(action_key, "long_break_review"),
+          channel: { capture_channel: "phone", actor_user: user, employee_account_link: link }
+        )
+        shift.association(:shift_exceptions).reset
+      end
+      shift.update!(status: "working")
+      { break: brk, reviews: reviews }
+    end
+
     def record_clock_evidence!(
       action_type:, response_status:, company:, activation:, subject:, employee:, shift:,
       user:, link:, occurred_at:, calendar:, action_key:, fingerprint:, existing_punches:,
-      validated_choice: nil, validated_practice: nil, location_check: nil
+      validated_choice: nil, validated_practice: nil, location_check: nil, closed_break: nil
     )
       punch = TimekeepingPunch.create!(
         company: company,
@@ -1662,6 +1827,10 @@ module Timekeeping
         now: occurred_at,
         work_choice: work_choice_record
       )
+      if closed_break
+        payload["break"] = serialize_break(closed_break[:break])
+        payload["review_exceptions"] = closed_break[:reviews].map { |exception| ReviewExceptions.serialize_reference(exception) }
+      end
 
       TimekeepingClockAction.create!(
         company: company,
@@ -1688,7 +1857,8 @@ module Timekeeping
         shift: shift,
         punch: punch,
         link: link,
-        work_choice: work_choice_record
+        work_choice: work_choice_record,
+        closed_break: closed_break&.fetch(:break)
       )
 
       Result.new(status_code: response_status, payload: payload, replayed: false)
@@ -1763,8 +1933,9 @@ module Timekeeping
     def recover_outage_shift!(
       locked_company:, activation:, fresh_employee:, fresh_link:, fresh_user:, subject:,
       action_key:, fingerprint:, source:, reason:, clocked_in_at:, clocked_out_at:,
-      parsed_breaks:, parsed_exceptions:, now:, validated_choice: nil
+      parsed_breaks:, parsed_exceptions:, now:, validated_choice: nil, completed_work: false
     )
+      entry_metadata = completed_work ? { "entry_kind" => COMPLETED_WORK_ENTRY } : {}
       overlapping = subject.shifts.where(company_id: locked_company.id)
         .overlapping_raw_or_effective_interval(clocked_in_at, clocked_out_at)
         .includes(:punches)
@@ -1775,7 +1946,7 @@ module Timekeeping
           action_type: "manual_recovery",
           capture_channel: "manual_recovery",
           code: "overlapping_shift",
-          message: "This recovered shift overlaps an existing shift.",
+          message: completed_work ? "This work overlaps a shift you already have. Check the times." : "This recovered shift overlaps an existing shift.",
           details: { "conflicting_shift" => serialize_shift(overlapping, now: now) },
           company: locked_company,
           subject: subject,
@@ -1914,7 +2085,7 @@ module Timekeeping
         workweek_started_on: in_calendar[:workweek_started_on],
         timezone: in_calendar[:timezone],
         client_action_key: derived_child_action_key(action_key, "in"),
-        metadata: { "recovery_source" => source, "reason" => reason }
+        metadata: { "recovery_source" => source, "reason" => reason }.merge(entry_metadata)
       )
 
       punch_out = TimekeepingPunch.create!(
@@ -1932,7 +2103,7 @@ module Timekeeping
         workweek_started_on: out_calendar[:workweek_started_on],
         timezone: out_calendar[:timezone],
         client_action_key: derived_child_action_key(action_key, "out"),
-        metadata: { "recovery_source" => source, "reason" => reason }
+        metadata: { "recovery_source" => source, "reason" => reason }.merge(entry_metadata)
       )
       work_choice = if validated_choice
         Timekeeping::Assignments.record_recovered_choice!(selection: validated_choice, shift: shift, punch: punch_in,
@@ -1976,7 +2147,7 @@ module Timekeeping
           start_action_key: derived_child_action_key(action_key, "bs#{index}"),
           end_action_key: derived_child_action_key(action_key, "be#{index}"),
           end_capture_channel: "manual_recovery",
-          metadata: { "recovery_source" => source }
+          metadata: { "recovery_source" => source }.merge(entry_metadata)
         )
         if break_rules[index][:long]
           reviews << LongBreakRule.record_review!(
@@ -2033,7 +2204,7 @@ module Timekeeping
       end
 
       changes_summary = {
-        "summary" => "Created recovered shift (#{source})",
+        "summary" => completed_work ? "Logged completed work" : "Created recovered shift (#{source})",
         "before" => nil,
         "after" => {
           "status" => "completed",
@@ -2049,6 +2220,7 @@ module Timekeeping
       if work_choice
         changes_summary["after"].merge!("site_id" => work_choice.site_id.to_s, "work_category_id" => work_choice.work_category_id.to_s)
       end
+      changes_summary.merge!(entry_metadata)
 
       recovery_event = TimekeepingRecoveryEvent.create!(
         company: locked_company,
@@ -2106,7 +2278,7 @@ module Timekeeping
           recovery_source: source,
           work_date: shift.clock_in_work_date.iso8601,
           timezone: shift.timezone
-        }
+        }.merge(completed_work ? { entry_kind: COMPLETED_WORK_ENTRY } : {})
       )
     end
 
@@ -2133,268 +2305,44 @@ module Timekeeping
         )
       end
 
-      if shift.completed?
-        return record_rejected_outcome!(
-          action_type: "manual_recovery",
-          capture_channel: "manual_recovery",
-          code: "shift_already_completed",
-          message: "This shift is already clocked out.",
-          details: { "shift" => serialize_shift(shift, now: now) },
-          company: locked_company,
-          subject: subject,
-          employee: fresh_employee,
-          user: fresh_user,
-          link: fresh_link,
-          action_key: action_key,
-          fingerprint: fingerprint
-        )
-      end
-
-      if clocked_out_at < shift.clocked_in_at
-        return record_rejected_outcome!(
-          action_type: "manual_recovery",
-          capture_channel: "manual_recovery",
-          code: "invalid_clock_out_time",
-          message: "Recovered clock-out time cannot be earlier than clock-in time.",
-          company: locked_company,
-          subject: subject,
-          employee: fresh_employee,
-          user: fresh_user,
-          link: fresh_link,
-          action_key: action_key,
-          fingerprint: fingerprint
-        )
-      end
-
-      # A recorded work category switch (p3.02) must stay inside the shift.
-      if (switched_at = Timekeeping::ShiftClosure.latest_switch_at(shift)) && clocked_out_at < switched_at
-        return record_rejected_outcome!(
-          action_type: "manual_recovery",
-          capture_channel: "manual_recovery",
-          code: "invalid_clock_out_time",
-          message: "Recovered clock-out time cannot be earlier than your last work category switch.",
-          company: locked_company,
-          subject: subject,
-          employee: fresh_employee,
-          user: fresh_user,
-          link: fresh_link,
-          action_key: action_key,
-          fingerprint: fingerprint
-        )
-      end
-
-      active_break = shift.breaks.where(company_id: locked_company.id).active.lock("FOR UPDATE").first
-      completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
-      active_break_comp = nil
-      active_break_rule = nil
-
-      if shift.on_break? || active_break
-        unless active_break
-          return record_rejected_outcome!(
-            action_type: "manual_recovery",
-            capture_channel: "manual_recovery",
-            code: "inconsistent_active_break",
-            message: "This shift is marked on break, but no active break record was found.",
-            details: { "active_shift" => serialize_shift(shift, now: now) },
-            company: locked_company,
-            subject: subject,
-            employee: fresh_employee,
-            user: fresh_user,
-            link: fresh_link,
-            action_key: action_key,
-            fingerprint: fingerprint
-          )
-        end
-
-        if active_break_ended_at.present? && active_break.id != active_break_id
-          return record_rejected_outcome!(
-            action_type: "manual_recovery",
-            capture_channel: "manual_recovery",
-            code: "break_mismatch",
-            message: "Confirm the active break before recovering clock-out. Refresh your clock status and try again.",
-            details: {
-              "active_shift" => serialize_shift(shift, now: now),
-              "active_break" => serialize_break(active_break)
-            },
-            company: locked_company,
-            subject: subject,
-            employee: fresh_employee,
-            user: fresh_user,
-            link: fresh_link,
-            action_key: action_key,
-            fingerprint: fingerprint
-          )
-        end
-
-        if active_break_ended_at.nil?
-          return record_rejected_outcome!(
-            action_type: "manual_recovery",
-            capture_channel: "manual_recovery",
-            code: "active_break_end_required",
-            message: "Supply the actual time your active break ended before recovering clock-out.",
-            details: {
-              "active_shift" => serialize_shift(shift, now: now),
-              "active_break" => serialize_break(active_break)
-            },
-            company: locked_company,
-            subject: subject,
-            employee: fresh_employee,
-            user: fresh_user,
-            link: fresh_link,
-            action_key: action_key,
-            fingerprint: fingerprint
-          )
-        end
-
-        if active_break.on_duty_meal? && active_break_fully_relieved == true
-          raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
-        end
-
-        if active_break_ended_at < active_break.started_at || active_break_ended_at < shift.clocked_in_at
-          return record_rejected_outcome!(
-            action_type: "manual_recovery",
-            capture_channel: "manual_recovery",
-            code: "invalid_break_time",
-            message: "Recovered break end time cannot be earlier than break start time.",
-            company: locked_company,
-            subject: subject,
-            employee: fresh_employee,
-            user: fresh_user,
-            link: fresh_link,
-            action_key: action_key,
-            fingerprint: fingerprint
-          )
-        end
-
-        if active_break_ended_at > clocked_out_at
-          return record_rejected_outcome!(
-            action_type: "manual_recovery",
-            capture_channel: "manual_recovery",
-            code: "invalid_break_time",
-            message: "Recovered break end time cannot be later than recovered clock-out time.",
-            company: locked_company,
-            subject: subject,
-            employee: fresh_employee,
-            user: fresh_user,
-            link: fresh_link,
-            action_key: action_key,
-            fingerprint: fingerprint
-          )
-        end
-
-        overlapping_break = shift.breaks.where(company_id: locked_company.id).where.not(id: active_break.id)
-          .overlapping_interval(active_break.started_at, active_break_ended_at).first
-        if overlapping_break
-          return record_rejected_outcome!(
-            action_type: "manual_recovery",
-            capture_channel: "manual_recovery",
-            code: "overlapping_break",
-            message: "Recovered break interval overlaps an existing break on this shift.",
-            company: locked_company,
-            subject: subject,
-            employee: fresh_employee,
-            user: fresh_user,
-            link: fresh_link,
-            action_key: action_key,
-            fingerprint: fingerprint
-          )
-        end
-
-        # Measured to the worker's stated end (kiosk spec 8.11).
-        active_break_rule = LongBreakRule.apply(
-          break_type: active_break.break_type,
-          started_at: active_break.started_at,
-          ended_at: active_break_ended_at,
-          requested_relief: active_break_fully_relieved,
-          worker_answer: nil,
-          policy: PolicySettings.for(locked_company),
-          break_id: active_break.id
-        )
-        active_break_comp = TimekeepingBreak.evaluate_compensation(
-          break_type: active_break.break_type,
-          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
-          started_at: active_break.started_at,
-          ended_at: active_break_ended_at,
-          fully_relieved: active_break_rule[:fully_relieved]
-        )
-      elsif active_break_id.present? || active_break_ended_at.present? || !active_break_fully_relieved.nil?
-        return record_rejected_outcome!(
-          action_type: "manual_recovery",
-          capture_channel: "manual_recovery",
-          code: "no_active_break",
-          message: "No active break is open on this shift; omit active break end details.",
-          details: { "active_shift" => serialize_shift(shift, now: now) },
-          company: locked_company,
-          subject: subject,
-          employee: fresh_employee,
-          user: fresh_user,
-          link: fresh_link,
-          action_key: action_key,
-          fingerprint: fingerprint
-        )
-      end
-
-      latest_break_end = completed_breaks.map(&:ended_at).compact.max
-      if latest_break_end && clocked_out_at < latest_break_end
-        return record_rejected_outcome!(
-          action_type: "manual_recovery",
-          capture_channel: "manual_recovery",
-          code: "invalid_clock_out_time",
-          message: "Recovered clock-out time cannot be earlier than the end of a recorded break.",
-          company: locked_company,
-          subject: subject,
-          employee: fresh_employee,
-          user: fresh_user,
-          link: fresh_link,
-          action_key: action_key,
-          fingerprint: fingerprint
-        )
-      end
-
-      overlapping = subject.shifts.where(company_id: locked_company.id).where.not(id: shift.id)
-        .overlapping_raw_or_effective_interval(shift.clocked_in_at, clocked_out_at)
-        .includes(:punches)
-        .order(:id)
-        .first
-      if overlapping
-        return record_rejected_outcome!(
-          action_type: "manual_recovery",
-          capture_channel: "manual_recovery",
-          code: "overlapping_shift",
-          message: "This recovered clock-out overlaps an existing shift.",
-          details: { "conflicting_shift" => serialize_shift(overlapping, now: now) },
-          company: locked_company,
-          subject: subject,
-          employee: fresh_employee,
-          user: fresh_user,
-          link: fresh_link,
-          action_key: action_key,
-          fingerprint: fingerprint
-        )
-      end
-
-      simulated_completed_breaks = completed_breaks.dup
-      if active_break
-        simulated_completed_breaks << TimekeepingBreak.new(
-          id: active_break.id,
-          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
-          break_type: active_break.break_type,
-          status: "completed",
-          started_at: active_break.started_at,
-          ended_at: active_break_ended_at,
-          duration_seconds: active_break_comp[:duration_seconds],
-          fully_relieved: active_break_comp[:fully_relieved],
-          paid: active_break_comp[:paid],
-          qualifying_unpaid_meal: active_break_comp[:qualifying_unpaid_meal]
-        )
-      end
-
-      out_calendar = resolve_calendar(locked_company.id, clocked_out_at)
-      computed = PolicyEvaluator.worked_seconds_for(
-        clocked_in_at: shift.clocked_in_at,
+      plan = EarlierClockOut.plan(
+        shift: shift,
         clocked_out_at: clocked_out_at,
-        breaks: simulated_completed_breaks
+        active_break_id: active_break_id,
+        active_break_ended_at: active_break_ended_at,
+        active_break_fully_relieved: active_break_fully_relieved,
+        policy: PolicySettings.for(locked_company)
       )
+      if plan.is_a?(EarlierClockOut::Rejection)
+        raise ValidationError.new(plan.code, plan.message) if plan.invalid_request
+
+        details = case plan.detail
+        when :shift then { "shift" => serialize_shift(shift, now: now) }
+        when :active_shift then { "active_shift" => serialize_shift(shift, now: now) }
+        when :active_shift_and_break
+          active = shift.breaks.where(company_id: locked_company.id).active.first
+          { "active_shift" => serialize_shift(shift, now: now), "active_break" => active && serialize_break(active) }.compact
+        when :conflicting_shift then { "conflicting_shift" => serialize_shift(plan.conflicting_shift, now: now) }
+        else {}
+        end
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: plan.code,
+          message: plan.message,
+          details: details,
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+      active_break = plan.active_break
+      simulated_completed_breaks = plan.simulated_breaks
+      out_calendar = plan.out_calendar
 
       other_shifts = load_related_shifts_for_interval(
         locked_company.id,
@@ -2406,16 +2354,7 @@ module Timekeeping
         exclude_shift_id: shift.id
       )
 
-      virtual_closed = TimekeepingShift.new(
-        id: shift.id,
-        clocked_in_at: shift.clocked_in_at,
-        clocked_out_at: clocked_out_at,
-        clock_in_work_date: shift.clock_in_work_date,
-        clock_out_work_date: out_calendar[:work_date],
-        workweek_started_on: shift.workweek_started_on,
-        status: "completed",
-        worked_seconds: computed[:worked_seconds]
-      )
+      virtual_closed = EarlierClockOut.virtual_closed_shift(plan)
       exception_error = validate_recovery_exceptions_eligibility(
         parsed_exceptions: parsed_exceptions,
         target_shift: virtual_closed,
@@ -2455,38 +2394,13 @@ module Timekeeping
         }
       end
 
-      if active_break
-        break_end_cal = resolve_calendar(locked_company.id, active_break_ended_at)
-        active_break.update!(
-          status: "completed",
-          ended_at: active_break_ended_at,
-          end_work_date: break_end_cal[:work_date],
-          duration_seconds: active_break_comp[:duration_seconds],
-          fully_relieved: active_break_comp[:fully_relieved],
-          paid: active_break_comp[:paid],
-          qualifying_unpaid_meal: active_break_comp[:qualifying_unpaid_meal],
-          end_action_key: derived_child_action_key(action_key, "active_break_end"),
-          end_capture_channel: "manual_recovery"
-        )
-      end
-      reviews = []
-      if active_break_rule&.dig(:long)
-        reviews << LongBreakRule.record_review!(
-          brk: active_break,
-          exception: active_break_rule[:exception],
-          recorded_at: now,
-          client_action_key: derived_child_action_key(action_key, "long_break_review"),
-          channel: { capture_channel: "manual_recovery", actor_user: fresh_user, employee_account_link: fresh_link }
-        )
-      end
-
-      shift.update!(
-        status: "completed",
-        clocked_out_at: clocked_out_at,
-        clock_out_work_date: out_calendar[:work_date],
-        worked_seconds: computed[:worked_seconds],
-        paid_break_seconds: computed[:paid_break_seconds],
-        unpaid_break_seconds: computed[:unpaid_break_seconds]
+      reviews = EarlierClockOut.apply!(
+        plan,
+        break_end_key: derived_child_action_key(action_key, "active_break_end"),
+        review_key: derived_child_action_key(action_key, "long_break_review"),
+        capture_channel: "manual_recovery",
+        review_channel: { capture_channel: "manual_recovery", actor_user: fresh_user, employee_account_link: fresh_link },
+        recorded_at: now
       )
 
       TimekeepingPunch.create!(
@@ -3652,6 +3566,17 @@ module Timekeeping
       value
     end
 
+    def normalize_optional_text!(raw, code:, message:, max:)
+      return nil if raw.nil?
+      raise ValidationError.new(code, message) unless raw.is_a?(String)
+
+      value = raw.strip
+      return nil if value.empty?
+      raise ValidationError.new(code, message) if value.length > max
+
+      value
+    end
+
     def normalize_required_text!(raw, code:, message:, max:)
       value = raw.is_a?(String) ? raw.strip : ""
       raise ValidationError.new(code, message) if value.empty? || value.length > max
@@ -4097,6 +4022,7 @@ module Timekeeping
         "crosses_midnight" => shift.crosses_midnight?,
         "worked_seconds" => shift.worked_seconds,
         "work_choice" => choice_row ? Timekeeping::Assignments.serialize_shift_work_choice(choice_row) : nil,
+        "work_category_switches" => serialize_history_switches(shift),
         "practice_choice" => Timekeeping::PracticeChoices.serialize_attribution(shift.work_attribution),
         "paid_break_seconds" => totals.fetch("paid_break_seconds"),
         "unpaid_break_seconds" => totals.fetch("unpaid_break_seconds"),
@@ -4114,8 +4040,69 @@ module Timekeeping
         end,
         "recoveries" => recovery_rows.map { |rec| serialize_recovery(rec) },
         "attendance" => Timekeeping::Attendance.shift_payload(shift.attendance),
-        "policy_summary" => policy_summary
+        "policy_summary" => policy_summary,
+        "correction" => serialize_effective_correction(shift)
       }
+    end
+
+    # Where each finished shift stands with the worker's manager, for the badge
+    # in their history. A decision counts only while it still covers the shift,
+    # by shift review's own check; otherwise the shift is waiting again.
+    def worker_review_statuses(shifts, now)
+      latest = shifts.reject(&:active?).to_h { |shift| [ shift, shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] } ] }
+      decided = latest.compact.keys
+      current = decided.empty? ? {} : Timekeeping::ShiftReview.new.decision_currency_for_shifts(company: company, shifts: decided, now: now)
+      latest.to_h { |shift, decision| [ shift.id, current[shift.id] ? decision.review_status : "pending" ] }
+    end
+
+    # A reviewer's latest correction (a supervisor edit or an approved change
+    # request) is how the shift counts now. The worker's history shows these
+    # times and hours; the punches above stay as the recorded evidence.
+    def serialize_effective_correction(shift)
+      rows = shift.association(:corrections).loaded? ? shift.corrections : shift.corrections.to_a
+      latest = rows.select { |row| row.company_id == shift.company_id }.max_by { |row| [ row.revision_number, row.id ] }
+      return nil unless latest
+
+      timezone = latest.timezone.presence || shift.timezone
+      {
+        "revision_number" => latest.revision_number,
+        "clocked_in_at" => format_instant(latest.corrected_clocked_in_at, timezone),
+        "clocked_out_at" => format_instant(latest.corrected_clocked_out_at, timezone),
+        "clock_in_work_date" => latest.corrected_clock_in_work_date.iso8601,
+        "clock_out_work_date" => latest.corrected_clock_out_work_date.iso8601,
+        "worked_seconds" => latest.corrected_worked_seconds,
+        "paid_break_seconds" => latest.corrected_paid_break_seconds,
+        "unpaid_break_seconds" => latest.corrected_unpaid_break_seconds,
+        "recorded_at" => format_instant(latest.recorded_at, timezone)
+      }
+    end
+
+    # The shift's mid-shift category changes in order, so the worker's own
+    # history shows every category they worked, not only the clock-in one.
+    # Names only: who recorded a recovery switch stays on the staff screens.
+    # Switches belong to clock rules: while timekeeping.clock_rules is off for
+    # the company, the list stays empty, whatever rows exist.
+    def serialize_history_switches(shift)
+      return [] unless category_switches_visible?(shift)
+
+      shift.work_category_switches.sort_by { |row| [ row.sequence_number, row.id ] }.map do |row|
+        {
+          "id" => row.id.to_s,
+          "sequence_number" => row.sequence_number,
+          "from_work_category_name" => row.from_work_category_name || Timekeeping::CategorySwitches::NO_CATEGORY_NAME,
+          "to_work_category_id" => row.to_work_category_id.to_s,
+          "to_work_category_name" => row.to_work_category_name,
+          "switched_at" => format_instant(row.switched_at, shift.timezone),
+          "capture_channel" => row.capture_channel
+        }
+      end
+    end
+
+    def category_switches_visible?(shift)
+      @category_switches_visible ||= {}
+      return @category_switches_visible[shift.company_id] if @category_switches_visible.key?(shift.company_id)
+
+      @category_switches_visible[shift.company_id] = Timekeeping::ClockRules.available?(shift.company)
     end
 
     def serialize_break(brk)
@@ -4203,6 +4190,7 @@ module Timekeeping
         "id" => rec.id.to_s,
         "recovery_kind" => rec.recovery_kind,
         "recovery_source" => rec.recovery_source,
+        "entry_kind" => rec.changes_summary.is_a?(Hash) && rec.changes_summary["entry_kind"] == COMPLETED_WORK_ENTRY ? COMPLETED_WORK_ENTRY : "recovery",
         "reason" => rec.reason,
         "occurred_at" => format_instant(rec.occurred_at, rec.timezone),
         "work_date" => rec.work_date.iso8601,
@@ -4237,7 +4225,7 @@ module Timekeeping
       instant.in_time_zone(timezone).iso8601
     end
 
-    def audit_clock_action!(user:, company:, employee:, action:, shift:, punch:, link:, work_choice: nil)
+    def audit_clock_action!(user:, company:, employee:, action:, shift:, punch:, link:, work_choice: nil, closed_break: nil)
       metadata = {
         shift_id: shift.id,
         punch_id: punch.id,
@@ -4255,6 +4243,14 @@ module Timekeeping
           assignment_version: work_choice.assignment_version,
           site_id: work_choice.site_id,
           work_category_id: work_choice.work_category_id
+        )
+      end
+      if closed_break
+        metadata.merge!(
+          ended_break_id: closed_break.id,
+          ended_break_type: closed_break.break_type,
+          ended_break_paid: closed_break.paid?,
+          ended_break_fully_relieved: closed_break.fully_relieved
         )
       end
 

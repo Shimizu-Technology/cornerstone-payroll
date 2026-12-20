@@ -1155,10 +1155,16 @@ module Api
           }
         end
 
+        FIT_DRAFT_MESSAGE = "FIT tax deposit check saved as a draft without a number. Enter and confirm its check number before printing."
+        FIT_PAID_WITHOUT_NUMBER_MESSAGE = "This pay run's FIT tax deposit check is already paid without a check number. " \
+          "It stays as a record of the payment; a paid check's number can't be added or changed."
+        FIT_PRINTED_WITHOUT_NUMBER_MESSAGE = "This pay run's FIT tax deposit check was printed without a check number, " \
+          "so its number can't be added. Void it and create a new check instead."
+
         # POST /api/v1/admin/pay_periods/:id/generate_fit_check
         def generate_fit_check
           Company.transaction do
-            # The check write lock first: this creates or renumbers the FIT check.
+            # The check write lock first: this creates the FIT check.
             CheckWriteLock.lock!(company_id: @pay_period.company_id, pay_period_ids: [ @pay_period.id ])
             @pay_period.reload
             generate_locked_fit_check
@@ -1188,22 +1194,86 @@ module Api
 
           existing = NonEmployeeCheck.find_by(fit_query)
           if (proof = RemittanceSettlements::FitCheckStatus.for(@pay_period, automatic_check_exists: existing.present?))
+            # Nothing was generated: the pay run's Activity says so only when a check is.
+            @skip_default_audit_log = true
             return render json: proof, status: proof.key?(:error) ? :unprocessable_entity : :ok
           end
 
+          caught_up = CheckCatchUp.current.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id)
+          if existing&.paid_at || caught_up.exists?(non_employee_check_id: NonEmployeeCheck.active.select(:id))
+            # The payment that already paid FIT: the pay run's own FIT check,
+            # or one linked to this pay run through the paper-check catch-up
+            # (a standalone historical payment, FIT first).
+            paid = existing if existing&.paid_at
+            paid ||= NonEmployeeCheck.active.where(company_id: @pay_period.company_id, id: caught_up.select(:non_employee_check_id))
+              .order(Arel.sql("CASE WHEN check_type = 'tax_deposit' THEN 0 ELSE 1 END"), :id).first
+            # A paid check with no number is history, not a draft: its number
+            # is locked, so it gets its own answer and nothing offers to fill one in.
+            if paid&.paid_at.present? && paid.check_number.blank?
+              return render json: {
+                error: FIT_PAID_WITHOUT_NUMBER_MESSAGE,
+                outcome: "paid_without_number",
+                check_id: paid.id,
+                check_number: nil,
+                created: false,
+                number_assigned: false
+              }, status: :unprocessable_entity
+            end
+
+            return render json: { error: "FIT was already paid. Review the existing payment." }, status: :unprocessable_entity
+          end
+
           if existing
+            connected = !existing.payroll_liability_check_allocations.exists?
             PayrollLiabilityFitPaymentConnector.connect!(
               non_employee_check: existing,
               pay_period: @pay_period,
               actor: current_user
             )
-            number_assigned = assign_check_number_if_missing!(existing)
+            # An unnumbered FIT check stays a draft: its number is entered
+            # and confirmed in the check-number field, never assigned here.
+            existing.reload
+            # No check was generated. Activity records connecting an existing
+            # check to the payroll's liabilities, and nothing for a no-op.
+            if connected && existing.payroll_liability_check_allocations.exists?
+              @default_audit_action_override = "pay_periods#connected_fit_check"
+            else
+              @skip_default_audit_log = true
+            end
+            # A printed check with no number isn't a draft either: its number
+            # is locked, so nothing offers to fill one in. (A paid one was
+            # answered above.)
+            if existing.check_number.blank? && existing.printed_at.present?
+              return render json: {
+                message: FIT_PRINTED_WITHOUT_NUMBER_MESSAGE,
+                outcome: "printed_without_number",
+                check_id: existing.id,
+                check_number: nil,
+                created: false,
+                number_assigned: false
+              }
+            end
+
+            # An electronic FIT payment (EFTPS) is never numbered: report it
+            # as existing, never as a draft to fill in.
+            if existing.payment_method != "check"
+              return render json: {
+                message: "FIT tax deposit is already recorded as an electronic payment (#{existing.payment_method.upcase})",
+                outcome: "existing",
+                check_id: existing.id,
+                check_number: nil,
+                created: false,
+                number_assigned: false
+              }
+            end
+
             return render json: {
-              message: number_assigned ? "FIT tax deposit check numbered and ready to print" : "FIT tax deposit check already exists",
+              message: existing.check_number.present? ? "FIT tax deposit check already exists" : FIT_DRAFT_MESSAGE,
+              outcome: existing.check_number.present? ? "existing" : "draft",
               check_id: existing.id,
-              check_number: existing.reload.check_number,
+              check_number: existing.check_number,
               created: false,
-              number_assigned: number_assigned
+              number_assigned: false
             }
           end
 
@@ -1213,11 +1283,12 @@ module Api
           fit_check = NonEmployeeCheck.find_by(fit_query)
           if fit_check
             render json: {
-              message: "FIT tax deposit check created",
+              message: FIT_DRAFT_MESSAGE,
+              outcome: "draft",
               check_id: fit_check.id,
               check_number: fit_check.check_number,
               created: true,
-              number_assigned: true
+              number_assigned: false
             }
           else
             render json: { error: "No FIT withholding to create a check for (total is $0)" }, status: :unprocessable_entity
@@ -1398,7 +1469,8 @@ module Api
               company_id: @pay_period.company_id,
               payable_to: "Treasurer of Guam",
               amount: total_fit,
-              check_number: @pay_period.company.next_check_number!,
+              # A draft: the check number is confirmed before printing.
+              check_number: nil,
               check_type: "tax_deposit",
               auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES[:fit_deposit],
               payment_period_type: "pay_period",
@@ -1415,22 +1487,6 @@ module Api
           end
         rescue ActiveRecord::RecordNotUnique
           # Concurrent request already created the check — safe to ignore
-        end
-
-        # Older generated FIT checks may predate automatic numbering. Repair
-        # those records only when the operator explicitly asks to generate the
-        # FIT check again. The check write lock first, then the check.
-        def assign_check_number_if_missing!(check)
-          assigned = false
-          NonEmployeeCheck.transaction do
-            check.lock_check_write!
-            check.lock!
-            next if check.check_number.present?
-
-            check.update!(check_number: check.company.next_check_number!)
-            assigned = true
-          end
-          assigned
         end
 
         def pay_period_aggregates(pay_period)

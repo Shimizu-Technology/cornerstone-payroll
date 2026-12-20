@@ -10,7 +10,7 @@ export interface CatalogEntry {
   label: string;
   section: string;
   storage: 'column' | 'option';
-  type: 'enum' | 'nullable_enum' | 'boolean' | 'nullable_string' | 'integer' | 'nullable_string_array' | 'uploaders';
+  type: 'enum' | 'nullable_enum' | 'boolean' | 'nullable_string' | 'integer' | 'nullable_string_array';
   default: SettingValue;
   allowed: string[] | boolean[] | { min: number; max: number } | null;
   what: string;
@@ -37,6 +37,10 @@ export interface OperatingProfileVersion {
   employee_portal_enabled: boolean;
   persisted: boolean;
   reason: string | null;
+  /** Kept on its values from before firm defaults; when false, firm-defaultable settings outside explicit_override_keys inherit. */
+  legacy_pinned?: boolean;
+  /** The firm-defaultable settings this version sets itself. A reset key may still have its old value in options. */
+  explicit_override_keys?: string[];
 }
 
 export interface OperatingProfileResponse {
@@ -44,6 +48,8 @@ export interface OperatingProfileResponse {
   client_name: string;
   lock_version: number;
   available_effective_dates: string[];
+  /** Settings pay never reads: saved on their own, they can start today (as_of). */
+  today_forward_keys?: string[];
   workbook_overtime_defaults?: Record<string, { overtime_mode: string; workweek_alignment: string }>;
   workbook_setup?: {
     portal_selected: boolean;
@@ -62,6 +68,8 @@ export interface OperatingProfileResponse {
   employee_lifecycle_preflight?: LifecyclePreflight | null;
   /** The firm-defaultable settings as payroll resolves them today, with the layer each comes from. */
   layered_settings?: LayeredSettings;
+  /** The scheduled version (history[0], starting after as_of) as payroll will resolve it from its start; null with none scheduled. */
+  scheduled_layered_settings?: LayeredSettings | null;
 }
 
 export type ProvenanceKey = 'platform' | 'workbook' | 'adapter' | 'plan' | 'firm' | 'client' | 'legacy_pinned';

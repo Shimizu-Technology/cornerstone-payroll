@@ -51,6 +51,7 @@ class CheckPackagePreparation
   end
 
   def matches?(run, entry, require_source_timestamp:)
+    return false if source.is_a?(NonEmployeeCheck) && source.caught_up?
     return false unless entry["check_number"] == source.check_number.to_s
     return false if require_source_timestamp && entry["source_updated_at"] != source.updated_at.iso8601(6)
     return false if entry["amount"].blank? || entry["amount"].to_d != amount

@@ -193,7 +193,13 @@ export function devicePause(
   return null;
 }
 
+/** A manager's Lock all, never a wrong-PIN pause (AP-2). */
+export function isManagerLock(lock: KioskPausedLock | KioskCompanyLock | null | undefined): boolean {
+  return lock?.state === 'paused' && lock.trigger === 'manager_lock';
+}
+
 export function pauseDetail(lock: KioskPausedLock, timeZone?: string): string {
+  if (isManagerLock(lock)) return 'Locked by a manager. Unlock all time clocks reopens it';
   if (lock.requires_manager || !lock.paused_until) return 'Manager unlock required';
   return `Reopens at ${formatTime(lock.paused_until, timeZone)}`;
 }

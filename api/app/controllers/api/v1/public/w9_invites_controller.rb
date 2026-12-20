@@ -3,7 +3,16 @@
 module Api
   module V1
     module Public
+      # A contractor's emailed W-9 link. The token is sent once, in the exchange
+      # body, for a link session. The link session sends and checks the emailed
+      # code, and the code opens the verified session that fills in and signs.
+      # Before the code, no answer names the company, the person, the address or
+      # the link's state, and every link that can't be used gets the same 404.
       class W9InvitesController < ActionController::API
+        LINK_SESSION_HEADER = "X-W9-Link-Session"
+        SESSION_HEADER = "X-W9-Session-Token"
+        LINK_SESSION_ACTIONS = %w[send_otp verify_otp not_meant_for_me].freeze
+
         before_action :set_private_headers!
         around_action :with_invite_scope!
 
@@ -12,20 +21,13 @@ module Api
             status: :unprocessable_entity
         end
 
-        rescue_from ModuleSwitch::Off do |error|
-          render json: { error: error.message, code: "module_switched_off" }, status: :not_found
-        end
-
-        rescue_from W9InviteService::GateBlocked, W9SigningService::GateBlocked do |error|
-          render json: { error: error.message, code: error.code || "w9_ceremony_not_approved" }, status: :service_unavailable
-        end
-
-        rescue_from W9InviteService::Expired do |error|
-          render json: { error: error.message, code: error.code || "invite_expired" }, status: :gone
+        rescue_from W9InviteService::Unavailable, W9InviteService::GateBlocked, W9SigningService::GateBlocked,
+          W9SigningService::MissingPortalAccess, ModuleSwitch::Off do
+          render_unavailable
         end
 
         rescue_from W9InviteService::LockedOut do |error|
-          render json: { error: error.message, code: error.code || "otp_locked" }, status: :too_many_requests
+          render json: { error: error.message, code: error.code }, status: :too_many_requests
         end
 
         rescue_from W9InviteService::VerificationRequired do |error|
@@ -44,76 +46,44 @@ module Api
           render json: { error: error.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
         end
 
-        def show
-          @invite.append_access_event!(event: "link_opened", ip_address: request.remote_ip, user_agent: request.user_agent)
-          ceremony = current_usable_ceremony!
-          edition = W9FormEdition.fetch(ceremony.form_revision)
-
-          render json: {
-            data: {
-              company_name: @company.name,
-              demo_company: @company.demo?,
-              masked_email: @invite.masked_email,
-              expires_at: @invite.expires_at.utc.iso8601,
-              otp_verified: @invite.otp_verified_at.present? && valid_session_header?,
-              otp_locked_out: @invite.otp_locked_out?,
-              form_revision: ceremony.form_revision,
-              form_label: edition.label,
-              official_form_url: edition.source_url,
-              paper_alternative_notice: "You are not required to sign electronically. You may give #{@company.name} a signed paper Form W-9 instead.",
-              ceremony: serialize_ceremony(ceremony)
-            }
-          }
+        def exchange
+          link_session = W9InviteService.exchange!(invite: @invite, token_digest: @credential_digest, **request_source)
+          render json: { data: { state: "ready", link_session: link_session } }
         end
 
         def send_otp
-          current_usable_ceremony!
-          W9InviteService.send_otp!(invite: @invite, ip_address: request.remote_ip, user_agent: request.user_agent)
-          render json: {
-            data: {
-              masked_email: @invite.masked_email,
-              otp_expires_at: @invite.reload.otp_expires_at.utc.iso8601
-            }
-          }
+          W9InviteService.send_otp!(invite: @invite, exchange_digest: @credential_digest, **request_source)
+          render json: { data: { state: "code_sent" } }
         end
 
         def verify_otp
-          current_usable_ceremony!
-          result = W9InviteService.verify_otp!(
-            invite: @invite,
-            code: params[:code],
-            ip_address: request.remote_ip,
-            user_agent: request.user_agent
-          )
-
+          result = W9InviteService.verify_otp!(invite: @invite, exchange_digest: @credential_digest, code: request.request_parameters[:code],
+            **request_source)
           render json: {
             data: {
               session_token: result.session_token,
               verified_at: result.invite.otp_verified_at.utc.iso8601,
-              prefill: safe_prefill(@invite.employee)
+              request: serialize_request(@ceremony),
+              prefill: { line1_name: prefilled_name(result.invite.employee) }
             }
           }
         end
 
+        def not_meant_for_me
+          W9InviteService.report_misdirected!(invite: @invite, exchange_digest: @credential_digest, **request_source)
+          render json: { data: { state: "stopped" } }
+        end
+
         def record_step
-          step = params[:step].to_s
-          unless W9Digital::STEP_NAMES.include?(step)
-            return render json: { error: "Choose a valid form step." }, status: :unprocessable_entity
-          end
-          @invite.with_lock do
-            require_verified_session!
-            @invite.append_access_event!(event: "step_viewed", step: step, ip_address: request.remote_ip, user_agent: request.user_agent)
-          end
+          W9InviteService.record_step!(invite: @invite, session_digest: @credential_digest, step: params[:step].to_s, **request_source)
           render json: { data: { recorded: true } }
         end
 
         def preview
-          require_verified_session!
           render json: { data: signing_service.preview! }
         end
 
         def sign
-          require_verified_session!
           result = signing_service.call!
           render json: {
             data: {
@@ -136,53 +106,46 @@ module Api
           response.headers["X-Content-Type-Options"] = "nosniff"
         end
 
+        # Finds the invite by the one credential this action accepts. Nothing is
+        # trusted from this unlocked read but its ids: the services check the
+        # credential, and the rest, again under the locks.
         def with_invite_scope!
-          digest = EmployeeW9Invite.digest_token(request.headers["X-W9-Invite-Token"].to_s[W9Digital::TOKEN_PATTERN])
-          if digest.blank?
-            return render json: { error: "Form W-9 invite not found" }, status: :not_found
-          end
+          column, secret = credential
+          @credential_digest = EmployeeW9Invite.digest_token(secret.to_s[W9Digital::TOKEN_PATTERN])
+          return render_unavailable unless @credential_digest
 
-          invite_ref = TenantScope.as_system(reason: "Resolve contractor W-9 invite token") do
-            EmployeeW9Invite.where(token_digest: digest).pick(:id, :company_id)
+          invite_id, company_id = TenantScope.as_system(reason: "Resolve contractor W-9 invite credential") do
+            EmployeeW9Invite.where(column => @credential_digest).pick(:id, :company_id)
           end
-          if invite_ref.nil?
-            return render json: { error: "Form W-9 invite not found" }, status: :not_found
-          end
+          return render_unavailable unless invite_id
 
-          invite_id, company_id = invite_ref
           TenantScope.with_company(company_id) do
             @company = Company.find(company_id)
-            raise ModuleSwitch::Off, "Digital W-9 is not enabled for this company" unless ModuleSwitch.on?(@company, W9Digital::KEY)
-
             @invite = EmployeeW9Invite.includes(:employee).find_by(id: invite_id, company_id: company_id)
-            return render json: { error: "Form W-9 invite not found" }, status: :not_found unless @invite
+            @ceremony = W9CeremonyVersion.ensure_draft!
+            return render_unavailable unless @invite && @ceremony.usable_for_company?(@company)
 
-            W9InviteService.ensure_invite_usable!(@invite)
             yield
           end
         end
 
-        def current_usable_ceremony!
-          ceremony = W9CeremonyVersion.ensure_draft!
-          unless ceremony.usable_for_company?(@company)
-            raise W9InviteService::GateBlocked.new(
-              "Electronic Form W-9 signing requires counsel-approved wording and recorded Guam DRT confirmation.",
-              code: "w9_ceremony_not_approved"
-            )
+        def credential
+          if action_name == "exchange"
+            # The body only: a query string would reach access logs.
+            [ :token_digest, request.request_parameters[:token] ]
+          elsif LINK_SESSION_ACTIONS.include?(action_name)
+            [ :exchange_session_digest, request.headers[LINK_SESSION_HEADER] ]
+          else
+            [ :otp_session_digest, request.headers[SESSION_HEADER] ]
           end
-          ceremony
         end
 
-        def session_digest
-          EmployeeW9Invite.digest_token(request.headers["X-W9-Session-Token"].to_s[W9Digital::TOKEN_PATTERN])
+        def render_unavailable
+          render json: { error: W9InviteService::LINK_UNAVAILABLE, code: "link_unavailable" }, status: :not_found
         end
 
-        def valid_session_header?
-          @invite.usable_session_digest?(session_digest)
-        end
-
-        def require_verified_session!
-          W9InviteService.ensure_verified_session!(@invite, session_digest)
+        def request_source
+          { ip_address: request.remote_ip, user_agent: request.user_agent }
         end
 
         def signing_service
@@ -191,20 +154,25 @@ module Api
             payload_sha256: params[:payload_sha256], preview_token: params[:preview_token],
             typed_name: params[:typed_name], signer_title: params[:signer_title],
             ceremony_version_id: action_name == "sign" ? params[:ceremony_version_id] : nil,
-            auth_method: "invite_email_otp", session_ref_sha256: session_digest,
-            ip_address: request.remote_ip, user_agent: request.user_agent
+            auth_method: "invite_email_otp", session_ref_sha256: @credential_digest, **request_source
           )
         end
 
-        def safe_prefill(employee)
+        # The emailed code alone never shows a stored address or business name.
+        def prefilled_name(employee)
+          employee.legal_name unless employee.business_contractor?
+        end
+
+        def serialize_request(ceremony)
+          edition = W9FormEdition.fetch(ceremony.form_revision)
           {
-            line1_name: employee.business_contractor? ? (employee.business_name.presence || employee.legal_name) : employee.legal_name,
-            line2_business_name: employee.business_contractor? ? nil : employee.business_name,
-            line3a_tax_classification: employee.business_contractor? ? "llc" : "individual_sole_proprietor",
-            line5_address: employee.address_line1,
-            line6_city: employee.city,
-            line6_state: employee.state.presence || "GU",
-            line6_zip: employee.zip
+            company_name: @company.name,
+            demo_company: @company.demo?,
+            form_revision: ceremony.form_revision,
+            form_label: edition.label,
+            official_form_url: edition.source_url,
+            paper_alternative_notice: "You are not required to sign electronically. You may give #{@company.name} a signed paper Form W-9 instead.",
+            ceremony: serialize_ceremony(ceremony)
           }
         end
 
@@ -221,7 +189,7 @@ module Api
         end
 
         def w9_entry_params
-          source = params[:w9].is_a?(ActionController::Parameters) ? params.require(:w9) : params
+          source = params[:w9].is_a?(ActionController::Parameters) ? params[:w9] : params
           source.permit(
             :line1_name,
             :line2_business_name,

@@ -70,7 +70,7 @@ const shift = (id: string, name: string, reviewStatus: ShiftReviewStatus): Timek
   },
 });
 
-const cleanWaitingShift: TimekeepingShiftReviewItem = {
+export const cleanWaitingShift: TimekeepingShiftReviewItem = {
   ...shift('103', 'Ben Santos', 'pending'),
   has_exceptions: false,
   location_flagged: false,
@@ -133,7 +133,11 @@ const dailyTasks = [
   }),
 ];
 
-export async function mockPhoneLayoutApi(page: Page, clientManager = false): Promise<void> {
+/**
+ * reviewBatches: the company has review batches (clock rules on), so the queue says so and a
+ * single approval comes back as an undoable 1-shift batch, open for 15 minutes from now (AP-5).
+ */
+export async function mockPhoneLayoutApi(page: Page, clientManager = false, { reviewBatches = false }: { reviewBatches?: boolean } = {}): Promise<void> {
   // Google Fonts come from e2e/fonts, so the checks never wait on the network and measure
   // the app's own fonts: the fallback system font is wider and changes what fits.
   await serveFonts(page);
@@ -187,7 +191,8 @@ export async function mockPhoneLayoutApi(page: Page, clientManager = false): Pro
           exceptions_count: currentShifts.filter((s) => s.has_exceptions).length,
           overtime_flagged_count: currentShifts.filter((s) => s.compensable_time.overtime_flagged).length,
         },
-        shifts: currentShifts, can_correct_locked_time: true, pagination: { next_cursor: null },
+        shifts: currentShifts, cutoff_controls_enabled: false, can_correct_locked_time: true, pagination: { next_cursor: null },
+        ...(reviewBatches ? { review_batches_available: true } : {}),
       };
     } else if (/^\/admin\/timekeeping_reviews\/shifts\/[^/]+$/.test(path)) {
       const id = path.split('/').pop();
@@ -225,6 +230,16 @@ export async function mockPhoneLayoutApi(page: Page, clientManager = false): Pro
           reason: payload?.reason ?? null, decided_at: '2026-12-05T19:00:00+10:00', metadata: {},
         },
         shift: updated,
+        ...(reviewBatches && nextReviewStatus === 'approved' ? {
+          review_batch: {
+            id: `5${base.id}`, action_key: `single-${base.id}`, review_status: 'approved', status: 'active', reversible: true,
+            reason: 'Approved one shift in review.', actor_user_id: 3, actor_name: 'Demo Owner', actor_role: 'super_admin',
+            requested_count: 1, saved_count: 1, refused_count: 0, review_group_ids: [3],
+            created_at: new Date().toISOString(), finalized_at: new Date().toISOString(),
+            undo_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+            undone_at: null, undone_by_user_id: null, undone_by_name: null, undo_reason: null, reverted_count: 0, preserved_count: 0,
+          },
+        } : {}),
       };
     } else if (path === '/admin/timekeeping_period_locks' || path === '/client/timekeeping_period_locks') {
       body = { company_id: 1, timezone: 'Pacific/Guam', can_lock: true, can_unlock: true, locks: [] };

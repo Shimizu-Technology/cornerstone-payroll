@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { EmployeeApiError, type EmployeeApi } from './api';
 import { useReadySession } from './contexts';
 
@@ -42,9 +42,13 @@ export function useEmployeeData<T>(
   // Tagged with its key, so a screen that switches stubs never shows the last one's data.
   const [loaded, setLoaded] = useState<{ key: string; state: DataState<T> } | null>(null);
 
+  // The load in flight, so newer data from `update` can cancel it.
+  const loadingRef = useRef<{ key: string; controller: AbortController } | null>(null);
+
   useEffect(() => {
     if (!cacheKey || (!refreshOnEntry && memory.has(cacheKey))) return undefined;
     const controller = new AbortController();
+    loadingRef.current = { key: cacheKey, controller };
     setLoaded({ key: cacheKey, state: { status: 'loading' } });
     load(api, linkId, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
@@ -76,6 +80,8 @@ export function useEmployeeData<T>(
   }, [cacheKey, memory]);
   const update = useCallback((data: T) => {
     if (!cacheKey) return;
+    // A load that started earlier must not land late and put older data back.
+    if (loadingRef.current?.key === cacheKey) loadingRef.current.controller.abort();
     memory.set(cacheKey, data);
     setLoaded({ key: cacheKey, state: { status: 'ready', data } });
   }, [cacheKey, memory]);

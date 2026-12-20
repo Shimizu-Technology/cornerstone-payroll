@@ -1,7 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { t } from './i18n';
 
-export const REVEAL_MS = 400;
 export const SHAKE_MS = 300;
 const LONG_CODE_DIGITS = 10;
 
@@ -11,10 +10,12 @@ export type PinDotsMode =
   | { kind: 'code' };
 
 /**
- * The PIN as masked dots (4.2). The newest digit shows for 400 ms, then turns
- * into a dot. The live region says only how many digits are in: the digits are
- * never spoken or exposed (10). A worker number isn't secret, so the code step
- * shows it plainly, shrinking and wrapping past 10 digits.
+ * The PIN as masked dots (4.2). Every digit is a filled dot from the moment it's
+ * typed: this is a shared screen, so no digit is ever shown or written to the page,
+ * and there is no way to show the PIN. The key's own pressed state and the dot count
+ * tell the worker a tap counted. The live region says only how many digits are in:
+ * the digits are never spoken or exposed (10). A worker number isn't secret, so the
+ * code step shows it plainly, shrinking and wrapping past 10 digits.
  */
 export function PinDots({
   mode,
@@ -28,22 +29,8 @@ export function PinDots({
   /** A counter: each change shakes the dots once (none under reduced motion). */
   shake: number;
 }): ReactElement {
-  const [revealIndex, setRevealIndex] = useState<number | null>(null);
-  const previousLength = useRef(value.length);
   const [shaking, setShaking] = useState(false);
   const lastShake = useRef(shake);
-
-  useLayoutEffect(() => {
-    const grew = value.length > previousLength.current;
-    previousLength.current = value.length;
-    if (mode.kind === 'code' || !grew) {
-      setRevealIndex(null);
-      return undefined;
-    }
-    setRevealIndex(value.length - 1);
-    const id = window.setTimeout(() => setRevealIndex(null), REVEAL_MS);
-    return () => window.clearTimeout(id);
-  }, [value, mode.kind]);
 
   useEffect(() => {
     if (shake === lastShake.current) return undefined;
@@ -73,9 +60,6 @@ export function PinDots({
         <>
           {Array.from({ length: slots }, (_, i) => {
             const filled = i < value.length;
-            if (filled && i === revealIndex) {
-              return <span key={i} className="k-dot k-reveal" data-dot="reveal">{value[i]}</span>;
-            }
             return <span key={i} className={`k-dot${filled ? ' k-on' : ''}`} data-dot={filled ? 'on' : 'off'} />;
           })}
         </>

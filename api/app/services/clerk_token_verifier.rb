@@ -73,6 +73,10 @@ class ClerkTokenVerifier
     unverified = JWT.decode(token, nil, false)
     kid = unverified.dig(1, "kid")
     return nil if kid.blank?
+    if stub_containment_refuses?(unverified)
+      Rails.logger.warn("Clerk JWT verification failed: stub session tokens are accepted only in a local production copy's Clerk stub mode")
+      return nil
+    end
 
     fetched_fresh = false
     jwks = fetch_jwks { fetched_fresh = true }
@@ -175,6 +179,29 @@ class ClerkTokenVerifier
   end
 
   private
+
+  # ops/local-prod's stub session tokens (LocalDeployment::STUB_CLERK_ISSUER,
+  # stub- key ids, keys on a *.localhost host) work only in a local production
+  # copy in Clerk stub mode (DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub),
+  # and there only they do. Anywhere else, any sign of one refuses the token
+  # before a key is fetched.
+  def stub_containment_refuses?(unverified)
+    claims, header = unverified
+    signs = [
+      header["kid"].to_s.start_with?(LocalDeployment::STUB_KEY_ID_PREFIX),
+      claims.is_a?(Hash) && claims["iss"] == LocalDeployment::STUB_CLERK_ISSUER,
+      clerk_issuer == LocalDeployment::STUB_CLERK_ISSUER,
+      local_key_host?
+    ]
+    LocalDeployment.clerk_stub?(@env) ? !signs.all? : signs.any?
+  end
+
+  def local_key_host?
+    host = URI.parse(clerk_api_base.to_s).host.to_s.downcase
+    host == "localhost" || host.end_with?(".localhost")
+  rescue URI::InvalidURIError
+    false
+  end
 
   def cache_store
     @cache || RequestPathCache.store

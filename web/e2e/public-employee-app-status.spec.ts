@@ -35,14 +35,14 @@ const report = {
   ],
 };
 
-async function mockApi(page: Page): Promise<void> {
+async function mockApi(page: Page, data: typeof report = report): Promise<void> {
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
       id: 9, role: 'client', client_access_level: 'viewer', name: 'Sample Viewer', company_id: 1, organization_id: 1, assigned_company_ids: [1], capabilities: [],
     } } });
     if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [{ id: 1, name: 'Example Noodle House', active: true, client_view_only: true, workspace_can_write: false }], can_switch_company: false, current_company_id: 1 } });
-    if (path.endsWith('/client/employee_app_status/1')) return route.fulfill({ json: { data: report } });
+    if (path.endsWith('/client/employee_app_status/1')) return route.fulfill({ json: { data } });
     return route.fulfill({ json: {} });
   });
 }
@@ -81,3 +81,23 @@ test('the report is a sortable table on a desktop', async ({ page }) => {
   await expectNoSidewaysScroll(page);
   if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/1280-app-status.png`, fullPage: true });
 });
+
+for (const width of [390, 1280]) {
+  test(`with paperless delivery off, nobody is counted as missing a paperless answer at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockApi(page, { ...report, delivery_consent_enabled: false });
+    await page.goto('/companies/1/employee-app/status');
+
+    await expect(page.getByText('Employees aren’t asked about paperless pay stubs or W-2GU yet. Paper copies continue for everyone.')).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: /No paperless answer|Kept paper/ })).toHaveCount(0);
+    const cy = width < 640
+      ? page.getByRole('list', { name: 'Employees' }).getByRole('listitem').filter({ hasText: 'Cy Placeholder' })
+      : page.getByRole('table').getByRole('row', { name: /Cy Placeholder/ });
+    await expect(cy).not.toContainText('Not answered');
+    // Terms haven't been asked yet; paperless doesn't apply while it's off.
+    await expect(cy.getByText('Not asked yet')).toHaveCount(1);
+    await expect(cy.getByText('Not applicable')).toHaveCount(2);
+    await expectNoSidewaysScroll(page);
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${width}-app-status-paperless-off.png` });
+  });
+}

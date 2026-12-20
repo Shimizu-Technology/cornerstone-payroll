@@ -848,4 +848,71 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
     release_b << true if defined?(release_b) && release_b
     release_b2 << true if defined?(release_b2) && release_b2
   end
+
+  describe "Digital W-9 and recording the shared signing wording" do
+    include W9SpecHelpers
+
+    let(:approval) { CeremonyApproval::W9.new(version: "2024-03-final-2026-12-20") }
+    let(:operator) { AuditActor.operator("Spec operator") }
+
+    it "lists a company that is turning on when the approval starts" do
+      ready, release, waiting = Array.new(3) { Queue.new }
+      activation = worker do
+        CompanyModuleSwitch.transaction do
+          enable_w9_digital!(@company, @actor)
+          ready << pg_pid
+          release.pop
+        end
+      end
+      holder = pop(ready)
+      approving = worker do
+        Thread.current.report_on_exception = false # the refusal is expected
+        W9CeremonyVersion.transaction do
+          waiting << pg_pid
+          approval.approve!(actor: operator)
+        end
+      end
+      wait_until_blocked(pop(waiting), holder)
+      release << true
+      outcome(activation)
+
+      expect { outcome(approving) }.to raise_error(CeremonyApproval::Refused, /already on for real companies \[#{@company.id}\]/)
+      expect(W9CeremonyVersion.where(version: approval.entry.version)).to be_empty
+    ensure
+      release << true
+    end
+
+    it "makes turning Digital W-9 on or off wait for an approval in progress" do
+      [ -> { enable_w9_digital!(@company, @actor) },
+        -> { ModuleSwitch.turn_off!(@company, W9Digital::KEY, actor: @actor, reason: "Spec",
+          expected_id: ModuleSwitch.open_activation_id(@company, W9Digital::KEY)) } ].each_with_index do |change, index|
+        ready, release, waiting = Array.new(3) { Queue.new }
+        # Rolled back: a recorded wording row can't be deleted afterwards.
+        approving = worker do
+          W9CeremonyVersion.transaction do
+            approval.approve!(actor: operator, acknowledged_company_ids: index.zero? ? [] : [ @company.id ])
+            ready << pg_pid
+            release.pop
+            raise ActiveRecord::Rollback
+          end
+        end
+        holder = pop(ready)
+        changing = worker do
+          CompanyModuleSwitch.transaction do
+            waiting << pg_pid
+            change.call
+          end
+        end
+        wait_until_blocked(pop(waiting), holder)
+        release << true
+        outcome(approving)
+        outcome(changing)
+        TenantScope.as_system(reason: "Check the switch") do
+          expect(ModuleSwitch.on?(@company, W9Digital::KEY)).to be(index.zero?)
+        end
+      ensure
+        release << true
+      end
+    end
+  end
 end

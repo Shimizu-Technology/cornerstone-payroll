@@ -7,6 +7,7 @@ import type { CompanyListItem } from '@/services/api';
 import type { CheckItem, EarningsStatementItem, PayPeriod, PaymentCancellationSync } from '@/types';
 import { ChecksPanel } from './ChecksPanel';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { MemoryRouter } from 'react-router';
 
 const companyContext = vi.hoisted(() => ({ activeCompany: null as CompanyListItem | null }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => companyContext }));
@@ -124,7 +125,8 @@ describe('ChecksPanel recording many checks as issued', () => {
     apiMocks.list.mockResolvedValue({ checks: [...ready, held], direct_deposit_items: [], meta: { ...meta, total: 102 } });
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
 
-    const button = await screen.findByRole('button', { name: 'Record all as issued (100)' });
+    // By text, not role: working out the accessible name of every button in 102 rows takes most of the test.
+    const button = await screen.findByText('Record all as issued (100)', { selector: 'button' });
     expect(screen.getByText('101 printed checks are ready to record as issued.')).toBeTruthy();
     expect(screen.getByText('Up to 100 are recorded at a time; record the rest after.')).toBeTruthy();
     expect(screen.getByText('Not included: #9999 Held Example (Time tracking hours need review).')).toBeTruthy();
@@ -183,6 +185,53 @@ describe('ChecksPanel when a batch is refused because a check changed', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(apiMocks.list).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    ['Record Issued', 'Record check issued', 'Record Issued'],
+    ['Record all as issued (1)', 'Record 1 check as issued', 'Record 1 as issued'],
+  ])('asks for the year confirmation again after a refusal, even when the reloaded check is the same (%s)', async (open, title, save) => {
+    vi.clearAllMocks();
+    apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
+    const refusal = Object.assign(new Error('A check changed.'), { data: { error: 'A check changed.', code: 'check_changed' } });
+    if (title === 'Record check issued') apiMocks.markDelivered.mockRejectedValueOnce(refusal);
+    else apiMocks.markAllDelivered.mockRejectedValueOnce(refusal);
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2025-12-31' } as PayPeriod} />);
+
+    fireEvent.click((await screen.findAllByRole('button', { name: open }))[0]);
+    const dialog = screen.getByRole('dialog', { name: title });
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Confirm the issue year' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: save }));
+
+    expect(await within(dialog).findByText('Nothing was recorded. A check changed.')).toBeTruthy();
+    expect((within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement).checked).toBe(false);
+    expect((within(dialog).getByRole('checkbox', { name: 'Confirm the issue year' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('closes the batch dialog when the pay run changes, and forgets the refusal from the earlier run', async () => {
+    vi.clearAllMocks();
+    apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
+    apiMocks.markAllDelivered.mockRejectedValueOnce(Object.assign(new Error('A check changed.'), { data: { error: 'A check changed.', code: 'check_changed' } }));
+    const view = render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record all as issued (1)' }));
+    const dialog = screen.getByRole('dialog', { name: 'Record 1 check as issued' });
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record 1 as issued' }));
+    await within(dialog).findByText('Nothing was recorded. A check changed.');
+
+    view.rerender(<ChecksPanel payPeriod={{ id: 9, status: 'committed', pay_date: '2026-10-22' } as PayPeriod} />);
+    const open = await screen.findByRole('button', { name: 'Record all as issued (1)' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(apiMocks.list).toHaveBeenCalledTimes(2);
+
+    // Closing this run's dialog reloads the list only after a refusal in this run.
+    fireEvent.click(open);
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Record 1 check as issued' })).getByRole('button', { name: 'Cancel' }));
+    expect(apiMocks.list).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -254,6 +303,32 @@ describe('ChecksPanel earnings statements', () => {
     fireEvent.click(within(retained).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog', { name: 'Record check issued' })).toBeNull();
     expect(apiMocks.markDelivered).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['Record Issued', 'Record check issued'],
+    ['Record all as issued (1)', 'Record 1 check as issued'],
+  ])('keeps a confirmation ticked the moment the review shows (%s)', async (open, title) => {
+    // A review this slow to render makes React yield before running its effects, as on a busy machine.
+    const row = { payroll_item_id: 42, check_number: '8101', net_pay: '960.0', payee_address: null, check_date: null, fingerprint: 'f-42', get payee() {
+      const until = performance.now() + 20;
+      while (performance.now() < until) { /* hold the thread */ }
+      return 'Reviewed payee';
+    } };
+    apiMocks.issueReview.mockResolvedValue({ data: { checks: [row] } });
+    renderStatements();
+    fireEvent.click((await screen.findAllByRole('button', { name: open }))[0]);
+    const dialog = screen.getByRole('dialog', { name: title });
+    const box = within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement;
+    // Typing first matters: until another update lands, React runs the review's effects right away.
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Note (optional)' }), { target: { value: 'Front desk' } });
+    // Tick inside the wait: the box is enabled, but that render's effects haven't run yet.
+    await waitFor(() => {
+      expect(box.disabled).toBe(false);
+      fireEvent.click(box);
+    });
+    await act(async () => {});
+    expect(box.checked).toBe(true);
   });
 
   it('shows a statement-only employee once with amounts and no physical-payment actions', async () => {
@@ -363,7 +438,12 @@ describe('ChecksPanel earnings statements', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select earnings statement for Casey Zero' }));
     apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], earnings_statement_items: [paperStatement], meta });
     view.rerender(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} refreshToken={1} /></FeedbackProvider>);
-    await waitFor(() => expect(screen.queryByText('Casey Zero')).toBeNull());
+    // The refresh shows a loading line first, which has no Casey either; wait for the refreshed list itself.
+    await waitFor(() => {
+      expect(apiMocks.list).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('listitem', { name: 'Earnings statement for Avery Example' })).toBeTruthy();
+    });
+    expect(screen.queryByText('Casey Zero')).toBeNull();
     expect(screen.getByRole('button', { name: 'Print non-check statements' })).toBeTruthy();
   });
 
@@ -698,6 +778,26 @@ describe('ChecksPanel next check number confirmation', () => {
     expect(apiMocks.updateCheckNumbers).toHaveBeenLastCalledWith(8, [{ source_type: 'payroll_item', source_id: 42, check_number: '9000' }],
       'Saved from the pay period Checks worksheet',
       { confirm_next_check_number_advance: true, expected_next_check_number: 8102, confirmed_next_check_number: 9001 });
+  });
+
+  it('names the record that already uses a refused number and links to it', async () => {
+    apiMocks.updateCheckNumbers.mockRejectedValueOnce(Object.assign(new Error('used'), { status: 422, data: {
+      code: 'check_number_conflict', error: 'Check number 9000 is already used by the GRT check for November 2026 (#09000). Use a different number.',
+      conflict: { number: '9000', kind: 'payment', live: true, description: 'the GRT check for November 2026 (#09000)',
+        message: 'Check number 9000 is already used by the GRT check for November 2026 (#09000). Use a different number.',
+        link: { path: '/checks-payments?payment=78', label: 'Open that check' } } } }));
+    await askAboutNumber(render(<MemoryRouter>{panel()}</MemoryRouter>));
+
+    expect(await screen.findByText(/already used by the GRT check for November 2026/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open that check' }).getAttribute('href')).toBe('/checks-payments?payment=78');
+  });
+
+  it('shows no record link for an ordinary refusal', async () => {
+    apiMocks.updateCheckNumbers.mockRejectedValueOnce(new Error('Could not save check numbers.'));
+    await askAboutNumber(render(<MemoryRouter>{panel()}</MemoryRouter>));
+
+    expect(await screen.findByText('Could not save check numbers.')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Open that check' })).toBeNull();
   });
 
   it('ignores an answer that arrives after the panel moved to another pay run', async () => {

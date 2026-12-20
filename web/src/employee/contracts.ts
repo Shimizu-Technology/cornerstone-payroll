@@ -80,11 +80,13 @@ function oneOf<T extends string>(value: unknown, options: readonly T[]): T | nul
 // Served (ContextController, M4-4c):
 // { first_name, status: "active" | "former", former_access_until: "2028-03-01" | null
 //   (the last Guam day of access), next_payday: "2026-12-04" | null,
+//   next_payday_expected: boolean,
 //   w2_delivery: "mailed" | "handed_out" | null (the company's setting, M4-5),
 //   features: { stubs, tax_forms, profile_requests } }
-// next_payday is set only from the company's next regular run when its date
-// is settled (committed, or created on a confirmed schedule), never for a
-// former employee (§8a).
+// next_payday comes from the company's next regular run when its date is
+// settled (committed, or created on a confirmed schedule). With no run yet, it
+// is the date the confirmed pay schedule expects, and next_payday_expected is
+// true. Never for a former employee (§8a).
 
 export type W2Delivery = 'mailed' | 'handed_out';
 
@@ -94,6 +96,8 @@ export interface EmployeeContextInfo {
   formerAccessUntil: string | null;
   /** Shown only when the API knows it from a real upcoming pay period or a confirmed schedule (§8a). */
   nextPayday: string | null;
+  /** True while nextPayday comes from the pay schedule and no pay period exists yet. parseContext always sets it; missing means a real date. */
+  nextPaydayExpected?: boolean;
   w4Task?: { state: 'open' | 'submitted'; dueOn: string | null };
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;
@@ -135,6 +139,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
     status: body.status === 'former' ? 'former' : 'active',
     formerAccessUntil: accessDay(body.former_access_until),
     nextPayday: isoDate(body.next_payday),
+    nextPaydayExpected: bool(body.next_payday_expected),
     ...(w4State ? { w4Task: { state: w4State, dueOn: isoDate(w4Task?.due_on) } } : {}),
     w2Delivery: oneOf(body.w2_delivery, ['mailed', 'handed_out'] as const),
     demo: bool(body.demo),
@@ -786,6 +791,9 @@ export function verificationIdFrom(data: unknown): string | null {
 //
 // POST /employee/activation, before any session (ActivationsController):
 //   { token | code, date_of_birth, ssn_last4, email, use_for_notices, terms_version? }
+//   or, where the employer allows phone sign-in, { ..., phone, terms_version? } instead of the email:
+//   -> 200 { next: "sign_in_phone", sign_up_url: null, message: null }: sign in with a text code to finish
+//   -> 422 { code: "phone_sign_in_off" | "phone_code_only" } only after the invite check passed
 //   -> 200 { next: "sign_up", sign_up_url, message: null }
 //   -> 200 { next: "sign_in", sign_up_url: null, message }: this email can't start a new
 //      account (it may already have one). One answer for every reason, so it never says which.
@@ -813,7 +821,7 @@ export function identityBody(check: IdentityCheck): Record<string, string> {
   return body;
 }
 
-export type ActivationOutcome = { next: 'sign_up'; signUpUrl: string } | { next: 'sign_in' };
+export type ActivationOutcome = { next: 'sign_up'; signUpUrl: string } | { next: 'sign_in' } | { next: 'sign_in_phone' };
 
 /** The Clerk invitation URL the API returns. Only https (or this site, in development) is followed. */
 export function signUpUrlFrom(data: unknown, pageOrigin: string): string | null {
@@ -831,6 +839,7 @@ export function signUpUrlFrom(data: unknown, pageOrigin: string): string | null 
 export function parseActivation(data: unknown, pageOrigin: string): ActivationOutcome | null {
   const next = record(data)?.next;
   if (next === 'sign_in') return { next: 'sign_in' };
+  if (next === 'sign_in_phone') return { next: 'sign_in_phone' };
   if (next !== 'sign_up') return null;
   const signUpUrl = signUpUrlFrom(data, pageOrigin);
   return signUpUrl ? { next: 'sign_up', signUpUrl } : null;
@@ -1128,6 +1137,8 @@ export interface ClockRecoveryEvent {
   id: string;
   recoveryKind: ClockRecoveryKind;
   recoverySource: ClockRecoverySource;
+  /** completed_work marks work the worker logged after finishing, not an incident recovery. */
+  entryKind?: 'completed_work' | 'recovery';
   reason: string;
   occurredAt: string;
   workDate: string;
@@ -1262,6 +1273,18 @@ export interface ClockPracticeChoice {
   workDate: string;
 }
 
+/** One mid-shift work category change on a shift in the worker's history. */
+export interface ClockShiftCategorySwitch {
+  id: string;
+  fromWorkCategoryName: string;
+  toWorkCategoryId?: string | null;
+  toWorkCategoryName: string;
+  switchedAt: string;
+}
+
+/** Where a finished shift stands with the worker's manager. */
+export type ClockShiftReviewStatus = 'pending' | 'approved' | 'denied' | 'needs_correction';
+
 export interface ClockShift {
   id: string;
   status: ClockShiftStatus;
@@ -1279,12 +1302,33 @@ export interface ClockShift {
   breakTotals: ClockBreakTotals;
   activeBreak: ClockBreak | null;
   workChoice?: ClockWorkChoice | null;
+  /** Mid-shift work category changes, oldest first (the clock-in category is workChoice). */
+  workCategorySwitches?: ClockShiftCategorySwitch[];
   practiceChoice?: ClockPracticeChoice | null;
   punches: ClockPunch[];
   breaks: ClockBreak[];
   exceptions: ClockShiftException[];
   recoveries: ClockRecoveryEvent[];
   policySummary: ClockPolicySummary | null;
+  /**
+   * The reviewer's latest correction (a supervisor edit or an approved change
+   * request): how the shift counts now. Null when the shift counts as recorded.
+   */
+  correction?: ClockShiftCorrection | null;
+  /** Only on finished shifts in the recent list; null when the server doesn't say. */
+  reviewStatus?: ClockShiftReviewStatus | null;
+}
+
+/** A shift's times and totals as a reviewer corrected them. */
+export interface ClockShiftCorrection {
+  revisionNumber: number;
+  clockedInAt: string;
+  clockedOutAt: string;
+  clockInWorkDate: string;
+  clockOutWorkDate: string;
+  workedSeconds: number;
+  paidBreakSeconds: number;
+  unpaidBreakSeconds: number;
 }
 
 export interface PhoneClockState {
@@ -1299,6 +1343,12 @@ export interface PhoneClockState {
   serverNow: string;
   /** Browser time (ms) when this response was received; pairs with `serverNow` so a cached remount still reads the right offset. */
   observedAtMs: number;
+  /**
+   * performance.now() when this response was received, when available. Time
+   * since then is measured on this monotonic clock, so changing the phone's
+   * clock mid-shift can't move a running timer.
+   */
+  observedAtMonotonicMs?: number;
   localDate: string;
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
@@ -1488,6 +1538,27 @@ export function parseClockException(value: unknown): ClockShiftException | null 
   };
 }
 
+/** performance.now(), or null where the browser has no monotonic clock. */
+export function monotonicNowMs(): number | null {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : null;
+}
+
+/**
+ * The server's "now": its timestamp from the last read plus the time elapsed
+ * since, measured on the monotonic clock so a phone clock changed mid-shift
+ * can't move it. Without a monotonic reading it falls back to the device
+ * clock's fixed offset from the server.
+ */
+export function serverNowMs(state: { serverNow: string; observedAtMs: number; observedAtMonotonicMs?: number }): number {
+  const server = Date.parse(state.serverNow);
+  if (Number.isNaN(server)) return Date.now();
+  const monotonic = monotonicNowMs();
+  if (monotonic !== null && typeof state.observedAtMonotonicMs === 'number') {
+    return server + Math.max(0, monotonic - state.observedAtMonotonicMs);
+  }
+  return server + (Date.now() - state.observedAtMs);
+}
+
 export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
   const row = record(value);
   const recoveryId = id(row?.id);
@@ -1505,6 +1576,7 @@ export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
     id: recoveryId,
     recoveryKind,
     recoverySource,
+    entryKind: row.entry_kind === 'completed_work' ? 'completed_work' : 'recovery',
     reason,
     occurredAt,
     workDate,
@@ -1731,6 +1803,43 @@ function parseClockAvailableWorkChoices(value: unknown): ClockAvailableWorkChoic
   };
 }
 
+function parseShiftCategorySwitch(value: unknown): ClockShiftCategorySwitch | null {
+  const row = record(value);
+  const switchId = id(row?.id);
+  const toWorkCategoryName = text(row?.to_work_category_name);
+  const switchedAt = isoInstant(row?.switched_at);
+  if (!row || !switchId || !toWorkCategoryName || !switchedAt) return null;
+  return {
+    id: switchId,
+    fromWorkCategoryName: text(row.from_work_category_name) ?? 'No work category',
+    toWorkCategoryId: id(row.to_work_category_id),
+    toWorkCategoryName,
+    switchedAt,
+  };
+}
+
+function parseClockShiftCorrection(value: unknown): ClockShiftCorrection | null {
+  const row = record(value);
+  if (!row) return null;
+  const revisionNumber = nonNegativeInt(row.revision_number);
+  const clockedInAt = isoInstant(row.clocked_in_at);
+  const clockedOutAt = isoInstant(row.clocked_out_at);
+  const clockInWorkDate = isoDate(row.clock_in_work_date);
+  const clockOutWorkDate = isoDate(row.clock_out_work_date);
+  const workedSeconds = nonNegativeInt(row.worked_seconds);
+  if (!revisionNumber || !clockedInAt || !clockedOutAt || !clockInWorkDate || !clockOutWorkDate || workedSeconds === null) return null;
+  return {
+    revisionNumber,
+    clockedInAt,
+    clockedOutAt,
+    clockInWorkDate,
+    clockOutWorkDate,
+    workedSeconds,
+    paidBreakSeconds: nonNegativeInt(row.paid_break_seconds) ?? 0,
+    unpaidBreakSeconds: nonNegativeInt(row.unpaid_break_seconds) ?? 0,
+  };
+}
+
 export function parseClockShift(value: unknown): ClockShift | null {
   const row = record(value);
   const shiftId = id(row?.id);
@@ -1763,12 +1872,15 @@ export function parseClockShift(value: unknown): ClockShift | null {
     breakTotals: parseClockBreakTotals(row.break_totals, paidBreakSeconds, unpaidBreakSeconds),
     activeBreak: parseClockBreak(row.active_break) ?? breaks.find((item) => item.status === 'active') ?? null,
     workChoice: parseClockWorkChoice(row.work_choice),
+    workCategorySwitches: list(row.work_category_switches, 'work_category_switches').flatMap((item) => parseShiftCategorySwitch(item) ?? []),
     practiceChoice: parseClockPracticeChoice(row.practice_choice),
     punches,
     breaks,
     exceptions,
     recoveries,
     policySummary: parseClockPolicySummary(row.policy_summary),
+    correction: parseClockShiftCorrection(row.correction),
+    reviewStatus: oneOf(row.review_status, ['pending', 'approved', 'denied', 'needs_correction'] as const),
   };
 }
 
@@ -1791,6 +1903,7 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
     observedAtMs: Date.now(),
+    ...(monotonicNowMs() !== null ? { observedAtMonotonicMs: monotonicNowMs()! } : {}),
     localDate,
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),

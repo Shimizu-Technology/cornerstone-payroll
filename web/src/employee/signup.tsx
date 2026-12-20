@@ -3,7 +3,10 @@
 // - /activate: a new person. The invite link's token (or a printed code),
 //   date of birth and SSN last 4, then their email, sent as one check. Then
 //   Clerk's own sign-up opens from the invitation URL the API returns, on
-//   /sign-up, and /sign-up/done binds the new login (/auth/me).
+//   /sign-up, and /sign-up/done binds the new login (/auth/me). Where the
+//   employer allows it, a phone number and password instead of the email: then
+//   signing in with them and a text code, on /sign-up/phone, and the same /sign-up/done
+//   (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
 // - /claim: someone who already has a login signs in, then the same check
 //   plus step-up adds the employee access to that login.
 // - /reactivate: a rehired employee's old login, the same way.
@@ -20,9 +23,11 @@ import type { IdentityCheck } from './contracts';
 import { useBrand, useEmployeeAuth } from './contexts';
 import { CantSignIn } from './help';
 import { useDocumentTitle, useSignOut } from './hooks';
+import { PhoneSignInForm } from './phoneSignIn';
 import { PAPERLESS_PATH } from './paperlessState';
-import { birthDate, currentInviteToken, forgetInviteToken, normalizeCode, rateLimitedText, takeInviteToken } from './signupState';
+import { birthDate, currentInviteToken, forgetInviteToken, normalizeCode, rateLimitedText, signInPhone, takeInviteToken } from './signupState';
 import { BrandMark, EmpButton, Field, FormMessage } from './ui';
+import { usePhoneOffered } from './usePhoneOffered';
 
 // ---------- Identity fields ----------
 
@@ -153,7 +158,7 @@ function NoMatchMessage(): ReactElement {
 }
 
 type Failure = 'no_match' | 'rate_limited' | 'offline' | 'network' | 'server' | 'cancelled' | 'mfa_setup' | 'mfa_required' | 'signed_out' | 'terms_updated'
-  | 'email_mismatch' | 'code_retired' | 'employee_app_unavailable';
+  | 'email_mismatch' | 'code_retired' | 'employee_app_unavailable' | 'phone_sign_in_off' | 'phone_code_only' | 'phone_unavailable';
 
 function failureOf(error: unknown): Failure {
   if (error instanceof StepUpCancelledError) return 'cancelled';
@@ -162,6 +167,8 @@ function failureOf(error: unknown): Failure {
     case 'terms_updated': return 'terms_updated';
     case 'email_mismatch': return 'email_mismatch';
     case 'code_retired': return 'code_retired';
+    case 'phone_sign_in_off': return 'phone_sign_in_off';
+    case 'phone_code_only': return 'phone_code_only';
     case 'employee_app_unavailable': return 'employee_app_unavailable';
     case 'invalid':
     case 'not_found':
@@ -227,6 +234,15 @@ function FailureMessage({ failure, cancelledText, retryAfterSeconds, onRetry }: 
   if (failure === 'code_retired') {
     return <FormMessage tone="bad">This sign-up code can no longer be used. Ask your employer to send an invite to your email.</FormMessage>;
   }
+  if (failure === 'phone_sign_in_off') {
+    return <FormMessage tone="bad">Phone sign-up isn't available for this employer. Use your email, or ask your manager.</FormMessage>;
+  }
+  if (failure === 'phone_unavailable') {
+    return <FormMessage tone="bad">Phone sign-up isn't working right now. If trying again doesn't help, use your email or ask your manager.</FormMessage>;
+  }
+  if (failure === 'phone_code_only') {
+    return <FormMessage tone="bad">Phone sign-up needs the printed sign-up code from your employer. Use your email, or ask your manager for a printed code.</FormMessage>;
+  }
   if (failure === 'mfa_setup' || failure === 'mfa_required') return <TwoStepMessage kind={failure} />;
   if (failure === 'cancelled') return <FormMessage tone="bad">{cancelledText ?? "Not done. Confirm it's you to continue."}</FormMessage>;
   if (failure === 'signed_out') return <FormMessage tone="bad">Your sign-in ended. Sign in again, then try again.</FormMessage>;
@@ -291,6 +307,13 @@ export function ActivateScreen(): ReactElement {
   const token = currentInviteToken();
   const api = useAnonymousApi();
   const company = useCompany();
+  const navigate = useNavigate();
+  // Only for a printed code: an emailed invite link is for someone with email.
+  const phoneOffered = usePhoneOffered() && !token;
+  const [method, setMethod] = useState<'email' | 'phone'>('email');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [passwordAgain, setPasswordAgain] = useState('');
   const [step, setStep] = useState<'details' | 'email' | 'sign_in'>('details');
   const [draft, setDraft] = useState<IdentityDraft>(EMPTY_DRAFT);
   const [problems, setProblems] = useState<IdentityProblems>({});
@@ -299,12 +322,12 @@ export function ActivateScreen(): ReactElement {
   const [useForNotices, setUseForNotices] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const { terms, loadFailed, reload } = useEmployeeTerms();
-  const [emailProblems, setEmailProblems] = useState<{ email?: string; terms?: string }>({});
+  const [emailProblems, setEmailProblems] = useState<{ email?: string; phone?: string; password?: string; passwordAgain?: string; terms?: string }>({});
   const [working, setWorking] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null);
 
-  useDocumentTitle(step === 'email' ? 'Your email' : step === 'sign_in' ? 'Sign in instead' : 'Set up your account');
+  useDocumentTitle(step === 'email' ? (method === 'phone' ? 'Your phone number' : 'Your email') : step === 'sign_in' ? 'Sign in instead' : 'Set up your account');
 
   const next = (event: FormEvent): void => {
     event.preventDefault();
@@ -318,25 +341,51 @@ export function ActivateScreen(): ReactElement {
 
   const submitActivation = async (): Promise<void> => {
     if (!check || !terms || working) return;
-    const found: { email?: string; terms?: string } = {};
-    if (!EMAIL.test(email.trim())) found.email = 'Enter an email address like name@example.com.';
+    const found: { email?: string; phone?: string; password?: string; passwordAgain?: string; terms?: string } = {};
+    const phoneNumber = method === 'phone' ? signInPhone(phone) : null;
+    if (method === 'email' && !EMAIL.test(email.trim())) found.email = 'Enter an email address like name@example.com.';
+    if (method === 'phone' && !phoneNumber) found.phone = 'Enter your mobile number, like 671 555 0123. Outside +1, start with + and the country code.';
+    if (method === 'phone' && (password.trim().length === 0 || password.length < 8)) found.password = 'Choose a password of at least 8 characters.';
+    else if (method === 'phone' && password !== passwordAgain) found.passwordAgain = "The passwords don't match.";
     if (!agreed) found.terms = 'To create your account, agree to the Terms and Privacy Notice.';
     setEmailProblems(found);
     if (Object.keys(found).length > 0) return;
     setWorking(true);
     setFailure(null);
     try {
-      const outcome = await api.activate(check, { email, useForNotices, termsVersion: terms.version }, window.location.origin);
+      const account = phoneNumber ? { phone: phoneNumber, password, termsVersion: terms.version } : { email, useForNotices, termsVersion: terms.version };
+      const outcome = await api.activate(check, account, window.location.origin);
       if (outcome.next === 'sign_in') {
+        setPassword('');
+        setPasswordAgain('');
         setStep('sign_in');
         setWorking(false);
+        return;
+      }
+      if (outcome.next === 'sign_in_phone') {
+        // Clerk now has an account for this phone; signing in with the password and a text code finishes it.
+        forgetInviteToken();
+        navigate('/sign-up/phone', { replace: true, state: { phone: phoneNumber } });
         return;
       }
       // The Clerk invitation carries the link from here; the token isn't needed again.
       forgetInviteToken();
       window.location.assign(outcome.signUpUrl);
     } catch (error) {
-      const result = failureOf(error);
+      if (error instanceof EmployeeApiError && (error.kind === 'password_required' || error.kind === 'password_rejected')) {
+        const reason = typeof error.details?.error === 'string' && error.details.error ? error.details.error : 'Choose a different password.';
+        setEmailProblems({ password: reason });
+        setWorking(false);
+        return;
+      }
+      if (error instanceof EmployeeApiError && error.kind === 'phone_number_unsupported') {
+        const places = Array.isArray(error.details?.regions) ? error.details.regions.filter((place) => typeof place === 'string') : [];
+        setEmailProblems({ phone: places.length > 0 ? `We can't text that number. Use a mobile number from: ${places.join(', ')}.` : "We can't text that number. Use a different mobile number." });
+        setWorking(false);
+        return;
+      }
+      const reason = failureOf(error);
+      const result = reason === 'server' && method === 'phone' ? 'phone_unavailable' : reason;
       if (result === 'terms_updated') {
         setAgreed(false);
         reload();
@@ -344,7 +393,11 @@ export function ActivateScreen(): ReactElement {
       setRetryAfterSeconds(retryAfterOf(error));
       setFailure(result);
       // Wrong details: back to the step that has them.
-      if (result === 'no_match') setStep('details');
+      if (result === 'no_match') {
+        setPassword('');
+        setPasswordAgain('');
+        setStep('details');
+      }
       setWorking(false);
     }
   };
@@ -358,10 +411,12 @@ export function ActivateScreen(): ReactElement {
     return (
       <AuthFrame back="/">
         <div className="emp-form emp-auth-form" role="status">
-          <h1 className="emp-h1">We couldn't start a new account with that email</h1>
+          <h1 className="emp-h1">We couldn't start a new account with that {method === 'phone' ? 'phone number' : 'email'}</h1>
           <p className="emp-lead">If you already have an account, sign in. Then you can add your pay from {company} to it.</p>
           <SignInToClaim className="emp-btn emp-btn-primary emp-btn-block">Sign in</SignInToClaim>
-          <EmpButton variant="secondary" block onClick={() => { setStep('email'); setFailure(null); }}>Use a different email</EmpButton>
+          <EmpButton variant="secondary" block onClick={() => { setStep('email'); setFailure(null); }}>
+            {method === 'phone' ? 'Use a different number' : 'Use a different email'}
+          </EmpButton>
           <CantSignIn />
         </div>
       </AuthFrame>
@@ -370,38 +425,100 @@ export function ActivateScreen(): ReactElement {
 
   if (step === 'email' && check) {
     return (
-      <AuthFrame onBack={() => { setStep('details'); setFailure(null); }}>
+      <AuthFrame onBack={() => { setStep('details'); setPassword(''); setPasswordAgain(''); setFailure(null); }}>
         <form className="emp-form emp-auth-form" onSubmit={(event) => { void submit(event); }} noValidate>
           <div className="space-y-2">
             <p className="emp-step">Step 2 of 2</p>
-            <h1 className="emp-h1">Your email</h1>
-            <p className="emp-lead">You'll sign in with this email. Use your own, not one you share with family or work.</p>
-          </div>
-          <Field
-            label="Your email"
-            type="email"
-            inputMode="email"
-            autoComplete="email"
-            autoCapitalize="none"
-            spellCheck={false}
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            error={emailProblems.email}
-            autoFocus
-          />
-          <div className="emp-field">
-            <label className="emp-check">
-              <input type="checkbox" checked={useForNotices} onChange={(event) => setUseForNotices(event.target.checked)} aria-describedby="emp-notices-hint" />
-              <span>Send my pay stub notices to this email</span>
-            </label>
-            <p id="emp-notices-hint" className="emp-hint">
-              If you leave this off, notices go to the email {company} has on file for you. If there isn't one, they come here.
+            <h1 className="emp-h1">{method === 'phone' ? 'Your phone number' : 'Your email'}</h1>
+            <p className="emp-lead">
+              {method === 'phone'
+                ? "You'll sign in with this number and a password you choose, then a code we text you. Use your own mobile number."
+                : "You'll sign in with this email. Use your own, not one you share with family or work."}
             </p>
           </div>
+          {method === 'phone' ? (
+            <Field
+              label="Your mobile number"
+              hint="Your own mobile number. Outside +1, start with + and the country code."
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              error={emailProblems.phone}
+              autoFocus
+            />
+          ) : null}
+          {method === 'phone' && (
+            <>
+              <Field
+                label="Choose a password"
+                hint="At least 8 characters. Don't use one from another site."
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                error={emailProblems.password}
+              />
+              <Field
+                label="Type the password again"
+                type="password"
+                autoComplete="new-password"
+                value={passwordAgain}
+                onChange={(event) => setPasswordAgain(event.target.value)}
+                error={emailProblems.passwordAgain}
+              />
+            </>
+          )}
+          {method === 'phone' ? null : (
+            <>
+              <Field
+                label="Your email"
+                type="email"
+                inputMode="email"
+                autoComplete="email"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                error={emailProblems.email}
+                autoFocus
+              />
+              <div className="emp-field">
+                <label className="emp-check">
+                  <input type="checkbox" checked={useForNotices} onChange={(event) => setUseForNotices(event.target.checked)} aria-describedby="emp-notices-hint" />
+                  <span>Send my pay stub notices to this email</span>
+                </label>
+                <p id="emp-notices-hint" className="emp-hint">
+                  If you leave this off, notices go to the email {company} has on file for you. If there isn't one, they come here.
+                </p>
+              </div>
+            </>
+          )}
+          {phoneOffered && (
+            <EmpButton
+              variant="quiet"
+              block
+              onClick={() => {
+                setMethod(method === 'phone' ? 'email' : 'phone');
+                // A password typed for the phone never lingers once the person moves away from it.
+                setPassword('');
+                setPasswordAgain('');
+                setEmailProblems({});
+                setFailure(null);
+              }}
+            >
+              {method === 'phone' ? 'Use my email instead' : 'Use my phone number instead'}
+            </EmpButton>
+          )}
           <TermsCheckbox terms={terms} loadFailed={loadFailed} reload={reload} checked={agreed} onChange={setAgreed} error={emailProblems.terms} />
           <FailureMessage failure={failure} retryAfterSeconds={retryAfterSeconds} onRetry={() => { void submitActivation(); }} />
           <EmpButton type="submit" block disabled={working || !terms} aria-busy={working}>{working ? 'Opening…' : 'Create account'}</EmpButton>
-          <p className="emp-hint text-center">Next you'll choose a password, or use Google or an emailed code. Then you'll set up two-step sign-in with a text message code or an authenticator app.</p>
+          <p className="emp-hint text-center">
+            {method === 'phone'
+              ? "Next you'll sign in with this number and your password, then enter the code we text you."
+              : "Next you'll choose a password, or use Google or an emailed code. Then you'll set up two-step sign-in with a text message code or an authenticator app."}
+          </p>
           <Link to="/" className="emp-btn emp-btn-quiet emp-btn-block" onClick={forgetInviteToken}>Cancel setup</Link>
         </form>
       </AuthFrame>
@@ -447,12 +564,29 @@ export function SignUpAccountScreen(): ReactElement {
   );
 }
 
+/**
+ * /sign-up/phone: a phone sign-up's account exists in Clerk; signing in with
+ * the password and a text code proves the phone, and /sign-up/done binds it.
+ */
+export function PhoneSignInScreen(): ReactElement {
+  const location = useLocation();
+  const raw = (location.state as { phone?: unknown } | null)?.phone;
+  const phone = typeof raw === 'string' ? signInPhone(raw) : null;
+  useDocumentTitle('Sign in with your phone');
+  return (
+    <AuthFrame back="/">
+      <PhoneSignInForm phoneNumber={phone ?? undefined} lastStep />
+    </AuthFrame>
+  );
+}
+
 /** Signed in after Clerk sign-up: /auth/me binds the invited link, then "Go paperless?" asks once before Home. */
 export function FinishSignUpScreen(): ReactElement {
   const { getToken } = useEmployeeAuth();
   const brand = useBrand();
   const signOut = useSignOut();
-  const api = useMemo(() => createEmployeeApi({ baseUrl: API_BASE_URL, getToken }), [getToken]);
+  // A fresh token each time: a second step set up since the last try counts.
+  const api = useMemo(() => createEmployeeApi({ baseUrl: API_BASE_URL, getToken: () => getToken({ fresh: true }) }), [getToken]);
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState<Failure | null>(null);
@@ -488,6 +622,13 @@ export function FinishSignUpScreen(): ReactElement {
         {failed === 'server' ? (
           <FormMessage tone="bad">
             <p>Your account was made, but we couldn't connect it to your pay yet. Try again in a minute.</p>
+          </FormMessage>
+        ) : failed === 'mfa_required' ? (
+          // Signing in again comes back here, so the sign-up still finishes.
+          <FormMessage tone="bad">
+            <p className="font-bold">Complete two-step sign-in</p>
+            <p>Sign in again and finish your second step. Then we'll connect your pay.</p>
+            <EmpButton variant="secondary" className="emp-btn-small mt-2" onClick={() => { void signOut('/sign-up/done'); }}>Sign in again</EmpButton>
           </FormMessage>
         ) : <FailureMessage failure={failed} />}
         {failed && <p className="text-neutral-700">{askManager(brand, 'Still not working? Sign out and ask your manager')} They can send you a new invite.</p>}

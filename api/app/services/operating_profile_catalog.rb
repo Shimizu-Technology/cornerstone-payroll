@@ -92,9 +92,15 @@ class OperatingProfileCatalog
   M4_TO_M6_TOGGLE_IDS = LOCKED_TOGGLE_MILESTONES.keys.freeze
   # Preferences that only take effect once their portal is on. They can be set
   # ahead of time, so they don't inherit their portal flag's milestone lock.
-  MILESTONE_LOCK_EXEMPT_IDS = %w[employee_portal.former_access_years].freeze
+  MILESTONE_LOCK_EXEMPT_IDS = %w[employee_portal.former_access_years employee_portal.phone_sign_in].freeze
   PORTAL_FLAGS = %w[client_portal_enabled employee_portal_enabled].freeze
-  DORMANT_PORTAL_OPTION_IDS = %w[client_portal.sensitive_documents_visible employee_portal.former_access_years].freeze
+  # Stored values stay readable, but nothing acts on them, so the operating
+  # profile page doesn't offer them. View-only access is how a client user is
+  # kept from uploading.
+  RETIRED_FROM_SCREEN_IDS = %w[client_portal.uploaders].freeze
+  DORMANT_PORTAL_OPTION_IDS = %w[
+    client_portal.sensitive_documents_visible employee_portal.former_access_years employee_portal.phone_sign_in
+  ].freeze
   # Turned on per company from the Employee app switch (M4-9d), behind its
   # readiness checks; see EmployeeAppSwitch::KEYS.
   EMPLOYEE_APP_SWITCH_IDS = %w[
@@ -370,10 +376,138 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Controls whether client portal users can view and download documents marked sensitive (such as W-4s or ID copies).",
-      example: "false by default to limit PII exposure; true only if the employer explicitly needs portal access to sensitive files.",
-      effect: "Hides sensitive client documents from client portal listings and downloads when false.",
+      what: "Controls whether client users see Onboarding (W-4, W-9) and Direct Deposit files in the portal's documents, messages and checklists. " \
+        "Identity files stay private, on or off: the only client user who can see one is the person who uploaded it.",
+      example: "Off for most clients. Turn it on only if the employer needs these files in the portal.",
+      effect: "When off, client users don't see these files, except ones they uploaded themselves. It goes by the category chosen at upload, " \
+        "so a file saved under another category, such as Miscellaneous, isn't hidden. Signed paper W-4 and W-9 scans have their own section and access rules.",
       requires: [ "client_portal_enabled" ].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_app_access",
+      label: "Manager app access",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: false,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Release gate for manager sign-up tools: printed sign-up codes, sign-up resets and login changes by this client's managers.",
+      example: "Off until each manager has two-step sign-in set up and the client is ready to handle worker logins itself.",
+      effect: "While off, the manager sign-up settings below do nothing and only Cornerstone prints codes, resets sign-ups and changes logins.",
+      requires: [ "client_portal_enabled" ].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_actions.print_codes",
+      label: "Managers can print sign-up codes",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: true,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets this client's managers print an employee app sign-up code for a worker, including when they reset a sign-up to a printed code.",
+      example: "On for most clients. Turn it off to keep printed codes with Cornerstone for this client.",
+      effect: "Works only while Manager app access is on. The manager who printed a code can't approve the first form signed from that login.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_actions.reset_sign_up",
+      label: "Managers can reset an unfinished sign-up",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: true,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets this client's managers reset a worker's employee app sign-up that hasn't been finished yet.",
+      example: "On for most clients.",
+      effect: "Works only while Manager app access is on. Needs a reason and the manager's own second sign-in step.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_actions.change_login",
+      label: "Managers can change a worker's login",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: true,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets this client's managers start a login change for a worker who lost a phone or changed email.",
+      example: "On for most clients.",
+      effect: "Works only while Manager app access is on. The worker is notified at every contact on file before the new login opens.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_actions.review_w4",
+      label: "Managers can review W-4s",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: true,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets this client's managers review W-4s: open the masked copy, mark one invalid, and apply one where the signing evidence allows it.",
+      example: "On for most clients. Turn it off to keep W-4 review with Cornerstone for this client.",
+      effect: "Works only while Form requests is on. A W-4 a manager applies appears for Cornerstone to verify before payroll is committed.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_actions.review_w9",
+      label: "Managers can review W-9s",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: true,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets this client's managers review W-9s: open the masked copy, mark one invalid, and apply a signed paper W-9 or a W-9 whose signing evidence allows it.",
+      example: "On for most clients. Turn it off to keep W-9 review with Cornerstone for this client.",
+      effect: "Works only while Form requests is on. A W-9 a manager applies appears for Cornerstone to verify before payroll is committed.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_actions.engage_contractor",
+      label: "Managers can engage contractors",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: true,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets this client's managers engage a contractor who was added before their W-9 arrived.",
+      example: "On for most clients.",
+      effect: "Works only while Form requests is on. A contractor a manager engages appears for Cornerstone to verify before payroll pays them.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_actions.quarantine_w9",
+      label: "Managers can quarantine a misdirected W-9",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: true,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets this client's managers close a W-9 that reached the wrong person so nobody sees it again outside an incident review.",
+      example: "On for most clients.",
+      effect: "Works only while Form requests is on. The incident owner is notified automatically.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: "client_portal.manager_actions.full_form_copy",
+      label: "Managers can open full W-4 and W-9 copies",
+      section: "client_portal",
+      storage: :option,
+      type: "boolean",
+      default: true,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets this client's managers download the unmasked W-4 or W-9 copy for an agency or payer.",
+      example: "On for most clients. Turn it off if only Cornerstone should handle full taxpayer IDs for this client.",
+      effect: "Works only while Form requests is on. Each copy needs a reason and the manager's own second sign-in step, and is audited.",
+      requires: [].freeze
     ),
     Entry.new(
       id: "employee_portal.features.stubs",
@@ -499,6 +633,20 @@ class OperatingProfileCatalog
       what: "Number of years after termination that a former employee retains read-only access to pay stubs and tax forms.",
       example: "2 years by default; any value from 1 to 10.",
       effect: "Sets how long a former employee keeps access, starting when they leave.",
+      requires: [ "employee_portal_enabled" ].freeze
+    ),
+    Entry.new(
+      id: "employee_portal.phone_sign_in",
+      label: "Employees can sign in with a phone number",
+      section: "employee_portal",
+      storage: :option,
+      type: "boolean",
+      default: false,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets an employee with no email sign up and sign in to the employee app with a mobile phone number, a password and a text-message code.",
+      example: "false by default; true for a restaurant whose staff often have no email. Turning it on first tries a phone sign-up on a throwaway account and stops if Clerk isn't set up for it.",
+      effect: "Offers \"Use my phone number instead\" at sign-up and sign-in. Turning it off also stops existing phone logins until it is on again. Email sign-in keeps working.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(
@@ -747,6 +895,11 @@ class OperatingProfileCatalog
       raw_options.is_a?(Hash) && fetch_nested_value(raw_options, OPTION_BY_ID.fetch(id.to_s).path).first
     end
 
+    # Writes one option into raw stored options, leaving the rest as stored.
+    def write_option(raw_options, id, value)
+      write_nested_value(raw_options, OPTION_BY_ID.fetch(id.to_s).path, value)
+    end
+
     # default_on: the date an unset follows-default setting resolves on (its
     # firm default is dated), so two versions compared on one date agree.
     def values_for(profile, on: profile.effective_on, default_on: on)
@@ -869,7 +1022,7 @@ class OperatingProfileCatalog
     end
 
     def serialize
-      ENTRIES.map(&:as_json)
+      ENTRIES.reject { |entry| RETIRED_FROM_SCREEN_IDS.include?(entry.id) }.map(&:as_json)
     end
 
     private

@@ -26,7 +26,11 @@ export const EXIT_MESSAGE_MS = 15_000;
 export const WRONG_PIN_MESSAGE_MS = 30_000;
 export const SLOW_NOTE_MS = 4_000;
 export const GRACE_MS = 5_000;
-export const SUCCESS_UNDO_MS = 5_000;
+/**
+ * How long a success screen with Undo stays up (walkthrough #17: 5 s closed before a worker could read it).
+ * Undo itself still ends at UNDO_OFFER_MS from the tap, inside the server's 15 s window.
+ */
+export const SUCCESS_UNDO_MS = 10_000;
 export const SUCCESS_MS = 15_000;
 export const SUCCESS_MAX_MS = 60_000;
 /** The server takes an Undo up to 15 s after the punch; the tablet stops offering it 3 s sooner, counted from the tap. */
@@ -43,7 +47,7 @@ export const EXTEND_BELOW_MS = 60_000;
 /** Before a countdown: extend when under GRACE + 15 s are left; at the cap, refuse a count without GRACE + 3 s (4.10). */
 export const COVER_MS = GRACE_MS + 15_000;
 export const COVER_MIN_MS = GRACE_MS + 3_000;
-/** Short-shift step (4.21) and the leaving offer (4.6) [J]. */
+/** Short-shift step (4.21), in paid time, and the leaving offer (4.6) [J]. */
 export const SHORT_SHIFT_MS = 60 * 60_000;
 /** Ask one minute early. The server still checks the exact, unrounded interval. */
 export function mealQuestionMs(worker: KioskWorker): number {
@@ -152,7 +156,28 @@ export interface StillHere {
   limit: boolean;
 }
 
-export type WorkerView = 'actions' | 'breakType' | 'mealQuestion' | 'breakCheck' | 'shiftCheck' | 'shortCheck';
+export type WorkerView =
+  | 'actions'
+  | 'breakType'
+  | 'mealQuestion'
+  | 'breakCheck'
+  | 'shiftCheck'
+  | 'shortCheck'
+  | 'switchWork'
+  | 'stoppedEarlier';
+
+/** A saved mid-shift work switch, shown on the Switch work screen until the worker is done (AP-2). */
+export interface SwitchedWork {
+  name: string;
+  /** The server's switch time (ISO). */
+  at: string;
+}
+
+/** A saved "I stopped earlier" (AP-2b), shown until the worker is done. Server times (ISO). */
+export interface StoppedEarly {
+  stoppedAt: string;
+  breakEndedAt: string | null;
+}
 
 export type KioskState =
   | { kind: 'booting' }
@@ -170,6 +195,8 @@ export type KioskState =
     /** paused_until from the server (ISO), shown as a site time. */
     until: string | null;
     requiresManager: boolean;
+    /** A manager locked every time clock (Lock all, AP-2): its own copy, never "too many wrong PINs". */
+    managerLock: boolean;
     interrupted: ActionKind | null;
     attempt: number;
     nextRetryAt: number | null;
@@ -236,6 +263,10 @@ export interface WorkerState {
   chained: boolean;
   notice: WorkerNotice | null;
   stillHere: StillHere | null;
+  /** Switch work saved: the Switch work screen shows the confirmation (AP-2). */
+  switched?: SwitchedWork | null;
+  /** "I stopped earlier" saved (AP-2b): the worker is clocked out; Done, Exit and time-outs never say nothing changed. */
+  stoppedEarly?: StoppedEarly | null;
 }
 
 export interface KioskConfig {
@@ -270,7 +301,7 @@ export type DeviceSnapshot = KioskDeviceFields & {
 export type SignInFailure =
   | { kind: 'wrong' }
   | { kind: 'wait'; seconds: number }
-  | { kind: 'paused'; until: string | null; requiresManager: boolean }
+  | { kind: 'paused'; until: string | null; requiresManager: boolean; managerLock?: boolean }
   | { kind: 'codeLocked'; until: string | null; retryAfterSeconds: number | null }
   | { kind: 'modeChanged'; identification: KioskIdentification | null }
   | { kind: 'noAccess' }
@@ -285,7 +316,7 @@ export type KioskEvent =
   | { type: 'STATUS_OK'; snapshot: DeviceSnapshot; now: number }
   | { type: 'OFFLINE'; now: number }
   | { type: 'OFFLINE_RETRY_START' }
-  | { type: 'STOP'; reason: StopReason; until?: string | null; requiresManager?: boolean }
+  | { type: 'STOP'; reason: StopReason; until?: string | null; requiresManager?: boolean; managerLock?: boolean }
   | { type: 'OPEN_SETUP' }
   | { type: 'SETUP_BACK'; now: number }
   | { type: 'SETUP_SUBMIT' }
@@ -310,6 +341,8 @@ export type KioskEvent =
   | { type: 'PAGE'; delta: 1 | -1 }
   /** A worker-screen result that changes nothing else, such as a pay stub request (#880). */
   | { type: 'NOTICE'; notice: WorkerNotice }
+  | { type: 'SWITCH_WORK_OK'; token: string; switched: SwitchedWork; workSwitch: KioskWorker['work_switch'] }
+  | { type: 'STOPPED_EARLIER_OK'; token: string; saved: StoppedEarly }
   | { type: 'CHECK_ANSWER'; answer: 'still_working' | 'still_on_break' | 'forgot_break_end' }
   | { type: 'START_COUNTDOWN'; pending: PendingAction; now: number }
   | { type: 'BEGIN_SAVE'; pending: PendingAction; now: number; atServerMs?: number | null }
@@ -406,9 +439,9 @@ export function screenKey(state: KioskState): string {
     case 'checking':
       return `idle:${state.entry.step}`;
     case 'worker':
-      return `worker:${state.view}:${state.page}`;
+      return `worker:${state.view}:${state.page}${state.switched ? ':switched' : ''}${state.stoppedEarly ? ':stopped' : ''}`;
     case 'stop':
-      return `stop:${state.reason}:${state.requiresManager ? 'hold' : ''}`;
+      return `stop:${state.reason}:${state.managerLock ? 'lock' : state.requiresManager ? 'hold' : ''}`;
     default:
       return state.kind;
   }
@@ -432,6 +465,7 @@ function stopState(
     reason,
     until: null,
     requiresManager: false,
+    managerLock: false,
     interrupted: null,
     attempt: 0,
     nextRetryAt: reason === 'offline' && now !== null ? now + OFFLINE_RETRY_STEPS_S[0] * 1000 : null,
@@ -457,7 +491,11 @@ function configFrom(config: KioskConfig, snapshot: DeviceSnapshot, now: number):
 function stateForLock(snapshot: DeviceSnapshot, identification: KioskIdentification, now: number): KioskState {
   const lock = snapshot.lock;
   if (lock?.state === 'paused') {
-    return stopState('paused', now, { until: lock.paused_until ?? null, requiresManager: lock.requires_manager === true });
+    return stopState('paused', now, {
+      until: lock.paused_until ?? null,
+      requiresManager: lock.requires_manager === true,
+      managerLock: lock.trigger === 'manager_lock',
+    });
   }
   if (lock?.state === 'delay') {
     return idleState(freshEntry(identification), { wait: now + Math.max(1, lock.retry_after_seconds) * 1000 });
@@ -553,7 +591,12 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           return {
             ...model,
             config: nextConfig,
-            state: { ...state, until: lock.paused_until ?? null, requiresManager: lock.requires_manager === true },
+            state: {
+              ...state,
+              until: lock.paused_until ?? null,
+              requiresManager: lock.requires_manager === true,
+              managerLock: lock.trigger === 'manager_lock',
+            },
           };
         }
         return { ...model, config: nextConfig, state: stateForLock(event.snapshot, nextConfig.identification, event.now) };
@@ -593,6 +636,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
         state: stopState(event.reason, null, {
           until: event.until ?? null,
           requiresManager: event.requiresManager === true,
+          managerLock: event.managerLock === true,
           interrupted: interruptedBy(state),
           nextRetryAt: null,
         }),
@@ -737,16 +781,50 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           mealKind: event.mealKind ?? state.mealKind,
           over30: event.over30 ?? false,
           chained: false,
+          switched: null,
+          stoppedEarly: null,
         },
       };
 
+    // A saved earlier stop has nothing to go back to: only Done, Exit or a time-out leave it.
     case 'BACK':
-      if (state.kind !== 'worker' || state.stillHere || state.view === 'actions') return model;
-      return { ...model, state: { ...state, view: 'actions', notice: null, over30: false, chained: false, mealKind: null } };
+      if (state.kind !== 'worker' || state.stillHere || state.view === 'actions' || state.stoppedEarly) return model;
+      return {
+        ...model,
+        state: { ...state, view: 'actions', notice: null, over30: false, chained: false, mealKind: null, switched: null, stoppedEarly: null },
+      };
 
     case 'NOTICE':
-      if (state.kind !== 'worker' || state.view !== 'actions') return model;
+      if (state.kind !== 'worker' || (state.view !== 'actions' && state.view !== 'switchWork' && state.view !== 'stoppedEarlier')) return model;
       return { ...model, state: { ...state, notice: event.notice } };
+
+    // "I stopped earlier" saved (AP-2b): the worker is clocked out at the stated time. The same
+    // screen confirms it, and the worker fields say clocked out, so nothing offers a punch.
+    case 'STOPPED_EARLIER_OK': {
+      if (state.kind !== 'worker' || state.session.token !== event.token || state.stoppedEarly) return model;
+      if (state.view !== 'stoppedEarlier') return model;
+      const worker: KioskWorker = {
+        ...state.session.data.worker,
+        status: 'clocked_out',
+        active_shift: null,
+        active_break: null,
+        work_switch: null,
+        stop_earlier: null,
+      };
+      const session = { ...state.session, data: { ...state.session.data, worker } };
+      return { ...model, state: { ...state, session, notice: null, stoppedEarly: event.saved } };
+    }
+
+    // Switch work saved (AP-2): the session stays open and the same screen confirms it.
+    // It also lands if the worker went Back while it was saving, as long as the same
+    // session is still on screen: the switch is saved, so the confirmation shows.
+    case 'SWITCH_WORK_OK': {
+      if (state.kind !== 'worker' || state.session.token !== event.token || state.switched) return model;
+      if (state.view !== 'switchWork' && state.view !== 'actions') return model;
+      const worker = { ...state.session.data.worker, work_switch: event.workSwitch ?? null };
+      const session = { ...state.session, data: { ...state.session.data, worker } };
+      return { ...model, state: { ...state, view: 'switchWork', session, notice: null, switched: event.switched } };
+    }
 
     // A page change is a screen change, so the forward lock covers it (4.7).
     case 'PAGE':
@@ -1047,7 +1125,14 @@ function signInFailed(model: KioskModel, entry: Entry, failure: SignInFailure, n
         state: idleState(freshEntry(mode), { wait: now + Math.max(1, failure.seconds) * 1000 }),
       };
     case 'paused':
-      return { ...model, state: stopState('paused', now, { until: failure.until, requiresManager: failure.requiresManager }) };
+      return {
+        ...model,
+        state: stopState('paused', now, {
+          until: failure.until,
+          requiresManager: failure.requiresManager,
+          managerLock: failure.managerLock === true,
+        }),
+      };
     case 'codeLocked':
       return { ...model, state: withMessage(freshEntry(mode), { kind: 'codeLocked', code: entry.code, until: failure.until }, now) };
     case 'modeChanged': {

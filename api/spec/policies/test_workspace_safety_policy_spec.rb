@@ -92,4 +92,21 @@ RSpec.describe TestWorkspaceSafetyPolicy do
     end
     expect(described_class::BLOCKED_ACTIONS.keys).not_to include("api/v1/admin/companies/checklist_items", "api/v1/admin/pay_periods/custom_checklist_items")
   end
+
+  it "keeps saved payees and payment templates usable in every contained company, since they issue nothing" do
+    actions = {
+      "api/v1/admin/check_payees" => %w[index create update deactivate reactivate],
+      "api/v1/admin/check_payment_templates" => %w[index create update deactivate reactivate prefill]
+    }
+    actions.each do |controller, names|
+      names.each do |action|
+        [ [ false, false ], [ true, true ], [ true, false ] ].each do |demo, legacy_demo|
+          expect(described_class.blocked?(controller_path: controller, action_name: action, request_method: "POST", demo: demo,
+            legacy_demo: legacy_demo)).to be(false), "#{controller}##{action} demo=#{demo} legacy=#{legacy_demo}"
+        end
+      end
+    end
+    # Creating the payment itself stays closed on practice copies and legacy demos.
+    expect(described_class.blocked?(controller_path: "api/v1/admin/non_employee_checks", action_name: "create", request_method: "POST")).to be(true)
+  end
 end

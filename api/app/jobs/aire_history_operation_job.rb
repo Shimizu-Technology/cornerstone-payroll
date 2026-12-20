@@ -6,9 +6,15 @@ class AireHistoryOperationJob < ApplicationJob
   queue_as :default
 
   def perform(operation_id)
+    retired = false
     operation = AireHistoryOperation.find(operation_id)
     operation.with_lock do
       return unless operation.status == "queued"
+      retired = !operation.time_tracking_source.active?
+      if retired
+        Timekeeping::Retirement::LegacyConnectionPolicy.stop?(operation)
+        return
+      end
       raise TimeTracking::HistoryApproval::Error, "Connected payroll is paused; nothing was applied" unless ConnectedPayrollMode.enabled?
 
       service = TimeTracking::HistoryApproval.new(source: operation.time_tracking_source, actor: operation.actor)
@@ -26,8 +32,12 @@ class AireHistoryOperationJob < ApplicationJob
     end
   rescue TimeTracking::HistoryApproval::Error, TimeTracking::VerifiedHistoryRollout::Error,
     TimeTracking::Client::Error, TimeTrackingEmployeeMapping::IdentityConflict, ActiveRecord::RecordNotFound => error
+    raise if retired
+
     fail_operation(operation, error.message, error.respond_to?(:changes) ? error.changes : [])
   rescue StandardError => error
+    raise if retired # A failed audit write must leave the original request queued.
+
     fail_operation(operation, "History processing failed. Nothing was applied. Refresh the summary before retrying.", [])
     raise error
   end

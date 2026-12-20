@@ -35,6 +35,18 @@ module ClientPortalAccess
 
   private
 
+  # Client form writes that predate ClientManagerPolicy (paper W-9 upload,
+  # W-9 invite, paper W-4 entry) refuse View As and Clerk Sign in as with the
+  # policy's own answer, whatever the release gate says, as the slice 3
+  # review actions do. Returns true when it rendered the refusal.
+  def refuse_impersonated_client_form_write!
+    return false unless Current.impersonated_session?
+
+    render json: { error: ClientManagerPolicy.refusal_message(:impersonated), code: "client_manager_impersonated" },
+      status: :forbidden
+    true
+  end
+
   # Called after the company lock, matching the staff lock order.
   def revalidate_client_company_write_access!
     actor = User.lock.find_by(id: current_user.id)

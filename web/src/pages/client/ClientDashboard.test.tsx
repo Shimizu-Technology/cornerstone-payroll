@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clientPayPeriodsApi, clientReportsApi } from '@/services/api';
+import { clientDashboardApi, clientPayPeriodsApi, clientReportsApi } from '@/services/api';
 import { ClientDashboard } from './ClientDashboard';
 
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2 }) }));
@@ -59,6 +59,34 @@ it('shows an open payroll whose pay date is still unset', async () => {
   } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
   expect(await screen.findByText(/Pay date to be set/)).toBeTruthy();
+});
+
+it.each([
+  [true, 'Expected, from your pay schedule. The date is set when payroll for this period starts.'],
+  [false, null],
+])('shows the next payday, marked expected (%s) until a real pay period exists', async (expected, note) => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValue(emptyPayroll as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+  vi.mocked(clientDashboardApi.summary).mockResolvedValueOnce({ data: { enabled: false, next_payday: { date: '2026-12-18', expected } } });
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  expect(await screen.findByText(/^Next payday .*Dec.* 18, 2026$/)).toBeTruthy();
+  if (note) expect(screen.getByText(note)).toBeTruthy();
+  else expect(screen.queryByText(/Expected, from your pay schedule/)).toBeNull();
+});
+
+it.each([
+  ['not_started', /^Expected pay date .*Dec.* 24, 2026 · Not started yet$/, true],
+  ['preparing', /^Pay date .*Dec.* 24, 2026 · Being prepared$/, false],
+])('shows one state for the next payroll: %s', async (status, line, notStarted) => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValue({
+    ...emptyPayroll,
+    open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: 'preparing', client_state: status, pay_date_expected: notStarted },
+  } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+  vi.mocked(clientDashboardApi.summary).mockResolvedValueOnce({ data: { enabled: false, next_payday: { date: '2026-12-24', expected: notStarted } } });
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  expect(await screen.findByText(line)).toBeTruthy();
+  expect(screen.queryAllByText(/Expected/)).toHaveLength(notStarted ? 1 : 0);
+  expect(screen.queryAllByText(/Being prepared/)).toHaveLength(notStarted ? 0 : 1);
+  expect(Boolean(screen.queryByText('Cornerstone hasn’t started this payroll yet. The pay date is set when they do.'))).toBe(notStarted);
 });
 
 it('keeps stats visible when payroll lookup fails and retries only payroll', async () => {

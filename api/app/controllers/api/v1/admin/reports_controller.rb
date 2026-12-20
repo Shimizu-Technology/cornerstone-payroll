@@ -62,7 +62,7 @@ module Api
         def dashboard
           render json: {
             stats: {
-              total_employees: Employee.where(company_id: current_company_id).count,
+              total_employees: Employee.where(company_id: current_company_id).not_w9_intake.count,
               active_employees: Employee.active.where(company_id: current_company_id).count,
               current_pay_period: current_pay_period_summary,
               ytd_totals: ytd_company_totals,
@@ -1151,7 +1151,10 @@ module Api
           saved = pp.transmittal
           live_check_numbers = items.not_voided.where.not(check_number: nil).pluck(:check_number).map(&:to_s).sort_by { |number| [ number.match?(/\A\d+\z/) ? 0 : 1, number.to_i, number ] }
           check_numbers = saved&.payroll_check_numbers.nil? ? live_check_numbers : Array(saved&.payroll_check_numbers)
-          ne_checks = pp.non_employee_checks.active.order(:id)
+          # The same checks the transmittal PDF lists (TransmittalLogPdfGenerator):
+          # a paper draft with no number isn't handed over, so it isn't offered here;
+          # neither is a check recorded through the paper-check catch-up.
+          ne_checks = pp.non_employee_checks.active.without_unnumbered_drafts.without_catch_ups.order(:id)
 
           total_fit  = items.sum { |item| item.total_income_tax_withheld }
           emp_ss     = items.sum(:social_security_tax)
@@ -1172,6 +1175,8 @@ module Api
               {
                 id: c.id,
                 check_number: c.check_number,
+                # Listed with a blank number that can't be overridden.
+                paid_without_number: c.paid_without_number?,
                 payable_to: c.payable_to,
                 amount: c.amount.to_f,
                 check_type: c.check_type,

@@ -135,10 +135,13 @@ class EmployeeChangeRequest < ApplicationRecord
       proposed_changes.values.all? { |value| value.nil? || value.is_a?(String) }
   end
 
+  # A client reviewer always gets the stronger check (email, name and the
+  # identity history), whatever the lifecycle mode: a manager who is also on
+  # the payroll must not decide their own W-4.
   def same_person_reviewer?(actor)
     return true if requested_by_id == actor.id || requested_by_link&.user_id == actor.id
 
-    if company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?
+    if actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
       EmployeeProfileIdentity.own_record_for_client_managed?(employee, actor)
     else
       EmployeeProfileIdentity.own_record?(employee, actor)
@@ -171,7 +174,7 @@ class EmployeeChangeRequest < ApplicationRecord
 
   def apply!(actor:, review_notes: nil, effective_on: nil, target_pay_date: nil, confirmed_election_id: nil)
     if w4?
-      return with_w4_review_lock(actor) do |reviewer|
+      return with_w4_review_lock(actor, approve: true) do |reviewer|
         W4ReviewDecision.new(self).apply!(actor: reviewer, effective_on: effective_on, target_pay_date: target_pay_date,
           confirmed_election_id: confirmed_election_id)
       end
@@ -212,7 +215,9 @@ class EmployeeChangeRequest < ApplicationRecord
     end
 
     self.class.transaction do
-      Company.lock.find(company_id) if profile_address_origin?
+      # Company first, as in apply! and W9IntakeContractors::RequestW9First: the
+      # audit record's foreign key needs the company row after this row is locked.
+      Company.lock.find(company_id)
       lock!
       ensure_pending!
       actor = authorized_review_actor!(actor)
@@ -229,10 +234,27 @@ class EmployeeChangeRequest < ApplicationRecord
   def reviewable_by?(actor)
     return false if w4? && Current.view_as_grant
     return false unless actor&.payroll_access_allowed? && actor.can_access_company?(company_id)
-    return false unless StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company) || client_address_reviewer?(actor)
+    return false unless staff_change_reviewer?(actor) || client_address_reviewer?(actor) || client_w4_reviewer?(actor)
     return false if (profile_address_origin? || w4?) && same_person_reviewer?(actor)
 
     !w4? || employee_w4_signature&.assisted_by_user_id != actor.id
+  end
+
+  # Applying a W-4 also needs evidence a client manager can rely on (onboarding
+  # spec v5 §6.3, §12). Staff apply any W-4 they can review. A client manager
+  # can apply only a W-4 signature that carries signer evidence (slice 4a);
+  # until then every W-4 stays with staff (test 19). Marking one invalid stays
+  # open to any reviewer.
+  def w4_approvable_by?(actor)
+    reviewable_by?(actor) && (staff_change_reviewer?(actor) || employee_w4_signature&.signer_evidence_recorded? == true)
+  end
+
+  def staff_change_reviewer?(actor)
+    StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company)
+  end
+
+  def client_w4_reviewer?(actor)
+    w4? && ClientManagerPolicy.allowed?(actor, :review_w4, company: company)
   end
 
   private
@@ -245,19 +267,20 @@ class EmployeeChangeRequest < ApplicationRecord
     end
   end
 
-  def with_w4_review_lock(actor)
+  def with_w4_review_lock(actor, approve: false)
     Current.prevent_view_as_side_effects!
     self.class.transaction do
-      locked_company = Company.lock.find(company_id)
+      locked_company = lock_company_for_w4_review!(actor)
       employee.lock!
       lock!
+      association(:company).target = locked_company
       ModuleSwitch.with_open!(locked_company, W4PaperEntryService::KEY) do
         unless pending?
           message = superseded? ? "This W-4 was replaced by a newer submission." : "This W-4 was already decided."
           raise W4ReviewDecision::Conflict, message
         end
 
-        yield authorized_review_actor!(actor)
+        yield authorized_review_actor!(actor, approve: approve)
       end
     end
   end
@@ -270,10 +293,38 @@ class EmployeeChangeRequest < ApplicationRecord
     end
   end
 
-  def authorized_review_actor!(actor)
-    actor = User.lock.find_by(id: actor&.id)
-    company.company_assignments.where(user_id: actor&.id).lock.load
-    return actor if reviewable_by?(actor)
+  # A client manager's decision takes the organization lock FOR SHARE before
+  # the company row and checks the client portal entitlement again inside it
+  # (PlatformEntitlements.with_portal_write_locks).
+  def lock_company_for_w4_review!(actor)
+    return Company.lock.find(company_id) unless actor&.client?
+
+    expected_organization_id = Company.where(id: company_id).pick(:organization_id)
+    OrganizationLock.lock_all!([ expected_organization_id ], mode: "FOR SHARE", return_records: false)
+    locked_company = Company.lock.find(company_id)
+    if locked_company.organization_id != expected_organization_id
+      raise ModuleSwitch::OrganizationChanged, "Company ##{locked_company.id} organization changed while acquiring locks"
+    end
+    PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
+    locked_company
+  end
+
+  # Every read here is fresh (no query cache, no profile cache), so the locked
+  # actor's organization, assignments and identity checks come from the rows
+  # as they stand now, not from earlier in the request.
+  def authorized_review_actor!(actor, approve: false)
+    actor, allowed, reviewable = ActiveRecord::Base.uncached do
+      CompanyFeatures.without_cache do
+        locked_actor = User.lock.find_by(id: actor&.id)
+        company.company_assignments.where(user_id: locked_actor&.id).lock.load
+        reviewable = reviewable_by?(locked_actor)
+        [ locked_actor, (approve && w4?) ? reviewable && w4_approvable_by?(locked_actor) : reviewable, reviewable ]
+      end
+    end
+    return actor if allowed
+    if w4? && approve && reviewable
+      raise W4ReviewDecision::AccessDenied, W4ReviewDecision::STAFF_REVIEW_ONLY
+    end
     raise W4ReviewDecision::AccessDenied, "You cannot review this W-4." if w4?
 
     if actor && profile_address_origin? && same_person_reviewer?(actor)

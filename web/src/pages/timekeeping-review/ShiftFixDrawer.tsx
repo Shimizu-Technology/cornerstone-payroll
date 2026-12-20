@@ -34,6 +34,7 @@ import {
   exceptionTypeLabel,
   formatBreakLabel,
   formatBreakMinutesInput,
+  formatGuamClockTime,
   formatGuamDateTime,
   formatGuamTime,
   formatGuamWorkDate,
@@ -43,11 +44,14 @@ import {
   OT_STATUS_LABEL,
   needsReapproval,
   reviewStatusLabel,
+  punchSourceLabel,
   shiftSourceLabel,
   shiftStatusBadge,
   shiftStatusLabel,
+  wholeBreakMinutes,
   WEEKDAY_NAMES,
   workerDisplayName,
+  workerEnteredStop,
 } from './review-formatters';
 
 export interface StaleDecisionDraft {
@@ -116,7 +120,8 @@ interface ShiftFixDrawerProps {
   realBreakDrafts: RealBreakDrafts;
   onUpdateRealBreak: (sourceBreakId: string, change: Partial<RealBreakDrafts[string]>) => void;
   correctionPreview: LongBreakPreview | null;
-  correctionStatus: { tone: 'success' | 'error'; message: string } | null;
+  /** The "saved" line beside Save time edits only; refusals go to `error` above the footer buttons. */
+  correctionStatus: string | null;
   corrExportRequired?: boolean;
   corrExportConfirmed?: boolean;
   onCorrExportConfirmedChange?: (checked: boolean) => void;
@@ -221,10 +226,13 @@ export function ShiftFixDrawer({
   isMutationBlocked,
 }: ShiftFixDrawerProps) {
   const noteId = useId();
+  const timeEditsHintId = useId();
+  const enteredStopId = useId();
   const formId = useId();
   const statusRadioName = useId();
 
   const stillClockedIn = shift ? isShiftStillClockedIn(shift) : false;
+  const enteredStop = shift ? workerEnteredStop(shift) : null;
   const shiftNotCompleted = shift ? shift.status !== 'completed' : false;
   const effectiveTimeEdits = Boolean(shift && shift.status === 'completed' && hasTimeEdits);
   const longBreakSources = shift?.long_break_corrections ?? [];
@@ -269,6 +277,7 @@ export function ShiftFixDrawer({
   const canSaveTimeEditsOnly = Boolean(
     shift
       && shift.status === 'completed'
+      && hasTimeEdits
       && !isMutationBlocked
       && !lockBlocked
       && !(staleCorrectionDraft && staleCorrectionDraft.shiftId === shift.id)
@@ -430,8 +439,6 @@ export function ShiftFixDrawer({
                   </div>
                 </Alert>
               )}
-
-              {error && <Alert tone="error">{error}</Alert>}
 
               {conflictMessage && (
                 <Alert tone="warning">
@@ -606,7 +613,7 @@ export function ShiftFixDrawer({
                 <div className="min-w-0">
                   <p className="text-[11px] font-medium text-neutral-500">Unpaid meal</p>
                   <p className="mt-0.5 text-base font-bold tabular-nums text-neutral-900">
-                    {Math.round(displayedUnpaidSeconds / 60)} min
+                    {wholeBreakMinutes(displayedUnpaidSeconds)} min
                   </p>
                 </div>
                 <div className="min-w-0">
@@ -662,17 +669,23 @@ export function ShiftFixDrawer({
                           step={1}
                           label="Clock out"
                           aria-label="Clock out"
+                          aria-describedby={enteredStop ? enteredStopId : undefined}
                           className="min-w-0 w-full max-w-full box-border"
                           value={corrClockOut}
                           disabled={isMutationBlocked}
                           onChange={(e) => onCorrClockOutChange(e.target.value)}
                         />
+                        {enteredStop && (
+                          <p id={enteredStopId} className="mt-1.5 text-xs font-medium text-warning-800">
+                            Worker entered {formatGuamClockTime(enteredStop.statedAt)} as their stop time (recorded at {enteredStop.recordedLabel})
+                          </p>
+                        )}
                       </div>
                       <div className="min-w-0">
                         <Input
                           type="number"
                           min={0}
-                          step="any"
+                          step={1}
                           label="Unpaid meal (minutes)"
                           aria-label="Unpaid meal (minutes)"
                           error={unpaidBreakError}
@@ -692,7 +705,7 @@ export function ShiftFixDrawer({
                         <Input
                           type="number"
                           min={0}
-                          step="any"
+                          step={1}
                           label="Paid break (minutes)"
                           aria-label="Paid break (minutes)"
                           error={paidBreakError}
@@ -820,16 +833,19 @@ export function ShiftFixDrawer({
                     {/* Standalone save time edits action + reserved status line (UI-07) */}
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs text-neutral-500">
+                        <p id={timeEditsHintId} className="text-xs text-neutral-500">
                           {hasTimeEdits
                             ? 'Changes will be saved when you click below, or save times only without deciding yet.'
-                            : 'Original punches stay saved permanently in the history log.'}
+                            : decisionReason.trim()
+                              ? 'No time or break changed yet. A note alone is saved with your review decision.'
+                              : 'Original punches stay saved permanently in the history log.'}
                         </p>
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           disabled={!canSaveTimeEditsOnly}
+                          aria-describedby={timeEditsHintId}
                           onClick={onSaveTimeEditsOnly}
                         >
                           Save time edits only
@@ -839,9 +855,9 @@ export function ShiftFixDrawer({
                         role="status"
                         aria-live="polite"
                         data-testid="correction-status"
-                        className={`min-h-10 text-xs ${correctionStatus?.tone === 'error' ? 'text-danger-700' : 'text-success-700'}`}
+                        className="min-h-10 text-xs text-success-700"
                       >
-                        {correctionStatus?.message ?? ''}
+                        {correctionStatus ?? ''}
                       </p>
                     </div>
                   </section>
@@ -1059,6 +1075,7 @@ export function ShiftFixDrawer({
                         : stillClockedIn
                           ? 'Still clocked in'
                           : humanizeStatus(shift.status)}
+                      {enteredStop && ` · Worker-entered (recorded at ${enteredStop.recordedLabel})`}
                     </p>
                     <p>
                       Worked: {formatSecondsAsHours(shift.original.worked_seconds)} · {shiftSourceLabel(shift)}
@@ -1077,9 +1094,15 @@ export function ShiftFixDrawer({
                       <ul className="divide-y divide-neutral-200">
                         {shift.punches.map((punch) => (
                           <li key={punch.id} className="py-1.5">
-                            <span className="font-medium capitalize">
-                              {punch.punch_type.replaceAll('_', ' ')} ({punch.capture_channel === 'kiosk' ? 'Time clock' : humanizeStatus(punch.capture_channel)})
-                            </span>
+                            {enteredStop && punch.punch_type === 'clock_out' && punch.worker_entered_at ? (
+                              <span className="font-medium">
+                                Worker-entered clock-out (recorded at {enteredStop.recordedLabel})
+                              </span>
+                            ) : (
+                              <span className="font-medium capitalize">
+                                {punch.punch_type.replaceAll('_', ' ')} ({punchSourceLabel(punch)})
+                              </span>
+                            )}
                             <time dateTime={punch.occurred_at} title={punch.occurred_at} className="ml-2 text-neutral-500">
                               {formatGuamDateTime(punch.occurred_at)}
                             </time>
@@ -1275,6 +1298,12 @@ export function ShiftFixDrawer({
         {/* Sticky Footer */}
         {shift && !detailLoading && (
           <div className="shrink-0 space-y-2 border-t border-neutral-200 bg-neutral-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+            {/* A refused save says why here, beside the buttons and always in view, not at the top of the scrolled body. */}
+            {error && (
+              <Alert tone="error" className="max-h-40 overflow-y-auto px-3 py-2" data-testid="shift-fix-drawer-error">
+                {error}
+              </Alert>
+            )}
             {staleCorrectionDraft && staleCorrectionDraft.shiftId === shift.id ? (
               <p className="text-xs font-medium text-warning-800">
                 Reapply or dismiss your pending time edit above before saving a review decision.

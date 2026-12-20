@@ -1214,6 +1214,18 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       get "/api/v1/supervisor/context", headers: staff_headers(real_sup, target: real_company)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "today_available" => false))
+      # Pay stub links are off here too: the context says so, so the shell never makes the refused
+      # (404) /supervisor/statements call that opening Review shifts used to log.
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "statements_available" => false))
+      get "/api/v1/supervisor/statements", headers: staff_headers(real_sup, target: real_company)
+      expect(response).to have_http_status(:not_found)
+
+      # Wherever the context offers pay stub links, the statements call answers.
+      get "/api/v1/supervisor/context", headers: staff_headers(supervisor)
+      demo_row = response.parsed_body["companies"].find { |row| row["id"] == company.id }
+      expect(demo_row["statements_available"]).to eq(WorkerStatements.available?(company))
+      get "/api/v1/supervisor/statements", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(demo_row["statements_available"] ? :ok : :not_found), response.body
 
       # 3. Real company opted into cutoff_controls (Phase 3 rollout) opens Today on both endpoints.
       TenantScope.with_company(real_company.id) do
@@ -1243,6 +1255,239 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, target: practice_copy)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("module_switched_off")
+    end
+  end
+
+  describe "projected overtime hours in Today attention (AP-4)" do
+    it "computes group-scoped projected_overtime_hours, excludes self-review and out-of-group shifts, and never leaks pay rates" do
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        CompanyWorkweek.where(company_id: company.id).update_all(daily_overtime_threshold_hours: 8.0)
+
+        # North Kitchen (authorized for both org_admin and supervisor):
+        # Ana works 10.5h on Dec 14 -> 2.5h pending OT.
+        @ana_ot = create_completed_shift(
+          employee: ana,
+          clocked_in_at: guam.local(2026, 12, 14, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 17, 30, 0)
+        )
+        # Sam (supervisor's own linked employee in North) works 10h on Dec 14 -> 2.0h OT,
+        # visible to org_admin but EXCLUDED for supervisor by self-review policy!
+        @sam_ot = create_completed_shift(
+          employee: sam_emp,
+          clocked_in_at: guam.local(2026, 12, 14, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 17, 0, 0)
+        )
+        # South Kitchen (authorized ONLY for org_admin, NOT supervisor):
+        # Ben works 12h on Dec 14 -> 4.0h pending OT.
+        @ben_ot = create_completed_shift(
+          employee: ben,
+          clocked_in_at: guam.local(2026, 12, 14, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 19, 0, 0)
+        )
+      end
+
+      # Org admin sees both North and South (Ana 2.5h + Sam 2.0h + Ben 4.0h = 8.5h)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot["details"]["overtime_pending_count"]).to eq(3)
+      expect(admin_ot["details"]["projected_overtime_hours"]).to eq(8.5)
+      expect(admin_ot["summary"]).to include("8.5h projected")
+      expect(response.body).not_to include("24.50", "31.75", "29.00")
+
+      # Supervisor (North only, self-review excluded) sees ONLY Ana's 2.5h — ZERO of Ben's 4.0h or Sam's 2.0h!
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      sup_ot = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(sup_ot["details"]["overtime_pending_count"]).to eq(1)
+      expect(sup_ot["details"]["projected_overtime_hours"]).to eq(2.5)
+      expect(sup_ot["summary"]).to include("2.5h projected")
+      expect(response.body).not_to include("24.50", "31.75", "29.00", ben.full_name)
+
+      # Approving Ana's shift while leaving OT authorization pending still projects Ana's 2.5h.
+      decide_shift!(@ana_ot, actor: supervisor, review_status: "approved", overtime_authorization_status: "pending")
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      sup_ot_after = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(sup_ot_after["details"]["overtime_pending_count"]).to eq(1)
+      expect(sup_ot_after["details"]["projected_overtime_hours"]).to eq(2.5)
+    end
+
+    it "never leaks out-of-group hours when the same worker has shifts across authorized and unauthorized review groups" do
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        # Standard 40h weekly OT threshold only (no daily threshold).
+        CompanyWorkweek.where(company_id: company.id).update_all(daily_overtime_threshold_hours: nil)
+
+        # Ana works 36h in South Kitchen (unauthorized for supervisor) Mon-Thu (4 x 9h),
+        # then transfers to North Kitchen (authorized for supervisor) and works 10h on Fri (Dec 11).
+        # Full workweek = 46h (6.0h OT), but North-visible hours = 10h (0.0h visible OT).
+        auth = ->(_locked) { org_admin }
+        assignments = Timekeeping::Assignments.new
+        travel_to(guam.local(2026, 12, 6, 8, 0, 0)) do
+          assignments.assign_worker!(
+            company: company, employee_id: ana.id,
+            params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: @south },
+            authorize: auth
+          )
+        end
+        [ 7, 8, 9, 10 ].each do |day|
+          create_completed_shift(
+            employee: ana,
+            clocked_in_at: guam.local(2026, 12, day, 8, 0, 0),
+            clocked_out_at: guam.local(2026, 12, day, 17, 0, 0)
+          )
+        end
+        travel_to(guam.local(2026, 12, 11, 7, 0, 0)) do
+          assignments.assign_worker!(
+            company: company, employee_id: ana.id,
+            params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: @north },
+            authorize: auth
+          )
+        end
+        create_completed_shift(
+          employee: ana,
+          clocked_in_at: guam.local(2026, 12, 11, 8, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 11, 18, 0, 0)
+        )
+      end
+
+      # Org admin sees both groups -> 6.0h projected OT across the week (never double-counted across shifts!).
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot["details"]["projected_overtime_hours"]).to eq(6.0)
+
+      # Supervisor (North only) NEVER sees South's 36h or the 6.0h derived from South!
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      sup_ot = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(sup_ot["details"]["overtime_pending_count"]).to eq(1)
+      expect(sup_ot["details"]["projected_overtime_hours"]).to eq(0.0)
+      expect(sup_ot["summary"]).not_to include("6h")
+    end
+
+    it "returns nil projected_overtime_hours when a pending shift falls in a midweek workweek-rule change (without stubs), and also on scan truncation" do
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        CompanyWorkweek.where(company_id: company.id).update_all(
+          daily_overtime_threshold_hours: 8.0,
+          ends_on: Date.new(2026, 12, 15)
+        )
+        CompanyWorkweek.create!(
+          company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 12, 16), daily_overtime_threshold_hours: 10.0,
+          source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Midweek threshold change"
+        )
+        # Pending shift on Dec 14 (Sun..Sat week Dec 13..19 has a midweek threshold change on Dec 16).
+        # ShiftReview suppresses overtime_flagged on midweek-changed weeks, so overtime_pending_count == 0,
+        # yet Today must still report projected_overtime_hours as nil (incomplete), NOT 0.0.
+        create_completed_shift(
+          employee: ana,
+          clocked_in_at: guam.local(2026, 12, 14, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 17, 0, 0)
+        )
+      end
+
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot = response.parsed_body["categories"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot["details"]["pending_approval_count"]).to eq(1)
+      expect(admin_ot["details"]["overtime_pending_count"]).to eq(0)
+      expect(admin_ot["details"]["projected_overtime_hours"]).to be_nil
+
+      # Even when a clean earlier week (Dec 6..12) also has a pending OT shift, the midweek-changed
+      # pending week prevents returning a partial projected_overtime_hours total.
+      TenantScope.with_company(company.id) do
+        create_completed_shift(
+          employee: ben,
+          clocked_in_at: guam.local(2026, 12, 10, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 10, 17, 0, 0)
+        )
+      end
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot_mixed = response.parsed_body["categories"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot_mixed["details"]["overtime_pending_count"]).to eq(1)
+      expect(admin_ot_mixed["details"]["projected_overtime_hours"]).to be_nil
+
+      # Scan truncation also returns nil even when all workweeks are clean.
+      TenantScope.with_company(company.id) do
+        CompanyWorkweek.where(company_id: company.id, effective_on: Date.new(2026, 12, 16)).delete_all
+        CompanyWorkweek.where(company_id: company.id).update_all(ends_on: nil)
+      end
+      stub_const("Timekeeping::TodayAttention::SHIFT_SCAN_LIMIT", 1)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot_trunc = response.parsed_body["categories"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot_trunc["details"]["projected_overtime_hours"]).to be_nil
+    end
+  end
+
+  describe "waiting counts agree across Today, the cutoff and Review shifts" do
+    def waiting_counts(status: nil)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      today = response.parsed_body["categories"].find { |row| row["category"] == "pending_time_and_overtime" }["count"]
+      get "/api/v1/admin/timekeeping_cutoff", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      cutoff = response.parsed_body.dig("cutoff", "pending_approval_count")
+      get "/api/v1/admin/timekeeping_reviews", params: { status: status }.compact, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      @review_summary = response.parsed_body["summary"]
+      { today: today, cutoff: cutoff, review: @review_summary["pending_count"] }
+    end
+
+    before do
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        @shifts = [ ana, ben ].map do |employee|
+          create_completed_shift(employee: employee, clocked_in_at: guam.local(2026, 12, 14, 8), clocked_out_at: guam.local(2026, 12, 14, 12))
+        end
+      end
+    end
+
+    it "counts shifts again after Undo batch returns them to pending" do
+      expect(waiting_counts).to eq(today: 2, cutoff: 2, review: 2)
+
+      items = @shifts.map do |shift|
+        get "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}", headers: staff_headers(org_admin)
+        revision = response.parsed_body.dig("shift", "source_revision")
+        { shift_id: shift.id, expected_correction_revision: revision["correction_revision"],
+          expected_decision_number: revision["decision_number"], expected_revision_token: revision["revision_token"] }
+      end
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "counts-bulk", review_status: "approved", reason: "Checked", items: items }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:success), response.body
+      batch_id = response.parsed_body.dig("batch", "id")
+      expect(waiting_counts).to eq(today: 0, cutoff: 0, review: 0)
+
+      travel 1.minute
+      post "/api/v1/admin/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "counts-undo", reason: "Check the hours again" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("summary", "reverted")).to eq(2)
+      expect(waiting_counts).to eq(today: 2, cutoff: 2, review: 2)
+    end
+
+    it "counts shifts still in progress apart from shifts waiting for review" do
+      { worker_ana => link_ana, worker_ben => link_ben }.each_with_index do |(worker, link), index|
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "counts-in-#{index}", site_id: @site, work_category_id: @category }.to_json,
+          headers: phone_headers_for(worker, link)
+        expect(response).to have_http_status(:created), response.body
+      end
+      travel 1.minute
+      post "/api/v1/employee/clock/breaks/start", params: { action_key: "counts-break", break_type: "paid_rest" }.to_json,
+        headers: phone_headers_for(worker_ben, link_ben)
+      expect(response).to have_http_status(:created), response.body
+
+      expect(waiting_counts).to eq(today: 2, cutoff: 2, review: 2)
+      expect(@review_summary).to include("total_shifts" => 4, "open_count" => 2)
+      expect(waiting_counts(status: "pending")).to eq(today: 2, cutoff: 2, review: 2)
     end
   end
 end

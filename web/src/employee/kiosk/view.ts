@@ -2,15 +2,29 @@
 // session, the pending action and the server's clock (never the tablet's). Kept out of
 // the .tsx files so those export only components.
 
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { KioskBreakLengths, KioskBreakSummary, KioskBreakType, KioskWorker } from '../kiosk-api';
 import { durationLive, durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
+import { canStopEarlier } from './stopEarlier';
 import { PAGE_TILES, type ActionResult, type PendingAction, type Session, type WorkerState } from './state';
 
 function isoMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Whether this screen offers "I stopped earlier". Answered once as the screen opens for this shift
+ * and job, not on every tick, so the button never appears under a finger and moves the rest (UI-07).
+ */
+export function useStopEarlierOffered(worker: KioskWorker, serverNow: number | null): boolean {
+  const key = [worker.status, worker.active_shift?.id, worker.active_break?.id, worker.stop_earlier?.earliest_stop_at, worker.stop_earlier?.earliest_break_end_at, serverNow === null].join('|');
+  const [answer, setAnswer] = useState(() => ({ key, offered: canStopEarlier(worker, serverNow) }));
+  if (answer.key === key) return answer.offered;
+  const next = { key, offered: canStopEarlier(worker, serverNow) };
+  setAnswer(next);
+  return next.offered;
 }
 
 /**
@@ -37,34 +51,50 @@ export function tilesPerPage(params: {
 
 /**
  * "since 7:02 AM · 3:12:04", or "since Monday 10:00 PM · 4:00:00" when it started on an
- * earlier day (4.5). Seconds tick live while the worker screen is open.
+ * earlier day (4.5). Seconds tick live while the worker screen is open. `excludeSeconds` takes out
+ * unpaid meals already ended on the shift, so the running time is paid time, like Today.
  */
-export function sinceLine(startIso: string | null | undefined, serverNow: number | null, timeZone: string): string {
+export function sinceLine(startIso: string | null | undefined, serverNow: number | null, timeZone: string, excludeSeconds = 0): string {
   const start = isoMs(startIso);
   if (start === null || serverNow === null) return '';
   const time = formatClock(start, timeZone);
-  const dur = durationLive((serverNow - start) / 1000);
+  const dur = durationLive(Math.max(0, (serverNow - start) / 1000 - Math.max(0, excludeSeconds)));
   if (siteDateKey(start, timeZone) !== siteDateKey(serverNow, timeZone)) {
     return t('status.sinceDay', { day: formatWeekday(start, timeZone), time, dur });
   }
   return t('status.since', { time, dur });
 }
 
+/** Unpaid meals already ended on the open shift, by clock-out's rule (0 from an older server). */
+export function endedUnpaidBreakSeconds(worker: KioskWorker): number {
+  const value = worker.status !== 'clocked_out' ? worker.active_shift?.ended_unpaid_break_seconds : 0;
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+/**
+ * Paid seconds so far on the open shift, by the server's clock: time since clock-in, less unpaid
+ * meals already ended (the server's ended_unpaid_break_seconds, the same rule clock-out uses) and
+ * an unpaid meal in progress. Paid rest breaks and meals that stay paid count. Every length the
+ * kiosk shows for the open shift comes from here, so no two screens disagree.
+ */
+export function activeShiftPaidSeconds(worker: KioskWorker, serverNow: number | null): number {
+  const start = worker.status !== 'clocked_out' ? isoMs(worker.active_shift?.clocked_in_at) : null;
+  if (start === null || serverNow === null) return 0;
+  const onUnpaidMeal = worker.status === 'on_break' && worker.active_break?.break_type === 'unpaid_meal';
+  const mealStart = onUnpaidMeal ? isoMs(worker.active_break?.started_at) : null;
+  const mealSec = mealStart !== null ? Math.max(0, (serverNow - mealStart) / 1000) : 0;
+  return Math.max(0, (serverNow - start) / 1000 - mealSec - endedUnpaidBreakSeconds(worker));
+}
+
 /**
  * Today and this-week totals from the server's completed hours_summary plus any active shift's
- * live elapsed seconds (computed from the server clock offset, never the tablet's wall clock).
- * An unpaid meal in progress doesn't count, as the server's worked_seconds leaves it out. Meals
- * already ended on this shift still count: the worker payload carries no break history for them.
+ * live paid seconds (computed from the server clock offset, never the tablet's wall clock).
  */
 export function workerHoursTotals(worker: KioskWorker, serverNow: number | null): { today: string; week: string } | null {
   const summary = worker.hours_summary;
   if (!summary) return null;
   const activeShift = worker.status !== 'clocked_out' ? worker.active_shift : null;
-  const shiftStart = isoMs(activeShift?.clocked_in_at);
-  const brk = worker.status === 'on_break' && worker.active_break?.break_type === 'unpaid_meal' ? worker.active_break : null;
-  const mealStart = isoMs(brk?.started_at);
-  const mealSec = mealStart !== null && serverNow !== null ? Math.max(0, (serverNow - mealStart) / 1000) : 0;
-  const activeSec = shiftStart !== null && serverNow !== null ? Math.max(0, (serverNow - shiftStart) / 1000 - mealSec) : 0;
+  const activeSec = activeShiftPaidSeconds(worker, serverNow);
   const activeCountsToday = !activeShift?.clock_in_work_date || activeShift.clock_in_work_date === summary.today_date;
   const activeCountsWeek = !activeShift?.workweek_started_on || activeShift.workweek_started_on === summary.week_start_date;
   return {
@@ -91,11 +121,9 @@ export function checkFact(state: WorkerState, serverNow: number | null, timeZone
   return t('check.shiftFact', { time, ago });
 }
 
-/** "This shift is only 12 min." (4.21). */
+/** "This shift is only 12 min." (4.21), in paid time like the screen before it. */
 export function shortShiftLength(state: WorkerState, serverNow: number | null): string {
-  const start = isoMs(state.session.data.worker.active_shift?.clocked_in_at);
-  if (start === null || serverNow === null) return durationShort(0);
-  return durationShort((serverNow - start) / 1000);
+  return durationShort(activeShiftPaidSeconds(state.session.data.worker, serverNow));
 }
 
 /** The meal question's eyebrow length, "34 min" or "1 h 15 min" past an hour, never "75 minutes" (4.9). */
@@ -293,4 +321,14 @@ export function actionTone(kind: string): ActionTone {
   if (kind === 'clock_in' || kind === 'break_end') return 'in';
   if (kind === 'break_start') return 'brk';
   return 'out';
+}
+
+/** Seconds until the server takes a switch, or 0 when it takes one now (AP-2, first-minute wait). */
+export function switchWaitSeconds(worker: KioskWorker, serverNowMs: number | null): number {
+  const ws = worker.work_switch;
+  if (!ws || serverNowMs === null) return 0;
+  const started = Date.parse(ws.segment_started_at);
+  if (!Number.isFinite(started)) return 0;
+  const left = started + ws.min_segment_seconds * 1000 - serverNowMs;
+  return left > 0 ? Math.ceil(left / 1000) : 0;
 }

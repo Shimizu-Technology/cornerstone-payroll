@@ -84,6 +84,13 @@ class EmployeeW4Signature < ApplicationRecord
     Digest::SHA256.hexdigest(JSON.generate(canonical_payload))
   end
 
+  # Slice 4a records who and what proved the signer at insert (onboarding spec
+  # v5 §6.4). Until it ships no signed form carries that evidence, so a client
+  # manager can't approve one and staff review it (spec v5 §12, test 19).
+  def signer_evidence_recorded?
+    false
+  end
+
   private
 
   def set_digests

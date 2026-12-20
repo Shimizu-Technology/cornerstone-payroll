@@ -93,9 +93,15 @@ export function apiErrorMessage(
   if (status === 403 && isMfaRequiredCode(payload.code)) return message;
   if (status === 403 && payload.code === 'contained_company_restricted') return message;
   if (status === 409 && payload.code === 'sign_up_accepted') return message;
-  // Changed employee time (p2.10) carries its own next step; a reload would
-  // only show the same refusal again.
-  if (status === 409 && typeof payload.code === 'string' && SOURCE_TIME_CODES.has(payload.code)) return message;
+  // Changed employee time (p2.10) and non-stale shift-review refusals carry their own
+  // explanation; a reload would only show the same refusal again.
+  if (
+    status === 409
+    && typeof payload.code === 'string'
+    && (SOURCE_TIME_CODES.has(payload.code) || NON_STALE_REVIEW_CONFLICT_CODES.has(payload.code))
+  ) {
+    return message;
+  }
   // These outcomes have a definite recovery step regardless of the endpoint.
   const recovery: Record<number, string> = {
     401: 'Sign in again, then retry.',
@@ -124,6 +130,10 @@ const SOURCE_TIME_CODES = new Set([
   'stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed',
   'payroll_time_stale', 'payroll_time_not_authorized',
 ]);
+const NON_STALE_REVIEW_CONFLICT_CODES = new Set([
+  'overlapping_shift', 'period_locked', 'shift_not_completed', 'self_review_forbidden',
+  'uncorrected_auto_closure', 'shift_not_pending', 'bulk_review_refused',
+]);
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
 
 export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_enrollment_required' {
@@ -133,6 +143,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
 import { currentReadGeneration, invalidateReads, isReadRequest, trackedFetch, writeInFlight } from '@/lib/tracked-fetch';
 import type { AuthEntitlements } from './platform-entitlements';
+import type { W4EditionOption } from './w4-paper-entry';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
@@ -165,7 +176,7 @@ export interface BlobDownload {
   skippedCount?: number;
 }
 
-function parseContentDispositionFilename(header: string | null): string | undefined {
+export function parseContentDispositionFilename(header: string | null): string | undefined {
   if (!header) return undefined;
   // RFC 5987: filename*=UTF-8''encoded_name
   const rfc5987 = header.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''(.+?)(?:;|$)/i);
@@ -239,7 +250,7 @@ async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): 
   }
 }
 
-async function readApiError(response: Response, options?: { readOnly?: boolean; notifyMaintenance?: boolean; notifyMfa?: boolean }): Promise<ApiError> {
+export async function readApiError(response: Response, options?: { readOnly?: boolean; notifyMaintenance?: boolean; notifyMfa?: boolean }): Promise<ApiError> {
   const data: unknown = await response.json().catch(() => ({}));
   const payload = record(data);
   const headerSeconds = Number(response.headers.get('Retry-After'));
@@ -848,6 +859,8 @@ export const employeesApi = {
     group_by?: string;
     /** "contact" returns contact-only records for the Contact details page. */
     view?: 'contact';
+    /** Pre-engagement contractors are hidden unless asked for (onboarding slice 2). */
+    w9_intake?: 'only' | 'include';
   }, signal?: AbortSignal): Promise<{ data: Employee[]; meta: PaginationMeta }> =>
     api.get<{ data: Employee[]; meta: PaginationMeta }>('/admin/employees', params, { signal }),
   get: (id: number, companyId?: number, statusEffectiveDate?: string, options: { maskTaxIds?: boolean } = {}): Promise<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }> =>
@@ -1096,6 +1109,8 @@ export const clientEmployeesApi = {
     group_by?: string;
     /** "contact" returns contact-only records for the Contact details page. */
     view?: 'contact';
+    /** Pre-engagement contractors are hidden unless asked for (onboarding slice 2). */
+    w9_intake?: 'only' | 'include';
     /**
      * Resolve compensation and saved wage rates as of the end date of a
      * currently open payroll submission period (YYYY-MM-DD). Not a general
@@ -1666,6 +1681,9 @@ export interface TimeTrackingPreviewCategory {
   employee_wage_rate_id?: number | null;
   wage_rate_label?: string | null;
   wage_rate_match_method?: string | null;
+  wage_rate_mapping_error?: string | null;
+  /** Rate labels a company category rule requires, in the order the server tries them. */
+  required_wage_rate_labels?: string[];
   source_kinds?: Array<'current' | 'carryover' | 'correction'>;
   source_time_entry_ids?: string[];
   original_work_dates?: string[];
@@ -2273,7 +2291,7 @@ export const payPeriodsApi = {
       };
     }>(`/admin/pay_periods/${id}/correct_pay_date`, data),
   generateFitCheck: (id: number) =>
-    api.post<{ message: string; check_id?: number }>(`/admin/pay_periods/${id}/generate_fit_check`),
+    api.post<{ message: string; check_id?: number; check_number?: string | null; created?: boolean; number_assigned?: boolean; outcome?: 'draft' | 'existing' | 'paid_without_number' | 'printed_without_number' }>(`/admin/pay_periods/${id}/generate_fit_check`),
   // Either file can be sent alone; the current package keeps the other one.
   previewImport: async (
     id: number,
@@ -2454,9 +2472,12 @@ export interface ClientNextAction {
   requested_count?: number;
   thread_id?: number;
   firm_schedule?: FirmScheduleDates | null;
+  /** The period's status and whether its pay date is only expected; see clientPeriodState. */
+  client_state?: string;
+  pay_date_expected?: boolean;
 }
 
-export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates';
+export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates' | 'w4_reviews' | 'w9_reviews';
 
 export interface ClientAttentionItem {
   kind: ClientAttentionKind;
@@ -2465,8 +2486,14 @@ export interface ClientAttentionItem {
   pay_period_id?: number;
 }
 
+/** The next regular payday: a real pay period's date, or (expected) the one the confirmed pay schedule projects. */
+export interface ClientNextPayday {
+  date: string;
+  expected: boolean;
+}
+
 export type ClientDashboardSummary =
-  | { enabled: false }
+  | { enabled: false; next_payday?: ClientNextPayday | null }
   | {
     enabled: true;
     can_act: boolean;
@@ -2479,7 +2506,7 @@ export type ClientDashboardSummary =
   };
 
 export const clientDashboardApi = {
-  /** Answers { enabled: false } while payroll.firm_ops is off for the company. */
+  /** Answers { enabled: false, next_payday } while payroll.firm_ops is off for the company. */
   summary: (params?: { fields?: 'counts' }, companyId?: number): Promise<{ data: ClientDashboardSummary }> =>
     api.get<{ data: ClientDashboardSummary }>('/client/dashboard_summary', params, { companyId }),
 };
@@ -4762,6 +4789,8 @@ export interface TransmittalPreview {
   non_employee_checks: {
     id: number;
     check_number: string | null;
+    /** A paper check paid without a number: shown with a blank number that can't be filled in. */
+    paid_without_number?: boolean;
     payable_to: string;
     amount: number;
     check_type: string;
@@ -4865,7 +4894,15 @@ export const checksApi = {
 
   updateCheckNumbers: (
     payPeriodId: number,
-    changes: Array<{ source_type: 'payroll_item' | 'non_employee_check'; source_id: number; check_number: string | null }>,
+    // A standalone check's row also says the number and saved version the
+    // worksheet showed (409 check_changed if either moved since).
+    changes: Array<{
+      source_type: 'payroll_item' | 'non_employee_check';
+      source_id: number;
+      check_number: string | null;
+      expected_check_number?: string;
+      expected_version?: string;
+    }>,
     reason?: string,
     // Sent only after the person confirmed moving the next check number forward.
     confirmation?: NextCheckNumberAdvanceConfirmation
@@ -5046,7 +5083,7 @@ export const checksApi = {
 };
 
 export const checkRegisterApi = {
-  get: (params: { from: string; to: string; status?: string }) =>
+  get: (params: { from: string; to: string; status?: string; q?: string; source?: CheckRegisterSourceType; page?: number; per_page?: number }) =>
     api.get<{ check_register: CheckRegister }>('/admin/check_register', params),
   recordEvent: (event: {
     source_type: CheckRegisterSourceType;
@@ -5058,7 +5095,7 @@ export const checkRegisterApi = {
     reason?: string;
     idempotency_key: string;
   }) => api.post<{ event: unknown }>('/admin/check_register/events', { event }),
-  exportCsv: (params: { from: string; to: string; status?: string }) =>
+  exportCsv: (params: { from: string; to: string; status?: string; q?: string; source?: CheckRegisterSourceType }) =>
     api.getBlobWithParams('/admin/check_register/export', params),
 };
 
@@ -5141,6 +5178,8 @@ export interface CompanyListItem {
   staff_employee_lifecycle_available?: boolean;
   w4_summary_enabled?: boolean;
   w4_digital_enabled?: boolean;
+  /** Form W-4 editions staff accept on paper today; present when w4_digital_enabled. */
+  w4_editions?: W4EditionOption[];
   w4_assisted_signing_enabled?: boolean;
   w9_digital_enabled?: boolean;
   signed_form_uploads_enabled?: boolean;
@@ -5155,6 +5194,12 @@ export interface CompanyListItem {
   phone_clock_on?: boolean;
   /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
   cutoff_controls_on?: boolean;
+  /** Staff only: clock rules, hours alerts and review batches are on for a real client (timekeeping.clock_rules). */
+  clock_rules_on?: boolean;
+  /** Staff only: the timekeeping.final_pay_rehearsal switch, which opens final pay rehearsals for a real client. */
+  final_pay_rehearsal_on?: boolean;
+  /** Staff only: the Workforce history workspace is open for this client (ExternalWorkforceHistory::Gate). */
+  external_workforce_history_enabled?: boolean;
   /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
   timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;
@@ -5759,6 +5804,12 @@ export interface ClientDocumentListMeta extends BoundedListMeta {
   employee_linked_count: number;
 }
 
+export interface AdminClientDocumentListMeta extends BoundedListMeta {
+  employee_linked_count?: number;
+  unique_uploaders_count?: number;
+  sensitive_documents_visible?: boolean;
+}
+
 export type BoundedListParams = { page?: number; per_page?: number };
 
 export interface ClientDocument {
@@ -5777,6 +5828,8 @@ export interface ClientDocument {
   uploaded_by_id: number;
   uploaded_by_name?: string | null;
   visible_to_client: boolean;
+  /** Staff lists only: who at the client can see the file now, after the category rules. */
+  client_visibility?: 'shared' | 'uploader_only' | 'staff_only';
   shared_by_staff: boolean;
   created_at: string;
   archived_at?: string | null;
@@ -6058,7 +6111,7 @@ export const payrollReportsApi = {
 // ============================================================
 // Employee Loans API
 // ============================================================
-import type { EmployeeLoan, LoanSchedule, NonEmployeeCheck } from '../types';
+import type { EmployeeLoan, LoanSchedule, NonEmployeeCheck, ReviewedCheck } from '../types';
 
 export const employeeLoansApi = {
   list: (params?: { employee_id?: number; status?: string }) =>
@@ -6215,7 +6268,7 @@ export const clientTeamAccessApi = {
 
 export const adminClientDocumentsApi = {
   list: (params?: { category?: string; employee_id?: number; uploaded_by_id?: number; search?: string; attachable?: boolean } & BoundedListParams) =>
-    api.get<{ data: ClientDocument[]; meta: BoundedListMeta & { employee_linked_count?: number; unique_uploaders_count?: number } }>('/admin/client_documents', params),
+    api.get<{ data: ClientDocument[]; meta: AdminClientDocumentListMeta }>('/admin/client_documents', params),
   get: (id: number) => api.get<{ data: ClientDocument }>(`/admin/client_documents/${id}`),
   review: (id: number) => api.post<{ data: ClientDocument }>(`/admin/client_documents/${id}/review`),
   upload: (formData: FormData, companyId?: number) =>
@@ -7088,6 +7141,36 @@ export const invoiceChatSessionsApi = {
 // ============================================================
 // Non-Employee Checks API
 // ============================================================
+/**
+ * Answers a payment save carries to the server's questions: the suggested
+ * check number the person kept, a reason to create a possible duplicate
+ * anyway, and a confirmed move of the next check number.
+ */
+export interface PaymentSaveOptions {
+  suggested_check_number?: string;
+  duplicate_override_reason?: string;
+  /** The question the reason answers: its matches and the payment details they were found for. */
+  duplicate_override_token?: string;
+  confirm_next_check_number_advance?: true;
+  expected_next_check_number?: number;
+  confirmed_next_check_number?: number;
+}
+
+/** Member routes: the number and saved version the page showed for this check. */
+const reviewedCheckParams = (check: ReviewedCheck) => ({
+  expected_check_number: check.check_number ?? '',
+  expected_version: check.version,
+});
+
+/** Batch routes: the number and saved version the page showed for every check in the batch. */
+const reviewedCheckEntries = (checks: ReviewedCheck[]) =>
+  checks.map((check) => ({ id: check.id, check_number: check.check_number ?? '', version: check.version }));
+
+/**
+ * Every call that prints, renders a PDF, marks printed or edits a check sends
+ * what the page showed for it (ReviewedCheck); the server refuses the whole
+ * request with 409 check_changed if any of those checks moved since.
+ */
 export const nonEmployeeChecksApi = {
   list: (params?: {
     pay_period_id?: number;
@@ -7100,8 +7183,21 @@ export const nonEmployeeChecksApi = {
     tax_month?: number;
     from?: string;
     to?: string;
+    q?: string;
+    status?: string;
+    issued_outside_app?: string;
+    page?: number;
+    per_page?: number;
   }) =>
-    api.get<{ non_employee_checks: NonEmployeeCheck[] }>('/admin/non_employee_checks', params),
+    api.get<{
+      non_employee_checks: NonEmployeeCheck[];
+      // Only with page: the count and total of every payment the filters match.
+      summary?: import('@/types').PaymentListSummary;
+      pagination?: import('@/types').ListPagination;
+    }>('/admin/non_employee_checks', params),
+  /** Every payment the same filters match, as CSV (never just one page). */
+  exportCsv: (params: { check_type?: string; active?: string; q?: string; status?: string; issued_outside_app?: string; from?: string; to?: string }) =>
+    api.getBlobWithParams('/admin/non_employee_checks/export', params),
   get: (id: number) =>
     api.get<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}`),
   create: (data: {
@@ -7116,9 +7212,13 @@ export const nonEmployeeChecksApi = {
       description: string; reference_number?: string | null; service_period?: string | null;
       amount: number; position: number;
     }>;
-  }) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>('/admin/non_employee_checks', { non_employee_check: data }),
-  update: (id: number, data: Partial<{
+  }, options?: PaymentSaveOptions) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>('/admin/non_employee_checks', { non_employee_check: data, ...options }),
+  /** The number a new paper payment is offered before saving; nothing is reserved. */
+  nextCheckNumber: () =>
+    api.get<{ suggested_check_number: string | null; next_check_number: number }>('/admin/non_employee_checks/next_check_number'),
+  /** Edits the check as the form showed it (its saved number and version); a check saved since is refused (409 check_changed). */
+  update: (reviewed: ReviewedCheck, data: Partial<{
     pay_period_id: number | null; payable_to: string; amount: number; check_type: string;
     memo: string; description: string; reference_number: string;
     payment_period_type: string; tax_year: number | null; tax_quarter: number | null;
@@ -7133,49 +7233,48 @@ export const nonEmployeeChecksApi = {
     // on (company_id, check_number) WHERE check_number IS NOT NULL from
     // tripping when multiple checks in the same company have no number.
     check_number: string | null;
-  }>, reason?: string) =>
+  }>, reason?: string, options?: PaymentSaveOptions) =>
     api.patch<{ non_employee_check: NonEmployeeCheck }>(
-      `/admin/non_employee_checks/${id}`,
-      { non_employee_check: data, ...(reason ? { reason } : {}) }
-    ),
-  updateCheckNumber: (id: number, checkNumber: string | null, reason?: string) =>
-    api.patch<{ non_employee_check: NonEmployeeCheck }>(
-      `/admin/non_employee_checks/${id}`,
-      {
-        non_employee_check: { check_number: checkNumber },
-        ...(reason ? { reason } : {}),
-      }
+      `/admin/non_employee_checks/${reviewed.id}`,
+      { non_employee_check: data, ...reviewedCheckParams(reviewed), ...(reason ? { reason } : {}), ...options }
     ),
   history: (id: number) =>
     api.get<{ history: import('@/types').NonEmployeeCheckEdit[] }>(`/admin/non_employee_checks/${id}/history`),
   delete: (id: number) =>
     api.delete<{ message: string }>(`/admin/non_employee_checks/${id}`),
-  markPrinted: (id: number) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/mark_printed`),
-  markPaid: (id: number, data: { payment_date: string; confirmation_number?: string }) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/mark_paid`, data),
+  /** Marks printed only the check as reviewed: its number and saved version must still match (409 otherwise). */
+  markPrinted: (reviewed: ReviewedCheck) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${reviewed.id}/mark_printed`, reviewedCheckParams(reviewed)),
+  /** Records the payment of the check as the Confirm Paid dialog showed it: a check renumbered or saved since is refused (409 check_changed). */
+  markPaid: (reviewed: ReviewedCheck, data: { payment_date: string; confirmation_number?: string }) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${reviewed.id}/mark_paid`, { ...data, ...reviewedCheckParams(reviewed) }),
   payrollMatches: (id: number): Promise<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }> => api.get<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }>(`/admin/non_employee_checks/${id}/payroll_matches`),
   supersedeWithPayrollItem: (id: number, payrollItemId: number, reason: string, recipientVerified: boolean): Promise<{ non_employee_check: NonEmployeeCheck }> =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/supersede_with_payroll_item`, { payroll_item_id: payrollItemId, reason, recipient_verified: recipientVerified }),
   voidCheck: (id: number, reason: string, options?: { released_reason?: import('@/types').PaymentReleaseReason; confirmed_destroyed_or_unsent?: boolean }) =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/void_check`, { reason, ...options }),
-  checkPdf: (id: number, options?: { startingSlot?: number }) =>
-    api.getBlob(`/admin/non_employee_checks/${id}/check_pdf`, {
+  /** The PDF of the check as reviewed: a check renumbered or saved since is refused (409 check_changed). */
+  checkPdf: (reviewed: ReviewedCheck, options?: { startingSlot?: number }) =>
+    api.getBlob(`/admin/non_employee_checks/${reviewed.id}/check_pdf`, {
+      ...reviewedCheckParams(reviewed),
       starting_slot: options?.startingSlot,
     }),
-  batchPdf: (options: { payPeriodId?: number; ids?: number[]; startingSlot?: number }) =>
+  /** One PDF of exactly these checks as reviewed (a pay run's, when payPeriodId is given). */
+  batchPdf: (checks: ReviewedCheck[], options: { payPeriodId?: number; startingSlot?: number } = {}) =>
     api.postBlob('/admin/non_employee_checks/batch_pdf', {
-      pay_period_id: options.payPeriodId,
-      ids: options.ids,
+      ...(options.payPeriodId ? { pay_period_id: options.payPeriodId } : { ids: checks.map((check) => check.id) }),
+      reviewed: reviewedCheckEntries(checks),
       starting_slot: options.startingSlot,
     }),
-  markAllPrinted: (options: { payPeriodId?: number; ids?: number[] }) =>
+  /** Marks exactly these checks printed as reviewed; one changed check refuses the whole batch (409 check_changed). */
+  markAllPrinted: (checks: ReviewedCheck[], options: { payPeriodId?: number } = {}) =>
     api.post<{ marked_printed: number }>('/admin/non_employee_checks/mark_all_printed', {
-      pay_period_id: options.payPeriodId,
-      ids: options.ids,
+      ...(options.payPeriodId ? { pay_period_id: options.payPeriodId } : { ids: checks.map((check) => check.id) }),
+      reviewed: reviewedCheckEntries(checks),
     }),
-  voucherPdf: (id: number) =>
-    api.getBlob(`/admin/non_employee_checks/${id}/voucher_pdf`),
+  /** The voucher of the payment as reviewed: one renumbered or saved since is refused (409 check_changed). */
+  voucherPdf: (reviewed: ReviewedCheck) =>
+    api.getBlob(`/admin/non_employee_checks/${reviewed.id}/voucher_pdf`, reviewedCheckParams(reviewed)),
 };
 
 export const payrollLiabilityCenterApi = {
@@ -7764,6 +7863,9 @@ export interface ClientOpenPayrollPeriod {
   pay_date: string | null;
   review_pay_period_id?: number;
   client_payroll_status: string;
+  client_state?: string;
+  pay_date_expected?: boolean;
+  opens_on?: string;
 }
 
 export interface ClientPayrollHistoryResponse {

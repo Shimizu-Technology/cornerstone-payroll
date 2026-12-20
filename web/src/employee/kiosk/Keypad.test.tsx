@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Keypad } from './Keypad';
-import { PinDots, REVEAL_MS } from './PinDots';
+import { PinDots, type PinDotsMode } from './PinDots';
 
 afterEach(() => {
   cleanup();
@@ -74,22 +74,78 @@ describe('Keypad', () => {
     fireEvent.pointerUp(live);
     expect(live.classList.contains('k-pressed')).toBe(false);
   });
+
+  it.each(['3', 'Erase all digits', 'Delete last digit'])('drops the pressed state of %s on up, leave and cancel', (name) => {
+    renderKeypad();
+    const key = screen.getByRole('button', { name });
+    for (const release of [fireEvent.pointerUp, fireEvent.pointerLeave, fireEvent.pointerCancel]) {
+      fireEvent.pointerDown(key);
+      expect(key.classList.contains('k-pressed')).toBe(true);
+      release(key);
+      expect(key.classList.contains('k-pressed')).toBe(false);
+    }
+  });
 });
 
 describe('PinDots', () => {
-  it('reveals the newest digit for 400 ms, then masks it', () => {
+  const MASKED: Array<{ name: string; mode: PinDotsMode; pin: string; of: string; slots: number | null }> = [
+    { name: 'fixed length', mode: { kind: 'pin', length: 6 }, pin: '482957', of: '6', slots: 6 },
+    { name: '4 to 8 digits', mode: { kind: 'pinRange', min: 4, max: 8 }, pin: '39572957', of: '4 to 8', slots: null },
+  ];
+
+  it.each(MASKED)('masks every digit the moment it is typed ($name)', ({ mode, pin, of, slots }) => {
     vi.useFakeTimers();
-    const { rerender, container } = render(<PinDots mode={{ kind: 'pin', length: 6 }} value="" ready={false} shake={0} />);
-    rerender(<PinDots mode={{ kind: 'pin', length: 6 }} value="2" ready={false} shake={0} />);
-    expect(container.querySelector('[data-dot="reveal"]')?.textContent).toBe('2');
-    act(() => { vi.advanceTimersByTime(REVEAL_MS - 1); });
-    expect(container.querySelector('[data-dot="reveal"]')).not.toBeNull();
-    act(() => { vi.advanceTimersByTime(1); });
-    expect(container.querySelector('[data-dot="reveal"]')).toBeNull();
-    rerender(<PinDots mode={{ kind: 'pin', length: 6 }} value="24" ready={false} shake={0} />);
-    expect(container.querySelector('[data-dot="reveal"]')?.textContent).toBe('4');
-    expect(container.querySelectorAll('[data-dot="on"]')).toHaveLength(1);
-    expect(container.querySelectorAll('[data-dot="off"]')).toHaveLength(4);
+    const view = (value: string, ready = false) => <PinDots mode={mode} value={value} ready={ready} shake={0} />;
+    const { rerender, container } = render(view(''));
+    const dots = () => container.querySelector('[data-kiosk-dots]') as HTMLElement;
+    const count = (state: string) => container.querySelectorAll(`[data-dot="${state}"]`).length;
+    const expectMasked = (entered: number, liveText: string) => {
+      expect(count('reveal')).toBe(0);
+      expect(count('on')).toBe(entered);
+      expect(count('off')).toBe(slots === null ? 0 : slots - entered);
+      expect(dots().textContent).toBe('');
+      expect(screen.getByRole('status').textContent).toBe(liveText);
+    };
+
+    for (let n = 1; n <= pin.length; n += 1) {
+      const ready = n === pin.length;
+      const liveText = `${n} of ${of} digits entered${ready ? '. Tap Continue.' : ''}`;
+      rerender(view(pin.slice(0, n), ready));
+      expectMasked(n, liveText);
+      // No timer changes what shows, either.
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expectMasked(n, liveText);
+      // The typed digits are nowhere in the markup, attributes included.
+      if (n >= 2) expect(container.innerHTML).not.toContain(pin.slice(0, n));
+    }
+
+    // Delete takes one dot away at once, and typing again still never shows the digit.
+    rerender(view(pin.slice(0, 3)));
+    expectMasked(3, `3 of ${of} digits entered`);
+    rerender(view(pin.slice(0, 2)));
+    expectMasked(2, `2 of ${of} digits entered`);
+    rerender(view(pin.slice(0, 3)));
+    expectMasked(3, `3 of ${of} digits entered`);
+
+    // Erase all.
+    rerender(view(''));
+    expect(count('on')).toBe(0);
+    expect(count('reveal')).toBe(0);
+    expect(count('off')).toBe(slots ?? 0);
+    expect(screen.getByRole('status').textContent).toBe(`0 of ${of} digits entered`);
+  });
+
+  it('never puts a single typed digit in the dots or the live region', () => {
+    // 7, 8 and 9 are in none of the counts the live region may say here.
+    for (const mode of [{ kind: 'pin', length: 6 }, { kind: 'pinRange', min: 4, max: 6 }] as PinDotsMode[]) {
+      const { rerender, container, unmount } = render(<PinDots mode={mode} value="" ready={false} shake={0} />);
+      for (const value of ['7', '78', '789']) {
+        rerender(<PinDots mode={mode} value={value} ready={false} shake={0} />);
+        expect(container.querySelector('[data-kiosk-dots]')?.textContent).toBe('');
+        expect(container.querySelector('[data-kiosk-live]')?.textContent).not.toMatch(/[789]/);
+      }
+      unmount();
+    }
   });
 
   it('never says or exposes the digits: the live region counts, the dots are hidden', () => {

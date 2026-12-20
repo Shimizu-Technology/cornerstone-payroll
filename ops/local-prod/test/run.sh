@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for ops/local-prod's shell scripts. pg_ctl, psql, initdb, curl,
-# dev-lifecycle, lsof and bundle are stubs (test/stubs) that log their calls;
+# dev-lifecycle, lsof, bundle and security are stubs (test/stubs) that log their calls;
 # nothing here starts PostgreSQL, Redis, Caddy or Rails, or reaches a network.
 # Each test runs in its own subshell with a temporary HOME. Fake background
 # processes (a "postgres", a "caddy", a lock holder) never hold the test's
@@ -67,6 +67,7 @@ load_up() {
 prepare_home() {
   CLERK_MODE=stub
   ensure_dirs
+  echo stub >"$STATE/clerk-mode"
   ensure_secrets >/dev/null
   write_envs
 }
@@ -119,7 +120,7 @@ UP
   git -C "$repo" init -q
   git -C "$repo" -c user.email=test@example.com -c user.name=test add -A
   git -C "$repo" -c user.email=test@example.com -c user.name=test commit -qm fixture
-  export FAKE_UP_LOG="$T/up.log" DEV_LIFECYCLE_SESSION=test-session
+  export FAKE_UP_LOG="$T/up.log" DEV_LIFECYCLE_SESSION=test-session LOCAL_PROD_CLERK_MODE=stub
   # audit.sh refuses path overrides; its fake up.sh runs no Rails.
   unset LOCAL_PROD_RUBY_BIN
   AUDIT="$lp/audit.sh"
@@ -293,6 +294,49 @@ test_stage2_refuses_another_database_owner_or_a_non_empty_database() {
   assert_contains "$(stub_log)" "bundle exec rails db:schema:load"
 }
 
+# install_guards: stage 1 and stage 2 before the rake task; any wrong target
+# means no Rails call and no DDL (the live-cluster version, with a statement
+# log and a database checksum, is test/wrong_target.sh).
+assert_no_guard_install() {
+  local log
+  log="$(stub_log)"
+  assert_not_contains "$log" "local_prod:synthetic:install_guards"
+  assert_not_contains "$log" "CREATE"
+  assert_not_contains "$log" "ALTER"
+  assert_not_contains "$log" "TRIGGER"
+}
+
+test_install_guards_refuses_every_wrong_target_before_any_ddl() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local data="$STATE/pg/data"
+  fake_cluster 55433
+  expect_refusal "does not set port = 55432" install_guards
+  assert_no_guard_install
+  fake_cluster
+  echo "cornerstone_decoy|127.0.0.1|55432|cornerstone_owner|cornerstone_owner|$data" >"$STUB_DIR/owner.row"
+  expect_refusal "is not this mirror's cornerstone_payroll" install_guards
+  assert_no_guard_install
+  echo "cornerstone_payroll|127.0.0.1|55432|cornerstone_owner|cornerstone_owner|$data" >"$STUB_DIR/owner.row"
+  mv "$STATE/$STATE_MARKER" "$T/marker"
+  expect_refusal "has no $STATE_MARKER marker" install_guards
+  assert_no_guard_install
+  mv "$T/marker" "$STATE/$STATE_MARKER"
+  AUDIT_RUN=run-1
+  write_run_json run-2
+  expect_refusal "does not name run run-1" install_guards
+  assert_no_guard_install
+  AUDIT_RUN=""
+  cp "$ENVS/maint.env" "$T/maint.env"
+  sed "s/^DEPLOYMENT_ENV='local'/DEPLOYMENT_ENV='staging'/" "$T/maint.env" >"$ENVS/maint.env"
+  expect_refusal "installing the demo-shape guards failed" install_guards
+  assert_contains "$(cat "$LOGS/install_guards.log")" "DEPLOYMENT_ENV=staging"
+  assert_no_guard_install
+  cp "$T/maint.env" "$ENVS/maint.env"
+  install_guards >/dev/null || fail "install_guards refused its own cluster"
+  assert_contains "$(stub_log)" "bundle exec rails local_prod:synthetic:install_guards"
+}
+
 # -- maint.sh and smoke.sh: the settings Rails gets are the mirror's ------------
 
 run_maint() { env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/maint.sh" "$@"; }
@@ -352,7 +396,7 @@ test_commands_cannot_retarget_rails_after_the_probe() {
   assert_not_contains "$(stub_log)" "bundle exec"
   # What up.sh itself passes is allowed.
   with_env maint "$ENVS/maint.env" bundle exec rails rls:enforce BATCH_PAUSE=0 >/dev/null || fail "BATCH_PAUSE=0 refused"
-  with_env maint "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID=user_x LP_TENANT_ORIGIN_SUFFIX=.cornerstone.localhost:8443 \
+  with_env maint "$ENVS/maint.env" env LP_CLERK_JSON="$STATE/clerk.json" LP_TENANT_ORIGIN_SUFFIX=.cornerstone.localhost:8443 \
     bundle exec rails local_prod:synthetic:bootstrap >/dev/null || fail "bootstrap's settings refused"
   assert_contains "$(stub_log)" "bundle exec rails rls:enforce BATCH_PAUSE=0 db=127.0.0.1:55432/cornerstone_payroll"
 }
@@ -446,6 +490,326 @@ test_a_suspended_launcher_escalated_to_sigkill_leaves_no_descendants() {
   assert_nothing_launched
 }
 
+# -- ownership across the window between exec and the claim -------------------
+
+command_of() { ps -ww -o command= -p "$1" 2>/dev/null || true; }
+
+# Starts staff (a stub Puma that keeps running) under session-1, pauses its
+# dev-lifecycle claim (after validated_env.py exec'd it, before up.sh claimed
+# it) and SIGKILLs up.sh there. Sets SERVICE_PID: the unclaimed service.
+interrupt_before_the_claim() {
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  touch "$STUB_DIR/dev-lifecycle.pause"
+  DEV_LIFECYCLE_SESSION=session-1 bash -c \
+    'source "$1/up.sh"; set +e; PG_BIN="$2"; LAUNCH_WAIT=30; start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110' \
+    _ "$LP_SRC" "$TEST_DIR/stubs" >"$T/launch.out" 2>&1 &
+  local shell=$!
+  echo "$shell" >>"$T/pids"
+  for _ in {1..120}; do [[ -s "$STUB_DIR/dev-lifecycle.paused" ]] && break; sleep 0.25; done
+  [[ -s "$STUB_DIR/dev-lifecycle.paused" ]] || fail "start_rails never reached its claim: $(cat "$T/launch.out")"
+  cat "$STUB_DIR/dev-lifecycle.paused" >>"$T/pids"
+  kill -KILL "$shell" "$(cat "$STUB_DIR/dev-lifecycle.paused")"
+  rm -f "$STUB_DIR/dev-lifecycle.pause"
+  SERVICE_PID="$(cat "$RUN/staff.pid")"
+  echo "$SERVICE_PID" >>"$T/pids"
+  kill -0 "$SERVICE_PID" 2>/dev/null || fail "the service is not running"
+  [[ "$(service_pid staff)" == "$SERVICE_PID" ]] || fail "the service is not recognized as staff"
+  local record; record="$(cat "$RUN/staff.identity")"
+  assert_contains "$record" "claim=pending"
+  assert_contains "$record" "pid=$SERVICE_PID"
+  assert_contains "$record" "started=$(process_started "$SERVICE_PID")"
+  assert_not_contains "$(stub_log)" "dev-lifecycle claim"
+}
+
+# A session that began before the orphan (not in its baseline) claims it.
+test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_by_the_next_up_sh() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  interrupt_before_the_claim
+  # What the next up.sh runs before anything else starts.
+  DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
+  assert_contains "$(stub_log)" "dev-lifecycle claim --session session-2 --reason local-prod staff process $SERVICE_PID"
+  assert_not_contains "$(cat "$RUN/staff.identity")" "claim=pending"
+  kill -0 "$SERVICE_PID" 2>/dev/null || fail "reconciling stopped the service"
+}
+
+test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_and_released_by_down_sh() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  interrupt_before_the_claim
+  local out
+  out="$(DEV_LIFECYCLE_SESSION=session-2 LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" || fail "down.sh failed: $out"
+  assert_contains "$out" "claimed staff ($SERVICE_PID), left unclaimed by an interrupted start"
+  local claimed released
+  claimed="$(grep -n "dev-lifecycle claim --session session-2 --reason local-prod staff process $SERVICE_PID" "$STUB_LOG" | cut -d: -f1)"
+  released="$(grep -n "dev-lifecycle release --session session-2 process $SERVICE_PID" "$STUB_LOG" | cut -d: -f1)"
+  [[ -n "$claimed" && -n "$released" && "$claimed" -lt "$released" ]] || fail "expected a claim, then a release: $(stub_log)"
+  ! kill -0 "$SERVICE_PID" 2>/dev/null || fail "down.sh left the service running"
+  assert_no_file "$RUN/staff.identity"
+  assert_no_file "$RUN/staff.pid"
+}
+
+# A fresh session whose baseline holds the orphan may not claim it (the real
+# dev-lifecycle refuses borrowed processes): it is stopped and reported.
+test_a_service_left_unclaimed_in_a_new_sessions_baseline_is_stopped_not_claimed() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  interrupt_before_the_claim
+  dev-lifecycle begin --project "$LP_SRC"
+  local out
+  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
+  assert_contains "$out" "stopped staff ($SERVICE_PID): an interrupted start left it unclaimed, and it predates this lifecycle session"
+  assert_not_contains "$out" "claimed staff"
+  ! kill -0 "$SERVICE_PID" 2>/dev/null || fail "the borrowed service is still running"
+  assert_no_file "$RUN/staff.identity"
+  assert_no_file "$RUN/staff.pid"
+  # The stub refuses any baseline process with the real helper's words.
+  assert_contains "$(dev-lifecycle claim --session session-2 --reason x process "$PPID" 2>&1)" "it existed in the session baseline"
+}
+
+test_a_claimed_service_keeps_its_pid_and_start_time_record() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  DEV_LIFECYCLE_SESSION=session-1 start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110 >/dev/null 2>&1 ||
+    fail "start_rails failed: $(cat "$LOGS/staff.log")"
+  local pid; pid="$(cat "$RUN/staff.pid")"
+  echo "$pid" >>"$T/pids"
+  assert_contains "$(stub_log)" "dev-lifecycle claim --session session-1 --reason local-prod staff process $pid"
+  [[ "$(grep -E '^(pid|started)=' "$RUN/staff.identity")" == "pid=$pid"$'\n'"started=$(process_started "$pid")" ]] ||
+    fail "unexpected record: $(cat "$RUN/staff.identity")"
+  assert_contains "$(cat "$RUN/staff.identity")" "by=$$"
+  assert_not_contains "$(cat "$RUN/staff.identity")" "claim=pending"
+}
+
+# -- retitles keep the identity ----------------------------------------------
+
+# Waits for the stub service $1 to take the command line $2 (same pid, same start).
+retitle() {
+  local started; started="$(process_started "$1")"
+  echo "$2" >"$STUB_DIR/retitle.$1"
+  for _ in {1..40}; do [[ "$(command_of "$1")" == "$2"* ]] && break; sleep 0.1; done
+  [[ "$(command_of "$1")" == "$2"* ]] || fail "pid $1 did not retitle: $(command_of "$1")"
+  [[ "$(process_started "$1")" == "$started" ]] || fail "the retitle changed the start time"
+}
+
+# Puma retitles itself after up.sh recorded and claimed it.
+test_down_sh_stops_a_service_that_retitled_after_its_claim() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  DEV_LIFECYCLE_SESSION=session-1 start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110 >/dev/null 2>&1 ||
+    fail "start_rails failed: $(cat "$LOGS/staff.log")"
+  local pid out; pid="$(cat "$RUN/staff.pid")"
+  echo "$pid" >>"$T/pids"
+  retitle "$pid" "puma 7.1.0 (tcp://127.0.0.1:3110) [api]"
+  out="$(DEV_LIFECYCLE_SESSION=session-1 LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" || fail "down.sh failed: $out"
+  assert_contains "$out" "stopping staff ($pid)"
+  assert_contains "$out" "down."
+  ! kill -0 "$pid" 2>/dev/null || fail "down.sh reported success and left the retitled service ($pid) running"
+  assert_contains "$(stub_log)" "dev-lifecycle release --session session-1 process $pid"
+  assert_no_file "$RUN/staff.identity"
+}
+
+# Solid Queue's supervisor lists its children's pids in its title, which
+# changes whenever a child is replaced. The restart still stops that copy.
+test_a_restart_after_a_solid_queue_child_retitle_leaves_one_worker() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/worker.log" >"$STUB_DIR/serve"
+  DEV_LIFECYCLE_SESSION=session-1 start_rails worker "" bundle exec jobs >/dev/null 2>&1 || fail "start_rails failed: $(cat "$LOGS/worker.log")"
+  local first second; first="$(cat "$RUN/worker.pid")"
+  echo "$first" >>"$T/pids"
+  retitle "$first" "solid-queue-supervisor(1.3.1): supervising 4242, 4251"
+  DEV_LIFECYCLE_SESSION=session-1 start_rails worker "" bundle exec jobs >/dev/null 2>&1 || fail "the restart failed: $(tail -5 "$LOGS/worker.log")"
+  second="$(cat "$RUN/worker.pid")"
+  echo "$second" >>"$T/pids"
+  [[ "$second" != "$first" ]] || fail "the restart did not start a new worker"
+  ! kill -0 "$first" 2>/dev/null || fail "the restart left the first worker ($first) running beside $second"
+  kill -0 "$second" 2>/dev/null || fail "the new worker is not running"
+  assert_contains "$(stub_log)" "dev-lifecycle release --session session-1 process $first"
+}
+
+# -- no second copy -------------------------------------------------------------
+
+# Live stub services whose stdout is the service's log, by the lsof stub's records.
+live_writers() { lsof -a -d 1 -t "$LOGS/$1.log" | tr '\n' ' ' | sed 's/ $//'; }
+count_launches() { grep -c "bundle exec $1 " "$STUB_LOG" || true; }
+
+# A worker from another checkout of this home (its own api directory, this
+# home's worker log), with no record. Neither the pid file nor the log lets a
+# second worker start, and down.sh fails naming it.
+test_a_worker_from_another_checkout_without_a_record_blocks_a_second_copy() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  mkdir -p "$T/other/api" "$RUN"
+  (cd "$T/other/api" && exec -a "solid-queue-supervisor(1.3.1): supervising 101, 102" sleep 600) >>"$LOGS/worker.log" 2>&1 </dev/null &
+  local other=$! out
+  echo "$other" >>"$T/pids"
+  echo "$T/other/api" >"$STUB_DIR/cwd.$other"
+  echo "$LOGS/worker.log" >"$STUB_DIR/stdout.$other"
+  echo "$other" >"$RUN/worker.pid"
+  echo "$LOGS/worker.log" >"$STUB_DIR/serve"
+  expect_refusal "pid $other holds worker's pid file or writes its log" start_rails worker "" bundle exec jobs
+  [[ "$(cat "$RUN/worker.pid")" == "$other" ]] || fail "the pid file of a live worker was dropped"
+  # Without its pid file, its log still gives it away.
+  rm -f "$RUN/worker.pid"
+  expect_refusal "pid $other holds worker's pid file or writes its log" start_rails worker "" bundle exec jobs
+  [[ "$(count_launches jobs)" == 0 ]] || fail "a second worker was launched: $(stub_log)"
+  out="$(LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" && fail "down.sh reported success: $out"
+  assert_contains "$out" "not stopped, since no record vouches for them (check each and stop it by hand): worker (pid $other)"
+  kill -0 "$other" 2>/dev/null || fail "the other checkout's worker was signalled"
+}
+
+# lstart prints local time; the identity is read in UTC whatever TZ says.
+test_a_time_zone_change_keeps_the_identity() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  TZ=Pacific/Guam start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110 >/dev/null 2>&1 ||
+    fail "start_rails failed: $(cat "$LOGS/staff.log")"
+  local pid out; pid="$(cat "$RUN/staff.pid")"
+  echo "$pid" >>"$T/pids"
+  [[ "$(TZ=Pacific/Guam ps -o lstart= -p "$pid")" != "$(TZ=America/New_York ps -o lstart= -p "$pid")" ]] ||
+    fail "ps printed the same start time in two zones; the test proves nothing"
+  [[ "$(TZ=America/New_York service_pid staff)" == "$pid" ]] || fail "another time zone lost the identity"
+  out="$(TZ=Europe/Berlin LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" || fail "down.sh failed: $out"
+  assert_contains "$out" "stopping staff ($pid)"
+  ! kill -0 "$pid" 2>/dev/null || fail "down.sh left staff running"
+}
+
+# Two start_rails worker at once (each in an up.sh that keeps running): the
+# launch lock serializes them, and the second sees the first's worker.
+test_concurrent_starts_launch_exactly_one_worker() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/worker.log" >"$STUB_DIR/serve"
+  local n
+  for n in 1 2; do
+    bash -c 'source "$1/up.sh"; set +e; PG_BIN="$2"; start_rails worker "" bundle exec jobs; echo "exit=$?"; sleep 4' \
+      _ "$LP_SRC" "$TEST_DIR/stubs" >"$T/start.$n" 2>&1 &
+    echo $! >>"$T/pids"
+  done
+  wait
+  local writers; writers="$(live_writers worker)"
+  for n in $writers; do echo "$n" >>"$T/pids"; done
+  [[ "$writers" =~ ^[0-9]+$ ]] || fail "expected exactly one worker, got: [$writers] $(cat "$T/start.1" "$T/start.2")"
+  [[ "$(count_launches jobs)" == 1 ]] || fail "expected one launch: $(stub_log)"
+  assert_contains "$(cat "$T/start.1" "$T/start.2")" "was started by another up.sh"
+  [[ "$(cat "$RUN/worker.pid")" == "$writers" ]] || fail "the pid file does not name the one worker"
+}
+
+# The service ignores SIGTERM and, before SIGKILL, no longer has the recorded
+# identity (as when its pid is reused): nothing more is signalled, its pid
+# file and record stay, and no second copy starts.
+test_an_identity_change_after_sigterm_keeps_the_records_and_starts_no_copy() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  touch "$STUB_DIR/serve.ignore-term"
+  # Started by an earlier up.sh that has exited.
+  bash -c 'source "$1/up.sh"; PG_BIN="$2"; start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110' \
+    _ "$LP_SRC" "$TEST_DIR/stubs" >/dev/null 2>&1 || fail "start_rails failed: $(cat "$LOGS/staff.log")"
+  local pid; pid="$(cat "$RUN/staff.pid")"
+  # It ignores SIGTERM, so the runner's cleanup can't stop it.
+  trap 'kill -KILL '"$pid"' 2>/dev/null' EXIT
+  bash -c 'source "$1/up.sh"; set +e; PG_BIN="$2"; STOP_WAIT=3; start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110' \
+    _ "$LP_SRC" "$TEST_DIR/stubs" >"$T/restart.out" 2>&1 &
+  local restart=$!
+  echo "$restart" >>"$T/pids"
+  for _ in {1..40}; do [[ -f "$STUB_DIR/termed.$pid" ]] && break; sleep 0.25; done
+  [[ -f "$STUB_DIR/termed.$pid" ]] || fail "the restart never sent SIGTERM: $(cat "$T/restart.out")"
+  sed -i.bak 's/^started=.*/started=Thu Jan  1 00:00:00 2026/' "$RUN/staff.identity"
+  wait "$restart" && fail "the restart succeeded: $(cat "$T/restart.out")"
+  assert_contains "$(cat "$T/restart.out")" "staff ($pid) did not stop; not starting a second copy"
+  assert_not_contains "$(cat "$T/restart.out")" "SIGKILL"
+  kill -0 "$pid" 2>/dev/null || fail "the process was killed after its identity changed"
+  assert_file "$RUN/staff.identity"
+  [[ "$(cat "$RUN/staff.pid")" == "$pid" ]] || fail "the pid file was dropped"
+  [[ "$(count_launches puma)" == 1 ]] || fail "a second copy was launched: $(stub_log)"
+}
+
+# -- a decoy at the recorded pid is never signalled -----------------------------
+
+# A process that runs from the checkout's api directory with the staff log as
+# its stdout, under Puma's command line for :3110, at the pid the staff pid
+# file and record name, but whose start time differs from the record: a
+# reused pid. $1 adds a pending claim.
+plant_decoy() {
+  mkdir -p "$RUN"
+  (cd "$API_DIR" && exec -a "puma tcp://127.0.0.1:3110" sleep 600) >>"$LOGS/staff.log" 2>&1 </dev/null &
+  DECOY=$!
+  echo "$DECOY" >>"$T/pids"
+  (cd "$API_DIR" && pwd -P) >"$STUB_DIR/cwd.$DECOY"
+  echo "$LOGS/staff.log" >"$STUB_DIR/stdout.$DECOY"
+  for _ in {1..20}; do [[ "$(command_of "$DECOY")" == puma* ]] && break; sleep 0.05; done
+  runs_here staff "$DECOY" || fail "the decoy does not run from the checkout with the staff log"
+  echo "$DECOY" >"$RUN/staff.pid"
+  { [[ -z "${1:-}" ]] || echo "claim=pending"; printf 'pid=%s\nstarted=%s\n' "$DECOY" "Thu Jan  1 00:00:00 2026"; } >"$RUN/staff.identity"
+  rm -f "$RUN/staff.rejected"
+}
+
+assert_decoy_untouched() {
+  kill -0 "$DECOY" 2>/dev/null || fail "the decoy ($DECOY) was signalled"
+  assert_no_file "$RUN/staff.identity"
+  assert_contains "$(cat "$RUN/staff.rejected")" "recorded.pid=$DECOY"
+  assert_not_contains "$(stub_log)" "process $DECOY"
+}
+
+# down.sh never signals it, and fails rather than report a clean stop.
+test_down_sh_never_signals_a_decoy_and_does_not_report_success() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  plant_decoy
+  local out
+  out="$(DEV_LIFECYCLE_SESSION=session-2 LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" && fail "down.sh reported success: $out"
+  assert_contains "$out" "pid $DECOY, recorded for staff, now has another start time"
+  assert_contains "$out" "not stopped, since no record vouches for them (check each and stop it by hand): staff (pid $DECOY)"
+  assert_not_contains "$out" "stopping staff"
+  assert_not_contains "$out" "down."
+  assert_decoy_untouched
+  assert_file "$RUN/staff.pid"
+}
+
+# The restart neither signals it nor starts a second copy beside it.
+test_the_up_sh_restart_never_signals_a_decoy_or_starts_a_second_copy() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  plant_decoy
+  expect_refusal "pid $DECOY holds staff's pid file or writes its log ($LOGS/staff.log), and no record matches its start time; not starting a second copy" \
+    start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110
+  assert_decoy_untouched
+  assert_not_contains "$(stub_log)" "bundle exec puma"
+  [[ "$(cat "$RUN/staff.pid")" == "$DECOY" ]] || fail "the pid file changed"
+}
+
+test_a_pending_claim_on_a_decoy_is_neither_claimed_nor_stopped() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local out
+  plant_decoy pending
+  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
+  assert_contains "$out" "names no live process with its recorded start time"
+  assert_decoy_untouched
+  # Not even under a session whose baseline holds it (the stop path).
+  dev-lifecycle begin --project "$LP_SRC"
+  plant_decoy pending
+  DEV_LIFECYCLE_SESSION=session-3 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
+  assert_decoy_untouched
+}
+
 test_maint_and_smoke_refuse_path_overrides_in_audit_mode() {
   local script
   for script in maint.sh smoke.sh; do
@@ -520,6 +884,10 @@ test_validated_env_refuses_what_rails_would_resolve_differently() {
   expect_refusal "sets PATH, which only validated_env.py sets" run_profile maint NONE "PATH='/tmp/evil:/usr/bin'"
   expect_refusal "sets RBENV_VERSION, which only validated_env.py sets" run_profile maint NONE "RBENV_VERSION='2.7.0'"
   expect_refusal "sets RUBYOPT, which only validated_env.py sets" run_profile maint NONE "RUBYOPT='-r/tmp/evil'"
+  # rails_probe.rb writes the file LOCAL_PROD_PROBE_READY names; only a test's own launcher may set it.
+  expect_refusal "sets LOCAL_PROD_PROBE_READY, which only validated_env.py sets" run_profile maint NONE "LOCAL_PROD_PROBE_READY='$T/overwritten'"
+  expect_refusal "sets LOCAL_PROD_PROBE_PARENT, which only validated_env.py sets" run_profile maint NONE "LOCAL_PROD_PROBE_PARENT='1'"
+  assert_no_file "$T/overwritten"
   expect_refusal "sets APP_PROCESS_ROLE, which the staff profile must not have" run_profile staff NONE "APP_PROCESS_ROLE='employee_web'"
   assert_not_contains "$(stub_log)" "bundle exec"
 }
@@ -591,7 +959,8 @@ test_smoke_keeps_the_validated_target_when_staff_env_is_replaced() {
   env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/smoke.sh" >/dev/null 2>&1
   local runs
   runs="$(stub_log | grep -c "^bundle exec rails .* db=127.0.0.1:55432/cornerstone_payroll$" || true)"
-  [[ "$runs" == 2 ]] || fail "expected rls:status and readiness on the validated target: $(stub_log | grep '^bundle')"
+  # rls:status and readiness (staff.env), and the guard readback (maint.sh, maint.env).
+  [[ "$runs" == 3 ]] || fail "expected rls:status, guards and readiness on the validated target: $(stub_log | grep '^bundle')"
   assert_not_contains "$(stub_log)" "55433"
 }
 
@@ -723,12 +1092,259 @@ test_caddy_listeners_are_loopback_only() {
   expect_refusal "caddy listens on 100.94.1.2:8443 (UDP)" check_caddy_listeners
 }
 
-test_audit_mode_requires_clerk_stub_and_a_lifecycle_session() {
+test_audit_mode_enforces_mfa_and_a_lifecycle_session_in_either_clerk_mode() {
   unset LOCAL_PROD_RUBY_BIN
-  expect_refusal "audit mode requires LOCAL_PROD_CLERK_MODE=stub" \
-    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  expect_refusal "LOCAL_PROD_REQUIRE_MFA=false is refused" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s LOCAL_PROD_REQUIRE_MFA=false bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
   expect_refusal "audit mode requires DEV_LIFECYCLE_SESSION" \
     env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_CLERK_MODE=stub bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  # Real Clerk mode is allowed past here; the Clerk target guard decides.
+  env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC" ||
+    fail "real Clerk mode refused before the guard"
+  expect_refusal "CLERK_ENV_FILE is refused in audit mode" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" CLERK_ENV_FILE=/tmp/other.env bash -c 'source "$1/lib.sh"' _ "$LP_SRC"
+}
+
+# -- Clerk target guard, MFA and fixtures (M1.2) --------------------------------
+
+test_clerk_guard_python_suite() {
+  local out
+  out="$(python3 -I "$TEST_DIR/test_clerk_guard.py" 2>&1)" || fail "clerk_guard tests failed: $(tail -20 <<<"$out")"
+  assert_contains "$out" "OK"
+}
+
+test_stub_session_python_suite() {
+  local out
+  out="$(python3 -I "$TEST_DIR/test_stub_session.py" 2>&1)" || fail "stub_session tests failed: $(tail -20 <<<"$out")"
+  assert_contains "$out" "OK"
+}
+
+test_every_browser_and_journey_script_parses() {
+  local script
+  for script in "$LP_SRC"/*.mjs "$LP_SRC"/journeys/*.mjs "$TEST_DIR"/*.mjs; do
+    node --check "$script" 2>&1 || fail "node --check failed for ${script#"$LP_SRC/"}"
+  done
+}
+
+test_qa_browser_refuses_an_empty_pin_or_another_loaded_host() {
+  local out
+  out="$(node "$TEST_DIR/test_qa_browser.mjs" 2>&1)" || fail "qa_browser tests failed: $(tail -20 <<<"$out")"
+  assert_contains "$out" "qa_browser: all passed"
+}
+
+# The builds take the publishable key from the verified snapshot only, and
+# refuse one that doesn't decode to the verified host (before npm runs).
+test_the_builds_refuse_a_publishable_key_for_another_host_than_verified() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  CLERK_MODE=""
+  local verified=pinned-local-1.clerk.accounts.dev other=other-dev-2.clerk.accounts.dev
+  local pk_verified pk_other
+  pk_verified="pk_test_$(printf '%s$' "$verified" | base64 | tr -d '=')"
+  pk_other="pk_test_$(printf '%s$' "$other" | base64 | tr -d '=')"
+  CLERK_SNAPSHOT_ENV="$T/clerk-target.env" CLERK_SNAPSHOT_RECORD="$T/clerk-target.json"
+  printf '{"instance_id": "ins_pinnedlocal", "frontend_host": "%s", "secret_sha256": "x"}\n' "$verified" >"$CLERK_SNAPSHOT_RECORD"
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_other" >"$CLERK_SNAPSHOT_ENV"
+  # The keys file says the verified host; the build must not go back to it.
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" >"$T/keys.env"
+  CLERK_ENV_FILE="$T/keys.env"
+  expect_refusal "doesn't name the verified Clerk frontend host" build_web
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" >"$CLERK_SNAPSHOT_ENV"
+  [[ "$(snapshot_value VITE_CLERK_PUBLISHABLE_KEY)" == "$pk_verified" ]] || fail "the snapshot value did not read back"
+  check_publishable_host "$pk_verified" || fail "the verified host was refused"
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\nVITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" "$pk_other" >"$CLERK_SNAPSHOT_ENV"
+  expect_refusal "the Clerk snapshot has no VITE_CLERK_PUBLISHABLE_KEY" build_web
+}
+
+test_real_clerk_mode_refuses_an_unapproved_pin_before_anything_starts() {
+  # A copy of the scripts with an unapproved pin, so this holds after the
+  # operator fills in the checkout's real one.
+  mkdir -p "$T/lp"
+  cp "$LP_SRC"/*.sh "$LP_SRC"/*.py "$LP_SRC"/*.json "$LP_SRC"/fixtures.lock "$T/lp/"
+  printf '# operator setup pending\n' >"$T/lp/clerk-instance.pin"
+  export LOCAL_PROD_HOME="$HOME/.cplp/abcdef01"
+  # shellcheck disable=SC1091
+  source "$T/lp/up.sh"
+  set +e
+  CLERK_MODE=""
+  expect_refusal "operator-approved clerk-instance.pin" check_clerk_pin
+  [[ "$(stub_log)" == "" ]] || fail "something ran before the pin check: $(stub_log)"
+}
+
+test_shadow_phase_records_activation_as_skipped() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  CLERK_MODE="" PHASE=shadow activate_tenants >/dev/null
+  assert_contains "$(cat "$STATE/activation.json")" '"mode": "shadow"'
+  assert_not_contains "$(stub_log)" "node"
+}
+
+test_a_home_seeded_before_the_fixtures_is_refused_with_a_recovery_path() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  touch "$STATE/seeded"
+  expect_refusal "seeded before the managed identities and timekeeping fixtures; purge it with down.sh --purge" check_home_state
+  touch "$STATE/fixtures-applied"
+  check_home_state || fail "a home with its fixtures applied was refused"
+}
+
+test_real_mode_needs_playwrights_chromium_before_building() {
+  load_up "$HOME/.cplp/abcdef01"
+  CLERK_MODE=""
+  expect_refusal "npx playwright install chromium" check_chromium
+  mkdir -p "$HOME/Library/Caches/ms-playwright/chromium-1234"
+  check_chromium || fail "an installed Chromium was refused"
+  CLERK_MODE=stub
+  rm -rf "$HOME/Library/Caches/ms-playwright"
+  check_chromium || fail "stub mode needs no browser"
+}
+
+test_clerk_stub_keeps_a_legacy_staff_id() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  printf '{"instance_id": "ins_localprodstub", "staff_user_id": "user_stublegacy", "mode": "stub"}\n' >"$STATE/clerk.json"
+  configure_clerk >/dev/null
+  python3 -I - "$STATE/clerk.json" <<'PY' || fail "the legacy staff id was not kept"
+import json, sys
+clerk = json.load(open(sys.argv[1]))
+assert clerk["identities"]["payroll-admin"] == "user_stublegacy" == clerk["staff_user_id"], clerk
+PY
+}
+
+test_mfa_is_enforced_in_both_service_environments() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  PHASE=enforced write_process_envs
+  local file
+  for file in staff employee; do
+    assert_contains "$(cat "$ENVS/$file.env")" "REQUIRE_MFA='true'"
+    assert_contains "$(cat "$ENVS/$file.env")" "CLERK_MFA_ATTESTED_INSTANCE_ID='ins_localprodstub'"
+    assert_contains "$(cat "$ENVS/$file.env")" "CLERK_MFA_EVIDENCE_REF='stub mode: no Clerk instance (LOCAL_PROD_CLERK_MODE=stub)'"
+  done
+  # Real mode writes the pin's attestation, from clerk_guard.py mfa-env.
+  CLERK_MODE="" MFA_ENV="CLERK_MFA_ATTESTED_INSTANCE_ID='ins_pinned'
+CLERK_MFA_EVIDENCE_REF='/x/clerk-payroll-local-mfa-2026-12-16.png sha256:abc'"
+  printf "CLERK_SECRET_KEY='sk_test_x'\nCLERK_PUBLISHABLE_KEY='pk_test_x'\nCLERK_ISSUER='https://x.clerk.accounts.dev'\n" >"$T/snapshot.env"
+  # Rails' Clerk settings come from the verified snapshot, never the keys file.
+  printf "CLERK_SECRET_KEY='sk_test_unverified'\n" >"$T/keys.env"
+  CLERK_ENV_FILE="$T/keys.env" CLERK_SNAPSHOT_ENV="$T/snapshot.env" write_envs
+  assert_contains "$(cat "$ENVS/common.env")" "CLERK_SECRET_KEY='sk_test_x'"
+  assert_not_contains "$(cat "$ENVS/common.env")" "sk_test_unverified"
+  assert_contains "$(cat "$ENVS/common.env")" "CLERK_MFA_ATTESTED_INSTANCE_ID='ins_pinned'"
+  assert_not_contains "$(cat "$ENVS/common.env")" "ins_localprodstub"
+  validate_db_settings "common.env" "common=$ENVS/common.env" >/dev/null || fail "the MFA settings broke the env grammar"
+}
+
+test_clerk_stub_binds_every_identity_and_keeps_its_ids() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  configure_clerk >/dev/null
+  local first
+  first="$(cat "$STATE/clerk.json")"
+  python3 -I - "$STATE/clerk.json" "$LP_SRC/fixtures.json" <<'PY' || fail "the stub did not bind every identity"
+import json, sys
+clerk, fixtures = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+keys = {identity["key"] for identity in fixtures["identities"]}
+assert set(clerk["identities"]) == keys, clerk
+assert all(value.startswith("user_stub") for value in clerk["identities"].values())
+assert clerk["staff_user_id"] == clerk["identities"]["payroll-admin"]
+PY
+  configure_clerk >/dev/null
+  [[ "$(cat "$STATE/clerk.json")" == "$first" ]] || fail "a rerun changed the stub's user ids"
+}
+
+test_kiosk_pins_go_to_keychain_and_reach_bootstrap_on_stdin_only() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  configure_clerk >/dev/null
+  bootstrap_data >/dev/null || fail "bootstrap_data failed: $(cat "$LOGS/bootstrap.log")"
+  local stored pin
+  stored="$(cat "$STUB_DIR/security.stdin")"
+  assert_contains "$stored" "add-generic-password -U -a cornerstone-local-prod -s cornerstone-local-kiosk-pin-employee-02 -w "
+  pin="$(sed -n 's/.* -w \([0-9]*\)$/\1/p' <<<"$stored")"
+  [[ "$pin" =~ ^[0-9]{6}$ ]] || fail "no 6-digit PIN was stored"
+  # Never on a command line or in a log.
+  assert_not_contains "$(stub_log)" "$pin"
+  assert_not_contains "$(cat "$LOGS/bootstrap.log")" "$pin"
+  assert_contains "$(stub_log)" "bundle exec rails local_prod:synthetic:bootstrap"
+  # Read back only through a pipe (qa_secrets.py refuses a terminal).
+  [[ "$(clean_env python3 -I "$LP_SRC/qa_secrets.py" kiosk-pin employee-02 | cat)" == "$pin" ]] || fail "the stored PIN did not read back"
+}
+
+# Stub mode signs its own session tokens: the home's key, its JWKS (all Caddy
+# serves for clerk-stub), the managed identity's stub id, a verified second
+# factor; a real-mode home is refused.
+test_stub_sessions_sign_tokens_the_homes_jwks_verifies() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  configure_clerk >/dev/null || fail "configure_clerk failed in stub mode"
+  local public="$STATE/clerk-stub/public" key="$STATE/clerk-stub/signing-key.pem" token
+  assert_file "$public/.well-known/jwks.json"
+  [[ "$(python3 -I -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$key")" == 0o600 ]] ||
+    fail "the stub signing key is not mode 600"
+  token="$(python3 -I "$LP_SRC/stub_session.py" token "$STATE" qa-admin "$STAFF_ORIGIN")" || fail "no token"
+  openssl rsa -in "$key" -pubout -out "$T/public.pem" 2>/dev/null
+  python3 -I - "$token" "$public/.well-known/jwks.json" "$STATE/clerk.json" "$T/public.pem" "$STAFF_ORIGIN" <<'PY' || fail "the stub token does not verify"
+import base64, json, subprocess, sys, tempfile
+token, jwks, clerk, public, azp = sys.argv[1:6]
+pad = lambda part: base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+head, body, signature = token.split(".")
+header, claims = json.loads(pad(head)), json.loads(pad(body))
+key = json.load(open(jwks))["keys"][0]
+assert header == {"alg": "RS256", "kid": key["kid"], "typ": "JWT"}, header
+assert claims["iss"] == "https://local-prod-stub.clerk.accounts.dev" and claims["azp"] == azp
+assert claims["sub"] == json.load(open(clerk))["identities"]["qa-admin"]
+assert claims["two_factor_enabled"] is True and claims["fva"] == [0, 0] and claims["nbf"] < claims["iat"] < claims["exp"]
+modulus = subprocess.run(["openssl", "rsa", "-pubin", "-in", public, "-noout", "-modulus"], capture_output=True, text=True).stdout
+assert pad(key["n"]) == bytes.fromhex(modulus.strip().split("=", 1)[1])
+with tempfile.NamedTemporaryFile() as sig:
+    sig.write(pad(signature)); sig.flush()
+    subprocess.run(["openssl", "dgst", "-sha256", "-verify", public, "-signature", sig.name], input=f"{head}.{body}".encode(), check=True, capture_output=True)
+PY
+  python3 -I "$LP_SRC/caddyfile.py" "$STATE" "$ROOT_DOMAIN" "$HTTPS_PORT" "$STAFF_PORT" "$EMPLOYEE_PORT" "$CADDY_ADMIN" "$public" >"$T/Caddyfile"
+  assert_contains "$(cat "$T/Caddyfile")" "https://clerk-stub.$ROOT_DOMAIN:$HTTPS_PORT {"
+  assert_contains "$(cat "$T/Caddyfile")" "root * \"$public\""
+  assert_contains "$(cat "$ENVS/common.env")" "CLERK_API_BASE='https://clerk-stub.$ROOT_DOMAIN:$HTTPS_PORT'"
+  echo real >"$STATE/clerk-mode"
+  expect_refusal "is not a Clerk stub-mode home" python3 -I "$LP_SRC/stub_session.py" token "$STATE" qa-admin "$STAFF_ORIGIN"
+}
+
+# Nothing mints a stub token unless the home's own generated settings say
+# DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub (the API accepts them only
+# under both; spec/services/clerk_token_verifier_stub_containment_spec.rb).
+test_stub_sessions_refuse_to_mint_outside_local_stub_settings() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  configure_clerk >/dev/null || fail "configure_clerk failed in stub mode"
+  local mint=(python3 -I "$LP_SRC/stub_session.py" token "$STATE" qa-admin "$STAFF_ORIGIN") deployment
+  "${mint[@]}" >/dev/null || fail "a local stub-mode home refused to mint"
+  cp "$ENVS/common.env" "$T/common.env"
+  for deployment in production staging development test; do
+    sed "s/^DEPLOYMENT_ENV='local'/DEPLOYMENT_ENV='$deployment'/" "$T/common.env" >"$ENVS/common.env"
+    expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" "${mint[@]}"
+  done
+  grep -v '^LOCAL_CLERK_MODE=' "$T/common.env" >"$ENVS/common.env"
+  expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" "${mint[@]}"
+  cp "$T/common.env" "$ENVS/common.env"
+  # A stub token goes only to the mirror, over TLS.
+  local url
+  for url in "http://api.cornerstone.localhost:8443/up" "https://api.clerk.com/v1/users" "https://cornerstone.localhost.evil.test/up"; do
+    expect_refusal "refusing to send a stub token" python3 -I "$LP_SRC/stub_session.py" request "$STATE" qa-admin "$STAFF_ORIGIN" GET "$url"
+  done
+  rm "$ENVS/common.env"
+  expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" "${mint[@]}"
+  expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" python3 -I "$LP_SRC/stub_session.py" keys "$STATE"
+}
+
+# Stub mode activates Kitchen through the staff API with a stub token, never
+# a browser; with nothing answering, up.sh stops.
+test_stub_mode_activates_through_the_staff_api_not_a_browser() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  configure_clerk >/dev/null
+  expect_refusal "activate_tenants failed" activate_tenants
+  assert_not_contains "$(stub_log)" "node"
 }
 
 test_symlinked_data_directory_is_refused_before_initdb_or_pg_ctl() {
@@ -788,6 +1404,30 @@ test_audit_start_reset_abort() {
   assert_no_file "$current"
   local verb
   for verb in checkpoint finish verify; do expect_refusal "not implemented (M1.4)" "$AUDIT" "$verb"; done
+}
+
+test_audit_passes_its_clerk_mode_through_and_reset_keeps_it() {
+  fake_repo
+  unset LOCAL_PROD_CLERK_MODE
+  "$AUDIT" start >/dev/null 2>&1 || fail "a real-mode start failed: $("$AUDIT" start 2>&1)"
+  assert_contains "$(cat "$FAKE_UP_LOG")" "clerk= fd9=closed"
+  assert_contains "$(cat "$HOME/.cplp/current.json")" '"clerk_mode": "real"'
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  assert_contains "$(cat "$home/run.json")" '"clerk_mode": "real"'
+  expect_refusal "uses Clerk mode real" env LOCAL_PROD_CLERK_MODE=stub "$AUDIT" reset
+  assert_file "$home"
+  "$AUDIT" abort >/dev/null 2>&1 || fail "abort failed"
+}
+
+test_audit_reset_refuses_mfa_off_before_purging() {
+  fake_repo
+  "$AUDIT" start >/dev/null 2>&1 || fail "start failed"
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  expect_refusal "LOCAL_PROD_REQUIRE_MFA=false is refused" env LOCAL_PROD_REQUIRE_MFA=false "$AUDIT" reset
+  assert_file "$home"
+  "$AUDIT" abort >/dev/null 2>&1 || fail "abort failed"
 }
 
 test_audit_start_purges_a_failed_build() {

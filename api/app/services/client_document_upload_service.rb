@@ -43,6 +43,9 @@ class ClientDocumentUploadService
     if (saved = saved_upload(fingerprint, files.size))
       return Result.new(documents: saved, uploaded_keys: [], document_requirement: nil, replayed: true)
     end
+    # After the retry check: a retry of a saved upload gets its result back
+    # even if the setting has been turned off since.
+    refuse_private_sharing!
     ensure_attachable_requirement!(document_requirement)
 
     uploaded_keys = []
@@ -241,8 +244,19 @@ class ClientDocumentUploadService
     ActiveModel::Type::Boolean.new.cast(@params[:for_message]) == true
   end
 
+  # Staff must ask for a private category to be shared; everything else is
+  # shared unless they say not to. A client's own upload keeps the flag on, and
+  # ClientDocumentAccess decides which of their colleagues may see it.
   def visible_to_client?
-    ActiveModel::Type::Boolean.new.cast(@params.fetch(:visible_to_client, true))
+    default = !(shared_by_staff? && ClientDocumentAccess::PRIVATE_CATEGORIES.include?(@params[:category].to_s))
+    ActiveModel::Type::Boolean.new.cast(@params.fetch(:visible_to_client, default)) == true
+  end
+
+  def refuse_private_sharing!
+    return unless shared_by_staff? && visible_to_client?
+
+    reason = ClientDocumentAccess.new(company: Company.find(@company_id)).private_reason(@params[:category].to_s)
+    raise ArgumentError, "#{reason} Upload it without sharing it with the client." if reason
   end
 
   def shared_by_staff?

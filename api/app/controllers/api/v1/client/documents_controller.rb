@@ -16,8 +16,7 @@ module Api
         before_action :set_owned_document, only: [ :destroy ]
 
         def index
-          documents = ClientDocument.where(company_id: current_company_id)
-                                    .client_visible
+          documents = document_access.scope
                                     .includes(:employee, :uploaded_by, payroll_submission_documents: { submission: :period })
                                     .recent_first
 
@@ -154,19 +153,19 @@ module Api
           response.set_header("X-Content-Type-Options", "nosniff")
         end
 
+        def document_access
+          @document_access ||= ClientDocumentAccess.new(company: current_company, user: current_user)
+        end
+
         def set_document
-          @document = ClientDocument.client_visible.find_by(id: params[:id], company_id: current_company_id)
+          @document = document_access.scope.find_by(id: params[:id])
           return if @document
 
           render json: { error: "Document not found" }, status: :not_found
         end
 
         def set_owned_document
-          @document = ClientDocument.client_visible.find_by(
-            id: params[:id],
-            company_id: current_company_id,
-            uploaded_by_id: current_user.id
-          )
+          @document = document_access.scope.find_by(id: params[:id], uploaded_by_id: current_user.id)
           return if @document
 
           render json: { error: "Document not found" }, status: :not_found

@@ -13,6 +13,7 @@ function auth(overrides: Partial<EmployeeAuthValue> = {}): EmployeeAuthValue {
     getToken: async () => 'tok',
     signOut: async () => undefined,
     SignInForm: () => null,
+    beginPhoneSignIn: async () => ({ verify: async () => null, resend: async () => null }),
     SignUpForm: () => null,
     stepUp: (attempt) => attempt(),
     openAccountSettings: () => undefined,

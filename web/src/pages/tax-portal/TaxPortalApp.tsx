@@ -102,7 +102,13 @@ export default function TaxPortalApp({ host }: { host: TaxPortalHost }): ReactEl
     return import.meta.env.DEV ? session(developmentAuth) : <TaxPortalUnavailable firmName={firm.name} reason="Sign-in isn’t set up for this portal yet. Contact your tax preparer." />;
   }
   return (
-    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={{ reverification: reverificationCopy }}>
+    <ClerkProvider
+      publishableKey={clerkPubKey}
+      ui={clerkUi}
+      localization={{ reverification: reverificationCopy }}
+      // A phone added under Profile would become a text-code sign-in (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+      appearance={{ elements: { profileSection__phoneNumbers: { display: 'none' } } }}
+    >
       <ClerkPortalAuth>{session}</ClerkPortalAuth>
     </ClerkProvider>
   );

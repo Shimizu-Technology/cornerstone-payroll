@@ -19,6 +19,7 @@ class EmployeeClassificationTransitionService
     Employee.transaction do
       employee.company.lock!
       employee.lock!
+      raise Error, EmployeeStatusTransitionService::ENGAGE_FIRST if employee.w9_intake_pending?
       validate_transition!
 
       new_employee = Employee.new(new_employee_attributes.merge(initial_compensation_source: "classification_transition", initial_compensation_actor: actor))
@@ -36,6 +37,7 @@ class EmployeeClassificationTransitionService
       )
       # The old record's link becomes former; the new record gets a new invite.
       EmployeeLinks::Retire.terminated!(employee, termination_date: employee.termination_date, actor: actor)
+      W9Routes.close_others!(employee: employee, reason: "reclassified", actor: actor) if employee.contractor?
 
       audit_metadata = {
         previous_employee_id: employee.id,

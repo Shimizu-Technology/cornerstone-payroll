@@ -1,0 +1,51 @@
+# BUILD_PLAN.md §6.3, CALCULATION_DESIGN.md §11.7.4. Synthetic data and synthetic WD numbers and rates;
+# workweek Sunday to Saturday, Pacific/Guam. One worker on two covered projects with different overtime
+# settings, 48 hours, and a same-day split on the day the week passes 40, ordered by sequence_in_day.
+employee: { pay_rate: "18.00" }
+projects:
+  - code: PROJ-A
+    settings: { weighted_ot_floor_mode: per_classification_wd_floor, excess_cash_fringe_ot_treatment: include_full_cash_rate }
+    layers:
+      - regime: federal_dbra
+        effective_on: "2026-01-01"
+        wds:
+          - number: SYN-A-2026
+            modification: "0"
+            effective_on: "2026-01-01"
+            rates:
+              - { classification: OPER, basic: "30.00", fringe: "5.00" }
+  - code: PROJ-B
+    settings: { weighted_ot_floor_mode: weekly_weighted_only, excess_cash_fringe_ot_treatment: exclude_up_to_wd_fringe }
+    layers:
+      - regime: federal_dbra
+        effective_on: "2026-01-01"
+        wds:
+          - number: SYN-B-2026
+            modification: "0"
+            effective_on: "2026-01-01"
+            rates:
+              - { classification: CARP, basic: "17.48", fringe: "1.25" }
+classifications:
+  - { code: OPER, name: "Operator: Backhoe/Excavator/Trackhoe" }
+  - { code: CARP, name: "Carpenter (Form Work Only)" }
+runs:
+  - { key: A, start_date: "2026-06-07", end_date: "2026-06-13", pay_date: "2026-06-19" }
+  # The same week shape with Saturday's two lines in the other order.
+  - { key: B, start_date: "2026-06-14", end_date: "2026-06-20", pay_date: "2026-06-26" }
+entries:
+  - { run: A, date: "2026-06-08", hours: "8", project: PROJ-A, classification: OPER }
+  - { run: A, date: "2026-06-09", hours: "8", project: PROJ-B, classification: CARP }
+  - { run: A, date: "2026-06-10", hours: "8", project: PROJ-A, classification: OPER }
+  - { run: A, date: "2026-06-11", hours: "8", project: PROJ-B, classification: CARP }
+  - { run: A, date: "2026-06-12", hours: "2", project: PROJ-B, classification: CARP, sequence: 1 }
+  - { run: A, date: "2026-06-12", hours: "2", project: PROJ-A, classification: OPER, sequence: 2 }
+  - { run: A, date: "2026-06-13", hours: "6", project: PROJ-B, classification: CARP, sequence: 1 }
+  - { run: A, date: "2026-06-13", hours: "6", project: PROJ-A, classification: OPER, sequence: 2 }
+  - { run: B, date: "2026-06-15", hours: "8", project: PROJ-A, classification: OPER }
+  - { run: B, date: "2026-06-16", hours: "8", project: PROJ-B, classification: CARP }
+  - { run: B, date: "2026-06-17", hours: "8", project: PROJ-A, classification: OPER }
+  - { run: B, date: "2026-06-18", hours: "8", project: PROJ-B, classification: CARP }
+  - { run: B, date: "2026-06-19", hours: "2", project: PROJ-B, classification: CARP, sequence: 1 }
+  - { run: B, date: "2026-06-19", hours: "2", project: PROJ-A, classification: OPER, sequence: 2 }
+  - { run: B, date: "2026-06-20", hours: "6", project: PROJ-A, classification: OPER, sequence: 1 }
+  - { run: B, date: "2026-06-20", hours: "6", project: PROJ-B, classification: CARP, sequence: 2 }

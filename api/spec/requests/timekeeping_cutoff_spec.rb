@@ -236,6 +236,37 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
     end
 
     it "is dark for demo companies without the switch and for real companies" do
+      post "/api/v1/admin/timekeeping_assignments/review_groups",
+        params: { name: "Main Team", code: "MAIN" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      group_id = response.parsed_body.dig("review_group", "id")
+      [ manager, supervisor ].each do |reviewer|
+        post "/api/v1/admin/timekeeping_assignments/review_groups/#{group_id}/reviewers",
+          params: { user_id: reviewer.id }.to_json, headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      CompanyAssignment.create!(user: manager, company: dark_demo, granted_by: org_admin)
+      post "/api/v1/admin/timekeeping_assignments/review_groups",
+        params: { name: "Dark Team", code: "DARK" }.to_json, headers: staff_headers(org_admin, target: dark_demo)
+      expect(response).to have_http_status(:created), response.body
+      dark_group_id = response.parsed_body.dig("review_group", "id")
+      post "/api/v1/admin/timekeeping_assignments/review_groups/#{dark_group_id}/reviewers",
+        params: { user_id: manager.id }.to_json, headers: staff_headers(org_admin, target: dark_demo)
+      expect(response).to have_http_status(:created), response.body
+
+      get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["cutoff_controls_enabled"]).to be(true)
+
+      get "/api/v1/supervisor/timekeeping_reviews", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["cutoff_controls_enabled"]).to be(true)
+
+      get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager, target: dark_demo)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["cutoff_controls_enabled"]).to be(false)
+
       get "/api/v1/admin/timekeeping_cutoff", headers: staff_headers(org_admin, target: dark_demo)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("module_switched_off")

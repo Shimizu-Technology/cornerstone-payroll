@@ -42,16 +42,18 @@ module RecentVerification
 
   def require_recent_verification!
     return head :unauthorized unless @current_user
-    return if MfaPolicy.recently_step_up_verified?(@clerk_token_payload)
+    return if MfaPolicy.recently_step_up_verified?(@clerk_token_payload, user: @current_user)
 
     # With MFA on, Clerk would accept a fresh password for an unenrolled user
     # and retry, and this check would refuse it again. Send them to
-    # enrollment instead. With MFA off nobody needs to enroll.
-    if MfaPolicy.enabled? && !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+    # enrollment instead. With MFA off nobody needs to enroll, except a phone
+    # sign-in login, which always needs a second factor.
+    second_factor = MfaPolicy.enabled? || MfaPolicy.phone_login?(@current_user)
+    if second_factor && !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
       return render_enrollment_required
     end
 
-    render_reverification_required(level: MfaPolicy.step_up_level)
+    render_reverification_required(level: MfaPolicy.step_up_level(user: @current_user))
   end
 
   # Clerk's reverification 403, which its client turns into a prompt for the

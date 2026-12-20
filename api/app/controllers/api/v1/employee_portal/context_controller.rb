@@ -33,7 +33,9 @@ module Api
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
             status: employee_access_context.status,
             former_access_until: former_access_date&.iso8601,
-            next_payday: next_payday&.iso8601,
+            next_payday: next_payday&.pay_date&.iso8601,
+            # True while the date comes from the pay schedule and no pay period exists yet.
+            next_payday_expected: next_payday&.expected == true,
             # How paper W-2s reach employees: "mailed", "handed_out", or nil when not set (M4-5).
             w2_delivery: employee_access_context.company.w2_delivery,
             demo: employee_access_context.company.demo?,
@@ -83,7 +85,8 @@ module Api
         end
 
         # Clock rules, hours alerts and category switches (p3.02, #875) are
-        # demo-only, like leave requests. Never offered in a support view.
+        # open for demo companies and real companies with
+        # timekeeping.clock_rules on. Never offered in a support view.
         def clock_rules_open?
           return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
 
@@ -113,9 +116,12 @@ module Api
           employee_access_context.former_access_until.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date
         end
 
-        # The settled next regular payday (EmployeeProfiles::NextPayday, §8a).
+        # The settled next regular payday, or the one the confirmed pay
+        # schedule expects (EmployeeProfiles::NextPayday, §8a).
         def next_payday
-          EmployeeProfiles::NextPayday.period(employee_access_context)&.pay_date
+          return @next_payday if defined?(@next_payday)
+
+          @next_payday = EmployeeProfiles::NextPayday.for(employee_access_context)
         end
       end
     end

@@ -618,7 +618,7 @@ module Api
             name: company.name,
             active: company.active,
             active_employees: active_employee_counts&.fetch(company.id, 0) || company.employees.active.count,
-            total_employees: total_employee_counts&.fetch(company.id, 0) || company.employees.count,
+            total_employees: total_employee_counts&.fetch(company.id, 0) || company.employees.not_w9_intake.count,
             pay_frequency: company.pay_frequency,
             historical_payroll_enabled: company.historical_payroll_enabled,
             client_capabilities: StaffRolePolicy.capabilities_for(current_user, company: company),
@@ -710,7 +710,7 @@ module Api
         def employee_counts_by_company(company_ids, active_only: false)
           return {} if company_ids.empty?
 
-          scope = Employee.where(company_id: company_ids)
+          scope = Employee.where(company_id: company_ids).not_w9_intake
           scope = scope.active if active_only
           scope.group(:company_id).count
         end

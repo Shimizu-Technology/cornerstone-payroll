@@ -239,6 +239,68 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
     end
   end
 
+  describe "who entered a typed-in shift" do
+    def provenance(shift)
+      [ shift["entry_source"], shift["punches"].map { |punch| [ punch["punch_type"], punch["capture_channel"], punch["entered_by"] ] } ]
+    end
+
+    def log_work!(user, link, body)
+      json_post("/api/v1/employee/clock/recoveries", { action_key: "log-#{SecureRandom.hex(6)}" }.merge(body), worker_headers(user, link))
+      expect(response.status).to be_in([ 200, 201 ]), response.body
+      response.parsed_body.dig("shift", "id")
+    end
+
+    it "tells a worker's own entry from a manager's by the entry channel, even when the same person makes both" do
+      set_up_groups!
+      ana_user, ana_link = make_worker(ana, "user_p209_ana")
+      rae_link = TenantScope.with_company(demo_company.id) { EmployeeAccountLink.find_by!(company_id: demo_company.id, employee_id: rae.id) }
+      travel_to(guam.local(2026, 12, 7, 18, 0, 0))
+
+      logged = log_work!(ana_user, ana_link, recovery_kind: "completed_work", reason: "", clocked_in_at: iso(7, 8), clocked_out_at: iso(7, 11))
+      recovered = log_work!(ana_user, ana_link, recovery_kind: "outage_shift", recovery_source: "outage", reason: "Phone had no signal",
+        clocked_in_at: iso(7, 12), clocked_out_at: iso(7, 14))
+      # Rita is a manager and an employee (Rae): her own logged work is a worker entry,
+      # and the shift she records for Ana is a manager entry.
+      own = log_work!(reviewer, rae_link, recovery_kind: "completed_work", reason: "", clocked_in_at: iso(7, 8), clocked_out_at: iso(7, 11))
+      staff = staff_entry!(ana, 7, 15, 17)
+
+      rows = review_index(user: org_admin)["shifts"].index_by { |row| row["id"] }
+      worker_entry = [ "manual_recovery", [ [ "clock_in", "manual_recovery", "worker" ], [ "clock_out", "manual_recovery", "worker" ] ] ]
+      [ logged, recovered, own ].each { |id| expect(provenance(rows.fetch(id))).to eq(worker_entry) }
+      expect(provenance(rows.fetch(staff))).to eq(
+        [ "manual_recovery", [ [ "clock_in", "manual_recovery", "staff" ], [ "clock_out", "manual_recovery", "staff" ] ] ]
+      )
+
+      history = shift_detail(logged)["shift"]["history"].map { |event| [ event["kind"], event["channel"], event["summary"] ] }
+      expect(history).to contain_exactly(
+        [ "clock_in", "worker", "Worker-entered clock-in" ], [ "clock_out", "worker", "Worker-entered clock-out" ],
+        [ "recovery", "worker", "Logged completed work" ]
+      )
+      staff_history = shift_detail(staff)["shift"]["history"]
+      expect(staff_history.map { |event| event["channel"] }.uniq).to eq([ "staff_assisted" ])
+    end
+
+    it "keeps a live phone clock-in as a phone shift when the worker enters the missed clock-out later" do
+      set_up_groups!
+      ana_user, ana_link = make_worker(ana, "user_p209_ana")
+      json_post("/api/v1/employee/clock/in", { action_key: "ana-live-in" }, worker_headers(ana_user, ana_link))
+      expect(response).to have_http_status(:created), response.body
+      shift_id = response.parsed_body.dig("shift", "id")
+      travel_to(guam.local(2026, 12, 7, 18, 0, 0))
+      log_work!(ana_user, ana_link, recovery_kind: "missed_clock_out", recovery_source: "missed_punch", reason: "Forgot to clock out",
+        shift_id: shift_id, clocked_out_at: iso(7, 16))
+
+      shift = shift_detail(shift_id)["shift"]
+      expect(provenance(shift)).to eq(
+        [ "phone", [ [ "clock_in", "phone", nil ], [ "clock_out", "manual_recovery", "worker" ] ] ]
+      )
+      expect(shift["punches"].last["worker_entered_at"]).to eq(iso(7, 18))
+      expect(shift["history"].map { |event| [ event["kind"], event["channel"], event["summary"] ] }).to include(
+        [ "clock_in", "phone", "Clock-in" ], [ "clock_out", "worker", "Worker-entered clock-out (recorded at 6:00 PM)" ]
+      )
+    end
+  end
+
   describe "stuck time" do
     it "shows a stuck shift, closes it after 12 hours into pending review as the system, and refuses the late clock-out" do
       set_up_groups!
@@ -309,26 +371,40 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("invalid_reason")
 
-      bulk(items, "Matches the posted schedule", key: "bulk-week-49")
+      # All or nothing: one stale, one out-of-group and one self-review row save none of the five.
+      bulk(items, "Matches the posted schedule", key: "bulk-week-49-all")
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "bulk_review_refused", "requested" => 5, "saved" => 0)
+      refused = response.parsed_body["refused"].to_h { |row| [ row["shift_id"], row["code"] ] }
+      expect(refused).to eq(second => "stale_review_revision", bens => "review_group_unauthorized", raes => "self_review_forbidden")
+      # The refusal says, in plain words, what changed and who changed it (row 13).
+      stale_message = response.parsed_body["refused"].find { |row| row["shift_id"] == second }["message"]
+      expect(stale_message).to start_with("This shift changed after you opened it: #{org_admin.name} edited its times at ")
+      expect(stale_message).to end_with("Refresh the list to see the latest before saving.")
+      expect(stale_message).not_to include("evidence")
+      TenantScope.with_company(demo_company.id) do
+        expect(TimekeepingShiftReviewDecision.where(company_id: demo_company.id, shift_id: [ first, third ])).to be_empty
+      end
+
+      eligible = [ items[0], items[2] ]
+      bulk(eligible, "Matches the posted schedule", key: "bulk-week-49")
       expect(response).to have_http_status(:ok), response.body
       body = response.parsed_body
-      expect(body["summary"]).to eq({ "requested" => 5, "saved" => 2, "replayed" => 0, "refused" => 3 }), body["results"].to_json
+      expect(body["summary"]).to eq({ "requested" => 2, "saved" => 2, "replayed" => 0, "refused" => 0 }), body["results"].to_json
       outcomes = body["results"].to_h { |row| [ row["shift_id"], row ] }
       expect(outcomes[first]).to include("outcome" => "saved", "review_status" => "approved", "decision_number" => 1)
       expect(outcomes[third]).to include("outcome" => "saved")
-      expect(outcomes[second]).to include("outcome" => "refused", "code" => "stale_review_revision")
-      expect(outcomes[second]["details"]).to include("current_correction_revision" => 1, "expected_correction_revision" => 0)
-      expect(outcomes[bens]).to include("outcome" => "refused", "code" => "review_group_unauthorized")
-      expect(outcomes[raes]).to include("outcome" => "refused", "code" => "self_review_forbidden")
 
-      bulk(items, "Matches the posted schedule", key: "bulk-week-49")
-      expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 2, "refused" => 3)
+      bulk(eligible, "Matches the posted schedule", key: "bulk-week-49")
+      expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 2, "refused" => 0)
 
       # A single stale save is refused with what changed, never applied over the newer edit.
       decide(second, "approved", "Looks right", items[1].except(:shift_id))
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "stale_review_revision", "current_correction_revision" => 1,
-        "expected_revision_token" => items[1][:expected_revision_token])
+        "expected_revision_token" => items[1][:expected_revision_token], "change" => "times_edited",
+        "changed_by" => org_admin.name)
+      expect(Time.iso8601(response.parsed_body["changed_at"])).to be_within(5.minutes).of(Time.current)
       TenantScope.with_company(demo_company.id) do
         expect(TimekeepingShiftReviewDecision.where(company_id: demo_company.id, shift_id: second)).to be_empty
         decision = TimekeepingShiftReviewDecision.find_by!(company_id: demo_company.id, shift_id: first)
@@ -348,7 +424,7 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
         [ "Decision 2: needs correction (bulk)", "Wrong day, send back", "Rita Reviewer", "bulk_review" ]
       ])
 
-      bulk(Array.new(51) { |index| { shift_id: index + 1 } }, "Too many")
+      bulk(Array.new(101) { |index| { shift_id: index + 1 } }, "Too many")
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("invalid_bulk_items")
     end
@@ -406,7 +482,8 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       expect(response.parsed_body["code"]).to eq("period_lock_override_unauthorized")
 
       bulk([ bulk_item(locked_shift) ], "Bulk in a locked week")
-      expect(response.parsed_body["results"].sole).to include("outcome" => "refused", "code" => "period_locked")
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body["refused"].sole).to include("shift_id" => locked_shift.to_s, "code" => "period_locked")
 
       correct(locked_shift, iso(3, 9), iso(3, 15), "Timesheet showed 3pm", revision, user: org_admin)
       expect(response).to have_http_status(:conflict)

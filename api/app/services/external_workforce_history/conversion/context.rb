@@ -17,7 +17,7 @@ module ExternalWorkforceHistory
         "review_batch_item" => { parent: "time_entry", key: "time_entry_id" },
         "audit_log" => { parent: "leave_request", key: "auditable_id", where: { "auditable_type" => "LeaveRequest" } }
       }.freeze
-      LOCATION_SETTING_KEY = /\A(?:site|location)_/
+      LOCATION_SETTING_KEY = /\A(?:site|location|clock_in_location)_/
 
       attr_reader :company, :actor, :activation, :run, :snapshot, :now
 

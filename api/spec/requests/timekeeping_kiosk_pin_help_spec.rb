@@ -649,7 +649,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
         expect(response).to have_http_status(:ok), response.body
         expect(response.parsed_body).to include("identification_mode" => "pin_only", "locked_count" => 0)
         expect(response.parsed_body.fetch("kiosk_pauses")).to eq(
-          "company_paused" => false, "paused_device_count" => 1, "requires_manager" => false
+          "company_paused" => false, "paused_device_count" => 1, "requires_manager" => false, "manager_locked" => false
         )
         expect(json_text).not_to include("Front tablet")
       end
@@ -662,10 +662,23 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(response.parsed_body.fetch("kiosk_pauses")).to include("company_paused" => true, "requires_manager" => true)
     end
 
+    it "reports a manager's Lock all on its own, never as a wrong-PIN pause (AP-2)" do
+      pair_kiosk!
+      TenantScope.with_company(company.id) do
+        TimekeepingKioskLockEvent.create!(company_id: company.id, kind: "company_pause", scope: "company", trigger: "manager_lock",
+          requires_manager: true, actor_user_id: admin.id, reason: "Tablet is missing", occurred_at: Time.current)
+      end
+      get "/api/v1/admin/timekeeping_kiosk_pins", headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("kiosk_pauses")).to eq(
+        "company_paused" => false, "paused_device_count" => 0, "requires_manager" => false, "manager_locked" => true
+      )
+    end
+
     it "reports no pause when every time clock is open" do
       get "/api/v1/admin/timekeeping_kiosk_pins", headers: staff_headers
       expect(response.parsed_body.fetch("kiosk_pauses")).to eq(
-        "company_paused" => false, "paused_device_count" => 0, "requires_manager" => false
+        "company_paused" => false, "paused_device_count" => 0, "requires_manager" => false, "manager_locked" => false
       )
     end
 

@@ -60,6 +60,21 @@ class UpdateCompanyNextCheckNumberService
     end
   end
 
+  # The highest numeric identity among the client's issued and in-use check
+  # numbers and its retired ones (voided, reprinted or replaced). Renumbered
+  # history is left out on purpose. Check printing setup reads it too, so it
+  # can say a number is too low before asking to confirm it.
+  def self.highest_blocked_number(company)
+    payroll_items = PayrollItem.where(company_id: company.id)
+    [
+      CheckNumberIdentity.maximum_numeric(payroll_items, :check_number),
+      CheckNumberIdentity.maximum_numeric(NonEmployeeCheck.where(company_id: company.id), :check_number),
+      CheckNumberIdentity.maximum_numeric(CheckEvent.where(company_id: company.id, event_type: "voided"), :check_number),
+      CheckNumberIdentity.maximum_numeric(payroll_items, :reprint_of_check_number),
+      CheckNumberIdentity.maximum_numeric(payroll_items, :replaced_check_number)
+    ].compact.max
+  end
+
   private
 
   attr_reader :company, :raw_number, :raw_expected, :actor, :ip_address, :user_agent, :request_id
@@ -88,18 +103,8 @@ class UpdateCompanyNextCheckNumberService
     raise Error, "Next check number must be higher than the highest issued, used, or retired check number (#{floor}). Enter #{floor + 1} or higher."
   end
 
-  # The highest numeric identity among the client's issued and in-use check
-  # numbers and its retired ones (voided, reprinted or replaced). Renumbered
-  # history is left out on purpose.
   def highest_blocked_number
-    payroll_items = PayrollItem.where(company_id: company.id)
-    [
-      CheckNumberIdentity.maximum_numeric(payroll_items, :check_number),
-      CheckNumberIdentity.maximum_numeric(NonEmployeeCheck.where(company_id: company.id), :check_number),
-      CheckNumberIdentity.maximum_numeric(CheckEvent.where(company_id: company.id, event_type: "voided"), :check_number),
-      CheckNumberIdentity.maximum_numeric(payroll_items, :reprint_of_check_number),
-      CheckNumberIdentity.maximum_numeric(payroll_items, :replaced_check_number)
-    ].compact.max
+    self.class.highest_blocked_number(company)
   end
 
   def record_audit!(before, after)

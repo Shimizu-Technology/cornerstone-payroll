@@ -422,7 +422,7 @@ describe('ClockScreen schedule window', () => {
   };
 
   it('shows the next shift and the early window before clocking in', async () => {
-    const api = { clockStatus: vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window })), cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
+    const api = { clockStatus: vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window })), cutoffNotice: vi.fn().mockResolvedValue(null), entryChanges: vi.fn().mockResolvedValue({ shifts: {}, withdrawnEntries: [] }) } as unknown as EmployeeApi;
     render(
       <MemoryRouter initialEntries={['/clock']}>
         <EmployeeSessionContext.Provider value={makeSession(api)}>
@@ -441,7 +441,7 @@ describe('ClockScreen schedule window', () => {
     const user = userEvent.setup();
     const clockStatus = vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window, workChoices: undefined }));
     const clockIn = vi.fn().mockRejectedValue(new EmployeeApiError(kind, 409));
-    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null), entryChanges: vi.fn().mockResolvedValue({ shifts: {}, withdrawnEntries: [] }) } as unknown as EmployeeApi;
     render(
       <MemoryRouter initialEntries={['/clock']}>
         <EmployeeSessionContext.Provider value={makeSession(api)}>
@@ -462,7 +462,7 @@ describe('ClockScreen schedule window', () => {
       storedDuringCall = sessionStorage.getItem('emp-clock-pending:1');
       return Promise.reject(new EmployeeApiError('clock_in_too_early', 409));
     });
-    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null), entryChanges: vi.fn().mockResolvedValue({ shifts: {}, withdrawnEntries: [] }) } as unknown as EmployeeApi;
     render(
       <MemoryRouter initialEntries={['/clock']}>
         <EmployeeSessionContext.Provider value={makeSession(api)}>
@@ -483,7 +483,7 @@ describe('ClockScreen schedule window', () => {
 });
 
 describe('ClockScreen with work choices', () => {
-  it('submits selected site, work category, and assignment version to normal clock-in without auto-selecting', async () => {
+  it('submits the only site and work category, started picked, with the assignment version to normal clock-in', async () => {
     const user = userEvent.setup();
     const initialClockState = makeClockState();
     const clockInResult: PhoneClockActionResult = {
@@ -570,7 +570,7 @@ describe('ClockScreen with work choices', () => {
       };
       return clockInResult;
     });
-    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null), entryChanges: vi.fn().mockResolvedValue({ shifts: {}, withdrawnEntries: [] }) } as unknown as EmployeeApi;
 
     render(
       <MemoryRouter initialEntries={['/clock']}>
@@ -581,13 +581,12 @@ describe('ClockScreen with work choices', () => {
     );
 
     const siteSelect = await screen.findByLabelText('Site') as HTMLSelectElement;
-    const categorySelect = screen.getByLabelText('Work category') as HTMLSelectElement;
-    // No auto-selection policy: starts blank.
-    expect(siteSelect.value).toBe('');
-    expect(categorySelect.value).toBe('');
+    // A few categories show as quick-tap chips (AP-3).
+    const categoryChip = screen.getByRole('button', { name: 'Installation' });
+    // No last-used job yet, but only one site and one category: both start picked (PR-D #14).
+    await waitFor(() => expect(siteSelect.value).toBe('30'));
+    expect(categoryChip.getAttribute('aria-pressed')).toBe('true');
 
-    await user.selectOptions(siteSelect, '30');
-    await user.selectOptions(categorySelect, '40');
     await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
     await waitFor(() => {
@@ -605,7 +604,7 @@ describe('ClockScreen with work choices', () => {
     const user = userEvent.setup();
     const clockStatus = vi.fn().mockResolvedValue(makeClockState());
     const clockIn = vi.fn().mockRejectedValue(new EmployeeApiError('assignment_changed', 409));
-    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null), entryChanges: vi.fn().mockResolvedValue({ shifts: {}, withdrawnEntries: [] }) } as unknown as EmployeeApi;
 
     render(
       <MemoryRouter initialEntries={['/clock']}>
@@ -615,8 +614,9 @@ describe('ClockScreen with work choices', () => {
       </MemoryRouter>,
     );
 
-    await user.selectOptions(await screen.findByLabelText('Site'), '30');
-    await user.selectOptions(screen.getByLabelText('Work category'), '40');
+    // The only site and category start picked (PR-D #14).
+    await waitFor(() => expect((screen.getByLabelText('Site') as HTMLSelectElement).value).toBe('30'));
+    expect(screen.getByRole('button', { name: 'Installation' }).getAttribute('aria-pressed')).toBe('true');
     await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
     expect(

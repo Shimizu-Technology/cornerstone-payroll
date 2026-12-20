@@ -20,6 +20,10 @@ export interface TimekeepingShiftPunch {
   work_date: string;
   timezone: string;
   notes: string | null;
+  /** Who typed in a punch that wasn't clocked live: the worker in their own app, or a manager for them. */
+  entered_by?: 'worker' | 'staff' | null;
+  /** Set when the worker entered this clock-out time themselves ("I stopped earlier"): when they entered it. */
+  worker_entered_at?: string | null;
   location_check?: TimekeepingLocationCheck | null;
 }
 
@@ -391,7 +395,10 @@ export interface TimekeepingReviewWorkspace {
   assigned_review_groups: TimekeepingReviewGroupSummary[];
   summary: {
     total_shifts: number;
+    /** Completed shifts waiting for review. Shifts still in progress are in open_count. */
     pending_count: number;
+    /** Shifts still clocked in or on a break. */
+    open_count?: number;
     approved_count: number;
     denied_count: number;
     needs_correction_count: number;
@@ -407,6 +414,8 @@ export interface TimekeepingReviewWorkspace {
   can_correct_locked_time?: boolean;
   /** Reversible approval batches exist only in eligible demo companies (p3.09); absent means off. */
   review_batches_available?: boolean;
+  /** False skips GET .../timekeeping_cutoff; true enables it and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
+  cutoff_controls_enabled?: boolean;
   stuck_after_hours?: number;
   shifts: TimekeepingShiftReviewItem[];
   pagination?: { next_cursor: string | null };
@@ -440,6 +449,8 @@ export interface TimekeepingReviewBatchItem {
   review_group_ids: number[];
   created_at: string;
   finalized_at: string | null;
+  /** When Undo closes: 15 minutes after the batch was saved (AP-5). */
+  undo_expires_at?: string | null;
   undone_at: string | null;
   undone_by_user_id: number | null;
   undone_by_name: string | null;
@@ -451,6 +462,8 @@ export interface TimekeepingReviewBatchItem {
 export interface UndoBatchResult {
   shift_id: string;
   outcome: 'reverted' | 'preserved';
+  worker_name?: string | null;
+  work_date?: string | null;
   decision_id?: string | null;
   decision_number?: number | null;
   review_status?: ShiftReviewStatus | null;
@@ -495,6 +508,25 @@ export interface BulkDecisionResponse {
   results: BulkDecisionResult[];
 }
 
+/** The most shifts one bulk review can save (AP-5). */
+export const BULK_REVIEW_LIMIT = 100;
+
+/** A refused row of an all-or-nothing bulk review (409 bulk_review_refused): nothing was saved. */
+export interface BulkReviewRefusedRow {
+  shift_id: string;
+  code: string;
+  message: string;
+}
+
+/** The refused rows in a bulk_review_refused error body, or null for any other error. */
+export function bulkReviewRefusedRows(err: unknown): BulkReviewRefusedRow[] | null {
+  if (reviewErrorCode(err) !== 'bulk_review_refused') return null;
+  const rows = ((err as ApiError).data as Record<string, unknown>).refused;
+  if (!Array.isArray(rows)) return [];
+  return rows.filter((row): row is BulkReviewRefusedRow =>
+    !!row && typeof row === 'object' && typeof (row as BulkReviewRefusedRow).shift_id === 'string');
+}
+
 export interface BulkDecisionItem {
   shift_id: string;
   expected_correction_revision: number;
@@ -509,6 +541,20 @@ export function reviewErrorCode(err: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
+const STALE_REVIEW_CONFLICT_CODES = new Set(['stale_review_revision', 'stale_shift', 'conflict']);
+
+/**
+ * True only when an HTTP 409 means the shift changed since it loaded (stale revision).
+ * Non-stale 409 validation or business refusals (such as overlapping_shift, period_locked,
+ * shift_not_completed, self_review_forbidden, action_key_conflict, or fence blocks) return
+ * false so they render as a plain error without discarding the reviewer's draft.
+ */
+export function isStaleReviewConflict(err: unknown): err is ApiError {
+  if (!(err instanceof ApiError) || err.status !== 409) return false;
+  const code = reviewErrorCode(err);
+  return code === null || STALE_REVIEW_CONFLICT_CODES.has(code);
+}
+
 export function formatSecondsAsHours(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds)) return '0.00 h';
   return `${(seconds / 3600).toFixed(2)} h`;
@@ -519,6 +565,38 @@ export function generateReviewActionKey(prefix: string): string {
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   return `${prefix}-${random}`.slice(0, 128);
+}
+
+/** A worker's request to change a pending shift (AP-6). */
+export interface ShiftChangeRequestItem {
+  id: string;
+  shift_id: string;
+  employee_id: string;
+  worker_name: string;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'withdrawn';
+  reason: string;
+  original: {
+    clocked_in_at?: string;
+    clocked_out_at?: string;
+    unpaid_break_seconds?: number;
+    worked_seconds?: number;
+  } | null;
+  requested_clocked_in_at: string | null;
+  requested_clocked_out_at: string | null;
+  requested_unpaid_break_seconds: number | null;
+  requested_at: string;
+  decided_at: string | null;
+  decided_by_name: string | null;
+  decision_reason: string | null;
+  /** The shift's revision when the list loaded (pending requests only); approving sends it back. */
+  source_revision?: Pick<TimekeepingSourceRevision, 'correction_revision' | 'decision_number' | 'revision_token'> | null;
+}
+
+export interface ShiftChangeRequestList {
+  status: string;
+  /** False for client viewers and anyone who cannot correct time here. */
+  can_decide: boolean;
+  requests: ShiftChangeRequestItem[];
 }
 
 /** Staff review lives under /admin; a company-scoped time supervisor's under /supervisor (#874). */
@@ -589,6 +667,8 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
         action: 'decide_shift';
         decision: TimekeepingShiftReviewDecisionItem;
         shift: TimekeepingShiftReviewItem;
+        /** Where review batches exist, a single approval is saved as a 1-shift batch that can be undone for 15 minutes. */
+        review_batch?: TimekeepingReviewBatchItem;
       }>(`${base}/timekeeping_reviews/shifts/${shiftId}/decisions`, payload),
 
     createCorrection: (
@@ -631,6 +711,29 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
         `${base}/timekeeping_reviews/shifts/${shiftId}/exceptions/attest`,
         payload,
       ),
+
+    /** Workers' change requests on pending shifts (AP-6). */
+    listChangeRequests: (status: 'pending' | 'approved' | 'rejected' | 'cancelled' = 'pending') =>
+      api.get<ShiftChangeRequestList>(`${base}/timekeeping_shift_change_requests?status=${status}`),
+
+    /** Applies the requested times as an audited correction. */
+    approveChangeRequest: (
+      requestId: string,
+      payload: {
+        action_key: string;
+        note?: string;
+        expected_correction_revision: number;
+        expected_decision_number: number;
+        expected_revision_token: string;
+        export_acknowledged?: boolean;
+      },
+    ) => api.post<{ change_request: ShiftChangeRequestItem; shift: TimekeepingShiftReviewItem }>(
+      `${base}/timekeeping_shift_change_requests/${requestId}/approve`, payload,
+    ),
+
+    /** Leaves the shift as recorded. */
+    rejectChangeRequest: (requestId: string, payload: { action_key: string; reason: string }) =>
+      api.post<{ change_request: ShiftChangeRequestItem }>(`${base}/timekeeping_shift_change_requests/${requestId}/reject`, payload),
   };
 }
 

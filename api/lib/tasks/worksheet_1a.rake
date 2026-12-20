@@ -100,6 +100,7 @@ namespace :tax do
         registered: true,
         year: w4_edition.year,
         available_on: w4_edition.available_on.iso8601,
+        paper_available_on: w4_edition.paper_available_on.iso8601,
         exempt_renewal_deadline: w4_edition.exempt_renewal_deadline.iso8601,
         step3_child_amount: w4_edition.step3_child_amount.to_d.to_s("F"),
         source_url: w4_edition.source_url,

@@ -193,7 +193,7 @@ describe('worker screen (4.5 to 4.7)', () => {
     expect(screen.getByText('since Sunday 10:00 PM · 11:00:00')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Rest break, 15 min · Paid' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Lunch break, Unpaid if 30+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Meal break, Unpaid if 30+ min off duty · Shorter counts as paid' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/yesterday/i);
   });
 
@@ -245,16 +245,18 @@ describe('worker screen (4.5 to 4.7)', () => {
 });
 
 describe('immediate tap-time save and audited Undo (Item 5)', () => {
-  it('saves immediately at tap time without pre-save delay, keeps session open for 5 s Undo, and closes on timeout', async () => {
+  it('saves immediately at tap time without pre-save delay, keeps session open for 10 s Undo, and closes on timeout', async () => {
     await boot();
     await signIn(session({ allowed_work_categories: [] }));
     await tap('Clock in');
     expect(api.clockIn).toHaveBeenCalledTimes(1);
     expect(heading("You're clocked in")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-    expect(screen.getByText('This screen closes in 5 seconds')).toBeTruthy();
+    expect(screen.getByText('This screen closes in 10 seconds')).toBeTruthy();
     expect(api.end).not.toHaveBeenCalled();
-    await flush(5_000);
+    await flush(9_900);
+    expect(heading("You're clocked in")).toBeTruthy();
+    await flush(100);
     expect(heading('Enter your PIN')).toBeTruthy();
     expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
   });
@@ -401,7 +403,7 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     expect(undoSpy).toHaveBeenCalledTimes(3);
     expect(screen.getByRole('alert').textContent).toBe("We don't know if the undo went through. Sign in again to check your status.");
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
-    await flush(5_000);
+    await flush(10_000);
     expect(heading('Enter your PIN')).toBeTruthy();
     expect(undoSpy).toHaveBeenCalledTimes(3);
   });
@@ -499,9 +501,14 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
   it('a clock-out under 1 hour asks first; Clock out anyway saves immediately, Go back returns to the actions', async () => {
     await boot();
     await signIn(session(working('2026-12-07T08:48:00+10:00')));
+    // Leaving work points out of the box; only a real step back points left (walkthrough #17).
+    const icon = (name: string) => screen.getByRole('button', { name }).querySelector('svg')?.getAttribute('data-icon');
+    expect(icon('Clock out')).toBe('out');
     await tap('Clock out');
     expect(heading('This shift is only 12 min.')).toBeTruthy();
     expect(screen.getByText('Did you mean to take a break instead?')).toBeTruthy();
+    expect(icon('Clock out anyway')).toBe('out');
+    expect(icon('Go back')).toBe('left');
     fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
     await flush();
     expect(greeting()).toBeTruthy();
@@ -509,6 +516,29 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     await tap('Clock out anyway');
     expect(api.clockOut).toHaveBeenCalledTimes(1);
     expect(heading("You're clocked out")).toBeTruthy();
+  });
+
+  const hours_summary = { today_date: '2026-12-07', week_start_date: '2026-12-06', today_completed_seconds: 0, week_completed_seconds: 0 };
+
+  it.each([
+    ['36 min with a 31-minute unpaid meal', '2026-12-07T08:24:00+10:00', 31 * 60 + 40, '4 min', '0:04:'],
+    ['70 min with a 35-minute unpaid meal', '2026-12-07T07:50:00+10:00', 35 * 60, '35 min', '0:35:'],
+  ])('counts paid time, the same length the worker just saw: %s', async (_name, clockedInAt, meal, length, live) => {
+    await boot();
+    await signIn(session({ ...working(clockedInAt, { ended_unpaid_break_seconds: meal }), hours_summary }));
+    expect(document.querySelector('[data-kiosk-since]')?.textContent).toContain(live);
+    expect(document.body.textContent).toContain(`Today${length}`);
+    await tap('Clock out');
+    expect(heading(`This shift is only ${length}.`)).toBeTruthy();
+    expect(api.clockOut).not.toHaveBeenCalled();
+  });
+
+  it('does not ask about 95 min with a 30-minute unpaid meal (65 paid minutes)', async () => {
+    await boot();
+    await signIn(session(working('2026-12-07T07:25:00+10:00', { ended_unpaid_break_seconds: 30 * 60 })));
+    await tap('Clock out');
+    expect(screen.queryByText('Did you mean to take a break instead?')).toBeNull();
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -719,14 +749,14 @@ describe('the next sign-in (4.5, 4.15, 11.2 #24, #25)', () => {
 });
 
 describe('success (4.12)', () => {
-  it('shows Saved, the server\'s time, and Undo; a tap restarts the 5 s with "More time added"; auto-returns to idle', async () => {
+  it('shows Saved, the server\'s time, and Undo; a tap restarts the 10 s with "More time added"; auto-returns to idle', async () => {
     await boot();
     await signIn();
     await tap('Line cook, Clock in');
     expect(heading("You're clocked in")).toBeTruthy();
     expect(screen.getByText('Saved')).toBeTruthy();
     expect(screen.getByText('Luis R. · Line cook · Kitchen Main')).toBeTruthy();
-    expect(screen.getByText('This screen closes in 5 seconds')).toBeTruthy();
+    expect(screen.getByText('This screen closes in 10 seconds')).toBeTruthy();
     // A touch in the first second doesn't add time.
     fireEvent.pointerDown(document.querySelector('main') as Element);
     expect(screen.queryByText('More time added')).toBeNull();
@@ -735,8 +765,8 @@ describe('success (4.12)', () => {
     await flush();
     expect(screen.getByText('More time added')).toBeTruthy();
     await flush(1_200);
-    expect(screen.getByText('This screen closes in 4 seconds')).toBeTruthy();
-    await flush(3_800);
+    expect(screen.getByText('This screen closes in 9 seconds')).toBeTruthy();
+    await flush(8_800);
     expect(heading('Enter your PIN')).toBeTruthy();
   });
 });
@@ -776,7 +806,7 @@ describe('tap safety matrix (4.22, 11.2 #20)', () => {
         active_break: { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-07T08:26:00+10:00', open_check: { state: 'ok' } },
       })),
       trigger: () => screen.getByRole('button', { name: 'Back to work, End my break' }),
-      expectAfter: () => expect(heading('Were you completely off duty for your entire lunch break?')).toBeTruthy(),
+      expectAfter: () => expect(heading('Were you completely off duty for your entire meal break?')).toBeTruthy(),
     },
     {
       name: '"Yes, still working" → actions',
@@ -1112,10 +1142,20 @@ describe('live elapsed time, fresh PIN status, and device identity (Part A)', ()
     expect(screen.getByText('since 8:58 AM · 0:06:42')).toBeTruthy();
   });
 
-  it('shows the paired device name in the header and lets a manager switch time clocks without losing the old token until pairing succeeds', async () => {
+  it('shows the paired device name in the header, keeps Managers out of the PIN column, and lets a manager switch time clocks without losing the old token until pairing succeeds', async () => {
     await boot();
     expect(document.querySelector('.k-hdr-name')?.textContent).toContain('Counter Tablet');
-    const switchBtn = screen.getByRole('button', { name: 'Switch time clock' });
+    const switchBtn = screen.getByRole('button', { name: 'Managers: switch time clock' });
+    // In the header, named for managers, and nowhere in the worker's PIN flow.
+    expect(switchBtn.closest('header.k-hdr')).toBeTruthy();
+    expect(switchBtn.textContent?.trim()).toBe('Managers');
+    expect(document.querySelector('main')?.textContent).not.toMatch(/switch|Managers/);
+
+    // It steps aside, and can't be tapped, once a worker starts their PIN.
+    fireEvent.keyDown(document, { key: '7' });
+    expect((switchBtn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(document, { key: 'Backspace' });
+    expect((switchBtn as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(switchBtn);
     expect(screen.getByRole('alertdialog')).toBeTruthy();
@@ -1132,7 +1172,7 @@ describe('live elapsed time, fresh PIN status, and device identity (Part A)', ()
     expect(document.querySelectorAll('.k-dot.k-dot-on').length).toBe(0);
 
     // Re-open the dialog: Enter pairing code is forward-locked for 1 s so a double-tap cannot trigger it.
-    fireEvent.click(screen.getByRole('button', { name: 'Switch time clock' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Managers: switch time clock' }));
     fireEvent.click(screen.getByRole('button', { name: 'Enter pairing code' }));
     await flush();
     expect(screen.getByRole('alertdialog')).toBeTruthy();

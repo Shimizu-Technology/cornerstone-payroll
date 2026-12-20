@@ -111,11 +111,13 @@ class EmployeeW4SummaryBuilder
     EXEMPT_NEGATION_PATTERN.match?(value.to_s) && !text_indicates_exempt_claim?(value)
   end
 
-  def initialize(employee:, as_of_pay_date: nil, audience: :staff)
+  # viewer: the client user reading a client summary, for ClientDocumentAccess.
+  def initialize(employee:, as_of_pay_date: nil, audience: :staff, viewer: nil)
     @employee = employee
     @default_pay_date_info = self.class.default_pay_date_info(employee.company)
     @as_of_pay_date = (as_of_pay_date || @default_pay_date_info[:pay_date]).to_date
     @audience = audience.to_sym
+    @document_access = ClientDocumentAccess.new(company: employee.company, user: viewer) if client_audience?
   end
 
   def call
@@ -226,7 +228,7 @@ class EmployeeW4SummaryBuilder
 
   private
 
-  attr_reader :employee, :as_of_pay_date, :audience, :default_pay_date_info
+  attr_reader :employee, :as_of_pay_date, :audience, :default_pay_date_info, :document_access
 
   def client_audience?
     audience == :client
@@ -553,7 +555,7 @@ class EmployeeW4SummaryBuilder
     docs_scope = ClientDocument
       .where(company_id: employee.company_id, employee_id: employee.id, category: "employee_onboarding")
       .active
-    docs_scope = docs_scope.client_visible if client_audience?
+    docs_scope = document_access.scope(docs_scope) if client_audience?
     docs = docs_scope.recent_first.to_a
 
     requirement_doc = requirement&.client_document
@@ -561,7 +563,7 @@ class EmployeeW4SummaryBuilder
         requirement_doc.company_id == employee.company_id &&
         requirement_doc.employee_id == employee.id &&
         !requirement_doc.archived? &&
-        (!client_audience? || requirement_doc.visible_to_client?) &&
+        (!client_audience? || document_access.visible?(requirement_doc)) &&
         docs.none? { |doc| doc.id == requirement_doc.id }
       docs.unshift(requirement_doc)
     end
@@ -971,12 +973,12 @@ class EmployeeW4SummaryBuilder
   end
 
   def detect_possible_exempt_signal(elections:, exempt_election_ids:)
-    years = [ 2026, as_of_pay_date.year ].uniq.select { |year| year >= 2026 }.sort
-    pay_date_scope = if years.size == 1 || (years.size == 2 && years.last == years.first + 1)
-      PayPeriod.where(pay_date: Date.new(years.first, 1, 1)..Date.new(years.last, 12, 31))
-    else
-      years.map { |year| PayPeriod.where(pay_date: Date.new(year, 1, 1)..Date.new(year, 12, 31)) }.reduce(&:or)
-    end
+    override_years = [ 2026, as_of_pay_date.year ].select { |year| year >= 2026 }.uniq
+    other_registered_years = W4FormEdition.years.select { |year| year != 2026 && year <= as_of_pay_date.year }
+    years = override_years | other_registered_years
+    pay_date_scope = years.map do |year|
+      PayPeriod.where(pay_date: Date.new(year, 1, 1)..Date.new(year, 12, 31))
+    end.reduce(&:or)
 
     rows = PayrollItem
       .financially_reportable
@@ -1000,15 +1002,27 @@ class EmployeeW4SummaryBuilder
         PayPeriod.arel_table[:pay_date]
       )
 
+    valid_exemptions = {}
     flagged_rows = rows.filter_map do |id, override, fit_wages, gross_pay, non_taxable_pay, withholding_tax, additional_withholding, raw_pay_date|
       pay_date = raw_pay_date.to_date
-      zero_override = override.present? && override.to_d.zero?
+      year = pay_date.year
+      other_registered_year = other_registered_years.include?(year)
+      # Overrides on later-year pay dates count only once the paycheck is on or before the as-of date.
+      zero_override = override_years.include?(year) && (year == 2026 || pay_date <= as_of_pay_date) &&
+        override.present? && override.to_d.zero?
       taxable_wages = fit_wages.nil? ? (gross_pay.to_d - non_taxable_pay.to_d) : fit_wages.to_d
-      zero_fit_2026 = pay_date.year == 2026 &&
+      zero_fit = (year == 2026 || (other_registered_year && pay_date <= as_of_pay_date)) &&
         taxable_wages.positive? &&
         withholding_tax.to_d.zero? &&
         additional_withholding.to_d.zero?
-      next unless zero_override || zero_fit_2026
+      next unless zero_override || zero_fit
+
+      if other_registered_year
+        valid_exemption = valid_exemptions.fetch(pay_date) do
+          valid_exemptions[pay_date] = valid_exemption_on?(pay_date, exempt_election_ids: exempt_election_ids)
+        end
+        next if valid_exemption
+      end
 
       {
         id: id,
@@ -1026,6 +1040,10 @@ class EmployeeW4SummaryBuilder
     cleared_by_later_election = elections.any? do |candidate|
       next false if candidate.source == "default_withholding"
       next false if candidate.effective_on <= signal_pay_date
+      # From 2027, a later election clears the signal only once it is in force and signed as of
+      # the summary date, as for recorded claims. The 2026 rule is unchanged.
+      next false if signal_year != 2026 && (candidate.effective_on > as_of_pay_date ||
+        (candidate.w4_signed_on.present? && candidate.w4_signed_on > as_of_pay_date))
       next true if candidate.source == "system_exempt_lapse"
 
       election_tax_year(candidate) >= renewal_year ||
@@ -1033,7 +1051,7 @@ class EmployeeW4SummaryBuilder
     end
     return { detected: false } if cleared_by_later_election
 
-    has_zero_override = flagged_rows.any? { |row| row[:zero_override] }
+    has_zero_override = flagged_rows.any? { |row| row[:pay_date].year == signal_year && row[:zero_override] }
     {
       detected: true,
       year: signal_year,
@@ -1042,6 +1060,15 @@ class EmployeeW4SummaryBuilder
       zero_override: has_zero_override,
       pay_date: signal_pay_date.iso8601
     }
+  end
+
+  def valid_exemption_on?(pay_date, exempt_election_ids:)
+    election = employee.w4_election_on(pay_date)
+    return false unless election && exempt_election_ids.include?(election.id)
+
+    # A prior year's claim can still cover January and February paychecks.
+    exempt_year = election.exempt_tax_year || election_tax_year(election)
+    exempt_year <= pay_date.year && pay_date <= exempt_renewal_due_on(exempt_year)
   end
 
   def build_possible_exempt_notice(signal)
@@ -1059,11 +1086,11 @@ class EmployeeW4SummaryBuilder
     "Possible exempt, confirm against the signed paper Form W-4. #{reason} If the employee claimed exempt for #{signal[:year]}, collect a new signed paper Form W-4 by #{formatted_due} (#{signal[:renewal_year]} exempt renewals stay on paper)."
   end
 
-  def standard_2026_step3_amount?(amount)
+  def standard_step3_amount?(amount, child_amount:)
     return false if amount.negative? || (amount % 100).nonzero?
 
-    max_children = amount / 2200
-    (0..max_children).any? { |children| ((amount - (children * 2200)) % 500).zero? }
+    max_children = amount / child_amount
+    (0..max_children).any? { |children| ((amount - (children * child_amount)) % 500).zero? }
   end
 
   def build_election_hints(record, exempt_claim:)
@@ -1143,6 +1170,7 @@ class EmployeeW4SummaryBuilder
     end
 
     step3 = record.w4_dependent_credit.to_d
+    edition = W4FormEdition.for(record.w4_form_version)
     if step3.positive?
       if (step3 % 1).nonzero?
         hints << {
@@ -1156,11 +1184,12 @@ class EmployeeW4SummaryBuilder
           severity: "info",
           message: "Step 3 dependent credit ($#{step3.to_i}) is not a multiple of $500 (2020–2025 Form W-4 uses $2,000 per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
         }
-      elsif record.w4_form_version >= 2026 && !standard_2026_step3_amount?(step3.to_i)
+      elsif edition && !standard_step3_amount?(step3.to_i, child_amount: edition.step3_child_amount.to_i)
+        child_amount = ActiveSupport::NumberHelper.number_to_delimited(edition.step3_child_amount.to_i)
         hints << {
           code: "step3_non_standard_increment",
           severity: "info",
-          message: "Step 3 dependent credit ($#{step3.to_i}) does not match standard 2026+ Form W-4 increments ($2,200 per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
+          message: "Step 3 dependent credit ($#{step3.to_i}) does not match standard #{edition.year} Form W-4 increments ($#{child_amount} per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
         }
       end
     end
@@ -1225,7 +1254,14 @@ class EmployeeW4SummaryBuilder
       end)
     end
 
-    if candidate
+    # A newer year's signal replaces an older claim only after that claim has lapsed. While the
+    # older claim is still awaiting renewal or overdue, it stays the item staff must act on.
+    newer_signal = candidate && possible_exempt_signal[:detected] &&
+      candidate.dig(:exempt_claim, :renewal_status) == "lapsed" &&
+      possible_exempt_signal[:year] != 2026 &&
+      possible_exempt_signal[:year] > candidate.dig(:exempt_claim, :exempt_year) &&
+      W4FormEdition.for(possible_exempt_signal[:year])
+    if candidate && !newer_signal
       claim = candidate[:exempt_claim]
       return {
         flagged: true,
@@ -1350,7 +1386,7 @@ class EmployeeW4SummaryBuilder
       .where(company_id: employee.company_id, employee_id: employee.id, category: "employee_onboarding")
       .includes(:uploaded_by)
       .recent_first
-    docs = client_audience? ? docs.active.client_visible : docs.active
+    docs = client_audience? ? document_access.scope(docs.active) : docs.active
 
     requirement_doc = requirement&.client_document
     doc_list = docs.to_a.select { |doc| w4_document?(doc, requirement_doc: requirement_doc) }.first(10)
@@ -1358,7 +1394,7 @@ class EmployeeW4SummaryBuilder
     if requirement_doc &&
         requirement_doc.company_id == employee.company_id &&
         requirement_doc.employee_id == employee.id &&
-        (!client_audience? || (requirement_doc.visible_to_client? && !requirement_doc.archived?)) &&
+        (!client_audience? || (document_access.visible?(requirement_doc) && !requirement_doc.archived?)) &&
         doc_list.none? { |doc| doc.id == requirement_doc.id }
       doc_list.unshift(requirement_doc)
     end
@@ -1383,7 +1419,7 @@ class EmployeeW4SummaryBuilder
     return nil unless requirement
 
     doc = requirement.client_document
-    doc_visible = doc.present? && (!client_audience? || (doc.visible_to_client? && !doc.archived?))
+    doc_visible = doc.present? && (!client_audience? || (document_access.visible?(doc) && !doc.archived?))
     {
       id: requirement.id,
       status: requirement.status,

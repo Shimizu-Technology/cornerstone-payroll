@@ -6,12 +6,24 @@ module ExternalWorkforceHistory
       # AIRE `settings` rows (key/value) that describe the one shared kiosk
       # location -> a native site and the company's location policy. AIRE has
       # no sites table, so the keys below are the whole contract; any other
-      # site_ or location_ key is reported as unrecognized, not guessed at.
+      # site_, location_ or clock_in_location_ key is reported as unrecognized,
+      # not guessed at.
+      #
+      # Live AIRE names its kiosk location with clock_in_location_* keys; each
+      # one is read as its canonical key. When a snapshot carries both names
+      # for one setting with different values, that part of the unit is refused.
       class Settings < Base
         SITE_KEYS = %w[site_name site_code site_timezone location_label].freeze
         PIN_KEYS = %w[location_latitude location_longitude location_radius_meters].freeze
         POLICY_KEYS = %w[location_enforcement location_unavailable_action].freeze
-        KNOWN_KEYS = (SITE_KEYS + PIN_KEYS + POLICY_KEYS).freeze
+        CANONICAL_KEYS = (SITE_KEYS + PIN_KEYS + POLICY_KEYS).freeze
+        ALIASES = {
+          "clock_in_location_name" => "site_name", "clock_in_location_latitude" => "location_latitude",
+          "clock_in_location_longitude" => "location_longitude", "clock_in_location_radius_meters" => "location_radius_meters",
+          "clock_in_location_enforced" => "location_enforcement"
+        }.freeze
+        KNOWN_KEYS = (CANONICAL_KEYS + ALIASES.keys).freeze
+        ENFORCED_FOR = { "true" => "require", "false" => "off" }.freeze
 
         # A location setting that did not convert (a rule blocked by an existing native rule, say)
         # is re-attempted on its own once the lead has converted.
@@ -24,12 +36,12 @@ module ExternalWorkforceHistory
         # On a retry the site and rules this unit already made are reused.
         def call(record, children_by_type)
           records = [ record ] + (children_by_type["setting"] || [])
-          values = records.to_h { |row| [ data(row)["key"].to_s, data(row)["value"] ] }
+          values, problems = canonical_values(records)
           earlier = records.filter_map { |row| ctx.items[row.id] if ctx.items[row.id]&.done? }
 
           site_error = policy_error = nil
-          site = earlier_target(earlier, "TimekeepingSite") || attempt(-> { build_site(values) }) { |error| site_error = error }
-          policy = earlier_target(earlier, "TimekeepingLocationPolicy") || attempt(-> { build_policy(values) }) { |error| policy_error = error }
+          site = earlier_target(earlier, "TimekeepingSite") || attempt(-> { build_site(values, problems) }) { |error| site_error = error }
+          policy = earlier_target(earlier, "TimekeepingLocationPolicy") || attempt(-> { build_policy(values, problems) }) { |error| policy_error = error }
           unless site || policy
             raise site_error || policy_error ||
               Unmatched.new("location_settings_incomplete", "The AIRE location settings name no site and no location rule to convert.", owner: "source_data")
@@ -56,12 +68,12 @@ module ExternalWorkforceHistory
         # missing is attempted again, and only the settings that did not convert get an outcome.
         def retry_children(record, parent_item, todo, children_by_type)
           records = [ record ] + (children_by_type["setting"] || [])
-          values = records.to_h { |row| [ data(row)["key"].to_s, data(row)["value"] ] }
+          values, problems = canonical_values(records)
           earlier = records.filter_map { |row| ctx.items[row.id] if ctx.items[row.id]&.done? }
 
           site_error = policy_error = nil
-          site = earlier_target(earlier, "TimekeepingSite") || attempt(-> { build_site(values) }) { |error| site_error = error }
-          policy = earlier_target(earlier, "TimekeepingLocationPolicy") || attempt(-> { build_policy(values) }) { |error| policy_error = error }
+          site = earlier_target(earlier, "TimekeepingSite") || attempt(-> { build_site(values, problems) }) { |error| site_error = error }
+          policy = earlier_target(earlier, "TimekeepingLocationPolicy") || attempt(-> { build_policy(values, problems) }) { |error| policy_error = error }
           pin_ok = site&.location_set_at.present?
           todo.map { |row| outcome_for(row, site: site, policy: policy, pin_ok: pin_ok, site_error: site_error, policy_error: policy_error, values: values) }
         end
@@ -79,23 +91,80 @@ module ExternalWorkforceHistory
           items.find { |item| item.target_type == target_type }&.target
         end
 
+        # The unit's settings by canonical key, and the canonical keys that cannot be read:
+        # { key => :invalid } for a clock_in_location_enforced that is not true or false,
+        # { key => :conflict } where the two names for one setting disagree.
+        def canonical_values(records)
+          raw = records.to_h { |row| [ data(row)["key"].to_s, data(row)["value"] ] }
+          values = raw.dup
+          problems = {}
+          ALIASES.each do |alias_key, canonical|
+            next unless raw.key?(alias_key)
+
+            value = alias_value(alias_key, raw[alias_key])
+            if value.nil?
+              problems[canonical] = :invalid
+            elsif raw.key?(canonical) && !same_setting?(canonical, raw[canonical], value)
+              problems[canonical] = :conflict
+            elsif !raw.key?(canonical)
+              values[canonical] = value
+            end
+          end
+          [ values, problems ]
+        end
+
+        # The canonical value for an alias, or nil when clock_in_location_enforced is not exactly
+        # the text "true" or "false" (what AIRE stores).
+        def alias_value(alias_key, value)
+          return value unless alias_key == "clock_in_location_enforced"
+
+          ENFORCED_FOR[value] if value.is_a?(String)
+        end
+
+        # Pin numbers compare as numbers ("75" and "75.0" are one radius); names and codes compare as text.
+        def same_setting?(key, left, right)
+          if PIN_KEYS.include?(key)
+            left_number = Parsing.decimal(left)
+            right_number = Parsing.decimal(right)
+            return left_number == right_number if left_number && right_number
+          end
+
+          Parsing.text(left) == Parsing.text(right)
+        end
+
+        def assert_no_conflict!(problems, keys)
+          relevant = problems.slice(*keys)
+          return if relevant.empty?
+
+          if relevant.value?(:invalid)
+            raise Unmatched.new("location_enforcement_invalid", "AIRE clock_in_location_enforced is not true or false, so no location rules were converted.", owner: "source_data")
+          end
+
+          names = relevant.keys.map { |key| "#{key} / #{ALIASES.key(key)}" }.join(", ")
+          raise Unmatched.new("location_setting_conflict", "AIRE has two different values for the same location setting (#{names}), so it was not converted. Keep one, then export a new snapshot.",
+            owner: "source_data")
+        end
+
         def outcome_for(row, site:, policy:, pin_ok:, site_error:, policy_error:, values:)
-          key = data(row)["key"].to_s
+          source_key = data(row)["key"].to_s
+          key = ALIASES.fetch(source_key, source_key)
+          facts = { "key" => source_key }
+          facts["canonical_key"] = key if key != source_key
           if KNOWN_KEYS.exclude?(key)
-            child_unmatched(row, "unrecognized_location_setting", "AIRE setting #{key.inspect} is not a location setting this conversion understands.", owner: "operator")
+            child_unmatched(row, "unrecognized_location_setting", "AIRE setting #{source_key.inspect} is not a location setting this conversion understands.", owner: "operator")
           elsif POLICY_KEYS.include?(key)
-            return child_ok(row, policy, { "key" => key }) if policy
+            return child_ok(row, policy, facts) if policy
             return refused(row, policy_error) if policy_error
 
-            child_unmatched(row, "location_policy_not_converted", policy_missing_message(key, values), owner: "operator")
+            child_unmatched(row, "location_policy_not_converted", policy_missing_message(source_key, values), owner: "operator")
           elsif site_error
             refused(row, site_error)
           elsif PIN_KEYS.include?(key) && !pin_ok
-            child_unmatched(row, "incomplete_site_location", "The site's location pin needs a latitude, longitude and radius together; #{key} was not used.", owner: "source_data")
+            child_unmatched(row, "incomplete_site_location", "The site's location pin needs a latitude, longitude and radius together; #{source_key} was not used.", owner: "source_data")
           elsif site
-            child_ok(row, site, { "key" => key })
+            child_ok(row, site, facts)
           else
-            child_unmatched(row, "site_not_converted", "No site was converted for #{key}.", owner: "operator")
+            child_unmatched(row, "site_not_converted", "No site was converted for #{source_key}.", owner: "operator")
           end
         end
 
@@ -105,13 +174,14 @@ module ExternalWorkforceHistory
 
         def policy_missing_message(key, values)
           if Parsing.text(values["location_enforcement"]).nil?
-            "AIRE has no location_enforcement value, so no location rules were created and #{key} was not applied."
+            "AIRE has no location_enforcement (or clock_in_location_enforced) value, so no location rules were created and #{key} was not applied."
           else
             "The company already has location rules, so #{key} was not applied."
           end
         end
 
-        def build_site(values)
+        def build_site(values, problems)
+          assert_no_conflict!(problems, SITE_KEYS + PIN_KEYS)
           name = Parsing.text(values["site_name"], 120)
           pin = pin_values(values)
           name ||= "Main site (AIRE kiosk location)" if pin
@@ -131,6 +201,11 @@ module ExternalWorkforceHistory
               location_set_at: ctx.now, location_set_by_user_id: ctx.actor.id)
           end
           TimekeepingSite.create!(attributes)
+        rescue ActiveRecord::RecordInvalid => error
+          raise unless error.record.is_a?(TimekeepingSite)
+
+          # An out-of-range pin (a latitude of 91, say) refuses the site only; the location rule converts on its own.
+          raise Unmatched.new("site_invalid", "The AIRE location settings do not make a valid site: #{error.record.errors.full_messages.to_sentence}.", owner: "source_data")
         end
 
         def pin_values(values)
@@ -142,11 +217,12 @@ module ExternalWorkforceHistory
           { latitude: latitude, longitude: longitude, radius: radius.to_i }
         end
 
-        def build_policy(values)
+        def build_policy(values, problems)
+          assert_no_conflict!(problems, POLICY_KEYS)
           enforcement = Parsing.text(values["location_enforcement"])
           return unless enforcement
           unless TimekeepingLocationPolicy::ENFORCEMENTS.include?(enforcement)
-            raise Unmatched.new("location_enforcement_invalid", "AIRE location_enforcement #{enforcement.inspect} is not off, flag or require.", owner: "source_data")
+            raise Unmatched.new("location_enforcement_invalid", "AIRE location enforcement #{enforcement.inspect} is not off, flag or require (or clock_in_location_enforced true or false).", owner: "source_data")
           end
           return if TimekeepingLocationPolicy.exists?(company_id: ctx.company.id)
 

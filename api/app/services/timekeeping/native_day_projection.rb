@@ -24,6 +24,8 @@ module Timekeeping
   #   the caller's authorized shift set.
   # - Only completed shifts whose latest review decision is `approved` and
   #   covers the shift's current #914 material evidence fingerprint can project.
+  #   A shift whose current decision is `denied` is settled as unpaid: it adds
+  #   no time and never holds its day.
   # - Idempotent replay: unchanged approved evidence returns the existing
   #   current DailyTimeRecord without superseding or incrementing revision.
   # - Revised day: changed approved evidence supersedes the current row once
@@ -303,14 +305,31 @@ module Timekeeping
           next
         end
 
+        # A currently denied shift was resolved as unpaid: it adds no time and
+        # never reaches the day's evidence. A day left with only denied shifts
+        # projects nothing, or clears an earlier projection with a 0h revision.
+        payable_entries = entries.reject { |entry| denied_current?(entry) }
+        cleared_shift_ids = []
+        if payable_entries.empty?
+          next unless DailyTimeRecord.current.exists?(
+            company_id: company.id,
+            employee_id: employee.id,
+            work_date: work_date,
+            ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY
+          )
+
+          cleared_shift_ids = entries.map { |entry| entry[:shift].id }
+        end
+
         projected_days[work_date] = resolve_day_projection!(
           company: company,
           activation: activation,
           subject: subject,
           employee: employee,
           work_date: work_date,
-          entries: entries,
+          entries: payable_entries,
           accessible_shift_ids: accessible_shift_ids,
+          cleared_shift_ids: cleared_shift_ids,
           persist: persist_on.call(work_date),
           now: now
         )
@@ -455,11 +474,18 @@ module Timekeeping
           reasons << "unreviewed"
         elsif !snap[:decision_current]
           reasons << "stale_review_evidence"
-        elsif decision.review_status != "approved"
+        elsif !decision.review_status.in?(%w[approved denied])
           reasons << decision.review_status
         end
       end
       reasons.uniq.sort
+    end
+
+    # A completed shift whose current decision denies it: settled as unpaid,
+    # so it neither holds the day nor adds time to it.
+    def denied_current?(entry)
+      entry[:shift].completed? && entry[:snapshot][:decision_current] &&
+        entry[:snapshot][:latest_decision]&.review_status == "denied"
     end
 
     def build_held_day(work_date:, entries:, hold_reasons:)
@@ -637,6 +663,10 @@ module Timekeeping
       correction = snap[:latest_correction]
       decision = snap[:latest_decision]
       effective = snap[:effective_calendar]
+      # ShiftReview's fingerprint for a worksheet day (the one the decision
+      # matched), so an unchanged day keeps its revision when only a set-aside
+      # later shift arrives or changes.
+      fingerprint = snap[:projection_material_evidence_fingerprint] || snap[:material_evidence_fingerprint]
 
       ref = {
         "shift_id" => shift.id,
@@ -650,8 +680,8 @@ module Timekeeping
         "reviewer_user_id" => decision&.actor_user_id,
         "reviewer_name" => decision&.auto_approval? ? "System (auto-approval)" : decision&.actor_user&.name,
         "decided_at" => decision&.decided_at&.utc&.iso8601(6),
-        "material_evidence_fingerprint" => snap[:material_evidence_fingerprint],
-        "revision_token" => snap[:revision_token],
+        "material_evidence_fingerprint" => fingerprint,
+        "revision_token" => "s#{shift.id}:c#{snap[:correction_revision]}:d#{snap[:decision_number]}:e#{fingerprint[0, 32]}",
         "day_worked_seconds" => entry[:slice].reported_seconds.round,
         "effective_clocked_in_at" => effective[:clocked_in_at]&.utc&.iso8601(6),
         "effective_clocked_out_at" => effective[:clocked_out_at]&.utc&.iso8601(6),

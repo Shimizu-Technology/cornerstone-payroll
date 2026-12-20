@@ -33,6 +33,9 @@ class PayrollReminderLog < ApplicationRecord
   # recipients_snapshot (PayrollReminderService): attempted, then one outcome
   # per recipient. Older types keep the plain list of recipients sent to.
   OUTCOMES = %w[delivered not_delivered unknown skipped_not_needed skipped_removed].freeze
+  # A local production copy's capture (DEPLOYMENT_ENV=local): an outcome,
+  # never a delivery. Hosted deployments never record it.
+  LOCAL_CAPTURED = "captured"
   # An attempt with no outcome this long after the claim was interrupted
   # between the provider call and the write: it may have been sent.
   OUTCOME_GRACE = 1.hour
@@ -52,7 +55,7 @@ class PayrollReminderLog < ApplicationRecord
   def delivery_unknown_recipients
     return [] unless delivery
 
-    unrecorded = Array(delivery["attempted"]) - OUTCOMES.flat_map { |outcome| Array(delivery[outcome]) }
+    unrecorded = Array(delivery["attempted"]) - (OUTCOMES + [ LOCAL_CAPTURED ]).flat_map { |outcome| Array(delivery[outcome]) }
     Array(delivery["unknown"]) | (sent_at && sent_at <= OUTCOME_GRACE.ago ? unrecorded : [])
   end
 

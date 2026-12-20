@@ -66,7 +66,10 @@ function StepUpDialogHarness(): ReactNode {
     portal.setAttribute('data-testid', 'stub-clerk-portal');
 
     const backdrop = document.createElement('div');
-    backdrop.className = 'cl-modalBackdrop fixed inset-0 z-[200] flex items-center justify-center bg-black/40';
+    backdrop.className = 'cl-modalBackdrop fixed inset-0 flex items-center justify-center';
+    // Tailwind skips e2e/, so styles only this stub needs are inline: it must stack above the dialog's z-[100].
+    backdrop.style.zIndex = '200';
+    backdrop.style.backgroundColor = 'rgb(0 0 0 / 0.4)';
 
     const content = document.createElement('div');
     content.className = 'cl-modalContent rounded-lg bg-white p-6 shadow-xl';

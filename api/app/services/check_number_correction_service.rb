@@ -48,6 +48,7 @@ class CheckNumberCorrectionService
       next advance.verify_current! if unchanged
 
       validate_state!
+      Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse_renumbering!(payroll_item, error_class: Error)
       validate_uniqueness!
       # Only once the number is valid: moving the next check number forward
       # needs this exact change confirmed, or nothing is written.
@@ -156,15 +157,15 @@ class CheckNumberCorrectionService
 
   def non_employee_check_numbers
     pay_period.non_employee_checks
-      .active
+      .active.without_catch_ups
       .where.not(check_number: nil)
       .pluck(:check_number)
   end
 
   def synced_non_employee_check_numbers(transmittal)
     numbers = (transmittal.non_employee_check_numbers || {}).stringify_keys
-    pay_period.non_employee_checks.active.find_each do |check|
-      if check.check_number.present?
+    pay_period.non_employee_checks.active.includes(:current_catch_up).find_each do |check|
+      if check.check_number.present? && !check.caught_up?
         numbers[check.id.to_s] = check.check_number
       else
         numbers.delete(check.id.to_s)

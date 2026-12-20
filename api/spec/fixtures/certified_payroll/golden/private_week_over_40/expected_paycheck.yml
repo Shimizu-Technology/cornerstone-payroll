@@ -1,8 +1,16 @@
-# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.4).
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.4, §11.7.3).
 A:
-  gross_pay: "675.00"
-  hours_worked: "45.00"
-  overtime_hours: "0.00"
+  gross_pay: "712.50"
+  hours_worked: "40.00"
+  overtime_hours: "5.00"
+  overtime_lines:
+    # [regular_hours, overtime_hours, ot_basic_rate, ot_premium_rate, ot_premium_amount]
+    - ["9.0000", "0.0000", "15.0000", ~, "0.00"]
+    - ["9.0000", "0.0000", "15.0000", ~, "0.00"]
+    - ["9.0000", "0.0000", "15.0000", ~, "0.00"]
+    - ["9.0000", "0.0000", "15.0000", ~, "0.00"]
+    - ["4.0000", "5.0000", "15.0000", "7.5000", "37.50"]
   earnings:
     - [regular, "Private work", "45.00", "15.0000", "675.00"]
-  approval: { blocked: "Joaquin Cruz worked 45.00 hours in the week of June 7, 2026." }
+    - [overtime, "Private work OT premium", "5.00", "7.5000", "37.50"]
+  approval: allowed

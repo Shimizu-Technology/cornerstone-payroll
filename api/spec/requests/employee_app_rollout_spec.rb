@@ -142,6 +142,8 @@ RSpec.describe "Employee app rollout administration", type: :request do
       expect(response.headers["Cache-Control"]).to include("no-store")
       first_code = response.parsed_body.dig("print", "code")
       expect(first_code.length).to eq(10)
+      # The sheet mentions a phone number only where the company allows one.
+      expect(response.parsed_body.dig("print", "phone_sign_in")).to be(false)
       expect(response.parsed_body.dig("print", "url")).to eq("#{EmployeeLinkHelpers::APP_URL}/activate")
       expect(data).to include("status" => "invited", "staff_actions" => staff.staff_member?)
 

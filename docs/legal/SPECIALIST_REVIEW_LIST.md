@@ -8,7 +8,7 @@
 
 ## HIGH-RISK ITEMS (Review First)
 
-These five items carry statutory penalty, criminal/civil, or contractual liability exposure if our working assumptions are wrong. Prioritize them as soon as a specialist or agency contact is engaged.
+These six items carry statutory penalty, criminal/civil, or contractual liability exposure if our working assumptions are wrong. Prioritize them as soon as a specialist or agency contact is engaged.
 
 ### 1. IRC § 7216, Guam Mirror Code (`48 U.S.C. § 1421i`), and Off-Island / Offshore Hosting — **HIGH RISK**
 
@@ -58,6 +58,13 @@ These five items carry statutory penalty, criminal/civil, or contractual liabili
 - **Risk if our position is wrong (`HIGH`):** Even under `< 5,000` consumer relief (`§ 314.6`), failure to maintain a Qualified Individual, MFA, encryption, data disposal, service-provider contracts, or 30-day FTC breach reporting (for covered consumer incidents) exposes Cornerstone to FTC enforcement and IRS PTIN/EFIN sanctions (Pubs 4557 / 5708). A platform addendum alone cannot cover Cornerstone's office environment.
 - **What we shipped in the meantime:**
   - Finalized [WISP Platform Security Addendum](../security/WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) with `16 CFR 314.4` controls **implemented or scheduled** (global mandatory MFA live Dec 5, PostgreSQL RLS enforced on 251/251 payroll tables Dec 1, live-client fail-closed drift guard G-20, 20 field-encrypted columns across 13 models; pen test G-7, live ZAP scan G9, and quarterly access review G-9 scheduled) and an explicit §13 adoption sign-off requiring Cornerstone's CPA / Qualified Individual to confirm Cornerstone's companion office WISP before Gate G2 closes.
+
+### 6. Electronic Form W-4 and W-9 signing (counsel items 12a–12c, finalized in-house Dec 20, 2026) — **HIGH RISK for 12b; MEDIUM for 12a and 12c**
+
+- **Who to ask:** Guam DRT (written answer) + tax counsel.
+- **Exact question:** (a) Does DRT accept Forms W-4 furnished electronically under 26 CFR 31.3402(f)(5)-1(c), and Forms W-9 signed electronically under the Requester Instructions, Announcement 98-27 and Announcement 2026-20, for Guam income tax by mirror (`48 U.S.C. § 1421i`)? (b) Does an in-person check of the worker's government photo ID by the employer's own manager, followed by the worker's own entry, SSN match and signature on an isolated device, make it "reasonably certain" under (c)(2)(i) that the employee furnished the form? Should `other_government_photo_id` stay on the list? (c) For a W-9 sent to an address the requester chose, does out-of-band attestation, a fresh emailed code, blocking staff/manager/coworker addresses, notice to any address on file and independent review meet the "reasonably certain" requirement? (d) What is the disposal procedure for a stranger's TIN collected by a misdirected W-9?
+- **Risk if our position is wrong:** Electronic forms collected before the answer may need paper replacements. For 12b, an auditor may treat the facilitator's attestation as insufficient proof that the worker signed.
+- **What we shipped in the meantime:** Finalized text in [final/w4-self-service-signing-2026-12-20.md](final/w4-self-service-signing-2026-12-20.md), [final/w4-assisted-in-person-signing-2026-12-20.md](final/w4-assisted-in-person-signing-2026-12-20.md) and [final/w9-electronic-signing-2026-12-20.md](final/w9-electronic-signing-2026-12-20.md); package and flagged risks in [M4_12A_12C_IN_HOUSE_FINALIZATION_2026-12-20.md](M4_12A_12C_IN_HOUSE_FINALIZATION_2026-12-20.md). Nothing is activated for real companies; paper W-4s and W-9s stay available on every path.
 
 ---
 

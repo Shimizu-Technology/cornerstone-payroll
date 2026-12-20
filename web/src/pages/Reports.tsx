@@ -439,7 +439,7 @@ function ChecksPaymentsRegisterPanel() {
           Open Checks & Payments
         </Link>
         <p className="mt-3 text-sm text-neutral-500">
-          Use the register filters, then choose Export Register to download the visible checks as CSV.
+          Filter the Payments list, then choose Export CSV to download every payment the filters match.
         </p>
       </CardContent>
     </Card>

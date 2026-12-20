@@ -46,9 +46,10 @@ Rails.application.routes.draw do
         # Legacy cornerstone-tax URLs from a migrated firm's static site (p4.06).
         get :legacy_tax_redirect, to: "legacy_tax_redirects#show", format: false if payroll_routes
         scope "w9_invites", controller: :w9_invites, format: false do
-          get "/", action: :show
+          post :exchange
           post :send_otp
           post :verify_otp
+          post :not_meant_for_me
           post :step, action: :record_step
           post :preview
           post :sign
@@ -297,6 +298,9 @@ Rails.application.routes.draw do
         post "clock/breaks/end", to: "clock#end_break", format: false
         post "clock/exceptions", to: "clock#record_exception", format: false
         post "clock/recoveries", to: "clock#recover", format: false
+        get "clock/entry_changes", to: "entry_changes#show", format: false
+        post "clock/entry_changes/withdrawals", to: "entry_changes#withdraw", format: false
+        post "clock/entry_changes/change_requests", to: "entry_changes#request_change", format: false
         get :workspaces, to: "workspaces#show", format: false
         get :time_only, to: "time_only#show", format: false
         post "time_only/entries", to: "time_only#create_entry", format: false
@@ -339,6 +343,8 @@ Rails.application.routes.draw do
           post :sign
         end
         post :activation, to: "activations#create", format: false
+        get :phone_sign_in, to: "phone_sign_ins#show", format: false
+        post :phone_sign_in, to: "phone_sign_ins#create", format: false
         get :links, to: "account#links", format: false
         post "links/claim", to: "account#claim", format: false
         post "links/reactivate", to: "reactivations#create", format: false
@@ -355,6 +361,8 @@ Rails.application.routes.draw do
         post "clock/out", to: "kiosks#clock_out"
         post "breaks/start", to: "kiosks#start_break"
         post "breaks/end", to: "kiosks#end_break"
+        post "shifts/:shift_id/category_switches", to: "kiosks#switch_work_category", constraints: { shift_id: /\d+/ }
+        post "shifts/:shift_id/stopped_earlier", to: "kiosks#stopped_earlier", constraints: { shift_id: /\d+/ }
         post "sessions/leaving_report", to: "kiosks#report_leaving"
         post "actions/intent", to: "kiosks#record_intent"
         post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
@@ -380,6 +388,9 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/batches/:batch_id/undo", to: "timekeeping_reviews#undo_batch"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
+        post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
+        post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"
         get "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
         post "timekeeping_leave_requests/:id/approve", to: "timekeeping_leave_requests#approve"
         post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"
@@ -396,6 +407,7 @@ Rails.application.routes.draw do
         get "statements/workers/:employee_id", to: "statements#worker"
         post "statements/workers/:employee_id/deliver", to: "statements#deliver"
         post "statements/requests/:request_id/dismiss", to: "statements#dismiss"
+        post "statements/links/:link_id/revoke", to: "statements#revoke_link"
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge"
       end if payroll_routes
@@ -430,6 +442,9 @@ Rails.application.routes.draw do
         post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
         post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"
         post "timekeeping_team/staff_assisted_clock_outs", to: "timekeeping_team_views#create_staff_assisted_clock_out"
+        post "timekeeping_team/staff_assisted_break_starts", to: "timekeeping_team_views#create_staff_assisted_break_start"
+        post "timekeeping_team/staff_assisted_break_ends", to: "timekeeping_team_views#create_staff_assisted_break_end"
+        post "timekeeping_team/staff_assisted_category_switches", to: "timekeeping_team_views#create_staff_assisted_category_switch"
         get  "timekeeping_period_locks", to: "timekeeping_period_locks#index"
         post "timekeeping_period_locks", to: "timekeeping_period_locks#create"
         post "timekeeping_period_locks/:id/unlock", to: "timekeeping_period_locks#unlock"
@@ -440,6 +455,7 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
         patch "timekeeping_kiosks/devices/:id/site", to: "timekeeping_kiosks#change_site"
         post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
+        post "timekeeping_kiosks/lock_all", to: "timekeeping_kiosks#lock_all"
         get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
         post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
@@ -464,6 +480,9 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/batches/:batch_id/undo", to: "timekeeping_reviews#undo_batch"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
+        post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
+        post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
         get  "timekeeping_activity_history", to: "timekeeping_activity_history#index", format: false
         get  "timekeeping_activity_history/export", to: "timekeeping_activity_history#export", format: false
@@ -482,6 +501,35 @@ Rails.application.routes.draw do
         end
         resource :employee_intake_settings, only: :show
         resource :intake_profile, only: :show, controller: :intake_profiles
+        # Onboarding slice 2 (spec v5 §3.1, §8.2): pre-engagement contractors
+        # and W-9 requests. 404 while the company's hr.form_requests gate is off.
+        resources :w9_intake_contractors, only: :create
+        get "onboarding_permissions", to: "w9_intake_contractors#permissions"
+        get "employees/:employee_id/w9_intake", to: "w9_intake_contractors#show"
+        post "employees/:employee_id/w9_intake/engage", to: "w9_intake_contractors#engage"
+        post "employees/:employee_id/w9_intake/close", to: "w9_intake_contractors#close"
+        post "employees/:employee_id/request_w9_first", to: "w9_intake_contractors#request_w9_first"
+        get "employees/:employee_id/onboarding_form_requests", to: "w9_intake_contractors#requests"
+        post "onboarding_form_requests/:id/cancel", to: "w9_intake_contractors#cancel_request"
+        # Client manager form reviews (onboarding spec v5 §4): 404 while the
+        # company's hr.form_requests gate is off.
+        resources :w4_reviews, only: %i[index show] do
+          member do
+            post :apply
+            post :invalid
+            get :masked_copy
+            post :agency_copy
+          end
+        end
+        resources :w9_reviews, only: %i[index show] do
+          member do
+            post :apply
+            post :invalid
+            get :masked_copy
+            post :agency_copy
+            post :quarantine
+          end
+        end
         get "employee_app_rollout/:company_id", to: "employee_app_rollouts#show"
         get "employee_app_status/:company_id", to: "employee_app_statuses#show"
         get "employee_app_status/:company_id/csv", to: "employee_app_statuses#csv"
@@ -491,7 +539,7 @@ Rails.application.routes.draw do
         get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
-          constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up/ }
+          constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up|replace_phone_login/ }
         resource :employee_app_settings, only: [ :show ] do
           patch :branding, action: :update_branding
           put :help_contacts, action: :update_help_contacts
@@ -518,6 +566,8 @@ Rails.application.routes.draw do
           end
           resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
             get :download, on: :member
+            # A full copy's reason goes in the POST body, never a query string.
+            post :download, on: :member
           end
           resource :w9, only: :show, controller: :employee_w9 do
             post :invites, action: :create_invite
@@ -999,7 +1049,7 @@ Rails.application.routes.draw do
         get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
-          constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up/ }
+          constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up|replace_phone_login/ }
         # M4-9d: lift the Milestone 4 lock for the selected company (org admins).
         resource :employee_app_switch, only: [ :show, :update ], format: false do
           put :early_access, action: :set_early_access
@@ -1062,14 +1112,29 @@ Rails.application.routes.draw do
           end
         end
         resources :w9_reviews, only: %i[index show] do
+          post :incidents, on: :collection
           member do
             post :apply
             post :invalid
             get :masked_copy
             post :agency_copy
+            post :quarantine
+            post :release_quarantine
           end
         end
         resources :w4_exempt_renewals, only: :index, controller: :w4_exempt_renewals
+        # Onboarding slice 2 (spec v5 §3.1, §8.2): pre-engagement contractors
+        # and W-9 requests. 404 while the company's hr.form_requests gate is off.
+        resources :w9_intake_contractors, only: :create
+        get "onboarding_permissions", to: "w9_intake_contractors#permissions"
+        get "employees/:employee_id/w9_intake", to: "w9_intake_contractors#show"
+        post "employees/:employee_id/w9_intake/engage", to: "w9_intake_contractors#engage"
+        post "employees/:employee_id/w9_intake/close", to: "w9_intake_contractors#close"
+        post "employees/:employee_id/request_w9_first", to: "w9_intake_contractors#request_w9_first"
+        get "employees/:employee_id/onboarding_form_requests", to: "w9_intake_contractors#requests"
+        post "onboarding_form_requests/:id/cancel", to: "w9_intake_contractors#cancel_request"
+        get "employees/:employee_id/tin_match_results", to: "employee_tin_match_results#index"
+        post "employees/:employee_id/tin_match_results", to: "employee_tin_match_results#create"
 
         resources :employees, only: [ :index, :show, :create, :update, :destroy ] do
           get :readiness_override, to: "employee_readiness_overrides#show", on: :member
@@ -1204,7 +1269,6 @@ Rails.application.routes.draw do
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
         put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
         post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
-        post "timekeeping_team/staff_assisted_category_switches", to: "timekeeping_team_views#create_staff_assisted_category_switch"
         get "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#index"
         post "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#create"
         post "timekeeping_time_only_grants/:id/revoke", to: "timekeeping_time_only_grants#revoke"
@@ -1234,10 +1298,19 @@ Rails.application.routes.draw do
         get "external_workforce_conversions/runs/:id/role_mappings", to: "external_workforce_conversions#role_mappings"
         get "external_workforce_conversions/runs/:id/leave_requests", to: "external_workforce_conversions#leave_requests"
         get "external_workforce_conversions/runs/:id/leave_requests/:source_id/trace", to: "external_workforce_conversions#leave_trace"
+        get "workforce_evidence/search", to: "workforce_evidence#search"
+        get "workforce_evidence/records/:id", to: "workforce_evidence#show_record"
+        get "workforce_evidence/snapshots/:id/restore", to: "workforce_evidence#restore"
+        get "workforce_evidence/snapshots/:id/retention", to: "workforce_evidence#retention_status"
+        post "workforce_evidence/snapshots/:id/expire", to: "workforce_evidence#expire"
+        get "workforce_evidence/holds", to: "workforce_evidence#holds"
+        post "workforce_evidence/holds", to: "workforce_evidence#create_hold"
+        post "workforce_evidence/holds/:id/release", to: "workforce_evidence#release_hold"
         get "timekeeping_statements", to: "timekeeping_statements#index"
         get "timekeeping_statements/workers/:employee_id", to: "timekeeping_statements#worker"
         post "timekeeping_statements/workers/:employee_id/deliver", to: "timekeeping_statements#deliver"
         post "timekeeping_statements/requests/:request_id/dismiss", to: "timekeeping_statements#dismiss"
+        post "timekeeping_statements/links/:link_id/revoke", to: "timekeeping_statements#revoke_link"
         get  "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
         post "timekeeping_leave_requests/:id/approve", to: "timekeeping_leave_requests#approve"
         post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"
@@ -1507,6 +1580,12 @@ Rails.application.routes.draw do
         # to change (otherwise use reprint).
         post "payroll_items/:payroll_item_id/replace_check_preview", to: "checks#replace_preview", as: :payroll_item_replace_check_preview
         post "payroll_items/:payroll_item_id/replace_check",         to: "checks#replace_check",   as: :payroll_item_replace_check
+        # p5.04 (#901): dark detached AIRE check corrections with bank non-clearing proof.
+        post "payroll_items/:payroll_item_id/detached_check_corrections/reissue", to: "detached_check_corrections#reissue"
+        post "payroll_items/:payroll_item_id/detached_check_corrections/whole_payroll_void_proof",
+          to: "detached_check_corrections#whole_payroll_void_proof"
+        post "payroll_items/:payroll_item_id/detached_check_corrections/stop_payment_renewal",
+          to: "detached_check_corrections#stop_payment_renewal"
 
         # Reports
         get "reports/dashboard", to: "reports#dashboard"
@@ -1640,8 +1719,33 @@ Rails.application.routes.draw do
           post :withdraw
         end
 
+        # Saved payees and payment templates (Checks & payments Phase D)
+        resources :check_payees, only: %i[index create update] do
+          member do
+            post :deactivate
+            post :reactivate
+          end
+        end
+        resources :check_payment_templates, only: %i[index create update] do
+          member do
+            post :deactivate
+            post :reactivate
+            get :prefill
+          end
+        end
+
+        resources :check_catch_ups, only: [ :index ] do
+          collection do
+            post :preview
+            post :save_preview
+            post :execute
+          end
+          post :reverse, on: :member
+        end
         resources :non_employee_checks, except: [ :new, :edit ] do
           collection do
+            get :export
+            get :next_check_number
             post :batch_pdf
             post :mark_all_printed
           end

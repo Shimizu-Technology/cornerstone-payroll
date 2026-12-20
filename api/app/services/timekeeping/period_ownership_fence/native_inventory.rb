@@ -68,7 +68,8 @@ module Timekeeping
         TimekeepingShift.connection.select_value(sql).to_i
       end
 
-      # One row per shift and Guam work date it counts on: every date from the
+      # One row per counted shift (an undone or withdrawn one never pays) and
+      # Guam work date it counts on: every date from the
       # earliest to the latest of its raw clock-in and clock-out dates and its
       # latest correction's dates (Timekeeping::PeriodLocks.shift_dates), the
       # dates NativeDayProjection can pay it on.
@@ -87,7 +88,7 @@ module Timekeeping
             GREATEST(s.clock_in_work_date, s.clock_out_work_date, latest.ci, latest.co),
             interval '1 day'
           ) AS d
-          WHERE s.company_id = ?
+          WHERE s.company_id = ? AND s.status NOT IN ('undone', 'withdrawn')
         SQL
       end
 

@@ -29,11 +29,11 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
       [ 1, "Builds an unsaved sample check for the test print PDF; nothing is written." ],
     "app/controllers/api/v1/admin/general_transmittals_controller.rb#assign_item_attributes!" =>
       [ 1, "Copies a check number onto a transmittal line; it writes no check row." ],
-    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#create" => [ 5, "spec/services/check_write_lock_writers_spec.rb" ],
+    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#create" => [ 3, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/non_employee_checks_controller.rb#destroy" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
+    # Assigns the edit, asks about a possible duplicate, then saves it.
+    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#update" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/pay_periods_controller.rb#create_fit_tax_deposit_check!" =>
-      [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
-    "app/controllers/api/v1/admin/pay_periods_controller.rb#assign_check_number_if_missing!" =>
       [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
     "app/models/company.rb#assign_check_numbers!" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/models/non_employee_check.rb#mark_package_prepared!" => [ 1, "spec/services/check_printing_workflow_spec.rb" ],
@@ -44,7 +44,8 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/models/payroll_item.rb#self.record_batch_download!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/models/payroll_item.rb#record_reviewed_delivery!" => [ 1, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/models/payroll_item.rb#void!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
-    "app/services/check_number_batch_correction_service.rb#call" => [ 2, "spec/requests/check_numbers_spec.rb" ],
+    "app/services/check_catch_ups/workflow.rb#record!" => [ 1, "spec/requests/api/v1/admin/check_catch_ups_spec.rb" ],
+    "app/services/check_number_batch_correction_service.rb#apply_under_lock!" => [ 2, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_batch_correction_service.rb#record_change!" => [ 1, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_correction_service.rb#call" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/services/issue_corrective_paycheck_service.rb#create_supplemental_fit_check!" =>
@@ -61,6 +62,12 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/services/replace_check_service.rb#replace!" => [ 2, "spec/services/replace_check_service_spec.rb" ],
     "app/services/time_tracking/verified_history_rollout.rb#apply_deliveries!" =>
       [ 1, "Operator-run rollout of owner-attested history under the time source lock, before live check work begins." ],
+    "app/services/timekeeping/retirement/check_correction_detachment_verifier.rb#ensure_delivered!" =>
+      [ 1, "spec/services/timekeeping/retirement/check_correction_detachment_verifier_spec.rb" ],
+    "app/services/timekeeping/retirement/check_correction_detachment_verifier.rb#proof_gate_check" =>
+      [ 1, "spec/services/timekeeping/retirement/check_correction_detachment_verifier_spec.rb" ],
+    "app/services/timekeeping/retirement/detached_check_reissue_service.rb#reissue!" =>
+      [ 3, "spec/services/timekeeping/retirement/detached_check_reissue_service_spec.rb" ],
     "lib/e2e_release_fixture.rb#build_payment_delivery_fixture!" => [ 1, "Builds fictional end-to-end fixtures; never runs against live work." ]
   }.freeze
 
@@ -68,8 +75,8 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
   # check field other than its instrument fields), with the guarded spec that
   # runs each one.
   dynamic_writers = {
+    "app/services/check_catch_ups/workflow.rb#reverse!" => "spec/requests/api/v1/admin/check_catch_ups_spec.rb",
     "app/controllers/api/v1/admin/payroll_items_controller.rb#update" => "spec/services/check_write_lock_writers_spec.rb",
-    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#update" => "spec/services/check_write_lock_writers_spec.rb",
     "app/services/year_end/one_off_payee_resolver.rb#set_link!" => "spec/requests/api/v1/admin/form_1099_year_end_spec.rb"
   }.freeze
 
@@ -87,6 +94,18 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "Timekeeping::Cutover::LegacyContinuityGuard" => "spec/services/timekeeping/cutover/legacy_continuity_guard_spec.rb"
   }.freeze
 
+  # Detached legacy check corrections (p5.04, #901) write proof, check events
+  # and a paycheck's number only inside DetachedProofWrite's check write lock,
+  # and gate check PDFs and voids under it. Each entry point's spec runs under
+  # the guard.
+  detached_retirement_entry_points = {
+    "Timekeeping::Retirement::DetachedCheckReissueService" => "spec/services/timekeeping/retirement/detached_check_reissue_service_spec.rb",
+    "Timekeeping::Retirement::DetachedFinancialCorrectionService#record_void_proof!" =>
+      "spec/services/timekeeping/retirement/detached_financial_correction_service_spec.rb",
+    "Timekeeping::Retirement::StopPaymentRenewalService" => "spec/requests/api/v1/admin/detached_check_corrections_spec.rb",
+    "DetachedInstrumentRetirementPolicy (void, reprint, PDFs, renumbering)" => "spec/requests/api/v1/admin/detached_check_corrections_spec.rb"
+  }.freeze
+
   describe "the inventory" do
     it "lists every method that writes check rows, with its write sites" do
       expect(CheckWriterScan.writers).to eq(writers.transform_values(&:first))
@@ -101,7 +120,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
           expect(proof).to match(/\A[A-Z].{20,}\.\z/), "#{writer} needs its reason"
         end
       end
-      legacy_work_entry_points.each do |entry_point, proof|
+      legacy_work_entry_points.merge(detached_retirement_entry_points).each do |entry_point, proof|
         expect(Rails.root.join(proof).read).to match(/RSpec\.describe .*:check_write_guard/), "#{proof} (proof for #{entry_point}) isn't run under the guard"
       end
       dynamic_writers.each do |writer, proof|
@@ -114,7 +133,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     it "sees a write in each form the scan covers" do
       found = CheckWriterScan.writers
       # check.save, @check.destroy! and check.check_number = are counted.
-      expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#create"]).to eq(5)
+      expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#create"]).to eq(3)
       expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#destroy"]).to eq(1)
       expect(found).not_to have_key("app/services/fulfillment_steps/live_signals.rb#payroll_checks")
     end
@@ -203,6 +222,20 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
       expect(CheckWriteGuard.unlocked(writes)).to be_empty
     end
 
+    it "reissues a detached legacy AIRE check with bank proof under the lock", :detached_check_corrections do
+      check = build_legacy_check!(company: company, check_number: "7400")
+      enable_detached_gate!
+
+      writes = CheckWriteGuard.watch do
+        post "/api/v1/admin/payroll_items/#{check.item.id}/detached_check_corrections/reissue",
+          params: stop_payment_params(check), as: :json
+      end
+
+      expect(response).to have_http_status(:created), response.body
+      expect(writers_seen(writes)).to include("app/services/timekeeping/retirement/detached_check_reissue_service.rb#reissue!")
+      expect(CheckWriteGuard.unlocked(writes)).to be_empty
+    end
+
     it "creates, renumbers and deletes a standalone check under the lock" do
       period = create(:pay_period, company: company)
       allow_any_instance_of(Api::V1::Admin::NonEmployeeChecksController).to receive(:current_company_id).and_return(company.id)
@@ -212,7 +245,9 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
           pay_period_id: period.id, payable_to: "Island Vendor", amount: 125.50, check_type: "vendor", memo: "Office supplies"
         } }, as: :json
         check_id = response.parsed_body.dig("non_employee_check", "id") || NonEmployeeCheck.where(company: company).last.id
-        patch "/api/v1/admin/non_employee_checks/#{check_id}", params: { non_employee_check: { check_number: "7301" } }, as: :json
+        # Below the next check number, so the save doesn't ask to move it.
+        patch "/api/v1/admin/non_employee_checks/#{check_id}",
+          params: { **reviewed_check_params(NonEmployeeCheck.find(check_id)), non_employee_check: { check_number: "6901" } }, as: :json
         expect(response).to have_http_status(:ok), response.body
         delete "/api/v1/admin/non_employee_checks/#{check_id}"
       end

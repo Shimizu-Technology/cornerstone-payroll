@@ -391,9 +391,22 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     const taxes = render(<EmployeeApp />);
     expect(await screen.findByRole('heading', { name: '2026 W-2GU' })).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Download W-2GU PDF (shows amounts)' })).toBeTruthy();
+    // Says what the form is, not where or how to file it.
+    expect(screen.getByText('Your 2025 Wage and Tax Statement. It shows your wages and the taxes withheld from your pay.')).toBeTruthy();
+    expect(screen.getByText("We'll post it here when it's ready. The corrected form replaces the earlier one.")).toBeTruthy();
+    expect(screen.queryByText(/tax return|when you file/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /Show amounts|Hide amounts/ })).toBeNull();
     expectMaskedDomClean(taxes.container);
     taxes.unmount();
+
+    // Before any W-2GU is posted: still says what the form is, not how to file.
+    vi.stubGlobal('fetch', mockEmployeeRoutes({ '/employee/tax_forms': () => Response.json({ tax_forms: [] }) }));
+    const noForms = render(<EmployeeApp />);
+    expect(await screen.findByText("Your W-2GU will be posted here when it's ready")).toBeTruthy();
+    expect(screen.getByText('Your Wage and Tax Statement for the year. It shows your wages and the taxes withheld from your pay.')).toBeTruthy();
+    expect(screen.queryByText(/tax return|when you file/i)).toBeNull();
+    noForms.unmount();
+    vi.stubGlobal('fetch', mockEmployeeRoutes());
 
     // My info shows its pay rates masked, behind the same toggle.
     window.history.pushState({}, '', '/my-info');

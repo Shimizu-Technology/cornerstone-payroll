@@ -11,9 +11,19 @@ describe('ChecksPayments form defaults', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-31T14:30:00Z'));
 
+    // GRT is paid for the month before: on Guam's Jan 1 that is December of the year before.
     expect(initialFormState()).toMatchObject({
-      payment_date: '2027-01-01', tax_year: '2027', tax_quarter: '1', tax_month: '1',
+      payment_date: '2027-01-01', check_type: 'grt', payment_period_type: 'month', tax_year: '2026', tax_quarter: '4', tax_month: '12',
     });
+  });
+
+  it('starts a new GRT payment on the last full month, like a template does', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T02:00:00Z'));
+
+    expect(initialFormState()).toMatchObject({ payment_date: '2026-12-15', tax_year: '2026', tax_quarter: '4', tax_month: '11' });
+    vi.setSystemTime(new Date('2026-04-01T01:00:00Z'));
+    expect(initialFormState()).toMatchObject({ tax_year: '2026', tax_quarter: '1', tax_month: '3' });
   });
 
   it("fills a clone's missing tax period from Guam's date and keeps the fields it has", () => {

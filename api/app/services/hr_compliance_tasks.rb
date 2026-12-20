@@ -63,7 +63,7 @@ module HrComplianceTasks
         SQL
       end
       seeded = EmployeeHrTask.where(company_id: company_id, source_type: type, task_key: ANCHORS.fetch(key))
-      scope = scope.where(created_at: range) if range
+      scope = scope.where(HrTaskSources.happened_at(scope).between(range)) if range
       [ type, scope.where.not(id: seeded.select(:source_id)) ]
     end
   end

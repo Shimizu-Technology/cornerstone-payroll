@@ -21,6 +21,12 @@ module ExternalWorkforceHistory
     SHA256_REGEX = /\A[0-9a-f]{64}\z/
     DECIMAL_STRING_REGEX = /\A-?\d+\.\d+\z/
     NUMERIC_STRING_REGEX = /\A-?\d+(?:\.\d+)?\z/
+    # The same numbers as an exporter may render AIRE's Floats: plain digits,
+    # or BigDecimal#to_s scientific form ("0.375e2").
+    AIRE_NUMERIC_TEXT_REGEX = /\A-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\z/
+    AIRE_DECIMAL_TEXT_REGEX = /\A-?\d+\.\d+(?:[eE][+-]?\d+)?\z/
+    INVALID_BATCH_PAYLOAD = Object.new.freeze
+    class LossyNumber < StandardError; end
 
     # Keys serialized as Ruby Floats by AIRE's Payroll::BatchBuilder +
     # Payroll::CanonicalPayload (via BigDecimal#to_f), which p3.12 exports
@@ -289,7 +295,7 @@ module ExternalWorkforceHistory
       imports_by_batch_id = TimeTrackingImport
         .where(company_id: company.id)
         .where.not(external_batch_id: nil)
-        .select(:id, :pay_period_id, :external_batch_id, :external_batch_checksum, :status)
+        .select(:id, :pay_period_id, :external_batch_id, :external_batch_checksum, :status, :raw_payload)
         .index_by(&:external_batch_id)
 
       calendar_by_id = parsed_by_type.fetch("payroll_calendar_period", []).index_by { |item| item[:record].source_id }
@@ -2084,21 +2090,26 @@ module ExternalWorkforceHistory
         end
 
         canonical_json_text = payload["canonical_payload_json"].presence || payload["raw_canonical_payload"].presence
-        inner = payload["payload"]
+        inner = batch_inner_payload(payload["payload"])
 
-        if canonical_json_text.is_a?(String)
+        if inner == INVALID_BATCH_PAYLOAD
+          # A payload was supplied but is not a JSON object: nothing vouches for it.
+          reasons << "batch_payload_checksum_mismatch"
+        elsif canonical_json_text.is_a?(String)
           if verify_exact_canonical_json(embedded, canonical_json_text, inner)
             verification_mode = "verified_exact_canonical_json"
           else
             reasons << "batch_payload_checksum_mismatch"
           end
         elsif inner.is_a?(Hash)
-          computed_inner = Contract.sha256(Contract.canonical_json(inner))
-          if ActiveSupport::SecurityUtils.secure_compare(embedded, computed_inner)
+          computed_inner = canonical_sha256_or_nil(inner)
+          if computed_inner && ActiveSupport::SecurityUtils.secure_compare(embedded, computed_inner)
             verification_mode = "verified_canonical_json"
           elsif inner.any? && verify_aire_float_canonical(embedded, inner)
             verification_mode = "verified_via_canonical_float"
           elsif inner.empty? && import_matched
+            verification_mode = "verified_via_cornerstone_import"
+          elsif inner.any? && import_matched && imported_payload_matches?(existing_import, embedded, inner)
             verification_mode = "verified_via_cornerstone_import"
           else
             reasons << "batch_payload_checksum_mismatch"
@@ -2115,6 +2126,52 @@ module ExternalWorkforceHistory
       [ embedded, reasons + [ "batch_payload_not_canonical" ], nil ]
     end
 
+    # The batch's inner payload: nil when the bundle carries none, the object itself, or
+    # the object parsed from JSON text (plain JSON, so AIRE's Floats keep the type they were
+    # hashed with). Anything else that was supplied (malformed text, a non-object) is
+    # INVALID_BATCH_PAYLOAD and never verifies.
+    def batch_inner_payload(value)
+      return value if value.nil? || value.is_a?(Hash)
+      return INVALID_BATCH_PAYLOAD unless value.is_a?(String)
+
+      parsed = JSON.parse(value, decimal_class: BigDecimal)
+      parsed.is_a?(Hash) ? exact_floats(parsed) : INVALID_BATCH_PAYLOAD
+    rescue JSON::ParserError, LossyNumber
+      INVALID_BATCH_PAYLOAD
+    end
+
+    # Each decimal literal read from JSON text as the Float it denotes, refusing (LossyNumber)
+    # any literal no Float holds exactly, so text precision is never dropped unseen.
+    def exact_floats(value)
+      case value
+      when Hash then value.transform_values { |child| exact_floats(child) }
+      when Array then value.map { |child| exact_floats(child) }
+      when BigDecimal then exact_float(value) || raise(LossyNumber)
+      else value
+      end
+    end
+
+    def canonical_sha256_or_nil(inner)
+      Contract.sha256(Contract.canonical_json(inner))
+    rescue Error
+      nil
+    end
+
+    # Cornerstone already received this batch from AIRE and checked its checksum over the
+    # payload it stored (TimeTracking::PayrollBatchPayloadValidator). The snapshot's payload
+    # verifies when that stored payload still hashes to the embedded checksum and carries the
+    # same values, whatever way the export rendered the numbers.
+    def imported_payload_matches?(import, embedded, inner)
+      raw = import.raw_payload
+      return false unless raw.is_a?(Hash) && raw["export"].is_a?(Hash)
+      return false unless ActiveSupport::SecurityUtils.secure_compare(embedded, raw["export"]["checksum"].to_s)
+
+      checksum_payload = raw.except("export")
+      return false unless ActiveSupport::SecurityUtils.secure_compare(embedded, TimeTracking::CanonicalPayload.checksum(checksum_payload))
+
+      payloads_numerically_equivalent?(checksum_payload, inner)
+    end
+
     def verify_correction_request_digest(command, embedded_checksum)
       return false unless command.is_a?(Hash)
 
@@ -2127,11 +2184,12 @@ module ExternalWorkforceHistory
     def verify_exact_canonical_json(embedded, canonical_json_text, inner)
       return false unless ActiveSupport::SecurityUtils.secure_compare(embedded, Contract.sha256(canonical_json_text))
 
-      parsed = JSON.parse(canonical_json_text)
+      # Exact decimals: a literal no Float holds (37.50000000000000001, 1.0e400) refuses the text.
+      parsed = exact_floats(JSON.parse(canonical_json_text, decimal_class: BigDecimal))
       return true unless inner.is_a?(Hash) && inner.any?
 
       payloads_numerically_equivalent?(parsed, inner)
-    rescue JSON::ParserError
+    rescue JSON::ParserError, LossyNumber
       false
     end
 
@@ -2152,18 +2210,28 @@ module ExternalWorkforceHistory
       when Array
         value.map { |child| aire_canonicalize_value(child, mode: mode, key_name: key_name) }
       when String
-        if mode == :known_float_keys && key_name.in?(AIRE_BATCH_FLOAT_KEYS) && value.match?(NUMERIC_STRING_REGEX)
-          BigDecimal(value).to_f
-        elsif mode == :decimal_strings && !key_name.in?(AIRE_STRING_VERSION_KEYS) && value.match?(DECIMAL_STRING_REGEX)
-          BigDecimal(value).to_f
+        if mode == :known_float_keys && key_name.in?(AIRE_BATCH_FLOAT_KEYS) && value.match?(AIRE_NUMERIC_TEXT_REGEX)
+          exact_float(BigDecimal(value)) || value
+        elsif mode == :decimal_strings && !key_name.in?(AIRE_STRING_VERSION_KEYS) && value.match?(AIRE_DECIMAL_TEXT_REGEX)
+          exact_float(BigDecimal(value)) || value
         else
           value
         end
+      when Integer
+        # AIRE hashed every hours value as a Float, so a whole number exported as 8 was 8.0.
+        mode == :known_float_keys && key_name.in?(AIRE_BATCH_FLOAT_KEYS) ? (exact_float(BigDecimal(value)) || value) : value
       when BigDecimal
-        value.to_f
+        exact_float(value) || value
       else
         value
       end
+    end
+
+    # The Float AIRE would have hashed for this exact decimal, or nil when no Float holds it
+    # exactly (it rounds or overflows), so a different number can never reproduce the checksum.
+    def exact_float(decimal)
+      float = decimal.to_f
+      float.finite? && BigDecimal(float.to_s) == decimal ? float : nil
     end
 
     def payloads_numerically_equivalent?(canonical_val, snapshot_val)
@@ -2180,16 +2248,22 @@ module ExternalWorkforceHistory
       elsif canonical_val.is_a?(String) && snapshot_val.is_a?(Float)
         numeric_string_matches_float?(canonical_val, snapshot_val)
       elsif canonical_val.is_a?(Float) && snapshot_val.is_a?(Integer)
-        canonical_val.finite? && canonical_val == snapshot_val.to_f
+        integer_matches_float?(snapshot_val, canonical_val)
       elsif canonical_val.is_a?(Integer) && snapshot_val.is_a?(Float)
-        snapshot_val.finite? && snapshot_val == canonical_val.to_f
+        integer_matches_float?(canonical_val, snapshot_val)
       else
         canonical_val.instance_of?(snapshot_val.class) && canonical_val == snapshot_val
       end
     end
 
+    # Exact, so 9007199254740993 never matches 9007199254740992.0 (the nearest Float).
+    def integer_matches_float?(integer, float_val)
+      float_val.finite? && BigDecimal(float_val.to_s) == BigDecimal(integer)
+    end
+
     def numeric_string_matches_float?(text, float_val)
-      return false unless float_val.finite? && text.match?(NUMERIC_STRING_REGEX)
+      # Plain digits or BigDecimal#to_s scientific text ("0.15e1"); the exact round trip below refuses any other number.
+      return false unless float_val.finite? && text.match?(AIRE_NUMERIC_TEXT_REGEX)
 
       dec = BigDecimal(text)
       dec.to_f == float_val && dec == BigDecimal(float_val.to_s)

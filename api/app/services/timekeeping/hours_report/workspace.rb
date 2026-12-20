@@ -484,7 +484,7 @@ module Timekeeping
       end
 
       def shifts_in_range(subject_ids, range)
-        TimekeepingShift.where(company_id: @company.id, clock_subject_id: subject_ids).where("#{EFFECTIVE_DATE_SQL} BETWEEN ? AND ?", range.first, range.last)
+        TimekeepingShift.not_withdrawn.where(company_id: @company.id, clock_subject_id: subject_ids).where("#{EFFECTIVE_DATE_SQL} BETWEEN ? AND ?", range.first, range.last)
       end
 
       # Time that exists now and didn't when the export was saved: sessions

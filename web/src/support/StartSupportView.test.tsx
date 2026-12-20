@@ -57,3 +57,35 @@ it('says what is missing while the start button is disabled', async () => {
   expect(screen.queryByText(/Enter a reason|Choose a person/)).toBeNull();
   expect(start.getAttribute('aria-describedby')).toBeNull();
 });
+
+it("says why the employee app can't be viewed while the company's web address isn't live", async () => {
+  api.get.mockResolvedValue({ ...people, employee_site_enabled: true, employee_site_ready: false });
+  render(<StartSupportView />);
+
+  expect(await screen.findByText(/this company's web address isn't live/)).toBeTruthy();
+  const option = screen.getByRole('option', { name: 'Employee app' }) as HTMLOptionElement;
+  expect(option.disabled).toBe(true);
+
+  cleanup();
+  api.get.mockResolvedValue({ ...people, employee_site_enabled: true, employee_site_ready: true });
+  render(<StartSupportView />);
+  await screen.findByRole('option', { name: 'Sample Manager' });
+  expect((screen.getByRole('option', { name: 'Employee app' }) as HTMLOptionElement).disabled).toBe(false);
+  expect(screen.queryByText(/isn't live/)).toBeNull();
+});
+
+it("goes back to the client portal when the web address stops being live mid-search", async () => {
+  const user = userEvent.setup();
+  const live = { ...people, employees: [{ id: 'e1', name: 'Ana Sample' }], employee_site_enabled: true, employee_site_ready: true };
+  api.get.mockResolvedValueOnce(live).mockResolvedValue({ ...live, employees: [], employee_site_ready: false });
+  render(<StartSupportView />);
+  await screen.findByRole('option', { name: 'Sample Manager' });
+  const view = screen.getByRole('combobox', { name: 'View' }) as HTMLSelectElement;
+  await user.selectOptions(view, 'employee');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Person' }), 'e1');
+
+  await user.type(screen.getByRole('textbox', { name: 'Find by name' }), 'a');
+  expect(await screen.findByText(/this company's web address isn't live/)).toBeTruthy();
+  expect(view.value).toBe('client');
+  expect((screen.getByRole('combobox', { name: 'Person' }) as HTMLSelectElement).value).toBe('');
+});

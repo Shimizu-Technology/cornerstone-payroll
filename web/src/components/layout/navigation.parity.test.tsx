@@ -421,6 +421,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
         item('Client overview', '/app', 'lucide-layout-dashboard'),
         item('Pay periods', companyPath('/pay-runs', '/pay-periods'), 'lucide-calendar-days'),
         item('Checks & payments', '/checks-payments', 'lucide-wallet-cards'),
+        ...(payrollOperations ? [item('Saved payees & templates', '/checks-payments/saved-payees', 'lucide-contact')] : []),
         item('Check printing setup', '/check-settings', 'lucide-printer'),
         item('Reports', '/reports', 'lucide-file-chart-column'),
         ...(firmOps ? [item('Payroll transmittals', '/tools/transmittals', 'lucide-send')] : []),
@@ -689,6 +690,8 @@ function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
     ...(role === 'super_admin' || role === 'org_admin' ? ['/settings/employee-legal-text'] : []),
     // Workforce history (p3.12): firm admins on a demo client with Time & shifts.
     ...((role === 'super_admin' || role === 'org_admin') && clientKind === 'demo' ? ['/companies/7/workforce-history'] : []),
+    // Saved payees & templates (Dec 2026): payroll staff, like the page's own route.
+    '/checks-payments/saved-payees',
     // Pay stub requests (p3.07): staff who manage the client's configuration, on a demo client whose phone clock is on.
     ...(role !== 'accountant' && clientKind === 'demo' ? ['/companies/7/timekeeping-pay-stubs'] : []),
   ];

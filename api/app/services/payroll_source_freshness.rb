@@ -8,11 +8,14 @@ require "digest"
 # The evidence covers every workweek that touches the pay period, from the
 # first day of the workweek holding the period's start date through the
 # period's end date. Weekly overtime is allocated in date order, so time on
-# the trailing days of the last workweek cannot change a single-rate run's
+# the trailing days of the last workweek cannot change a single-rate worker's
 # pay. Those days belong to the next run's evidence, whose leading spanning
 # days include them. A verified weighted-average mixed-rate worker
-# (29 CFR 778.115) is different: the whole workweek's hours set the regular
-# rate, so the evidence then runs through spanning_ended_on.
+# (29 CFR 778.115) is different: when they already have overtime by the
+# period end at a rate that may vary (Timekeeping::LaterWorkweekDays, the same
+# decision the native hours preview makes), the whole workweek's hours set its
+# regular rate, so that worker's evidence then runs through spanning_ended_on
+# (material_ended_on), while every other worker's still ends with the period.
 #
 # Regular runs cover every active, non-excluded worker with a clock subject,
 # not only the workers who had pay at approval, so a first shift recorded
@@ -72,7 +75,14 @@ class PayrollSourceFreshness
   # application recorded before them is compared without those kinds, so
   # the deploy alone never turns an approved or committed run stale; any
   # other change still does.
-  EVIDENCE_VERSION = 2
+  #
+  # Evidence version 3 counts time after the period end only for a worker
+  # whose pay it can change (Timekeeping::LaterWorkweekDays). Version 2
+  # counted every worker's time through material_ended_on once any worker on
+  # the run had a verified weighted profile, so a next period's shift could
+  # turn this run stale. A seal or application recorded before version 3 is
+  # compared with the version 2 evidence (`legacy`), rows and watermark alike.
+  EVIDENCE_VERSION = 3
   VERSION_2_KINDS = %w[work_choice category_switch].freeze
   CHANGE_LABELS = { "added" => "added", "changed" => "changed", "removed" => "removed" }.freeze
 
@@ -99,12 +109,14 @@ class PayrollSourceFreshness
 
   Evidence = Struct.new(
     :payable_revision_digest, :source_digest, :native_manifest_digest, :source_watermark_at,
-    :spanning_started_on, :spanning_ended_on, :material_ended_on, :entries, :version_1_source_digest,
+    :spanning_started_on, :spanning_ended_on, :material_ended_on, :entries, :version_1_source_digest, :legacy,
     keyword_init: true
   ) do
     # This evidence as a record of `version` saw it.
     def as_of(version)
       return self if version.to_i >= EVIDENCE_VERSION
+      return legacy.as_of(version) if legacy
+      return self if version.to_i >= 2
 
       dup.tap do |copy|
         copy.entries = entries.reject { |row| VERSION_2_KINDS.include?(row.fetch("kind")) }
@@ -144,9 +156,13 @@ class PayrollSourceFreshness
   end
 
   # A seal's source digest as a record of `version` would have computed it,
-  # so a seal from before evidence version 2 compares with one from after.
+  # so a seal from before evidence version 2 or 3 compares with one from after.
+  # A version 3 seal records its earlier versions' digests.
   def self.source_digest_as_of(seal, version)
     return seal.source_digest if seal.evidence.to_h["version"].to_i <= version.to_i
+
+    recorded = seal.evidence["version_#{version.to_i}_source_digest"]
+    return recorded if recorded
 
     rows = seal.entries.reject { |row| VERSION_2_KINDS.include?(row["kind"]) }
     Digest::SHA256.hexdigest(JSON.generate([ "native_time_v1", seal.company_id, seal.spanning_started_on.iso8601,
@@ -241,117 +257,75 @@ class PayrollSourceFreshness
     subjects = subjects.to_a
     employee_by_subject = subjects.to_h { |subject| [ subject.id, subject.employee_id ] }
     employee_ids = employee_by_subject.values.compact.uniq
-    span_start, span_end, material_end = ranges(employee_ids)
+    period_end = pay_period.end_date
+    span_start = workweek_start(pay_period.start_date)
+    span_end = workweek_start(period_end) + 6.days
+    # Version 2 counted every worker's time after the period end once any
+    # worker on the run had a verified weighted profile.
+    legacy_material_end = weighted_mixed_rate_employee_ids(employee_ids, span_start, span_end).any? ? span_end : period_end
+    material_ids = trailing_material_employee_ids(employee_ids, span_end)
+    material_end = material_ids.any? ? span_end : period_end
 
-    entries = []
-    watermarks = []
-    shifts = shifts_for(subjects.map(&:id), span_start, material_end)
-    shift_employee = {}
-    shifts.each do |shift|
-      employee_id = employee_by_subject.fetch(shift.clock_subject_id)
-      shift_employee[shift.id] = [ employee_id, shift.clock_in_work_date ]
-      watermarks << shift.updated_at
-      entries << entry("shift", shift.id, employee_id, shift.clock_in_work_date, [
-        shift.status, iso(shift.clocked_in_at), iso(shift.clocked_out_at), shift.clock_in_work_date&.iso8601,
-        shift.clock_out_work_date&.iso8601, shift.workweek_started_on&.iso8601, shift.worked_seconds,
-        shift.paid_break_seconds, shift.unpaid_break_seconds, shift.entry_source
-      ])
-    end
-
-    shift_ids = shift_employee.keys
-    if shift_ids.any?
-      TimekeepingBreak.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
-        employee_id, work_date = shift_employee.fetch(row.shift_id)
-        watermarks << row.updated_at
-        entries << entry("break", row.id, employee_id, work_date, [
-          row.shift_id, row.break_type, row.status, iso(row.started_at), iso(row.ended_at), row.duration_seconds,
-          row.paid, row.qualifying_unpaid_meal, row.fully_relieved
-        ])
-      end
-      TimekeepingShiftCorrection.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
-        employee_id, = shift_employee.fetch(row.shift_id)
-        watermarks << row.created_at
-        entries << entry("correction", row.id, employee_id, row.corrected_clock_in_work_date, [
-          row.shift_id, row.revision_number, iso(row.corrected_clocked_in_at), iso(row.corrected_clocked_out_at),
-          row.corrected_clock_in_work_date.iso8601, row.corrected_clock_out_work_date.iso8601,
-          row.corrected_workweek_started_on.iso8601, row.corrected_worked_seconds,
-          row.corrected_paid_break_seconds, row.corrected_unpaid_break_seconds
-        ])
-      end
-      TimekeepingShiftReviewDecision.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
-        employee_id, work_date = shift_employee.fetch(row.shift_id)
-        watermarks << row.created_at
-        entries << entry("review", row.id, employee_id, work_date, [
-          row.shift_id, row.decision_number, row.review_status, row.overtime_authorization_status,
-          row.compensable_worked_seconds, row.shift_correction_id
-        ])
-      end
-      # A shift's work category, at clock-in and after each switch, decides
-      # the rate that pays its time (NativeHoursWorksheetPreview).
-      TimekeepingWorkChoiceRecord.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
-        employee_id, work_date = shift_employee.fetch(row.shift_id)
-        watermarks << row.created_at
-        entries << entry("work_choice", row.id, employee_id, work_date, [ row.shift_id, row.site_id, row.work_category_id ])
-      end
-      TimekeepingWorkCategorySwitch.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
-        employee_id, = shift_employee.fetch(row.shift_id)
-        watermarks << row.created_at
-        entries << entry("category_switch", row.id, employee_id, row.work_date, [
-          row.shift_id, row.sequence_number, row.from_work_category_id, row.to_work_category_id, iso(row.switched_at)
-        ])
-      end
-      TimekeepingShiftException.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
-        employee_id, = shift_employee.fetch(row.shift_id)
-        watermarks << row.created_at
-        entries << entry("exception", row.id, employee_id, row.work_date, [
-          row.shift_id, row.related_shift_id, row.exception_type, row.authority_kind, row.work_date.iso8601,
-          row.workweek_started_on.iso8601, row.worker_consented, row.employer_consented, row.extraordinary_emergency
-        ])
-      end
-    end
+    fetched_end = [ legacy_material_end, material_end ].max
+    shifts = shifts_for(subjects.map(&:id), span_start, fetched_end)
+    trailing_ids = fetched_end > period_end ? trailing_shift_ids(subjects, shifts, span_start) : Set.new
+    stamps = {}
+    rows = shift_entries(shifts.reject { |shift| trailing_ids.include?(shift.id) }, employee_by_subject, stamps)
+    trailing_rows = shift_entries(shifts.select { |shift| trailing_ids.include?(shift.id) }, employee_by_subject, stamps)
 
     # The workweek start and overtime thresholds decide how hours split into
     # regular and overtime pay. A later setting that ends after the span is the
     # same setting for this run.
     CompanyWorkweek.where(company_id: pay_period.company_id)
       .where("effective_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", span_end, span_start).order(:id).each do |row|
-        watermarks << row.updated_at
-        entries << entry("workweek", row.id, nil, row.effective_on, [
+        rows << entry("workweek", row.id, nil, row.effective_on, [
           row.effective_on.iso8601, (row.ends_on.iso8601 if row.ends_on && row.ends_on < span_end),
           row.starts_on_weekday, row.starts_at_minutes, row.timezone,
           row.weekly_overtime_threshold_hours&.to_d&.to_s("F"), row.daily_overtime_threshold_hours&.to_d&.to_s("F")
         ])
+        stamps[rows.last.fetch("key")] = row.updated_at
       end
 
-    native_entries = []
+    native_rows = []
     if employee_ids.any?
       DailyTimeRecord.current.native_clock
-        .where(company_id: pay_period.company_id, employee_id: employee_ids, work_date: span_start..material_end)
+        .where(company_id: pay_period.company_id, employee_id: employee_ids,
+          work_date: span_start..fetched_end)
         .order(:employee_id, :work_date, :id).each do |row|
-          watermarks << row.updated_at
-          native_entries << entry("daily_record", row.id, row.employee_id, row.work_date, [
+          native_rows << entry("daily_record", row.id, row.employee_id, row.work_date, [
             row.revision, row.supersedes_id, row.projection_fingerprint, row.actual_worked_hours&.to_d&.to_s("F")
           ])
+          stamps[native_rows.last.fetch("key")] = row.updated_at
+          (row.work_date > period_end ? trailing_rows : rows) << native_rows.last
         end
     end
-    entries.concat(native_entries)
-    entries.sort_by! { |row| row.fetch("key") }
 
-    source_digest_for = lambda do |rows|
-      digest([ "native_time_v1", pay_period.company_id, span_start.iso8601, material_end.iso8601,
-        rows.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ])
+    build = lambda do |included, ends_on|
+      included = included.sort_by { |row| row.fetch("key") }
+      keys = included.to_set { |row| row.fetch("key") }
+      native = native_rows.select { |row| keys.include?(row.fetch("key")) }
+      Evidence.new(
+        payable_revision_digest: payable_revision_digest,
+        source_digest: source_digest_for(included, span_start, ends_on),
+        version_1_source_digest: source_digest_for(included.reject { |row| VERSION_2_KINDS.include?(row.fetch("kind")) },
+          span_start, ends_on),
+        native_manifest_digest: (digest(native.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] }) if native.any?),
+        source_watermark_at: included.filter_map { |row| stamps[row.fetch("key")] }.max,
+        spanning_started_on: span_start,
+        spanning_ended_on: span_end,
+        material_ended_on: ends_on,
+        entries: included
+      )
     end
-    Evidence.new(
-      payable_revision_digest: payable_revision_digest,
-      source_digest: source_digest_for.call(entries),
-      version_1_source_digest: source_digest_for.call(entries.reject { |row| VERSION_2_KINDS.include?(row.fetch("kind")) }),
-      native_manifest_digest: native_entries.any? ? digest(native_entries.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] }) : nil,
-      source_watermark_at: watermarks.compact.max,
-      spanning_started_on: span_start,
-      spanning_ended_on: span_end,
-      material_ended_on: material_end,
-      entries: entries
-    )
+    legacy = build.call(legacy_material_end > period_end ? rows + trailing_rows : rows, legacy_material_end)
+    # Version 3 runs past the period end only as far as counted rows do, so a
+    # worker starting to count with no time after the period end yet (a later
+    # rate change, say) changes nothing until such time is recorded.
+    counted = trailing_rows.select { |row| material_ids.include?(row["employee_id"]) }
+    build.call(rows + counted, counted.any? ? material_end : period_end).tap do |current|
+      current.version_1_source_digest = legacy.version_1_source_digest
+      current.legacy = legacy
+    end
   end
 
   # Called inside the locked approval or commit transaction.
@@ -371,7 +345,8 @@ class PayrollSourceFreshness
       spanning_started_on: current.spanning_started_on,
       spanning_ended_on: current.spanning_ended_on,
       material_ended_on: current.material_ended_on,
-      evidence: { "version" => EVIDENCE_VERSION, "entries" => current.entries },
+      evidence: { "version" => EVIDENCE_VERSION, "entries" => current.entries,
+        "version_2_source_digest" => current.legacy.source_digest, "version_1_source_digest" => current.version_1_source_digest },
       sealed_by: actor&.persisted? ? actor : nil,
       sealed_at: at
     )
@@ -430,17 +405,28 @@ class PayrollSourceFreshness
     [ "payroll_time_stale", APPLIED_TIME_REAUTHORIZED_MESSAGE, nil ]
   end
 
-  # Calculate Payroll prices an hourly paycheck from today's pay setup. The
-  # hours were reviewed at the rate the application recorded, so a changed
-  # rate or pay basis needs a new review and apply.
+  # Calculate Payroll prices an hourly (or hourly contractor) paycheck from
+  # today's pay setup. The hours were reviewed at the rate and pay basis the
+  # application recorded, so a changed rate or pay basis (on the paycheck or
+  # the worker's period-end compensation) needs a new review and apply.
   # A multi-rate paycheck must also still hold each rate bucket the
   # application recorded: the same rate, hours and exact pay, so hours moved
   # between rates (same totals) still need a new review.
   def pay_changed_since_apply?(items, application)
     lines = application.lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.index_by { |line| line["employee_id"] }
+    employees = Employee.where(company_id: pay_period.company_id, id: items.select(:employee_id))
+      .preload(:employee_compensation_changes).index_by(&:id)
     items.any? do |item|
       line = lines[item.employee_id]
-      line.nil? || item.employment_type != "hourly" || item.pay_rate.to_d != line["pay_rate"].to_d ||
+      # Applications before contractor support recorded no pay basis: hourly.
+      recorded_basis = line&.fetch("employment_type", "hourly")
+      # The calculator follows the worker's period-end pay basis, which can
+      # change without the paycheck's own employment_type moving with it. A
+      # contractor is paid from the applied hours only while paid by the hour.
+      current = employees[item.employee_id]&.payroll_compensation_on(pay_period.end_date)
+      line.nil? || item.employment_type != recorded_basis || current&.employment_type != recorded_basis ||
+        (recorded_basis == "contractor" && current.contractor_pay_type != "hourly") ||
+        item.pay_rate.to_d != line["pay_rate"].to_d ||
         Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) !=
           Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])
     end
@@ -519,7 +505,7 @@ class PayrollSourceFreshness
       "paying_paths" => PayrollLateCorrectionDisposition::PAYING_PATHS.map do |path|
         { "key" => path, "label" => PayrollLateCorrectionDisposition::PAYING_PATH_LABELS.fetch(path) }
       end,
-      "eligible_target_pay_periods" => eligible_target_pay_periods.map { |target| present_target(target) },
+      "eligible_target_pay_periods" => eligible_target_pay_periods(current).map { |target| present_target(target) },
       "changes" => seal ? present_changes(uncovered_changes(seal, current)) : [],
       "dispositions" => dispositions.map { |row| present_disposition(row) }
     }.merge(awaiting_fields)
@@ -650,26 +636,139 @@ class PayrollSourceFreshness
     self.class.subjects_scope(pay_period)
   end
 
-  def ranges(employee_ids)
-    span_start = workweek_start(pay_period.start_date)
-    span_end = workweek_start(pay_period.end_date) + 6.days
-    material_end = weighted_mixed_rate?(employee_ids, span_start, span_end) ? span_end : pay_period.end_date
-    [ span_start, span_end, material_end ]
-  end
-
   def workweek_start(date)
     weekday = CompanyWorkweek.for_date(pay_period.company_id, date)&.starts_on_weekday || 0
     date - ((date.wday - weekday) % 7).days
   end
 
-  # A verified weighted-average worker's regular rate uses every hour of the
-  # workweek, so the trailing days after the period end change this run's pay.
-  def weighted_mixed_rate?(employee_ids, starts_on, ends_on)
-    return false if employee_ids.empty?
+  # Workers with a verified weighted-average profile in the span (evidence
+  # version 2 ran everyone's evidence through the span end for them).
+  def weighted_mixed_rate_employee_ids(employee_ids, starts_on, ends_on)
+    return Set.new if employee_ids.empty?
 
     EmployeeWorkProfile.where(company_id: pay_period.company_id, employee_id: employee_ids)
       .where("effective_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", ends_on, starts_on)
-      .any?(&:verified_weighted_mixed_rate?)
+      .select(&:verified_weighted_mixed_rate?).to_set(&:employee_id)
+  end
+
+  # Workers whose time after the period end can change this run's pay: their
+  # native worksheet days in the last workweek through the period end hold
+  # overtime at a rate that may vary (Timekeeping::LaterWorkweekDays), the
+  # same decision NativeHoursWorksheetPreview makes. A week whose days can't
+  # be allocated together counts too.
+  def trailing_material_employee_ids(employee_ids, span_end)
+    return Set.new if employee_ids.empty? || span_end <= pay_period.end_date
+
+    ww_start = span_end - 6.days
+    days_by_employee = DailyTimeRecord.current.native_clock
+      .where(company_id: pay_period.company_id, employee_id: employee_ids, work_date: ww_start..pay_period.end_date)
+      .order(:work_date, :id).group_by(&:employee_id)
+    return Set.new if days_by_employee.empty?
+
+    employees = Employee.where(company_id: pay_period.company_id, id: days_by_employee.keys)
+      .preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).index_by(&:id)
+    workweek_row = CompanyWorkweek.for_date(pay_period.company_id, ww_start)
+    days_by_employee.filter_map do |employee_id, records|
+      day_entries = records.map do |record|
+        evidence = record.projection_evidence.to_h
+        exact = evidence["exact_worked_seconds_rational"]
+        {
+          work_date: record.work_date,
+          exact_seconds: exact ? Rational(exact) : evidence["worked_seconds"].to_r,
+          reported_seconds: evidence["worked_seconds"].to_i,
+          exempt: evidence.dig("work_profile", "exempt") == true ||
+            EmployeeWorkProfile.for_date(employee_id, record.work_date)&.pay_basis == "contractor"
+        }
+      end
+      overtime = Timekeeping::LaterWorkweekDays.overtime_seconds_through(day_entries: day_entries, workweek_row: workweek_row)
+      employee_id if overtime.nil? || Timekeeping::LaterWorkweekDays.change_earlier_pay?(
+        employee: employees[employee_id], dates: ww_start..span_end, overtime_seconds: overtime
+      )
+    end.to_set
+  end
+
+  # Shifts in the evidence window that pay time only after the period end:
+  # the ones a window ending with the period leaves out.
+  def trailing_shift_ids(subjects, shifts, span_start)
+    return Set.new if shifts.empty?
+
+    in_period = self.class.shifts_touching_dates(pay_period.company_id, subjects.map(&:id), span_start,
+      pay_period.end_date).pluck(:id).to_set
+    shifts.reject { |shift| in_period.include?(shift.id) }.to_set(&:id)
+  end
+
+  def source_digest_for(rows, span_start, material_end)
+    digest([ "native_time_v1", pay_period.company_id, span_start.iso8601, material_end.iso8601,
+      rows.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ])
+  end
+
+  # Material rows for the shifts: the shift and its breaks, applied
+  # corrections, review decisions, work choices, category switches and
+  # attestations. Each row's time is recorded in `stamps` by key.
+  def shift_entries(shifts, employee_by_subject, stamps)
+    entries = []
+    record = lambda do |row_entry, at|
+      entries << row_entry
+      stamps[row_entry.fetch("key")] = at
+    end
+    shift_employee = {}
+    shifts.each do |shift|
+      employee_id = employee_by_subject.fetch(shift.clock_subject_id)
+      shift_employee[shift.id] = [ employee_id, shift.clock_in_work_date ]
+      record.call(entry("shift", shift.id, employee_id, shift.clock_in_work_date, [
+        shift.status, iso(shift.clocked_in_at), iso(shift.clocked_out_at), shift.clock_in_work_date&.iso8601,
+        shift.clock_out_work_date&.iso8601, shift.workweek_started_on&.iso8601, shift.worked_seconds,
+        shift.paid_break_seconds, shift.unpaid_break_seconds, shift.entry_source
+      ]), shift.updated_at)
+    end
+
+    shift_ids = shift_employee.keys
+    return entries if shift_ids.empty?
+
+    TimekeepingBreak.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+      employee_id, work_date = shift_employee.fetch(row.shift_id)
+      record.call(entry("break", row.id, employee_id, work_date, [
+        row.shift_id, row.break_type, row.status, iso(row.started_at), iso(row.ended_at), row.duration_seconds,
+        row.paid, row.qualifying_unpaid_meal, row.fully_relieved
+      ]), row.updated_at)
+    end
+    TimekeepingShiftCorrection.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+      employee_id, = shift_employee.fetch(row.shift_id)
+      record.call(entry("correction", row.id, employee_id, row.corrected_clock_in_work_date, [
+        row.shift_id, row.revision_number, iso(row.corrected_clocked_in_at), iso(row.corrected_clocked_out_at),
+        row.corrected_clock_in_work_date.iso8601, row.corrected_clock_out_work_date.iso8601,
+        row.corrected_workweek_started_on.iso8601, row.corrected_worked_seconds,
+        row.corrected_paid_break_seconds, row.corrected_unpaid_break_seconds
+      ]), row.created_at)
+    end
+    TimekeepingShiftReviewDecision.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+      employee_id, work_date = shift_employee.fetch(row.shift_id)
+      record.call(entry("review", row.id, employee_id, work_date, [
+        row.shift_id, row.decision_number, row.review_status, row.overtime_authorization_status,
+        row.compensable_worked_seconds, row.shift_correction_id
+      ]), row.created_at)
+    end
+    # A shift's work category, at clock-in and after each switch, decides
+    # the rate that pays its time (NativeHoursWorksheetPreview).
+    TimekeepingWorkChoiceRecord.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+      employee_id, work_date = shift_employee.fetch(row.shift_id)
+      record.call(entry("work_choice", row.id, employee_id, work_date, [ row.shift_id, row.site_id, row.work_category_id ]),
+        row.created_at)
+    end
+    TimekeepingWorkCategorySwitch.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+      employee_id, = shift_employee.fetch(row.shift_id)
+      record.call(entry("category_switch", row.id, employee_id, row.work_date, [
+        row.shift_id, row.sequence_number, row.from_work_category_id, row.to_work_category_id, iso(row.switched_at)
+      ]), row.created_at)
+    end
+    TimekeepingShiftException.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+      employee_id, = shift_employee.fetch(row.shift_id)
+      record.call(entry("exception", row.id, employee_id, row.work_date, [
+        row.shift_id, row.related_shift_id, row.exception_type, row.authority_kind, row.work_date.iso8601,
+        row.workweek_started_on.iso8601, row.worker_consented, row.employer_consented, row.extraordinary_emergency
+      ]), row.created_at)
+    end
+    entries
   end
 
   def shifts_for(subject_ids, starts_on, ends_on)
@@ -892,7 +991,9 @@ class PayrollSourceFreshness
     lineage_start_seal.present? && row.payroll_source_seal_id >= lineage_start_seal.id
   end
 
-  def eligible_target_pay_periods
+  # `current` is the evidence as the reference seal's version sees it, the
+  # same evidence a plan is checked against when it is recorded.
+  def eligible_target_pay_periods(current = evidence)
     company_periods = PayPeriod.where(company_id: pay_period.company_id, parallel_run: false).where.not(id: pay_period.id)
       .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
     regular = company_periods.where(cycle: "regular", run_purpose: "regular", correction_status: nil)
@@ -900,7 +1001,7 @@ class PayrollSourceFreshness
       .order(:start_date, :id).limit(6)
     corrective = company_periods.where(cycle: "supplemental", corrects_pay_period_id: pay_period.id, status: "committed")
       .where("correction_status IS NULL OR correction_status <> 'voided'").order(:id).limit(10).to_a
-    floor = eligible_watermark_floor
+    floor = eligible_watermark_floor(current)
     corrective = corrective.select do |target|
       !corrective_consumed?(target) && corrective_paid_workers(target).any? && !committed_before?(target, floor)
     end
@@ -909,9 +1010,9 @@ class PayrollSourceFreshness
 
   # The earliest evidence time an open plan was approved against, so the list
   # keeps every corrective paycheck that could still pay some open plan.
-  def eligible_watermark_floor
+  def eligible_watermark_floor(current)
     marks = dispositions.select { |row| lineage?(row) && !row.delivered? }.map(&:observed_watermark_at)
-    marks << evidence.source_watermark_at
+    marks << current.source_watermark_at
     marks.any?(&:nil?) ? nil : marks.min
   end
 

@@ -65,6 +65,29 @@ module W9SpecHelpers
     )
   end
 
+  def create_in_house_w9_ceremony!(**overrides)
+    edition = W9FormEdition.current
+    W9CeremonyVersion.create!(
+      version: "2024-03-in-house-#{SecureRandom.hex(4)}", form_revision: edition.revision,
+      certification_text: edition.certification_text, program_notice: edition.draft_program_notice,
+      status: "approved", approved_at: Time.current, approval_reference: "SYNTHETIC-IN-HOUSE-APPROVAL",
+      in_house_position_at: Time.current, in_house_position_reference: "SYNTHETIC-POSITION", **overrides
+    )
+  end
+
+  # Opens an emailed link the way the page does. Returns the link session digest.
+  def open_w9_link!(invite)
+    EmployeeW9Invite.digest_token(W9InviteService.exchange!(invite: invite, token_digest: invite.token_digest))
+  end
+
+  def send_w9_code!(invite)
+    W9InviteService.send_otp!(invite: invite, exchange_digest: open_w9_link!(invite))
+  end
+
+  def verify_w9_code!(invite, code)
+    W9InviteService.verify_otp!(invite: invite, exchange_digest: open_w9_link!(invite), code: code)
+  end
+
   def synthetic_w9_entries(overrides = {})
     {
       "line1_name" => "Jordan Synthetic",

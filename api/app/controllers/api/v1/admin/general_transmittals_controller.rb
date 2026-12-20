@@ -113,11 +113,13 @@ module Api
         end
 
         def preview_pdf
-          generator = GeneralTransmittalPdfGenerator.new(@transmittal)
-          send_data generator.generate,
-            filename: generator.filename,
+          pdf_bytes, filename = GeneralTransmittalArtifactService.new(transmittal: @transmittal, actor: current_user).preview_pdf!
+          send_data pdf_bytes,
+            filename: filename,
             type: "application/pdf",
             disposition: "inline"
+        rescue GeneralTransmittalArtifactService::StaleSource => e
+          render json: { error: e.message }, status: :unprocessable_entity
         rescue Prawn::Errors::CannotFit => e
           render_pdf_generation_error(e)
         end
@@ -132,6 +134,8 @@ module Api
             disposition: "attachment"
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages.presence || [ e.message ] }, status: :unprocessable_entity
+        rescue GeneralTransmittalArtifactService::StaleSource => e
+          render json: { error: e.message }, status: :unprocessable_entity
         rescue Prawn::Errors::CannotFit => e
           render_pdf_generation_error(e)
         rescue R2StorageService::UploadError => error
@@ -284,12 +288,13 @@ module Api
         end
 
         def standalone_check!(source_id)
-          check = NonEmployeeCheck.find_by(id: source_id, company_id: current_company_id)
+          check = NonEmployeeCheck.without_catch_ups.find_by(id: source_id, company_id: current_company_id)
           raise ArgumentError, "Standalone check not found" unless check
           if check.pay_period_id.present?
             raise ArgumentError, "Only standalone checks can be added to general transmittals"
           end
           raise ArgumentError, "Voided checks cannot be added to general transmittals" if check.voided?
+          raise ArgumentError, GeneralTransmittalArtifactService::UNNUMBERED_DRAFT_MESSAGE if check.unnumbered_draft?
 
           check
         end

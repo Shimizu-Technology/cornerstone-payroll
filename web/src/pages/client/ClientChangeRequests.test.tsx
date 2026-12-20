@@ -14,6 +14,12 @@ vi.mock('@/services/api', async (importOriginal) => ({
   clientEmployeeChangeRequestsApi: api,
 }));
 
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: { id: 2 }, isClientViewer: false }) }));
+vi.mock('@/services/onboarding-requests', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/onboarding-requests')>()),
+  loadOnboardingPermissions: async () => ({ request_w9_first: true }),
+}));
+
 const request: EmployeeChangeRequest = {
   id: 1, status: 'pending', request_kind: 'update', employee_id: 1,
   employee_name: 'Example Worker', requested_by_id: 2, created_at: '2026-11-25T00:00:00Z',
@@ -58,6 +64,16 @@ it('falls back to a visible request when the incoming request ID returns 404', a
   expect(screen.getByRole('button', { name: 'View request' })).toBeTruthy();
   expect(screen.queryByText('Change request not found')).toBeNull();
   expect(api.get.mock.calls.map(([id]) => id)).toEqual([999, 1]);
+});
+
+it.each([[2, true], [5, false]])('offers Request a W-9 first only to the manager who sent the hire (sent by %s)', async (sentBy, offered) => {
+  const hire = { ...request, request_kind: 'create' as const, company_id: 7, requested_by_id: sentBy };
+  api.list.mockResolvedValue({ data: [hire], meta });
+  api.get.mockResolvedValue({ data: hire });
+  open('/change-requests');
+  await screen.findByText('Request #1');
+  if (offered) expect(await screen.findByRole('button', { name: 'Request a W-9 first' })).toBeTruthy();
+  else expect(screen.queryByRole('button', { name: 'Request a W-9 first' })).toBeNull();
 });
 
 it('loads contact activity without fetching request details', async () => {

@@ -1048,7 +1048,7 @@ RSpec.describe Timekeeping::NativePayApply do
         expect(service.send(:verify_against!, legacy, stage: "staff_approval", allow_disposition: false)).to eq(legacy)
 
         new_seal = PayrollSourceSeal.where(pay_period_id: period.id, stage: "staff_approval").where.not(id: legacy.id).last
-        expect(new_seal.evidence["version"]).to eq(2)
+        expect(new_seal.evidence["version"]).to eq(PayrollSourceFreshness::EVIDENCE_VERSION)
       end
 
       category_shifts!(kai, [ [ d("11-26"), "Admin Duties", "2" ] ])

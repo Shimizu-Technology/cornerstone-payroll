@@ -745,6 +745,39 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/sign-in")
     end
 
+    it "omits the legacy entrance on /api/v1/auth/me once shared login is retired or the native Tax master is on" do
+      tax_staff = create(:user, organization: organization, company: company, role: :tax_only, clerk_id: "user_tax_retired_868")
+      TaxStaffAccessGrant.create!(
+        organization: organization,
+        user: tax_staff,
+        tax_role: "employee",
+        tax_user_id: 8913,
+        status: "active",
+        granted_by: org_admin,
+        granted_at: Time.current
+      )
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+      allow_any_instance_of(ApplicationController).to receive(:current_user).and_call_original
+      me = lambda do
+        get "/api/v1/auth/me", headers: {
+          "Authorization" => "Bearer #{mint_jwt(sub: tax_staff.clerk_id, azp: payroll_origin, two_factor_enabled: true, fva: [ 0, 0 ])}"
+        }
+        expect(response).to have_http_status(:ok)
+        response.parsed_body.fetch("user")
+      end
+
+      expect(me.call).to include("tax_staff_entrance_url" => "#{tax_origin}/staff/sign-in")
+
+      native_clock_master_on!(organization)
+      expect(me.call).not_to have_key("tax_staff_entrance_url")
+
+      native_clock_master_off!(organization, actor: org_admin)
+      expect(me.call).to include("tax_staff_entrance_url" => "#{tax_origin}/staff/sign-in")
+
+      TenantScope.as_system(reason: "Spec retire shared login") { organization.update!(tax_staff_shared_login_enabled: false) }
+      expect(me.call).not_to have_key("tax_staff_entrance_url")
+    end
+
     it "atomically rolls back user role and company assignments when nested tax_staff_access_grant collides on tax_user_id" do
       mgr = create(:user, organization: organization, company: company, role: :manager, clerk_id: "user_atomic_rollback_868")
       assignment = create(:company_assignment, user: mgr, company: client_company)

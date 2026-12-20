@@ -22,7 +22,7 @@ module Api
         def links
           links = EmployeeLinks.openable_links(@current_user, azp: azp, origin: request_origin)
           response.headers["Cache-Control"] = "no-store"
-          render json: { links: links.map { |link| link_payload(link) } }
+          render json: { links: links.map { |link| link_payload(link) }, phone_device_token: phone_device_token }.compact
         end
 
         # POST /api/v1/employee/links/claim
@@ -60,6 +60,14 @@ module Api
           @clerk_token_payload&.fetch("azp", nil)
         end
 
+        # This device's mark for its next phone sign-in. The session has passed
+        # the text code by now (EmployeeLinks::PhoneSignInDevice).
+        def phone_device_token
+          return if impersonated_session? || !@current_user.phone_sign_in?
+
+          EmployeeLinks::PhoneSignInDevice.issue(@current_user.sign_in_phone_e164)
+        end
+
         def link_payload(link)
           {
             id: link.id,
@@ -80,7 +88,12 @@ module Api
 
         # A refusal named only after the invite check passed (Claim#refusal).
         def self.claim_refusal_json(refusal)
-          message = refusal == :code_retired ? EmployeeLinks::CODE_RETIRED : EmployeeLinks::EMAIL_MISMATCH
+          message = case refusal
+          when :code_retired then EmployeeLinks::CODE_RETIRED
+          when :phone_sign_in_off then EmployeeLinks::PHONE_SIGN_IN_OFF
+          when :phone_code_only then EmployeeLinks::PHONE_CODE_ONLY
+          else EmployeeLinks::EMAIL_MISMATCH
+          end
           { error: message, code: refusal.to_s }
         end
 
