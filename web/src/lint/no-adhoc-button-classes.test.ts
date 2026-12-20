@@ -22,6 +22,8 @@ tester.run('no-adhoc-button-classes', rule, {
     '<Link className="emp-btn min-h-11">Raw</Link>',
     // A const that holds only layout classes is fine.
     'const WIDE = "w-full sm:w-auto"; const el = <Button className={WIDE}>Save</Button>;',
+    // Object keys that only set layout are fine, and an unquoted key is not the const of the same name.
+    'const grow = "h-8"; const el = <Button className={clsx({ "w-full": wide, grow: tall })}>Save</Button>;',
     // An imported or non-const name can't be read, so it isn't guessed at.
     'let dynamic = "min-h-11"; const el = <Button className={dynamic}>Save</Button>;',
   ],
@@ -58,6 +60,15 @@ tester.run('no-adhoc-button-classes', rule, {
     {
       code: '<EmpButton className={cn("px-2", `py-1 ${x}`, { "h-10": tall })}>Go</EmpButton>',
       errors: [{ messageId: 'adhoc' }, { messageId: 'adhoc' }, { messageId: 'adhoc' }],
+    },
+    {
+      // Every class in an object key counts, and a computed key is followed to its const.
+      code: 'const TALL = "min-h-11"; const el = <Button className={clsx({ "h-8 px-2": small, [TALL]: tall })}>Go</Button>;',
+      errors: [
+        { messageId: 'adhoc', data: { token: 'h-8', kind: 'height', name: 'Button', fix: 'use size="sm" | "md" | "lg" | "icon"' } },
+        { messageId: 'adhoc' },
+        { messageId: 'adhoc' },
+      ],
     },
     {
       code: '<EmpButtonLink to="/" className="!min-h-[44px]">Home</EmpButtonLink>',

@@ -112,24 +112,28 @@ it('lays an equal ActionGroup out as equal columns, and a Button outside a group
   expect(screen.getByRole('button', { name: 'Alone' }).classList.contains('min-h-12')).toBe(true);
 });
 
-it('stops a disabled ButtonLink from navigating on click or Enter, dims it and takes it out of the Tab order', () => {
+it.each([
+  ['disabled', { disabled: true }],
+  ['aria-disabled', { 'aria-disabled': true }],
+  ['aria-disabled="true"', { 'aria-disabled': 'true' }],
+] as const)('gives a ButtonLink with %s no address to open, dims it and takes it out of the Tab order', (_name, off) => {
   const click = vi.fn();
   render(
     <MemoryRouter initialEntries={['/start']}>
       <Routes>
-        <Route path="/start" element={<ButtonLink to="/next" disabled onClick={click}>Next</ButtonLink>} />
+        <Route path="/start" element={<ButtonLink to="/next" replace tabIndex={0} data-testid="next" {...off} onClick={click}>Next</ButtonLink>} />
         <Route path="/next" element={<p>Next page</p>} />
       </Routes>
     </MemoryRouter>,
   );
   const link = screen.getByRole('link', { name: 'Next' });
   expect(link.getAttribute('aria-disabled')).toBe('true');
-  expect(link.getAttribute('tabindex')).toBe('-1');
+  // Without an href the browser can't focus it, open it in a new tab or follow a middle-click.
+  expect(link.hasAttribute('href')).toBe(false);
+  expect(link.hasAttribute('tabindex')).toBe(false);
+  expect(link.getAttribute('data-testid')).toBe('next');
   expect([...link.classList]).toEqual(expect.arrayContaining(['aria-disabled:opacity-60', 'aria-disabled:pointer-events-none']));
   fireEvent.click(link);
-  // Enter on a focused link dispatches a click, which the same guard stops.
-  fireEvent.keyDown(link, { key: 'Enter' });
-  fireEvent.click(link, { detail: 0 });
   expect(click).not.toHaveBeenCalled();
   expect(screen.queryByText('Next page')).toBeNull();
 });

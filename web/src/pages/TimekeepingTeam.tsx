@@ -821,7 +821,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                       <Button
                         variant="outline"
                         size="sm"
-                       
                         onClick={() => openSwitch({
                           employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, currentName: row.work_category_name,
                           categories: (row.allowed_work_categories ?? []).filter((category) => category.id !== row.work_category_id),
@@ -833,7 +832,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     <Button
                       variant="outline"
                       size="sm"
-                     
                       onClick={() => openPunch({ kind: 'out', employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at })}
                     >
                       Clock out
@@ -872,7 +870,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                 <Button
                   variant="outline"
                   size="sm"
-                 
                   onClick={() => openRecord({ employeeId: null, name: '', refusal: null })}
                 >
                   Record work
@@ -992,7 +989,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     <Button
                       variant="outline"
                       size="sm"
-                     
                       onClick={() => openRecord({ employeeId: refusal.employee_id, name: refusal.full_name ?? 'Worker', refusal })}
                     >
                       Record work

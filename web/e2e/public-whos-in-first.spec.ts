@@ -119,6 +119,7 @@ for (const viewport of VIEWPORTS) {
       const whosWorking = page.getByTestId('whos-working-board');
       await expectAbove(page, whosWorking, page.getByTestId('today-attention'));
       await expectAbove(page, page.getByTestId('today-attention'), page.getByRole('region', { name: 'Checked areas' }));
+      await expect(page.locator('main').getByRole('heading', { level: 2 })).toHaveText(["Who's working", 'Needs your attention', 'Checked areas']);
       await capture(page, 'staff-today', viewport.width);
 
       // The counts are readable without scrolling.
@@ -186,7 +187,7 @@ for (const viewport of VIEWPORTS) {
       await mockBoards(page);
       await page.goto('/companies/1/timekeeping-review');
       const section = page.getByTestId('whos-working-board');
-      await expect(section.getByText("Who's in now")).toBeVisible();
+      await expect(section.getByRole('heading', { level: 2, name: "Who's in now" })).toBeVisible();
       await expectAbove(page, section, page.getByRole('region', { name: 'Shift summary' }));
       await capture(page, 'client-review', viewport.width);
     });

@@ -135,7 +135,7 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
   return (
     <Card id={id} data-testid="whos-working-board" className="scroll-mt-4">
       <CardHeader>
-        <CardTitle>{title}</CardTitle>
+        <CardTitle as="h2">{title}</CardTitle>
         <p className="mt-1 text-sm text-neutral-600">
           Updated {formatGuamTime(data.as_of)}, Guam time. Refreshes by itself.
         </p>

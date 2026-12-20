@@ -26,9 +26,14 @@ const CardHeader = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
 );
 CardHeader.displayName = 'CardHeader';
 
-const CardTitle = forwardRef<HTMLHeadingElement, HTMLAttributes<HTMLHeadingElement>>(
-  ({ className, ...props }, ref) => (
-    <h3
+interface CardTitleProps extends HTMLAttributes<HTMLHeadingElement> {
+  /** The heading level that fits the page outline. It never changes how the title looks. */
+  as?: 'h2' | 'h3';
+}
+
+const CardTitle = forwardRef<HTMLHeadingElement, CardTitleProps>(
+  ({ as: Heading = 'h3', className, ...props }, ref) => (
+    <Heading
       ref={ref}
       className={cn('font-display text-lg font-bold tracking-tight text-neutral-950', className)}
       {...props}
