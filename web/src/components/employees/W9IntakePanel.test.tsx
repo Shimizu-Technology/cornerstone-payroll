@@ -107,6 +107,24 @@ describe('W9IntakePanel', () => {
     expect(Object.keys(engage.mock.calls[0][3]).sort()).toEqual(['contractor_pay_type', 'hire_date', 'pay_frequency', 'pay_rate']);
   });
 
+  it('clears the taxpayer ID on cancel and needs it again', async () => {
+    render(<W9IntakePanel companyId={1} employeeId={7} audience="staff" onboarding={state()} onChanged={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Engage' }));
+    const input = screen.getByLabelText<HTMLInputElement>('Taxpayer ID');
+    await userEvent.type(input, '900-55-1234');
+    // Uncontrolled: React never writes the number into the value attribute.
+    expect(input.getAttribute('value')).toBe('');
+    await userEvent.type(screen.getByLabelText('City'), 'Hagatna');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(input.value).toBe('');
+    await waitFor(() => expect(screen.queryByLabelText('Taxpayer ID')).toBeNull());
+
+    await userEvent.click(screen.getByRole('button', { name: 'Engage' }));
+    expect(screen.getByLabelText<HTMLInputElement>('Taxpayer ID').value).toBe('');
+    expect(screen.getByLabelText<HTMLInputElement>('City').value).toBe('Hagatna');
+    expect(screen.getAllByRole('button', { name: 'Engage' }).at(-1)).toHaveProperty('disabled', true);
+  });
+
   it('hides Engage and Close when the company turned them off', () => {
     render(<W9IntakePanel companyId={1} employeeId={7} audience="client"
       onboarding={state({ permissions: NO_ONBOARDING_PERMISSIONS })} onChanged={vi.fn()} />);

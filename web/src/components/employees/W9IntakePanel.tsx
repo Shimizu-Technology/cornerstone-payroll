@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -193,7 +193,7 @@ const OVERRIDE_FIELDS = [
 ] as const;
 
 export function EngageDialog({ open, onOpenChange, companyId, employeeId, audience, w9Applied, onEngaged }: EngageDialogProps) {
-  const [form, setForm] = useState<EngageInput>({
+  const [form, setForm] = useState<Omit<EngageInput, 'tin'>>({
     hire_date: today(),
     contractor_pay_type: 'flat_fee',
     pay_rate: '',
@@ -201,10 +201,24 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const set = <K extends keyof EngageInput>(key: K, value: EngageInput[K]) => setForm((prev) => ({ ...prev, [key]: value }));
+  // The taxpayer ID stays in its own input and is read only to send it. State
+  // knows whether one is entered, never what it is.
+  const tinRef = useRef<HTMLInputElement>(null);
+  const [hasTin, setHasTin] = useState(false);
+  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((prev) => ({ ...prev, [key]: value }));
+
+  function clearTin() {
+    if (tinRef.current) tinRef.current.value = '';
+    setHasTin(false);
+  }
+
+  // The input unmounts when the dialog closes or the W-9 is applied.
+  useEffect(() => {
+    if (!open || w9Applied) setHasTin(false);
+  }, [open, w9Applied]);
 
   const missing = !form.hire_date || !form.pay_rate.trim()
-    || (!w9Applied && (!form.tin_type || !form.tin?.trim() || !form.override_reason?.trim() || !form.address_line1?.trim()
+    || (!w9Applied && (!form.tin_type || !hasTin || !form.override_reason?.trim() || !form.address_line1?.trim()
       || !form.city?.trim() || !form.state?.trim() || !form.zip?.trim()));
 
   async function submit() {
@@ -214,7 +228,9 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
       const body: EngageInput = { ...form };
       // What was typed before the W-9 was applied must not replace it.
       if (w9Applied) OVERRIDE_FIELDS.forEach((field) => delete body[field]);
+      else body.tin = tinRef.current?.value ?? '';
       await onboardingApi.engage(companyId, audience, employeeId, body);
+      clearTin();
       await onEngaged();
     } catch (err) {
       setError(msg(err));
@@ -269,8 +285,8 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
                   options={TIN_TYPE_OPTIONS}
                   required
                 />
-                <Input label="Taxpayer ID" autoComplete="off" inputMode="numeric" value={form.tin ?? ''}
-                  onChange={(e) => set('tin', e.target.value)} required />
+                <Input label="Taxpayer ID" autoComplete="off" inputMode="numeric" ref={tinRef} defaultValue=""
+                  onChange={(e) => setHasTin(e.target.value.trim() !== '')} required />
               </div>
               {form.tin_type === 'ein' && (
                 <p className="text-xs text-neutral-600">
@@ -290,7 +306,7 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
           )}
           {error && <Alert tone="error" role="alert">{error}</Alert>}
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => { clearTin(); onOpenChange(false); }}>Cancel</Button>
             <Button type="submit" disabled={saving || missing}>{saving ? 'Engaging…' : 'Engage'}</Button>
           </DialogFooter>
         </form>
