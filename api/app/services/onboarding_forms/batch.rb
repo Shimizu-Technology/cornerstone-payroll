@@ -220,10 +220,30 @@ module OnboardingForms
 
     def counts(batch)
       by = batch.sends.group(:status).count
+      stuck = by["revoke_failed"].to_i.positive? ? batch.sends.where(status: "revoke_failed").map { |send| live_status(send) }.tally : {}
       { selected: batch.selected_count, excluded: batch.excluded_count,
         sent: by["sent"].to_i + by["revoked"].to_i + by["revoke_failed"].to_i,
         queued: by["queued"].to_i, skipped: by["skipped"].to_i, failed: by["failed"].to_i,
-        cancelled: by["cancelled"].to_i, revoked: by["revoked"].to_i, revoke_failed: by["revoke_failed"].to_i }
+        cancelled: by["cancelled"].to_i, revoked: by["revoked"].to_i + stuck["revoked"].to_i,
+        revoke_failed: stuck["revoke_failed"].to_i }
+    end
+
+    # A send whose revoke failed is read from its link as it is now: once
+    # someone revokes the link (or it ends, or the worker signs up), the
+    # warning is over. Read-time, so nothing writes on a read.
+    RESOLVED_MESSAGES = {
+      "revoked" => "Invite closed after the batch was cancelled",
+      "sent" => "Signed up after the batch was cancelled. Their app login stays."
+    }.freeze
+
+    def live_status(send)
+      return send.status unless send.status == "revoke_failed"
+
+      link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id)
+        .find_by(id: send.employee_account_link_id)
+      return "revoke_failed" if link&.invited?
+
+      link&.active? || link&.former? ? "sent" : "revoked"
     end
 
     # for_staff: false shows "Cornerstone" for a batch a staff member started.
@@ -238,8 +258,13 @@ module OnboardingForms
           row.slice("employee_id", "name").merge("reason" => reason)
         end,
         results: batch.sends.order(:id).map do |send|
-          { employee_id: send.employee_id, name: names[send.employee_id]&.display_name || "Employee", status: send.status,
-            email_status: send.email_status, message: for_staff ? send.staff_message || send.message : send.message }.compact
+          status = live_status(send)
+          message = if status != send.status then RESOLVED_MESSAGES.fetch(status)
+          elsif for_staff then send.staff_message || send.message
+          else send.message
+          end
+          { employee_id: send.employee_id, name: names[send.employee_id]&.display_name || "Employee", status: status,
+            email_status: send.email_status, message: message }.compact
         end
       }
     end

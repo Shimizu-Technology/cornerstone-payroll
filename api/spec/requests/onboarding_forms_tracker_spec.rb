@@ -404,6 +404,17 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       get base(manager), headers: headers(manager)
       row = data["rows"].find { |item| item["employee_id"] == people.first.id }
       expect(row["request_line"]).to include("couldn't be revoked")
+
+      # Once the manager revokes the link from the employee page, the warning is over.
+      allow(EmployeeLinks::Revoke).to receive(:call).and_call_original
+      link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
+      EmployeeLinks::Revoke.call(link: link, actor: manager, reason: "Synthetic manual revoke")
+      get base(manager), headers: headers(manager)
+      expect(data["batch"]["counts"]).to include("revoke_failed" => 0, "revoked" => 1)
+      expect(data["batch"]["results"].first).to include("status" => "revoked",
+        "message" => "Invite closed after the batch was cancelled")
+      row = data["rows"].find { |item| item["employee_id"] == people.first.id }
+      expect(row["request_line"]).to start_with("Invite revoked")
     end
 
     it "never shows a client the staff-only reason for a batch staff started" do

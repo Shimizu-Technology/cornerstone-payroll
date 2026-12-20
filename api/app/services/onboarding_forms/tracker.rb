@@ -240,7 +240,7 @@ module OnboardingForms
 
       date = send.sent_at || send.created_at
       day = date.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
-      case send.status
+      case Batch.live_status(send)
       when "queued" then "Sending…"
       when "failed" then "Invite couldn't be sent"
       when "skipped" then "Invite not sent (#{(@staff && send.staff_message.presence) || send.message.presence || 'skipped'})"
