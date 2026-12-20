@@ -130,7 +130,11 @@ module Api
         summary[:client_managed_employee_lifecycle] = true if @active_employee_lifecycle_company_ids&.include?(company.id)
         summary[:staff_employee_lifecycle_available] = true if @staff_employee_lifecycle_company_ids&.include?(company.id)
         summary[:w4_summary_enabled] = true if @w4_summary_company_ids&.include?(company.id)
-        summary[:w4_digital_enabled] = true if @w4_digital_company_ids&.include?(company.id)
+        if @w4_digital_company_ids&.include?(company.id)
+          summary[:w4_digital_enabled] = true
+          # New-hire and client-review paper entry default to the current Guam year's edition.
+          summary[:w4_editions] = (@w4_editions_payload ||= W4PaperEntryService.editions_payload)
+        end
         summary[:w4_assisted_signing_enabled] = true if @w4_assisted_signing_company_ids&.include?(company.id)
         summary[:w9_digital_enabled] = true if @w9_digital_company_ids&.include?(company.id)
         summary[:signed_form_uploads_enabled] = true if @signed_form_uploads_company_ids&.include?(company.id)

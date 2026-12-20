@@ -36,7 +36,10 @@ RSpec.describe "Worksheet 1A day-of tooling" do
         "retirement_limits" => nil,
         "information_return_threshold_1099_nec" => nil
       )
-      expect(report.dig("w4_form_edition", "registered")).to be(false)
+      expect(report.fetch("w4_form_edition")).to include(
+        "registered" => true, "year" => 2027, "available_on" => "2027-01-01", "paper_available_on" => "2026-12-19", "exempt_renewal_deadline" => "2028-02-15",
+        "step3_child_amount" => "2300.0", "template_sha256" => "46313fcddfb5c3f0d842c79f9a511e1aa61f5c561f02f7f29ed8e55aa43c269f")
+      expect(report.fetch("advisories")).not_to include(a_string_including("W4FormEdition"))
       expect(report.fetch("blockers")).to include(
         a_string_including("supported_withholding_year?(2027) is false"),
         a_string_including("AnnualTaxConfig row for 2027 is missing"),

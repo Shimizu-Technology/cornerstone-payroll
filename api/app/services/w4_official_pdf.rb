@@ -56,7 +56,7 @@ class W4OfficialPdf < OfficialPdfOverlay
     draw_text_box(pdf, fields.fetch(:ssn), formatted_ssn)
     draw_steps(pdf, fields)
     if entries["nonresident_alien"] == true && entries["nra_notation"] == true
-      draw_text_box(pdf, [ 420, 158, 576, 171 ], "Nonresident Alien", align: :right)
+      draw_text_box(pdf, fields.fetch(:nra_notation), "Nonresident Alien", align: :right)
     end
     draw_text_box(pdf, fields.fetch(:signature), typed_name)
     draw_text_box(pdf, fields.fetch(:signed_on), date_string(signed_on))

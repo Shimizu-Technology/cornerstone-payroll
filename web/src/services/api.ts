@@ -143,6 +143,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
 import { currentReadGeneration, invalidateReads, isReadRequest, trackedFetch, writeInFlight } from '@/lib/tracked-fetch';
 import type { AuthEntitlements } from './platform-entitlements';
+import type { W4EditionOption } from './w4-paper-entry';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
@@ -5173,6 +5174,8 @@ export interface CompanyListItem {
   staff_employee_lifecycle_available?: boolean;
   w4_summary_enabled?: boolean;
   w4_digital_enabled?: boolean;
+  /** Form W-4 editions staff accept on paper today; present when w4_digital_enabled. */
+  w4_editions?: W4EditionOption[];
   w4_assisted_signing_enabled?: boolean;
   w9_digital_enabled?: boolean;
   signed_form_uploads_enabled?: boolean;

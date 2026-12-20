@@ -23,6 +23,8 @@ export interface StaffPaperW4Value {
   w4_effective_on: string;
   w4_change_reason: string;
   w4_corrects_election_id: number | null;
+  /** Someone picked the edition; stop following the current Guam year's default. UI only, never sent. */
+  w4_edition_chosen: boolean;
 }
 
 export const DEFAULT_W4_EDITIONS: W4EditionOption[] = [
@@ -52,11 +54,29 @@ export function parseStrictNonNegativeCurrency(raw: string): number | null {
   return Math.round((parsed + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * The edition a new paper W-4 starts on: the current Guam business year's edition once it
+ * is offered. From the IRS paper release until January 1 the next year's edition is
+ * selectable but the current year's stays the default.
+ */
+export function defaultW4EditionYear(
+  editions: W4EditionOption[] | undefined,
+  today: string = guamBusinessDate(),
+): number {
+  const list = editions?.length ? editions : DEFAULT_W4_EDITIONS;
+  const currentYear = Number(today.slice(0, 4));
+  const current = list.find((edition) => edition.year === currentYear);
+  if (current) return current.year;
+  const earlier = list.filter((edition) => edition.year < currentYear);
+  return (earlier[earlier.length - 1] ?? list[0]).year;
+}
+
 export function initialStaffPaperW4Value(editions?: W4EditionOption[]): StaffPaperW4Value {
-  const defaultYear = editions?.[editions.length - 1]?.year ?? DEFAULT_W4_EDITIONS[0].year;
+  const receivedOn = guamBusinessDate();
+  const defaultYear = defaultW4EditionYear(editions, receivedOn);
   return {
     active: false,
-    received_on: guamBusinessDate(),
+    received_on: receivedOn,
     w4_signed_on: '',
     w4_form_version: defaultYear,
     withholding_exempt: false,
@@ -73,6 +93,7 @@ export function initialStaffPaperW4Value(editions?: W4EditionOption[]): StaffPap
     w4_effective_on: '',
     w4_change_reason: '',
     w4_corrects_election_id: null,
+    w4_edition_chosen: false,
   };
 }
 

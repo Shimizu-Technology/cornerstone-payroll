@@ -1137,7 +1137,7 @@ class W4AssistedSigning
         [ "Form W-4 edition year", form_year.to_s ],
         [ "Filing status", entries["withholding_exempt"] == true ? "Exempt from withholding" : entries["filing_status"].to_s.humanize ],
         [ "Step 2(c) Multiple jobs", entries["w4_step2_multiple_jobs"] == true ? "Yes" : "No" ],
-        [ "Step 3 Dependents total", format("$%.2f", entries["w4_dependent_credit"].to_d) ],
+        [ form_year.to_i >= 2027 ? "Step 3 Credits total" : "Step 3 Dependents total", format("$%.2f", entries["w4_dependent_credit"].to_d) ],
         [ "Step 4(a) Other income", format("$%.2f", entries["w4_step4a_other_income"].to_d) ],
         [ "Step 4(b) Deductions", format("$%.2f", entries["w4_step4b_deductions"].to_d) ],
         [ "Step 4(c) Extra withholding", format("$%.2f", entries["additional_withholding"].to_d) ],
