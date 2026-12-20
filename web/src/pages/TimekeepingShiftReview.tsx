@@ -6,6 +6,7 @@ import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { BulkReviewDialog, PeriodLocksPanel, ReviewBatchesPanel, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
 import { ShiftChangeRequestsPanel } from '@/components/timekeeping/ShiftChangeRequestsPanel';
+import { WhosInNowSection, WhosInNowStrip } from '@/components/timekeeping/WhosInNow';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,6 +44,7 @@ import {
   clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
 } from '@/services/timekeeping-workforce-exports';
+import { getClientWhosWorking, staffTimekeepingTodayApi, supervisorTimekeepingTodayApi } from '@/services/timekeeping-today';
 import { staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
 import { TimekeepingCutoffPanel } from '@/components/timekeeping/TimekeepingCutoffPanel';
 import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
@@ -95,6 +97,8 @@ interface TimekeepingShiftReviewProps {
   exportsApi?: TimekeepingWorkforceExportsApi;
   /** The active cutoff and its notice (#879); hidden while the company's cutoff switch is off and in the client portal. */
   cutoffApi?: TimekeepingCutoffApi;
+  /** Where "See everyone" opens the full live board. Staff get their company's Today page by default. */
+  todayPath?: string;
 }
 
 type ReviewWorkspaceTab = 'review' | 'report';
@@ -260,6 +264,7 @@ function TimekeepingShiftReviewContent({
   reviewsApi = audience === 'client' ? clientTimekeepingReviewsApi : timekeepingReviewsApi,
   exportsApi = audience === 'client' ? clientTimekeepingWorkforceExportsApi : timekeepingWorkforceExportsApi,
   cutoffApi = audience === 'supervisor' ? supervisorCutoffApi : audience === 'staff' ? staffCutoffApi : undefined,
+  todayPath,
   activeTab,
   onSelectTab,
   initialStatus,
@@ -1529,7 +1534,6 @@ function TimekeepingShiftReviewContent({
             <Button
               type="button"
               variant="outline"
-              size="sm"
               onClick={() => {
                 refreshCutoff();
                 void loadWorkspace({ preserveSelection: true });
@@ -1614,6 +1618,17 @@ function TimekeepingShiftReviewContent({
           aria-labelledby={showReportTab ? 'timekeeping-tab-review' : undefined}
           className="space-y-5"
         >
+      {/* Who's in now comes first: the full board for a client manager (they have no Today page), one line for reviewers who do. */}
+      {audience === 'client' ? (
+        <WhosInNowSection key={activeCompanyId ?? 'none'} load={getClientWhosWorking} />
+      ) : (
+        <WhosInNowStrip
+          key={activeCompanyId ?? 'none'}
+          load={audience === 'supervisor' ? supervisorTimekeepingTodayApi.getWhosWorking : staffTimekeepingTodayApi.getWhosWorking}
+          todayPath={todayPath ?? (audience === 'staff' && activeCompanyId !== null ? `/companies/${activeCompanyId}/timekeeping-today` : undefined)}
+        />
+      )}
+
       {cutoffApi && (
         <TimekeepingCutoffPanel
           cutoffApi={cutoffApi}
@@ -1652,8 +1667,7 @@ function TimekeepingShiftReviewContent({
           <Button
             type="button"
             variant="outline"
-            size="sm"
-            className="shrink-0 border-warning-300 bg-warning-100 text-warning-900 hover:bg-warning-200"
+            className="shrink-0"
             onClick={() => void openShiftDrawer(stillClockedInShift.id)}
           >
             {stillClockedInTotal <= 1 ? 'Review shift' : `Review ${workerDisplayName(stillClockedInShift)}'s shift`}
@@ -1902,7 +1916,6 @@ function TimekeepingShiftReviewContent({
                 </span>
                 <Button
                   type="button"
-                  size="sm"
                   variant="success"
                   disabled={selectedBulkApproveItems.length === 0 || selectedBulkApproveItems.length > BULK_REVIEW_LIMIT}
                   title={
@@ -1916,7 +1929,6 @@ function TimekeepingShiftReviewContent({
                 </Button>
                 <Button
                   type="button"
-                  size="sm"
                   variant="outline"
                   disabled={selectedBulkItems.length === 0 || selectedBulkItems.length > BULK_REVIEW_LIMIT}
                   onClick={() => setBulkStatus('needs_correction')}
@@ -1926,7 +1938,6 @@ function TimekeepingShiftReviewContent({
                 {selectedBulkItems.length > 0 && (
                   <Button
                     type="button"
-                    size="sm"
                     variant="ghost"
                     onClick={() => setSelectedIds(new Set())}
                   >
@@ -1952,7 +1963,6 @@ function TimekeepingShiftReviewContent({
                   </p>
                   <Button
                     type="button"
-                    size="sm"
                     variant="ghost"
                     onClick={() => setUncheckedAfterRefusal(new Map())}
                   >
@@ -2005,7 +2015,7 @@ function TimekeepingShiftReviewContent({
                         : 'No shifts match the current filters on this page.'}
                   </p>
                   {searchQuery.trim() && (
-                    <Button type="button" variant="outline" size="sm" onClick={() => setSearchQuery('')}>
+                    <Button type="button" variant="outline" onClick={() => setSearchQuery('')}>
                       Clear search
                     </Button>
                   )}
@@ -2176,20 +2186,16 @@ function TimekeepingShiftReviewContent({
                               )}
                             </div>
 
-                            <div
-                              className={`grid gap-2 ${
-                                canQuickApprove ? 'grid-cols-2 lg:flex lg:items-center' : 'grid-cols-1 lg:flex lg:items-center'
-                              }`}
-                            >
+                            {/* Two equal halves on every row: Approve on the left, the drawer action always on the right. */}
+                            <div data-testid="shift-row-actions" className="grid grid-cols-2 gap-2 lg:w-64">
                               {canQuickApprove && (
                                 <Button
                                   type="button"
-                                  size="sm"
+                                  variant="success"
                                   loading={isApproving}
                                   loadingLabel="Approving…"
                                   disabled={isApproving}
                                   aria-label={`Approve ${name}'s shift`}
-                                  variant="success"
                                   onClick={() => void handleQuickApprove(shift)}
                                 >
                                   <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -2199,8 +2205,8 @@ function TimekeepingShiftReviewContent({
                               <Button
                                 type="button"
                                 variant={needsAttn && !canQuickApprove ? 'warning' : 'outline'}
-                                size="sm"
                                 aria-label={drawerActionAriaLabel}
+                                className="col-start-2"
                                 onClick={() => void openShiftDrawer(shift.id)}
                               >
                                 <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -2221,7 +2227,6 @@ function TimekeepingShiftReviewContent({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
                   disabled={loading || pageCursors.length === 1}
                   onClick={() => changeQueuePage(pageCursors.slice(0, -1))}
                 >
@@ -2230,7 +2235,6 @@ function TimekeepingShiftReviewContent({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
                   disabled={loading || !workspace.pagination?.next_cursor}
                   onClick={() => {
                     const cursor = workspace.pagination?.next_cursor;

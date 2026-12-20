@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
 import { WhosWorkingBoard } from '@/components/timekeeping/WhosWorkingBoard';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { subscribeTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { ApiError } from '@/services/api';
-import { formatGuamTime } from '@/services/timekeeping-schedule';
 import {
   formatProjectedOvertimeHours,
   getProjectedOvertimeHours,
@@ -59,10 +58,10 @@ export default function TimekeepingToday({
   pollIntervalMs = TODAY_REFRESH_MS,
   attentionRefreshMinIntervalMs = TODAY_ATTENTION_REFRESH_MIN_MS,
 }: TimekeepingTodayProps = {}) {
+  const { hash, key: locationKey } = useLocation();
   const [data, setData] = useState<TimekeepingTodayPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [whosWorkingRefreshing, setWhosWorkingRefreshing] = useState(false);
   const [switchedOff, setSwitchedOff] = useState(false);
   const [attentionError, setAttentionError] = useState('');
   const [whosWorkingError, setWhosWorkingError] = useState('');
@@ -81,7 +80,6 @@ export default function TimekeepingToday({
       const next = await todayApi.getToday();
       if (seq !== todaySeqRef.current) return;
       whosWorkingSeqRef.current += 1;
-      setWhosWorkingRefreshing(false);
       lastFullRefreshAtRef.current = Date.now();
       setData(next);
       setSwitchedOff(false);
@@ -91,7 +89,6 @@ export default function TimekeepingToday({
       if (seq !== todaySeqRef.current) return;
       if (isModuleSwitchedOff(err)) {
         whosWorkingSeqRef.current += 1;
-        setWhosWorkingRefreshing(false);
         setSwitchedOff(true);
         setData(null);
         setAttentionError('');
@@ -114,7 +111,6 @@ export default function TimekeepingToday({
 
   const refreshWhosWorking = useCallback(async () => {
     const seq = ++whosWorkingSeqRef.current;
-    setWhosWorkingRefreshing(true);
     try {
       const nextWhosWorking = await todayApi.getWhosWorking();
       if (seq !== whosWorkingSeqRef.current) return;
@@ -131,10 +127,6 @@ export default function TimekeepingToday({
       } else {
         setSwitchedOff(false);
         setWhosWorkingError(accessMessage(err));
-      }
-    } finally {
-      if (seq === whosWorkingSeqRef.current) {
-        setWhosWorkingRefreshing(false);
       }
     }
   }, [todayApi]);
@@ -169,6 +161,13 @@ export default function TimekeepingToday({
     };
   }, [attentionRefreshMinIntervalMs, load, pollIntervalMs, refreshWhosWorking]);
 
+  // "View Who's Working" links to this page's own board (#whos-working); bring it into view.
+  const loaded = data !== null;
+  useEffect(() => {
+    if (!loaded || hash !== '#whos-working') return;
+    document.getElementById('whos-working')?.scrollIntoView?.({ block: 'start' });
+  }, [hash, loaded, locationKey]);
+
   if (loading && !data) {
     return (
       <div className={audience === 'staff' ? 'p-6 text-sm text-neutral-600' : 'text-sm text-neutral-600'} role="status">
@@ -193,28 +192,27 @@ export default function TimekeepingToday({
     );
   }
 
+  // People simply being clocked in is the board's news, not a problem: an "info" row stays in Checked areas.
+  const needsAttention = data.attention_items.filter((item) => item.severity !== 'info');
+
   return (
-    <div className={audience === 'staff' ? 'space-y-6 p-6' : 'space-y-6'}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+    <div className={audience === 'staff' ? 'space-y-6 p-4 sm:p-6' : 'space-y-6'}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-2xl font-semibold text-neutral-950">Today &amp; Who&apos;s Working</h1>
-          <p className="mt-1 text-sm text-neutral-600">
-            Items needing attention in your authorized scope and live clock status as of {formatGuamTime(data.as_of)} (Guam time).
-          </p>
+          <p className="mt-1 text-sm text-neutral-600">Who&apos;s in right now, then what needs you.</p>
         </div>
         <Button
           type="button"
           variant="outline"
-          size="sm"
+          className="shrink-0"
           disabled={refreshing}
           onClick={() => void load(true)}
         >
-          <RefreshCw className={`mr-1.5 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-          {refreshing ? 'Refreshing…' : 'Refresh'}
+          <RefreshCw className={`mr-1.5 h-4 w-4 ${refreshing ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden="true" />
+          Refresh
         </Button>
       </div>
-
-      {attentionError && <Alert tone="error">{attentionError}</Alert>}
 
       {!data.review_groups_assigned && (
         <Alert tone="info">
@@ -222,32 +220,39 @@ export default function TimekeepingToday({
         </Alert>
       )}
 
-      <Card>
+      <WhosWorkingBoard
+        data={data.whos_working}
+        staleNote={whosWorkingError && <p role="status" className="mt-1 text-sm text-warning-800">{whosWorkingError}</p>}
+      />
+
+      {attentionError && <Alert tone="error">{attentionError}</Alert>}
+
+      <Card data-testid="today-attention">
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle>Today attention</CardTitle>
-            <Badge variant={data.attention_items.length > 0 ? 'warning' : 'success'}>
-              {data.attention_items.length === 0
+            <CardTitle>Needs your attention</CardTitle>
+            <Badge variant={needsAttention.length > 0 ? 'warning' : 'success'}>
+              {needsAttention.length === 0
                 ? 'All clear'
-                : `${data.attention_items.length} ${data.attention_items.length === 1 ? 'area' : 'areas'} need attention`}
+                : `${needsAttention.length} ${needsAttention.length === 1 ? 'area' : 'areas'}`}
             </Badge>
           </div>
         </CardHeader>
-        <CardContent className="space-y-4">
-          {data.attention_items.length === 0 ? (
+        <CardContent>
+          {needsAttention.length === 0 ? (
             <div className="flex items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-700">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-              <span>Nothing needs your attention right now across your authorized queues.</span>
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-success-600" aria-hidden="true" />
+              <span>Nothing needs your attention right now.</span>
             </div>
           ) : (
             <ul className="divide-y divide-neutral-200" aria-label="Today attention items">
-              {data.attention_items.map((item) => {
+              {needsAttention.map((item) => {
                 const badge = SEVERITY_BADGE[item.severity];
                 const projectedOtHours = getProjectedOvertimeHours(item);
                 return (
                   <li
                     key={item.category}
-                    className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
+                    className="flex flex-col gap-3 py-3 text-sm first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -258,7 +263,7 @@ export default function TimekeepingToday({
                         </span>
                         {projectedOtHours !== null && projectedOtHours > 0 && (
                           <span
-                            className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-amber-900 ring-1 ring-inset ring-amber-200"
+                            className="rounded-full bg-warning-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-warning-900 ring-1 ring-inset ring-warning-200"
                             data-testid="today-projected-overtime-hours"
                           >
                             {formatProjectedOvertimeHours(projectedOtHours)} projected OT
@@ -267,60 +272,54 @@ export default function TimekeepingToday({
                       </div>
                       <p className="text-neutral-600">{item.summary}</p>
                     </div>
-                    <Link
+                    {/* One width for every row, so the buttons line up whatever their label says. */}
+                    <ButtonLink
                       to={item.review_path}
-                      className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm font-medium text-neutral-800 transition-colors hover:bg-neutral-50 sm:min-h-9"
+                      variant="outline"
+                      className="w-full shrink-0 sm:w-52"
+                      data-testid="today-attention-action"
                     >
                       <span>{item.review_label}</span>
-                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                    </Link>
+                      <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    </ButtonLink>
                   </li>
                 );
               })}
             </ul>
           )}
-
-          {data.categories.length > 0 && (
-            <div className="border-t border-neutral-200 pt-4">
-              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">
-                Checked areas in your scope
-              </h2>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {data.categories.map((cat) => {
-                  const catProjectedOtHours = getProjectedOvertimeHours(cat);
-                  return (
-                    <Link
-                      key={cat.category}
-                      to={cat.review_path}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 px-3 py-2 text-sm transition-colors hover:bg-neutral-50"
-                    >
-                      <span className="min-w-0 font-medium text-neutral-800">{cat.title}</span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        {catProjectedOtHours !== null && catProjectedOtHours > 0 && (
-                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-amber-900 ring-1 ring-inset ring-amber-200">
-                            {formatProjectedOvertimeHours(catProjectedOtHours)} OT
-                          </span>
-                        )}
-                        <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-neutral-700">
-                          {cat.count}
-                        </span>
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </CardContent>
       </Card>
 
-      {whosWorkingError && <Alert tone="error">{whosWorkingError}</Alert>}
-
-      <WhosWorkingBoard
-        data={data.whos_working}
-        refreshing={whosWorkingRefreshing || refreshing}
-        onRefresh={() => void refreshWhosWorking()}
-      />
+      {data.categories.length > 0 && (
+        <section aria-labelledby="today-checked-areas">
+          <h2 id="today-checked-areas" className="mb-2 text-sm font-semibold text-neutral-900">Checked areas</h2>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {data.categories.map((cat) => {
+              const catProjectedOtHours = getProjectedOvertimeHours(cat);
+              return (
+                <Link
+                  key={cat.category}
+                  to={cat.review_path}
+                  data-testid="today-area-tile"
+                  className="flex min-h-12 items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-white px-3.5 py-2 text-sm transition-colors hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
+                >
+                  <span className="min-w-0 font-medium text-neutral-800">{cat.title}</span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {catProjectedOtHours !== null && catProjectedOtHours > 0 && (
+                      <span className="rounded-full bg-warning-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-warning-900 ring-1 ring-inset ring-warning-200">
+                        {formatProjectedOvertimeHours(catProjectedOtHours)} OT
+                      </span>
+                    )}
+                    <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-neutral-700">
+                      {cat.count}
+                    </span>
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

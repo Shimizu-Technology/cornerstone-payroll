@@ -103,6 +103,15 @@ export const supervisorTimekeepingTodayApi: TimekeepingTodayApi = {
   getWhosWorking: () => api.get<WhosWorkingBoardData>('/supervisor/whos_working'),
 };
 
+/** A client portal manager's live board: their own company only, every worker in it. */
+export const getClientWhosWorking = (): Promise<WhosWorkingBoardData> =>
+  api.get<WhosWorkingBoardData>('/client/timekeeping_team/whos_working');
+
+/** Scheduled people who should be in by now, so "upcoming" later-today shifts don't count. */
+export function notInYetCount(data: WhosWorkingBoardData): number {
+  return data.scheduled_not_clocked_in.filter((row) => row.state !== 'upcoming').length;
+}
+
 export function formatElapsedDuration(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds)) return '0m';
   const safe = Math.max(0, Math.floor(seconds));

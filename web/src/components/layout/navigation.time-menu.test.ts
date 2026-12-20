@@ -155,6 +155,15 @@ describe('Time & shifts for staff', () => {
       .not.toContain('timekeeping-leave');
   });
 
+  it("offers Today & Who's Working to an active real client with only the phone clock on", () => {
+    const real = { id: 9, demo: false, active: true, timekeeping_used: true, phone_clock_on: true, cutoff_controls_on: false, aire_source_active: false };
+    const label = "Today & Who's Working";
+    expect(timeLabels(real)).toContain(label);
+    expect(timeLabels(real)).not.toContain('Leave requests');
+    expect(timeLabels({ ...real, phone_clock_on: false })).not.toContain(label);
+    expect(timeLabels({ ...real, active: false })).not.toContain(label);
+  });
+
   it('leaves the section as it was when the server sends no hint', () => {
     expect(timeLabels({ id: 7, demo: true })).toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Review time history']));
   });

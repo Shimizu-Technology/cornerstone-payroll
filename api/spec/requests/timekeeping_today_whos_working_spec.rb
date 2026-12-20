@@ -1194,26 +1194,45 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["companies"]).to include(a_hash_including("id" => company.id, "today_available" => true))
 
-      # 2. Real company with phone_clock ONLY stays dark (404) on admin & supervisor endpoints,
-      #    and reports today_available: false in supervisor context.
-      expect(Timekeeping::TodayAttention.available?(real_company)).to be(false)
-      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, target: real_company)
+      # 2. A real company with the phone clock ONLY opens Today and the live board for staff and
+      #    supervisors, while the Phase 3 features stay off: no cutoff, leave or pay stub rows.
+      expect(Timekeeping::RealCompanyRollout.opted_in?(real_company)).to be(false)
+      expect(Timekeeping::TodayAttention.available?(real_company)).to be(true)
+      {
+        "/api/v1/admin/timekeeping_today" => org_admin,
+        "/api/v1/supervisor/today" => real_sup
+      }.each do |path, viewer|
+        get path, headers: staff_headers(viewer, target: real_company)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["company_id"]).to eq(real_company.id)
+        expect(response.parsed_body["whos_working"]).to include("working", "scheduled_not_clocked_in", "summary")
+        expect(response.parsed_body["categories"].pluck("category") & %w[cutoff_problems leave statement_requests]).to be_empty
+      end
+      {
+        "/api/v1/admin/timekeeping_today/whos_working" => org_admin,
+        "/api/v1/supervisor/whos_working" => real_sup
+      }.each do |path, viewer|
+        get path, headers: staff_headers(viewer, target: real_company)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["company_id"]).to eq(real_company.id)
+      end
+      expect(Timekeeping::Cutoff.enabled?(real_company)).to be(false)
+      expect(Timekeeping::LeaveRequests.available?(real_company)).to be(false)
+      get "/api/v1/supervisor/timekeeping_leave_requests", headers: staff_headers(real_sup, target: real_company)
       expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body["code"]).to eq("module_switched_off")
-      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(org_admin, target: real_company)
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body["code"]).to eq("module_switched_off")
 
-      get "/api/v1/supervisor/today", headers: staff_headers(real_sup, target: real_company)
+      # With the phone clock off the board stays closed, and another company's supervisor is refused.
+      clock_off = create(:company, organization: organization, name: "Clock Off Co", subdomain_slug: "clock-off-today-co")
+      expect(Timekeeping::TodayAttention.available?(clock_off)).to be(false)
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(org_admin, target: clock_off)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("module_switched_off")
-      get "/api/v1/supervisor/whos_working", headers: staff_headers(real_sup, target: real_company)
-      expect(response).to have_http_status(:not_found)
-      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      get "/api/v1/supervisor/whos_working", headers: staff_headers(supervisor, target: real_company)
+      expect(response).to have_http_status(:forbidden)
 
       get "/api/v1/supervisor/context", headers: staff_headers(real_sup, target: real_company)
       expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "today_available" => false))
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "today_available" => true, "leave_requests_available" => false))
       # Pay stub links are off here too: the context says so, so the shell never makes the refused
       # (404) /supervisor/statements call that opening Review shifts used to log.
       expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "statements_available" => false))
@@ -1227,7 +1246,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       get "/api/v1/supervisor/statements", headers: staff_headers(supervisor)
       expect(response).to have_http_status(demo_row["statements_available"] ? :ok : :not_found), response.body
 
-      # 3. Real company opted into cutoff_controls (Phase 3 rollout) opens Today on both endpoints.
+      # 3. Opting into cutoff_controls (Phase 3 rollout) keeps Today open on both endpoints and adds its rows.
       TenantScope.with_company(real_company.id) do
         ModuleSwitch.turn_on!(real_company, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: org_admin, expected_id: nil)
       end

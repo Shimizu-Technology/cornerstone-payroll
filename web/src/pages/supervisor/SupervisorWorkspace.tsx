@@ -91,6 +91,7 @@ const navLinkClass = ({ isActive }: { isActive: boolean }): string =>
   `inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold ${isActive ? 'bg-primary-50 text-primary-800' : 'text-neutral-700 hover:bg-neutral-100'}`;
 
 const TODAY_PATH = '/supervisor/today';
+const REVIEW_PATH = '/supervisor/shifts';
 const KIOSK_PINS_PATH = '/supervisor/kiosk-pins';
 
 function SupervisorKioskPins(): ReactElement {
@@ -117,6 +118,16 @@ function SupervisorPayStubs(): ReactElement {
       <WorkerStatementsPanel statementsApi={supervisorStatementsApi} audience="supervisor" />
     </div>
   );
+}
+
+/**
+ * `/supervisor` opens Today (who's in, then what needs attention) where the company has it, and
+ * Review shifts otherwise. A link that carries a review filter (`/supervisor?status=pending`, as
+ * Today's own links and older emails do) goes straight to Review shifts with the filter kept.
+ */
+function SupervisorHome({ todayOpen }: { todayOpen: boolean }): ReactElement {
+  const { search } = useLocation();
+  return <Navigate to={todayOpen && !search ? TODAY_PATH : `${REVIEW_PATH}${search}`} replace />;
 }
 
 /**
@@ -161,7 +172,7 @@ export default function SupervisorWorkspace(): ReactElement {
 
   const hasCompanies = context !== null && context.companies.length > 0;
   const company = context?.companies.find((item) => item.id === companyId) ?? null;
-  // Leave requests (#878) and Today attention (#881) follow Phase 3 rollout:
+  // Today needs only the phone clock. Leave requests (#878) follow the Phase 3 rollout:
   // demo companies, or real companies opted into cutoff controls.
   const leaveOpen = company?.leave_requests_available === true;
   const todayOpen = company?.today_available === true;
@@ -202,7 +213,7 @@ export default function SupervisorWorkspace(): ReactElement {
             <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
               <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
                 {todayOpen && <NavLink to={TODAY_PATH} className={navLinkClass}>Today</NavLink>}
-                <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
+                <NavLink to={REVIEW_PATH} className={navLinkClass}>Review shifts</NavLink>
                 {leaveOpen && <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>}
                 <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
                 <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
@@ -246,9 +257,17 @@ export default function SupervisorWorkspace(): ReactElement {
                   element={<TimekeepingToday key={companyId} audience="supervisor" todayApi={supervisorTimekeepingTodayApi} />}
                 />
               )}
+              <Route path="/supervisor" element={<SupervisorHome todayOpen={todayOpen} />} />
               <Route
-                path="/supervisor"
-                element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}
+                path={REVIEW_PATH}
+                element={
+                  <TimekeepingShiftReview
+                    key={companyId}
+                    audience="supervisor"
+                    reviewsApi={supervisorTimekeepingReviewsApi}
+                    todayPath={todayOpen ? TODAY_PATH : undefined}
+                  />
+                }
               />
               {leaveOpen && (
                 <Route
