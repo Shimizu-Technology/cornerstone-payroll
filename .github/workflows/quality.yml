@@ -401,13 +401,13 @@ jobs:
           VITEST_MAX_WORKERS: "4"
 
   # Pulls the pinned Playwright image from mcr.microsoft.com ONCE per run and saves it to
-  # the Actions cache, so the frontend and kiosk E2E shards (up to 8 jobs) restore it
+  # the Actions cache, so the frontend and kiosk E2E shards (up to 10 jobs) restore it
   # instead of all pulling from MCR at the same moment, which stalled every attempt
   # (#1314). The key carries the Playwright version, so a version bump misses once and
   # re-warms. A hit does no pull and no save (lookup-only downloads nothing; the save is an
   # explicit step because a lookup-only restore never saves). Not run on
   # the self-hosted runner, which keeps the image locally. If this job fails the E2E jobs
-  # are skipped and the `frontend` check fails, rather than 8 shards stalling on MCR too.
+  # are skipped and the `frontend` check fails, rather than 10 shards stalling on MCR too.
   prepare-playwright-image:
     name: Prepare Playwright image
     needs: [changes]
@@ -457,16 +457,23 @@ jobs:
   # and workspace cleanup never meet root-owned files. Each test step has its own
   # timeout and a Playwright globalTimeout set below its step timeout, so a hung run
   # fails with Playwright's own report instead of the job kill.
+  # The public/employee Chromium suite outgrew one runner's 16-minute globalTimeout, so it
+  # runs in three Playwright shards; the short WebKit suite runs whole, on the first shard
+  # only. A matrix job reports one result: success only if every shard passed, which is
+  # what the `frontend` check requires. To add a shard, extend the `shard` list (1/n .. n/n).
   frontend-e2e:
-    name: Frontend E2E (Chromium + WebKit)
+    name: Frontend E2E (${{ strategy.job-index == 0 && 'Chromium + WebKit' || 'Chromium' }} ${{ matrix.shard }})
     needs: [changes, prepare-playwright-image]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && (needs.prepare-playwright-image.result == 'success' || needs.prepare-playwright-image.result == 'skipped') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    # The public lane alone takes 8-11 minutes and the iPhone WebKit lane (incl. the
-    # phone-width no-sideways-scroll checks) 2-3 more; the step timeouts below are the
-    # real bounds, this is the backstop (image 8 + public 18 + WebKit 10 + setup).
+    # The step timeouts below are the real bounds, this is the backstop
+    # (image 8 + public 18 + WebKit 10 + setup).
     # The run steps `exec` the wrapper so the runner's cancel signal reaches its trap.
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/3, 2/3, 3/3]
     env:
       PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
     defaults:
@@ -499,12 +506,13 @@ jobs:
         run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Public and employee mobile Chromium E2E
         timeout-minutes: 18
-        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:public
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:public -- --shard="${{ matrix.shard }}"
         env:
           VITE_AUTH_ENABLED: "false"
           VITE_CLERK_PUBLISHABLE_KEY: ""
           E2E_GLOBAL_TIMEOUT_MS: "960000"
       - name: Employee mobile WebKit E2E
+        if: strategy.job-index == 0
         timeout-minutes: 10
         run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit
         env:
@@ -514,7 +522,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: frontend-e2e-failure-evidence
+          name: frontend-e2e-failure-evidence-${{ strategy.job-index }}
           path: |
             web/test-results
             web/playwright-report
