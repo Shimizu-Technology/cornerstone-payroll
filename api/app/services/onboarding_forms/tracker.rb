@@ -240,7 +240,7 @@ module OnboardingForms
 
       date = send.sent_at || send.created_at
       day = date.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
-      case Batch.live_status(send)
+      case Batch.live_status(send, links: revoke_failed_links)
       when "queued" then "Sending…"
       when "failed" then "Invite couldn't be sent"
       when "skipped" then "Invite not sent (#{(@staff && send.staff_message.presence) || send.message.presence || 'skipped'})"
@@ -423,6 +423,11 @@ module OnboardingForms
 
     def last_send(employee)
       sends[employee.id]
+    end
+
+    # Links behind the latest sends' failed revokes, loaded once for every row.
+    def revoke_failed_links
+      @revoke_failed_links ||= Batch.revoke_failed_links(sends.values)
     end
 
     def sends
