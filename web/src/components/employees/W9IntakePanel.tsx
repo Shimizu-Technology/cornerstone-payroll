@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { formatDate } from '@/lib/display-date';
+import { useGuamToday } from '@/lib/useGuamToday';
 import { payFrequencyLabels } from '@/lib/utils';
 import {
   onboardingApi,
@@ -28,8 +29,6 @@ interface W9IntakePanelProps {
 }
 
 const msg = (err: unknown) => (err instanceof Error ? err.message : 'The request could not be completed.');
-
-const today = () => new Date().toISOString().slice(0, 10);
 
 /**
  * Onboarding state on the contractor's W-9 section (spec v5 §3.1, §8.2,
@@ -195,8 +194,11 @@ const OVERRIDE_FIELDS = [
 ] as const;
 
 export function EngageDialog({ open, onOpenChange, companyId, employeeId, audience, w9Applied, onEngaged }: EngageDialogProps) {
-  const [form, setForm] = useState<Omit<EngageInput, 'tin'>>({
-    hire_date: today(),
+  // Guam's today until someone picks a date.
+  const guamToday = useGuamToday();
+  const [pickedHireDate, setPickedHireDate] = useState<string | null>(null);
+  const hireDate = pickedHireDate ?? guamToday;
+  const [form, setForm] = useState<Omit<EngageInput, 'tin' | 'hire_date'>>({
     contractor_pay_type: 'flat_fee',
     pay_rate: '',
     pay_frequency: 'biweekly',
@@ -219,7 +221,7 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
     if (!open || w9Applied) setHasTin(false);
   }, [open, w9Applied]);
 
-  const missing = !form.hire_date || !form.pay_rate.trim()
+  const missing = !hireDate || !form.pay_rate.trim()
     || (!w9Applied && (!form.tin_type || !hasTin || !form.override_reason?.trim() || !form.address_line1?.trim()
       || !form.city?.trim() || !form.state?.trim() || !form.zip?.trim()));
 
@@ -227,7 +229,7 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
     setSaving(true);
     setError('');
     try {
-      const body: EngageInput = { ...form };
+      const body: EngageInput = { ...form, hire_date: hireDate };
       // What was typed before the W-9 was applied must not replace it.
       if (w9Applied) OVERRIDE_FIELDS.forEach((field) => delete body[field]);
       else body.tin = tinRef.current?.value ?? '';
@@ -259,7 +261,7 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
             if (!missing) void submit();
           }}
         >
-          <Input label="Start date" type="date" value={form.hire_date} onChange={(e) => set('hire_date', e.target.value)} required />
+          <Input label="Start date" type="date" value={hireDate} onChange={(e) => setPickedHireDate(e.target.value)} required />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Select
               label="Pay type"

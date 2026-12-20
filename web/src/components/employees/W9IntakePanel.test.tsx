@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,7 @@ import { W9IntakePanel } from './W9IntakePanel';
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -86,6 +87,18 @@ describe('W9IntakePanel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Engage' }));
     expect(screen.queryByLabelText('Taxpayer ID')).toBeNull();
     expect(screen.queryByLabelText('Taxpayer ID type')).toBeNull();
+  });
+
+  it("starts the date at Guam's today, not the UTC day, and keeps a picked date", () => {
+    vi.useFakeTimers();
+    // 6:30 a.m. on January 5 in Guam is still January 4 in UTC.
+    vi.setSystemTime(new Date('2027-01-04T20:30:00Z'));
+    render(<W9IntakePanel companyId={1} employeeId={7} audience="staff" onboarding={state()} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Engage' }));
+    const date = screen.getByLabelText('Start date');
+    expect(date).toHaveProperty('value', '2027-01-05');
+    fireEvent.change(date, { target: { value: '2027-01-11' } });
+    expect(date).toHaveProperty('value', '2027-01-11');
   });
 
   it('sends no override fields when the W-9 is applied while the dialog is open', async () => {
