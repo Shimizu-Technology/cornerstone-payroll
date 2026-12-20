@@ -42,7 +42,8 @@ module OnboardingForms
         raise Refused, Batch.already_asked(row.open_request)
       end
 
-      form_request = W4Request.for(row.wording, company: company)
+      form_request = W4Request.for(row.wording, company: company,
+        exempt_deadline: (row.due_on if row.wording == "exempt_renewal"))
       link = EmployeeAppRollout.new(company).latest_access(@employee)
       channel, result = deliver(link, form_request)
       record!(channel: channel, wording: row.wording, link: result[:link], email_status: result[:email_status])

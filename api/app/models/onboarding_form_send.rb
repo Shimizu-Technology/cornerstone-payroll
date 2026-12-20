@@ -5,7 +5,7 @@
 # the email on file. The tracker's request line reads the latest one.
 class OnboardingFormSend < ApplicationRecord
   CHANNELS = %w[invite resend app_request].freeze
-  WORDINGS = %w[please_complete optional_update redo_requested].freeze
+  WORDINGS = %w[please_complete optional_update redo_requested exempt_renewal].freeze
   STATUSES = %w[queued sent failed skipped cancelled revoked].freeze
 
   belongs_to :company

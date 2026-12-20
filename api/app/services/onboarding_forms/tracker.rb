@@ -116,6 +116,7 @@ module OnboardingForms
       block = w4_send_block(employee, status)
       open_since = open_request_on(send)
       wording = if W4_MISSING.include?(status) then "please_complete"
+      elsif status == "exempt_renew" then "exempt_renewal"
       elsif setting.redo_all? then "redo_requested"
       else "optional_update"
       end
@@ -137,6 +138,9 @@ module OnboardingForms
       if election.withholding_exempt && election.exempt_tax_year
         deadline = W4FormEdition.for(election.exempt_tax_year)&.exempt_renewal_deadline
         return [ "exempt_renew", deadline ] if deadline && deadline >= today
+        # Past the deadline the exemption has ended (26 CFR 31.3402(f)(4)-2(c)),
+        # even before W4ExemptLapseService records the lapse.
+        return [ "missing_exempt_expired", nil ] if deadline
       end
 
       return [ "signed_in_app", nil ] if election.source == "employee_esigned"

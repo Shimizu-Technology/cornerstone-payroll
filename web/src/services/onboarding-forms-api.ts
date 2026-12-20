@@ -25,7 +25,7 @@ export interface FormsTrackerRow {
   send_block?: string | null;
   open_request_on?: string | null;
   default_selected?: boolean;
-  wording?: 'please_complete' | 'optional_update' | 'redo_requested' | null;
+  wording?: 'please_complete' | 'optional_update' | 'redo_requested' | 'exempt_renewal' | null;
   search?: { id: number; reason: string; recorded_at: string; recorded_by: string } | null;
 }
 

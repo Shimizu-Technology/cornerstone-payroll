@@ -93,6 +93,29 @@ RSpec.describe OnboardingForms::Tracker do
       expect(row(employee)).to have_attributes(status: "set_by_agency", send_block: "Set by a tax agency letter")
     end
 
+    it "asks an exempt employee to renew by the deadline, in words that say the exemption ends" do
+      elect!(employee, source: "paper", signed_on: Date.new(2026, 1, 5), received_on: Date.new(2026, 1, 5),
+        effective_on: Date.new(2026, 1, 5), withholding_exempt: true, exempt_tax_year: 2026)
+      result = row(employee)
+      expect(result).to have_attributes(status: "exempt_renew", due_on: Date.new(2027, 2, 16), wording: "exempt_renewal",
+        default_selected: true)
+
+      request = OnboardingForms::W4Request.new(wording: "exempt_renewal", form_year: 2027, online_open: false,
+        exempt_deadline: result.due_on)
+      text = request.paragraphs("Example Bakery").join(" ")
+      expect(request.subject).to eq("Renew your exempt Form W-4 by February 16, 2027")
+      expect(text).to include("ends after February 16, 2027")
+      expect(text).to include("as if you were single (or married filing separately) with no other adjustments")
+      expect(text).not_to include("stays the same")
+    end
+
+    it "reads an exempt claim past its deadline as Missing — exempt expired before the lapse job runs" do
+      elect!(employee, source: "paper", signed_on: Date.new(2026, 1, 5), received_on: Date.new(2026, 1, 5),
+        effective_on: Date.new(2026, 1, 5), withholding_exempt: true, exempt_tax_year: 2026)
+      result = described_class.new(company, today: Date.new(2027, 2, 17)).row_for(employee.id)
+      expect(result).to have_attributes(status: "missing_exempt_expired", wording: "please_complete", never_received: false)
+    end
+
     it "reads an expired exempt claim as Missing — exempt expired, not never received" do
       elect!(employee, source: "system_exempt_lapse")
       expect(row(employee)).to have_attributes(status: "missing_exempt_expired", never_received: false)

@@ -44,6 +44,13 @@ const WORDING: Record<string, string> = {
   please_complete: 'Please complete',
   optional_update: 'May update',
   redo_requested: 'New form requested',
+  exempt_renewal: 'Renew exempt',
+};
+// What the email tells the worker happens if they don't send a new W-4.
+const WORDING_NOTE: Record<string, string> = {
+  optional_update: ' The email says their current withholding stays the same if they don\'t complete a new one.',
+  redo_requested: ' The email says their current withholding stays the same if they don\'t complete a new one.',
+  exempt_renewal: ' The email gives the renewal deadline and says that after it, withholding is as if single with no adjustments unless they renew.',
 };
 const POLL_MS = 15_000;
 const POLL_RUNNING_MS = 3_000;
@@ -493,7 +500,7 @@ function SendOneDialog({ row, api, onClose, onDone }: {
           </DialogDescription>
         </DialogHeader>
         <p className="text-sm text-neutral-700">Wording: {WORDING[row.wording ?? 'optional_update']}.
-          {row.wording !== 'please_complete' ? ' The email says their current withholding stays the same if they don\'t complete a new one.' : ''}</p>
+          {WORDING_NOTE[row.wording ?? 'optional_update'] ?? ''}</p>
         {error && <Alert tone="error">{error}</Alert>}
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
