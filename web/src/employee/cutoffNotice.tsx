@@ -11,14 +11,15 @@ import { EmpButton } from './ui';
  */
 export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
   available?: boolean;
-  /** The clock status: clocking out adds a shift that waits, so a change recounts in place. */
-  refreshKey?: string;
+  /** The clock data as last read: every refresh after a saved punch, logged work or withdrawal is a new object, and recounts in place. */
+  refreshKey?: unknown;
 }): ReactElement | null {
   const { api, state: session, isViewOnly } = useReadySession();
   const linkId = session.link.id;
   const enabled = Boolean(session.info.features.phoneClock) && available;
   const [cutoff, setCutoff] = useState<PhoneCutoffState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [recount, setRecount] = useState(0);
 
   // One fetch per link. Switching links or turning the phone clock off drops the old notice at
   // once, and a late answer for the old link is ignored.
@@ -30,7 +31,7 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
       .then((next) => { if (!controller.signal.aborted) setCutoff(next); })
       .catch(() => { if (!controller.signal.aborted) setCutoff(null); });
     return () => controller.abort();
-  }, [api, linkId, enabled, refreshKey]);
+  }, [api, linkId, enabled, refreshKey, recount]);
 
   if (!enabled || !cutoff) return null;
   const { notice, waitingForApproval: waiting } = cutoff;
@@ -49,13 +50,15 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
   const acknowledge = () => {
     setSaving(true);
     api.acknowledgeCutoffNotice(linkId, notice)
-      .then((next) => setCutoff({ notice: next ?? { ...notice, acknowledged: true }, waitingForApproval: waiting }))
+      // The count or the notice may have been read again meanwhile: mark only the same notice, and keep the newer count.
+      .then((next) => setCutoff((current) => (
+        current?.notice?.noticeId === notice.noticeId && current.notice.stage === notice.stage
+          ? { ...current, notice: next ?? { ...notice, acknowledged: true } }
+          : current
+      )))
       .catch((error: unknown) => {
         // 409: the cutoff moved or the stage advanced since this notice loaded. Show the current one.
-        if (error instanceof EmployeeApiError && error.status === 409) {
-          return api.cutoffNotice(linkId).then(setCutoff).catch(() => setCutoff(null));
-        }
-        return undefined;
+        if (error instanceof EmployeeApiError && error.status === 409) setRecount((value) => value + 1);
       })
       .finally(() => setSaving(false));
   };
@@ -64,6 +67,10 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
     <section className="mt-4 rounded-xl border border-neutral-200 bg-neutral-50 p-3" aria-label="Time cutoff" data-cutoff-notice={notice.stage}>
       <p className="text-sm font-semibold text-neutral-900">{cutoffNoticeTitle(notice)}</p>
       {showWaiting && <p className="mt-1 text-sm font-medium text-neutral-900">{waitingForApprovalText(waiting)}</p>}
+      {/* The waiting shifts can be in an earlier pay period than the notice: say which. */}
+      {showWaiting && waiting.period.startDate !== notice.period.startDate && (
+        <p className="mt-1 text-sm text-neutral-700">{waitingForApprovalDetail(waiting)}</p>
+      )}
       <p className="mt-1 text-sm text-neutral-700">
         {notice.stage === 'locked'
           ? 'You can still clock in and out. Tell your manager about any missed punch.'

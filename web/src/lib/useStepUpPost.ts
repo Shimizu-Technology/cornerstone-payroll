@@ -1,10 +1,8 @@
 import { useCallback } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
-import { trackedFetch } from '@/lib/tracked-fetch';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { isReverificationErrorBody, STEP_UP_INCOMPLETE_MESSAGE } from '@/lib/useStepUpRequest';
-import { ApiError, getActiveCompanyId, getApiBaseUrl, readApiError } from '@/services/api';
-import { supportToken } from '@/support/grant';
+import { ApiError, fetchWithFeedback, getActiveCompanyId, getApiBaseUrl, readApiError } from '@/services/api';
 
 export const STEP_UP_CANCELLED_MESSAGE = 'Sign-in check cancelled. Nothing was changed.';
 
@@ -13,9 +11,8 @@ export type SendPost = <T>(endpoint: string, body: unknown) => Promise<T>;
 
 function useStepUpSend(method: 'POST' | 'PUT'): SendPost {
   const send = useOptionalStepUpRequest(useCallback((token: string, endpoint: string, body: unknown, companyId: number | null) => {
-    // A support view is read only, and this raw request skips the app's request wrapper.
-    if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
-    return trackedFetch(`${getApiBaseUrl()}${endpoint}`, {
+    // The same wrapper as `api.post`: a lost connection says to check whether the change was saved.
+    return fetchWithFeedback(`${getApiBaseUrl()}${endpoint}`, {
       method,
       cache: 'no-store',
       redirect: 'error',

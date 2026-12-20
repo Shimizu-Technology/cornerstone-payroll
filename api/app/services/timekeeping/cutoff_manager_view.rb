@@ -4,7 +4,8 @@ module Timekeeping
   # What firm staff and company-scoped time supervisors see about the active
   # cutoff (p3.06, #879): the cutoff, the notice to acknowledge, how many
   # shifts in their scope (never their own) still need approval and, for
-  # operators, the lock controls and recent changes. Counts and dates only.
+  # operators, the lock controls and recent changes. Client managers see what
+  # changed and when, never who changed it, why, or any record ids.
   module CutoffManagerView
     HISTORY_LIMIT = 5
 
@@ -48,23 +49,26 @@ module Timekeeping
       bounds = CutoffControl.bounds(resolved.pay_period, now: now)
       json.merge(
         window: bounds.transform_values { |time| Cutoff.format_time(time, zone) },
-        history: history_json(resolved, zone)
+        history: history_json(resolved, zone, audience: audience)
       ).merge(CutoffControl.capabilities(resolved, now: now))
     end
 
-    def history_json(resolved, zone)
+    def history_json(resolved, zone, audience: :staff)
       return [] unless resolved.row
 
-      resolved.row.events.newest_first.includes(:actor_user, :external_carry_record).limit(HISTORY_LIMIT).map do |event|
+      events = resolved.row.events.newest_first.limit(HISTORY_LIMIT)
+      events = events.includes(:actor_user, :external_carry_record) if audience == :staff
+      events.map do |event|
         json = {
-          id: event.id,
           action: event.action,
           cutoff_at: Cutoff.format_time(event.cutoff_at, zone),
           previous_cutoff_at: Cutoff.format_time(event.previous_cutoff_at, zone),
-          reason: event.reason,
-          actor_name: event.actor_name,
           created_at: Cutoff.format_time(event.created_at, zone)
         }
+        # Anyone outside the firm gets only what changed and when.
+        next json unless audience == :staff
+
+        json.merge!(id: event.id, reason: event.reason, actor_name: event.actor_name)
         # A change carried from the external workforce app says where it came from.
         json[:imported_from] = { system: event.external_carry_record.source_system, source_id: event.external_carry_record.source_id } if event.carried?
         json

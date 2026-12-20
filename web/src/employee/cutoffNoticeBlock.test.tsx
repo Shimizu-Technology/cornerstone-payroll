@@ -171,4 +171,43 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
     expect(screen.getByText('Time cutoff for Dec 1–15 has passed. Your manager can still review them.')).toBeTruthy();
     expect(cutoffNotice).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps a newer count when a slow acknowledgement finishes after a recount', async () => {
+    let finish: (value: PhoneCutoffNotice) => void = () => undefined;
+    const cutoffNotice = vi.fn()
+      .mockResolvedValueOnce(state({}, waiting({ count: 0 })))
+      .mockResolvedValueOnce(state({}, waiting({ count: 1 })));
+    setSession({ cutoffNotice, acknowledgeCutoffNotice: vi.fn(() => new Promise<PhoneCutoffNotice>((resolve) => { finish = resolve; })) });
+    const { rerender } = render(<PhoneCutoffNoticeBlock available refreshKey="a" />);
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    rerender(<PhoneCutoffNoticeBlock available refreshKey="b" />);
+    await settle();
+    expect(screen.getByText('1 shift waiting for approval.')).toBeTruthy();
+    await act(async () => { finish(notice({ acknowledged: true })); await Promise.resolve(); });
+    expect(screen.getByText('Marked as read.')).toBeTruthy();
+    expect(screen.getByText('1 shift waiting for approval.')).toBeTruthy();
+  });
+
+  it('does not mark a newer notice as read when an older acknowledgement finishes', async () => {
+    let finish: (value: PhoneCutoffNotice) => void = () => undefined;
+    const cutoffNotice = vi.fn().mockResolvedValueOnce(state()).mockResolvedValueOnce(state({ noticeId: '143.1.1797577200' }));
+    setSession({ cutoffNotice, acknowledgeCutoffNotice: vi.fn(() => new Promise<PhoneCutoffNotice>((resolve) => { finish = resolve; })) });
+    const { rerender } = render(<PhoneCutoffNoticeBlock available refreshKey="a" />);
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    rerender(<PhoneCutoffNoticeBlock available refreshKey="b" />);
+    await settle();
+    await act(async () => { finish(notice({ acknowledged: true })); await Promise.resolve(); });
+    expect(screen.queryByText('Marked as read.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Got it' })).toBeTruthy();
+  });
+
+  it('says which pay period the waiting shifts are in when it is not the one in the notice', async () => {
+    const earlier = waiting({ count: 1, cutoffPassed: true, period: { startDate: '2026-11-16', endDate: '2026-11-30' } });
+    setSession({ cutoffNotice: vi.fn().mockResolvedValue(state({}, earlier)), acknowledgeCutoffNotice: vi.fn() });
+    render(<PhoneCutoffNoticeBlock available />);
+    await settle();
+    expect(screen.getByText('Time cutoff for Nov 16–30 has passed. Your manager can still review them.')).toBeTruthy();
+  });
 });

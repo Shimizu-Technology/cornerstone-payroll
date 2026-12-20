@@ -153,7 +153,14 @@ RSpec.describe "Time cutoff mode and the client cutoff", type: :request do
       body = move_cutoff(as: client_manager)
       expect(response).to have_http_status(:created), response.body
       expect(body).to include("can_manage" => true)
-      expect(body["cutoff"]["history"].first).to include("action" => "change")
+      # What changed and when, never who, why or any record ids.
+      expect(body["cutoff"]["history"].sole.keys).to contain_exactly("action", "cutoff_at", "previous_cutoff_at", "created_at")
+      event = TenantScope.with_company(company.id) { TimekeepingCutoffEvent.sole }
+      seen = call(:get, "timekeeping_cutoff", as: client_manager)
+      expect(seen["cutoff"]["history"]).to eq(body["cutoff"]["history"])
+      expect(seen.to_s).not_to include(event.reason)
+      expect(call(:get, "timekeeping_cutoff", as: org_admin)["cutoff"]["history"].sole)
+        .to include("id" => event.id, "reason" => event.reason, "actor_name" => event.actor_name)
       audit = TenantScope.with_company(company.id) { AuditLog.where(action: "timekeeping_cutoff#change").sole }
       expect(audit.metadata["authority"]).to eq("source" => "grant", "grant_id" => grant.id)
 

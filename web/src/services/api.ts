@@ -224,7 +224,8 @@ function forgetPrefetchedReads(): void {
 // A step-up prompt means the server now wants more proof; nothing read before it is reused.
 globalThis.window?.addEventListener?.(MFA_REQUIRED_EVENT, forgetPrefetchedReads);
 
-async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+/** `trackedFetch` that refuses writes in a support view and turns a lost connection into an ApiError saying what to check. */
+export async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (supportToken) {
     if (!isReadOnlyRequest(init)) throw new ApiError('This support session is view only.', 403);
 

@@ -350,9 +350,12 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
               <div className="space-y-1">
                 <h3 className="text-sm font-medium">Recent changes</h3>
                 <ul className="space-y-1 text-sm text-neutral-700">
-                  {cutoff.history.map((item) => (
-                    <li key={item.id}>
-                      {ACTION_LABEL[item.action]}: {formatCutoffTime(item.cutoff_at, cutoff.time_zone)} by {item.actor_name || 'an admin'}. {item.reason}
+                  {cutoff.history.map((item, index) => (
+                    <li key={item.id ?? `${item.created_at}:${index}`}>
+                      {ACTION_LABEL[item.action]}: {formatCutoffTime(item.cutoff_at, cutoff.time_zone)}
+                      {item.id === undefined
+                        ? `, changed ${formatCutoffTime(item.created_at, cutoff.time_zone)}.`
+                        : ` by ${item.actor_name || 'an admin'}. ${item.reason ?? ''}`}
                     </li>
                   ))}
                 </ul>

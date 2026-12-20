@@ -19,7 +19,9 @@ module Timekeeping
   # so a send that succeeded before its status was saved is deduplicated by the
   # provider on retry, and an email that changed between attempts never reuses
   # a key it was not sent under. A moved cutoff is a new cutoff time and gets its own reminders; a
-  # row for the old time is skipped, never sent. An approver is never asked to
+  # row for the old time is skipped, never sent. A day reminder still unsent
+  # when the last four hours begin is skipped too: the four-hour reminder
+  # replaces it, so one run never sends both. An approver is never asked to
   # approve their own shifts.
   #
   # Only companies where Cutoff.enabled? holds are ever read: phone clock on and
@@ -208,7 +210,7 @@ module Timekeeping
     # Returns the leased delivery, the delivery marked "skipped" when it should
     # never be sent, or nil to leave it for a later run. A reminder is skipped
     # for good only when it can never be right: its cutoff was moved or has
-    # passed, its recipient can no longer review, they are no longer a reviewer
+    # passed, the four-hour reminder has replaced it, its recipient can no longer review, they are no longer a reviewer
     # of a group with shifts waiting, or everything in their groups is already
     # approved. Anything that may clear up before the cutoff (the switch
     # momentarily off, no mail transport, no sender address) leaves the row
@@ -228,6 +230,10 @@ module Timekeeping
           next unless delivery && delivery.cutoff_at > @now
           next unless Cutoff.enabled?(locked_company)
 
+          if superseded?(delivery)
+            delivery.update!(status: "skipped")
+            next delivery
+          end
           unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user) && waiting&.count.to_i.positive?
             delivery.update!(status: "skipped")
             next delivery
@@ -242,6 +248,11 @@ module Timekeeping
       end
     rescue ModuleSwitch::Off
       nil
+    end
+
+    # A day reminder in the last four hours, when only the last call is due.
+    def superseded?(delivery)
+      delivery.reminder_kind == TimekeepingCutoffReminderDelivery::DAY && delivery.cutoff_at - @now <= LAST_CALL
     end
 
     # The delivery's own pay period still has this cutoff time. Whatever notice

@@ -408,6 +408,32 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       set_time_cutoff_mode!(company, "off")
       expect(waiting).to be_nil
     end
+
+    it "keeps counting an open period after its notice ends, and stops once it is committed" do
+      completed_shift!(employee, review_group_with(supervisor))
+      [ guam.local(2026, 12, 20, 18), guam.local(2026, 12, 28, 9), guam.local(2027, 1, 20, 9) ].each do |time|
+        travel_to(time) do
+          expect(active).to be_nil
+          expect(scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: employee) }).to be_nil
+          expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+          expect(waiting(other_employee)).to include(count: 0)
+        end
+      end
+      scoped { pay_period.update_columns(status: "committed") }
+      travel_to(guam.local(2026, 12, 20, 18)) { expect(waiting).to be_nil }
+    end
+
+    it "counts the first open period with shifts waiting, so an approved one never hides a later one" do
+      group = review_group_with(supervisor)
+      first = completed_shift!(employee, group)
+      scoped { create(:pay_period, company: company, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5)) }
+      completed_shift!(employee, group, work_date: Date.new(2026, 12, 18))
+      travel_to(guam.local(2026, 12, 21, 9)) do
+        expect(waiting).to include(count: 1, period: include(start_date: "2026-12-01"))
+        approve!(first, group)
+        expect(waiting).to include(count: 1, cutoff_passed: false, period: include(start_date: "2026-12-16"))
+      end
+    end
   end
 
   describe "approver reminders" do
@@ -473,6 +499,19 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       control!("change", at: guam.local(2026, 12, 16, 1, 0))
       travel_to(guam.local(2026, 12, 15, 22, 0)) { run! }
       expect(scoped { TimekeepingCutoffReminderDelivery.pluck(:reminder_kind, :days_before) }).to eq([ [ "four_hour", 0 ] ])
+    end
+
+    it "skips a day reminder still unsent when the four-hour one takes over, and sends one email" do
+      control!("change", at: guam.local(2026, 12, 16, 1, 0))
+      allow(StagingMailTransport).to receive(:available?).and_return(false)
+      # Still retried while the four-hour window is ahead.
+      travel_to(guam.local(2026, 12, 15, 20, 30)) { 2.times { run! } }
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(reminder_kind: "day", status: "pending")
+
+      allow(StagingMailTransport).to receive(:available?).and_call_original
+      travel_to(guam.local(2026, 12, 15, 21, 0)) { 2.times { run! } }
+      expect(scoped { TimekeepingCutoffReminderDelivery.order(:id).pluck(:reminder_kind, :status) }).to eq([ %w[day skipped], %w[four_hour sent] ])
+      expect(sent.size).to eq(1)
     end
 
     it "holds the once-only rule in the database too" do

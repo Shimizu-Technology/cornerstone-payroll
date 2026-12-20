@@ -259,6 +259,43 @@ describe('refreshing after a withdrawal', () => {
   });
 });
 
+describe('the waiting-for-approval count', () => {
+  it('recounts after a withdrawal, though the worker stays clocked out', async () => {
+    let withdrawn = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState(withdrawn ? [] : [logged({ review_status: 'pending' })], { cutoff_controls_enabled: true })),
+      'GET /employee/clock/cutoff_notice': () => Response.json({
+        cutoff_notice: null,
+        waiting_for_approval: {
+          count: withdrawn ? 1 : 2, cutoff_at: '2026-12-17T17:00:00+10:00', cutoff_passed: false, time_zone: 'Pacific/Guam',
+          period: { start_date: '2026-12-01', end_date: '2026-12-15' },
+        },
+      }),
+      'GET /employee/clock/entry_changes': () => Response.json({
+        shifts: withdrawn ? [] : [{
+          shift_id: '801', can_withdraw: true, withdraw_blocked_reason: null, can_request_change: true, change_blocked_reason: null,
+          effective: { clocked_in_at: '2026-12-04T22:05:00.000000Z', clocked_out_at: '2026-12-05T02:05:00.000000Z', unpaid_break_seconds: 0 }, change_request: null,
+        }],
+        withdrawn_entries: [],
+      }),
+      'POST /employee/clock/entry_changes/withdrawals': () => {
+        withdrawn = true;
+        return Response.json({ withdrawal: {
+          id: '56', shift_id: '801', kind: 'withdrawal', status: 'withdrawn', reason: 'Wrong day', requested_clocked_in_at: null, requested_clocked_out_at: null,
+          requested_unpaid_break_seconds: null, requested_at: '2026-12-06T00:00:00.000000Z', decided_at: null, decision_reason: null,
+        } }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    expect(await screen.findByText('2 shifts waiting for approval.')).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(within(await screen.findByTestId('entry-changes-801')).getByRole('button', { name: 'Withdraw' }));
+    await user.keyboard('Wrong day{Enter}');
+    expect(await screen.findByText('1 shift waiting for approval.')).toBeTruthy();
+  });
+});
+
 describe('asking again after an approved change', () => {
   it('steps back to a text button that still opens the form', async () => {
     vi.stubGlobal('fetch', respond({

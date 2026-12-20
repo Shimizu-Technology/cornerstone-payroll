@@ -179,6 +179,20 @@ module Timekeeping
         .order(:end_date, :id).limit(CANDIDATE_LIMIT).to_a
     end
 
+    # Every open regular period with a cutoff, earliest first, however long
+    # ago that cutoff passed: an uncommitted period past candidate_periods'
+    # payday floor still counts, newest first, after the current ones. For
+    # work still waiting, not for notices.
+    def open_resolved(company, now: Time.current)
+      current = candidate_periods(company, now: now)
+      overdue = PayPeriod.where(company_id: company.id).portal_submission_runs
+        .where.not(status: "committed").where.not(pay_date: nil).where.not(id: current.map(&:id))
+        .where(pay_date: ..PayrollBusinessClock.date_for(now)).order(end_date: :desc, id: :desc).limit(CANDIDATE_LIMIT).to_a
+      periods = current + overdue
+      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
+      periods.filter_map { |period| resolve(period, row: rows[period.id]) }
+    end
+
     def active(company, now: Time.current)
       periods = candidate_periods(company, now: now)
       rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
@@ -252,18 +266,23 @@ module Timekeeping
       notice_json(resolved, now: now, acknowledged: acknowledged?(resolved, notice_stage, employee: employee))
     end
 
-    # How many of this worker's own finished shifts in the active cutoff's pay
-    # period still need a manager's approval, whatever the notice stage (a
-    # notice only shows from 48 hours out). nil when the cutoff is off or no
-    # pay period is open. Read only; counts and dates, never hours or pay.
+    # How many of this worker's own finished shifts in one open pay period
+    # still need a manager's approval: the first open period with any waiting,
+    # else the active one with 0. Separate from the notice, which only shows
+    # from 48 hours before the cutoff until NOTICE_RETENTION after it. nil when
+    # the cutoff is off or no pay period is open. Read only; counts and dates,
+    # never hours or pay.
     def worker_waiting_for_approval(company:, employee:, now: Time.current)
       return unless employee && enabled?(company)
 
-      resolved = active(company, now: now)
+      count = 0
+      open = open_resolved(company, now: now)
+      resolved = open.find { |candidate| (count = CutoffPendingApprovals.count_for_employee(candidate.pay_period, employee: employee, now: now)).positive? }
+      resolved ||= open.find { |candidate| candidate.cutoff_at > now - NOTICE_RETENTION } || open.first
       return unless resolved
 
       {
-        count: CutoffPendingApprovals.count_for_employee(resolved.pay_period, employee: employee, now: now),
+        count: count,
         cutoff_at: format_time(resolved.cutoff_at, resolved.time_zone),
         cutoff_passed: state(resolved, now) == "locked",
         time_zone: resolved.time_zone,

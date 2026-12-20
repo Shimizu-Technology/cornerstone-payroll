@@ -38,6 +38,14 @@ describe('useStepUpPost', () => {
     expect(error).toMatchObject({ status: 409, message: expect.stringContaining('Someone else changed this cutoff'), data: { code: 'cutoff_changed' } });
   });
 
+  it.each([['POST', useStepUpPost], ['PUT', useStepUpPut]] as const)('warns that a %s may have saved when the connection drops', async (_method, useSend) => {
+    mocks.fetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { result } = renderHook(() => useSend());
+    const error = await result.current('/x', {}).catch((problem: unknown) => problem);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 0, message: expect.stringContaining('whether your changes were saved before trying again') });
+  });
+
   it('says in plain words when the sign-in check was not finished or was cancelled', async () => {
     mocks.fetch.mockResolvedValueOnce(reply(403, { clerk_error: { reason: 'reverification-error' } }));
     const { result } = renderHook(() => useStepUpPost());
