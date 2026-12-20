@@ -101,16 +101,18 @@ RSpec.describe "Timekeeping cutoff", type: :model do
   end
 
   # Moves a shift to another work date the way a reviewer's correction does.
-  def move_shift!(shift, group, to:, revision: 1)
+  # overnight: from 10 PM on `to` until 6 AM the next day.
+  def move_shift!(shift, group, to:, revision: 1, overnight: false)
     scoped do
-      in_at = guam.local(to.year, to.month, to.day, 9).utc
+      in_at = guam.local(to.year, to.month, to.day, overnight ? 22 : 9).utc
+      out_date = overnight ? to + 1 : to
       previous = TimekeepingShiftCorrection.where(shift: shift).order(:revision_number).last
       TimekeepingShiftCorrection.create!(
         company: company, clock_subject: shift.clock_subject, employee: shift.clock_subject.employee, shift: shift,
         module_switch: phone_activation, review_group: group, actor_user: supervisor, revision_number: revision,
         supersedes_correction: previous,
         corrected_clocked_in_at: in_at, corrected_clocked_out_at: in_at + 8.hours,
-        corrected_clock_in_work_date: to, corrected_clock_out_work_date: to,
+        corrected_clock_in_work_date: to, corrected_clock_out_work_date: out_date,
         corrected_workweek_started_on: to.beginning_of_week(:sunday), timezone: "Pacific/Guam",
         corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 28_800,
         reason: "Worked a different day", action_key: "cutoff-move-#{shift.id}-#{revision}", request_fingerprint: SecureRandom.hex(32),
@@ -529,6 +531,58 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
       move_shift!(moved, group, to: Date.new(2026, 12, 3), revision: 2)
       expect(waiting).to include(count: 1, cutoff_passed: false, period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+    end
+
+    it "counts an overnight shift a correction moved to start the night before a period that begins on Sunday" do
+      group = review_group_with(supervisor)
+      sunday = Date.new(2026, 11, 15)
+      expect(sunday).to be_sunday
+      scoped { create(:pay_period, company: company, start_date: sunday, end_date: Date.new(2026, 11, 28), pay_date: Date.new(2026, 12, 3)) }
+      moved = completed_shift!(employee, group, work_date: Date.new(2026, 9, 1))
+      move_shift!(moved, group, to: sunday - 1, overnight: true)
+      # Its workweek starts a full week before the period does.
+      expect(scoped { moved.corrections.last.corrected_workweek_started_on }).to eq(sunday - 7)
+
+      expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-11-15", end_date: "2026-11-28" })
+    end
+
+    it "stops counting a shift a correction moved out of every open period, from the first revision or a later one" do
+      group = review_group_with(supervisor)
+      out_now = completed_shift!(employee, group)
+      later = completed_shift!(employee, group, work_date: Date.new(2026, 12, 11))
+      expect(waiting).to include(count: 2, period: include(start_date: "2026-12-01"))
+
+      move_shift!(out_now, group, to: Date.new(2026, 9, 1))
+      expect(waiting).to include(count: 1)
+
+      move_shift!(later, group, to: Date.new(2026, 12, 12))
+      expect(waiting).to include(count: 1)
+      move_shift!(later, group, to: Date.new(2026, 9, 2), revision: 2)
+      expect(waiting).to include(count: 0, period: include(start_date: "2026-12-01"))
+    end
+
+    it "reads only shifts near open periods, past an old draft and a long committed gap" do
+      group = review_group_with(supervisor)
+      scoped do
+        create(:pay_period, company: company, start_date: Date.new(2025, 6, 1), end_date: Date.new(2025, 6, 14), pay_date: Date.new(2025, 6, 19))
+        create(:pay_period, company: company, start_date: Date.new(2026, 1, 4), end_date: Date.new(2026, 1, 17), pay_date: Date.new(2026, 1, 22))
+        12.times do |index|
+          start = Date.new(2026, 2, 1) + (index * 21)
+          create(:pay_period, company: company, start_date: start, end_date: start + 13, pay_date: start + 18).update_columns(status: "committed")
+        end
+      end
+      completed_shift!(employee, group, work_date: Date.new(2025, 6, 10))
+      completed_shift!(employee, group, work_date: Date.new(2026, 1, 10))
+      24.times { |index| completed_shift!(employee, group, work_date: Date.new(2026, 2, 3) + (index * 12)) }
+
+      rows = 0
+      count = ->(*, payload) { rows += payload[:record_count] if payload[:class_name] == "TimekeepingShift" }
+      ActiveSupport::Notifications.subscribed(count, "instantiation.active_record") do
+        # The draft from June 2025 is past the lookback; shift review still lists its shift as waiting.
+        expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-01-04", end_date: "2026-01-17" })
+      end
+      # Only the January shift: never the 24 in committed periods or the one before the lookback.
+      expect(rows).to eq(1)
     end
 
     it "reads the same number of queries however many closed runs and worked overdue periods there are" do

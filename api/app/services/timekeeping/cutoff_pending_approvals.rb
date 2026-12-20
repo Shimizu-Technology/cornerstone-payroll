@@ -68,28 +68,58 @@ module Timekeeping
     # overnight shifts. Shifts a correction moved are found through the
     # correction instead.
     CLOCK_IN_BUFFER = 2.days
+    # A corrected shift's workweek can start up to a week before its first
+    # work date, and an overnight shift starts a day before the range it
+    # reaches into.
+    MOVED_WORKWEEK_LOOKBACK = 8.days
 
     # One worker's own finished shifts that still need approval and fall in
-    # from..to by effective work date, as [first_date, last_date] pairs, for
-    # their phone and the kiosk. Reads only that worker's shifts in this
-    # company, bounded to the window on indexed columns (clock-in time, or the
-    # corrected workweek for a moved shift), whatever the shift history's length.
-    def pending_dates_for_employee(company, employee:, from:, to:, now: Time.current)
+    # any of the given periods by effective work date, as [first_date,
+    # last_date] pairs, for their phone and the kiosk. Reads only that worker's
+    # shifts in this company, and only near the periods' own dates (clock-in
+    # time, or the corrected workweek for a moved shift), so a gap between an
+    # old open period and today is never read.
+    def pending_dates_for_employee(company, employee:, periods:, now: Time.current)
+      ranges = date_ranges(periods)
+      return [] if ranges.empty?
+
       subject_ids = TimekeepingClockSubject.where(company_id: company.id, employee_id: employee.id).pluck(:id)
       return [] if subject_ids.empty?
 
-      mine = TimekeepingShift.where(company_id: company.id, status: "completed", clock_subject_id: subject_ids)
-      moved_ids = TimekeepingShiftCorrection
-        .where(company_id: company.id, clock_subject_id: subject_ids, corrected_workweek_started_on: (from - 6.days)..to)
+      moved_ids = TimekeepingShiftCorrection.where(company_id: company.id, clock_subject_id: subject_ids)
+        .where(any_range("timekeeping_shift_corrections.corrected_workweek_started_on", ranges) { |range| [ range.begin - MOVED_WORKWEEK_LOOKBACK, range.end ] })
         .distinct.pluck(:shift_id)
-      clocked_in = (from - CLOCK_IN_BUFFER).beginning_of_day..(to + CLOCK_IN_BUFFER).end_of_day
-      shifts = mine.where(clocked_in_at: clocked_in).or(mine.where(id: moved_ids))
-        .joins(LATEST_CORRECTION_JOIN)
-        .where("#{EFFECTIVE_LAST_DATE} >= ?", from).where("#{EFFECTIVE_FIRST_DATE} <= ?", to)
+      mine = TimekeepingShift.where(company_id: company.id, status: "completed", clock_subject_id: subject_ids)
+      clocked_in = any_range("timekeeping_shifts.clocked_in_at", ranges) do |range|
+        [ Timekeeping::PolicyEvaluator.guam_day_bounds(range.begin - CLOCK_IN_BUFFER).first,
+          Timekeeping::PolicyEvaluator.guam_day_bounds(range.end + CLOCK_IN_BUFFER).last ]
+      end
+      overlaps = ranges.map do |range|
+        ActiveRecord::Base.sanitize_sql_array([ "(#{EFFECTIVE_LAST_DATE} >= ? AND #{EFFECTIVE_FIRST_DATE} <= ?)", range.begin, range.end ])
+      end.join(" OR ")
+      shifts = mine.where(clocked_in).or(mine.where(id: moved_ids))
+        .joins(LATEST_CORRECTION_JOIN).where(overlaps)
         .select("timekeeping_shifts.*", "#{EFFECTIVE_FIRST_DATE} AS effective_first_date",
           "#{EFFECTIVE_LAST_DATE} AS effective_last_date")
         .order(:id).to_a
       needing_approval(company, shifts, now: now).map { |shift| [ shift.effective_first_date, shift.effective_last_date ] }
+    end
+
+    # The periods' dates as few ranges as possible: touching or overlapping
+    # periods merge.
+    def date_ranges(periods)
+      periods.map { |period| period.start_date..period.end_date }.sort_by(&:begin).each_with_object([]) do |range, merged|
+        if merged.any? && range.begin <= merged.last.end + 1
+          merged[-1] = merged.last.begin..[ merged.last.end, range.end ].max
+        else
+          merged << range
+        end
+      end
+    end
+
+    # "column BETWEEN a AND b OR ...", one term per range, bounds from the block.
+    def any_range(column, ranges)
+      ranges.map { |range| ActiveRecord::Base.sanitize_sql_array([ "(#{column} BETWEEN ? AND ?)", *yield(range) ]) }.join(" OR ")
     end
 
     def needing_approval(company, shifts, now:)
