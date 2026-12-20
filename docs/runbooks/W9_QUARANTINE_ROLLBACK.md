@@ -23,6 +23,34 @@ While `hr.w9_digital` is off, the first, second and fourth answer 404, W-9 scans
 
 If the query below returns no rows, the rollback needs nothing more for quarantined W-9s.
 
+A deploy guard outside this repo also refuses to deploy a build without migration `20261219200000` while quarantined rows exist. It checks the target at the moment of the deploy. It doesn't stop a quarantine made later, or an older instance that is already running, so the rules here still apply.
+
+## When this release first goes out
+
+**Old instances can still serve reads after the first quarantine.** Only the new build can quarantine, and only for a client with `hr.form_requests` on. But that switch came out earlier, so a client may already have it on. The web API, the worker and the employee API are separate services on one database, and each deploys on its own. Once the first new web instance is up, a W-9 can be quarantined while an old web instance is draining, or while the employee API is still on the old build. That old instance then shows the W-9 in the places above. The employee API shows the masked taxpayer ID in the employee app, and it stays that way until it is deployed too, not just for a few minutes.
+
+So keep quarantine out of reach until no old instance is left:
+
+1. Before the deploy, list the clients with the switch on:
+
+   ```sql
+   SELECT s.company_id, c.name AS company
+   FROM company_module_switches s
+   JOIN companies c ON c.id = s.company_id
+   WHERE s.key = 'hr.form_requests' AND s.turned_off_at IS NULL
+   ORDER BY s.company_id;
+   ```
+
+   Use the owner connection and the `bypasses_rls` check below.
+2. Turn `hr.form_requests` off for each one. While it's off, a client manager also loses the reason and second sign-in step for full scan copies, so do this right before the deploy.
+3. Deploy the web API, the worker and the employee API. Check that each one is live on the new commit and its old instance has stopped.
+4. Run the quarantine query below. It should return no rows.
+5. Turn `hr.form_requests` back on for the clients from step 1. Don't turn it on for anyone else before this point.
+
+If no client has the switch on, steps 2 and 5 drop out, and nothing can be quarantined during the deploy.
+
+If a W-9 was quarantined while an old instance was still running, follow "If a rollback already happened".
+
 ## Before rolling back: list the clients
 
 Use a read-only session on the **owner (migration) connection**: `psql` with `PGOPTIONS="-c default_transaction_read_only=on"`. Don't use `rails runner` on production.

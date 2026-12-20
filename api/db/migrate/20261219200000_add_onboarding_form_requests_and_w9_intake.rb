@@ -75,7 +75,7 @@ class AddOnboardingFormRequestsAndW9Intake < ActiveRecord::Migration[8.1]
       refuse_if!("SELECT EXISTS (SELECT 1 FROM #{TABLE})",
         "Onboarding form requests exist. Roll back application code instead.")
       refuse_if!("SELECT EXISTS (SELECT 1 FROM employee_w9_review_requests WHERE status = 'quarantined')",
-        "Quarantined W-9 reviews exist. Roll back application code instead.")
+        "Quarantined W-9 reviews exist. Older code would show them: follow docs/runbooks/W9_QUARANTINE_ROLLBACK.md.")
     end
 
     execute <<~SQL
