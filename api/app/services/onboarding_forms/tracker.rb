@@ -38,6 +38,7 @@ module OnboardingForms
     W9_MISSING = %w[missing_tin_on_file missing_no_tin out_of_date].freeze
     IMPORTED_SOURCES = %w[legacy_profile quickbooks_history].freeze
     # The W-9 TIN types that match the profile's 1099 TIN type (an ITIN files as an SSN).
+    STAFF_LOGIN_BLOCK = "Address belongs to a staff member or manager"
     W9_TIN_TYPES = { "SSN" => %w[ssn itin], "EIN" => %w[ein] }.freeze
     NEXT_ACTIONS = {
       "keyed_scan_missing" => "Upload the scan",
@@ -69,9 +70,13 @@ module OnboardingForms
 
     attr_reader :company, :today
 
-    def initialize(company, today: PayrollBusinessClock.today)
+    # staff: true for a Cornerstone staff caller, who sees why an address is
+    # blocked. Clients get a generic reason, checked only against logins tied
+    # to this company, so the tracker never says whose login an address is.
+    def initialize(company, today: PayrollBusinessClock.today, staff: false)
       @company = company
       @today = today
+      @staff = staff ? true : false
     end
 
     def setting
@@ -331,7 +336,9 @@ module OnboardingForms
       issue = contact_statuses(employee)["email_issue"]
       return "Email on file looks like a placeholder. Add their own email first." if %w[placeholder placeholder_pattern].include?(issue)
       return "Address shared with another worker" if issue == "shared_with_coworker"
-      return "Address belongs to a staff member or manager" if staff_or_manager_emails.include?(EmployeeLinks.normalized_email(employee.email))
+      if staff_or_manager_emails.include?(EmployeeLinks.normalized_email(employee.email))
+        return @staff ? STAFF_LOGIN_BLOCK : EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR
+      end
       return "Email bounced or was marked spam" if EmployeeW9Invite.blocking_delivery_for(company_id: company.id, employee_id: employee.id, email: employee.email)
 
       nil
@@ -354,11 +361,13 @@ module OnboardingForms
       EmployeeContactValidator.contact_details_status(employee, context: @contact_context)
     end
 
-    # Logins that aren't employee app logins: staff and client users of this
-    # company's organization, and platform super admins. Never another
-    # organization's users: the tracker would tell a client that an address
-    # belongs to someone elsewhere (the same rule as
-    # EmployeeContactValidator#staff_can_confirm_login_email?).
+    # Logins that aren't employee app logins. For staff: users of this
+    # company's organization and platform super admins (the rule of
+    # EmployeeContactValidator#staff_can_confirm_login_email?). For a client:
+    # only users tied to this company (their home company, or an unexpired
+    # assignment to it), so a client never learns that an address is a
+    # super admin's or another company's login. Any other login's address is
+    # still refused when the invite is made (EmployeeLinks.login_email_taken?).
     def staff_or_manager_emails
       @staff_or_manager_emails ||= begin
         emails = employees.filter_map { |employee| EmployeeLinks.normalized_email(employee.email).presence }.uniq
@@ -367,10 +376,21 @@ module OnboardingForms
         else
           users = User.arel_table
           User.where(EmployeeContactValidator.normalized_email_node(users[:email]).in(emails))
-            .where(users[:organization_id].eq(company.organization_id).or(users[:role].eq(User.roles.fetch("super_admin"))))
+            .where(@staff ? staff_login_scope(users) : company_login_scope(users))
             .where.not(role: "portal_employee").pluck(:email).to_set { |email| EmployeeLinks.normalized_email(email) }
         end
       end
+    end
+
+    def staff_login_scope(users)
+      users[:organization_id].eq(company.organization_id).or(users[:role].eq(User.roles.fetch("super_admin")))
+    end
+
+    def company_login_scope(users)
+      assigned = CompanyAssignment.where(company_id: company.id)
+        .where("company_assignments.expires_at IS NULL OR company_assignments.expires_at > ?", Time.current)
+        .select(:user_id)
+      users[:company_id].eq(company.id).or(users[:id].in(assigned.arel))
     end
 
     def links

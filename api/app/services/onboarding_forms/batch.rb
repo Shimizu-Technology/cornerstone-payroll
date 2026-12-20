@@ -34,7 +34,7 @@ module OnboardingForms
     Recipient = Data.define(:employee_id, :name, :masked_email, :wording, :status_label)
 
     # What a batch for these people would do, without sending anything.
-    def preview(company:, actor:, employee_ids:, tracker: Tracker.new(company))
+    def preview(company:, actor:, employee_ids:, tracker: Tracker.new(company, staff: actor.staff_member?))
       Guard.prevent_impersonated_writes!
       EmployeeLinks.require_invitation_management!(actor, company)
       ids = normalize_ids!(employee_ids)
@@ -137,6 +137,7 @@ module OnboardingForms
     def process!(batch)
       return unless batch.running?
 
+      # Client wording: a batch's results are shown to the client too.
       tracker = Tracker.new(batch.company)
       batch.sends.where(status: "queued").order(:id).each do |send|
         break unless OnboardingFormBatch.where(id: batch.id, company_id: batch.company_id, status: "running").exists?

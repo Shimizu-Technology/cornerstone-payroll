@@ -32,8 +32,8 @@ RSpec.describe OnboardingForms::Tracker do
     )
   end
 
-  def row(employee, form: "w4")
-    described_class.new(company, today: today).row_for(employee.id, form: form)
+  def row(employee, form: "w4", staff: false)
+    described_class.new(company, today: today, staff: staff).row_for(employee.id, form: form)
   end
 
   let(:employee) { create(:employee, company: company, email: "worker@example.test") }
@@ -196,22 +196,39 @@ RSpec.describe OnboardingForms::Tracker do
       expect(row(employee).send_block).to eq("Address shared with another worker")
     end
 
-    it "blocks an address that belongs to a manager's login" do
+    it "blocks an address that belongs to a manager's login, saying whose only to staff" do
       manager = create(:user, company: company, role: :client, email: "boss@example.test")
       CompanyAssignment.create!(user: manager, company: company)
       employee.update_columns(email: "boss@example.test")
-      expect(row(employee).send_block).to eq("Address belongs to a staff member or manager")
+      expect(row(employee).send_block).to eq(EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR)
+      expect(row(employee).send_block).not_to match(/staff|manager/i)
+      expect(row(employee, staff: true).send_block).to eq("Address belongs to a staff member or manager")
     end
 
-    it "never reveals that an address belongs to a user in another organization" do
+    it "checks a client's view only against logins tied to this company" do
+      sibling = create(:company, name: "Sibling Synthetic Co", organization: company.organization)
+      create(:user, company: sibling, organization: company.organization, role: :client, email: "sibling@example.test")
+      employee.update_columns(email: "sibling@example.test")
+      expect(row(employee).send_block).to be_nil
+      expect(row(employee, staff: true).send_block).to eq("Address belongs to a staff member or manager")
+
+      expired = create(:user, company: sibling, organization: company.organization, role: :client, email: "lapsed@example.test")
+      CompanyAssignment.create!(user: expired, company: company, expires_at: 1.day.ago)
+      employee.update_columns(email: "lapsed@example.test")
+      expect(row(employee).send_block).to be_nil
+    end
+
+    it "never reveals a super admin's or another organization's login to a client" do
       other = create(:company, name: "Other Synthetic Org Co")
       create(:user, company: other, organization: other.organization, role: :client, email: "elsewhere@example.test")
       employee.update_columns(email: "elsewhere@example.test")
       expect(row(employee).send_block).to be_nil
+      expect(row(employee, staff: true).send_block).to be_nil
 
       create(:user, company: other, organization: other.organization, role: :super_admin, email: "platform@example.test")
       employee.update_columns(email: "platform@example.test")
-      expect(row(employee).send_block).to eq("Address belongs to a staff member or manager")
+      expect(row(employee).send_block).to be_nil
+      expect(row(employee, staff: true).send_block).to eq("Address belongs to a staff member or manager")
     end
   end
 

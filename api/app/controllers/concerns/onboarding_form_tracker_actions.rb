@@ -39,7 +39,7 @@ module OnboardingFormTrackerActions
   end
 
   def show
-    tracker = OnboardingForms::Tracker.new(current_company)
+    tracker = OnboardingForms::Tracker.new(current_company, staff: current_user.staff_member?)
     # Viewers never see a batch, and their reads never write (spec v6 §3.5).
     latest = OnboardingForms::Batch.latest(current_company) unless viewer?
     OnboardingForms::Batch.nudge!(latest) if latest && !impersonated?

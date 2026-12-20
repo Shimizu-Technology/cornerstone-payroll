@@ -64,7 +64,7 @@ module OnboardingForms
     private
 
     def tracker
-      @tracker ||= Tracker.new(@employee.company)
+      @tracker ||= Tracker.new(@employee.company, staff: @actor.staff_member?)
     end
 
     # Single sends count toward the company's daily cap, and the same person
