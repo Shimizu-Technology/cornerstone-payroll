@@ -191,10 +191,52 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(OnboardingFormSend.last).to have_attributes(employee_id: employee.id, wording: "optional_update",
         status: "sent", employee_account_link_id: link.id, sent_by_id: manager.id)
 
-      # A second send replaces the open invite with a fresh link.
+      # Right away, a second send waits out the cooldown.
       post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
-      expect(data).to include("channel" => "resend")
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to match(/Wait 10 minutes before sending again/)
+
+      # After it, a second send replaces the open invite with a fresh link.
+      travel 11.minutes do
+        post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
+        expect(data).to include("channel" => "resend")
+      end
       expect(OnboardingFormSend.where(employee: employee).count).to eq(2)
+    end
+
+    it "counts single invites toward the company's 200 a day" do
+      employee = create(:employee, company: company, email: "capped@example.test")
+      travel_to Time.zone.parse("2026-12-21 10:00:00 +10:00") do
+        3.times do
+          OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
+            selected_count: 50, started_at: Time.current, finished_at: Time.current)
+        end
+        others = workers(49, prefix: "single")
+        others.each do |other|
+          OnboardingFormSend.create!(company_id: company.id, employee: other, form_kind: "w4", channel: "invite",
+            wording: "please_complete", status: "sent", sent_at: Time.current, sent_by: manager)
+        end
+        get base(manager), headers: headers(manager)
+        expect(data["daily_remaining"]).to eq(1)
+
+        post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
+        expect(response).to have_http_status(:ok)
+        post "#{base(manager)}/employees/#{others.first.id}/w4_invite", headers: headers(manager), as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["error"]).to include("200 W-4 invites today")
+      end
+    end
+
+    it "throttles tracker sends per session" do
+      throttle = Rack::Attack.throttles.fetch("forms_tracker_send/session")
+      key = lambda do |method, path|
+        throttle.block.call(Rack::Attack::Request.new(Rack::MockRequest.env_for(path, method: method, "REMOTE_ADDR" => "203.0.113.9")))
+      end
+      expect(throttle.limit).to eq(30)
+      expect(key.call("POST", "/api/v1/client/forms_tracker/#{company.id}/employees/12/w4_invite")).to be_present
+      expect(key.call("POST", "/api/v1/admin/forms_tracker/#{company.id}/batches")).to be_present
+      expect(key.call("GET", "/api/v1/admin/forms_tracker/#{company.id}")).to be_nil
+      expect(key.call("POST", "/api/v1/admin/forms_tracker/#{company.id}/preview")).to be_nil
     end
 
     it "uses the please-complete wording for a worker with no W-4" do

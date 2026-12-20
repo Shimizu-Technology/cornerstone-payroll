@@ -14,6 +14,8 @@ module OnboardingForms
     class Refused < StandardError; end
 
     Result = Data.define(:send_record, :email_status)
+    # A single invite to the same person again waits this long.
+    RESEND_COOLDOWN = 10.minutes
 
     def self.call(...)
       new(...).call
@@ -38,6 +40,7 @@ module OnboardingForms
       raise Refused, "Only active W-2 employees get a W-4 invite." unless row
 
       raise Refused, row.send_block if row.send_block
+      refuse_single_send_limits!(company, row) unless @batch_send
       if row.open_request && !@ignore_open_request && row.last_send&.id != @batch_send&.id
         raise Refused, Batch.already_asked(row.open_request)
       end
@@ -62,6 +65,20 @@ module OnboardingForms
 
     def tracker
       @tracker ||= Tracker.new(@employee.company)
+    end
+
+    # Single sends count toward the company's daily cap, and the same person
+    # can't be emailed again within RESEND_COOLDOWN.
+    def refuse_single_send_limits!(company, row)
+      if Batch.daily_remaining(company).zero?
+        raise Refused, "This company has sent #{Batch::DAILY_CAP} W-4 invites today. Try again tomorrow."
+      end
+      last = row.last_send
+      last_at = last && (last.sent_at || last.created_at)
+      return unless last_at && last_at > RESEND_COOLDOWN.ago && %w[queued sent].include?(last.status)
+
+      minutes = ((last_at + RESEND_COOLDOWN - Time.current) / 60.0).ceil
+      raise Refused, "An invite just went to #{@employee.display_name}. Wait #{minutes} #{'minute'.pluralize(minutes)} before sending again."
     end
 
     # [channel, { link:, email_status: }]

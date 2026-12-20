@@ -218,10 +218,12 @@ module OnboardingForms
       "Already asked on #{date.strftime('%b %-d')}. Open request."
     end
 
+    # Batches count everyone they selected; single invites count each send.
     def daily_remaining(company)
       day = PayrollBusinessClock.today
       start = day.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).beginning_of_day
-      used = OnboardingFormBatch.where(company_id: company.id, started_at: start..).sum(:selected_count)
+      used = OnboardingFormBatch.where(company_id: company.id, started_at: start..).sum(:selected_count) +
+        OnboardingFormSend.where(company_id: company.id, onboarding_form_batch_id: nil, created_at: start..).count
       [ DAILY_CAP - used, 0 ].max
     end
 
