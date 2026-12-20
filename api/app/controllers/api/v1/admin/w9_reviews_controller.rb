@@ -18,7 +18,7 @@ module Api
         end
 
         rescue_from W9ReviewDecision::Conflict do |error|
-          render json: { error: error.message, data: review_detail }, status: :conflict
+          render_review_detail(status: :conflict, error: error.message)
         end
 
         rescue_from W9ReviewDecision::Invalid, W9EvidenceCopy::Invalid do |error|
@@ -87,7 +87,7 @@ module Api
 
         def show
           skip_default_audit_log!
-          render json: { data: review_detail }
+          render_review_detail
         end
 
         def quarantine
@@ -103,7 +103,7 @@ module Api
           W9Quarantine.release!(review: review, actor: current_user, reason: params[:reason]) { revalidate_review_write! }
           skip_default_audit_log!
           @review = review
-          render json: { data: review_detail }
+          render_review_detail
         end
 
         def apply
@@ -113,14 +113,14 @@ module Api
             .apply!(name: attrs[:name]&.to_h || {}, profile_matches_scan: attrs[:profile_matches_scan],
               profile_version: attrs[:profile_version], tin_replacement: attrs[:tin_replacement]&.to_h) { revalidate_review_write! }
           skip_default_audit_log!
-          render json: { data: review_detail }
+          render_review_detail
         end
 
         def invalid
           W9ReviewDecision.new(review_request: @review, actor: current_user)
             .reject!(reason: params[:reason], notes: params[:note]) { revalidate_review_write! }
           skip_default_audit_log!
-          render json: { data: review_detail }
+          render_review_detail
         end
 
         def masked_copy
@@ -174,10 +174,15 @@ module Api
           render json: { error: "W-9 review not found" }, status: :not_found unless @review
         end
 
-        def review_detail
-          reloaded = reviews.find(@review.id)
-          W9ReviewDetails.new(reloaded, actor: current_user).detail
-            .merge(can_quarantine: reloaded.pending? && OnboardingFormAccess.allowed?(current_user, current_company, :quarantine))
+        # Read fresh: the review may have been quarantined since set_review, and
+        # then it is closed here too.
+        def render_review_detail(status: :ok, error: nil)
+          review = EmployeeW9ReviewRequest.uncached { reviews.find_by(id: @review.id) }
+          return render json: { error: W9EvidenceCopy::QUARANTINED, code: "w9_quarantined" }, status: :not_found unless review
+
+          detail = W9ReviewDetails.new(review, actor: current_user).detail
+            .merge(can_quarantine: review.pending? && OnboardingFormAccess.allowed?(current_user, current_company, :quarantine))
+          render json: { error: error, data: detail }.compact, status: status
         end
 
         def send_w9(bytes, label)

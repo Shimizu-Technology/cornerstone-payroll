@@ -296,6 +296,25 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
         end
       end
 
+      it "answers 404 w9_quarantined when a W-9 is quarantined while someone is deciding it" do
+        review = signed_review_for(contractor, admin)
+        %i[apply! reject!].each do |decision|
+          allow_any_instance_of(W9ReviewDecision).to receive(decision).and_wrap_original do |original, *args, **options, &block|
+            in_company { W9Quarantine.quarantine!(review: review, actor: admin) }
+            original.call(*args, **options, &block)
+          end
+        end
+
+        [ [ "admin", admin ], [ "client", manager ] ].each do |namespace, actor|
+          [ [ "apply", {} ], [ "invalid", { reason: "identity_doubt" } ] ].each do |action, body|
+            post "/api/v1/#{namespace}/w9_reviews/#{review.id}/#{action}", params: body, headers: headers(actor), as: :json
+            expect(response).to have_http_status(:not_found), "#{namespace} #{action}: #{response.body}"
+            expect(response.parsed_body).to include("code" => "w9_quarantined").and(satisfy { |json| !json.key?("data") })
+            in_company { W9Quarantine.release!(review: review, actor: admin, reason: "Owner confirmed the address") }
+          end
+        end
+      end
+
       it "emails the organization's admins without names or taxpayer IDs" do
         review = signed_review_for(contractor, admin)
         deliveries = []
