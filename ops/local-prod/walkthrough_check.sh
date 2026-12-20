@@ -9,7 +9,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 (($# <= 2)) || die "usage: walkthrough_check.sh [COMPANY_FIXTURE_KEY] [PAY_DATE]"
 [[ -z "${2:-}" || "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "PAY_DATE must be YYYY-MM-DD"
-[[ -z "${1:-}" || "$1" =~ ^[a-z0-9-]+$ ]] || die "COMPANY_FIXTURE_KEY must be a demo fixture key such as harbor-finch-kitchen"
+[[ -z "${1:-}" || "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "COMPANY_FIXTURE_KEY must be a demo fixture key such as harbor-finch-kitchen"
 [[ -f "$ENVS/staff.env" && ! -L "$ENVS/staff.env" ]] || die "no $ENVS/staff.env: run up.sh first"
 refuse_inherited_routing
 service_alive postgres || die "the mirror's PostgreSQL is not running: run up.sh first"

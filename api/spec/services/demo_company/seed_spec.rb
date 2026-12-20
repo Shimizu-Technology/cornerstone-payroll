@@ -233,6 +233,23 @@ RSpec.describe DemoCompany::Seed do
       expect(release_blockers).to be_empty
     end
 
+    it "adds no clock subjects beside a run an older seed approved without a seal, so its commit still goes through" do
+      allow_any_instance_of(described_class).to receive(:ensure_clock_subjects!).and_return(nil)
+      allow_any_instance_of(PayPeriodLifecycleService).to receive(:commit!).and_raise("Interrupted")
+      expect { seed! }.to raise_error("Interrupted")
+      approved = kitchen.pay_periods.where(status: "approved")
+      expect(approved.count).to eq(1)
+      expect(PayrollSourceSeal.where(pay_period_id: approved.select(:id))).to be_empty
+
+      allow_any_instance_of(described_class).to receive(:ensure_clock_subjects!).and_call_original
+      allow_any_instance_of(PayPeriodLifecycleService).to receive(:commit!).and_call_original
+      seed!
+      expect(TimekeepingClockSubject.where(company: kitchen)).to be_empty
+      expect(kitchen.pay_periods.where(status: "committed").count).to eq(8)
+      expect(TimekeepingClockSubject.where(company: catering).count).to eq(Employee.where(company: catering).count)
+      expect(release_blockers).to be_empty
+    end
+
     it "restores both break types unless an operator saved a choice" do
       seed!
       kitchen_setting = TimekeepingKioskSetting.find_by!(company_id: kitchen.id)

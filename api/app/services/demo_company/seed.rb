@@ -382,19 +382,31 @@ module DemoCompany
 
     # Clock subjects for every seeded worker, before any period is approved,
     # so approval and commit seal the (empty) native time evidence. Never
-    # added beside a run already committed without a commit seal (data from an
-    # older seed): that would put the run's payments on hold.
+    # added beside data from an older seed that would then fail or be held:
+    # a run committed without a commit seal (its payments would go on hold),
+    # or a run approved without a staff approval seal at that approval (its
+    # commit would refuse as unsealed). Such a company keeps no subjects, so
+    # its runs stay outside the time checks, as before.
     def ensure_clock_subjects!(company, employees)
       have = TimekeepingClockSubject.where(company_id: company.id, employee_id: employees.map(&:id)).pluck(:employee_id).to_set
       missing = employees.reject { |employee| have.include?(employee.id) }
-      return if missing.empty?
-
-      sealed = PayrollSourceSeal.where(company_id: company.id, stage: "commit").select(:pay_period_id)
-      return if PayPeriod.where(company_id: company.id, status: "committed").where.not(id: sealed).exists?
+      return if missing.empty? || unsealed_runs?(company)
 
       missing.each do |employee|
-        TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee")
+        TimekeepingClockSubject.create_or_find_by!(company_id: company.id, employee_id: employee.id) do |subject|
+          subject.subject_kind = "employee"
+        end
       end
+    end
+
+    def unsealed_runs?(company)
+      seals = PayrollSourceSeal.where(company_id: company.id)
+      committed = PayPeriod.where(company_id: company.id, status: "committed")
+        .where.not(id: seals.where(stage: "commit").select(:pay_period_id))
+      approved = PayPeriod.where(company_id: company.id, status: "approved")
+        .where.not(id: seals.where(stage: "staff_approval").where("payroll_source_seals.sealed_at = pay_periods.approved_at")
+          .select(:pay_period_id))
+      committed.exists? || approved.exists?
     end
 
     # Kitchen and Catering keep both the paid rest break and the unpaid meal.
