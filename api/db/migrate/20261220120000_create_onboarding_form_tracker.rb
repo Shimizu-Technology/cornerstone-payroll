@@ -16,7 +16,10 @@
 #   never changes because of one.
 #
 # The onboarding_form_requests table (PR #1448) isn't touched; MVP-2 links each
-# send to its request once both are on main.
+# send (a delivery attempt) to its request once both are on main. form_kind
+# already allows 'w9' on batches and sends, and wording 'w9_required', so W-9
+# sending in MVP-2 needs no constraint change. This migration sorts after
+# #1448's (20261219200000).
 class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
   SETTINGS = :onboarding_form_settings
   BATCHES = :onboarding_form_batches
@@ -63,7 +66,7 @@ class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
       t.index :started_by_id, name: :idx_onboarding_form_batches_started_by
       t.index :cancelled_by_id, where: "cancelled_by_id IS NOT NULL", name: :idx_onboarding_form_batches_cancelled_by
 
-      t.check_constraint "form_kind IN ('w4')", name: :onboarding_form_batches_kind_check
+      t.check_constraint "form_kind IN ('w4', 'w9')", name: :onboarding_form_batches_kind_check
       t.check_constraint "status IN ('running', 'finished', 'cancelled')", name: :onboarding_form_batches_status_check
       # The cap of 50 per batch is the server's, here and in OnboardingForms::Batch.
       t.check_constraint "selected_count BETWEEN 1 AND 50", name: :onboarding_form_batches_size_check
@@ -102,9 +105,9 @@ class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
       t.index :employee_account_link_id, where: "employee_account_link_id IS NOT NULL", name: :idx_onboarding_form_sends_link
       t.index :sent_by_id, name: :idx_onboarding_form_sends_sent_by
 
-      t.check_constraint "form_kind IN ('w4')", name: :onboarding_form_sends_kind_check
+      t.check_constraint "form_kind IN ('w4', 'w9')", name: :onboarding_form_sends_kind_check
       t.check_constraint "channel IS NULL OR channel IN ('invite', 'resend', 'app_request')", name: :onboarding_form_sends_channel_check
-      t.check_constraint "wording IN ('please_complete', 'optional_update', 'redo_requested', 'exempt_renewal')", name: :onboarding_form_sends_wording_check
+      t.check_constraint "wording IN ('please_complete', 'optional_update', 'redo_requested', 'exempt_renewal', 'w9_required')", name: :onboarding_form_sends_wording_check
       t.check_constraint "status IN ('queued', 'sent', 'failed', 'skipped', 'cancelled', 'revoked')", name: :onboarding_form_sends_status_check
       t.check_constraint "message IS NULL OR char_length(message) <= 500", name: :onboarding_form_sends_message_check
       t.check_constraint "(status IN ('sent', 'revoked')) = (sent_at IS NOT NULL)", name: :onboarding_form_sends_sent_at_check

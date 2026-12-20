@@ -4,8 +4,12 @@
 # tracker or as part of a batch. It holds no address: the invite always goes to
 # the email on file. The tracker's request line reads the latest one.
 class OnboardingFormSend < ApplicationRecord
+  # app_request: an email to a worker who already uses the app. MVP-2 has to
+  # reconcile this with the channel check on #1448's onboarding_form_requests.
   CHANNELS = %w[invite resend app_request].freeze
-  WORDINGS = %w[please_complete optional_update redo_requested exempt_renewal].freeze
+  # w9_required is for MVP-2's W-9 sends; MVP-1 only sends W-4s.
+  WORDINGS = %w[please_complete optional_update redo_requested exempt_renewal w9_required].freeze
+  FORM_KINDS = %w[w4 w9].freeze
   STATUSES = %w[queued sent failed skipped cancelled revoked].freeze
 
   belongs_to :company
@@ -17,6 +21,7 @@ class OnboardingFormSend < ApplicationRecord
 
   validates :channel, inclusion: { in: CHANNELS }, allow_nil: true
   validates :wording, inclusion: { in: WORDINGS }
+  validates :form_kind, inclusion: { in: FORM_KINDS }
   validates :status, inclusion: { in: STATUSES }
   validates :message, length: { maximum: 500 }, allow_nil: true
   validate :same_company_records
