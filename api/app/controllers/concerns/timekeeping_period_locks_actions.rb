@@ -12,6 +12,8 @@ module TimekeepingPeriodLocksActions
     prepend_before_action :set_no_store_cache_headers
     before_action :require_module_enabled!
     before_action :forbid_impersonated_writes!, except: :index
+    before_action :require_lock_authority!, except: :index
+    before_action :require_lock_step_up!, except: :index
   end
 
   def index
@@ -64,6 +66,21 @@ module TimekeepingPeriodLocksActions
 
     render json: { code: "impersonation_forbidden", error: "Exit Sign in as or View As before locking or unlocking time." },
       status: :forbidden
+  end
+
+  # Answered before the step-up, so nobody confirms their sign-in only to be
+  # refused. The service checks it again under its locks.
+  def require_lock_authority!
+    return if Timekeeping::LockAuthority.allowed?(user: current_user, company: current_company, audience: timekeeping_audience)
+
+    render json: {
+      code: action_name == "unlock" ? "period_unlock_unauthorized" : "period_lock_unauthorized",
+      error: Timekeeping::PeriodLocks::UNAUTHORIZED_MESSAGE
+    }, status: :forbidden
+  end
+
+  def require_lock_step_up!
+    require_direct_recent_verification!(impersonation_error: "Exit Sign in as or View As before locking or unlocking time.")
   end
 
   def require_module_enabled!

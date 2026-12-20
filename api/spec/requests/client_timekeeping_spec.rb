@@ -398,7 +398,8 @@ RSpec.describe "Client portal Time workspace", type: :request do
     end
   end
 
-  it "reviews unassigned shifts, requires a reason for locked edits and audits the override" do
+  it "reviews unassigned shifts, requires a reason for locked edits and audits the override (with a time-lock grant)" do
+    create(:timekeeping_lock_grant, company: company, user: manager, granted_by_user: admin)
     id = recorded_shift
     expect(call_time(:get, "reviews").fetch("shifts").sole).to include("id" => id, "review_group" => nil)
     decision = revision(id).merge(action_key: "approve-first", review_status: "approved")

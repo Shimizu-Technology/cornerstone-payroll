@@ -437,24 +437,27 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       ana_user, ana_link = make_worker(ana, "user_p209_ana_lock")
 
       lock_body = { action_key: "lock-dec-1", starts_on: "2026-12-01", ends_on: "2026-12-05", reason: "Pay period reviewed" }
+      # A reviewer without a time-lock grant can't lock (W-D).
       json_post("/api/v1/admin/timekeeping_period_locks", lock_body, staff_headers(reviewer))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("period_lock_unauthorized")
+
+      json_post("/api/v1/admin/timekeeping_period_locks", lock_body, staff_headers(org_admin))
       expect(response).to have_http_status(:created), response.body
       expect(response.headers["Cache-Control"]).to include("no-store")
       lock_id = response.parsed_body.dig("lock", "id")
-      expect(response.parsed_body["lock"]).to include("status" => "locked", "locked_by" => "Rita Reviewer", "lock_reason" => "Pay period reviewed")
+      expect(response.parsed_body["lock"]).to include("status" => "locked", "locked_by" => org_admin.name, "lock_reason" => "Pay period reviewed")
 
-      json_post("/api/v1/admin/timekeeping_period_locks", lock_body, staff_headers(reviewer))
+      json_post("/api/v1/admin/timekeeping_period_locks", lock_body, staff_headers(org_admin))
       expect(response.headers["X-Idempotent-Replay"]).to eq("true")
-      json_post("/api/v1/admin/timekeeping_period_locks", lock_body.merge(action_key: "lock-dec-2", starts_on: "2026-12-05", ends_on: "2026-12-06"),
-        staff_headers(reviewer))
+      json_post("/api/v1/admin/timekeeping_period_locks", lock_body.merge(action_key: "lock-dec-2", starts_on: "2026-12-05", ends_on: "2026-12-06"), staff_headers(org_admin))
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("period_lock_overlap")
-      json_post("/api/v1/admin/timekeeping_period_locks", lock_body.merge(action_key: "lock-dec-3", starts_on: "2026-12-06", ends_on: "2026-12-05"),
-        staff_headers(reviewer))
+      json_post("/api/v1/admin/timekeeping_period_locks", lock_body.merge(action_key: "lock-dec-3", starts_on: "2026-12-06", ends_on: "2026-12-05"), staff_headers(org_admin))
       expect(response.parsed_body["code"]).to eq("invalid_period")
 
       get "/api/v1/admin/timekeeping_period_locks", headers: staff_headers(reviewer)
-      expect(response.parsed_body).to include("can_lock" => true, "can_unlock" => false, "can_correct_locked_time" => false)
+      expect(response.parsed_body).to include("can_lock" => false, "can_unlock" => false, "can_correct_locked_time" => false)
       get "/api/v1/admin/timekeeping_period_locks", headers: staff_headers(org_admin)
       expect(response.parsed_body).to include("can_unlock" => true, "can_correct_locked_time" => true)
 
@@ -521,8 +524,7 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       expect(response).to have_http_status(:created), response.body
 
       # Today and later days can't be locked from the app, so nobody strands a live shift.
-      json_post("/api/v1/admin/timekeeping_period_locks", lock_body.merge(action_key: "lock-today", starts_on: "2026-12-06", ends_on: "2026-12-07"),
-        staff_headers(reviewer))
+      json_post("/api/v1/admin/timekeeping_period_locks", lock_body.merge(action_key: "lock-today", starts_on: "2026-12-06", ends_on: "2026-12-07"), staff_headers(org_admin))
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("period_not_ended")
 
@@ -551,7 +553,7 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       end
       body = { action_key: "lock-open", starts_on: "2026-12-01", ends_on: "2026-12-05", reason: "Pay period reviewed" }
 
-      json_post("/api/v1/admin/timekeeping_period_locks", body, staff_headers(reviewer))
+      json_post("/api/v1/admin/timekeeping_period_locks", body, staff_headers(org_admin))
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "period_has_open_shifts", "open_shift_count" => 1)
       expect(TenantScope.with_company(demo_company.id) { TimekeepingPeriodLock.count }).to eq(0)
@@ -560,7 +562,7 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
         shift.update!(status: "completed", clocked_out_at: guam.local(2026, 12, 4, 17, 0, 0), clock_out_work_date: Date.new(2026, 12, 4),
           worked_seconds: 8 * 3600)
       end
-      json_post("/api/v1/admin/timekeeping_period_locks", body, staff_headers(reviewer))
+      json_post("/api/v1/admin/timekeeping_period_locks", body, staff_headers(org_admin))
       expect(response).to have_http_status(:created), response.body
     end
 

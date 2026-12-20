@@ -2584,9 +2584,9 @@ module Timekeeping
       lock = Timekeeping::PeriodLocks.covering_lock(company_id: company.id, from: dates.first, to: dates.last)
       return nil unless lock
 
-      can_override = Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company)
+      can_override = Timekeeping::LockAuthority.allowed?(audience: @audience, user: actor, company: company, lock: "FOR SHARE")
       if acknowledged && !can_override
-        raise ForbiddenError.new("period_lock_override_unauthorized", "Only an organization admin can change time in a locked period.")
+        raise ForbiddenError.new("period_lock_override_unauthorized", Timekeeping::PeriodLocks::UNAUTHORIZED_MESSAGE)
       end
       return lock if acknowledged
 
