@@ -172,7 +172,9 @@ module OnboardingForms
     # then send. True when it wrote.
     def settle_queued_send!(send, status:, message:, **attributes)
       ApplicationRecord.transaction do
-        OnboardingFormBatch.where(company_id: send.company_id).lock.find(send.onboarding_form_batch_id)
+        if send.onboarding_form_batch_id
+          OnboardingFormBatch.where(company_id: send.company_id).lock.find(send.onboarding_form_batch_id)
+        end
         send.reload.lock!
         next false unless send.status == "queued"
 

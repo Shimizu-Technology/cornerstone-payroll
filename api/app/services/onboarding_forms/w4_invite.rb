@@ -40,7 +40,7 @@ module OnboardingForms
       raise Refused, "Only active W-2 employees get a W-4 invite." unless row
 
       raise Refused, row.send_block if row.send_block
-      refuse_single_send_limits!(company, row) unless @batch_send
+      reserve_single_send!(company, row) unless @batch_send
       if row.open_request && !@ignore_open_request && row.last_send&.id != @batch_send&.id
         raise Refused, Batch.already_asked(row.open_request)
       end
@@ -54,7 +54,9 @@ module OnboardingForms
       message = EmployeeLinks::AppUrl.client_message_for(error.message, @actor)
       record_failure!(row&.wording, message, status: "failed", reason_code: "sign_up_accepted")
       raise Refused, message
-    rescue EmployeeLinks::Forbidden
+    rescue EmployeeLinks::Forbidden => error
+      # A batch's job records this itself; a single send settles its row.
+      record_failure!(row&.wording, error.message, status: "skipped", reason_code: "forbidden") if @reserved
       raise
     rescue EmployeeLinks::Error => error
       message = EmployeeLinks::AppUrl.client_message_for(error.message, @actor)
@@ -63,6 +65,12 @@ module OnboardingForms
     rescue Refused => error
       # This class's own checks, worded by the tracker for a client in a batch.
       record_failure!(row&.wording, error.message, status: "skipped", reason_code: "not_sendable", client_safe: true)
+      raise
+    rescue StandardError
+      if @reserved
+        record_failure!(row&.wording, "Couldn't send this invite. Check the employee's app status.", status: "failed",
+          reason_code: "error", client_safe: true)
+      end
       raise
     end
 
@@ -73,13 +81,26 @@ module OnboardingForms
       @tracker ||= Tracker.new(@employee.company, staff: @actor.staff_member? && @batch_send.nil?)
     end
 
+    # A single send takes its place first: under the company lock that
+    # Batch.start! uses, it rechecks the daily cap and the cooldown against
+    # the database and creates its queued row, which counts from then on. Two
+    # sends at once can't both take the last place, or both email one person.
+    def reserve_single_send!(company, row)
+      Batch.with_company_lock(company) do
+        refuse_single_send_limits!(company)
+        @reserved = OnboardingFormSend.create!(company_id: company.id, employee: @employee, form_kind: "w4",
+          wording: row.wording, status: "queued", sent_by: @actor)
+      end
+    end
+
     # Single sends count toward the company's daily cap, and the same person
     # can't be emailed again within RESEND_COOLDOWN.
-    def refuse_single_send_limits!(company, row)
+    def refuse_single_send_limits!(company)
       if Batch.daily_remaining(company).zero?
         raise Refused, "This company has sent #{Batch::DAILY_CAP} W-4 invites today. Try again tomorrow."
       end
-      last = row.last_send
+      last = OnboardingFormSend.where(company_id: company.id, employee_id: @employee.id, form_kind: "w4")
+        .order(created_at: :desc, id: :desc).first
       last_at = last && (last.sent_at || last.created_at)
       return unless last_at && last_at > RESEND_COOLDOWN.ago && %w[queued sent].include?(last.status)
 
@@ -127,7 +148,9 @@ module OnboardingForms
           @batch_send.update!(attributes.merge(cancelled ? { message: "Batch cancelled while this invite was going out" } : {}))
           @batch_send
         else
-          OnboardingFormSend.create!(attributes.merge(company_id: @employee.company_id, employee: @employee, sent_by: @actor))
+          @reserved.lock!
+          @reserved.update!(attributes)
+          @reserved
         end
         AuditLog.record!(
           user: @actor, organization_id: @employee.company.organization_id, company_id: @employee.company_id,
@@ -150,11 +173,12 @@ module OnboardingForms
     # The send keeps text anyone may read; a staff starter's refusal (which
     # can name a login and its role) goes to staff_message only.
     def record_failure!(wording, detail, status:, reason_code:, client_safe: false)
-      return unless @batch_send
+      send_row = @batch_send || @reserved
+      return unless send_row
 
       message = client_safe ? detail : Batch.client_safe_message(detail, @actor)
-      Batch.settle_queued_send!(@batch_send, status: status, message: message, reason_code: reason_code,
-        staff_message: (detail.to_s.truncate(500) if detail.to_s != message), wording: wording || @batch_send.wording)
+      Batch.settle_queued_send!(send_row, status: status, message: message, reason_code: reason_code,
+        staff_message: (detail.to_s.truncate(500) if detail.to_s != message), wording: wording || send_row.wording)
     end
   end
 end
