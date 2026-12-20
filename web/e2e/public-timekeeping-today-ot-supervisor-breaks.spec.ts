@@ -203,6 +203,8 @@ test('TimekeepingTeam supervisor live break controls have 44px+ targets, lunch r
     contentType: 'application/json',
     body: JSON.stringify({
       break_types: ['paid_rest', 'unpaid_meal'],
+      // W-B1: the after-lunch question is opt-in; this test checks its prompt.
+      meal_relief_question: true,
       rest_break_minutes: 10,
       minimum_unpaid_meal_minutes: 30,
       company_id: 1,
@@ -226,6 +228,8 @@ test('TimekeepingTeam supervisor live break controls have 44px+ targets, lunch r
     contentType: 'application/json',
     body: JSON.stringify({
       break_types: ['paid_rest', 'unpaid_meal'],
+      // W-B1: the after-lunch question is opt-in; this test checks its prompt.
+      meal_relief_question: true,
       rest_break_minutes: 10,
       minimum_unpaid_meal_minutes: 30,
       company_id: 1,
