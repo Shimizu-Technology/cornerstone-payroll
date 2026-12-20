@@ -177,6 +177,25 @@ const STATES: State[] = [
       await settle(page);
     },
   },
+  // One other job: the confirmation with Switch and Cancel, and its first-minute wait.
+  {
+    name: 'switch work: confirm the only other job', worker: 'twoJobsEarly', primary: '[data-kiosk-answer]',
+    reach: async (page) => {
+      await signIn(page);
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      await page.locator('[data-kiosk-switch-confirm]').waitFor();
+      await settle(page);
+    },
+  },
+  {
+    name: 'switch work: confirm, first-minute wait', worker: 'twoJobsWait', primary: '[data-kiosk-answer]',
+    reach: async (page) => {
+      await signIn(page);
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      await page.locator('[data-kiosk-switch-wait]').waitFor();
+      await settle(page);
+    },
+  },
   {
     name: 'switch work: saved', worker: 'workingSwitch', primary: '[data-kiosk-switch-done]',
     reach: async (page) => {

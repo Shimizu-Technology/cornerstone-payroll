@@ -136,6 +136,8 @@ describe('switch work mid-shift (AP-2)', () => {
     expect(tile('1')).toBeNull();
     expect(tile('2')?.textContent).toContain('Front counter');
     expect(tile('3')?.textContent).toContain('Delivery');
+    expect(document.querySelector('[data-kiosk-switch-confirm]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
 
     const call = vi.spyOn(kioskApi, 'switchWorkCategory').mockResolvedValue(saved());
     await tapEl(tile('2'));
@@ -194,6 +196,117 @@ describe('switch work mid-shift (AP-2)', () => {
     cleanup();
     await boot(workingSession());
     expect(document.querySelector('[data-kiosk-action="switchWork"]')?.textContent).toContain('Switch work');
+  });
+
+  describe('with only one other job', () => {
+    const TWO = CATS.slice(0, 2);
+    const heading = () => screen.getByRole('heading', { level: 1 }).textContent;
+    const body = () => document.querySelector('[data-kiosk-switch-confirm]')?.textContent;
+    const answer = (name: string) => document.querySelector<HTMLButtonElement>(`[data-kiosk-answer="${name}"]`);
+
+    it('asks before switching, saying what ends and what starts in site time, then saves', async () => {
+      await boot(workingSession({ allowed_work_categories: TWO }));
+      await openSwitch();
+      expect(heading()).toBe('Switch to Front counter?');
+      expect(body()).toBe('Kitchen ends at 9:00 AM and Front counter starts now.');
+      expect(screen.queryByText('What are you working on now?')).toBeNull();
+      expect(document.querySelector('[data-kiosk-switch-tiles]')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Switch' })).toBe(answer('switch'));
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBe(answer('cancel'));
+      expect(answer('switch')?.getAttribute('data-lock')).toBe('fwd');
+      expect(answer('cancel')?.hasAttribute('data-lock')).toBe(false);
+      expect(document.querySelectorAll('[data-kiosk-back]')).toHaveLength(1);
+
+      const call = vi.spyOn(kioskApi, 'switchWorkCategory').mockResolvedValue(saved());
+      await tapEl(answer('switch'));
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(call.mock.calls[0][2]).toMatchObject({ shiftId: '77', workCategoryId: '2' });
+      expect(heading()).toContain("You're now working on Front counter.");
+      expect(screen.getByText('Switched at 9:00 AM. You are still clocked in.')).toBeTruthy();
+      expect(document.querySelector('[data-kiosk-switch-done]')).toBeTruthy();
+    });
+
+    it('keeps the end time current while the question is open', async () => {
+      await boot(workingSession({ allowed_work_categories: TWO }));
+      await openSwitch();
+      await flush(40_000);
+      expect(body()).toContain('ends at 9:00 AM');
+      await flush(4_000);
+      fireEvent.pointerDown(document.body);
+      await flush(20_000);
+      expect(body()).toContain('ends at 9:01 AM');
+    });
+
+    it('Cancel goes back to the actions and sends nothing', async () => {
+      await boot(workingSession({ allowed_work_categories: TWO }));
+      await openSwitch();
+      const call = vi.spyOn(kioskApi, 'switchWorkCategory');
+      await tapEl(answer('cancel'));
+      expect(document.querySelector('[data-kiosk-screen="worker"]')).toBeTruthy();
+      expect(switchButton()?.textContent).toContain('Now: Kitchen');
+      expect(call).not.toHaveBeenCalled();
+      expect(kioskApi.endSession).not.toHaveBeenCalled();
+    });
+
+    it('holds Switch for the first minute, with Cancel still open', async () => {
+      await boot(workingSession({
+        allowed_work_categories: TWO,
+        work_switch: { current_work_category: { id: '1', name: 'Kitchen' }, segment_started_at: '2026-12-07T08:59:40+10:00', min_segment_seconds: 60 },
+      }));
+      await openSwitch();
+      expect(answer('switch')?.disabled).toBe(true);
+      expect(answer('cancel')?.disabled).toBe(false);
+      expect(document.querySelector('[data-kiosk-switch-wait]')?.textContent).toMatch(/You can switch in \d+ seconds\./);
+      await flush(44_000);
+      expect(document.querySelector('[data-kiosk-switch-wait]')).toBeNull();
+      expect(answer('switch')?.disabled).toBe(false);
+    });
+
+    it('names only the new job when no job was chosen', async () => {
+      await boot(workingSession({
+        allowed_work_categories: [CATS[1]],
+        work_switch: { current_work_category: null, segment_started_at: '2026-12-07T07:00:00+10:00', min_segment_seconds: 60 },
+      }));
+      await openSwitch();
+      expect(heading()).toBe('Switch to Front counter?');
+      expect(body()).toBe('Front counter starts at 9:00 AM. You stay clocked in.');
+    });
+
+    it('names only the new job when the current job has a blank name', async () => {
+      await boot(workingSession({
+        allowed_work_categories: TWO,
+        work_switch: { current_work_category: { id: '1', name: '   ' }, segment_started_at: '2026-12-07T07:00:00+10:00', min_segment_seconds: 60 },
+      }));
+      await openSwitch();
+      expect(body()).toBe('Front counter starts at 9:00 AM. You stay clocked in.');
+    });
+
+    it('turns both buttons off while saving', async () => {
+      await boot(workingSession({ allowed_work_categories: TWO }));
+      await openSwitch();
+      let resolve: (res: KioskSwitchWorkResponse) => void = () => {};
+      vi.spyOn(kioskApi, 'switchWorkCategory').mockReturnValue(new Promise((done) => { resolve = done; }));
+      await tapEl(answer('switch'));
+      expect(screen.getByText('Switching…')).toBeTruthy();
+      expect(answer('switch')?.disabled).toBe(true);
+      expect(answer('cancel')?.disabled).toBe(true);
+      await act(async () => { resolve(saved()); });
+      expect(heading()).toContain("You're now working on Front counter.");
+    });
+
+    it('says to tap Switch again after a dropped connection, and reuses the key', async () => {
+      await boot(workingSession({ allowed_work_categories: TWO }));
+      await openSwitch();
+      const call = vi.spyOn(kioskApi, 'switchWorkCategory')
+        .mockRejectedValueOnce(new KioskNetworkError('offline', false))
+        .mockResolvedValueOnce(saved());
+      await tapEl(answer('switch'));
+      expect(screen.getByText('Tap Switch again. It will not switch twice.')).toBeTruthy();
+      expect(screen.queryByText('Tap the same job again. It will not switch twice.')).toBeNull();
+      await tapEl(answer('switch'));
+      expect(call.mock.calls[1][2].actionKey).toBe(call.mock.calls[0][2].actionKey);
+      expect(heading()).toContain("You're now working on Front counter.");
+    });
   });
 
   it('waits out the first minute after clock-in or the last switch', async () => {
