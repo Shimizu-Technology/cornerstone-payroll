@@ -1,0 +1,167 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe OnboardingForms::Tracker do
+  include EmployeeLinkHelpers
+
+  let(:company) { create(:company, name: "Example Bakery") }
+  let(:staff) { create(:user, company: company, role: :admin) }
+  let(:today) { Date.new(2026, 12, 21) }
+
+  def elect!(employee, source:, signed_on: nil, effective_on: Date.new(2026, 1, 1), **attributes)
+    EmployeeW4Election.create!(
+      EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(
+        company: company, employee: employee, effective_on: effective_on, w4_signed_on: signed_on, source: source,
+        reason: "Synthetic tracker fixture", **attributes
+      )
+    )
+  end
+
+  def row(employee, form: "w4")
+    described_class.new(company, today: today).row_for(employee.id, form: form)
+  end
+
+  let(:employee) { create(:employee, company: company, email: "worker@example.test") }
+
+  before { enable_employee_app!(company) }
+
+  describe "W-4 statuses" do
+    it "reads an imported QuickBooks election as On file elsewhere, not Missing (acceptance 1)" do
+      elect!(employee, source: "quickbooks_history")
+      expect(row(employee)).to have_attributes(status: "on_file_elsewhere",
+        status_label: "On file elsewhere — find or upload the paper", never_received: false, wording: "optional_update")
+    end
+
+    it "reads default withholding and no election as Missing, and flags No W-4 ever received" do
+      expect(row(employee)).to have_attributes(status: "missing", never_received: true, wording: "please_complete",
+        default_selected: true)
+
+      elect!(employee, source: "default_withholding")
+      expect(row(employee)).to have_attributes(status: "missing", never_received: true)
+    end
+
+    it "reads a bulk-import election with no signed date or scan as On file elsewhere (acceptance 2)" do
+      elect!(employee, source: "employee_creation")
+      expect(row(employee).status).to eq("on_file_elsewhere")
+    end
+
+    it "reads a keyed staff entry with a signed date and no scan as Keyed in, scan missing (acceptance 2)" do
+      elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
+      expect(row(employee)).to have_attributes(status: "keyed_scan_missing", never_received: false)
+    end
+
+    it "moves On file elsewhere to Missing — no paper found and leaves the election alone (acceptance 3)" do
+      election = elect!(employee, source: "legacy_profile")
+      search = OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4",
+        reason: "Checked the office binder and the prior processor's box")
+
+      result = row(employee)
+      expect(result).to have_attributes(status: "missing_no_paper_found", wording: "please_complete", never_received: true)
+      expect(result.search).to eq(search)
+      expect(employee.reload.w4_election_on(today)).to eq(election)
+      expect(EmployeeW4Election.where(employee: employee).count).to eq(1)
+      expect(AuditLog.where(company: company, action: "onboarding_form#paper_not_found").count).to eq(1)
+    end
+
+    it "refuses a search mark for a form that isn't on file elsewhere" do
+      expect do
+        OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "Looked")
+      end.to raise_error(OnboardingForms::PaperSearch::Refused)
+    end
+
+    it "keeps search marks append-only" do
+      elect!(employee, source: "legacy_profile")
+      search = OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "Looked")
+      expect { search.update!(reason: "changed") }.to raise_error(ActiveRecord::ReadOnlyRecord)
+      expect do
+        EmployeeFormSearch.where(id: search.id).update_all(reason: "changed")
+      end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+    end
+
+    it "keeps taxpayer IDs out of a search reason" do
+      elect!(employee, source: "legacy_profile")
+      expect do
+        OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "SSN 123-45-6789 not found")
+      end.to raise_error(OnboardingForms::PaperSearch::Refused, /taxpayer ID/)
+    end
+
+    it "shows a tax agency lock-in as Set by tax agency and blocks sending" do
+      election = elect!(employee, source: "quickbooks_history")
+      allow_any_instance_of(Employee).to receive(:w4_election_on).and_return(election)
+      allow(election).to receive(:source).and_return("agency_lock_in")
+      expect(row(employee)).to have_attributes(status: "set_by_agency", send_block: "Set by a tax agency letter")
+    end
+
+    it "reads an expired exempt claim as Missing — exempt expired, not never received" do
+      elect!(employee, source: "system_exempt_lapse")
+      expect(row(employee)).to have_attributes(status: "missing_exempt_expired", never_received: false)
+    end
+  end
+
+  describe "ask everyone for a new form" do
+    it "preselects workers with an election in effect and uses the redo wording" do
+      elect!(employee, source: "quickbooks_history")
+      expect(row(employee)).to have_attributes(default_selected: false, redo_needed: false, wording: "optional_update")
+
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      expect(row(employee)).to have_attributes(default_selected: true, redo_needed: true, wording: "redo_requested")
+      expect(AuditLog.where(company: company, action: "onboarding_form#redo_all_on").count).to eq(1)
+    end
+
+    it "keeps the please-complete wording for someone with no W-4" do
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      expect(row(employee)).to have_attributes(wording: "please_complete", redo_needed: true)
+    end
+  end
+
+  describe "the no-email pile and send blocks" do
+    it "puts a worker with no email and no app login in the pile and excludes them from sending" do
+      employee.update_columns(email: nil)
+      expect(row(employee)).to have_attributes(no_email_pile: true, send_block: "Add email first", default_selected: false)
+    end
+
+    it "says why nobody can be sent an invite while the employee app is off" do
+      CompanyFeatures.reset_cache! if CompanyFeatures.respond_to?(:reset_cache!)
+      allow_any_instance_of(EmployeeAccountLink).to receive(:portal_enabled?).and_return(false)
+      expect(row(employee).send_block).to eq("The employee app isn't turned on for this company")
+    end
+
+    it "blocks an address shared with another worker" do
+      create(:employee, company: company, email: "WORKER@example.test ")
+      expect(row(employee).send_block).to eq("Address shared with another worker")
+    end
+
+    it "blocks an address that belongs to a manager's login" do
+      manager = create(:user, company: company, role: :client, email: "boss@example.test")
+      CompanyAssignment.create!(user: manager, company: company)
+      employee.update_columns(email: "boss@example.test")
+      expect(row(employee).send_block).to eq("Address belongs to a staff member or manager")
+    end
+  end
+
+  describe "W-9 statuses" do
+    let(:contractor) { create(:employee, :contractor, company: company, email: "contractor@example.test") }
+
+    it "reads a contractor with a TIN and no W-9 as Missing — TIN on file" do
+      expect(row(contractor, form: "w9")).to have_attributes(status: "missing_tin_on_file", never_received: false)
+    end
+
+    it "reads a contractor with no TIN as Missing — no TIN" do
+      contractor.update_columns(ssn_encrypted: nil)
+      expect(row(contractor, form: "w9").status).to eq("missing_no_tin")
+    end
+
+    it "reads the legacy W-9 on file tick as Marked on file, scan missing" do
+      contractor.update_columns(w9_on_file: true)
+      expect(row(contractor, form: "w9").status).to eq("marked_on_file")
+    end
+
+    it "lists only active W-2 employees for the W-4 and contractors for the W-9" do
+      contractor
+      employee
+      rows = described_class.new(company, today: today).rows
+      expect(rows.map { |item| [ item.employee.id, item.form ] }).to contain_exactly([ employee.id, "w4" ], [ contractor.id, "w9" ])
+    end
+  end
+end

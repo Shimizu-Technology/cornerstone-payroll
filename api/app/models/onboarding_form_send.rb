@@ -1,0 +1,34 @@
+# frozen_string_literal: true
+
+# One W-4 invite to one worker (onboarding spec v6 §2.3), sent alone from the
+# tracker or as part of a batch. It holds no address: the invite always goes to
+# the email on file. The tracker's request line reads the latest one.
+class OnboardingFormSend < ApplicationRecord
+  CHANNELS = %w[invite resend app_request].freeze
+  WORDINGS = %w[please_complete optional_update redo_requested].freeze
+  STATUSES = %w[queued sent failed skipped cancelled revoked].freeze
+
+  belongs_to :company
+  belongs_to :employee
+  belongs_to :batch, class_name: "OnboardingFormBatch", foreign_key: :onboarding_form_batch_id, optional: true,
+    inverse_of: :sends
+  belongs_to :employee_account_link, optional: true
+  belongs_to :sent_by, class_name: "User"
+
+  validates :channel, inclusion: { in: CHANNELS }, allow_nil: true
+  validates :wording, inclusion: { in: WORDINGS }
+  validates :status, inclusion: { in: STATUSES }
+  validates :message, length: { maximum: 500 }, allow_nil: true
+  validate :same_company_records
+
+  scope :latest_first, -> { order(created_at: :desc, id: :desc) }
+
+  private
+
+  def same_company_records
+    errors.add(:employee, "must belong to the same company") if employee && employee.company_id != company_id
+    if employee_account_link && (employee_account_link.company_id != company_id || employee_account_link.employee_id != employee_id)
+      errors.add(:employee_account_link, "must belong to the same worker")
+    end
+  end
+end

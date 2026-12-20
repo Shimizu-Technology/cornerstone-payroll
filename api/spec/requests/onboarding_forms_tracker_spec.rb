@@ -1,0 +1,302 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
+  include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:company) { create(:company, name: "Example Bakery") }
+  let(:staff) { create(:user, company: company, role: :admin, clerk_id: "user_forms_staff") }
+  let(:manager) { client_user("user_forms_manager") }
+  let(:viewer) { client_user("user_forms_viewer", client_access_level: "viewer") }
+
+  def client_user(clerk_id, **attributes)
+    create(:user, company: company, role: :client, clerk_id: clerk_id, **attributes).tap do |user|
+      CompanyAssignment.create!(user: user, company: company)
+    end
+  end
+
+  def base(actor)
+    "/api/v1/#{actor.client? ? 'client' : 'admin'}/forms_tracker/#{company.id}"
+  end
+
+  def headers(actor)
+    bearer(actor.clerk_id).merge("X-Company-Id" => company.id.to_s)
+  end
+
+  def data
+    response.parsed_body.fetch("data")
+  end
+
+  def elect!(employee, source:, signed_on: nil)
+    EmployeeW4Election.create!(
+      EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(
+        company: company, employee: employee, effective_on: Date.new(2026, 1, 1), w4_signed_on: signed_on,
+        source: source, reason: "Synthetic tracker fixture"
+      )
+    )
+  end
+
+  def workers(count, prefix: "worker")
+    Array.new(count) do |index|
+      create(:employee, company: company, first_name: "Worker", last_name: format("Number %02d", index),
+        email: "#{prefix}#{index}@example.test", phone: "671-555-#{format('%04d', index)}")
+    end
+  end
+
+  def start_batch(actor, ids, key: SecureRandom.uuid)
+    post "#{base(actor)}/batches", headers: headers(actor), params: { employee_ids: ids, request_key: key }, as: :json
+  end
+
+  before do
+    enable_employee_app!(company)
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
+    allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
+  end
+
+  describe "viewing" do
+    it "shows a client viewer names, form, status and due date only, and refuses every send (acceptance 11)" do
+      employee = create(:employee, company: company, email: "viewer.case@example.test")
+      elect!(employee, source: "quickbooks_history")
+
+      get base(viewer), headers: headers(viewer)
+      expect(response).to have_http_status(:ok)
+      row = data["rows"].first
+      expect(row.keys).to contain_exactly("employee_id", "name", "form", "status", "status_label", "due_on")
+      expect(row).to include("status" => "on_file_elsewhere")
+      expect(data["permissions"]).to include("view_only" => true, "can_send" => false)
+
+      post "#{base(viewer)}/employees/#{employee.id}/w4_invite", headers: headers(viewer), as: :json
+      expect(response).to have_http_status(:forbidden)
+      post "#{base(viewer)}/preview", headers: headers(viewer), params: { employee_ids: [ employee.id ] }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      start_batch(viewer, [ employee.id ])
+      expect(response).to have_http_status(:forbidden)
+      post "#{base(viewer)}/employees/#{employee.id}/paper_search", headers: headers(viewer),
+        params: { form_kind: "w4", reason: "Looked" }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      put "#{base(viewer)}/settings", headers: headers(viewer), params: { redo_all: true }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(OnboardingFormSend.count + EmployeeFormSearch.count + OnboardingFormBatch.count).to eq(0)
+    end
+
+    it "lets a client manager see the full tracker with counts for their company" do
+      missing = create(:employee, company: company, email: "maria.cruz@example.test")
+      imported = create(:employee, company: company, email: "imported@example.test")
+      elect!(imported, source: "legacy_profile")
+      no_email = create(:employee, company: company, email: nil)
+
+      get base(manager), headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+      by_id = data["rows"].index_by { |row| row["employee_id"] }
+      expect(by_id[missing.id]).to include("status" => "missing", "never_received" => true, "default_selected" => true,
+        "masked_email" => "m••••@example.test")
+      expect(by_id[imported.id]).to include("status" => "on_file_elsewhere", "default_selected" => false)
+      expect(by_id[no_email.id]).to include("no_email" => true, "send_block" => "Add email first")
+      expect(data["counts"]).to include("no_email" => 1, "never_received" => 2)
+      expect(data["permissions"]).to include("can_send" => true, "can_print_codes" => false, "staff" => false)
+    end
+  end
+
+  describe "Send W-4 invite" do
+    it "invites to the email on file with the optional wording for an election in effect (acceptance 9)" do
+      employee = create(:employee, company: company, email: "elsewhere@example.test")
+      elect!(employee, source: "quickbooks_history")
+
+      post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(data).to include("status" => "sent", "channel" => "invite", "email_status" => "sent")
+      expect(EmployeeLinks::InviteEmail).to have_received(:deliver).with(
+        hash_including(form_request: have_attributes(wording: "optional_update"))
+      )
+      link = EmployeeAccountLink.find_by!(employee: employee)
+      expect(link.invite_email).to eq("elsewhere@example.test")
+      expect(OnboardingFormSend.last).to have_attributes(employee_id: employee.id, wording: "optional_update",
+        status: "sent", employee_account_link_id: link.id, sent_by_id: manager.id)
+
+      # A second send replaces the open invite with a fresh link.
+      post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
+      expect(data).to include("channel" => "resend")
+      expect(OnboardingFormSend.where(employee: employee).count).to eq(2)
+    end
+
+    it "uses the please-complete wording for a worker with no W-4" do
+      employee = create(:employee, company: company, email: "nothing@example.test")
+      post "#{base(staff)}/employees/#{employee.id}/w4_invite", headers: headers(staff), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(EmployeeLinks::InviteEmail).to have_received(:deliver).with(
+        hash_including(form_request: have_attributes(wording: "please_complete"))
+      )
+    end
+
+    it "refuses a worker with no email, and never takes an address from the request" do
+      employee = create(:employee, company: company, email: nil)
+      post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager),
+        params: { email: "chosen@example.test" }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq("Add email first")
+      expect(EmployeeLinks::InviteEmail).not_to have_received(:deliver)
+    end
+  end
+
+  describe "bulk W-4 invites" do
+    it "refuses 51 people and sends 50 (acceptance 4)" do
+      people = workers(51)
+      start_batch(manager, people.map(&:id))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq("Select between 1 and 50 people.")
+
+      start_batch(manager, people.first(50).map(&:id))
+      expect(response).to have_http_status(:accepted)
+      expect(data).to include("status" => "running")
+      expect(data["counts"]).to include("selected" => 50, "queued" => 50)
+      perform_enqueued_jobs
+
+      get "#{base(manager)}/batches/#{data['id']}", headers: headers(manager)
+      expect(data).to include("status" => "finished")
+      expect(data["counts"]).to include("sent" => 50, "queued" => 0)
+      expect(EmployeeLinks::InviteEmail).to have_received(:deliver).exactly(50).times
+      expect(AuditLog.where(company: company, action: "onboarding_form#batch_started").count).to eq(1)
+    end
+
+    it "excludes rows without email and open requests, with their reasons (acceptance 5)" do
+      ready = create(:employee, company: company, email: "ready@example.test")
+      no_email = create(:employee, company: company, email: nil)
+      asked = create(:employee, company: company, email: "asked@example.test")
+      post "#{base(manager)}/employees/#{asked.id}/w4_invite", headers: headers(manager), as: :json
+
+      post "#{base(manager)}/preview", headers: headers(manager),
+        params: { employee_ids: [ ready.id, no_email.id, asked.id ] }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(data["recipients"].map { |row| row["employee_id"] }).to eq([ ready.id ])
+      expect(data["recipients"].first).to include("masked_email" => "r••••@example.test", "wording" => "please_complete")
+      reasons = data["excluded"].to_h { |row| [ row["employee_id"], row["reason"] ] }
+      expect(reasons[no_email.id]).to eq("Add email first")
+      expect(reasons[asked.id]).to start_with("Already asked on")
+
+      start_batch(manager, [ ready.id, no_email.id, asked.id ])
+      expect(response).to have_http_status(:accepted)
+      expect(data["excluded"].map { |row| row["employee_id"] }).to contain_exactly(no_email.id, asked.id)
+      perform_enqueued_jobs
+      expect(EmployeeAccountLink.where(employee: no_email)).to be_empty
+    end
+
+    it "needs the sender's fresh second factor" do
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(false)
+      allow(MfaPolicy).to receive(:second_factor_enrolled?).and_return(true)
+      start_batch(manager, workers(1).map(&:id))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
+      expect(OnboardingFormBatch.count).to eq(0)
+    end
+
+    it "replays a repeated request key and runs one batch at a time" do
+      people = workers(3)
+      key = SecureRandom.uuid
+      start_batch(manager, people.first(2).map(&:id), key: key)
+      first_id = data["id"]
+      start_batch(manager, people.first(2).map(&:id), key: key)
+      expect(response).to have_http_status(:ok)
+      expect(data["id"]).to eq(first_id)
+
+      start_batch(staff, [ people.last.id ])
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(OnboardingForms::Batch::ALREADY_RUNNING)
+    end
+
+    it "caps a company at 200 people a day" do
+      travel_to Time.zone.parse("2026-12-21 10:00:00 +10:00") do
+        4.times do |index|
+          OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
+            selected_count: 50, started_at: Time.current - index.minutes, finished_at: Time.current)
+        end
+        start_batch(manager, workers(1).map(&:id))
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["error"]).to include("0 more W-4 invites today")
+      end
+    end
+
+    it "cancels unsent rows and revokes the invites already sent" do
+      people = workers(2)
+      start_batch(manager, people.map(&:id))
+      batch = OnboardingFormBatch.find(data["id"])
+      batch.sends.order(:id).first.then do |send|
+        OnboardingForms::W4Invite.call(employee: send.employee, actor: manager, batch_send: send, ignore_open_request: false)
+      end
+
+      post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(data["status"]).to eq("cancelled")
+      expect(data["counts"]).to include("revoked" => 1, "cancelled" => 1)
+      expect(EmployeeAccountLink.find_by!(employee: people.first)).to be_revoked
+      perform_enqueued_jobs
+      expect(EmployeeAccountLink.where(employee: people.second)).to be_empty
+    end
+
+    it "shows a client 'Cornerstone' for a batch staff started" do
+      start_batch(staff, workers(1).map(&:id))
+      get base(manager), headers: headers(manager)
+      expect(data["batch"]).to include("started_by" => "Cornerstone")
+    end
+  end
+
+  describe "the company setting" do
+    it "lets a client manager ask everyone for a new form, and preselects people with an election in effect" do
+      employee = create(:employee, company: company, email: "redo@example.test")
+      elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
+
+      put "#{base(manager)}/settings", headers: headers(manager), params: { redo_all: true }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(data["redo_all"]).to be(true)
+
+      get base(manager), headers: headers(manager)
+      row = data["rows"].find { |item| item["employee_id"] == employee.id }
+      expect(row).to include("redo_needed" => true, "default_selected" => true, "wording" => "redo_requested")
+      expect(employee.reload.w4_election_on(Date.new(2026, 12, 21)).source).to eq("staff")
+    end
+  end
+
+  describe "printing blank forms" do
+    it "returns a cover sheet and one blank official W-9 per person" do
+      people = [ create(:employee, :contractor, company: company), create(:employee, :contractor, company: company) ]
+      get "#{base(manager)}/blank_forms", headers: headers(manager),
+        params: { form: "w9", employee_ids: people.map(&:id).join(",") }
+      expect(response).to have_http_status(:ok)
+      expect(response.media_type).to eq("application/pdf")
+      pages = PDF::Reader.new(StringIO.new(response.body)).pages
+      form_pages = CombinePDF.parse(File.binread(W9FormEdition.current.template_path)).pages.size
+      expect(pages.size).to eq(1 + (2 * form_pages))
+      expect(pages.first.text).to include(people.first.display_name, "Form W-9")
+    end
+  end
+
+  describe "the invite email" do
+    let(:brand) { EmployeeEmails::Brand.for(company) }
+
+    it "says current withholding stays the same for an optional or redo request, and opens the W-4" do
+      optional = OnboardingForms::W4Request.new(wording: "optional_update", form_year: 2027, online_open: true)
+      message = EmployeeLinks::InviteEmail.w4_message(brand, optional, url: "https://app.example.test/activate#token=x&next=w4",
+        path: "sign_up", expires_at: nil)
+      expect(message.subject).to eq("You can update your Form W-4")
+      expect(message.paragraphs.join(" ")).to include("If you don't, your current withholding stays the same.",
+        "The app opens your Form W-4 right after.")
+
+      redo_request = OnboardingForms::W4Request.new(wording: "redo_requested", form_year: 2027, online_open: false)
+      message = EmployeeLinks::InviteEmail.w4_message(brand, redo_request, url: "https://x.test", path: "sign_up", expires_at: nil)
+      expect(message.subject).to eq("Please complete a new 2027 Form W-4")
+      expect(message.paragraphs.join(" ")).to include("If you don't complete a new one, your current withholding stays the same.",
+        "Online W-4 signing isn't open yet")
+    end
+
+    it "adds next=w4 to the invite link fragment only for a W-4 request" do
+      allow(EmployeeLinks::AppUrl).to receive(:entry_url).and_return("https://app.example.test/activate")
+      expect(EmployeeLinks::AppUrl.invite_url(company, path: "sign_up", secret: "abc", next_page: "w4"))
+        .to eq("https://app.example.test/activate#token=abc&next=w4")
+      expect(EmployeeLinks::AppUrl.invite_url(company, path: "sign_up", secret: "abc"))
+        .to eq("https://app.example.test/activate#token=abc")
+      expect(EmployeeLinks::AppUrl.invite_url(company, path: "sign_up", secret: "abc", next_page: "evil"))
+        .to eq("https://app.example.test/activate#token=abc")
+    end
+  end
+end

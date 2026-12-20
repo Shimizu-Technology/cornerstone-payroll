@@ -118,9 +118,17 @@ module EmployeeLinks
       "#{origin}/#{page}"
     end
 
-    def invite_url(company, path:, secret:)
+    # next_page: "w4" opens the W-4 after sign-up (onboarding spec v6 §2.3).
+    # It rides in the fragment with the token, so no server sees it either.
+    NEXT_PAGES = %w[w4].freeze
+
+    def invite_url(company, path:, secret:, next_page: nil)
       url = entry_url(company, path: path)
-      "#{url}#token=#{CGI.escape(secret)}" if url
+      return unless url
+
+      fragment = "token=#{CGI.escape(secret)}"
+      fragment += "&next=#{next_page}" if NEXT_PAGES.include?(next_page)
+      "#{url}##{fragment}"
     end
 
     def sign_up_redirect_url(company)

@@ -1,0 +1,263 @@
+# frozen_string_literal: true
+
+module OnboardingForms
+  # Bulk W-4 invites (onboarding spec v6 §4).
+  #
+  # - At most 50 people per batch, enforced here and by a database check.
+  # - On-file addresses only. A row with no email, a placeholder, a shared or
+  #   bounced address, an address that belongs to a staff member or manager,
+  #   an open request, or a tax-agency lock-in is excluded with its reason.
+  # - The sender passes a fresh second factor first (the controller).
+  # - One running batch per company (a unique index and an advisory lock),
+  #   and at most DAILY_CAP people a day per company.
+  # - A repeated request key returns the batch it started.
+  # - Sent by OnboardingFormBatchJob, never inline.
+  # - Cancel stops unsent rows and revokes the invite links already sent.
+  #
+  # Approval of what comes back stays staff-only, whoever sent the batch.
+  module Batch
+    class Refused < StandardError; end
+
+    MAX_SIZE = OnboardingFormBatch::MAX_SIZE
+    DAILY_CAP = 200
+    LOCK_NAMESPACE = 742_031_911
+    # A running batch with no progress for this long has stopped (its job
+    # died). The next start, or anyone looking at it, finishes it.
+    STALLED_AFTER = 30.minutes
+    NUDGE_AFTER = 2.minutes
+    ALREADY_RUNNING = "Invites are already going out for this company. Wait for them to finish, then try again."
+    CANCEL_REVOKE_REASON = "Bulk W-4 invite cancelled by the sender"
+
+    module_function
+
+    Exclusion = Data.define(:employee_id, :name, :reason)
+    Recipient = Data.define(:employee_id, :name, :masked_email, :wording, :status_label)
+
+    # What a batch for these people would do, without sending anything.
+    def preview(company:, actor:, employee_ids:, tracker: Tracker.new(company))
+      EmployeeLinks.require_invitation_management!(actor, company)
+      ids = normalize_ids!(employee_ids)
+      recipients = []
+      excluded = []
+      ids.each do |id|
+        row = tracker.row_for(id, form: "w4")
+        unless row
+          name = company.employees.where(id: id).pick(:first_name, :last_name)&.compact&.join(" ")
+          excluded << Exclusion.new(employee_id: id, name: name.presence || "Employee", reason: "Not an active W-2 employee")
+          next
+        end
+        if row.send_block || row.open_request
+          excluded << Exclusion.new(employee_id: id, name: row.employee.display_name,
+            reason: row.send_block || already_asked(row.open_request))
+        else
+          recipients << Recipient.new(employee_id: id, name: row.employee.display_name,
+            masked_email: mask_email(row.employee.email), wording: row.wording, status_label: row.status_label)
+        end
+      end
+      { recipients: recipients, excluded: excluded, max_size: MAX_SIZE, daily_remaining: daily_remaining(company),
+        online_open: W4Request.online_open?(company) }
+    end
+
+    def start!(company:, actor:, employee_ids:, request_key:, request: nil)
+      Current.prevent_view_as_side_effects!
+      EmployeeLinks.require_invitation_management!(actor, company)
+      ids = normalize_ids!(employee_ids)
+      batch = nil
+      replayed = false
+      with_company_lock(company) do
+        if (existing = OnboardingFormBatch.find_by(company_id: company.id, request_key: request_key))
+          batch = existing
+          replayed = true
+          next
+        end
+        running = OnboardingFormBatch.where(company_id: company.id, status: "running").lock.first
+        if running
+          raise Refused, ALREADY_RUNNING unless stalled?(running)
+
+          finish!(running)
+        end
+
+        plan = preview(company: company, actor: actor, employee_ids: ids)
+        recipients = plan[:recipients]
+        raise Refused, "Nobody in this selection can get an invite now. See the reasons in the preview." if recipients.empty?
+        if recipients.size > plan[:daily_remaining]
+          raise Refused, "This company can send #{plan[:daily_remaining]} more W-4 invites today (#{DAILY_CAP} a day)."
+        end
+
+        batch = OnboardingFormBatch.create!(
+          company: company, form_kind: "w4", request_key: request_key, status: "running", started_by: actor,
+          started_by_staff: actor.staff_member?, selected_count: recipients.size, excluded_count: plan[:excluded].size,
+          exclusions: plan[:excluded].map(&:to_h), started_at: Time.current, request_id: request&.request_id
+        )
+        recipients.each do |recipient|
+          OnboardingFormSend.create!(company_id: company.id, employee_id: recipient.employee_id, batch: batch,
+            form_kind: "w4", wording: recipient.wording, status: "queued", sent_by: actor)
+        end
+        AuditLog.record!(
+          user: actor, organization_id: company.organization_id, company_id: company.id,
+          action: "onboarding_form#batch_started", record_type: "OnboardingFormBatch", record_id: batch.id,
+          subject_name: company.name, event_category: "compliance",
+          metadata: { form_kind: "w4", selected: recipients.size, excluded: plan[:excluded].size,
+            employee_ids: recipients.map(&:employee_id) },
+          ip_address: request&.remote_ip, user_agent: request&.user_agent, request_id: request&.request_id
+        )
+      end
+      OnboardingFormBatchJob.perform_later(company.id, batch.id) unless replayed
+      [ batch, replayed ]
+    end
+
+    # Stops what hasn't gone out and revokes the open invites this batch sent.
+    def cancel!(batch:, actor:, request: nil)
+      Current.prevent_view_as_side_effects!
+      company = batch.company
+      EmployeeLinks.require_invitation_management!(actor, company)
+      revoke = []
+      with_company_lock(company) do
+        locked = OnboardingFormBatch.where(company_id: company.id).lock.find(batch.id)
+        raise Refused, "This batch already finished. Cancel single requests from the tracker." unless locked.running?
+
+        now = Time.current
+        locked.update!(status: "cancelled", cancelled_at: now, cancelled_by: actor, finished_at: now)
+        locked.sends.where(status: "queued").update_all(status: "cancelled", message: "Batch cancelled", updated_at: now)
+        revoke = locked.sends.where(status: "sent", channel: %w[invite resend]).where.not(employee_account_link_id: nil).to_a
+        AuditLog.record!(
+          user: actor, organization_id: company.organization_id, company_id: company.id,
+          action: "onboarding_form#batch_cancelled", record_type: "OnboardingFormBatch", record_id: locked.id,
+          subject_name: company.name, event_category: "compliance",
+          metadata: { revoking: revoke.size },
+          ip_address: request&.remote_ip, user_agent: request&.user_agent, request_id: request&.request_id
+        )
+      end
+      revoke.each { |send| revoke_link!(send, actor, request) }
+      batch.reload
+    end
+
+    # The job's step: every queued send, one at a time, until the batch ends.
+    def process!(batch)
+      return unless batch.running?
+
+      tracker = Tracker.new(batch.company)
+      batch.sends.where(status: "queued").order(:id).each do |send|
+        break unless OnboardingFormBatch.where(id: batch.id, company_id: batch.company_id, status: "running").exists?
+
+        begin
+          W4Invite.call(employee: send.employee, actor: batch.started_by, batch_send: send, ignore_open_request: false,
+            tracker: tracker)
+        rescue W4Invite::Refused, EmployeeLinks::Forbidden => error
+          send.reload
+          send.update!(status: "skipped", message: error.message.truncate(500)) if send.status == "queued"
+        rescue StandardError => error
+          Rails.logger.error("[OnboardingForms::Batch] send #{send.id} failed: #{error.class}")
+          send.reload
+          send.update!(status: "failed", message: "Couldn't send this invite. Check the employee's app status.") if send.status == "queued"
+        end
+      end
+      finish!(batch) if batch.reload.running? && !batch.sends.where(status: "queued").exists?
+    end
+
+    def finish!(batch)
+      batch.with_lock do
+        next unless batch.running?
+
+        now = Time.current
+        batch.sends.where(status: "queued").update_all(status: "failed", message: "Stopped before sending", updated_at: now)
+        batch.update!(status: "finished", finished_at: now)
+        AuditLog.record!(
+          user: batch.started_by, organization_id: batch.company.organization_id, company_id: batch.company_id,
+          action: "onboarding_form#batch_finished", record_type: "OnboardingFormBatch", record_id: batch.id,
+          subject_name: batch.company.name, event_category: "compliance", metadata: counts(batch)
+        )
+      end
+    end
+
+    def stalled?(batch)
+      last = [ batch.started_at, batch.sends.maximum(:updated_at) ].compact.max
+      last < STALLED_AFTER.ago
+    end
+
+    # Queues the job again for a running batch with no recent progress.
+    def nudge!(batch)
+      return unless batch.running? && !Current.view_as_grant
+      return finish!(batch) if stalled?(batch)
+
+      last = [ batch.started_at, batch.sends.maximum(:updated_at) ].compact.max
+      return if last > NUDGE_AFTER.ago
+      return unless Rails.cache.write("onboarding_form_batch:nudge:#{batch.id}", true, unless_exist: true, expires_in: NUDGE_AFTER)
+
+      OnboardingFormBatchJob.perform_later(batch.company_id, batch.id)
+    end
+
+    def latest(company)
+      OnboardingFormBatch.where(company_id: company.id, started_at: 1.day.ago..).order(started_at: :desc, id: :desc).first
+    end
+
+    def counts(batch)
+      by = batch.sends.group(:status).count
+      { selected: batch.selected_count, excluded: batch.excluded_count, sent: by["sent"].to_i + by["revoked"].to_i,
+        queued: by["queued"].to_i, skipped: by["skipped"].to_i, failed: by["failed"].to_i,
+        cancelled: by["cancelled"].to_i, revoked: by["revoked"].to_i }
+    end
+
+    # for_staff: false shows "Cornerstone" for a batch a staff member started.
+    def payload(batch, for_staff:)
+      names = batch.company.employees.where(id: batch.sends.select(:employee_id)).index_by(&:id)
+      {
+        id: batch.id, status: batch.status, started_at: batch.started_at.iso8601, finished_at: batch.finished_at&.iso8601,
+        started_by: for_staff || !batch.started_by_staff ? batch.started_by.name : "Cornerstone",
+        counts: counts(batch),
+        excluded: batch.exclusions.map { |row| row.slice("employee_id", "name", "reason") },
+        results: batch.sends.order(:id).map do |send|
+          { employee_id: send.employee_id, name: names[send.employee_id]&.display_name || "Employee", status: send.status,
+            email_status: send.email_status, message: send.message }.compact
+        end
+      }
+    end
+
+    def already_asked(date)
+      "Already asked on #{date.strftime('%b %-d')}. Open request."
+    end
+
+    def daily_remaining(company)
+      day = PayrollBusinessClock.today
+      start = day.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).beginning_of_day
+      used = OnboardingFormBatch.where(company_id: company.id, started_at: start..).sum(:selected_count)
+      [ DAILY_CAP - used, 0 ].max
+    end
+
+    def normalize_ids!(employee_ids)
+      unless employee_ids.is_a?(Array) && employee_ids.all? { |id| id.to_s.match?(/\A[1-9]\d{0,17}\z/) }
+        raise Refused, "Select between 1 and #{MAX_SIZE} people."
+      end
+      ids = employee_ids.map(&:to_i).uniq
+      raise Refused, "Select between 1 and #{MAX_SIZE} people." unless ids.size.between?(1, MAX_SIZE)
+
+      ids
+    end
+
+    def mask_email(email)
+      local, domain = email.to_s.strip.split("@", 2)
+      return "" if local.blank? || domain.blank?
+
+      "#{local[0]}#{'•' * [ [ local.length - 1, 1 ].max, 4 ].min}@#{domain}"
+    end
+
+    def with_company_lock(company)
+      ApplicationRecord.transaction do
+        ApplicationRecord.connection.execute(
+          ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(?, ?)", LOCK_NAMESPACE, company.id ])
+        )
+        yield
+      end
+    end
+
+    def revoke_link!(send, actor, request)
+      link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id).find_by(id: send.employee_account_link_id)
+      if link&.invited?
+        EmployeeLinks::Revoke.call(link: link, actor: actor, reason: CANCEL_REVOKE_REASON, request: request)
+      end
+      send.update!(status: "revoked", message: "Invite revoked when the batch was cancelled")
+    rescue EmployeeLinks::Error, EmployeeLinks::Forbidden => error
+      send.update!(message: "Couldn't revoke: #{error.message}".truncate(500))
+    end
+  end
+end

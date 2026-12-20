@@ -14,6 +14,7 @@ import { EmployeeApiError } from './api';
 import type { DeliveryConsentItem, DeliveryConsentsState, DeliveryConsentKind } from './contracts';
 import { useEmployeeAuth, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
+import { afterSignUpPath } from './signupState';
 import {
   deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, upcomingW2GuYear, type DeliveryCardKind,
 } from './paperlessState';
@@ -42,7 +43,7 @@ function useCanAsk(): boolean {
 // ---------- The step ----------
 
 export function PaperlessStep(): ReactElement {
-  if (!useCanAsk()) return <Navigate to="/" replace />;
+  if (!useCanAsk()) return <Navigate to={afterSignUpPath()} replace />;
   return <PaperlessQuestion />;
 }
 
@@ -70,7 +71,8 @@ function PaperlessQuestion(): ReactElement {
   const finish = (notice?: string): void => {
     answered.current = true;
     focusHeadingOnNextScreen();
-    navigate('/', { replace: true, state: notice ? { deliveryNotice: notice } : null });
+    // A W-4 invite opens the W-4 next; otherwise Home.
+    navigate(afterSignUpPath(), { replace: true, state: notice ? { deliveryNotice: notice } : null });
   };
 
   const decideLater = (): void => {
@@ -97,8 +99,8 @@ function PaperlessQuestion(): ReactElement {
 
   const item = itemFor(state.data, 'pay_statements');
   const disclosure = item?.disclosure ?? null;
-  if (!answered.current && (!item || !disclosure || item.answer !== 'not_answered')) return <Navigate to="/" replace />;
-  if (!item || !disclosure) return <Navigate to="/" replace />;
+  if (!answered.current && (!item || !disclosure || item.answer !== 'not_answered')) return <Navigate to={afterSignUpPath()} replace />;
+  if (!item || !disclosure) return <Navigate to={afterSignUpPath()} replace />;
 
   const failed = (failure: unknown, fallback: string): void => {
     if (failure instanceof EmployeeApiError && failure.kind === 'mfa_enrollment_required') {

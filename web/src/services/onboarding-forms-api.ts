@@ -1,0 +1,103 @@
+import { apiClient } from '@/services/api';
+import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
+
+/** One worker's W-4 (W-2 employees) or W-9 (contractors) on the forms tracker. Viewers get only the first six fields. */
+export interface FormsTrackerRow {
+  employee_id: number;
+  name: string;
+  form: 'w4' | 'w9';
+  status: string;
+  status_label: string;
+  due_on: string | null;
+  next_action?: string | null;
+  /** The open request, if any: Sent Dec 3, Signed up, W-4 not started, Signed, ready to review, Paper received… */
+  request_line?: string | null;
+  has_email?: boolean;
+  masked_email?: string | null;
+  app_state?: string;
+  /** No email on file and no app login. */
+  no_email?: boolean;
+  /** A staff decision item. Withholding never changes because of it. */
+  never_received?: boolean;
+  /** The company asks everyone for a new form, and this one hasn't arrived since. */
+  redo_needed?: boolean;
+  /** Why this person can't be sent an emailed request now. */
+  send_block?: string | null;
+  open_request_on?: string | null;
+  default_selected?: boolean;
+  wording?: 'please_complete' | 'optional_update' | 'redo_requested' | null;
+  search?: { id: number; reason: string; recorded_at: string; recorded_by: string } | null;
+}
+
+export interface FormsBatch {
+  id: number;
+  status: 'running' | 'finished' | 'cancelled';
+  started_at: string;
+  finished_at: string | null;
+  started_by: string;
+  counts: { selected: number; excluded: number; sent: number; queued: number; skipped: number; failed: number; cancelled: number; revoked: number };
+  excluded: Array<{ employee_id: number; name: string; reason: string }>;
+  results: Array<{ employee_id: number; name: string; status: string; email_status?: string; message?: string }>;
+}
+
+export interface FormsTracker {
+  company_id: number;
+  rows: FormsTrackerRow[];
+  counts: {
+    w4: number; w9: number; missing: number; no_email: number; never_received: number; redo_needed: number; open_request: number;
+    by_status: Record<string, number>;
+  };
+  setting: { redo_all: boolean; redo_all_since: string | null };
+  batch: FormsBatch | null;
+  app_enabled: boolean;
+  online_w4_open: boolean;
+  w4_form_year: number | null;
+  max_batch_size: number;
+  daily_remaining: number;
+  permissions: { view_only: boolean; can_send: boolean; can_record_search: boolean; can_change_setting: boolean; can_print_codes: boolean; staff: boolean };
+}
+
+export interface FormsBatchPreview {
+  recipients: Array<{ employee_id: number; name: string; masked_email: string; wording: FormsTrackerRow['wording']; status_label: string }>;
+  excluded: Array<{ employee_id: number; name: string; reason: string }>;
+  max_size: number;
+  daily_remaining: number;
+  online_open: boolean;
+}
+
+export type FormsAudience = 'admin' | 'client';
+
+export function formsTrackerPath(audience: FormsAudience, companyId: number): string {
+  return `/${audience}/forms_tracker/${companyId}`;
+}
+
+export function onboardingFormsApi(companyId: number, audience: FormsAudience) {
+  const path = formsTrackerPath(audience, companyId);
+  const options = { companyId };
+  return {
+    get: (signal?: AbortSignal) => apiClient.get<{ data: FormsTracker }>(path, undefined, { ...options, ...(signal ? { signal } : {}) }),
+    preview: (employeeIds: number[]) => apiClient.post<{ data: FormsBatchPreview }>(`${path}/preview`, { employee_ids: employeeIds }, options),
+    batch: (batchId: number) => apiClient.get<{ data: FormsBatch }>(`${path}/batches/${batchId}`, undefined, options),
+    cancelBatch: (batchId: number) => apiClient.post<{ data: FormsBatch }>(`${path}/batches/${batchId}/cancel`, {}, options),
+    sendW4Invite: (employeeId: number) => apiClient.post<{ data: { status: string; email_status: string; channel: string } }>(
+      `${path}/employees/${employeeId}/w4_invite`, {}, options,
+    ),
+    recordSearch: (employeeId: number, formKind: 'w4' | 'w9', reason: string) => apiClient.post<{ data: unknown }>(
+      `${path}/employees/${employeeId}/paper_search`, { form_kind: formKind, reason }, options,
+    ),
+    updateSetting: (redoAll: boolean) => apiClient.put<{ data: FormsTracker['setting'] }>(`${path}/settings`, { redo_all: redoAll }, options),
+    blankForms: (form: 'w4' | 'w9', employeeIds: number[]) => apiClient.getBlobWithParams(`${path}/blank_forms`, {
+      form, employee_ids: employeeIds.join(','),
+    }, options),
+  };
+}
+
+/** Starting a batch needs the sender's fresh second factor, so it's sent with a fresh token (useStepUpRequest). */
+export function sendStartFormsBatch(
+  token: string,
+  companyId: number,
+  audience: FormsAudience,
+  body: { employee_ids: number[]; request_key: string },
+): Promise<Response> {
+  return sendPayrollApprovalRequest(token, companyId, `${formsTrackerPath(audience, companyId)}/batches`, 'POST', body);
+}

@@ -48,6 +48,10 @@ export function w4ExemptRenewalsPath(companyId: number, query = ''): string {
   return `${employeesPath(companyId)}/w4-exempt-renewals${normalizeQuery(query)}`;
 }
 
+export function formsTrackerPath(companyId: number): string {
+  return `${employeesPath(companyId)}/forms`;
+}
+
 export function newEmployeePath(companyId: number, context: ReturnContext = {}): string {
   return withReturnContext(`${employeesPath(companyId)}/new`, context);
 }

@@ -1,0 +1,647 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Link } from 'react-router';
+import { isReverificationCancelledError } from '@clerk/react/errors';
+import { FileDown, Send } from 'lucide-react';
+import { Header } from '@/components/layout/Header';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useAuth } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
+import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
+import { formatDate } from '@/lib/display-date';
+import { employeePath } from '@/lib/routes';
+import { saveBlob } from '@/lib/save-blob';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
+import { ApiError } from '@/services/api';
+import { newRequestKey } from '@/services/employee-app-rollout-api';
+import {
+  onboardingFormsApi,
+  sendStartFormsBatch,
+  type FormsAudience,
+  type FormsBatch,
+  type FormsBatchPreview,
+  type FormsTracker,
+  type FormsTrackerRow,
+} from '@/services/onboarding-forms-api';
+
+// The forms tracker (onboarding spec v6 §3, §4). Staff and client managers
+// run it; client viewers read it. Withholding never changes from here.
+
+type Filter = 'all' | 'w4' | 'w9' | 'missing' | 'elsewhere' | 'never' | 'redo' | 'no_email' | 'open' | 'done';
+
+const DONE = new Set(['signed_in_app', 'paper_on_file', 'signed_electronically', 'paper_w9_on_file']);
+const MISSING = new Set(['missing', 'missing_no_paper_found', 'missing_exempt_expired', 'missing_tin_on_file', 'missing_no_tin', 'out_of_date']);
+const SEARCHABLE: Record<'w4' | 'w9', Set<string>> = {
+  w4: new Set(['on_file_elsewhere', 'keyed_scan_missing']),
+  w9: new Set(['marked_on_file', 'missing_tin_on_file', 'missing_no_tin', 'out_of_date']),
+};
+const WORDING: Record<string, string> = {
+  please_complete: 'Please complete',
+  optional_update: 'May update',
+  redo_requested: 'New form requested',
+};
+const POLL_MS = 15_000;
+const POLL_RUNNING_MS = 3_000;
+
+function statusVariant(row: FormsTrackerRow): 'success' | 'warning' | 'danger' | 'info' | 'default' {
+  if (DONE.has(row.status)) return 'success';
+  if (row.status === 'missing_no_tin' || row.status === 'missing_no_paper_found' || row.status === 'missing') return 'danger';
+  if (MISSING.has(row.status)) return 'warning';
+  if (row.status === 'ready_to_review' || row.status === 'exempt_renew') return 'info';
+  return 'default';
+}
+
+function matches(row: FormsTrackerRow, filter: Filter): boolean {
+  switch (filter) {
+    case 'w4': return row.form === 'w4';
+    case 'w9': return row.form === 'w9';
+    case 'missing': return MISSING.has(row.status);
+    case 'elsewhere': return row.status === 'on_file_elsewhere' || row.status === 'keyed_scan_missing' || row.status === 'marked_on_file';
+    case 'never': return Boolean(row.never_received);
+    case 'redo': return Boolean(row.redo_needed);
+    case 'no_email': return Boolean(row.no_email);
+    case 'open': return Boolean(row.request_line || row.open_request_on);
+    case 'done': return DONE.has(row.status);
+    default: return true;
+  }
+}
+
+export function FormsTrackerPage(): ReactElement {
+  const { isClient } = useAuth();
+  const { activeCompany, activeCompanyId } = useCompany();
+  const viewOnly = useClientViewOnly() && isClient;
+  const audience: FormsAudience = isClient ? 'client' : 'admin';
+  if (!activeCompanyId) return <Header title="W-4 and W-9 tracker" description="Choose a company first." />;
+  return <CompanyFormsTracker key={`${activeCompanyId}:${audience}`} companyId={activeCompanyId}
+    companyName={activeCompany?.name ?? 'this company'} audience={audience} viewOnlyHint={viewOnly} />;
+}
+
+function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }: {
+  companyId: number; companyName: string; audience: FormsAudience; viewOnlyHint: boolean;
+}): ReactElement {
+  const api = useMemo(() => onboardingFormsApi(companyId, audience), [companyId, audience]);
+  const [tracker, setTracker] = useState<FormsTracker | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<Filter>('all');
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'send'; row: FormsTrackerRow } | { kind: 'search'; row: FormsTrackerRow } | { kind: 'preview' }>(null);
+  const seeded = useRef(false);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const { data } = await api.get(signal);
+    if (signal?.aborted) return;
+    setTracker(data);
+    setLoadError(null);
+    if (!seeded.current) {
+      seeded.current = true;
+      // The suggested selection: Missing W-4s, or everyone the company asks for a new form.
+      const suggested = data.rows.filter((row) => row.form === 'w4' && row.default_selected).slice(0, data.max_batch_size);
+      setSelected(new Set(suggested.map((row) => row.employee_id)));
+    }
+  }, [api]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal).catch((error: unknown) => {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : 'Could not load the forms tracker.');
+    });
+    return () => controller.abort();
+  }, [load]);
+
+  const running = tracker?.batch?.status === 'running';
+  useLiveRefresh({ intervalMs: running ? POLL_RUNNING_MS : POLL_MS, onRefresh: load, enabled: Boolean(tracker), paused: dialog !== null });
+
+  const permissions = tracker?.permissions;
+  const canSend = Boolean(permissions?.can_send) && !viewOnlyHint;
+  const rows = useMemo(() => tracker?.rows ?? [], [tracker]);
+  const shown = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return rows.filter((row) => matches(row, filter) && (!needle || row.name.toLowerCase().includes(needle)));
+  }, [rows, filter, query]);
+
+  const selectedW4 = useMemo(() => rows.filter((row) => row.form === 'w4' && selected.has(row.employee_id)), [rows, selected]);
+  const maxBatch = tracker?.max_batch_size ?? 50;
+
+  function toggle(row: FormsTrackerRow) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(row.employee_id)) next.delete(row.employee_id);
+      else next.add(row.employee_id);
+      return next;
+    });
+  }
+
+  async function printBlankForms(form: 'w4' | 'w9') {
+    const ids = rows.filter((row) => row.form === form && selected.has(row.employee_id)).map((row) => row.employee_id);
+    const list = ids.length ? ids : shown.filter((row) => row.form === form).map((row) => row.employee_id);
+    if (!list.length) return;
+    try {
+      const { blob, filename } = await api.blankForms(form, list.slice(0, 100));
+      saveBlob(blob, filename || `blank-${form}-forms.pdf`);
+    } catch (error) {
+      setNotice({ tone: 'error', text: error instanceof Error ? error.message : 'Could not print blank forms.' });
+    }
+  }
+
+  const chips: Array<{ value: Filter; label: string; count: number; hide?: boolean }> = tracker ? [
+    { value: 'all', label: 'All', count: rows.length },
+    { value: 'w4', label: 'W-4', count: tracker.counts.w4 },
+    { value: 'w9', label: 'W-9', count: tracker.counts.w9 },
+    { value: 'missing', label: 'Missing', count: rows.filter((row) => MISSING.has(row.status)).length },
+    { value: 'elsewhere', label: 'Find the paper', count: rows.filter((row) => matches(row, 'elsewhere')).length },
+    { value: 'never', label: 'No W-4 ever received', count: tracker.counts.never_received, hide: viewOnlyHint },
+    { value: 'redo', label: 'Needs new form', count: tracker.counts.redo_needed, hide: !tracker.setting.redo_all || viewOnlyHint },
+    { value: 'no_email', label: 'No email', count: tracker.counts.no_email, hide: viewOnlyHint },
+    { value: 'open', label: 'Open request', count: rows.filter((row) => matches(row, 'open')).length, hide: viewOnlyHint },
+    { value: 'done', label: 'Done', count: rows.filter((row) => DONE.has(row.status)).length },
+  ] : [];
+
+  return (
+    <div>
+      <Header
+        title="W-4 and W-9 tracker"
+        description={`Who has a current W-4 or W-9 at ${companyName}, and who still needs one.`}
+      />
+      <div className="space-y-6 p-4 sm:p-6 lg:p-8">
+        {loadError && <Alert tone="error">{loadError}</Alert>}
+        {!tracker && !loadError && <p className="text-sm text-neutral-600" role="status">Loading forms…</p>}
+
+        {tracker && (
+          <>
+            {notice && (
+              <Alert tone={notice.tone === 'success' ? 'success' : 'error'} className="flex items-start justify-between gap-3">
+                <span>{notice.text}</span>
+                <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={() => setNotice(null)}>Dismiss</button>
+              </Alert>
+            )}
+            {!viewOnlyHint && !tracker.online_w4_open && (
+              <Alert tone="info">
+                Online W-4 signing isn't on for this company yet. A W-4 invite sets up the app, and the email says workers
+                can give you a paper W-4 until signing opens.
+              </Alert>
+            )}
+            {!viewOnlyHint && !tracker.app_enabled && (
+              <Alert tone="warning">The employee app isn't turned on for this company, so W-4 invites can't go out. Use paper for now.</Alert>
+            )}
+
+            {!viewOnlyHint && (
+              <RedoSetting tracker={tracker} canChange={Boolean(permissions?.can_change_setting)} api={api}
+                onChanged={(text) => { setNotice({ tone: 'success', text }); void load(); }}
+                onError={(text) => setNotice({ tone: 'error', text })} />
+            )}
+
+            {tracker.batch && <BatchCard batch={tracker.batch} canCancel={canSend} api={api}
+              onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+
+            {!viewOnlyHint && tracker.counts.never_received > 0 && (
+              <Card>
+                <CardContent className="space-y-1 py-4">
+                  <p className="font-semibold text-neutral-900">No W-4 ever received: {tracker.counts.never_received}</p>
+                  <p className="text-sm text-neutral-700">
+                    These employees have no W-4 on record, and no paper was found. Cornerstone staff decide their withholding
+                    case by case. Nothing changes automatically.
+                  </p>
+                </CardContent>
+              </Card>
+            )}
+
+            <div className="space-y-3">
+              <div
+                data-testid="forms-filter-chips"
+                data-scroll-row
+                role="tablist"
+                aria-label="Filter forms"
+                className="-mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-4 py-0.5 [scroll-snap-type:x_proximity] [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden"
+              >
+                {chips.filter((chip) => !chip.hide).map((chip) => (
+                  <button
+                    key={chip.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={filter === chip.value}
+                    onClick={() => setFilter(chip.value)}
+                    className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium [scroll-snap-align:start] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${
+                      filter === chip.value ? 'border-primary-600 bg-primary-600 text-white' : 'border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-50'
+                    }`}
+                  >
+                    {chip.label}
+                    <span className={filter === chip.value ? 'text-white/85' : 'text-neutral-500'}>{chip.count}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="sr-only" htmlFor="forms-search">Search by name</label>
+                <input
+                  id="forms-search"
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Search by name"
+                  className="min-h-11 w-full rounded-lg border border-neutral-300 px-3 text-sm sm:w-64"
+                />
+                {!viewOnlyHint && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" onClick={() => { void printBlankForms('w4'); }}>
+                      <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" />Print blank W-4s
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => { void printBlankForms('w9'); }}>
+                      <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" />Print blank W-9s
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <Card>
+              <CardContent className="p-0">
+                {shown.length === 0 ? (
+                  <p className="p-6 text-sm text-neutral-600">No one matches this filter.</p>
+                ) : (
+                  <ul className="divide-y divide-neutral-200" aria-label="Workers and their forms">
+                    {shown.map((row) => (
+                      <TrackerRow key={`${row.form}:${row.employee_id}`} row={row} companyId={companyId}
+                        viewOnly={viewOnlyHint || !permissions?.can_send} canSend={canSend}
+                        canSearch={Boolean(permissions?.can_record_search) && !viewOnlyHint}
+                        canPrintCodes={Boolean(permissions?.can_print_codes)}
+                        selected={selected.has(row.employee_id)} onToggle={() => toggle(row)}
+                        onSend={() => setDialog({ kind: 'send', row })} onSearch={() => setDialog({ kind: 'search', row })} />
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+
+            {canSend && (
+              <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 p-3 shadow-sm backdrop-blur">
+                <p className="text-sm text-neutral-700" aria-live="polite">
+                  {selectedW4.length} selected for a W-4 invite{selectedW4.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {selected.size > 0 && <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear</Button>}
+                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !tracker.app_enabled}
+                    onClick={() => setDialog({ kind: 'preview' })}>
+                    <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-4 invites
+                  </Button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {dialog?.kind === 'send' && (
+          <SendOneDialog row={dialog.row} api={api} onClose={() => setDialog(null)}
+            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); void load(); }} />
+        )}
+        {dialog?.kind === 'search' && (
+          <SearchDialog row={dialog.row} api={api} onClose={() => setDialog(null)}
+            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); void load(); }} />
+        )}
+        {dialog?.kind === 'preview' && tracker && (
+          <PreviewDialog ids={selectedW4.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
+            formYear={tracker.w4_form_year} onClose={() => setDialog(null)}
+            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); void load(); }} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canPrintCodes, selected, onToggle, onSend, onSearch }: {
+  row: FormsTrackerRow; companyId: number; viewOnly: boolean; canSend: boolean; canSearch: boolean; canPrintCodes: boolean;
+  selected: boolean; onToggle: () => void; onSend: () => void; onSearch: () => void;
+}): ReactElement {
+  const selectable = canSend && row.form === 'w4' && !row.send_block;
+  const due = row.due_on ? ` ${formatDate(row.due_on)}` : '';
+  const formLabel = row.form === 'w4' ? 'W-4' : 'W-9';
+  return (
+    <li className="flex gap-3 px-4 py-3.5" data-testid="forms-row">
+      {canSend && (
+        <div className="pt-0.5">
+          <input
+            type="checkbox"
+            className="h-5 w-5 rounded border-neutral-300"
+            aria-label={`Select ${row.name} for a W-4 invite`}
+            checked={selected && selectable}
+            disabled={!selectable}
+            title={row.form === 'w4' ? row.send_block ?? undefined : 'W-9 requests are sent from the employee page'}
+            onChange={onToggle}
+          />
+        </div>
+      )}
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {viewOnly ? <span className="font-semibold text-neutral-900">{row.name}</span> : (
+            <Link className="font-semibold text-neutral-900 underline-offset-2 hover:underline" to={employeePath(companyId, row.employee_id)}>{row.name}</Link>
+          )}
+          <span className="text-xs font-medium uppercase tracking-wide text-neutral-500">{formLabel}</span>
+          <Badge variant={statusVariant(row)} wrap>{row.status_label}{due}</Badge>
+          {row.never_received && <Badge variant="danger" wrap>No W-4 ever received</Badge>}
+          {row.redo_needed && !DONE.has(row.status) && <Badge variant="outline" wrap>Needs new form</Badge>}
+          {row.redo_needed && DONE.has(row.status) && <Badge variant="outline" wrap>New form requested</Badge>}
+        </div>
+        {!viewOnly && (
+          <div className="space-y-0.5 text-sm text-neutral-700">
+            {row.request_line && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
+            {row.search && <p className="text-neutral-600">Searched, not found {formatDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
+            {row.next_action && <p className="text-neutral-600">{row.next_action}</p>}
+            {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
+            {row.form === 'w4' && row.send_block && <p className="text-amber-800">{row.send_block}</p>}
+          </div>
+        )}
+        {!viewOnly && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {canSend && row.form === 'w4' && !row.send_block && !DONE.has(row.status) && (
+              <Button size="sm" variant="secondary" onClick={onSend}>{row.open_request_on ? 'Send again' : 'Send W-4 invite'}</Button>
+            )}
+            {canSearch && SEARCHABLE[row.form].has(row.status) && (
+              <Button size="sm" variant="outline" onClick={onSearch}>Searched, not found</Button>
+            )}
+            {!DONE.has(row.status) && row.status !== 'ready_to_review' && (
+              <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
+                to={employeePath(companyId, row.employee_id, 'documents')}>Upload paper</Link>
+            )}
+            {row.no_email && row.form === 'w4' && (
+              <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
+                to={employeePath(companyId, row.employee_id)}>{canPrintCodes ? 'Sign in person or print a code' : 'Sign in person or add email'}</Link>
+            )}
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function RedoSetting({ tracker, canChange, api, onChanged, onError }: {
+  tracker: FormsTracker; canChange: boolean; api: ReturnType<typeof onboardingFormsApi>;
+  onChanged: (text: string) => void; onError: (text: string) => void;
+}): ReactElement {
+  const [saving, setSaving] = useState(false);
+  const on = tracker.setting.redo_all;
+  async function change() {
+    setSaving(true);
+    try {
+      await api.updateSetting(!on);
+      onChanged(on ? 'No longer asking everyone for a new form.' : 'Asking everyone for a new form. They are selected below.');
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not change this setting.');
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Card>
+      <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-1">
+          <p className="font-semibold text-neutral-900">Ask everyone for a new form {on ? <Badge variant="info">On</Badge> : <Badge>Off</Badge>}</p>
+          <p className="text-sm text-neutral-700">
+            Selects every worker who hasn't completed a form{on && tracker.setting.redo_all_since ? ` since ${formatDate(tracker.setting.redo_all_since)}` : ''}.
+            Employees are asked for a new {tracker.w4_form_year ? `${tracker.w4_form_year} ` : ''}Form W-4. If they don't complete one,
+            their current withholding stays the same. Contractors must give you a W-9.
+          </p>
+        </div>
+        {canChange && (
+          <Button variant={on ? 'outline' : 'secondary'} size="sm" disabled={saving} onClick={() => { void change(); }}>
+            {on ? 'Turn off' : 'Turn on'}
+          </Button>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function BatchCard({ batch, canCancel, api, onChanged, onError }: {
+  batch: FormsBatch; canCancel: boolean; api: ReturnType<typeof onboardingFormsApi>; onChanged: () => void; onError: (text: string) => void;
+}): ReactElement {
+  const [cancelling, setCancelling] = useState(false);
+  const { counts } = batch;
+  const problems = batch.results.filter((result) => ['failed', 'skipped'].includes(result.status));
+  async function cancel() {
+    setCancelling(true);
+    try {
+      await api.cancelBatch(batch.id);
+      onChanged();
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not cancel this batch.');
+    } finally {
+      setCancelling(false);
+    }
+  }
+  const title = batch.status === 'running' ? 'Sending W-4 invites' : batch.status === 'cancelled' ? 'W-4 invites cancelled' : 'W-4 invites sent';
+  return (
+    <Card>
+      <CardContent className="space-y-2 py-4" aria-live="polite">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-semibold text-neutral-900">{title}</p>
+          {canCancel && batch.status === 'running' && (
+            <Button size="sm" variant="outline" disabled={cancelling} onClick={() => { void cancel(); }}>Cancel batch</Button>
+          )}
+        </div>
+        <p className="text-sm text-neutral-700">
+          {counts.sent} of {counts.selected} sent{counts.queued ? `, ${counts.queued} waiting` : ''}
+          {counts.skipped + counts.failed ? `, ${counts.skipped + counts.failed} not sent` : ''}
+          {counts.revoked ? `, ${counts.revoked} revoked` : ''}. {counts.excluded} left out. Started by {batch.started_by}.
+        </p>
+        {(problems.length > 0 || batch.excluded.length > 0) && (
+          <details className="text-sm text-neutral-700">
+            <summary className="cursor-pointer font-medium">Who wasn't sent an invite</summary>
+            <ul className="mt-2 space-y-1">
+              {[...problems.map((row) => ({ id: row.employee_id, name: row.name, reason: row.message ?? row.status })),
+                ...batch.excluded.map((row) => ({ id: row.employee_id, name: row.name, reason: row.reason }))].map((row) => (
+                <li key={row.id}><span className="font-medium">{row.name}</span>: {row.reason}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function SendOneDialog({ row, api, onClose, onDone }: {
+  row: FormsTrackerRow; api: ReturnType<typeof onboardingFormsApi>; onClose: () => void; onDone: (text: string) => void;
+}): ReactElement {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function send() {
+    setSending(true);
+    setError(null);
+    try {
+      const { data } = await api.sendW4Invite(row.employee_id);
+      onDone(data.status === 'sent' ? `W-4 invite sent to ${row.name}.` : `W-4 invite for ${row.name} wasn't emailed (${data.email_status}).`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not send this invite.');
+      setSending(false);
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Send W-4 invite to {row.name}?</DialogTitle>
+          <DialogDescription>
+            It goes to the email on file, {row.masked_email}. After they sign up, the app opens their W-4.
+            {row.open_request_on ? ' Their earlier link stops working.' : ''}
+          </DialogDescription>
+        </DialogHeader>
+        <p className="text-sm text-neutral-700">Wording: {WORDING[row.wording ?? 'optional_update']}.
+          {row.wording !== 'please_complete' ? ' The email says their current withholding stays the same if they don\'t complete a new one.' : ''}</p>
+        {error && <Alert tone="error">{error}</Alert>}
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button disabled={sending} onClick={() => { void send(); }}>{sending ? 'Sending…' : 'Send invite'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SearchDialog({ row, api, onClose, onDone }: {
+  row: FormsTrackerRow; api: ReturnType<typeof onboardingFormsApi>; onClose: () => void; onDone: (text: string) => void;
+}): ReactElement {
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const form = row.form === 'w4' ? 'W-4' : 'W-9';
+  async function save() {
+    if (!reason.trim()) {
+      setError('Say where you looked.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await api.recordSearch(row.employee_id, row.form, reason.trim());
+      onDone(`Recorded: ${row.name}'s paper ${form} wasn't found.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not save this.');
+      setSaving(false);
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Searched, not found: {row.name}</DialogTitle>
+          <DialogDescription>
+            Record that you looked for the signed paper {form} and didn't find it. Their withholding doesn't change.
+            {row.form === 'w4' ? ' Cornerstone staff decide case by case what happens next.' : ''}
+          </DialogDescription>
+        </DialogHeader>
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium text-neutral-800">Where did you look?</span>
+          <textarea className="min-h-24 w-full rounded-lg border border-neutral-300 p-2" maxLength={500} value={reason}
+            onChange={(event) => setReason(event.target.value)} placeholder="For example: the office files and the prior payroll company's box" />
+        </label>
+        <p className="text-xs text-neutral-500">Don't include a Social Security number or other taxpayer ID.</p>
+        {error && <Alert tone="error">{error}</Alert>}
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button disabled={saving} onClick={() => { void save(); }}>{saving ? 'Saving…' : 'Record'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onStarted }: {
+  ids: number[]; api: ReturnType<typeof onboardingFormsApi>; companyId: number; audience: FormsAudience; formYear: number | null;
+  onClose: () => void; onStarted: (text: string) => void;
+}): ReactElement {
+  const [preview, setPreview] = useState<FormsBatchPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const requestKey = useRef(newRequestKey());
+  const sendWithStepUp = useOptionalStepUpRequest(
+    (token: string, body: { employee_ids: number[]; request_key: string }) => sendStartFormsBatch(token, companyId, audience, body),
+    { notifyMfaRequired: false },
+  );
+
+  useEffect(() => {
+    let current = true;
+    api.preview(ids).then(({ data }) => { if (current) setPreview(data); }, (caught: unknown) => {
+      if (current) setError(caught instanceof Error ? caught.message : 'Could not prepare the preview.');
+    });
+    return () => { current = false; };
+  }, [api, ids]);
+
+  async function send() {
+    if (!preview) return;
+    setSending(true);
+    setError(null);
+    try {
+      const response = await sendWithStepUp({ employee_ids: preview.recipients.map((row) => row.employee_id), request_key: requestKey.current });
+      const body: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        setError(stepUpErrorMessage(body, 'Could not start the invites.'));
+        setSending(false);
+        return;
+      }
+      onStarted(`Sending ${preview.recipients.length} W-4 invites. This page updates as they go out.`);
+    } catch (caught) {
+      setError(isReverificationCancelledError(caught) ? 'Sign-in check cancelled. Nothing was sent.'
+        : caught instanceof ApiError || caught instanceof Error ? caught.message : 'Could not start the invites.');
+      setSending(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !sending) onClose(); }}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Review W-4 invites</DialogTitle>
+          <DialogDescription>
+            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4 after sign-up.
+            You'll confirm it's you before they go out.
+          </DialogDescription>
+        </DialogHeader>
+        {!preview && !error && <p className="text-sm text-neutral-600" role="status">Checking who can get an invite…</p>}
+        {preview && (
+          <div className="space-y-4 text-sm">
+            <section>
+              <h3 className="font-semibold text-neutral-900">Will be sent ({preview.recipients.length})</h3>
+              {preview.recipients.length === 0 ? <p className="text-neutral-600">Nobody in this selection can get an invite now.</p> : (
+                <ul className="mt-1 divide-y divide-neutral-100">
+                  {preview.recipients.map((row) => (
+                    <li key={row.employee_id} className="flex flex-wrap justify-between gap-2 py-1.5">
+                      <span className="font-medium">{row.name}</span>
+                      <span className="text-neutral-600">{row.masked_email} · {WORDING[row.wording ?? 'optional_update']}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+            {preview.excluded.length > 0 && (
+              <section>
+                <h3 className="font-semibold text-neutral-900">Left out ({preview.excluded.length})</h3>
+                <ul className="mt-1 divide-y divide-neutral-100">
+                  {preview.excluded.map((row) => (
+                    <li key={row.employee_id} className="flex flex-wrap justify-between gap-2 py-1.5">
+                      <span className="font-medium">{row.name}</span><span className="text-neutral-600">{row.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            <p className="text-neutral-600">
+              {preview.daily_remaining} more invites can go out today. Approving the W-4s that come back stays with Cornerstone staff.
+            </p>
+          </div>
+        )}
+        {error && <Alert tone="error">{error}</Alert>}
+        <DialogFooter>
+          <Button variant="ghost" disabled={sending} onClick={onClose}>Cancel</Button>
+          <Button disabled={!preview || preview.recipients.length === 0 || sending} onClick={() => { void send(); }}>
+            {sending ? 'Starting…' : `Send ${preview?.recipients.length ?? ''} invites`}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

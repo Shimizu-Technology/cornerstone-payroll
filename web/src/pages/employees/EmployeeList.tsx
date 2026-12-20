@@ -44,7 +44,7 @@ import { EmployeeReadinessBadge } from './EmployeeReadinessCard';
 import { useAuth } from '@/contexts/AuthContext';
 import { canWriteClientEmployeeProfile, canWriteCompany } from '@/lib/company-write-access';
 import { useCompany } from '@/contexts/CompanyContext';
-import { currentAppPath, employeeContactDetailsPath, employeePath, newEmployeePath, w4ExemptRenewalsPath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
+import { currentAppPath, employeeContactDetailsPath, employeePath, formsTrackerPath, newEmployeePath, w4ExemptRenewalsPath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
 import { EmployeeIntakeSettingsPanel } from '@/components/employees/EmployeeIntakeSettingsPanel';
 import { EmployeeBulkImportModal } from '@/components/employees/EmployeeBulkImportModal';
 import { AddW9ContractorDialog } from '@/components/employees/AddW9ContractorDialog';
@@ -371,6 +371,12 @@ export function EmployeeList() {
                 </Badge>
               )}
             </Button>
+            {(isClient || hasCapability?.('payroll_operations')) && (
+              <Button variant="outline" onClick={() => navigate(formsTrackerPath(companyId))}>
+                <FileCheck2 className="mr-2 h-4 w-4" />
+                W-4 and W-9 tracker
+              </Button>
+            )}
             {!isClient && hasCapability?.('payroll_operations') && activeCompany?.w4_digital_enabled === true && (
               <Button variant="outline" onClick={() => navigate(w4ReviewsPath(companyId))}>
                 <FileCheck2 className="mr-2 h-4 w-4" />

@@ -24,8 +24,10 @@ module EmployeeLinks
       new(...).call
     end
 
+    # form_request: as for Invite, an OnboardingForms::W4Request.
     def initialize(link:, actor:, delivery: nil, confirm_same_person_email: false, request: nil,
-      clerk: ClerkInvitationService.new)
+      clerk: ClerkInvitationService.new, form_request: nil)
+      @form_request = form_request
       @link = link
       @actor = actor
       @delivery = (delivery.presence || link.invite_delivery || "email").to_s
@@ -73,12 +75,14 @@ module EmployeeLinks
         retire_pending_sign_up!(pending) if pending
         path = EmployeeLinks.invite_path(@link.claim_user)
         EmployeeLinks.audit!(@link, audit_action, user: @actor, request: @request,
-          metadata: audit_metadata(closed).merge(delivery: @delivery, path: path, expires_at: @link.invite_expires_at.iso8601))
+          metadata: audit_metadata(closed).merge(delivery: @delivery, path: path, expires_at: @link.invite_expires_at.iso8601)
+            .merge(@form_request ? { form_request: @form_request.audit_value } : {}))
         Invite::Result.new(link: @link, token: credentials.token, code: credentials.code, path: path, email_status: nil)
       end
       return result unless @delivery == "email"
 
-      result.with(email_status: InviteEmail.deliver(link: result.link, token: result.token, path: result.path))
+      result.with(email_status: InviteEmail.deliver(link: result.link, token: result.token, path: result.path,
+        **(@form_request ? { form_request: @form_request } : {})))
     rescue Invite::EarlierLoginRefused => error
       error.record_audit!
       raise

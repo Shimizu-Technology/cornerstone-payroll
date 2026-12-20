@@ -24,10 +24,35 @@ function storage(): Storage | null {
   }
 }
 
+// Where the app opens once sign-up finishes, when the invite asked for a form
+// (#token=…&next=w4, EmployeeLinks::AppUrl). Only known pages: never a path
+// from the link itself. Kept in this tab with the token, and cleared once the
+// page opens (arrivedAt).
+const AFTER_SIGN_UP_KEY = 'employee-after-sign-up';
+const AFTER_SIGN_UP_PAGES: Record<string, string> = { w4: '/taxes/withholding/form' };
+
+/** The page to open after sign-up (the W-4 for a W-4 invite), else Home. Doesn't clear it. */
+export function afterSignUpPath(): string {
+  try {
+    const page = storage()?.getItem(AFTER_SIGN_UP_KEY);
+    return (page && AFTER_SIGN_UP_PAGES[page]) || '/';
+  } catch {
+    return '/';
+  }
+}
+
 /** Reads #token from the address, keeps it for this tab, and takes it out of the address bar. */
 export function takeInviteToken(location: { hash: string }): void {
-  const token = new URLSearchParams(location.hash.replace(/^#/, '')).get('token');
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const token = params.get('token');
   if (token === null) return;
+  const next = params.get('next');
+  try {
+    if (next && Object.hasOwn(AFTER_SIGN_UP_PAGES, next)) storage()?.setItem(AFTER_SIGN_UP_KEY, next);
+    else storage()?.removeItem(AFTER_SIGN_UP_KEY);
+  } catch {
+    // Storage blocked: sign-up still finishes on Home.
+  }
   if (TOKEN.test(token)) {
     inviteToken = token;
     try {
@@ -104,6 +129,8 @@ export function forgetSignInReturn(): void {
 /** Clears the kept return path once the signed-in app has reached it. */
 export function arrivedAt(path: string): void {
   try {
+    const after = storage()?.getItem(AFTER_SIGN_UP_KEY);
+    if (after && AFTER_SIGN_UP_PAGES[after] === path) storage()?.removeItem(AFTER_SIGN_UP_KEY);
     // Normalised like AppRoutes' path: no query or hash, no trailing slash, "/" kept.
     const saved = storage()?.getItem(RETURN_KEY)?.split(/[?#]/)[0].replace(/\/+$/, '') || '/';
     if (storage()?.getItem(RETURN_KEY) && saved === path) storage()?.removeItem(RETURN_KEY);

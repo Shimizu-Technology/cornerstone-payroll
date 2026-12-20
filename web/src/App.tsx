@@ -71,6 +71,7 @@ const StaffEmployeeContactDetails = lazyPage(() => import('@/pages/employees/Sta
 const W4ReviewsPage = lazyPage(() => import('@/pages/employees/W4ReviewsPage').then((module) => ({ default: module.W4ReviewsPage })));
 const W9ReviewsPage = lazyPage(() => import('@/pages/employees/W9ReviewsPage').then((module) => ({ default: module.W9ReviewsPage })));
 const ClientW4ExemptRenewalsPage = lazyPage(() => import('@/pages/employees/W4ExemptRenewalsPage').then(module => ({ default: module.ClientW4ExemptRenewalsPage })));
+const FormsTrackerPage = lazyPage(() => import('@/pages/employees/FormsTrackerPage').then((module) => ({ default: module.FormsTrackerPage })));
 const W4ExemptRenewalsPage = lazyPage(() => import('@/pages/employees/W4ExemptRenewalsPage').then((module) => ({ default: module.W4ExemptRenewalsPage })));
 const EmployeeForm = lazyPage(() => import('@/pages/employees/EmployeeForm').then((module) => ({ default: module.EmployeeForm })));
 const EmployeeWorkspace = lazyPage(() => import('@/pages/employees/EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspace })));
@@ -532,6 +533,7 @@ function AppRoutes() {
           <Route path="employees/w4-reviews/:reviewId?" element={<FormReviewRoute page={W4ReviewsPage} />} />
           <Route path="employees/w9-reviews/:reviewId?" element={<FormReviewRoute page={W9ReviewsPage} />} />
           <Route path="employees/w4-exempt-renewals" element={<W4ExemptRenewalsRoute />} />
+          <Route path="employees/forms" element={<FormsTrackerPage />} />
           <Route path="employees/new" element={<EmployeeForm />} />
           <Route path="employees/:id/edit" element={<EmployeeForm />} />
           <Route path="employees/:id/:tab?" element={isClient ? <ClientEmployeeOverview /> : <EmployeeWorkspace />} />
