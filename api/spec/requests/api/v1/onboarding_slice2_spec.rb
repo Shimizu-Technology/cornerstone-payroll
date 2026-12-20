@@ -149,6 +149,21 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       expect(response.parsed_body.dig("data", "engage")).to be(false)
     end
 
+    it "refuses a paper W-9 once intake is closed" do
+      employee = slice2_intake!(company, manager)
+      in_company { W9IntakeContractors::Close.call!(company: company, actor: manager, employee: employee) }
+      get "/api/v1/client/employees/#{employee.id}/w9", headers: headers(manager)
+      expect(response.parsed_body.dig("data", "can_upload_paper")).to be(false)
+
+      expect_any_instance_of(R2StorageService).not_to receive(:upload_immutable_private)
+      post "/api/v1/client/employees/#{employee.id}/w9/paper_upload",
+        params: { file: synthetic_pdf_upload, received_on: PayrollBusinessClock.today.iso8601, legibility_confirmed: true },
+        headers: headers(manager)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("w9_intake_closed")
+      expect(in_company { EmployeeSignedFormUpload.where(employee_id: employee.id).count }).to eq(0)
+    end
+
     it "lists and cancels the open W-9 request" do
       employee = slice2_intake!(company, manager)
       in_company do

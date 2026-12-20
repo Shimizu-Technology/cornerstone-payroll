@@ -67,7 +67,7 @@ module EmployeeW9Actions
         paper_uploads_enabled: uploads_enabled,
         can_invite: !read_only && ceremony.usable_for_company?(current_company) && blocked_invite.nil?,
         ceremony_gate_blocked: !ceremony.usable_for_company?(current_company),
-        can_upload_paper: !read_only && uploads_enabled,
+        can_upload_paper: !read_only && uploads_enabled && !@contractor.w9_intake_closed?,
         can_download_paper: can_download_paper_scan?,
         paper_retention_notice: SignedFormUploadActions::PAPER_RETENTION_NOTICE,
         invites: invites.map { |invite| serialize_invite(invite) },
