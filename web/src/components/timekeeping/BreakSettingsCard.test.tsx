@@ -123,6 +123,31 @@ describe('Break settings', () => {
     expect(await screen.findByText('Break types saved.')).toBeTruthy();
   });
 
+  it('drops the built-in key when an unsaved built-in changes paid or unpaid, even if changed back', async () => {
+    const saveBreakTypes = vi.fn().mockResolvedValue(undefined);
+    render(<BreakSettingsCard audience="client" value={lunchOnly} save={vi.fn()} saveBreakTypes={saveBreakTypes} reload={vi.fn()} />);
+    fireEvent.click(screen.getByText('Customize break types'));
+    const form = screen.getByRole('form', { name: 'Your own break types' });
+    const kind = within(form).getAllByLabelText('Paid or unpaid')[0];
+    fireEvent.change(kind, { target: { value: 'paid_rest' } });
+    fireEvent.change(within(form).getAllByLabelText('Length (min)')[0], { target: { value: '15' } });
+    fireEvent.click(within(form).getByText('Save break types').closest('button')!);
+    expect(saveBreakTypes).toHaveBeenLastCalledWith([
+      { name: 'Lunch', kind: 'paid_rest', expected_minutes: 15, minimum_unpaid_minutes: null },
+    ], 7);
+    expect(await screen.findByText('Break types saved.')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Customize break types'));
+    const again = screen.getByRole('form', { name: 'Your own break types' });
+    const select = within(again).getAllByLabelText('Paid or unpaid')[0];
+    fireEvent.change(select, { target: { value: 'paid_rest' } });
+    fireEvent.change(select, { target: { value: 'unpaid_meal' } });
+    fireEvent.click(within(again).getByText('Save break types').closest('button')!);
+    expect(saveBreakTypes).toHaveBeenLastCalledWith([
+      { name: 'Lunch', kind: 'unpaid_meal', expected_minutes: 30, minimum_unpaid_minutes: 30 },
+    ], 7);
+  });
+
   it('blocks duplicate names and locks paid or unpaid once a type is saved', () => {
     const custom: BreakPolicy = {
       ...lunchOnly,

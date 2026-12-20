@@ -1297,13 +1297,18 @@ module Timekeeping
       expected_revision_token:,
       corrected_paid_break_seconds: nil, corrected_unpaid_break_seconds: nil,
       unpaid_meal_intervals: nil, worked_meal_break_ids: nil, export_acknowledged: false, locked_period_override: false,
-      correction_kind: nil
+      correction_kind: nil, lunch_paid_break_id: nil
     )
       key = normalize_action_key!(action_key)
       acknowledged = parse_override_acknowledgement!(locked_period_override)
       parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
-      in_at = parse_required_timestamp!(corrected_clocked_in_at, code: "invalid_clocked_in_at", message: "Supply a valid ISO-8601 corrected_clocked_in_at timestamp.")
-      out_at = parse_required_timestamp!(corrected_clocked_out_at, code: "invalid_clocked_out_at", message: "Supply a valid ISO-8601 corrected_clocked_out_at timestamp.")
+      # mark_lunch_paid! sends no times: they and the worked lunches come from
+      # the locked shift below, after access checks and the replay lookup.
+      lunch_mode = !lunch_paid_break_id.nil?
+      unless lunch_mode
+        in_at = parse_required_timestamp!(corrected_clocked_in_at, code: "invalid_clocked_in_at", message: "Supply a valid ISO-8601 corrected_clocked_in_at timestamp.")
+        out_at = parse_required_timestamp!(corrected_clocked_out_at, code: "invalid_clocked_out_at", message: "Supply a valid ISO-8601 corrected_clocked_out_at timestamp.")
+      end
       normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this shift correction.")
       exp_corr = parse_non_negative_int!(expected_correction_revision, code: "invalid_expected_revision", message: "Supply expected_correction_revision as a non-negative integer.")
       exp_dec = parse_non_negative_int!(expected_decision_number, code: "invalid_expected_revision", message: "Supply expected_decision_number as a non-negative integer.")
@@ -1315,14 +1320,7 @@ module Timekeeping
       # nil means omitted: the latest correction's worked lunches carry forward. [] clears them.
       requested_worked_ids = normalize_worked_meal_break_ids!(worked_meal_break_ids)
 
-      if out_at <= in_at
-        raise ValidationError.new("invalid_shift_interval", "Corrected clock-out must be after corrected clock-in.")
-      end
-
-      elapsed_seconds = TimekeepingShift.rounded_interval_seconds(in_at, out_at)
-      if elapsed_seconds > MAX_CORRECTION_SHIFT_SECONDS
-        raise ValidationError.new("shift_too_long", "Corrected shift duration cannot exceed 24 hours.")
-      end
+      elapsed_seconds = validate_correction_interval!(in_at, out_at) unless lunch_mode
 
       with_locked_review_context(
         company: company,
@@ -1342,7 +1340,13 @@ module Timekeeping
 
         # Fingerprint ONLY stable normalized incoming inputs before reading or
         # computing mutable defaults (break defaults from prior revisions).
-        fingerprint_params = {
+        fingerprint_params = lunch_mode ? {
+          lunch_paid_break_id: lunch_paid_break_id,
+          reason: normalized_reason,
+          expected_correction_revision: exp_corr,
+          expected_decision_number: exp_dec,
+          expected_revision_token: exp_token
+        } : {
           corrected_clocked_in_at: in_at.utc.iso8601(6),
           corrected_clocked_out_at: out_at.utc.iso8601(6),
           corrected_paid_break_seconds: parsed_paid,
@@ -1397,6 +1401,16 @@ module Timekeeping
         end
 
         latest_correction = shift.corrections.where(company_id: locked_company.id).latest_first.first
+        if lunch_mode
+          # The shift's effective times and worked lunches, read under the lock.
+          in_at = latest_correction&.corrected_clocked_in_at || shift.clocked_in_at
+          out_at = latest_correction&.corrected_clocked_out_at || shift.clocked_out_at
+          prior_worked = self.class.worked_meal_break_ids_from(latest_correction)
+          raise ConflictError.new("lunch_already_paid", "This lunch is already marked paid.") if prior_worked.include?(lunch_paid_break_id)
+
+          requested_worked_ids = (prior_worked + [ lunch_paid_break_id ]).sort
+          elapsed_seconds = validate_correction_interval!(in_at, out_at)
+        end
         latest_decision = shift.review_decisions.where(company_id: locked_company.id).latest_first.first
         breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
         punches = shift.punches.not_undone.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
@@ -1689,29 +1703,18 @@ module Timekeeping
       company:, actor:, shift_id:, break_id:, action_key:, expected_correction_revision:, expected_decision_number:,
       expected_revision_token:, reason: nil, export_acknowledged: false, locked_period_override: false
     )
-      parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
       parsed_break_id = parse_required_positive_id(break_id, code: "invalid_break_id", message: "Choose the lunch to mark paid.")
       text = reason.is_a?(String) && reason.strip.present? ? reason.strip : "Worked during lunch, so the lunch is paid."
-      shift = TimekeepingShift.where(company_id: company.id).find_by(id: parsed_shift_id)
-      raise NotFoundError.new("shift_not_found", "Shift not found.") unless shift
-
-      latest = shift.corrections.where(company_id: company.id).latest_first.first
-      in_at = latest&.corrected_clocked_in_at || shift.clocked_in_at
-      out_at = latest&.corrected_clocked_out_at || shift.clocked_out_at
-      raise ConflictError.new("shift_not_completed", "Only completed shifts can receive a manager correction.") unless out_at
-
-      if self.class.worked_meal_break_ids_from(latest).include?(parsed_break_id)
-        raise ConflictError.new("lunch_already_paid", "This lunch is already marked paid.")
-      end
-
-      worked = (self.class.worked_meal_break_ids_from(latest) + [ parsed_break_id ]).sort
+      # Everything about the shift is read inside correct_shift!'s locked
+      # review context, after access checks and the action_key replay lookup,
+      # so a retry replays and an out-of-scope reviewer learns nothing.
       correct_shift!(
-        company: company, actor: actor, shift_id: parsed_shift_id, action_key: action_key,
-        corrected_clocked_in_at: in_at.utc.iso8601(6), corrected_clocked_out_at: out_at.utc.iso8601(6),
+        company: company, actor: actor, shift_id: shift_id, action_key: action_key,
+        corrected_clocked_in_at: nil, corrected_clocked_out_at: nil,
         reason: text, expected_correction_revision: expected_correction_revision,
         expected_decision_number: expected_decision_number, expected_revision_token: expected_revision_token,
-        worked_meal_break_ids: worked, export_acknowledged: export_acknowledged,
-        locked_period_override: locked_period_override, correction_kind: "lunch_paid_worked"
+        export_acknowledged: export_acknowledged, locked_period_override: locked_period_override,
+        correction_kind: "lunch_paid_worked", lunch_paid_break_id: parsed_break_id
       )
     end
 
@@ -1928,6 +1931,20 @@ module Timekeeping
     end
 
     private
+
+    # Returns the rounded elapsed seconds of a valid corrected interval.
+    def validate_correction_interval!(in_at, out_at)
+      if out_at <= in_at
+        raise ValidationError.new("invalid_shift_interval", "Corrected clock-out must be after corrected clock-in.")
+      end
+
+      elapsed_seconds = TimekeepingShift.rounded_interval_seconds(in_at, out_at)
+      if elapsed_seconds > MAX_CORRECTION_SHIFT_SECONDS
+        raise ValidationError.new("shift_too_long", "Corrected shift duration cannot exceed 24 hours.")
+      end
+
+      elapsed_seconds
+    end
 
     # The company's workweek rows and the batch workers' work profiles, read
     # once, so the per-shift policy facts do no queries of their own.

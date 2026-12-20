@@ -138,20 +138,28 @@ module Timekeeping
         existing = TimekeepingBreakType.where(company_id: locked_company.id).lock("FOR UPDATE").index_by(&:id)
         now = Time.current
 
-        kept_ids = []
-        items.each_with_index do |item, index|
-          type = if item["id"]
-            existing[item["id"]] || raise(Error.new("break_type_not_found", "That break type wasn't found. Reload and try again.",
-              status: :not_found))
-          else
-            TimekeepingBreakType.new(company: locked_company, created_by_user: acting, built_in_key: item["built_in_key"])
-          end
-          raise Error.new("break_type_archived", "#{type.name} was archived. Add it again as a new break.") if type.persisted? && !type.active?
-          if type.persisted? && type.kind != item["kind"]
-            raise Error.new("break_type_kind_locked",
-              "#{type.name} can't switch between paid and unpaid. Archive it and add a new break instead.")
-          end
+        # Every id the list names is checked before anything is written.
+        plans = items.map { |item| [ item, item["id"] && kept_type!(existing, item) ] }
+        kept_ids = plans.filter_map { |_item, type| type&.id }
 
+        # Archive what was left out first, so a removed "Lunch" (or built-in)
+        # frees its name and built-in slot for a new one in the same save.
+        existing.each_value do |type|
+          next if kept_ids.include?(type.id) || !type.active?
+
+          type.update!(status: "archived", archived_at: now, archived_by_user: acting, updated_by_user: acting)
+        end
+
+        # Kept types that change name step aside first, so two of them can
+        # swap names and a new type can take a renamed one's old name.
+        plans.each do |item, type|
+          next unless type && type.name.strip.downcase != item["name"].downcase
+
+          type.update_columns(name: "renaming-#{type.id}-#{SecureRandom.hex(6)}")
+        end
+
+        plans.each_with_index do |(item, kept), index|
+          type = kept || TimekeepingBreakType.new(company: locked_company, created_by_user: acting, built_in_key: item["built_in_key"])
           type.assign_attributes(
             name: item["name"], kind: item["kind"], paid: item["kind"] != "unpaid_meal",
             expected_minutes: item["expected_minutes"], minimum_unpaid_minutes: item["minimum_unpaid_minutes"],
@@ -159,13 +167,6 @@ module Timekeeping
           )
           check_thresholds!(type, policy)
           save_type!(type)
-          kept_ids << type.id
-        end
-
-        existing.each_value do |type|
-          next if kept_ids.include?(type.id) || !type.active?
-
-          type.update!(status: "archived", archived_at: now, archived_by_user: acting, updated_by_user: acting)
         end
 
         kinds = TimekeepingBreakType.where(company_id: locked_company.id).active.distinct.pluck(:kind)
@@ -191,6 +192,19 @@ module Timekeeping
       PolicySettings.break_settings(company)
     end
 
+    # The existing, active, same-kind type an item names.
+    def kept_type!(existing, item)
+      type = existing[item["id"]]
+      raise Error.new("break_type_not_found", "That break type wasn't found. Reload and try again.", status: :not_found) unless type
+      raise Error.new("break_type_archived", "#{type.name} was archived. Add it again as a new break.") unless type.active?
+      if type.kind != item["kind"]
+        raise Error.new("break_type_kind_locked",
+          "#{type.name} can't switch between paid and unpaid. Archive it and add a new break instead.")
+      end
+
+      type
+    end
+
     # The legacy break_types list (kiosk settings, policy break_types) for a
     # company with its own types: archive the kinds removed, add a built-in
     # type for a kind added. Called inside the caller's locked transaction.
@@ -204,17 +218,29 @@ module Timekeeping
 
         row.update!(status: "archived", archived_at: now, archived_by_user: actor, updated_by_user: actor)
       end
-      active_kinds = rows.select(&:active?).map(&:kind)
-      next_order = (rows.map(&:sort_order).max || 0) + 1
+      active = rows.select(&:active?)
+      active_kinds = active.map(&:kind)
+      taken = active.map { |row| row.name.strip.downcase }
+      next_order = ((active.map(&:sort_order).max || -1) + 1).clamp(0, 1000)
       (kinds - active_kinds).each do |kind|
         option = built_in_options([ kind ], policy).first
+        name = available_name(option.name, taken)
+        taken << name.downcase
         save_type!(TimekeepingBreakType.new(
-          company: company, built_in_key: nil, name: option.name, kind: kind, paid: option.paid,
+          company: company, built_in_key: nil, name: name, kind: kind, paid: option.paid,
           expected_minutes: option.expected_minutes, minimum_unpaid_minutes: option.minimum_unpaid_minutes,
           sort_order: next_order, created_by_user: actor, updated_by_user: actor
         ))
-        next_order += 1
+        next_order = (next_order + 1).clamp(0, 1000)
       end
+    end
+
+    # The built-in name, or "Lunch 2", "Lunch 3"... when an active type of
+    # another kind already uses it.
+    def available_name(base, taken)
+      return base unless taken.include?(base.downcase)
+
+      (2..).lazy.map { |n| "#{base} #{n}" }.find { |name| !taken.include?(name.downcase) }
     end
 
     def check_thresholds!(type, policy)

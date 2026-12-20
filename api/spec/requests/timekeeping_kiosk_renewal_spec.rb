@@ -184,6 +184,15 @@ RSpec.describe "Kiosk renewal", type: :request do
     end
   end
 
+  it "answers a break-type sync refusal with a 422, not a server error" do
+    allow(Timekeeping::BreakTypes).to receive(:sync_kinds!)
+      .and_raise(Timekeeping::BreakTypes::Error.new("duplicate_break_type", "Each break needs its own name."))
+    update_settings!(break_types: %w[paid_rest unpaid_meal])
+    expect(response).to have_http_status(:unprocessable_entity), response.body
+    expect(response.parsed_body).to include("code" => "duplicate_break_type")
+    in_company { expect(TimekeepingKioskSetting.find_by(company_id: company.id)&.break_types).not_to eq(%w[paid_rest unpaid_meal]) }
+  end
+
   describe "POST renew" do
     it "extends 30d/90d/180d setups up to the 1-year token-rotation ceiling, clears reminders, audits, and refuses past 1 year" do
       expect(device_row.expires_at).to eq(paired_at + 90.days)

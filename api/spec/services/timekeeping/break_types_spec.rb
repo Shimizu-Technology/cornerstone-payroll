@@ -101,6 +101,71 @@ RSpec.describe Timekeeping::BreakTypes do
     end
   end
 
+  describe "replacing types in one save" do
+    def active_rows
+      in_company { TimekeepingBreakType.where(company_id: company.id).active.ordered.map { |row| row.slice(:name, :kind, :built_in_key).values } }
+    end
+
+    def row(name)
+      in_company { TimekeepingBreakType.where(company_id: company.id).active.find_by!(name: name) }
+    end
+
+    it "removes a paid 'Lunch' and adds an unpaid 'Lunch' in the same save" do
+      save([ { name: "Lunch", kind: "on_duty_meal", expected_minutes: 30, minimum_unpaid_minutes: nil } ], 1)
+      old = row("Lunch")
+
+      save([ { name: "Lunch", kind: "unpaid_meal", expected_minutes: 30, minimum_unpaid_minutes: 30 } ], 2)
+      expect(active_rows).to eq([ [ "Lunch", "unpaid_meal", nil ] ])
+      in_company { expect(old.reload.status).to eq("archived") }
+    end
+
+    it "replaces an active built-in type with a new one in the same save" do
+      save([ { id: "built_in:unpaid_meal", built_in_key: "unpaid_meal", name: "Lunch", kind: "unpaid_meal", expected_minutes: 30,
+               minimum_unpaid_minutes: 30 } ], 1)
+      old = row("Lunch")
+
+      save([ { built_in_key: "unpaid_meal", name: "Meal", kind: "unpaid_meal", expected_minutes: 45, minimum_unpaid_minutes: 45 } ], 2)
+      expect(active_rows).to eq([ [ "Meal", "unpaid_meal", "unpaid_meal" ] ])
+      in_company { expect(old.reload.status).to eq("archived") }
+    end
+
+    it "swaps the names of two kept types" do
+      save([ { name: "Coffee", kind: "paid_rest", expected_minutes: 10, minimum_unpaid_minutes: nil },
+             { name: "Stretch", kind: "paid_rest", expected_minutes: 5, minimum_unpaid_minutes: nil } ], 1)
+      coffee = row("Coffee")
+      stretch = row("Stretch")
+
+      save([ { id: coffee.id.to_s, name: "Stretch", kind: "paid_rest", expected_minutes: 10, minimum_unpaid_minutes: nil },
+             { id: stretch.id.to_s, name: "Coffee", kind: "paid_rest", expected_minutes: 5, minimum_unpaid_minutes: nil } ], 2)
+      in_company do
+        expect(coffee.reload).to have_attributes(name: "Stretch", status: "active", expected_minutes: 10)
+        expect(stretch.reload).to have_attributes(name: "Coffee", status: "active", expected_minutes: 5)
+      end
+    end
+
+    it "checks every id before writing anything" do
+      save([ { name: "Coffee", kind: "paid_rest", expected_minutes: 10, minimum_unpaid_minutes: nil } ], 1)
+      coffee = row("Coffee")
+
+      expect {
+        save([ { name: "Lunch", kind: "unpaid_meal", expected_minutes: 30, minimum_unpaid_minutes: 30 },
+               { id: coffee.id.to_s, name: "Coffee", kind: "on_duty_meal", expected_minutes: 10, minimum_unpaid_minutes: nil } ], 2)
+      }.to raise_error(Timekeeping::PolicySettings::Error) { |error| expect(error.code).to eq("break_type_kind_locked") }
+      expect(active_rows).to eq([ [ "Coffee", "paid_rest", nil ] ])
+    end
+  end
+
+  it "adds a kind from the legacy list under a free name, ordered after the active types" do
+    save([ { name: "Short break", kind: "unpaid_meal", expected_minutes: 30, minimum_unpaid_minutes: 30 } ], 1)
+    in_company do
+      TimekeepingBreakType.where(company_id: company.id).update_all(sort_order: 1000)
+      Timekeeping::PolicySettings.update_break_settings!(company: company, attributes: { break_types: %w[paid_rest unpaid_meal] },
+        expected_version: 2, authorize: authorize)
+      rest = TimekeepingBreakType.where(company_id: company.id).active.find_by!(kind: "paid_rest")
+      expect(rest).to have_attributes(name: "Short break 2", sort_order: 1000)
+    end
+  end
+
   describe "meal_relief_question on the client break settings" do
     it "lets a client manager turn the question on and off, versioned and audited" do
       result = in_company do

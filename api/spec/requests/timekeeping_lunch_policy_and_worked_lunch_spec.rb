@@ -373,6 +373,56 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
       expect(review_state(shift)["current_review_status"]).to eq("approved")
     end
 
+    it "replays an exact retry of the same action key and refuses the key with a different lunch or reason" do
+      shift, lunch = shift_with_lunch!
+      source = review_state(shift)["source_revision"]
+      expected = { expected_correction_revision: source["correction_revision"], expected_decision_number: source["decision_number"],
+                   expected_revision_token: source["revision_token"] }
+      send_paid = lambda do |**body|
+        at("2026-12-08 09:30") do
+          post "/api/v1/admin/timekeeping_reviews/shifts/#{shift}/lunch_paid",
+            params: { action_key: "paid-retry", break_id: lunch }.merge(expected, body).to_json, headers: staff_headers(reviewer)
+        end
+        response
+      end
+
+      expect(send_paid.call).to have_http_status(:created), response.body
+      first_correction = response.parsed_body.dig("correction", "id")
+      expect(send_paid.call).to have_http_status(:ok), response.body
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(response.parsed_body.dig("correction", "id")).to eq(first_correction)
+      expect(in_company { TimekeepingShiftCorrection.where(shift_id: shift).count }).to eq(1)
+
+      expect(send_paid.call(reason: "Covered the front desk")).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("action_key_conflict")
+      expect(send_paid.call(break_id: lunch.to_i + 1000)).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("action_key_conflict")
+    end
+
+    it "refuses a reviewer outside the worker's review group the same way whatever the shift's state" do
+      paid_shift, paid_lunch = shift_with_lunch!
+      expect(mark_paid!(paid_shift, paid_lunch)).to have_http_status(:created), response.body
+      expect(clock("in", "2026-12-09 08:00")).to have_http_status(:created)
+      open_shift = response.parsed_body.dig("shift", "id")
+      outsider = create(:user, role: :accountant, organization: organization, company: company, name: "Lee Outside",
+        clerk_id: "user_lunch_outsider")
+      CompanyAssignment.create!(user: outsider, company: company)
+
+      refusals = [ [ paid_shift, paid_lunch ], [ open_shift, paid_lunch ], [ 99_999_999, paid_lunch ] ].map do |shift_id, break_id|
+        at("2026-12-09 09:30") do
+          post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/lunch_paid",
+            params: { action_key: "outsider-#{SecureRandom.hex(4)}", break_id: break_id, expected_correction_revision: 0,
+              expected_decision_number: 0, expected_revision_token: "x" * 64 }.to_json,
+            headers: staff_headers(outsider)
+        end
+        [ response.status, response.parsed_body["code"] ]
+      end
+      expect(refusals.uniq.size).to eq(1), refusals.inspect
+      status, code = refusals.first
+      expect(status).to be_in([ 403, 404 ])
+      expect(code).not_to be_in(%w[shift_not_found shift_not_completed lunch_already_paid])
+    end
+
     it "marks a lunch that crosses midnight paid" do
       shift, lunch = shift_with_lunch!(day: "2026-12-07", in_at: "20:00", lunch: %w[23:40 00:25], lunch_end_day: "2026-12-08",
         out_at: "04:00", out_day: "2026-12-08")

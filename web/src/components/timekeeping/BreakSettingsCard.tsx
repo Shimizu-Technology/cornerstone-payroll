@@ -308,7 +308,8 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
     try {
       await save(rows.map((row) => ({
         ...(row.id ? { id: row.id } : {}),
-        ...(row.built_in_key && !row.id ? { built_in_key: row.built_in_key } : {}),
+        // A built-in key only goes back with the kind it names.
+        ...(row.built_in_key && !row.id && row.built_in_key === row.kind ? { built_in_key: row.built_in_key } : {}),
         name: row.name.trim(),
         kind: row.kind,
         expected_minutes: +row.expected,
@@ -347,7 +348,7 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
           const problem = problems[index];
           return (
             <li key={row.key} className="space-y-2 rounded-lg border border-neutral-200 p-3">
-              <div className="grid gap-3 sm:grid-cols-[2fr_1.5fr_1fr_1fr]">
+              <div className="grid items-end gap-3 sm:grid-cols-[1.8fr_1.9fr_1fr_1fr]">
                 <div>
                   <label htmlFor={rowId + '-name'} className="text-sm font-medium">Name</label>
                   <Input id={rowId + '-name'} value={row.name} maxLength={80} onChange={(event) => update(index, { name: event.target.value })} />
@@ -358,7 +359,11 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
                     className="block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm sm:min-h-10"
                     onChange={(event) => {
                       const kind = event.target.value as BreakType;
-                      update(index, { kind, minimum: kind === 'unpaid_meal' ? (row.minimum || '30') : '', expected: kind === 'unpaid_meal' && +row.expected < 30 ? '30' : row.expected });
+                      // A built-in keeps its kind, so a changed kind makes this the company's own break.
+                      update(index, {
+                        kind, built_in_key: null, minimum: kind === 'unpaid_meal' ? (row.minimum || '30') : '',
+                        expected: kind === 'unpaid_meal' && +row.expected < 30 ? '30' : row.expected,
+                      });
                     }}>
                     {(Object.keys(KIND_LABELS) as BreakType[]).map((kind) => <option key={kind} value={kind}>{KIND_LABELS[kind]}</option>)}
                   </select>

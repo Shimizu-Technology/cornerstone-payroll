@@ -46,11 +46,14 @@ module Timekeeping
         return Outcome.new(exception: existing_by_key, replayed: true)
       end
 
-      brk = TimekeepingBreak.where(company_id: company.id, clock_subject_id: subject.id).lock("FOR UPDATE").find_by(id: break_id)
-      raise error_class.new("break_not_found", "That lunch wasn't found.") unless brk
-
-      shift = TimekeepingShift.where(company_id: company.id, clock_subject_id: subject.id).lock("FOR UPDATE").find_by(id: brk.shift_id)
+      # Canonical lock order: the shift, then its break.
+      breaks = TimekeepingBreak.where(company_id: company.id, clock_subject_id: subject.id)
+      shift_id = breaks.where(id: break_id).pick(:shift_id)
+      shift = shift_id && TimekeepingShift.where(company_id: company.id, clock_subject_id: subject.id).lock("FOR UPDATE").find_by(id: shift_id)
       raise error_class.new("break_not_found", "That lunch wasn't found.") unless shift && !shift.undone?
+
+      brk = breaks.where(shift_id: shift.id).lock("FOR UPDATE").find_by(id: break_id)
+      raise error_class.new("break_not_found", "That lunch wasn't found.") unless brk
 
       refusal = refusal_for(brk)
       raise error_class.new(*refusal) if refusal

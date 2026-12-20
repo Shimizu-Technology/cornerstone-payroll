@@ -735,7 +735,11 @@ module Timekeeping
         )
         # A company with its own break types keeps them in step (W-B).
         if break_types
-          BreakTypes.sync_kinds!(company: locked_company, kinds: break_types, actor: actor, policy: PolicySettings.for(locked_company))
+          begin
+            BreakTypes.sync_kinds!(company: locked_company, kinds: break_types, actor: actor, policy: PolicySettings.for(locked_company))
+          rescue BreakTypes::Error => error
+            raise ValidationError.new(error.code, error.message, details: error.details)
+          end
         end
 
         AuditLog.record!(

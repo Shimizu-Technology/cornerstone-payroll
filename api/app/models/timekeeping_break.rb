@@ -6,7 +6,8 @@ class TimekeepingBreak < ApplicationRecord
   STATUSES = %w[active completed undone].freeze
   QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60
 
-  attr_readonly :minimum_unpaid_meal_seconds
+  # Start-time snapshots: what the break was started as never changes.
+  attr_readonly :minimum_unpaid_meal_seconds, :company_break_type_id, :break_type_label
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
