@@ -1,0 +1,529 @@
+# frozen_string_literal: true
+
+module OnboardingForms
+  # The forms tracker (onboarding spec v6 §3): every active W-2 employee's W-4
+  # and every active contractor's W-9, with a status computed on read from the
+  # records payroll already keeps. Nothing here writes, and nothing here
+  # changes withholding.
+  #
+  # W-4 status reads the election in effect today (Employee#w4_election_on,
+  # the rule payroll uses). An imported election is evidence of a W-4, not
+  # the certificate, so it reads "On file elsewhere" until someone finds the
+  # paper or records that they searched and didn't (31.3402(f)(4)-1(a) keeps a
+  # furnished certificate in effect; the app never switches anyone to default
+  # withholding on its own).
+  class Tracker
+    W4_STATUSES = {
+      "signed_in_app" => "Signed in the app",
+      "paper_on_file" => "Paper on file",
+      "keyed_scan_missing" => "Keyed in, scan missing",
+      "on_file_elsewhere" => "On file elsewhere — find or upload the paper",
+      "missing" => "Missing",
+      "missing_no_paper_found" => "Missing — no paper found",
+      "missing_exempt_expired" => "Missing — exempt expired",
+      "exempt_renew" => "Exempt, renew by",
+      "set_by_agency" => "Set by tax agency"
+    }.freeze
+    W9_STATUSES = {
+      "signed_electronically" => "Signed electronically",
+      "paper_w9_on_file" => "Paper W-9 on file",
+      "marked_on_file" => "Marked on file, scan missing",
+      "ready_to_review" => "Ready to review",
+      "applied_for" => "Applied For, due",
+      "out_of_date" => "Out of date",
+      "missing_tin_on_file" => "Missing — TIN on file",
+      "missing_no_tin" => "Missing — no TIN"
+    }.freeze
+    W4_MISSING = %w[missing missing_no_paper_found missing_exempt_expired].freeze
+    W9_MISSING = %w[missing_tin_on_file missing_no_tin out_of_date].freeze
+    IMPORTED_SOURCES = %w[legacy_profile quickbooks_history].freeze
+    # The W-9 TIN types that match the profile's 1099 TIN type (an ITIN files as an SSN).
+    STAFF_LOGIN_BLOCK = "Address belongs to a staff member or manager"
+    PENDING_REVIEW = "Signed, ready to review"
+    RETURNED = "W-4 returned, send again"
+    W9_TIN_TYPES = { "SSN" => %w[ssn itin], "EIN" => %w[ein] }.freeze
+    NEXT_ACTIONS = {
+      "keyed_scan_missing" => "Upload the scan",
+      "on_file_elsewhere" => "Upload the paper, or mark Searched, not found",
+      "missing" => "Send W-4 invite, print a code, sign in person, or upload paper",
+      "missing_no_paper_found" => "Send W-4 invite, print a code, sign in person, or upload paper",
+      "missing_exempt_expired" => "Send W-4 invite. A new W-4 is needed to claim exempt again.",
+      "exempt_renew" => "Send W-4 invite",
+      "set_by_agency" => "No send. A W-4 can only raise withholding.",
+      "marked_on_file" => "Upload the paper W-9",
+      "ready_to_review" => "Review",
+      "applied_for" => "Follow up by the due date",
+      "out_of_date" => "Ask for a new W-9",
+      "missing_tin_on_file" => "Upload a paper W-9",
+      "missing_no_tin" => "Upload a paper W-9. Blocks 1099s."
+    }.freeze
+    # A W-4 send this recent counts as an open request: bulk skips the person.
+    OPEN_REQUEST_FOR = 7.days
+    NEVER_RECEIVED_LABEL = "No W-4 ever received"
+    NEVER_RECEIVED_NOTE = "Staff decide withholding case by case. Nothing changes automatically."
+
+    Row = Data.define(:employee, :form, :status, :status_label, :due_on, :next_action, :request_line, :has_email,
+      :app_state, :no_email_pile, :never_received, :redo_needed, :search, :send_block, :default_selected, :wording,
+      :last_send, :open_request) do
+      def missing?
+        form == "w4" ? W4_MISSING.include?(status) : W9_MISSING.include?(status)
+      end
+    end
+
+    attr_reader :company, :today
+
+    # staff: true for a Cornerstone staff caller, who sees why an address is
+    # blocked. Clients get a generic reason, checked only against logins tied
+    # to this company, so the tracker never says whose login an address is.
+    def initialize(company, today: PayrollBusinessClock.today, staff: false)
+      @company = company
+      @today = today
+      @staff = staff ? true : false
+    end
+
+    def setting
+      @setting ||= OnboardingFormSetting.for(company)
+    end
+
+    def rows
+      @rows ||= w4_rows + w9_rows
+    end
+
+    def row_for(employee_id, form: "w4")
+      rows.find { |row| row.employee.id == employee_id && row.form == form }
+    end
+
+    def app_enabled?
+      @app_enabled ||= EmployeeAccountLink.new(company: company).portal_enabled?
+    end
+
+    private
+
+    def employees
+      @employees ||= company.employees.where(status: "active")
+        .where("termination_date IS NULL OR termination_date > ?", today)
+        .includes(:employee_w4_elections).order(:last_name, :first_name, :id).to_a
+    end
+
+    def w4_rows
+      employees.select(&:w2_employee?).map { |employee| w4_row(employee) }
+    end
+
+    def w9_rows
+      employees.select(&:contractor?).map { |employee| w9_row(employee) }
+    end
+
+    # ---------- W-4 ----------
+
+    def w4_row(employee)
+      election = employee.w4_election_on(today)
+      search = latest_search(employee, "w4")
+      status, due_on = w4_status(employee, election, search)
+      redo_needed = setting.redo_all? && !w4_received_since?(employee, election, setting.redo_all_since)
+      never = W4_MISSING.include?(status) && status != "missing_exempt_expired" && !w4_ever_received?(employee)
+      send = last_send(employee)
+      block = w4_send_block(employee, status)
+      open_since = open_request_on(employee, send)
+      wording = if W4_MISSING.include?(status) then "please_complete"
+      elsif status == "exempt_renew" then "exempt_renewal"
+      elsif redo_needed then "redo_requested"
+      else "optional_update"
+      end
+      Row.new(
+        employee: employee, form: "w4", status: status, status_label: W4_STATUSES.fetch(status), due_on: due_on,
+        next_action: NEXT_ACTIONS[status], request_line: w4_request_line(employee, send), has_email: email?(employee),
+        app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: never,
+        redo_needed: redo_needed, search: search, send_block: block,
+        default_selected: block.nil? && open_since.nil? && (W4_MISSING.include?(status) || status == "exempt_renew" || redo_needed),
+        wording: wording, last_send: send, open_request: open_since
+      )
+    end
+
+    def w4_status(employee, election, search)
+      return [ "missing", nil ] if election.nil? || election.source == "default_withholding"
+      return [ "missing_exempt_expired", nil ] if election.source == "system_exempt_lapse"
+      return [ "set_by_agency", nil ] if EmployeeW4Election::AGENCY_SOURCES.include?(election.source)
+
+      if election.withholding_exempt && election.exempt_tax_year
+        deadline = W4FormEdition.exempt_renewal_deadline_for(election.exempt_tax_year)
+        return [ "exempt_renew", deadline ] if deadline >= today
+
+        # Past the deadline the exemption has ended (26 CFR
+        # 31.3402(f)(4)-1(b)(1)), even before (or, for a year with no
+        # recorded edition, without) W4ExemptLapseService recording the lapse.
+        return [ "missing_exempt_expired", nil ]
+      end
+
+      return [ "signed_in_app", nil ] if election.source == "employee_esigned"
+
+      scanned = scanned?(employee, election)
+      return [ "paper_on_file", nil ] if election.source == "paper" || (scanned && EmployeeW4Election::SIGNED_FORM_SOURCES.include?(election.source))
+
+      status = if EmployeeW4Election::SIGNED_FORM_SOURCES.include?(election.source) && election.w4_signed_on.present?
+        "keyed_scan_missing"
+      else
+        # legacy_profile, quickbooks_history, or a signed-form source with no
+        # signed date, signature or scan (bulk import, QuickBooks bootstrap).
+        "on_file_elsewhere"
+      end
+      return [ "missing_no_paper_found", nil ] if status == "on_file_elsewhere" && search && search.recorded_at >= election.created_at
+
+      [ status, nil ]
+    end
+
+    # A W-4 the company actually received at some point: one signed in the
+    # app, a paper form, or a keyed form with a signed date or scan. Imports
+    # alone don't count.
+    def w4_ever_received?(employee)
+      employee.employee_w4_elections.any? do |election|
+        election.source == "employee_esigned" || election.source == "paper" ||
+          (EmployeeW4Election::SIGNED_FORM_SOURCES.include?(election.source) &&
+            (election.w4_signed_on.present? || scanned?(employee, election)))
+      end
+    end
+
+    # The election in effect came from a form received since `since`: signed
+    # in the app or entered from paper since then, or a staff-keyed or
+    # employee_creation form whose scan was uploaded since then.
+    def w4_received_since?(employee, election, since)
+      return false unless election && since
+      return election.created_at >= since if %w[employee_esigned paper].include?(election.source)
+      return false unless EmployeeW4Election::SIGNED_FORM_SOURCES.include?(election.source)
+
+      (w4_uploads[employee.id] || []).any? do |_employee_id, election_id, request_id, created_at|
+        created_at >= since && (election_id == election.id ||
+          (request_id && request_id == election.employee_change_request_id))
+      end
+    end
+
+    def scanned?(employee, election)
+      scanned_election_ids(employee).include?(election.id) ||
+        (election.employee_change_request_id.present? && scanned_request_ids(employee).include?(election.employee_change_request_id))
+    end
+
+    def w4_send_block(employee, status)
+      return "Set by a tax agency letter" if status == "set_by_agency"
+      # Their signed W-4 is waiting for staff review: asking again would
+      # re-email someone who already answered. Not selected, not batched.
+      return PENDING_REVIEW if pending_w4_review_ids.include?(employee.id)
+
+      contact_block(employee) || app_block(employee)
+    end
+
+    # The Guam date of an open W-4 request (queued, or sent in the last
+    # OPEN_REQUEST_FOR), or nil. Bulk skips these; a single send replaces one.
+    # A request the worker has answered is closed: an election signed in the
+    # app (applied) or paper received since it went out. A signed W-4 still
+    # awaiting review doesn't close it here; w4_send_block holds that worker
+    # back instead, so they are never re-emailed meanwhile.
+    def open_request_on(employee, send)
+      return unless send
+      return PayrollBusinessClock.today if send.status == "queued"
+      return unless send.status == "sent" && send.sent_at && send.sent_at > OPEN_REQUEST_FOR.ago
+      return if w4_request_answered?(employee, send.sent_at)
+      # Staff returned what they signed: the request is over, ask again.
+      return if w4_returned_since?(employee, send.sent_at)
+
+      send.sent_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).to_date
+    end
+
+    def w4_request_answered?(employee, sent_at)
+      paper = w4_paper_received_at(employee)
+      (paper && paper >= sent_at) || signed_in_app_since?(employee, sent_at)
+    end
+
+    def w4_request_line(employee, send)
+      return PENDING_REVIEW if pending_w4_review_ids.include?(employee.id)
+
+      paper = w4_paper_received_at(employee)
+      return "Paper received" if send&.sent_at && paper && paper >= send.sent_at
+      return unless send
+      # Signed in the app since the request: it's done, nothing is open.
+      return if send.sent_at && signed_in_app_since?(employee, send.sent_at)
+      return RETURNED if send.sent_at && w4_returned_since?(employee, send.sent_at)
+
+      date = send.sent_at || send.created_at
+      day = date.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
+      case Batch.live_status(send, links: revoke_failed_links)
+      when "queued" then "Sending…"
+      when "failed" then "Invite couldn't be sent"
+      when "skipped" then "Invite not sent (#{(@staff && send.staff_message.presence) || send.message.presence || 'skipped'})"
+      when "cancelled" then "Request cancelled"
+      when "revoked" then "Invite revoked #{day}"
+      when "revoke_pending" then "Batch cancelled. Closing this invite; it retries on its own."
+      when "superseded" then "Batch cancelled. A newer invite stays open."
+      when "revoke_failed" then "Batch cancelled, but this invite couldn't be revoked. Revoke it from the employee page."
+      else
+        link = links[employee.id]
+        # date, not sent_at: a send whose email never confirmed has none.
+        if link&.active? && link.activated_at && link.activated_at >= date
+          "Signed up, W-4 not started"
+        else
+          "Sent #{day}#{send.email_status == 'sent' ? '' : " · #{send.email_status}" if send.email_status}"
+        end
+      end
+    end
+
+    # A W-4 review staff rejected after this time (the signed form went back).
+    def w4_returned_since?(employee, time)
+      rejected_at = w4_rejected_at[employee.id]
+      rejected_at.present? && rejected_at >= time
+    end
+
+    def w4_rejected_at
+      @w4_rejected_at ||= EmployeeChangeRequest.for_company(company.id).rejected.where(request_kind: "w4")
+        .group(:employee_id).maximum(:reviewed_at)
+    end
+
+    def signed_in_app_since?(employee, time)
+      employee.employee_w4_elections.any? { |election| election.source == "employee_esigned" && election.created_at >= time }
+    end
+
+    # ---------- W-9 ----------
+
+    def w9_row(employee)
+      review = latest_w9_review(employee)
+      pending = pending_w9_review(employee)
+      search = latest_search(employee, "w9")
+      status, due_on = w9_status(employee, pending, review)
+      redo_needed = setting.redo_all? && !(review && %w[applied applied_for_pending_tin].include?(review.status) &&
+        review.submission.created_at >= setting.redo_all_since)
+      Row.new(
+        employee: employee, form: "w9", status: status, status_label: W9_STATUSES.fetch(status), due_on: due_on,
+        next_action: NEXT_ACTIONS[status], request_line: w9_request_line(employee, pending), has_email: email?(employee),
+        app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: false,
+        redo_needed: redo_needed, search: search,
+        # W-9 sending stays on the employee page until MVP-2.
+        send_block: "W-9 requests are sent from the employee page", default_selected: false, wording: nil, last_send: nil,
+        open_request: nil
+      )
+    end
+
+    def w9_status(employee, pending, review)
+      return [ "ready_to_review", nil ] if pending
+      return [ "applied_for", review.tin_follow_up_due_on ] if review&.status == "applied_for_pending_tin"
+
+      if review&.status == "applied"
+        submission = review.submission
+        # A paper upload stores the scan, not the TIN fields, so there is
+        # nothing digital to compare: an approved paper W-9 is on file.
+        return [ "paper_w9_on_file", nil ] if submission.paper_upload?
+        return [ "out_of_date", nil ] if w9_out_of_date?(employee, submission)
+
+        return [ "signed_electronically", nil ]
+      end
+      return [ "marked_on_file", nil ] if employee.w9_on_file?
+
+      employee.form_1099_tin ? [ "missing_tin_on_file", nil ] : [ "missing_no_tin", nil ]
+    end
+
+    # The profile's payee name, TIN or TIN type changed after the W-9 was
+    # applied. The payee is the business name for a business contractor
+    # (Line 2 counts for a disregarded entity), otherwise the legal name.
+    # The whole TIN, as W9ApplyGuards.replaces_tin? compares it: the HMAC of
+    # the profile TIN (already read for the last four) against the
+    # submission's fingerprint. A legacy submission with no fingerprint, or a
+    # key that isn't available here, falls back to the last four and type.
+    def tin_fingerprint_differs?(digits, submission)
+      fingerprint = submission.try(:tin_fingerprint)
+      return false if fingerprint.blank?
+
+      !W9TinFingerprint.matches?(digits, fingerprint: fingerprint, version: submission.tin_fingerprint_key_version)
+    rescue KeyError
+      false
+    end
+
+    def w9_out_of_date?(employee, submission)
+      tin = employee.form_1099_tin
+      return true if tin.nil? || submission.tin_last4.to_s != tin[:digits].last(4)
+      return true unless W9_TIN_TYPES.fetch(tin[:type]).include?(submission.tin_type)
+      return true if tin_fingerprint_differs?(tin[:digits], submission)
+
+      line1 = submission.payload["line1_name"]
+      return false if line1.blank?
+
+      payee = (employee.business_contractor? && employee.business_name.presence) || employee.legal_name
+      names = [ line1 ]
+      names << submission.payload["line2_business_name"] if employee.business_contractor?
+      names.compact_blank.none? { |name| W9ReviewIdentity.normalize(name) == W9ReviewIdentity.normalize(payee) }
+    end
+
+    def w9_request_line(employee, pending)
+      return "Signed, ready to review" if pending
+
+      invite = open_w9_invites[employee.id]
+      return unless invite
+
+      day = invite.created_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
+      return "Bounced" if EmployeeW9Invite::FINAL_DELIVERY_STATUSES.include?(invite.delivery_status)
+
+      "W-9 link sent #{day}"
+    end
+
+    # ---------- shared ----------
+
+    def email?(employee)
+      EmployeeLinks.email_format?(EmployeeLinks.normalized_email(employee.email))
+    end
+
+    def no_email_pile?(employee)
+      !email?(employee) && !links[employee.id]&.active?
+    end
+
+    def app_state(employee)
+      link = links[employee.id]
+      return "not_invited" unless link
+      return "locked" if link.invited? && link.activation_locked?
+
+      link.status
+    end
+
+    # Why this person can't get an emailed request now, or nil.
+    def contact_block(employee)
+      return "Add email first" unless email?(employee)
+
+      issue = contact_statuses(employee)["email_issue"]
+      return "Email on file looks like a placeholder. Add their own email first." if %w[placeholder placeholder_pattern].include?(issue)
+      return "Address shared with another worker" if issue == "shared_with_coworker"
+      if staff_or_manager_emails.include?(EmployeeLinks.normalized_email(employee.email))
+        return @staff ? STAFF_LOGIN_BLOCK : EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR
+      end
+      return "Email bounced or was marked spam" if blocked_addresses[employee.id].include?(EmployeeLinks.normalized_email(employee.email))
+
+      nil
+    end
+
+    def app_block(employee)
+      return "The employee app isn't turned on for this company" unless app_enabled?
+
+      link = links[employee.id]
+      return unless link&.invited?
+      return "Sign-up is locked. Unlock it from their employee page first." if link.activation_locked?
+      return "Has a printed sign-up code" if link.invite_delivery == "code"
+      return "A sign-up reset hasn't finished" if link.sign_up_reset_pending?
+
+      nil
+    end
+
+    def contact_statuses(employee)
+      @contact_context ||= EmployeeContactValidator.contact_details_context(company: company)
+      EmployeeContactValidator.contact_details_status(employee, context: @contact_context)
+    end
+
+    # Logins that aren't employee app logins. For staff: users of this
+    # company's organization and platform super admins (the rule of
+    # EmployeeContactValidator#staff_can_confirm_login_email?). For a client:
+    # only users tied to this company (their home company, or an unexpired
+    # assignment to it), so a client never learns that an address is a
+    # super admin's or another company's login. Any other login's address is
+    # still refused when the invite is made (EmployeeLinks.login_email_taken?).
+    def staff_or_manager_emails
+      @staff_or_manager_emails ||= begin
+        emails = employees.filter_map { |employee| EmployeeLinks.normalized_email(employee.email).presence }.uniq
+        if emails.empty?
+          Set.new
+        else
+          users = User.arel_table
+          User.where(EmployeeContactValidator.normalized_email_node(users[:email]).in(emails))
+            .where(@staff ? staff_login_scope(users) : company_login_scope(users))
+            .where.not(role: "portal_employee").pluck(:email).to_set { |email| EmployeeLinks.normalized_email(email) }
+        end
+      end
+    end
+
+    def staff_login_scope(users)
+      users[:organization_id].eq(company.organization_id).or(users[:role].eq(User.roles.fetch("super_admin")))
+    end
+
+    def company_login_scope(users)
+      assigned = CompanyAssignment.where(company_id: company.id)
+        .where("company_assignments.expires_at IS NULL OR company_assignments.expires_at > ?", Time.current)
+        .select(:user_id)
+      users[:company_id].eq(company.id).or(users[:id].in(assigned.arel))
+    end
+
+    def links
+      @links ||= EmployeeAppRollout.new(company).latest_accesses(employees.map(&:id))
+    end
+
+    def latest_search(employee, form)
+      searches.dig(employee.id, form)
+    end
+
+    def searches
+      @searches ||= EmployeeFormSearch.where(company_id: company.id).includes(:recorded_by).order(:recorded_at, :id)
+        .each_with_object({}) do |search, by|
+        (by[search.employee_id] ||= {})[search.form_kind] = search
+      end
+    end
+
+    def last_send(employee)
+      sends[employee.id]
+    end
+
+    # Links behind the latest sends' failed revokes, loaded once for every row.
+    def revoke_failed_links
+      @revoke_failed_links ||= Batch.revoke_failed_links(sends.values)
+    end
+
+    def sends
+      @sends ||= OnboardingFormSend.where(company_id: company.id, form_kind: "w4")
+        .select("DISTINCT ON (employee_id) onboarding_form_sends.*")
+        .reorder(:employee_id, created_at: :desc, id: :desc).index_by(&:employee_id)
+    end
+
+    def w4_uploads
+      @w4_uploads ||= EmployeeSignedFormUpload.where(company_id: company.id, form_kind: "w4")
+        .pluck(:employee_id, :employee_w4_election_id, :employee_change_request_id, :created_at)
+        .group_by(&:first)
+    end
+
+    def scanned_election_ids(employee)
+      (w4_uploads[employee.id] || []).filter_map { |row| row[1] }.to_set
+    end
+
+    def scanned_request_ids(employee)
+      (w4_uploads[employee.id] || []).filter_map { |row| row[2] }.to_set
+    end
+
+    # When paper last came back: a scan uploaded, or a paper W-4 staff keyed
+    # in (W4PaperEntryService can record one without a scan).
+    def w4_paper_received_at(employee)
+      keyed = employee.employee_w4_elections.select { |election| election.source == "paper" }.map(&:created_at).max
+      [ latest_w4_upload_at(employee), keyed ].compact.max
+    end
+
+    def latest_w4_upload_at(employee)
+      (w4_uploads[employee.id] || []).map(&:last).max
+    end
+
+    def pending_w4_review_ids
+      @pending_w4_review_ids ||= EmployeeChangeRequest.for_company(company.id).pending
+        .where(request_kind: "w4").distinct.pluck(:employee_id).to_set
+    end
+
+    # Same rule as EmployeeW9Invite.blocking_delivery_for, for every row in one query.
+    def blocked_addresses
+      @blocked_addresses ||= EmployeeW9Invite.blocked_addresses_by_employee(company_id: company.id, employee_ids: employees.map(&:id))
+    end
+
+    # Only the reviews the status reads: never quarantined (wrong person) or
+    # rejected ones, nor their submissions.
+    def w9_reviews
+      @w9_reviews ||= EmployeeW9ReviewRequest.where(company_id: company.id, status: %w[pending applied applied_for_pending_tin])
+        .includes(:submission).order(:id).group_by(&:employee_id)
+    end
+
+    def pending_w9_review(employee)
+      (w9_reviews[employee.id] || []).reverse.find(&:pending?)
+    end
+
+    def latest_w9_review(employee)
+      (w9_reviews[employee.id] || []).reverse.find { |review| %w[applied applied_for_pending_tin].include?(review.status) }
+    end
+
+    def open_w9_invites
+      @open_w9_invites ||= EmployeeW9Invite.where(company_id: company.id).active_pending.order(:id).index_by(&:employee_id)
+    end
+  end
+end
