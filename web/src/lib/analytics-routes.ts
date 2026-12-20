@@ -43,6 +43,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   // Company-scoped time supervisor workspace (#874)
   { path: '/supervisor' },
   { path: '/supervisor/today' },
+  { path: '/supervisor/shifts' },
   { path: '/supervisor/roles-access' },
   { path: '/supervisor/pay-stubs' },
   { path: '/supervisor/location-rules' },

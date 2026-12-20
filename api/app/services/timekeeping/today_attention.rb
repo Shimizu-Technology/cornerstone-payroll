@@ -22,8 +22,9 @@ module Timekeeping
   #   are never presented as self-actionable).
   # - Strictly hours, status, dates, counts, and worker names only — never pay
   #   rates, wages, tax details, sensitive identifiers, PDFs, tokens, or emails.
-  # - Dark-gated behind timekeeping.phone_clock and Timekeeping::RealCompanyRollout
-  #   (demo companies, or real companies opted into timekeeping.cutoff_controls).
+  # - Open wherever the phone clock is on. The Phase 3 categories (cutoff, leave,
+  #   statement requests) keep their own Timekeeping::RealCompanyRollout gates, so
+  #   a real company with only the phone clock sees who's working and its shifts.
   class TodayAttention
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     STAFF_CONTROLLER_PATH = "api/v1/admin/timekeeping_today"
@@ -31,13 +32,12 @@ module Timekeeping
     SUPERVISOR_SCOPE = :supervisor
     SCOPES = [ STAFF_SCOPE, SUPERVISOR_SCOPE ].freeze
 
-    # Dark gate (#881): an active, operating company, not a practice copy, with
-    # the phone clock switch open. A real company also needs Cutoff notices on
-    # (Timekeeping::RealCompanyRollout); the phone clock alone isn't enough.
+    # An active, operating company, not a practice copy, with the phone clock
+    # switch open. Who is clocked in doesn't depend on Cutoff notices; each Phase 3
+    # category below checks that rollout itself and is left out where it's off.
     def self.available?(company)
       company.is_a?(Company) && company.active? && company.operating? &&
-        !company.practice_copy? && ModuleSwitch.on?(company, SWITCH_KEY) &&
-        Timekeeping::RealCompanyRollout.opted_in?(company)
+        !company.practice_copy? && ModuleSwitch.on?(company, SWITCH_KEY)
     end
 
     PENDING_LOOKBACK_DAYS = 90
