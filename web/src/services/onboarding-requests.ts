@@ -75,8 +75,9 @@ export interface EngageInput {
   contractor_pay_type: 'flat_fee' | 'hourly';
   pay_rate: string;
   pay_frequency: string;
-  /** Only without an applied W-9: the TIN and why there's no W-9. */
+  /** Only without an applied W-9: the TIN, its type, and why there's no W-9. */
   tin?: string;
+  tin_type?: 'ssn' | 'itin' | 'ein';
   override_reason?: string;
   address_line1?: string;
   address_line2?: string;

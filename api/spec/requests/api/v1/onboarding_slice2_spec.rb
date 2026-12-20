@@ -96,7 +96,7 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
 
       employee = slice2_intake!(company, admin)
       post "/api/v1/admin/employees/#{employee.id}/w9_intake/engage",
-        params: slice2_engage_attrs(tin: "900-55-2222", override_reason: "Paper W-9"), headers: headers(accountant), as: :json
+        params: slice2_engage_attrs(tin: "900-55-2222", tin_type: "ssn", override_reason: "Paper W-9"), headers: headers(accountant), as: :json
       expect(response).to have_http_status(:forbidden)
     end
 
@@ -128,7 +128,7 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       create_client_managed_profile!(company, options: { "client_portal" => { "employee_lifecycle_mode" => "client_managed" } })
       employee = slice2_intake!(company, manager)
       post "/api/v1/client/employees/#{employee.id}/w9_intake/engage",
-        params: slice2_engage_attrs(tin: "900-55-3333", override_reason: "Signed paper W-9 on site",
+        params: slice2_engage_attrs(tin: "900-55-3333", tin_type: "ssn", override_reason: "Signed paper W-9 on site",
           address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910"),
         headers: headers(manager), as: :json
       expect(response).to have_http_status(:ok)
@@ -143,7 +143,7 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       slice2_client_portal!(company, manager_actions: { engage_contractor: false })
       employee = slice2_intake!(company, admin)
       post "/api/v1/client/employees/#{employee.id}/w9_intake/engage",
-        params: slice2_engage_attrs(tin: "900-55-4444", override_reason: "Paper W-9"), headers: headers(manager), as: :json
+        params: slice2_engage_attrs(tin: "900-55-4444", tin_type: "ssn", override_reason: "Paper W-9"), headers: headers(manager), as: :json
       expect(response).to have_http_status(:forbidden)
       get "/api/v1/client/onboarding_permissions", headers: headers(manager)
       expect(response.parsed_body.dig("data", "engage")).to be(false)

@@ -180,6 +180,13 @@ interface EngageDialogProps {
 
 const FREQUENCY_OPTIONS = Object.entries(payFrequencyLabels).map(([value, label]) => ({ value, label }));
 
+const TIN_TYPE_OPTIONS = [
+  { value: '', label: 'Choose one' },
+  { value: 'ssn', label: 'SSN' },
+  { value: 'itin', label: 'ITIN' },
+  { value: 'ein', label: 'EIN' },
+];
+
 export function EngageDialog({ open, onOpenChange, companyId, employeeId, audience, w9Applied, onEngaged }: EngageDialogProps) {
   const [form, setForm] = useState<EngageInput>({
     hire_date: today(),
@@ -192,7 +199,7 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
   const set = <K extends keyof EngageInput>(key: K, value: EngageInput[K]) => setForm((prev) => ({ ...prev, [key]: value }));
 
   const missing = !form.hire_date || !form.pay_rate.trim()
-    || (!w9Applied && (!form.tin?.trim() || !form.override_reason?.trim() || !form.address_line1?.trim()
+    || (!w9Applied && (!form.tin_type || !form.tin?.trim() || !form.override_reason?.trim() || !form.address_line1?.trim()
       || !form.city?.trim() || !form.state?.trim() || !form.zip?.trim()));
 
   async function submit() {
@@ -202,6 +209,7 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
       const body: EngageInput = { ...form };
       if (w9Applied) {
         delete body.tin;
+        delete body.tin_type;
         delete body.override_reason;
       }
       await onboardingApi.engage(companyId, audience, employeeId, body);
@@ -251,8 +259,22 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
             options={FREQUENCY_OPTIONS} />
           {!w9Applied && (
             <>
-              <Input label="Taxpayer ID (SSN, ITIN or EIN)" autoComplete="off" value={form.tin ?? ''}
-                onChange={(e) => set('tin', e.target.value)} required />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Select
+                  label="Taxpayer ID type"
+                  value={form.tin_type ?? ''}
+                  onChange={(e) => set('tin_type', (e.target.value || undefined) as EngageInput['tin_type'])}
+                  options={TIN_TYPE_OPTIONS}
+                  required
+                />
+                <Input label="Taxpayer ID" autoComplete="off" inputMode="numeric" value={form.tin ?? ''}
+                  onChange={(e) => set('tin', e.target.value)} required />
+              </div>
+              {form.tin_type === 'ein' && (
+                <p className="text-xs text-neutral-600">
+                  An individual with an EIN is filed as a business under their own legal name.
+                </p>
+              )}
               <Textarea aria-label="Why there's no applied W-9" placeholder="Why there's no applied W-9 (no taxpayer IDs here)"
                 maxLength={500} value={form.override_reason ?? ''} onChange={(e) => set('override_reason', e.target.value)} />
               <Input label="Street address" value={form.address_line1 ?? ''} onChange={(e) => set('address_line1', e.target.value)} required />

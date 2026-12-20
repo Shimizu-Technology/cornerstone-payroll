@@ -65,8 +65,8 @@ module W9IntakeActions
 
   def engage
     result = W9IntakeContractors::Engage.call!(company: current_company, actor: current_user, employee: intake_employee,
-      attrs: params.permit(:hire_date, :contractor_pay_type, :pay_rate, :pay_frequency, :tin, :override_reason,
-        :address_line1, :address_line2, :city, :state, :zip).to_h) { revalidate_intake_write_access!(:engage) }
+      attrs: params.permit(:hire_date, :contractor_pay_type, :pay_rate, :pay_frequency, :tin, :tin_type,
+        :override_reason, :address_line1, :address_line2, :city, :state, :zip).to_h) { revalidate_intake_write_access!(:engage) }
     skip_default_audit_log!
     render json: { data: W9IntakeContractors.serialize(result.employee).merge(w9_applied: result.w9_applied) }
   end

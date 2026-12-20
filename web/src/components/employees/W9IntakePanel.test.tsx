@@ -64,17 +64,19 @@ describe('W9IntakePanel', () => {
     await userEvent.type(screen.getByLabelText('Amount per pay period'), '500');
     expect(submit).toHaveProperty('disabled', true);
 
-    await userEvent.type(screen.getByLabelText('Taxpayer ID (SSN, ITIN or EIN)'), '900-55-1234');
+    await userEvent.type(screen.getByLabelText('Taxpayer ID'), '900-55-1234');
     await userEvent.type(screen.getByLabelText("Why there's no applied W-9"), 'Paper W-9 held at the office');
     await userEvent.type(screen.getByLabelText('Street address'), '1 Fictional Way');
     await userEvent.type(screen.getByLabelText('City'), 'Hagatna');
     await userEvent.type(screen.getByLabelText('State'), 'GU');
     await userEvent.type(screen.getByLabelText('ZIP'), '96910');
+    expect(submit).toHaveProperty('disabled', true);
+    await userEvent.selectOptions(screen.getByLabelText('Taxpayer ID type'), 'itin');
     await userEvent.click(submit);
 
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(engage).toHaveBeenCalledWith(1, 'client', 7, expect.objectContaining({
-      pay_rate: '500', tin: '900-55-1234', override_reason: 'Paper W-9 held at the office', contractor_pay_type: 'flat_fee',
+      pay_rate: '500', tin: '900-55-1234', tin_type: 'itin', override_reason: 'Paper W-9 held at the office', contractor_pay_type: 'flat_fee',
     }));
   });
 
@@ -82,7 +84,8 @@ describe('W9IntakePanel', () => {
     render(<W9IntakePanel companyId={1} employeeId={7} audience="staff"
       onboarding={state({ w9_intake: { pending: true, closed_at: null, w9_applied: true } })} onChanged={vi.fn()} />);
     await userEvent.click(screen.getByRole('button', { name: 'Engage' }));
-    expect(screen.queryByLabelText('Taxpayer ID (SSN, ITIN or EIN)')).toBeNull();
+    expect(screen.queryByLabelText('Taxpayer ID')).toBeNull();
+    expect(screen.queryByLabelText('Taxpayer ID type')).toBeNull();
   });
 
   it('hides Engage and Close when the company turned them off', () => {

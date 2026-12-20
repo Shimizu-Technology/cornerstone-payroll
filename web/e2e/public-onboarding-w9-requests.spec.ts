@@ -152,7 +152,8 @@ for (const width of [390, 1280]) {
 
     await panel.getByRole('button', { name: 'Engage' }).click();
     await expect(page.getByRole('dialog', { name: 'Engage contractor' })).toBeVisible();
-    await expect(page.getByLabel('Taxpayer ID (SSN, ITIN or EIN)')).toBeVisible();
+    await expect(page.getByLabel('Taxpayer ID type')).toBeVisible();
+    await page.getByLabel('Taxpayer ID type').selectOption('ein');
     await shot(page, '04-engage-dialog', width);
     await page.keyboard.press('Escape');
 

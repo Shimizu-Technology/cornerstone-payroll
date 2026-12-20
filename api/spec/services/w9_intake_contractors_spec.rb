@@ -211,7 +211,7 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
         # A saved row would otherwise skip the filing checks (new_filing_profile?).
         expect do
           W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
-            attrs: slice2_engage_attrs(tin: "900-55-1234", override_reason: "Paper W-9 on file at the client office"))
+            attrs: slice2_engage_attrs(tin: "900-55-1234", tin_type: "ssn", override_reason: "Paper W-9 on file at the client office"))
         end.to raise_error(ActiveRecord::RecordInvalid, /Address line1 can't be blank/)
         expect(employee.reload.w9_intake_pending).to be(true)
 
@@ -219,12 +219,12 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
           first_name: "Other", last_name: "Contractor", ssn_encrypted: "900-55-1234")
         expect do
           W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
-            attrs: slice2_engage_attrs(tin: "900-55-1234", override_reason: "Paper W-9 at the office",
+            attrs: slice2_engage_attrs(tin: "900-55-1234", tin_type: "ssn", override_reason: "Paper W-9 at the office",
               address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910"))
         end.to raise_error(W9IntakeContractors::Error, /Other Contractor already has this taxpayer ID/)
 
         engaged = W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
-          attrs: slice2_engage_attrs(tin: "900-55-4321", override_reason: "Paper W-9 at the office",
+          attrs: slice2_engage_attrs(tin: "900-55-4321", tin_type: "ssn", override_reason: "Paper W-9 at the office",
             address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910")).employee
         expect(engaged).to have_attributes(status: "active", w9_on_file: false, ssn_digits: "900554321")
         audit = AuditLog.where(action: "w9_intake#engaged", record_id: engaged.id).sole
@@ -233,11 +233,55 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
       end
     end
 
+    it "needs to know whether the TIN is an SSN, ITIN or EIN, and files a sole proprietor's EIN as an EIN" do
+      employee = slice2_intake!(company, admin)
+      attrs = slice2_engage_attrs(tin: "98-7654321", override_reason: "Paper W-9 at the office",
+        address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910")
+      engage = ->(worker, extra) do
+        W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: worker, attrs: attrs.merge(extra)).employee
+      end
+
+      in_company do
+        expect { engage.call(employee, {}) }
+          .to raise_error(W9IntakeContractors::Error) { |error| expect(error).to have_attributes(field: :tin_type, code: "tin_type_required") }
+        expect { engage.call(employee, tin_type: "passport") }.to raise_error(W9IntakeContractors::Error, /SSN, ITIN or EIN/)
+
+        engaged = engage.call(employee, tin_type: "ein")
+        expect(engaged).to have_attributes(contractor_type: "business", business_name: "Riley Fictional", ssn_encrypted: nil)
+        expect(engaged.form_1099_tin).to eq(type: "EIN", digits: "987654321")
+        metadata = AuditLog.where(action: "w9_intake#engaged", record_id: engaged.id).sole.metadata
+        expect(metadata).to include("tin_type" => "ein")
+        expect(metadata.to_json).not_to include("987654321", "98-7654321")
+      end
+    end
+
+    it "accepts an ITIN for an individual, and only an EIN for a business" do
+      individual = slice2_intake!(company, admin)
+      business = slice2_intake!(company, admin, first_name: "Avery", email: "avery.fictional@example.test",
+        contractor_type: "business", business_name: "Fictional Supply LLC")
+      attrs = slice2_engage_attrs(tin: "900-70-1234", tin_type: "itin", override_reason: "Paper W-9 at the office",
+        address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910")
+
+      in_company do
+        engaged = W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: individual, attrs: attrs).employee
+        expect(engaged).to have_attributes(contractor_type: "individual", ssn_digits: "900701234", contractor_ein: nil)
+
+        expect { W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: business, attrs: attrs) }
+          .to raise_error(W9IntakeContractors::Error, /needs an EIN/)
+        expect(business.reload.w9_intake_pending).to be(true)
+
+        engaged = W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: business,
+          attrs: attrs.merge(tin: "98-1234567", tin_type: "ein")).employee
+        expect(engaged).to have_attributes(contractor_type: "business", business_name: "Fictional Supply LLC", ssn_encrypted: nil)
+        expect(engaged.form_1099_tin).to eq(type: "EIN", digits: "981234567")
+      end
+    end
+
     it "records a new_hire verification item for a client manager's Engage, seen at payroll commit" do
       employee = slice2_intake!(company, manager)
       engaged = in_company do
         W9IntakeContractors::Engage.call!(company: company, actor: manager, employee: employee,
-          attrs: slice2_engage_attrs(tin: "900-55-6789", override_reason: "Signed paper W-9 kept on site",
+          attrs: slice2_engage_attrs(tin: "900-55-6789", tin_type: "ssn", override_reason: "Signed paper W-9 kept on site",
             address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910")).employee
       end
 
@@ -258,7 +302,7 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
         expect do
           in_company do
             W9IntakeContractors::Engage.call!(company: company, actor: actor, employee: employee,
-              attrs: slice2_engage_attrs(tin: "900-55-1111", override_reason: "Paper W-9"))
+              attrs: slice2_engage_attrs(tin: "900-55-1111", tin_type: "ssn", override_reason: "Paper W-9"))
           end
         end.to raise_error(OnboardingFormAccess::Denied)
       end

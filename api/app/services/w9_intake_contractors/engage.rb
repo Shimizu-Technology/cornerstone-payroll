@@ -9,6 +9,10 @@ module W9IntakeContractors
   #   Otherwise the person engaging enters the TIN and a reason, and
   #   PAYEE_W9_MISSING stays open at year end, so the 1099 list stays blocked
   #   until a W-9 arrives.
+  # - The TIN comes with its type, stored the way W-9 Apply stores it
+  #   (W9ReviewDecision#apply_complete_tin!): an SSN or ITIN on an individual,
+  #   an EIN on a business. A sole proprietor with an EIN becomes a business
+  #   under their own legal name.
   # - Collects the hire date (a W-9 never sets one, and filing validation
   #   needs it), pay type, rate and frequency. Pay goes through
   #   EmployeeCompensationChangeService; a direct write would raise
@@ -22,6 +26,7 @@ module W9IntakeContractors
     ADDRESS_FIELDS = %i[address_line1 address_line2 city state zip].freeze
     PAY_FREQUENCIES = %w[biweekly weekly semimonthly monthly].freeze
     REASON_MAX = 500
+    TIN_TYPES = %w[ssn itin ein].freeze
 
     Result = Data.define(:employee, :w9_applied)
 
@@ -57,18 +62,15 @@ module W9IntakeContractors
           raise Error.new("No applied W-9 is on file. Enter the contractor's taxpayer ID and a reason to engage without one.",
             field: :tin, code: "w9_required")
         end
-        duplicate_tin_guard!(employee, input[:tin]) if tin_override
+        if tin_override
+          check_tin_type!(employee, input[:tin_type])
+          duplicate_tin_guard!(employee, input[:tin])
+        end
 
         effective_on = [ input[:hire_date], PayrollBusinessClock.today ].min
         employee.assign_attributes(input.slice(*ADDRESS_FIELDS).compact)
         employee.hire_date = input[:hire_date]
-        if tin_override
-          if employee.business_contractor?
-            employee.contractor_ein = input[:tin]
-          else
-            employee.ssn_encrypted = input[:tin]
-          end
-        end
+        assign_tin(employee, input[:tin_type], input[:tin]) if tin_override
         employee.w9_intake_pending = false
         employee.status = "active"
         Rails.logger.silence { employee.save! }
@@ -88,6 +90,7 @@ module W9IntakeContractors
         ManagerActionVerification.contractor_engaged!(employee: employee, actor: actor, effective_on: input[:hire_date])
         W9IntakeContractors.audit!(actor: actor, company: company, employee: employee, action: "engaged", metadata: {
           w9_applied: w9_applied, tin_entered_without_w9: tin_override,
+          tin_type: (input[:tin_type] if tin_override),
           override_reason: (input[:override_reason] if tin_override),
           contractor_pay_type: input[:contractor_pay_type], pay_frequency: input[:pay_frequency],
           hire_date: input[:hire_date].iso8601, actor_kind: actor.client? ? "client_manager" : "staff"
@@ -114,6 +117,8 @@ module W9IntakeContractors
 
       tin = @attrs[:tin].to_s.gsub(/\D/, "").presence
       errors[:tin] = "Enter all 9 digits of the taxpayer ID." if tin && tin.length != 9
+      tin_type = @attrs[:tin_type].to_s.strip.presence
+      errors[:tin_type] = "Choose SSN, ITIN or EIN." if tin_type && !TIN_TYPES.include?(tin_type)
       reason = @attrs[:override_reason].to_s.strip.presence
       if reason
         errors[:override_reason] = "Use #{REASON_MAX} characters or fewer." if reason.length > REASON_MAX
@@ -127,7 +132,7 @@ module W9IntakeContractors
 
       address = ADDRESS_FIELDS.index_with { |field| @attrs[field].to_s.strip.presence }
       { hire_date: hire_date, contractor_pay_type: pay_type, pay_frequency: frequency, pay_rate: rate,
-        tin: tin, override_reason: reason }.merge(address)
+        tin: tin, tin_type: tin_type, override_reason: reason }.merge(address)
     end
 
     def parse_date(value)
@@ -151,6 +156,24 @@ module W9IntakeContractors
     def applied_w9?(employee)
       EmployeeW9ReviewRequest.where(company_id: employee.company_id, employee_id: employee.id, status: "applied").exists? &&
         employee.form_1099_tin.present?
+    end
+
+    # The digits alone can't say whether they are an SSN or an EIN, so the
+    # person engaging has to.
+    def check_tin_type!(employee, tin_type)
+      raise Error.new("Choose whether this is an SSN, ITIN or EIN.", field: :tin_type, code: "tin_type_required") unless tin_type
+      return unless employee.business_contractor? && tin_type != "ein"
+
+      raise Error.new("A business contractor needs an EIN.", field: :tin_type, code: "tin_type_mismatch")
+    end
+
+    def assign_tin(employee, tin_type, digits)
+      if tin_type == "ein"
+        employee.assign_attributes(contractor_type: "business", business_name: employee.legal_name) unless employee.business_contractor?
+        employee.contractor_ein = digits
+      else
+        employee.assign_attributes(ssn_encrypted: digits, contractor_ein: nil)
+      end
     end
 
     # The same check W-9 Apply runs (W9ApplyGuards): no two contractor records
