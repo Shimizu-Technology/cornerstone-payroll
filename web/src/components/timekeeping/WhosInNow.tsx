@@ -7,17 +7,19 @@ import { notInYetCount, type WhosWorkingBoardData } from '@/services/timekeeping
 interface WhosInNowProps {
   /** Must keep the same identity between renders. Give the component a key per company. */
   load: () => Promise<WhosWorkingBoardData>;
+  /** Raise it to refresh along with the rest of the page. */
+  refreshToken?: number;
 }
 
 const NOT_LOADED = "Who's in now didn't load.";
 
 function StaleNote() {
-  return <p className="mt-1 text-sm text-warning-800">The last refresh didn&apos;t go through. Trying again.</p>;
+  return <p role="status" className="mt-1 text-sm text-warning-800">The last refresh didn&apos;t go through. Trying again.</p>;
 }
 
 /** The full board at the top of a client manager's time review. */
-export function WhosInNowSection({ load }: WhosInNowProps) {
-  const { data, failed, unavailable, refresh } = useWhosWorking(load);
+export function WhosInNowSection({ load, refreshToken }: WhosInNowProps) {
+  const { data, failed, unavailable, refresh } = useWhosWorking(load, refreshToken);
   if (unavailable) return null;
   if (data) return <WhosWorkingBoard data={data} title="Who's in now" staleNote={failed && <StaleNote />} />;
   return (
@@ -34,9 +36,9 @@ interface WhosInNowStripProps extends WhosInNowProps {
 }
 
 /** One compact line above Review shifts: the counts and the names, with the full board one tap away. */
-export function WhosInNowStrip({ load, todayPath }: WhosInNowStripProps) {
+export function WhosInNowStrip({ load, refreshToken, todayPath }: WhosInNowStripProps) {
   const inRouter = useInRouterContext();
-  const { data, failed, unavailable, refresh } = useWhosWorking(load);
+  const { data, failed, unavailable, refresh } = useWhosWorking(load, refreshToken);
   if (unavailable || data?.review_groups_assigned === false) return null;
 
   const onBreak = data?.working.filter((row) => row.status === 'on_break').length ?? 0;
@@ -57,12 +59,11 @@ export function WhosInNowStrip({ load, todayPath }: WhosInNowStripProps) {
               {notIn > 0 && <span className="text-warning-800"> · {notIn} late or not in</span>}
             </p>
             <p className="truncate text-neutral-600">
-              {failed
-                ? "The last refresh didn't go through. Trying again."
-                : data.working.length === 0
-                  ? 'Nobody is clocked in right now.'
-                  : data.working.map((row) => (row.status === 'on_break' ? `${row.full_name} (break)` : row.full_name)).join(', ')}
+              {data.working.length === 0
+                ? 'Nobody is clocked in right now.'
+                : data.working.map((row) => (row.status === 'on_break' ? `${row.full_name} (break)` : row.full_name)).join(', ')}
             </p>
+            {failed && <StaleNote />}
           </>
         ) : (
           <p role="status" className="text-neutral-600">{failed ? NOT_LOADED : "Loading who's in now…"}</p>

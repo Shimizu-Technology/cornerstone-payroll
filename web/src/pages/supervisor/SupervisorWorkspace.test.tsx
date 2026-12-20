@@ -339,7 +339,7 @@ describe('SupervisorWorkspace', () => {
     expect(screen.getByText(/you never see the stub or the pay on it/)).toBeTruthy();
   });
 
-  it('does not duplicate locked-PIN or pay-stub banners on the supervisor Today page', async () => {
+  it.each(['/supervisor/today', '/supervisor'])('does not duplicate or load locked-PIN or pay-stub banners on the way to Today (%s)', async (path) => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
       companies: [{ id: 14, name: 'Demo Bakery Co', demo: true, today_available: true, statements_available: true }],
@@ -359,10 +359,12 @@ describe('SupervisorWorkspace', () => {
       workers: [{ employee_id: '7', full_name: 'Kai Reyes', email_on_file: true, open_request_id: '31' }],
     });
 
-    renderAt('/supervisor/today');
+    renderAt(path);
     expect(await screen.findByText('Today page for supervisor via supervisor API')).toBeTruthy();
     expect(screen.queryByText('Kai Reyes is locked out of the time clock.')).toBeNull();
     expect(screen.queryByText('1 worker asked for a pay stub at the time clock.')).toBeNull();
+    expect(supervisorKioskPinHelpApi.getHelp).not.toHaveBeenCalled();
+    expect(supervisorStatementsApi.getHelp).not.toHaveBeenCalled();
   });
   it('never asks for pay stub requests while pay stub links are off, so Review shifts opens without a refused call', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({

@@ -65,4 +65,35 @@ describe("Who's in now", () => {
     expect(await screen.findByText(/last refresh didn.t go through/)).toBeTruthy();
     expect(screen.getByText('Ana Cruz')).toBeTruthy();
   });
+
+  it('keeps the names on the strip when a refresh fails, and refreshes again with the page', async () => {
+    const load = vi.fn()
+      .mockResolvedValueOnce(board([row('1', 'Ana Cruz')]))
+      .mockRejectedValueOnce(new ApiError('Down', 503))
+      .mockResolvedValue(board([row('2', 'Ben Santos')]));
+    const view = render(<WhosInNowStrip load={load} refreshToken={0} />);
+    expect(await screen.findByText('Ana Cruz')).toBeTruthy();
+    expect(load).toHaveBeenCalledTimes(1);
+
+    view.rerender(<WhosInNowStrip load={load} refreshToken={1} />);
+    expect((await screen.findByRole('status')).textContent).toMatch(/last refresh didn.t go through/);
+    expect(screen.getByText('Ana Cruz')).toBeTruthy();
+
+    view.rerender(<WhosInNowStrip load={load} refreshToken={2} />);
+    expect(await screen.findByText('Ben Santos')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('asks once more when a punch lands while an earlier request is still on its way', async () => {
+    let answerFirst: (data: WhosWorkingBoardData) => void = () => undefined;
+    const load = vi.fn()
+      .mockImplementationOnce(() => new Promise<WhosWorkingBoardData>((resolve) => { answerFirst = resolve; }))
+      .mockResolvedValue(board([row('1', 'Ana Cruz')]));
+    render(<WhosInNowStrip load={load} />);
+    act(() => { notifyTimekeepingLiveChange('clock_in'); notifyTimekeepingLiveChange('clock_in'); });
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => answerFirst(board([])));
+    expect(await screen.findByText('Ana Cruz')).toBeTruthy();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
 });

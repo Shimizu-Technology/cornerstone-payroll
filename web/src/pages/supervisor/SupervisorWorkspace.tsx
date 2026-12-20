@@ -176,6 +176,8 @@ export default function SupervisorWorkspace(): ReactElement {
   // demo companies, or real companies opted into cutoff controls.
   const leaveOpen = company?.leave_requests_available === true;
   const todayOpen = company?.today_available === true;
+  // Today lists these requests itself, and `/supervisor` only passes through on its way to a page.
+  const bannersHidden = pathname === '/supervisor' || (todayOpen && pathname === TODAY_PATH);
   // Pay stub links can be off for a company; then nothing asks for pay stub requests (no refused call).
   const statementsOpen = company?.statements_available === true;
   const statementsHidden = company?.statements_available === false;
@@ -243,10 +245,10 @@ export default function SupervisorWorkspace(): ReactElement {
           {context && context.companies.length === 0 && (
             <Alert tone="info">No company has team time review switched on for you yet. Your firm administrator turns it on.</Alert>
           )}
-          {context && companyId !== null && pathname !== KIOSK_PINS_PATH && !(todayOpen && pathname === TODAY_PATH) && (
+          {context && companyId !== null && pathname !== KIOSK_PINS_PATH && !bannersHidden && (
             <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
           )}
-          {context && companyId !== null && statementsOpen && pathname !== PAY_STUBS_PATH && !(todayOpen && pathname === TODAY_PATH) && (
+          {context && companyId !== null && statementsOpen && pathname !== PAY_STUBS_PATH && !bannersHidden && (
             <StatementRequestsBanner key={`stubs-${companyId}`} statementsApi={supervisorStatementsApi} to={PAY_STUBS_PATH} />
           )}
           {context && companyId !== null && (

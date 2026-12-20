@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { subscribeTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { ApiError } from '@/services/api';
@@ -17,18 +17,23 @@ export interface UseWhosWorkingResult {
 
 /**
  * Who's clocked in, kept fresh every 15 seconds while the page is visible and right after a punch
- * made in this browser. Mount it under a key per company so one company's names never show for another.
+ * made in this browser. Raise `refreshToken` to ask for it again. Mount it under a key per company so one company's names never show for another.
  */
-export function useWhosWorking(load: () => Promise<WhosWorkingBoardData>): UseWhosWorkingResult {
+export function useWhosWorking(load: () => Promise<WhosWorkingBoardData>, refreshToken = 0): UseWhosWorkingResult {
   const [data, setData] = useState<WhosWorkingBoardData | null>(null);
   const [failed, setFailed] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const inFlightRef = useRef<AbortSignal | null>(null);
+  const seenTokenRef = useRef(refreshToken);
 
   const { refreshNow } = useLiveRefresh({
     intervalMs: WHOS_WORKING_REFRESH_MS,
     enabled: !unavailable,
     onRefresh: async (signal) => {
-      const next = await load();
+      inFlightRef.current = signal;
+      const next = await load().finally(() => {
+        if (inFlightRef.current === signal) inFlightRef.current = null;
+      });
       if (signal.aborted) return;
       // This board is an extra on the review page, so an answer it can't read must never take the page down.
       if (!Array.isArray(next?.working) || !Array.isArray(next.scheduled_not_clocked_in)) throw new Error("Unreadable who's working answer");
@@ -46,8 +51,19 @@ export function useWhosWorking(load: () => Promise<WhosWorkingBoardData>): UseWh
   });
 
   useEffect(() => { void refreshNow(); }, [refreshNow]);
-  useEffect(() => subscribeTimekeepingLiveChange(() => { void refreshNow(); }), [refreshNow]);
 
-  const refresh = useCallback(() => refreshNow(), [refreshNow]);
+  // A request already on its way may have been answered before the change, so wait for it and ask once more.
+  const refresh = useCallback(async () => {
+    if (inFlightRef.current && !inFlightRef.current.aborted) await refreshNow();
+    await refreshNow();
+  }, [refreshNow]);
+
+  useEffect(() => subscribeTimekeepingLiveChange(() => { void refresh(); }), [refresh]);
+  useEffect(() => {
+    if (seenTokenRef.current === refreshToken) return;
+    seenTokenRef.current = refreshToken;
+    void refresh();
+  }, [refresh, refreshToken]);
+
   return { data, failed, unavailable, refresh };
 }
