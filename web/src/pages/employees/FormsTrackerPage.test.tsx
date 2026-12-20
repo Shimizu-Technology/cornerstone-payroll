@@ -158,6 +158,22 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByRole('button', { name: /Print blank/ })).toBeNull();
   });
 
+  it('shows no batch or write controls when the server says view only (Sign in as)', async () => {
+    const batch = { id: 9, status: 'running' as const, started_at: '2026-12-20T00:00:00Z', finished_at: null, started_by: 'Cornerstone',
+      counts: { selected: 1, excluded: 0, sent: 0, queued: 1, skipped: 0, failed: 0, cancelled: 0, revoked: 0 }, excluded: [], results: [] };
+    api.get.mockResolvedValue({ data: tracker({ batch, permissions: { view_only: true, can_send: false, can_record_search: false,
+      can_change_setting: false, can_print_codes: false, staff: true } }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    expect(screen.queryByRole('button', { name: /Cancel/ })).toBeNull();
+    expect(screen.queryByText(/Sending W-4 invites/)).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText(/Ask everyone for a new form/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Print blank/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Review and send/ })).toBeNull();
+  });
+
   it('turns on asking everyone for a new form', async () => {
     api.get.mockResolvedValue({ data: tracker() });
     api.updateSetting.mockResolvedValue({ data: { redo_all: true, redo_all_since: '2026-12-21T00:00:00Z' } });

@@ -134,6 +134,29 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(OnboardingFormSend.count + EmployeeFormSearch.count + OnboardingFormBatch.count).to eq(0)
     end
 
+    it "never shows a viewer a batch, and a viewer's reads never write" do
+      employee = create(:employee, company: company, email: "batch.viewer@example.test")
+      batch = OnboardingFormBatch.create!(company: company, form_kind: "w4", request_key: SecureRandom.uuid, status: "running",
+        started_by: staff, started_by_staff: true, selected_count: 1, excluded_count: 1, started_at: 1.hour.ago,
+        exclusions: [ { employee_id: 999, name: "Excluded Synthetic", reason: "Add email first" } ])
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, batch: batch, form_kind: "w4",
+        wording: "please_complete", status: "queued", sent_by: staff, updated_at: 1.hour.ago)
+      expect(OnboardingForms::Batch).not_to receive(:nudge!)
+      expect(OnboardingFormBatchJob).not_to receive(:perform_later)
+
+      get base(viewer), headers: headers(viewer)
+      expect(response).to have_http_status(:ok)
+      expect(data["batch"]).to be_nil
+      expect(data["counts"]).to include("no_email" => 0, "never_received" => 0, "open_request" => 0)
+      expect(response.body).not_to include("Excluded Synthetic")
+
+      get "#{base(viewer)}/batches/#{batch.id}", headers: headers(viewer)
+      expect(response).to have_http_status(:forbidden)
+      get "#{base(viewer)}/blank_forms", headers: headers(viewer), params: { form: "w4", employee_ids: employee.id.to_s }
+      expect(response).to have_http_status(:forbidden)
+      expect(batch.reload).to be_running
+    end
+
     it "lets a client manager see the full tracker with counts for their company" do
       missing = create(:employee, company: company, email: "maria.cruz@example.test")
       imported = create(:employee, company: company, email: "imported@example.test")

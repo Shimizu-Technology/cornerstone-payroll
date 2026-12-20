@@ -119,7 +119,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   useLiveRefresh({ intervalMs: running ? POLL_RUNNING_MS : POLL_MS, onRefresh: load, enabled: Boolean(tracker), paused: dialog !== null });
 
   const permissions = tracker?.permissions;
-  const canSend = Boolean(permissions?.can_send) && !viewOnlyHint;
+  // A client viewer, or a session that can't write (Sign in as, View As): no write controls at all.
+  const viewOnly = viewOnlyHint || Boolean(permissions?.view_only);
+  const canSend = Boolean(permissions?.can_send) && !viewOnly;
   const rows = useMemo(() => tracker?.rows ?? [], [tracker]);
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -156,10 +158,10 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
     { value: 'w9', label: 'W-9', count: tracker.counts.w9 },
     { value: 'missing', label: 'Missing', count: rows.filter((row) => MISSING.has(row.status)).length },
     { value: 'elsewhere', label: 'Find the paper', count: rows.filter((row) => matches(row, 'elsewhere')).length },
-    { value: 'never', label: 'No W-4 ever received', count: tracker.counts.never_received, hide: viewOnlyHint },
-    { value: 'redo', label: 'Needs new form', count: tracker.counts.redo_needed, hide: !tracker.setting.redo_all || viewOnlyHint },
-    { value: 'no_email', label: 'No email', count: tracker.counts.no_email, hide: viewOnlyHint },
-    { value: 'open', label: 'Open request', count: rows.filter((row) => matches(row, 'open')).length, hide: viewOnlyHint },
+    { value: 'never', label: 'No W-4 ever received', count: tracker.counts.never_received, hide: viewOnly },
+    { value: 'redo', label: 'Needs new form', count: tracker.counts.redo_needed, hide: !tracker.setting.redo_all || viewOnly },
+    { value: 'no_email', label: 'No email', count: tracker.counts.no_email, hide: viewOnly },
+    { value: 'open', label: 'Open request', count: rows.filter((row) => matches(row, 'open')).length, hide: viewOnly },
     { value: 'done', label: 'Done', count: rows.filter((row) => DONE.has(row.status)).length },
   ] : [];
 
@@ -181,26 +183,26 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={() => setNotice(null)}>Dismiss</button>
               </Alert>
             )}
-            {!viewOnlyHint && !tracker.online_w4_open && (
+            {!viewOnly && !tracker.online_w4_open && (
               <Alert tone="info">
                 Online W-4 signing isn't on for this company yet. A W-4 invite sets up the app, and the email says workers
                 can give you a paper W-4 until signing opens.
               </Alert>
             )}
-            {!viewOnlyHint && !tracker.app_enabled && (
+            {!viewOnly && !tracker.app_enabled && (
               <Alert tone="warning">The employee app isn't turned on for this company, so W-4 invites can't go out. Use paper for now.</Alert>
             )}
 
-            {!viewOnlyHint && (
+            {!viewOnly && (
               <RedoSetting tracker={tracker} canChange={Boolean(permissions?.can_change_setting)} api={api}
                 onChanged={(text) => { setNotice({ tone: 'success', text }); void load(); }}
                 onError={(text) => setNotice({ tone: 'error', text })} />
             )}
 
-            {tracker.batch && <BatchCard batch={tracker.batch} canCancel={canSend} api={api}
+            {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch} canCancel={canSend} api={api}
               onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
 
-            {!viewOnlyHint && tracker.counts.never_received > 0 && (
+            {!viewOnly && tracker.counts.never_received > 0 && (
               <Card>
                 <CardContent className="space-y-1 py-4">
                   <p className="font-semibold text-neutral-900">No W-4 ever received: {tracker.counts.never_received}</p>
@@ -246,7 +248,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                   placeholder="Search by name"
                   className="min-h-11 w-full rounded-lg border border-neutral-300 px-3 text-sm sm:w-64"
                 />
-                {!viewOnlyHint && (
+                {!viewOnly && (
                   <div className="flex flex-wrap gap-2">
                     <Button variant="outline" size="sm" onClick={() => { void printBlankForms('w4'); }}>
                       <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" />Print blank W-4s
@@ -267,8 +269,8 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                   <ul className="divide-y divide-neutral-200" aria-label="Workers and their forms">
                     {shown.map((row) => (
                       <TrackerRow key={`${row.form}:${row.employee_id}`} row={row} companyId={companyId}
-                        viewOnly={viewOnlyHint || !permissions?.can_send} canSend={canSend}
-                        canSearch={Boolean(permissions?.can_record_search) && !viewOnlyHint}
+                        viewOnly={viewOnly || !permissions?.can_send} canSend={canSend}
+                        canSearch={Boolean(permissions?.can_record_search) && !viewOnly}
                         canPrintCodes={Boolean(permissions?.can_print_codes)}
                         selected={selected.has(row.employee_id)} onToggle={() => toggle(row)}
                         onSend={() => setDialog({ kind: 'send', row })} onSearch={() => setDialog({ kind: 'search', row })} />

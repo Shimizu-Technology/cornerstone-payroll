@@ -20,6 +20,7 @@ module OnboardingFormTrackerActions
     before_action :disable_tracker_caching
     before_action :check_tracker_company
     before_action :refuse_impersonated_session!, only: WRITE_ACTIONS
+    before_action :refuse_viewer!, only: %i[batch blank_forms]
     before_action :require_batch_step_up!, only: :start_batch
 
     rescue_from ActiveRecord::RecordNotFound do
@@ -39,8 +40,9 @@ module OnboardingFormTrackerActions
 
   def show
     tracker = OnboardingForms::Tracker.new(current_company)
-    latest = OnboardingForms::Batch.latest(current_company)
-    OnboardingForms::Batch.nudge!(latest) if latest
+    # Viewers never see a batch, and their reads never write (spec v6 §3.5).
+    latest = OnboardingForms::Batch.latest(current_company) unless viewer?
+    OnboardingForms::Batch.nudge!(latest) if latest && !impersonated?
     render json: { data: tracker_payload(tracker, latest&.reload) }
   end
 
@@ -61,7 +63,7 @@ module OnboardingFormTrackerActions
 
   def batch
     record = OnboardingFormBatch.where(company_id: current_company.id).find(params[:batch_id])
-    OnboardingForms::Batch.nudge!(record)
+    OnboardingForms::Batch.nudge!(record) unless impersonated?
     render json: { data: OnboardingForms::Batch.payload(record.reload, for_staff: staff?) }
   end
 
@@ -119,6 +121,12 @@ module OnboardingFormTrackerActions
     render json: { code: "view_as_read_only", error: message }, status: :forbidden
   end
 
+  def refuse_viewer!
+    return unless viewer?
+
+    render json: { error: "Read-only access shows names, forms and statuses only." }, status: :forbidden
+  end
+
   def impersonated?
     Current.impersonated_session?
   end
@@ -151,7 +159,7 @@ module OnboardingFormTrackerActions
     {
       company_id: current_company.id,
       rows: rows.map { |row| row_payload(row) },
-      counts: counts(rows),
+      counts: viewer? ? viewer_counts(rows) : counts(rows),
       setting: setting_payload(setting),
       batch: latest && OnboardingForms::Batch.payload(latest, for_staff: staff?),
       app_enabled: tracker.app_enabled?,
@@ -183,6 +191,13 @@ module OnboardingFormTrackerActions
       redo_needed: row.redo_needed, send_block: row.send_block, open_request_on: row.open_request&.iso8601,
       default_selected: row.default_selected, wording: row.wording, search: row.search && search_payload(row.search)
     )
+  end
+
+  # Viewers get counts they could work out from their own rows.
+  def viewer_counts(rows)
+    { w4: rows.count { |row| row.form == "w4" }, w9: rows.count { |row| row.form == "w9" },
+      by_status: rows.group_by(&:status).transform_values(&:size), missing: rows.count(&:missing?),
+      no_email: 0, never_received: 0, redo_needed: 0, open_request: 0 }
   end
 
   def counts(rows)
