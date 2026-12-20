@@ -3,12 +3,12 @@ import { cn } from '@/lib/utils';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' | 'success' | 'warning';
 export type ButtonAlias = 'default' | 'destructive';
-export type ButtonSize = 'sm' | 'md' | 'lg';
+export type ButtonSize = 'sm' | 'md' | 'lg' | 'icon';
 
 const aliases: Record<ButtonAlias, ButtonVariant> = { default: 'primary', destructive: 'danger' };
 
 const baseStyles =
-  'inline-flex items-center justify-center rounded-full font-semibold tracking-[-0.01em] transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 disabled:opacity-60 disabled:pointer-events-none active:scale-[0.97] motion-reduce:active:scale-100';
+  'inline-flex items-center justify-center rounded-full font-semibold tracking-[-0.01em] transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 disabled:opacity-60 disabled:pointer-events-none aria-disabled:opacity-60 aria-disabled:pointer-events-none active:scale-[0.97] motion-reduce:active:scale-100';
 
 // Every solid fill keeps white text at 4.5:1 or better.
 const variants: Record<ButtonVariant, string> = {
@@ -23,13 +23,18 @@ const variants: Record<ButtonVariant, string> = {
   warning: 'bg-warning-700 text-white hover:bg-warning-800',
 };
 
-// Heights match the --ui-control-* tokens in theme.css: sm is 36px at every width and 44px on
-// touch; md is 40px from `sm` (a bordered button would otherwise be 42px) and 44px on touch at
-// every width, matching CONTROL_HEIGHT so a button beside an input lines up.
+// Minimum heights (see the --ui-control-* tokens in theme.css):
+//   below 640px (phones), any pointer: sm, md and icon 44px; lg 48px.
+//   from 640px with a mouse: sm and icon 36px; md 40px (a bordered button would otherwise be
+//   42px); lg sized by its padding (about 48px).
+//   from 640px on a touch screen: sm, md and icon stay 44px, matching CONTROL_HEIGHT so a
+//   button beside an input lines up.
 const sizes: Record<ButtonSize, string> = {
-  sm: 'min-h-9 px-3.5 py-1.5 text-xs pointer-coarse:min-h-11',
+  sm: 'min-h-11 px-3.5 py-1.5 text-xs sm:min-h-9 sm:pointer-coarse:min-h-11',
   md: 'min-h-11 px-4 py-2 text-sm sm:min-h-10 sm:pointer-coarse:min-h-11',
   lg: 'min-h-12 px-6 py-3 text-base sm:min-h-0',
+  // A square icon-only button (give it an aria-label): 44×44 on phones and touch, 36×36 with a mouse.
+  icon: 'min-h-11 min-w-11 p-0 text-sm sm:min-h-9 sm:min-w-9 sm:pointer-coarse:min-h-11 sm:pointer-coarse:min-w-11',
 };
 
 export interface ButtonShape {

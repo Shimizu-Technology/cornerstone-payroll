@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 // Shared admin buttons (timekeeping UX plan, W-A): a row of actions in an ActionGroup is one
-// height, and size sm is 44px on a touch screen and 36px with a mouse, at every width.
+// height, and size sm is 44px on phones and on any touch screen, and 36px with a mouse from 640px.
 // The buttons are mounted from the real components with the app's real CSS; no API calls.
 
 async function mount(page: Page): Promise<void> {
@@ -42,6 +42,18 @@ for (const width of [390, 1280]) {
     });
   });
 }
+
+test.describe('shared admin buttons with a mouse at 390px', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: false, isMobile: false });
+
+  test('size sm is still 44px on a phone-width screen without touch', async ({ page }) => {
+    await mount(page);
+    expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true);
+    const hs = await heights(page.getByRole('group', { name: 'Row actions' }));
+    expectEqual(hs, 'Row actions');
+    expect(hs[0]).toBeGreaterThanOrEqual(44);
+  });
+});
 
 test.describe('shared admin buttons with a mouse at 1280px', () => {
   test.use({ viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: false });

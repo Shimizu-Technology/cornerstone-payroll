@@ -41,6 +41,15 @@ export function mountEmployeeButtons(): void {
         <EmpButton variant="secondary" size="sm">Try again</EmpButton>
         <EmpButton variant="secondary" className="emp-btn-small">Older small button</EmpButton>
         <EmpButtonLink to="/pay" variant="secondary" size="sm">View pay stubs</EmpButtonLink>
+        <div data-testid="long-label-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <EmpButton variant="secondary">View withholding and W-4 copies for every job you have held</EmpButton>
+        </div>
+        <EmpButton variant="secondary" detail className="emp-btn-small">
+          <span>
+            <span style={{ display: 'block' }}>Short break · paid</span>
+            <span style={{ display: 'block', fontWeight: 500 }}>10 minutes on the clock</span>
+          </span>
+        </EmpButton>
         <EmpButton variant="secondary" detail block>
           <span>
             <span style={{ display: 'block' }}>Lunch · unpaid</span>

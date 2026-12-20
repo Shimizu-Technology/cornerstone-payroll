@@ -9,6 +9,11 @@
       "count": 5
     }
   },
+  "src/pages/TimekeepingLeave.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 4
+    }
+  },
   "src/pages/TimekeepingLocationRules.tsx": {
     "cornerstone-ui/no-adhoc-button-classes": {
       "count": 2
@@ -32,6 +37,21 @@
   "src/pages/TimekeepingWorkforceExports.tsx": {
     "cornerstone-ui/no-adhoc-button-classes": {
       "count": 2
+    }
+  },
+  "src/pages/timekeeping-kiosks/KioskDevicesPanel.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 20
+    }
+  },
+  "src/pages/timekeeping-kiosks/KioskSettingsCard.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 1
+    }
+  },
+  "src/pages/timekeeping-kiosks/KioskWorkersPanel.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 3
     }
   }
 }

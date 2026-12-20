@@ -733,9 +733,11 @@ html:has(.emp-shell) {
 
 /* ---------- Buttons ----------
  * One shape everywhere: md is the 52px main action, sm the 44px secondary one
- * (never below the touch minimum). Single-line labels stay on one line, with
- * 8px of vertical padding so a label never sits on the outline. Two-line
- * buttons (a label plus a detail line) use .emp-btn-detail.
+ * (never below the touch minimum), with 8px of vertical padding so a label
+ * never sits on the outline. A button is never wider than its container: a
+ * label stays on one line when it fits and wraps (balanced) when it doesn't,
+ * so a long label or a large Dynamic Type size never clips or spills out.
+ * Two-line buttons (a label plus a detail line) use .emp-btn-detail.
  */
 .emp-btn {
   display: inline-flex;
@@ -751,7 +753,9 @@ html:has(.emp-shell) {
   line-height: 1.2;
   text-align: center;
   text-decoration: none;
-  white-space: nowrap;
+  max-width: 100%;
+  text-wrap: balance;
+  overflow-wrap: break-word;
   cursor: pointer;
   transition: transform 120ms var(--ease-out), background-color 150ms ease, filter 150ms ease;
 }
@@ -771,10 +775,11 @@ html:has(.emp-shell) {
   padding: 12px 18px;
   border-radius: var(--ui-radius-lg);
   text-align: left;
-  white-space: normal;
+  text-wrap: pretty;
 }
 
-.emp-btn-detail.emp-btn-sm {
+.emp-btn-detail.emp-btn-sm,
+.emp-btn-detail.emp-btn-small {
   padding: 12px 16px;
   border-radius: 14px;
 }
@@ -786,8 +791,6 @@ html:has(.emp-shell) {
 .emp-btn-block {
   display: flex;
   width: 100%;
-  /* A full-width button can't grow, so a label too long for the phone wraps instead of spilling out. */
-  white-space: normal;
 }
 
 .emp-btn-primary {

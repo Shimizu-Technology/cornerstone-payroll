@@ -39,6 +39,8 @@ export default defineConfig([
       'src/employee/**/*.{ts,tsx}',
       'src/pages/supervisor/**/*.{ts,tsx}',
       'src/pages/Timekeeping*.{ts,tsx}',
+      'src/pages/timekeeping-review/**/*.{ts,tsx}',
+      'src/pages/timekeeping-kiosks/**/*.{ts,tsx}',
       'src/components/timekeeping/**/*.{ts,tsx}',
     ],
     ignores: [

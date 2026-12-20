@@ -44,11 +44,13 @@ it('adds the sm size and the detail shape as classes, on buttons and button link
 it('sizes buttons from the shared tokens: md 52px, sm 44px, with .emp-btn-small kept as an alias of sm', () => {
   const base = rule(css, '.emp-btn');
   expect(base).toContain('min-height: var(--ui-control-lg)');
-  expect(base).toContain('white-space: nowrap');
+  // Never wider than its container, and a label that doesn't fit wraps instead of clipping.
+  expect(base).toContain('max-width: 100%');
+  expect(base).toContain('text-wrap: balance');
+  expect(base).not.toContain('white-space: nowrap');
   // Vertical padding, so a label never sits on the outline.
   expect(base).toMatch(/padding:\s*8px 24px/);
   expect(rule(css, '.emp-btn-sm,\n.emp-btn-small')).toContain('min-height: var(--ui-control-md)');
-  expect(rule(css, '.emp-btn-block')).toContain('white-space: normal');
 });
 
 it('gives a detail button 12px+ of vertical padding, left alignment and 14–16px corners instead of a pill', () => {
@@ -56,7 +58,8 @@ it('gives a detail button 12px+ of vertical padding, left alignment and 14–16p
   expect(detail).toMatch(/padding:\s*12px 18px/);
   expect(detail).toContain('justify-content: flex-start');
   expect(detail).toContain('text-align: left');
-  expect(detail).toContain('white-space: normal');
+  expect(detail).toContain('text-wrap: pretty');
   expect(detail).toContain('border-radius: var(--ui-radius-lg)');
-  expect(rule(css, '.emp-btn-detail.emp-btn-sm')).toMatch(/border-radius:\s*14px/);
+  // The older .emp-btn-small alias gets the same small detail shape.
+  expect(rule(css, '.emp-btn-detail.emp-btn-sm,\n.emp-btn-detail.emp-btn-small')).toMatch(/border-radius:\s*14px/);
 });

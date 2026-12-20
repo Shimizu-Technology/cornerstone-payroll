@@ -39,13 +39,33 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
 
 Button.displayName = 'Button';
 
-export type ButtonLinkProps = Omit<LinkProps, 'className'> & ButtonShape & { className?: string };
+export type ButtonLinkProps = Omit<LinkProps, 'className'> & ButtonShape & {
+  className?: string;
+  /** Shown dimmed, skipped by Tab, and neither a click nor Enter navigates. */
+  disabled?: boolean;
+};
 
 /** A router link that looks exactly like a Button of the same variant and size. */
 const ButtonLink = forwardRef<HTMLAnchorElement, ButtonLinkProps>(
-  ({ className, variant = 'primary', size = 'md', wrap = false, ...props }, ref) => {
+  ({ className, variant = 'primary', size = 'md', wrap = false, disabled = false, onClick, tabIndex, ...props }, ref) => {
     const groupSize = useContext(ActionGroupSizeContext);
-    return <Link ref={ref} className={buttonClassName({ variant, size: groupSize ?? size, wrap }, className)} {...props} />;
+    return (
+      <Link
+        ref={ref}
+        className={buttonClassName({ variant, size: groupSize ?? size, wrap }, className)}
+        aria-disabled={disabled || undefined}
+        tabIndex={disabled ? -1 : tabIndex}
+        onClick={(event) => {
+          // Enter on a link fires click too, so this stops both.
+          if (disabled) {
+            event.preventDefault();
+            return;
+          }
+          onClick?.(event);
+        }}
+        {...props}
+      />
+    );
   }
 );
 

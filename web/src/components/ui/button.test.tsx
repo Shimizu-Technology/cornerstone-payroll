@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { ActionGroup, Button, ButtonLink } from './button';
 import { BusyStatus } from './busy-status';
 
@@ -48,11 +48,12 @@ it('stays on one line by default and wraps a long label only when asked', () => 
   expect(button.hasAttribute('wrap')).toBe(false);
 });
 
-it('gives size sm a real minimum at every width: 36px, and 44px on a touch screen', () => {
+it('gives size sm a real minimum at every width: 44px on phones, 36px from 640px, 44px on touch', () => {
   render(<Button size="sm">Approve</Button>);
   const classes = screen.getByRole('button', { name: 'Approve' }).classList;
-  expect(classes.contains('min-h-9')).toBe(true);
-  expect(classes.contains('pointer-coarse:min-h-11')).toBe(true);
+  expect(classes.contains('min-h-11')).toBe(true);
+  expect(classes.contains('sm:min-h-9')).toBe(true);
+  expect(classes.contains('sm:pointer-coarse:min-h-11')).toBe(true);
   // The old size dropped its minimum above 640px, leaving a ~30px button.
   expect(classes.contains('sm:min-h-0')).toBe(false);
 });
@@ -91,7 +92,7 @@ it('gives every action in an ActionGroup the group size, whatever size each one 
   const group = screen.getByRole('group', { name: 'Shift actions' });
   expect([...group.classList]).toEqual(expect.arrayContaining(['flex', 'flex-wrap', 'items-stretch', 'gap-2']));
   for (const el of [...group.children]) {
-    expect(el.classList.contains('min-h-9'), el.textContent ?? '').toBe(true);
+    expect(el.classList.contains('sm:min-h-9'), el.textContent ?? '').toBe(true);
     expect(el.classList.contains('min-h-12'), el.textContent ?? '').toBe(false);
   }
 });
@@ -109,4 +110,51 @@ it('lays an equal ActionGroup out as equal columns, and a Button outside a group
   expect(group.classList.contains('grid')).toBe(true);
   expect(group.className).toContain('grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))]');
   expect(screen.getByRole('button', { name: 'Alone' }).classList.contains('min-h-12')).toBe(true);
+});
+
+it('stops a disabled ButtonLink from navigating on click or Enter, dims it and takes it out of the Tab order', () => {
+  const click = vi.fn();
+  render(
+    <MemoryRouter initialEntries={['/start']}>
+      <Routes>
+        <Route path="/start" element={<ButtonLink to="/next" disabled onClick={click}>Next</ButtonLink>} />
+        <Route path="/next" element={<p>Next page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const link = screen.getByRole('link', { name: 'Next' });
+  expect(link.getAttribute('aria-disabled')).toBe('true');
+  expect(link.getAttribute('tabindex')).toBe('-1');
+  expect([...link.classList]).toEqual(expect.arrayContaining(['aria-disabled:opacity-60', 'aria-disabled:pointer-events-none']));
+  fireEvent.click(link);
+  // Enter on a focused link dispatches a click, which the same guard stops.
+  fireEvent.keyDown(link, { key: 'Enter' });
+  fireEvent.click(link, { detail: 0 });
+  expect(click).not.toHaveBeenCalled();
+  expect(screen.queryByText('Next page')).toBeNull();
+});
+
+it('navigates from an enabled ButtonLink and calls its onClick', () => {
+  const click = vi.fn();
+  render(
+    <MemoryRouter initialEntries={['/start']}>
+      <Routes>
+        <Route path="/start" element={<ButtonLink to="/next" onClick={click}>Next</ButtonLink>} />
+        <Route path="/next" element={<p>Next page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const link = screen.getByRole('link', { name: 'Next' });
+  expect(link.hasAttribute('aria-disabled')).toBe(false);
+  fireEvent.click(link);
+  expect(click).toHaveBeenCalledOnce();
+  expect(screen.getByText('Next page')).toBeTruthy();
+});
+
+it('makes size icon a square: 44px on phones and touch, 36px with a mouse from 640px', () => {
+  render(<Button size="icon" aria-label="Edit Demo Owner">✎</Button>);
+  const classes = [...screen.getByRole('button', { name: 'Edit Demo Owner' }).classList];
+  expect(classes).toEqual(expect.arrayContaining([
+    'min-h-11', 'min-w-11', 'p-0', 'sm:min-h-9', 'sm:min-w-9', 'sm:pointer-coarse:min-h-11', 'sm:pointer-coarse:min-w-11',
+  ]));
 });
