@@ -201,6 +201,23 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
       expect(unverified_at_commit(engaged)).to be_empty
     end
 
+    it "keeps the applied W-9's address, TIN and type when an older screen still sends override fields" do
+      employee = slice2_intake!(company, admin, first_name: "Jordan", last_name: "Synthetic", email: "jordan@example.test")
+      in_company do
+        create_approved_w9_ceremony!
+        result = slice2_sign_via_invite!(company, employee, admin)
+        W9ReviewDecision.new(review_request: result.review_request, actor: admin).apply!
+        fields = %w[address_line1 address_line2 city state zip contractor_type business_name ssn_encrypted contractor_ein]
+        filed = employee.reload.slice(*fields)
+        expect(filed["address_line1"]).to be_present
+
+        engaged = W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
+          attrs: slice2_engage_attrs(address_line1: "99 Stale Street", address_line2: "Unit 9", city: "Dededo", state: "CA",
+            zip: "90001", tin: "98-7654321", tin_type: "ein", override_reason: "Left over from the form")).employee
+        expect(engaged.slice(*fields)).to eq(filed)
+      end
+    end
+
     it "needs a TIN and a reason without an applied W-9, runs full filing validation, and refuses a shared TIN" do
       employee = slice2_intake!(company, admin)
       in_company do

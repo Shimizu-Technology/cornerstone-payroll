@@ -88,6 +88,25 @@ describe('W9IntakePanel', () => {
     expect(screen.queryByLabelText('Taxpayer ID type')).toBeNull();
   });
 
+  it('sends no override fields when the W-9 is applied while the dialog is open', async () => {
+    const engage = vi.spyOn(onboardingApi, 'engage').mockResolvedValue({ data: {} as never });
+    const panel = (w9Applied: boolean) => (
+      <W9IntakePanel companyId={1} employeeId={7} audience="staff" onChanged={vi.fn()}
+        onboarding={state({ w9_intake: { pending: true, closed_at: null, w9_applied: w9Applied } })} />
+    );
+    const { rerender } = render(panel(false));
+    await userEvent.click(screen.getByRole('button', { name: 'Engage' }));
+    await userEvent.type(screen.getByLabelText('Amount per pay period'), '500');
+    await userEvent.selectOptions(screen.getByLabelText('Taxpayer ID type'), 'ssn');
+    await userEvent.type(screen.getByLabelText('Taxpayer ID'), '900-55-1234');
+    await userEvent.type(screen.getByLabelText('Street address'), '99 Stale Street');
+
+    rerender(panel(true));
+    await userEvent.click(screen.getAllByRole('button', { name: 'Engage' }).at(-1)!);
+    await waitFor(() => expect(engage).toHaveBeenCalled());
+    expect(Object.keys(engage.mock.calls[0][3]).sort()).toEqual(['contractor_pay_type', 'hire_date', 'pay_frequency', 'pay_rate']);
+  });
+
   it('hides Engage and Close when the company turned them off', () => {
     render(<W9IntakePanel companyId={1} employeeId={7} audience="client"
       onboarding={state({ permissions: NO_ONBOARDING_PERMISSIONS })} onChanged={vi.fn()} />);

@@ -68,9 +68,12 @@ module W9IntakeContractors
         end
 
         effective_on = [ input[:hire_date], PayrollBusinessClock.today ].min
-        employee.assign_attributes(input.slice(*ADDRESS_FIELDS).compact)
         employee.hire_date = input[:hire_date]
-        assign_tin(employee, input[:tin_type], input[:tin]) if tin_override
+        if tin_override
+          # An applied W-9 already set the address; only the override enters one.
+          employee.assign_attributes(input.slice(*ADDRESS_FIELDS).compact)
+          assign_tin(employee, input[:tin_type], input[:tin])
+        end
         employee.w9_intake_pending = false
         employee.status = "active"
         Rails.logger.silence { employee.save! }

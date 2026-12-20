@@ -187,6 +187,11 @@ const TIN_TYPE_OPTIONS = [
   { value: 'ein', label: 'EIN' },
 ];
 
+/** Sent only while there is no applied W-9. */
+const OVERRIDE_FIELDS = [
+  'tin', 'tin_type', 'override_reason', 'address_line1', 'address_line2', 'city', 'state', 'zip',
+] as const;
+
 export function EngageDialog({ open, onOpenChange, companyId, employeeId, audience, w9Applied, onEngaged }: EngageDialogProps) {
   const [form, setForm] = useState<EngageInput>({
     hire_date: today(),
@@ -207,11 +212,8 @@ export function EngageDialog({ open, onOpenChange, companyId, employeeId, audien
     setError('');
     try {
       const body: EngageInput = { ...form };
-      if (w9Applied) {
-        delete body.tin;
-        delete body.tin_type;
-        delete body.override_reason;
-      }
+      // What was typed before the W-9 was applied must not replace it.
+      if (w9Applied) OVERRIDE_FIELDS.forEach((field) => delete body[field]);
       await onboardingApi.engage(companyId, audience, employeeId, body);
       await onEngaged();
     } catch (err) {
