@@ -127,6 +127,11 @@ module W9IntakeContractors
       if reason
         errors[:override_reason] = "Use #{REASON_MAX} characters or fewer." if reason.length > REASON_MAX
         errors[:override_reason] = "Remove taxpayer IDs from the reason." if W9Digital.full_tin?(reason)
+        begin
+          HrTaskEvidence.reject_identifiers!(reason)
+        rescue HrTaskWriter::Invalid => error
+          errors[:override_reason] ||= error.message
+        end
       end
 
       unless errors.empty?

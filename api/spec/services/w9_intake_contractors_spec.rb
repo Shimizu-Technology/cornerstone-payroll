@@ -349,6 +349,17 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
       end
     end
 
+    it "refuses a document number in the reason" do
+      employee = slice2_intake!(company, admin)
+      allow(HrTaskEvidence).to receive(:reject_identifiers!).and_raise(HrTaskWriter::Invalid, "Remove document numbers")
+      in_company do
+        expect do
+          W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
+            attrs: slice2_engage_attrs(tin: "900-55-1234", tin_type: "ssn", override_reason: "Saw the passport"))
+        end.to raise_error(W9IntakeContractors::Error) { |error| expect(error.field).to eq(:override_reason) }
+      end
+    end
+
     it "accepts an ITIN for an individual, and only an EIN for a business" do
       individual = slice2_intake!(company, admin)
       business = slice2_intake!(company, admin, first_name: "Avery", email: "avery.fictional@example.test",
