@@ -162,6 +162,36 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(link.reload).to be_active
   end
 
+  it "marks an invite sent when its email is confirmed after the sweep settled it" do
+    batch = start_batch
+    send = batch.sends.first
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver) do |link:, **|
+      # A newer invite rotates the link, then the cancel settles this send,
+      # all while this email is still going out.
+      EmployeeAccountLink.where(id: link.id).update_all("invite_generation = invite_generation + 1")
+      as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+      expect(send.reload).to have_attributes(status: "failed", sent_at: nil)
+      :sent
+    end
+
+    send_invite(send)
+    expect(send.reload).to have_attributes(status: "sent", email_status: "sent", message: a_string_including("newer invite"))
+    expect(send.sent_at).to be_present
+  end
+
+  it "keeps the send time of an invite whose email is confirmed after the cancel revoked it" do
+    batch = start_batch
+    send = batch.sends.first
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver) do
+      as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+      :sent
+    end
+
+    send_invite(send)
+    expect(send.reload).to have_attributes(status: "revoked", email_status: "sent")
+    expect(send.sent_at).to be_present
+  end
+
   it "gives an app user's email one provider key per send" do
     make_app_user!
     send = start_batch.sends.first

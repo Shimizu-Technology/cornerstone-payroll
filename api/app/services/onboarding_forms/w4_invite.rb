@@ -169,10 +169,7 @@ module OnboardingForms
           if @batch_send.status == "queued"
             @batch_send.update!(attributes)
           else
-            # The cancel already settled this send while its email went out:
-            # its status, reason and message stay, and only the email's
-            # result is added.
-            @batch_send.update!(email_status: email_status)
+            @batch_send.update!(late_result(email_status))
           end
           @batch_send
         else
@@ -191,6 +188,24 @@ module OnboardingForms
         record
       end
       Result.new(send_record: send_record.reload, email_status: email_status)
+    end
+
+    # The cancel (or the sweep after it) already settled this send while its
+    # email went out. Its status, reason and message stay; the email's result
+    # is added. A confirmed email gets its send time, and a row the sweep
+    # settled as failed only because the time was missing (a newer invite or
+    # a sign-up kept the link) reads sent. An app user's cancelled row can't
+    # hold a send time and keeps "may have gone out".
+    def late_result(email_status)
+      late = { email_status: email_status }
+      return late unless %w[sent captured].include?(email_status) && @batch_send.sent_at.nil?
+
+      case @batch_send.status
+      when "revoke_pending", "revoked", "revoke_failed" then late.merge(sent_at: Time.current)
+      when "failed"
+        late.merge(status: "sent", sent_at: Time.current, **(@batch_send.reason_code == "unconfirmed" ? { reason_code: nil, message: nil } : {}))
+      else late
+      end
     end
 
     # The send keeps text anyone may read; a staff starter's refusal (which
