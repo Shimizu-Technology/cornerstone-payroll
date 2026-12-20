@@ -182,15 +182,18 @@ class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
     install_rls_policies
   end
 
+  # The migration's transaction holds these locks through the drops, so a
+  # row written concurrently either commits before the check (and refuses the
+  # rollback) or waits and fails when the table is gone; none is dropped
+  # silently.
   def down
-    transaction do
-      execute "SET LOCAL lock_timeout = '5s'"
-      execute "SET LOCAL row_security = off"
-      TABLES.each do |table|
-        next unless connection.select_value("SELECT EXISTS (SELECT 1 FROM #{table})")
+    execute "SET LOCAL lock_timeout = '5s'"
+    execute "SET LOCAL row_security = off"
+    execute "LOCK TABLE #{TABLES.join(', ')} IN ACCESS EXCLUSIVE MODE"
+    TABLES.each do |table|
+      next unless connection.select_value("SELECT EXISTS (SELECT 1 FROM #{table})")
 
-        raise ActiveRecord::IrreversibleMigration, "#{table} has rows. Roll back application code instead."
-      end
+      raise ActiveRecord::IrreversibleMigration, "#{table} has rows. Roll back application code instead."
     end
 
     drop_table SENDS
