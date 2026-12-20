@@ -194,9 +194,10 @@ module OnboardingForms
 
     def counts(batch)
       by = batch.sends.group(:status).count
-      { selected: batch.selected_count, excluded: batch.excluded_count, sent: by["sent"].to_i + by["revoked"].to_i,
+      { selected: batch.selected_count, excluded: batch.excluded_count,
+        sent: by["sent"].to_i + by["revoked"].to_i + by["revoke_failed"].to_i,
         queued: by["queued"].to_i, skipped: by["skipped"].to_i, failed: by["failed"].to_i,
-        cancelled: by["cancelled"].to_i, revoked: by["revoked"].to_i }
+        cancelled: by["cancelled"].to_i, revoked: by["revoked"].to_i, revoke_failed: by["revoke_failed"].to_i }
     end
 
     # for_staff: false shows "Cornerstone" for a batch a staff member started.
@@ -267,7 +268,17 @@ module OnboardingForms
         send.update!(message: "The invite link had already ended when the batch was cancelled.")
       end
     rescue EmployeeLinks::Error, EmployeeLinks::Forbidden => error
-      send.update!(message: "Couldn't revoke: #{error.message}".truncate(500))
+      # Never silent: the invite may still be open, and the tracker and the
+      # batch say so until someone revokes it from the employee page.
+      Rails.logger.warn("[OnboardingForms::Batch] revoke failed for send #{send.id}: #{error.class}")
+      send.update!(status: "revoke_failed", message: "Couldn't revoke this invite: #{error.message}".truncate(500))
+      AuditLog.record!(
+        user: actor, organization_id: send.company.organization_id, company_id: send.company_id,
+        action: "onboarding_form#revoke_failed", record_type: "OnboardingFormSend", record_id: send.id,
+        subject_name: send.employee.display_name, event_category: "compliance",
+        metadata: { batch_id: send.onboarding_form_batch_id, error: error.class.name },
+        ip_address: request&.remote_ip, user_agent: request&.user_agent, request_id: request&.request_id
+      )
     end
   end
 end

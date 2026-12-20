@@ -158,9 +158,22 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByRole('button', { name: /Print blank/ })).toBeNull();
   });
 
+  it('warns when a cancelled batch left an invite it could not revoke', async () => {
+    const batch = { id: 9, status: 'cancelled' as const, started_at: '2026-12-20T00:00:00Z', finished_at: '2026-12-20T00:05:00Z',
+      started_by: 'Cornerstone',
+      counts: { selected: 1, excluded: 0, sent: 1, queued: 0, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_failed: 1 },
+      excluded: [], results: [{ employee_id: 1, name: 'Avery Synthetic', status: 'revoke_failed' }] };
+    api.get.mockResolvedValue({ data: tracker({ batch }) });
+    renderPage();
+    await screen.findAllByText(/Avery Synthetic/);
+
+    expect(screen.getByText(/1 invite couldn't be revoked after the cancel/)).toBeTruthy();
+    expect(screen.getByText(/Revoke it from the employee page/)).toBeTruthy();
+  });
+
   it('shows no batch or write controls when the server says view only (Sign in as)', async () => {
     const batch = { id: 9, status: 'running' as const, started_at: '2026-12-20T00:00:00Z', finished_at: null, started_by: 'Cornerstone',
-      counts: { selected: 1, excluded: 0, sent: 0, queued: 1, skipped: 0, failed: 0, cancelled: 0, revoked: 0 }, excluded: [], results: [] };
+      counts: { selected: 1, excluded: 0, sent: 0, queued: 1, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_failed: 0 }, excluded: [], results: [] };
     api.get.mockResolvedValue({ data: tracker({ batch, permissions: { view_only: true, can_send: false, can_record_search: false,
       can_change_setting: false, can_print_codes: false, staff: true } }) });
     renderPage();

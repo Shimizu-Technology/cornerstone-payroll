@@ -386,6 +386,25 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
         message: "Already signed up when the batch was cancelled. Their app login stays.")
     end
 
+    it "never leaves a failed revoke silent" do
+      people = workers(1)
+      start_batch(manager, people.map(&:id))
+      batch = OnboardingFormBatch.find(data["id"])
+      send = batch.sends.first
+      OnboardingForms::W4Invite.call(employee: send.employee, actor: manager, batch_send: send, ignore_open_request: false)
+      allow(EmployeeLinks::Revoke).to receive(:call).and_raise(EmployeeLinks::Forbidden, "Employee app access management required")
+
+      post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(data["counts"]).to include("revoke_failed" => 1, "revoked" => 0)
+      expect(send.reload).to have_attributes(status: "revoke_failed")
+      expect(AuditLog.where(company_id: company.id, action: "onboarding_form#revoke_failed", record_id: send.id)).to exist
+
+      get base(manager), headers: headers(manager)
+      row = data["rows"].find { |item| item["employee_id"] == people.first.id }
+      expect(row["request_line"]).to include("couldn't be revoked")
+    end
+
     it "shows a client 'Cornerstone' for a batch staff started" do
       start_batch(staff, workers(1).map(&:id))
       get base(manager), headers: headers(manager)

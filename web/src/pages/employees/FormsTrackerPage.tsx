@@ -436,6 +436,7 @@ function BatchCard({ batch, canCancel, api, onChanged, onError }: {
   const [cancelling, setCancelling] = useState(false);
   const { counts } = batch;
   const problems = batch.results.filter((result) => ['failed', 'skipped'].includes(result.status));
+  const stillOpen = batch.results.filter((result) => result.status === 'revoke_failed');
   async function cancel() {
     setCancelling(true);
     try {
@@ -462,6 +463,13 @@ function BatchCard({ batch, canCancel, api, onChanged, onError }: {
           {counts.skipped + counts.failed ? `, ${counts.skipped + counts.failed} not sent` : ''}
           {counts.revoked ? `, ${counts.revoked} revoked` : ''}. {counts.excluded} left out. Started by {batch.started_by}.
         </p>
+        {stillOpen.length > 0 && (
+          <Alert tone="warning">
+            {stillOpen.length === 1 ? '1 invite' : `${stillOpen.length} invites`} couldn't be revoked after the cancel and may
+            still be open: {stillOpen.map((row) => row.name).join(', ')}. Revoke {stillOpen.length === 1 ? 'it' : 'them'} from
+            the employee page.
+          </Alert>
+        )}
         {(problems.length > 0 || batch.excluded.length > 0) && (
           <details className="text-sm text-neutral-700">
             <summary className="cursor-pointer font-medium">Who wasn't sent an invite</summary>

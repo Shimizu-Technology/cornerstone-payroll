@@ -105,6 +105,7 @@ module OnboardingForms
         message: ({ "skipped" => "email is off", "failed" => "email failed" }[status])
       }
       cancelled = false
+      revoke_actor = @actor
       send_record = ApplicationRecord.transaction do
         record = if @batch_send
           # The sender may have cancelled the batch while this invite was going
@@ -113,6 +114,9 @@ module OnboardingForms
           batch = OnboardingFormBatch.where(company_id: @employee.company_id).lock.find(@batch_send.onboarding_form_batch_id)
           @batch_send.lock!
           cancelled = batch.cancelled? || @batch_send.status != "queued"
+          # The person who cancelled revokes, not the starter (who may have
+          # lost access since), and the audit names them.
+          revoke_actor = batch.cancelled_by || @actor if cancelled
           @batch_send.update!(attributes.merge(cancelled ? { message: "Batch cancelled while this invite was going out" } : {}))
           @batch_send
         else
@@ -131,7 +135,7 @@ module OnboardingForms
       # A link that went out after the cancel is revoked now, like the ones
       # cancel! revoked. An app-user email can't be unsent; its row says so.
       if cancelled && status == "sent" && %w[invite resend].include?(channel)
-        Batch.revoke_link!(send_record, @actor, @request)
+        Batch.revoke_link!(send_record, revoke_actor, @request)
       end
       Result.new(send_record: send_record.reload, email_status: email_status)
     end

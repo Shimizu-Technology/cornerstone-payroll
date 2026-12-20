@@ -58,4 +58,41 @@ RSpec.describe "Cancelling a W-4 batch while an invite is going out", :postgres_
     release&.<<(true)
     job&.join(5)
   end
+
+  it "revokes as the person who cancelled when the starter lost access, and credits them in the audit" do
+    starter = create(:user, company: company, role: :client, client_access_level: "manager")
+    CompanyAssignment.create!(user: starter, company: company)
+    batch, = TenantScope.with_company(company.id) do
+      OnboardingForms::Batch.start!(company: company, actor: starter, employee_ids: [ employee.id ], request_key: SecureRandom.uuid)
+    end
+    in_send = Queue.new
+    release = Queue.new
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver) do
+      in_send << true
+      release.pop
+      :sent
+    end
+
+    job = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection { OnboardingFormBatchJob.perform_now(company.id, batch.id) }
+    end
+    Timeout.timeout(20) { in_send.pop }
+
+    # Staff turn off the starter's login, then cancel the batch.
+    starter.update!(active: false)
+    TenantScope.with_company(company.id) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+
+    release << true
+    Timeout.timeout(20) { job.join }
+
+    send = batch.sends.first.reload
+    expect(send.status).to eq("revoked")
+    link = EmployeeAccountLink.find(send.employee_account_link_id)
+    expect(link).to be_revoked
+    revoke_audit = AuditLog.where(company_id: company.id, record_id: link.id).where("action LIKE ?", "%revoke%").order(:id).last
+    expect(revoke_audit&.user_id).to eq(manager.id)
+  ensure
+    release&.<<(true)
+    job&.join(5)
+  end
 end
