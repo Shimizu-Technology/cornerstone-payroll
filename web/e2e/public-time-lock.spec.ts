@@ -159,9 +159,7 @@ for (const viewport of VIEWPORTS) {
         }
         await page.goto('/companies/1/pay-runs');
         if (viewport.width < 1024) await page.getByRole('button', { name: /open (navigation|menu|sidebar)/i }).first().click();
-        const link = page.getByRole('link', { name: 'Time lock', exact: true });
-        if (!(await link.isVisible())) await page.getByRole('button', { name: /^Time & shifts/ }).click();
-        await link.click();
+        await page.getByRole('link', { name: 'Time lock', exact: true }).click();
         await expect(page.getByRole('heading', { level: 1, name: 'Time lock' })).toBeVisible();
         const card = page.getByRole('region', { name: 'Time lock', exact: true });
         await expect(card.getByRole('heading', { name: 'Time cutoff' })).toBeVisible();
