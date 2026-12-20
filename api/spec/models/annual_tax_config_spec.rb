@@ -181,6 +181,17 @@ RSpec.describe AnnualTaxConfig, type: :model do
       expect(described_class.current(2028)).to be_nil
     end
 
+    it "never treats a forced verified 2028 row as usable, even with a final Worksheet 1A" do
+      config = create(:annual_tax_config, tax_year: 2028)
+      config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "1")
+
+      expect(config.reload).to be_verified
+      allow(config).to receive(:final_worksheet_1a?).and_return(true)
+      expect(config.usable_withholding?).to be(false)
+      expect(described_class.verified_for_year?(2028)).to be(false)
+      expect(described_class.current(2028)).to be_nil
+    end
+
     it "prefers an explicit AnnualTaxConfig row over HISTORICAL_SS_WAGE_BASES" do
       create(:annual_tax_config, tax_year: 2027, ss_wage_base: 195_000, verification_status: "draft")
 
