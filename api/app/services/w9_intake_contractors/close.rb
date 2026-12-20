@@ -10,7 +10,7 @@ module W9IntakeContractors
       OnboardingFormAccess.authorize!(actor, company, :close_intake)
 
       Employee.transaction do
-        company = Company.lock.find(company.id)
+        company = OnboardingFormAccess.lock_company!(company, actor)
         actor = OnboardingFormAccess.reauthorize!(actor, company, :close_intake, revalidate)
         locked = W9IntakeContractors.lock_intake!(company, employee.id)
         raise Conflict.new(W9IntakeContractors::CLOSED, code: "w9_intake_closed") if locked.w9_intake_closed_at

@@ -31,7 +31,7 @@ module W9IntakeContractors
       warnings = []
 
       Employee.transaction do
-        company = Company.lock.find(@company.id)
+        company = OnboardingFormAccess.lock_company!(@company, @actor)
         actor = OnboardingFormAccess.reauthorize!(@actor, company, :add_contractor, @revalidate)
         contact = EmployeeContactValidator.call(
           employee: nil, company: company, email: fields[:email], actor: actor,

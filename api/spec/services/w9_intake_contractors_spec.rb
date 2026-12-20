@@ -37,6 +37,83 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
     end
   end
 
+  describe "client writes under the organization lock" do
+    before { slice2_gates_on!(company, admin) }
+
+    let(:pending_hire) do
+      hire = create(:employee, company: company, status: "inactive", portal_pending_approval: true)
+      create(:employee_change_request, company: company, employee: hire, requested_by: manager, request_kind: "create")
+      hire
+    end
+    let(:writes) do
+      intake = slice2_intake!(company, admin)
+      review, request = in_company do
+        create_approved_w9_ceremony!
+        signer = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+          email: "casey@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+        review = slice2_sign_via_invite!(company, signer, admin).review_request
+        W9InviteService.create!(company: company, employee: intake, actor: admin, recipient_email: intake.email,
+          email_binding_confirmed: true)
+        [ review, OnboardingFormRequest.open_requests.find_by!(employee_id: intake.id) ]
+      end
+      hire = pending_hire
+      {
+        create: -> { slice2_intake!(company, manager, email: "new.fictional@example.test") },
+        engage: -> do
+          W9IntakeContractors::Engage.call!(company: company, actor: manager, employee: intake, attrs: slice2_engage_attrs)
+        end,
+        close: -> { W9IntakeContractors::Close.call!(company: company, actor: manager, employee: intake) },
+        request_w9_first: -> do
+          W9IntakeContractors::RequestW9First.call!(company: company, actor: manager, employee: hire,
+            attrs: { contractor_type: "individual" })
+        end,
+        cancel_request: -> { OnboardingFormRequests.cancel!(request: request, actor: manager) },
+        quarantine: -> { W9Quarantine.quarantine!(review: review, actor: manager) }
+      }
+    end
+
+    def snapshot
+      [ Employee, OnboardingFormRequest, EmployeeW9ReviewRequest, EmployeeW9Invite, EmployeeChangeRequest ].map do |model|
+        model.where(company_id: company.id).order(:id).map(&:attributes)
+      end
+    end
+
+    it "takes the organization FOR SHARE and stops every client write when the portal was removed meanwhile" do
+      writes
+      before = in_company { snapshot }
+      allow(OrganizationLock).to receive(:lock_all!).and_call_original
+      allow(PlatformEntitlements).to receive(:require_module!)
+        .and_raise(PlatformEntitlements::ModuleNotEntitled.new(module_key: PlatformEntitlements::CLIENT_PORTAL_MODULE))
+
+      writes.each do |name, write|
+        expect { in_company(&write) }.to raise_error(PlatformEntitlements::ModuleNotEntitled), name.to_s
+      end
+      expect(OrganizationLock).to have_received(:lock_all!)
+        .with([ company.organization_id ], mode: "FOR SHARE", return_records: false).exactly(writes.size).times
+      expect(in_company { snapshot }).to eq(before)
+    end
+
+    it "stops every client write when the company changed organization meanwhile" do
+      writes
+      before = in_company { snapshot }
+      # The request read the company before it moved.
+      stale = Company.find(company.id).tap { |record| record.organization_id = create(:organization).id }
+      allow(OnboardingFormAccess).to receive(:lock_company!).and_wrap_original { |original, _company, actor| original.call(stale, actor) }
+
+      writes.each do |name, write|
+        expect { in_company(&write) }.to raise_error(ModuleSwitch::OrganizationChanged), name.to_s
+      end
+      expect(in_company { snapshot }).to eq(before)
+    end
+
+    it "leaves staff writes on the company lock alone" do
+      expect(OrganizationLock).not_to receive(:lock_all!)
+      intake = slice2_intake!(company, admin)
+      in_company { W9IntakeContractors::Close.call!(company: company, actor: admin, employee: intake) }
+      expect(intake.reload.w9_intake_closed_at).to be_present
+    end
+  end
+
   describe "Add pre-engagement contractor" do
     before { slice2_gates_on!(company, admin) }
 

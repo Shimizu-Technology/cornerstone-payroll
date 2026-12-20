@@ -4,7 +4,8 @@ module W9IntakeContractors
   # Engage (spec v5 §8.2; v3 §5.2): a pre-engagement contractor becomes an
   # ordinary, active contractor.
   #
-  # - Lock order: company FOR UPDATE, then employee FOR UPDATE.
+  # - Lock order: a client manager's organization FOR SHARE, company FOR UPDATE,
+  #   then employee FOR UPDATE.
   # - Needs an applied W-9 (electronic or paper) with a taxpayer ID on file.
   #   Otherwise the person engaging enters the TIN and a reason, and
   #   PAYEE_W9_MISSING stays open at year end, so the 1099 list stays blocked
@@ -50,7 +51,7 @@ module W9IntakeContractors
       engaged = nil
 
       Employee.transaction do
-        company = Company.lock.find(@company.id)
+        company = OnboardingFormAccess.lock_company!(@company, @actor)
         actor = OnboardingFormAccess.reauthorize!(@actor, company, :engage, @revalidate)
         employee = W9IntakeContractors.lock_intake!(company, @employee.id)
         raise Conflict.new(W9IntakeContractors::CLOSED, code: "w9_intake_closed") if employee.w9_intake_closed_at

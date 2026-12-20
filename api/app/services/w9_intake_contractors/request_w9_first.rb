@@ -39,7 +39,7 @@ module W9IntakeContractors
       result = nil
 
       Employee.transaction do
-        company = Company.lock.find(@company.id)
+        company = OnboardingFormAccess.lock_company!(@company, @actor)
         actor = OnboardingFormAccess.reauthorize!(@actor, company, :request_w9_first, @revalidate)
         employee = Employee.where(company_id: company.id).lock.find(@employee.id)
         unless employee.portal_pending_approval?

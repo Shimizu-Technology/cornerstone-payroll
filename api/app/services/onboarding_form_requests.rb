@@ -70,7 +70,7 @@ module OnboardingFormRequests
     OnboardingFormAccess.authorize!(actor, company, :cancel_request)
 
     OnboardingFormRequest.transaction do
-      company = Company.lock.find(request.company_id)
+      company = OnboardingFormAccess.lock_company!(company, actor)
       actor = OnboardingFormAccess.reauthorize!(actor, company, :cancel_request, revalidate)
       employee = Employee.where(company_id: company.id).lock.find(request.employee_id)
       locked = OnboardingFormRequest.where(company_id: company.id).find(request.id)

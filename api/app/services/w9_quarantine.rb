@@ -13,7 +13,9 @@
 # incident access: manage_client_configuration, an explicit incident filter
 # and a reason, audited. Only they can undo a mistaken quarantine.
 #
-# Lock order: company FOR UPDATE, employee FOR UPDATE, review FOR UPDATE.
+# Lock order: a client manager's organization FOR SHARE
+# (OnboardingFormAccess.lock_company!), company FOR UPDATE, employee FOR
+# UPDATE, review FOR UPDATE.
 module W9Quarantine
   class Error < StandardError; end
   class Conflict < Error; end
@@ -31,7 +33,7 @@ module W9Quarantine
     quarantined = nil
 
     EmployeeW9ReviewRequest.transaction do
-      company = Company.lock.find(review.company_id)
+      company = OnboardingFormAccess.lock_company!(review.company, actor)
       actor = OnboardingFormAccess.reauthorize!(actor, company, :quarantine, revalidate)
       employee = Employee.where(company_id: company.id).lock.find(review.employee_id)
       locked = EmployeeW9ReviewRequest.where(company_id: company.id).lock.find(review.id)

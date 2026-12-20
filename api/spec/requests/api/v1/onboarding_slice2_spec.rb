@@ -165,6 +165,25 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       expect(response.parsed_body.dig("data", "status")).to eq("cancelled")
     end
 
+    it "answers 403 when the portal plan is removed mid-request, and 409 when the company moved organization" do
+      employee = slice2_intake!(company, admin)
+      path = "/api/v1/client/employees/#{employee.id}/w9_intake/close"
+      allow(OnboardingFormAccess).to receive(:lock_company!).and_wrap_original do |original, *args|
+        allow(PlatformEntitlements).to receive(:require_module!)
+          .and_raise(PlatformEntitlements::ModuleNotEntitled.new(module_key: PlatformEntitlements::CLIENT_PORTAL_MODULE))
+        original.call(*args)
+      end
+      post path, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:forbidden)
+
+      allow(PlatformEntitlements).to receive(:require_module!).and_call_original
+      allow(OnboardingFormAccess).to receive(:lock_company!).and_raise(ModuleSwitch::OrganizationChanged)
+      post path, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("organization_changed")
+      expect(employee.reload.w9_intake_closed_at).to be_nil
+    end
+
     it "keeps another company's rows out of reach" do
       other = create(:company, organization: company.organization)
       other_employee = create(:employee, company: other)

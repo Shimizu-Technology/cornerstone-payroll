@@ -8,9 +8,10 @@
 # readiness, counts and checklists leave it out. Only Engage makes it an
 # ordinary contractor; Close intake ends the request and keeps the row.
 #
-# Every service here locks the company FOR UPDATE, then the employee FOR
-# UPDATE (the EmployeeLinks order), and asks OnboardingFormAccess again under
-# the company lock.
+# Every service here locks the company FOR UPDATE (for a client manager, after
+# the organization FOR SHARE: OnboardingFormAccess.lock_company!), asks
+# OnboardingFormAccess again, then locks the employee FOR UPDATE (the
+# EmployeeLinks order).
 module W9IntakeContractors
   class Error < StandardError
     attr_reader :field, :code, :details

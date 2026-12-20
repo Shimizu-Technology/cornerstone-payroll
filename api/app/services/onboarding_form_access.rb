@@ -16,8 +16,9 @@
 #   and, for Engage and quarantine, the company's own setting on. Adding,
 #   closing and cancelling need no setting (§4).
 #
-# Services call authorize! once before their locks and again after taking the
-# company lock, reading fresh both times.
+# Services call authorize! once before their locks, take the company with
+# lock_company!, and ask again (reauthorize!) before locking anything else.
+# Every read is fresh.
 module OnboardingFormAccess
   class Denied < StandardError
     attr_reader :code
@@ -48,6 +49,23 @@ module OnboardingFormAccess
 
   def gate_open?(company)
     company.is_a?(Company) && !company.practice_copy? && ModuleSwitch.on?(company, ModuleSwitch::FORM_REQUESTS_KEY)
+  end
+
+  # The company row, locked. A client manager's write first takes the
+  # organization lock FOR SHARE and checks the client portal entitlement again
+  # inside it, the same contract as W9ReviewDecision#lock_company!, so a plan
+  # change that removes the portal can't land between the check and the write.
+  # Call it first in the transaction: organization, company, then child rows.
+  def lock_company!(company, actor)
+    return Company.lock.find(company.id) unless client_actor?(actor)
+
+    OrganizationLock.lock_all!([ company.organization_id ], mode: "FOR SHARE", return_records: false)
+    locked = Company.lock.find(company.id)
+    if locked.organization_id != company.organization_id
+      raise ModuleSwitch::OrganizationChanged, "Company ##{locked.id} organization changed while acquiring locks"
+    end
+    PlatformEntitlements.require_module!(locked, PlatformEntitlements::CLIENT_PORTAL_MODULE)
+    locked
   end
 
   # Under the company lock: the controller's write-access recheck (fresh actor,
