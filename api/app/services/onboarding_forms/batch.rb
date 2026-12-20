@@ -179,7 +179,8 @@ module OnboardingForms
 
     # Queues the job again for a running batch with no recent progress.
     def nudge!(batch)
-      return unless batch.running? && !Current.view_as_grant
+      # No writes from any impersonated session (view-as or Clerk), even when a caller forgets to check.
+      return unless batch.running? && !Current.impersonated_session?
       return finish!(batch) if stalled?(batch)
 
       last = [ batch.started_at, batch.sends.maximum(:updated_at) ].compact.max
