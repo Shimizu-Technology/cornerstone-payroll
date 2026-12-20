@@ -1,7 +1,7 @@
 # W-F: payment hold rule and time source confirmation
 
-Status: design for review, Dec 21, 2026, revision 3 after two cross-family reviews. No app code changes in this PR.
-Base: `main` at `45533379d`. Line numbers refer to that commit. PR #1480 is cited at head `8b0c378c5`.
+Status: design for review, Dec 21, 2026, revision 4 after three cross-family reviews. No app code changes in this PR.
+Base: `main` at `45533379d`. Line numbers refer to that commit. PR #1480 is cited at head `3a4ba71a0`, still open.
 Scope: the W-F hold rule, the admin action that clears a hold, and check-printing copy. Cutoff enforcement ("lock" mode) is a separate W-F PR; this doc only fixes the contract between the two (section 2.6).
 
 ## Summary
@@ -103,7 +103,7 @@ Two consequences:
 
 `applies?` keeps its meaning ("evidence must be recorded and compared") for approval, commit and sealing. Payment release stops using it directly: a new `release_gate?` decides whether a committed run needs a release check at all, and every release entry point uses it (below).
 
-This section describes the setting `on`. With `off`, every entry point keeps today's code path (section 5.2).
+This section describes the setting `on`. With `off`, every entry point keeps today's behavior, except for a run that was already confirmed (section 5.2).
 
 For a committed run with **no** commit seal, inside the release check:
 
@@ -119,19 +119,31 @@ For a committed run with **no** commit seal, inside the release check:
 # PayrollSourceFreshness, sketch
 def release_seal = commit_seal || release_confirmation_seal
 
-# subjects_scope for a commit seal, release_scope (2.2) otherwise
-def scope_for(seal) = seal&.stage == "commit" ? subjects_scope : release_scope
+# The wide scope (2.2) only for a confirmation, or for an unsealed committed
+# run under the new rule. Approval and commit seals keep the scope they were made with.
+def scope_for(seal)
+  return release_scope if seal&.stage == "release_confirmation"
+  return release_scope if seal.nil? && pay_period.committed? && rule_on?
+  subjects_scope
+end
 
 # Committed runs only. Approval, commit and seal! keep using applies?.
 def release_gate?
-  return applies? if commit_seal || !rule_on? && !release_confirmation_seal
-  release_confirmation_seal.present? || release_scope.exists?
+  return applies? if commit_seal
+  return true if release_confirmation_seal                       # on or off
+  rule_on? ? release_scope.exists? : applies?
 end
+
+# status_payload and record_disposition!, which also serve approved runs
+def source_gate? = pay_period.committed? ? release_gate? : applies?
 
 def verify_for_release!(lock: false)
   seal = release_seal
-  return verify_missing_release_seal!(lock: lock) unless seal
-  return seal if pays_no_hours?                                  # 2.3
+  unless seal
+    raise unsealed_error unless rule_on?                         # today's hold
+    return verify_missing_release_seal!(lock: lock)
+  end
+  return seal if rule_on? && pays_no_hours?                      # 2.3
   current = evidence(lock: lock, subjects: scope_for(seal)).as_of(seal_version(seal))
   # ... unchanged comparison
 end
@@ -146,20 +158,22 @@ end
 
 The decision is made live, under the fence, every time. Nothing is stored for an exempt run, so there is no "exempt" flag to go stale. If someone later enters a shift on those dates, the hold appears and the admin can clear it.
 
-**One gate for every entry point.** If the fence used the wide scope and the rest kept `applies?`, the print queue would show no hold while printing failed. A run whose only clock subject is a former worker left off the run would also stay held for good, because the plan that pays their time is refused. With the setting `on`, all of these change together in PR 1:
+**One gate for every entry point.** If the fence used the wide scope and the rest kept `applies?`, the print queue would show no hold while printing failed. A run whose only clock subject is a former worker left off the run would also stay held for good, because the plan that pays their time is refused. All of these change together in PR 1:
 
 | Entry point | Today | With W-F, for a committed run |
 |---|---|---|
 | `require_release_ready!` (184), and through it `release_blocker` (190–195), check events and paycheck checks | `applies?` | `release_gate?` |
 | `check_release!` (221) | `applies?` | `release_gate?` |
-| `fence_release!` (206) | `applies?`, before locking | Locks first, then `release_gate?` |
+| `fence_release!` (206) | `applies?`, before locking | `on`: locks first, then `release_gate?`. `off`: `release_gate?` before locking, as today, so a run with a confirmation is still fenced even when `applies?` is false. |
 | `verify_for_release!` (453) | `evidence` over `subjects_scope` | `evidence(subjects: scope_for(seal))` |
-| `record_disposition!` gate (522) | Refuses unless `applies?` | `release_gate?` |
+| `record_disposition!` gate (522) | Refuses unless `applies?` | `source_gate?` |
 | `record_disposition!` evidence (530) | `subjects_scope` | `scope_for(seal)`. The digest must equal the one the page showed. |
-| `status_payload` gate (473) and evidence (476) | `applies?`, `subjects_scope` | `release_gate?`, `scope_for(seal)` |
+| `status_payload` gate (473) and evidence (476) | `applies?`, `subjects_scope` | `source_gate?`, `scope_for(seal)` |
 | `eligible_target_pay_periods` default argument (996) | `evidence` | `evidence(subjects: scope_for(reference_seal))` |
 | `employee_names` (1035–1040) | Paychecks plus `subjects_scope` | Paychecks plus `scope_for(reference_seal)`. Otherwise a former worker's change has no name on the page or in the plan. |
 | Confirm endpoint (3.4) | New | `release_scope` |
+
+**Approved runs are unchanged here.** Status and plans also serve approved runs, whose reference seal is a staff or client approval. `source_gate?` uses `applies?` for them and `scope_for` returns `subjects_scope`, the scope those seals were made with. The wide scope would add former workers to the comparison and make a good approval read as "Time changed".
 
 `link_delivery!` (585–625) has no gate and reads the worker IDs saved on the plan, so it only needs the `lineage_start_seal` fallback in 2.7. `evidence` with no argument keeps `subjects_scope`, so approval, sealing, `NativePayApply` and the cutover verifiers see what they see today. The memoized values these use are added to `reset_memos!` (629), which the plan and confirm actions call after locking.
 
@@ -196,7 +210,7 @@ The unlocked display checks (`release_blocker`, `check_release!`) stay unlocked.
 
 - **Who:** a new `release_scope`, wider than `subjects_scope`. For a regular run: **every** clock subject in the company, whatever the employee's status today, except workers explicitly excluded from the run who have no paycheck on it. For other runs: workers with a paycheck on the run, as today.
 - **Why wider:** `subjects_scope` uses *currently* active employees (134–136). If a worker clocked time on these dates, was left off the run and has since been terminated, their time would drop out and the run would print with nobody told. Hire and termination dates are not used either, because they can be wrong or blank, while a shift is evidence on its own.
-- **Where it applies:** every entry point in the 2.1 table, for a run with no commit seal.
+- **Where it applies:** every entry point in the 2.1 table, for a confirmed run, or a committed run with no seal when the setting is `on`.
 - **Commit-sealed runs keep `subjects_scope`**, so existing seals compare as before. This leaves a boundary. If a former worker was left off a commit-sealed run, the seal does not contain their time, and a later change to it does not hold the run. Putting them in new seals would not solve the first half: a seal proves that time has not *changed*, not that everyone was paid, so a left-off worker's hours would simply be sealed as seen.
   - The check for left-off workers is at the apply step. For a run paid from native time, `verify_complete_manifest!` (`native_pay_apply.rb:415–455`) looks at **every** employee subject in the company, former workers included, and refuses to apply when someone not excluded has time in the period that isn't in the preview.
   - Two cases stay uncovered, as today: a sealed run paid from typed or imported hours, and time added for a left-off former worker after the apply step. Section 7 says so, and section 8 asks whether to add a separate check.
@@ -252,12 +266,21 @@ Conversion writes real `TimekeepingShift` rows with `entry_source: "manual_recov
    - Comparing each row's `created_at` with `converted_at` would be wrong. `converted_at` is the batch's start time (`conversion/context.rb:31`, `item_writer.rb:201`), so the conversion's own rows are created *after* it.
    - Shifts converted before PR 5 have no fingerprint and count as time. Only demo companies could have any.
    - **Later passes.** `retry_children` (`time_entries.rb:90–108`) can add review decisions to a converted shift. Today it reads the shift's corrections and decisions with no subject lock, so a manager's correction could land between checking the old fingerprint and saving the new one, and be saved as "unedited". Under one lock on `worker.subject` (`FOR UPDATE`), inside the existing transaction (`item_writer.rb:122`), it must: reload the shift and its rows, compare them with the old fingerprint, write the decisions, and save the new fingerprint on the parent item. If the old one didn't match, it leaves the stored value alone and the shift stays "edited". First conversion saves its fingerprint under the same lock.
-   - **Lock order.** Conversion already holds Organization, Company, then the AIRE source or Phone clock switch, all `FOR SHARE` (`gate.rb:45–57`), then the snapshots and the conversion run. Subjects come after all of those, which matches the native writers (Company before subject). One batch can touch many workers, and the worksheet preview locks subjects in ascending ID. So `run_batch` must lock the existing subjects for the whole batch in ascending ID before its first write. The lock in `retry_children` then takes nothing new, and protects any other caller.
+   - **Lock order.** Conversion already holds Organization, Company, then the AIRE source or Phone clock switch, all `FOR SHARE` (`gate.rb:45–57`), then the snapshots and the conversion run. Subjects come after all of those, which matches the native writers (Company before subject). One batch can touch many workers, and the worksheet preview locks subjects in ascending ID. So before its first write, `run_batch` must, in this order:
+     1. Collect the employees matched to the workers in this batch's records.
+     2. Create any missing clock subject for them with one `INSERT … ON CONFLICT DO NOTHING`, in ascending employee ID. The unique index `idx_timekeeping_clock_subjects_company_employee` already exists. Another writer can hold the Company row `FOR SHARE` at the same time, so it can be creating the same subject. A bulk insert skips model validations, so the employees must be read through this company first.
+     3. Lock all of those subjects in one `ORDER BY id FOR UPDATE` query. A separate read afterwards is needed because `ON CONFLICT DO NOTHING` returns no row for a subject someone else created.
+   - Without step 2, a subject created halfway through the batch would be locked out of order. `Context#clock_subject!` (`context.rb:155–158`) does a plain find, then `create!`, which can fail on the unique index. Make it conflict-safe the same way: find, insert with `ON CONFLICT DO NOTHING`, find again uncached. The lock in `retry_children` then takes nothing new, and protects any other caller.
+   - **Undoing a converted review batch.** `ShiftReview#undo_batch!` locks the review batch `FOR UPDATE` (`shift_review.rb:1105–1108`) and then the subjects (1193–1197). Conversion goes the other way: it holds the subject, then inserts a decision whose foreign key needs the batch row. The two can deadlock. PR 5 makes `undo_batch!` refuse a batch whose `actor_role` is `converted_external_history` (`converters/review_batches.rb:27`), before it locks the batch or any subject. `actor_role` is set at creation, so an unlocked read is enough. These batches are AIRE's record of its own approvals, so undoing one in Payroll would be wrong anyway. It is possible today: their `finalized_at` is AIRE's time, so a recent one can still be inside the undo window. Batches made in Payroll are never used by conversion and keep their undo. The batch list must not offer Undo for a converted batch.
    - This changes the rule in `item_writer.rb:104–105` that a retry never touches the parent item. PR 5 updates that comment: only the two fingerprint facts may change.
 3. **Daily records.** A record with hours is ignored only when its `contributing_shifts` list is **non-empty** and *every* shift in it is an unedited converted shift. An empty list is normal: clearing a day writes a record with no contributing shifts and only `cleared_shift_ids` (`native_day_projection.rb:443–454, 563`). "All of none" must never read as "all converted". Such a cleared record has zero hours, so it does not count as time anyway.
-4. **Sealed legacy runs.** If subjects exist before the last AIRE-paid run commits, that run is sealed, and a later conversion would add rows and make it stale. For a run whose `start_date` is before the fence's `native_effective_on`, evidence leaves out **both** kinds of converted rows: the rows of unedited converted shifts, and daily records that meet the test in item 3. Leaving out only the shifts would not help, because the worksheet's daily records are evidence rows too (290–301).
+4. **Sealed legacy runs.** If subjects exist before the last AIRE-paid run commits, that run is sealed, and a later conversion would add rows and make it stale. For a *legacy-owned run*, evidence leaves out **all** converted time:
+   - the rows of unedited converted shifts;
+   - daily records that meet the test in item 3, because the worksheet's days are evidence rows too (290–301);
+   - those same daily records where `trailing_material_employee_ids` reads them (663–666). Otherwise converted overtime would decide that days *after* the period end matter, pull later native shifts into the evidence, move `material_ended_on`, and make the seal stale without any converted row in it.
+   - **Legacy-owned** means the company's `TimekeepingPeriodOwnershipFence` is `activating_native` or `native_active`, **and** the run's `start_date` is before its `native_effective_on`. The date alone is not enough: the column is `NOT NULL`, so a row that never left `legacy_only`, or was rolled back to it, still has one. In any other state converted rows count, which is the safe direction. So convert AIRE's history only after the fence reaches `activating_native`. The cutover runbook already starts the handoff before Phone clock turns on (`AIRE_CUTOVER_CONTINUITY.md`, steps 2–3), and conversion needs Phone clock. A rollback puts converted runs on hold again until it is resolved.
    - This changes the digest, so it is **evidence version 4**. `as_of` must rebuild versions 1–3 with the converted rows included, as versions 2 and 3 did for theirs (73–126), and a version 4 seal records its earlier digests for `source_digest_as_of` (161–170).
-   - **Version 4 protects only seals made after PR 5.** An older seal is compared by its own version, which still counts converted rows, so a later conversion puts that run on hold and it needs a plan. Deploy PR 5 before any AIRE-paid run is sealed. If one was sealed earlier, convert that run's dates only after its checks are printed.
+   - **Version 4 protects only seals made after PR 5.** An older seal is compared by its own version, which still counts converted rows. **Never convert dates covered by a version 1–3 seal, even after the checks are printed.** `LastLegacyCloseVerifier#verify_seal` (`last_legacy_close_verifier.rb:153–167`) compares the seal with current evidence at the seal's own version. It accepts no late-correction plan, so the close would fail with `stale_source_seal` for good. PR 5 must therefore be live before any AIRE-paid run is sealed. Section 5.4 enforces that.
 5. **The first native run** keeps converted shifts on its leading workweek days, because they decide overtime. Convert history *before* approving that run. If conversion runs later, the existing "time changed" hold and plan are correct.
 
 All of this ships before AIRE's conversion. Until PR 5 is deployed, conversion stays refused for real companies (section 5.4). Tax does not need it.
@@ -299,7 +322,7 @@ The narrow scope is deliberate here. With the wide one, a run whose only native 
 
 With an approval seal present and a run that pays no hours, compare the payable revision and skip the time digest.
 
-**`status_payload` and `status_for`.** A committed run uses `release_gate?` and `scope_for(seal)`, so the page agrees with printing. `release_allowed` (493) must accept `confirmed` as well as `fresh` and `covered`.
+**`status_payload` and `status_for`.** Both use `source_gate?` and `scope_for(seal)`, so a committed run's page agrees with printing and an approved run's page agrees with commit. `release_allowed` (493) must accept `confirmed` as well as `fresh` and `covered`.
 
 | Run | `applies` | `state` | `code` | `release_allowed` |
 |---|---|---|---|---|
@@ -349,14 +372,16 @@ If every worker is "already paid", printing resumes at once.
 
 **The plan's deadline must be one that can still be met.** Today a plan needs `today <= deliver_by <= next_regular_payday` (543–548), and `next_regular_payday` (1127–1136) returns the first regular payday *after this run*. For a run two or more periods old that date has passed, so no plan can be recorded. Since a confirmation has no undo, "Still owed" would leave the run held for good. A sealed run has the same problem today when a change is found late.
 
-Keep today's deadline wherever it still works, and relax it only where it can't be met. Call today's date the *original payday*:
+Keep today's deadline wherever it still works, and relax it only where it can't be met. Call today's date the *original payday*. The first matching row wins:
 
-| Run, setting `on` | Latest allowed date |
-|---|---|
-| Original payday is today or later | The original payday, unchanged |
-| Original payday has passed | The *late deadline* below |
-| Run has a confirmation, and the payroll that set the original payday is already committed | The late deadline. That payroll can no longer pay the time. |
-| Setting `off`, run has a commit seal | The original payday, even if it has passed, as today |
+| # | Run | Latest allowed date |
+|---|---|---|
+| 1 | Setting `off`, and the run has no confirmation | The original payday, even if it has passed, as today |
+| 2 | The run has a confirmation, and the payroll that set the original payday is already committed | The late deadline below. That payroll can no longer pay the time. |
+| 3 | The original payday is today or later | The original payday, unchanged |
+| 4 | The original payday has passed | The late deadline |
+
+Row 2 must be checked before row 3. A payroll is usually committed before its payday, so a confirmed run can match both, and row 3 would give a date no regular payroll can meet.
 
 The late deadline is:
 
@@ -410,7 +435,8 @@ A run paid *from* native time (rule 2) with no commit seal should not be possibl
 
 - `LastLegacyCloseVerifier`: look only at the three original stages, and require seals only when one of those exists or the new rule would hold the run. Otherwise it keeps requiring the client-approved revision, as it does today for companies without subjects. A confirmation alone never makes it pass.
 - `FirstNativeCloseVerifier`: **must change in PR 1.** It ignores confirmations already, because it filters by stage, and it must keep doing so. But `compute_next_regular_payday` (2390–2406) is its own copy of the old deadline, and 2312 fails any plan dated later with `deliver_by_not_timely`. A plan recorded under the late deadline would then fail the close for good, because plans can't be edited.
-  - Move the date calculation into one shared helper that takes the run, its seal and an "as of" time. The service passes now. The verifier passes the plan's own `approved_at`, counting only later runs that existed then and weren't committed yet.
+  - Move the date calculation into one shared helper that takes the run, its seal and an `as_of` time. The service passes the current time. The verifier passes the plan's own `approved_at`.
+  - Inside the helper, calendar dates and timestamps are compared separately. "Today" is `PayrollBusinessClock.date_for(as_of)` (Guam), and every payday comparison uses it, including the 7-day minimum. Which later runs count uses the raw `as_of` time: `created_at <= as_of`, and not committed yet (`committed_at` empty or after `as_of`). `as_of.to_date` would use the wrong day for part of every Guam day, and comparing by date would miscount a run committed the same day.
   - The verifier passes a date when it is on or before the original payday, as today, **or** when the original payday was already past on the day the plan was approved and the date is within the late deadline as of that day. A plan made in time can't use the late deadline.
   - If the calendar was edited since, so the late deadline can't be reproduced, the check fails and a person reviews it. The overdue and target checks (2326–2384) stay as they are.
   - The report marks such a plan `found_after_payday`. This needs no setting check: while the setting is `off`, the service can't record a plan like that.
@@ -474,9 +500,9 @@ The dialog, checks list, pay run banner (`PayRunSourceFreshness.tsx:201–214`) 
 | `shadow` | Same as `off`. A read-only rake task reports both decisions per run: IDs, codes and counts only. |
 | `on` | New rule, confirm action, and the relaxed guard. |
 
-**With `off`, merging PR 1 changes nothing for any run.** The gate is `applies?`, the scope is `subjects_scope`, the fence takes the same locks for the same runs, `status_payload` returns the same states, and the plan deadline is the original payday. PR 1's specs run the existing freshness, lock and first-close suites unchanged with `off`.
+**With `off`, merging PR 1 changes nothing for any run.** For a run without a confirmation, the gate is `applies?`, the scope is `subjects_scope`, an unsealed run gets today's `payroll_source_unsealed` hold, the no-hours exception is not used, the fence takes the same locks for the same runs, `status_payload` returns the same states, and the plan deadline is the original payday. PR 1's specs run the existing freshness, lock and first-close suites unchanged with `off`.
 
-The one exception is a run confirmed while the setting was `on`, if it is later switched back. That run keeps its confirmation, the wide scope and the late deadline. Otherwise it would be held with no way out.
+The one exception is a run confirmed while the setting was `on`, if it is later switched back. That run keeps its confirmation, the wide scope and the late deadline, and `fence_release!` still checks it. Otherwise it would be held with no way out.
 
 The setting is global, not per company. The new rule mostly removes holds or makes them clearable. It adds one: an unsealed run with time from a former worker who was left off (2.4). The shadow report lists those runs separately. Companies that never had Phone clock return early, as today (2.1).
 
@@ -489,8 +515,8 @@ The setting is global, not per company. The new rule mostly removes holds or mak
 | 1 | Rule, `release_gate?` at every entry point in 2.1, `release_scope`, lock order, status states and fields, shared plan deadline, hold codes, setting, shadow report, `LastLegacyCloseVerifier`, `FirstNativeCloseVerifier` | From Jan 16, setting `off` |
 | 2 | Migration, capability, confirm endpoint, test workspace policy, audit | After 1 |
 | 3 | Print dialog, checks list, commit dialog, API codes, pay run banner, confirm dialog, help | After 2 |
-| 4 | Relax #1480's guard, readiness and GA doc | After 2 and 3, active only when `on` |
-| 5 | Converted history, versioned fingerprints, subject locks in conversion, evidence version 4 | Before AIRE conversion, before AIRE's native start, and before any AIRE-paid run is sealed |
+| 4 | Relax #1480's guard, readiness and GA doc. Keep Phone clock off for AIRE companies until PR 5 (5.4) | After 2 and 3. Relaxed only when `on`; the AIRE block applies always |
+| 5 | Converted history, versioned fingerprints, subject creation and locks in conversion, no undo for converted review batches, evidence version 4 | Before AIRE conversion and before AIRE's Phone clock turns on. PR 4 enforces this. |
 | 6 | Cutoff enforcement with the 2.6 contract | Separate W-F PR, before a real company uses lock mode |
 
 Order in production: deploy 1–4 `off`; run `shadow` and review the report; rehearse on the local production mirror; turn `on`; walk through the demo; only then turn on a real company's clock. AIRE also needs PR 5 first.
@@ -510,14 +536,23 @@ For a company with no native time this is empty, so Phone clock can turn on whil
 
 The switch screen adds a warning, not a block, when a committed or approved run covers today or later: "Time clocked on dates already covered by a committed payroll will pause that payroll's checks until an admin reviews it. Start on the first day of a pay period to avoid this."
 
-History conversion uses the same list, and stays refused for real companies until PR 5 is deployed.
+**PR 4 holds AIRE companies back until PR 5.** The relaxed list could be empty for AIRE, so Phone clock could turn on, subjects would be created, and the next AIRE-paid run would get a version 3 seal that can never survive conversion (2.5). PR 4 therefore adds a second blocker to `GoLiveGuard`, used by the module switch and by readiness:
 
-The blocker text drops "until the fix for earlier payroll ships" and links to the run to review. With the setting `off`, #1480 behaves exactly as merged.
+- it applies to a real company that has any `TimeTrackingSource` with `source_type: "aire_services"`, active or deactivated, or any `ExternalWorkforceSnapshot`. Deactivating the source is part of the cutover, so checking only active ones would lift the block at the wrong moment;
+- it applies with the setting `off` too, because the seal problem doesn't depend on the hold rule;
+- it lifts when the deployed code has `PayrollSourceFreshness::EVIDENCE_VERSION >= 4`. Nobody has to remember to flip it, and PR 5 carries the change;
+- text: "Time tracking can't start for this company yet. Its earlier time records come from AIRE, and the update that keeps them apart from new clock time hasn't shipped."
+
+Cornerstone Tax has neither, so it is not affected. History conversion uses the same two blockers and stays refused for real companies until PR 5 is deployed.
+
+The blocker text drops "until the fix for earlier payroll ships" and links to the run to review. With the setting `off`, #1480's own list behaves exactly as merged. Only the AIRE blocker above is added.
 
 ## 6. Tests
 
 **Rule** (`payroll_source_freshness_spec.rb`)
 - Every row of 2.4, with the setting `off` and `on`.
+- Approved run with a staff or client seal, and a former worker with time on its dates who is not on the run: status stays `fresh` and commit is allowed, `on` and `off`.
+- Confirmed run, then setting `off`, with no subject in `subjects_scope`: the fence still checks it, and a later time change holds it.
 - Setting `off`: the gate, scope, locks taken, status payload and plan deadline are identical to `main` for sealed, unsealed and unsubjected runs.
 - **Only clock subject is a former worker left off the run:** print queue, checks list, pay run page, `check_release!` and the fence all report the same hold. Confirm as owed, record the plan, print. The worker's name appears on the confirm screen, in the changes and in the plan.
 - Commit-sealed run with a left-off former worker's time: not held (the 2.2 boundary), and `verify_complete_manifest!` refuses the same time at apply.
@@ -531,12 +566,13 @@ The blocker text drops "until the fix for earlier payroll ships" and links to th
 - Every state in 2.7, including client approval with no staff seal.
 - Same person in two companies: time in one never affects the other.
 - Converted shift does not hold. It holds again after a correction, decision, break, category switch or exception is added. Conversion runs that are `in_progress` or `failed` behave the same. A cleared daily record with an empty `contributing_shifts` is never read as converted.
-- Version 4: a sealed legacy run stays fresh after its history is converted *and* its worksheet days are projected. A version 1–3 seal compares equal after the deploy, and goes stale after a conversion, as documented. A fingerprint with a missing or unknown version counts as time.
+- Version 4: a sealed legacy run stays fresh after its history is converted *and* its worksheet days are projected. The same with converted overtime in the last workweek and native shifts after the period end. With the fence in `legacy_only`, including after a rollback, converted rows count. A version 1–3 seal compares equal after the deploy, and fails `LastLegacyCloseVerifier` after a conversion, as documented. A fingerprint with a missing or unknown version counts as time.
 
 **Confirmation**
 - Role matrix: org admin and super admin allowed; admin, manager, accountant, client manager, unassigned org admin refused. View As, "Sign in as" and a stale second factor refused.
 - A run several periods old: owed, then plan, then print. Also with no later run created, and with every later run committed.
-- Deadline: every row of the 3.2 table. A one-day period leaves at least 7 days. A sealed run whose original payday is today or later can't use the late deadline.
+- Go-live guard: a real company with an active AIRE source, only a deactivated one, or only a snapshot can't turn on Phone clock while the evidence version is 3, and can at 4.
+- Deadline: every row of the 3.2 table, including a confirmed run whose next payroll is committed but not yet paid (row 2, not 3). Plans approved just before and just after midnight in Guam, and a later run committed the same day, give the same answer in the service and the verifier. A one-day period leaves at least 7 days. A sealed run whose original payday is today or later can't use the late deadline.
 - `FirstNativeCloseVerifier`: passes a plan found after the payday, fails one made in time but dated late, fails a run that has only a confirmation, and gives the same result as `main` for every plan recorded under the old rule.
 - All paid; all owed, then plan, then print; mixed workers; time changed after confirmation.
 - Test workspace refused, demo allowed.
@@ -553,7 +589,9 @@ The blocker text drops "until the fix for earlier payroll ships" and links to th
 | **First subject and first shift**, company with no subjects, vs. each release path, including the PDFs that skip `CheckWriteLock` | With Phone clock ever on: same, and the print must be shown waiting in the database, not just passing. With it never on: the print takes no locks and finishes as if it came first. |
 | Company moved to another organization vs. the fence | The print fails with the organization-changed conflict, nothing released |
 | `retry_children` vs. a manager's correction of the same shift | The correction commits first and the shift stays "edited", or it waits and then makes the new fingerprint mismatch. Never saved as unedited. |
-| Conversion batch with several workers vs. worksheet preview | One waits, no deadlock |
+| Conversion batch with several workers, some without a subject yet, vs. worksheet preview | One waits, no deadlock |
+| Conversion batch vs. another writer creating the same worker's first subject | One subject, no unique index error |
+| Conversion of batch items vs. undo of that converted batch | Undo is refused before it locks anything, no deadlock |
 | Conversion batch or worksheet save vs. printing | The print waits, then decides on the committed rows |
 | First clock subject vs. `commit!` | Commit either seals, or finishes before the subject exists |
 | First shift vs. `approve!`, then `commit!` | Commit is refused or the shift is in the seal. Never committed with unseen time. |
@@ -576,6 +614,7 @@ The existing lock-order spec, `check_write_lock_writers_spec.rb`, must still pas
 | "Still owed" time is paid twice or forgotten | Existing single-payer index, delivery tracking and overdue state |
 | New predicate misses a kind of native time | It uses the same shift query as the evidence. A spec asserts that any non-workweek evidence row from counted, unconverted time also trips it. |
 | "Still owed" on an old run can't be planned | The late deadline always exists and leaves time to act (3.2) |
+| An AIRE-paid run is sealed before evidence version 4 and can never pass the last legacy close | Phone clock can't turn on for an AIRE company until PR 5 is deployed (5.4) |
 | The late deadline lets staff postpone ordinary corrections | It opens only once the original payday has passed, and the close verifier checks that separately (3.6) |
 | A new Company lock on the single check PDF and the first package download check | Only for companies that have ever had Phone clock on. Held for the check, not for rendering or storage. |
 | Printing waits behind a conversion batch or worksheet save | Convert outside check-printing hours. Measure the waits on the mirror before `on` (2.1). |
@@ -590,6 +629,7 @@ The existing lock-order spec, `check_write_lock_writers_spec.rb`, must still pas
 - `payroll_item.rb`, `check_event.rb`, `direct_deposit_payment_confirmation.rb`
 - `checks_controller.rb`, `check_print_runs_controller.rb`, the `check_print_*` services and job, `check_delivery_batch.rb`, `check_write_lock.rb`
 - `native_pay_apply.rb`, `native_hours_worksheet_preview.rb`, `timekeeping/cutover/*`, AIRE calendar, import and history conversion
+- `timekeeping/shift_review.rb` (batch undo)
 - `UnifiedCheckPrintDialog.tsx`, `PayRunSourceFreshness.tsx`, `PayrollCommitDialog.tsx`
 
 The merge freeze of Dec 26–Jan 1 applies on top. Allowed now: this doc, #1480, and W-E's demo seed fix. If the cutover slips, this freeze slips with it.
