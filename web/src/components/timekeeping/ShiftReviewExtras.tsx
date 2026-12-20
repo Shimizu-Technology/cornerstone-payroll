@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { formatGuamInstant, readableSummary } from '@/lib/guam-instant';
+import { useStepUpPost } from '@/lib/useStepUpPost';
 import { ApiError } from '@/services/api';
 import {
   timekeepingPeriodLocksApi,
@@ -668,6 +669,7 @@ export function PeriodLocksPanel({
   onDialogOpenChange?: (open: boolean) => void;
 }) {
   const locks = audience === 'client' ? clientTimekeepingPeriodLocksApi : timekeepingPeriodLocksApi;
+  const postWithStepUp = useStepUpPost();
   const [workspace, setWorkspace] = useState<TimekeepingPeriodLocksWorkspace | null>(null);
   const [hidden, setHidden] = useState(false);
   const [startsOn, setStartsOn] = useState('');
@@ -711,7 +713,7 @@ export function PeriodLocksPanel({
     setSaving(true);
     setError('');
     try {
-      await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() });
+      await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() }, postWithStepUp);
       lockKeyRef.current = generateReviewActionKey('lock');
       setStartsOn('');
       setEndsOn('');
@@ -732,7 +734,7 @@ export function PeriodLocksPanel({
     setSaving(true);
     setUnlockError('');
     try {
-      await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() });
+      await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() }, postWithStepUp);
       setUnlockTarget(null);
       await load();
       onChanged();
@@ -750,9 +752,9 @@ export function PeriodLocksPanel({
       <CardHeader>
         <CardTitle>Locked periods</CardTitle>
         <p className="text-sm text-neutral-600">
-          Lock past dates once shifts are checked so routine edits stop. {audience === 'client'
+          Lock past dates once shifts are checked so routine edits stop. {workspace.can_unlock
             ? 'Give a reason to unlock a period or correct a locked shift. Both changes are recorded.'
-            : 'Only an organization admin can unlock a period or record an audited override inside it.'}
+            : 'Only people allowed to lock time for this company can unlock a period or correct a locked shift.'}
         </p>
       </CardHeader>
       <CardContent className="min-w-0 space-y-3">
