@@ -61,6 +61,11 @@ const workChoices = {
   allowed_work_categories: [{ id: '1', name: 'Kitchen', code: 'KI' }, { id: '2', name: 'Prep', code: 'PR' }],
 };
 
+const threeWorkChoices = {
+  ...workChoices,
+  allowed_work_categories: [...workChoices.allowed_work_categories, { id: '3', name: 'Front counter', code: 'FC' }],
+};
+
 function workCategory(currentId: string, currentName: string) {
   return {
     current_work_category: { id: currentId, name: currentName },
@@ -149,7 +154,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
       ...baseRoutes,
       'GET /employee/clock': () => Response.json({
         status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T10:00:00+10:00', local_date: '2026-12-07',
-        active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+        active_shift: workingShift, recent_shifts: [workingShift], work_choices: threeWorkChoices,
         clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null,
         work_category: workCategory(...current),
       }),
@@ -209,7 +214,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
       // Clocked in 59.5 seconds ago, so the switcher waits about 1.5 seconds more.
       'GET /employee/clock': () => Response.json({
         status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T08:00:59.500+10:00', local_date: '2026-12-07',
-        active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+        active_shift: workingShift, recent_shifts: [workingShift], work_choices: threeWorkChoices,
         clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null,
         work_category: workCategory('1', 'Kitchen'),
       }),
@@ -244,7 +249,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
       ...baseRoutes,
       'GET /employee/clock': () => Response.json({
         status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T10:00:00+10:00', local_date: '2026-12-07',
-        active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+        active_shift: workingShift, recent_shifts: [workingShift], work_choices: threeWorkChoices,
         clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null,
         work_category: switched ? { ...workCategory('2', 'Prep'), switches: [switchEntry] } : workCategory('1', 'Kitchen'),
       }),
@@ -280,7 +285,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
         ? Response.json({ error: 'Unavailable' }, { status: 500 })
         : Response.json({
           status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T10:00:00+10:00', local_date: '2026-12-07',
-          active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+          active_shift: workingShift, recent_shifts: [workingShift], work_choices: threeWorkChoices,
           clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null,
           work_category: workCategory('1', 'Kitchen'),
         })),
@@ -340,16 +345,16 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
 
     render(<EmployeeApp />);
     const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
-    await userEvent.selectOptions(await within(clockCard).findByRole('combobox', { name: 'Switch to work category' }), '2');
-    await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
+    await userEvent.click(await within(clockCard).findByRole('button', { name: 'Switch to Prep' }));
+    await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch' }));
 
     expect(await within(clockCard).findByText('Harbor Yard · Prep')).toBeTruthy();
     const switcher = within(clockCard).getByTestId('work-category-switch');
     expect(within(switcher).getByText('Switched to Prep.')).toBeTruthy();
     expect(within(switcher).getByRole('alert').textContent).toMatch(/couldn.t be refreshed just now/);
-    // Nothing else is assigned, so the picker itself is gone.
+    // Nothing else is assigned, so the switch button is gone too.
     expect(within(switcher).queryByRole('combobox', { name: 'Switch to work category' })).toBeNull();
-    expect(within(switcher).queryByRole('button', { name: 'Switch work' })).toBeNull();
+    expect(within(switcher).queryByRole('button')).toBeNull();
   });
 
   it('offers no category switch where the server keeps clock rules closed (a real Phone clock company)', async () => {
@@ -371,5 +376,134 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     expect(within(clockCard).queryByTestId('work-category-switch')).toBeNull();
     expect(within(clockCard).queryByTestId('hours-alert')).toBeNull();
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/clock/category_switches'))).toBe(false);
+  });
+});
+
+describe('switching work on the phone clock with one other job', () => {
+  const entry = {
+    id: '1', sequence_number: 1, from_work_category_id: '1', from_work_category_name: 'Kitchen', to_work_category_id: '2',
+    to_work_category_name: 'Prep', switched_at: '2026-12-07T10:00:00+10:00', capture_channel: 'phone', actor_name: null, reason: null,
+  };
+
+  /** The clock card with the switch mocked: `answers` are the POST's answers in order, the last one repeating. */
+  async function openSwitcher({ choices = workChoices, serverNow = '2026-12-07T10:00:00+10:00', answers = ['ok'] }: {
+    choices?: typeof workChoices; serverNow?: string; answers?: ('ok' | 'down' | 'locked')[];
+  } = {}) {
+    signedIn();
+    const bodies: Record<string, unknown>[] = [];
+    let reads = 0;
+    let switched = false;
+    const category = () => (switched ? { ...workCategory('2', 'Prep'), switches: [entry] } : workCategory('1', 'Kitchen'));
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => {
+        reads += 1;
+        return Response.json({
+          status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: serverNow, local_date: '2026-12-07',
+          active_shift: workingShift, recent_shifts: [workingShift], work_choices: choices,
+          clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null, work_category: category(),
+        });
+      },
+      'POST /employee/clock/category_switches': ({ body }) => {
+        const answer = answers[Math.min(bodies.length, answers.length - 1)];
+        bodies.push(body ?? {});
+        if (answer === 'down') throw new TypeError('Failed to fetch');
+        if (answer === 'locked') return Response.json({ code: 'period_locked', error: 'Locked' }, { status: 409 });
+        switched = true;
+        return Response.json({ action: 'switch_work_category', switch: entry, work_category: category() }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    const switcher = within(await within(card).findByTestId('work-category-switch'));
+    return { card, switcher, bodies, reads: () => reads };
+  }
+
+  it('names the job on the button, asks first in Guam time, then switches', async () => {
+    const { card, switcher, bodies } = await openSwitcher();
+    expect(switcher.queryByRole('combobox')).toBeNull();
+    expect(switcher.queryByRole('button', { name: 'Switch work' })).toBeNull();
+
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
+    const question = switcher.getByRole('heading', { name: 'Switch to Prep?' });
+    expect(document.activeElement).toBe(question);
+    expect(switcher.getByText('Kitchen ends at 10:00 AM ChST and Prep starts now.')).toBeTruthy();
+    expect(switcher.getAllByRole('button').map((button) => button.textContent)).toEqual(['Switch', 'Cancel']);
+    expect(bodies).toHaveLength(0);
+
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
+    expect(await switcher.findByText('Switched to Prep.')).toBeTruthy();
+    expect(await within(card).findByText('Harbor Yard · Prep')).toBeTruthy();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ work_category_id: '2' });
+    expect(switcher.queryByRole('heading', { name: /^Switch to/ })).toBeNull();
+    // The new segment waits its first minute before Kitchen is offered.
+    expect(switcher.getByRole<HTMLButtonElement>('button', { name: 'You can switch in a moment' }).disabled).toBe(true);
+  });
+
+  it('Cancel closes the question without sending anything', async () => {
+    const { switcher, bodies, reads } = await openSwitcher();
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
+    const readsBefore = reads();
+    await userEvent.click(switcher.getByRole('button', { name: 'Cancel' }));
+    const open = switcher.getByRole('button', { name: 'Switch to Prep' });
+    expect(document.activeElement).toBe(open);
+    expect(switcher.queryByRole('heading', { name: 'Switch to Prep?' })).toBeNull();
+    expect(bodies).toHaveLength(0);
+    expect(reads()).toBe(readsBefore);
+  });
+
+  it('holds the button for the first minute', async () => {
+    const { switcher } = await openSwitcher({ serverNow: '2026-12-07T08:00:59.500+10:00' });
+    const button = switcher.getByRole<HTMLButtonElement>('button', { name: 'You can switch in a moment' });
+    expect(button.disabled).toBe(true);
+    expect(switcher.queryByRole('button', { name: 'Switch to Prep' })).toBeNull();
+    await waitFor(() => expect(button.textContent).toBe('Switch to Prep'), { timeout: 4000 });
+    expect(button.disabled).toBe(false);
+  });
+
+  it('keeps the question and the action key after a dropped connection', async () => {
+    const { switcher, bodies } = await openSwitcher({ answers: ['down', 'ok'] });
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
+    expect(await switcher.findByText("We couldn't confirm the switch. Tap Switch again to finish it safely.")).toBeTruthy();
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
+    expect(await switcher.findByText('Switched to Prep.')).toBeTruthy();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1].action_key).toBe(bodies[0].action_key);
+  });
+
+  it('Cancel after a dropped connection reads the clock again and drops the old key', async () => {
+    const { switcher, bodies, reads } = await openSwitcher({ answers: ['down', 'ok'] });
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
+    await switcher.findByText(/Tap Switch again/);
+    const readsBefore = reads();
+    await userEvent.click(switcher.getByRole('button', { name: 'Cancel' }));
+    expect(switcher.queryByText(/Tap Switch again/)).toBeNull();
+    await waitFor(() => expect(reads()).toBe(readsBefore + 1));
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
+    await switcher.findByText('Switched to Prep.');
+    expect(bodies[1].action_key).not.toBe(bodies[0].action_key);
+  });
+
+  it('shows a refusal under the question', async () => {
+    const { switcher } = await openSwitcher({ answers: ['locked'] });
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch to Prep' }));
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
+    expect(await switcher.findByText(/pay period is locked/)).toBeTruthy();
+    expect(switcher.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  });
+
+  it('keeps the picker with two or more other jobs', async () => {
+    const { switcher, bodies } = await openSwitcher({ choices: threeWorkChoices });
+    const picker = switcher.getByRole('combobox', { name: 'Switch to work category' });
+    expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual(['Choose a category', 'Prep', 'Front counter']);
+    expect(switcher.queryByRole('button', { name: /^Switch to/ })).toBeNull();
+    await userEvent.selectOptions(picker, '2');
+    await userEvent.click(switcher.getByRole('button', { name: 'Switch work' }));
+    expect(await switcher.findByText('Switched to Prep.')).toBeTruthy();
+    expect(bodies).toHaveLength(1);
   });
 });

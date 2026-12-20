@@ -15,8 +15,9 @@ const SHORT_LANDSCAPE = '(min-width: 600px) and (orientation: landscape) and (ma
 
 /**
  * Switch work mid-shift (AP-2): the worker's other jobs as tiles in band Q, Back and Exit in
- * band B. The first minute after clock-in or the last switch, the tiles wait with a countdown,
- * as on the phone ("You can switch in a moment"). A saved switch replaces the tiles with the
+ * band B. With only one other job there is nothing to pick, so it asks "Switch to Prep?" with
+ * Switch and Cancel in band Q instead (laid out like the short-shift check). The first minute after clock-in or the last switch, the choices wait with a countdown,
+ * as on the phone ("You can switch in a moment"). A saved switch replaces them with the
  * confirmation and a single Done; the worker stays clocked in.
  */
 export function SwitchWorkScreen({
@@ -51,10 +52,16 @@ export function SwitchWorkScreen({
   const shortLandscape = useMediaQuery(SHORT_LANDSCAPE);
   const [page, setPage] = useState(0);
   const [wait, setWait] = useState(() => switchWaitSeconds(worker, serverNow()));
+  const [nowMs, setNowMs] = useState<number | null>(() => serverNow());
   useEffect(() => {
-    setWait(switchWaitSeconds(worker, serverNow()));
+    const tick = () => {
+      const now = serverNow();
+      setWait(switchWaitSeconds(worker, now));
+      setNowMs(now);
+    };
+    tick();
     if (switched) return undefined;
-    const id = globalThis.setInterval(() => setWait(switchWaitSeconds(worker, serverNow())), 1000);
+    const id = globalThis.setInterval(tick, 1000);
     return () => globalThis.clearInterval(id);
   }, [worker, serverNow, switched]);
 
@@ -88,6 +95,72 @@ export function SwitchWorkScreen({
   const current = worker.work_switch?.current_work_category ?? null;
   const choices = worker.allowed_work_categories.filter((cat) => cat.id !== current?.id);
   const waiting = wait > 0;
+  const status = (shownNotice: WorkerNotice | null) => (
+    <>
+      {waiting ? (
+        <div className="k-notice" data-kiosk-switch-wait="" role="status">
+          <NoticePanel notice={{ tone: 'info', titleKey: 'switch.wait.t', bodyKey: 'switch.wait.b' }} />
+          <p className="k-q-help">{t('switch.waitIn', { s: wait })}</p>
+        </div>
+      ) : shownNotice ? (
+        <div className="k-notice" data-kiosk-notice=""><NoticePanel notice={shownNotice} /></div>
+      ) : null}
+      {busy ? <p className="k-q-help" role="status">{t('switch.busy')}</p> : null}
+    </>
+  );
+
+  if (choices.length === 1) {
+    const onlyChoice = choices[0];
+    const cat = onlyChoice.name;
+    const time = nowMs === null ? null : formatClock(nowMs, timeZone);
+    const body = current
+      ? time === null ? t('switch.confirm.bNoTime', { current: current.name, cat }) : t('switch.confirm.b', { current: current.name, time, cat })
+      : time === null ? t('switch.confirm.bNoneNoTime', { cat }) : t('switch.confirm.bNone', { time, cat });
+    // There is no list of jobs here, so "Tap the same job again" names the button instead.
+    const confirmNotice: WorkerNotice | null = notice?.titleKey === 'notice.switchUnconfirmed.t'
+      ? { ...notice, bodyKey: 'switch.confirm.unconfirmed' }
+      : notice;
+    return (
+      <QuestionFrame
+        screen="switchWork"
+        info={(
+          <>
+            <h1 ref={headingRef} tabIndex={-1} className="k-q-title">{t('switch.confirm.t', { cat })}</h1>
+            <p className="k-q-body" data-kiosk-switch-confirm="">{body}</p>
+            {phone ? null : status(confirmNotice)}
+          </>
+        )}
+        answers={(
+          <>
+            <button
+              type="button"
+              className="k-btn k-btn-in"
+              data-lock="fwd"
+              data-kiosk-switch-tile={onlyChoice.id}
+              data-kiosk-answer="switch"
+              disabled={waiting || busy}
+              aria-busy={busy}
+              onClick={() => onSwitch(onlyChoice.id, onlyChoice.name)}
+            >
+              <Icon name="check" /> {t('switch.confirm.go')}
+            </button>
+            {/* Cancel undoes the step, so it's never locked (4.22 §4). */}
+            <button type="button" className="k-btn k-btn-line k-tall" data-kiosk-back="" data-kiosk-answer="cancel" disabled={busy} onClick={onBack}>
+              <Icon name="left" /> {t('common.cancel')}
+            </button>
+          </>
+        )}
+        // On a phone the wait and notices go under the buttons, so the buttons never move (UI-07).
+        bottom={(
+          <>
+            {phone ? status(confirmNotice) : null}
+            <BottomRow right={<ExitButton onClick={onExit} />} />
+          </>
+        )}
+      />
+    );
+  }
+
   const size = tilesPerPage({
     phone,
     shortPhone,
@@ -127,15 +200,7 @@ export function SwitchWorkScreen({
           <p className="k-q-body" data-kiosk-switch-current="">
             {current ? t('switch.current', { cat: current.name }) : t('switch.currentNone')}
           </p>
-          {waiting ? (
-            <div className="k-notice" data-kiosk-switch-wait="" role="status">
-              <NoticePanel notice={{ tone: 'info', titleKey: 'switch.wait.t', bodyKey: 'switch.wait.b' }} />
-              <p className="k-q-help">{t('switch.waitIn', { s: wait })}</p>
-            </div>
-          ) : notice ? (
-            <div className="k-notice" data-kiosk-notice=""><NoticePanel notice={notice} /></div>
-          ) : null}
-          {busy ? <p className="k-q-help" role="status">{t('switch.busy')}</p> : null}
+          {status(notice)}
         </>
       )}
       answers={(

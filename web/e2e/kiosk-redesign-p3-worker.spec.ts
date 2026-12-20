@@ -3,13 +3,15 @@
 // other job is named on the button, tablets use their height, and the kiosk calls nothing but its
 // own API. Every name and company here is made up (kiosk-redesign-fixtures.ts).
 //
-// Set P3W_EVIDENCE=1 to write the screenshots to docs/evidence/p3-worker-phone-kiosk/.
+// Set P3W_EVIDENCE=1 to write the screenshots to docs/evidence/p3-worker-phone-kiosk/, and
+// P3R35_EVIDENCE=1 for the Switch work ones in docs/evidence/p3-row35-switch-work-confirm/.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
-import { collectErrors, openKiosk, screenIs, settle, signIn, step, useKioskContext } from './kiosk-redesign-fixtures';
+import { advance, collectErrors, openKiosk, screenIs, settle, signIn, step, useKioskContext } from './kiosk-redesign-fixtures';
 
 const EVIDENCE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../docs/evidence/p3-worker-phone-kiosk');
+const SWITCH_EVIDENCE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../docs/evidence/p3-row35-switch-work-confirm');
 const SIZES = [
   { name: '390x844', width: 390, height: 844, tag: '@kiosk-phone' },
   { name: '1024x768', width: 1024, height: 768, tag: '@kiosk-tablet' },
@@ -20,6 +22,12 @@ async function shot(page: Page, size: string, name: string): Promise<void> {
   await settle(page);
   if (process.env.P3W_EVIDENCE !== '1') return;
   await page.screenshot({ path: path.join(EVIDENCE_DIR, `kiosk-${size}-${name}.png`) });
+}
+
+async function switchShot(page: Page, size: string, name: string): Promise<void> {
+  await settle(page);
+  if (process.env.P3R35_EVIDENCE !== '1') return;
+  await page.screenshot({ path: path.join(SWITCH_EVIDENCE_DIR, `kiosk-${size}-${name}.png`) });
 }
 
 const box = async (page: Page, selector: string) => (await page.locator(selector).boundingBox())!;
@@ -63,9 +71,74 @@ for (const size of SIZES) {
       expect(exit.y + exit.height).toBeLessThanOrEqual(size.height);
       await shot(page, size.name, '02-clocked-in-two-jobs');
 
+      expect(errors).toEqual([]);
+    });
+
+    test('with one other job, Switch to Prep asks first: Cancel goes back, Switch saves', async ({ page }) => {
+      const errors = collectErrors(page);
+      const switches: string[] = [];
+      page.on('request', (request) => { if (request.url().includes('/category_switches')) switches.push(request.method()); });
+      await openKiosk(page, { worker: 'twoJobsEarly' });
+      await signIn(page);
       await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
-      await expect(page.locator('[data-kiosk-switch-tile]')).toHaveCount(1);
-      await shot(page, size.name, '03-switch-to-the-other-job');
+      await expect(page.locator('main h1')).toHaveText('Switch to Prep?');
+      await expect(page.locator('[data-kiosk-switch-confirm]')).toHaveText(/^Line cook ends at 9:0\d AM and Prep starts now\.$/);
+      await expect(page.locator('[data-kiosk-answer="switch"]')).toHaveText('Switch');
+      await expect(page.locator('[data-kiosk-answer="cancel"]')).toHaveText('Cancel');
+      await expect(page.locator('[data-kiosk-switch-tiles]')).toHaveCount(0);
+      await switchShot(page, size.name, '01-two-jobs-confirm');
+
+      await step(page, '[data-kiosk-answer="cancel"]', 'worker');
+      expect(switches).toEqual([]);
+
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      await step(page, '[data-kiosk-answer="switch"]');
+      await expect(page.locator('main h1')).toContainText("You're now working on Prep.");
+      expect(switches).toEqual(['POST']);
+      await switchShot(page, size.name, '02-two-jobs-switched');
+      expect(errors).toEqual([]);
+    });
+
+    // The landing map's rule (4.22) for Cancel: nothing on the actions screen sits where it was tapped.
+    test('Cancel lands on nothing the actions screen can tap', async ({ page }) => {
+      await openKiosk(page, { worker: 'twoJobsEarly' });
+      await signIn(page);
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      await settle(page);
+      const cancel = await step(page, '[data-kiosk-answer="cancel"]', 'worker');
+      // Each button's hit area reaches 4 px past its box.
+      const under = await page.locator('.kiosk button:visible').evaluateAll((els, c) => els.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left - 4 < c.x + c.width && r.right + 4 > c.x && r.top - 4 < c.y + c.height && r.bottom + 4 > c.y;
+      }).map((el) => el.textContent), cancel);
+      expect(under).toEqual([]);
+    });
+
+    test('on the first-minute wait, the buttons stay put when it ends', async ({ page }) => {
+      await openKiosk(page, { worker: 'twoJobsWait' });
+      await signIn(page);
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      const go = page.locator('[data-kiosk-answer="switch"]');
+      await expect(go).toBeDisabled();
+      await expect(page.locator('[data-kiosk-switch-wait]')).toBeVisible();
+      const before = await box(page, '[data-kiosk-answer="switch"]');
+      await switchShot(page, size.name, '04-two-jobs-first-minute-wait');
+      await advance(page, 36_000);
+      await expect(page.locator('[data-kiosk-switch-wait]')).toHaveCount(0);
+      await expect(go).toBeEnabled();
+      expect(await box(page, '[data-kiosk-answer="switch"]')).toEqual(before);
+    });
+
+    test('with three jobs, Switch work still opens the job list', async ({ page }) => {
+      const errors = collectErrors(page);
+      await openKiosk(page, { worker: 'threeJobs' });
+      await signIn(page);
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      await expect(page.locator('main h1')).toHaveText('What are you working on now?');
+      await expect(page.locator('[data-kiosk-switch-tile]')).toHaveCount(2);
+      await expect(page.locator('[data-kiosk-switch-confirm]')).toHaveCount(0);
+      await expect(page.locator('[data-band="B"] [data-kiosk-back]')).toHaveText('Back');
+      await switchShot(page, size.name, '03-three-jobs-picker');
       expect(errors).toEqual([]);
     });
 

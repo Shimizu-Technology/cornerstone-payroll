@@ -99,6 +99,9 @@ export const TRANSITIONS: Transition[] = [
   { id: 'forgotBreak→actions', worker: 'longBreak', reach: signedIn, from: 'breakCheck', trigger: answer('forgot_break_end'), to: 'worker', taps: true },
   { id: 'goBack(short)→actions', worker: 'short', reach: afterTap(act('clockOut')), from: 'shortCheck', trigger: answer('back'), to: 'worker', taps: true },
   { id: 'back(mealQuestion)→actions', worker: 'meal', reach: afterTap(act('endBreak')), from: 'mealQuestion', trigger: '[data-kiosk-back]', to: 'worker', taps: true },
+  // ----- Switch work with one other job: the confirmation -----
+  { id: 'switchTo(one job)→confirm', worker: 'twoJobsEarly', reach: signedIn, from: 'worker', trigger: act('switchWork'), to: 'switchWork', taps: true },
+  { id: 'switch→switched', worker: 'twoJobsEarly', reach: afterTap(act('switchWork')), from: 'switchWork', trigger: answer('switch'), to: 'switchWork' },
   // ----- Job pager -----
   { id: 'moreJobs→page 2', worker: 'out', reach: signedIn, from: 'worker', trigger: '[data-kiosk-page="next"]', to: 'worker', allowed: [PREV], taps: true },
   // ----- Immediate durable saves (Item 5) -----

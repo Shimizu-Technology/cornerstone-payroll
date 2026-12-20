@@ -64,6 +64,10 @@ export const LANDING_MAP: LandingTransition[] = [
   { id: 'back(mealQuestion)→actions', from: 'mealQuestion', to: 'worker', trigger: '[data-kiosk-back]', spot: 'B:l', allowed: [], owner: 'W3' },
   { id: 'chainedStillOnBreak→actions', from: 'breakCheck', to: 'worker', trigger: '[data-chained] [data-kiosk-answer="still_on_break"]', spot: 'Q:chained', allowed: [], owner: 'W3', guardCovered: ['375x667+40%'] },
   { id: 'chainedForgotBreak→actions', from: 'breakCheck', to: 'worker', trigger: '[data-chained] [data-kiosk-answer="forgot_break_end"]', spot: 'Q:chained', allowed: [], owner: 'W3', guardCovered: SHORT_PHONE },
+  // Switch work with one other job asks first; Switch and Cancel sit in band Q.
+  { id: 'switchTo(one job)→confirm', from: 'worker', to: 'switchWork', trigger: '[data-kiosk-action="switchWork"]', spot: 'A', allowed: [] },
+  { id: 'cancel(switch)→actions', from: 'switchWork', to: 'worker', trigger: '[data-kiosk-answer="cancel"]', spot: 'Q', allowed: [] },
+  { id: 'switch→switched', from: 'switchWork', to: 'switchWork', trigger: '[data-kiosk-answer="switch"]', spot: 'Q', allowed: [] },
   { id: 'moreJobs→page 2', from: 'worker', to: 'worker', trigger: '[data-kiosk-page="next"]', spot: 'A:pager-r', allowed: ['[data-kiosk-page="prev"]'] },
   // Direct 1-tap immediate saves: actions in band A or answers in band Q go straight to success (band B holds Undo / Done).
   { id: 'clockIn→success', from: 'worker', to: 'success', trigger: '[data-kiosk-action="clockIn"]', spot: 'A', allowed: [] },
@@ -168,6 +172,10 @@ const W = {
   outOne: { allowed_work_categories: [] } as Partial<KioskWorker>,
   lost: { last_action_problem: { state: 'not_saved', action_kind: 'clock_in', at: '2026-12-07T01:00:00+10:00', can_report_leaving: true } } as Partial<KioskWorker>,
   working: { status: 'working', active_shift: shift('2026-12-07T05:00:00+10:00') } as Partial<KioskWorker>,
+  twoJobs: {
+    status: 'working', active_shift: shift('2026-12-07T05:00:00+10:00'), allowed_work_categories: CATS.slice(0, 2),
+    work_switch: { current_work_category: { id: '40', name: 'Job 1' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+  } as Partial<KioskWorker>,
   workingOneBreak: { status: 'working', active_shift: shift('2026-12-07T05:00:00+10:00'), break_types: ['paid_rest'] } as Partial<KioskWorker>,
   short: { status: 'working', active_shift: shift('2026-12-07T08:48:00+10:00') } as Partial<KioskWorker>,
   stale: { status: 'working', active_shift: shift('2026-12-06T07:02:00+10:00', { open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_000, occurrence: null } }) } as Partial<KioskWorker>,
@@ -228,6 +236,14 @@ async function boot(worker: Partial<KioskWorker>, grantSeconds?: number) {
   for (const [name, action] of [['clockIn', 'clock_in'], ['clockOut', 'clock_out'], ['startBreak', 'break_start'], ['endBreak', 'break_end'], ['reportLeaving', 'leaving']] as const) {
     vi.spyOn(kioskApi, name).mockImplementation(punch(action) as never);
   }
+  vi.spyOn(kioskApi, 'switchWorkCategory').mockResolvedValue({
+    action: 'switch_work_category', action_key: 'k', saved: true,
+    switch: {
+      id: '900', sequence_number: 1, from_work_category_id: '40', from_work_category_name: 'Job 1',
+      to_work_category_id: '41', to_work_category_name: 'Job 2', switched_at: NOW, capture_channel: 'kiosk',
+    },
+    work_switch: { current_work_category: { id: '41', name: 'Job 2' }, segment_started_at: NOW, min_segment_seconds: 60 },
+  });
   vi.spyOn(kioskApi, 'undoAction').mockResolvedValue({
     undone: true,
     undone_action: 'clock_out',
@@ -271,6 +287,9 @@ const DRIVERS: Record<string, Driver> = {
   'back(mealQuestion)→actions': { worker: W.meal, reach: counting('[data-kiosk-action="endBreak"]') },
   'chainedStillOnBreak→actions': { worker: W.staleLongBreak, reach: counting('[data-kiosk-answer="still_working"]') },
   'chainedForgotBreak→actions': { worker: W.staleLongBreak, reach: counting('[data-kiosk-answer="still_working"]') },
+  'switchTo(one job)→confirm': { worker: W.twoJobs, reach: signedIn },
+  'cancel(switch)→actions': { worker: W.twoJobs, reach: counting('[data-kiosk-action="switchWork"]') },
+  'switch→switched': { worker: W.twoJobs, reach: counting('[data-kiosk-action="switchWork"]') },
   'moreJobs→page 2': { worker: W.out, reach: signedIn },
   'clockIn→success': { worker: W.outOne, reach: signedIn },
   'tile→success': { worker: W.out, reach: signedIn },

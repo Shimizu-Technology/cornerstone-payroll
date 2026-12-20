@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type RefObject } from 'react';
 import {
   ArrowLeft,
   ChartColumn,
@@ -1895,6 +1895,47 @@ function HoursAlertLine({ alerts }: { alerts: ClockHoursAlerts }): ReactElement 
 // fraction. The server's check still decides.
 const SWITCH_WAIT_MS = 61_000;
 
+/** "Switch to Prep?": what the switch will do, with Switch and Cancel, when there is only one other job. */
+function SwitchWorkConfirm({
+  clock,
+  timezone,
+  currentName,
+  nextName,
+  saving,
+  switchDisabled,
+  onSwitch,
+  onCancel,
+}: {
+  clock: ServerClock;
+  timezone: string;
+  currentName: string | null;
+  nextName: string;
+  saving: boolean;
+  switchDisabled: boolean;
+  onSwitch: () => void;
+  onCancel: () => void;
+}): ReactElement {
+  const time = formatClockTime(new Date(useServerNowMs(clock, 1_000)).toISOString(), timezone);
+  const headingId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // The button that opened this is gone, so focus moves to the question.
+  useEffect(() => { headingRef.current?.focus(); }, []);
+  return (
+    <div role="group" aria-labelledby={headingId} className="space-y-2" data-testid="work-category-confirm">
+      <h3 id={headingId} ref={headingRef} tabIndex={-1} className="break-words font-semibold text-neutral-900 outline-none">Switch to {nextName}?</h3>
+      <p className="break-words text-sm text-neutral-700">
+        {currentName ? `${currentName} ends at ${time} and ${nextName} starts now.` : `${nextName} starts at ${time}.`}
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        <EmpButton className="min-h-[44px]" disabled={switchDisabled} aria-busy={saving} onClick={onSwitch}>
+          {saving ? 'Switching…' : 'Switch'}
+        </EmpButton>
+        <EmpButton variant="secondary" className="min-h-[44px]" disabled={saving} onClick={onCancel}>Cancel</EmpButton>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Switch what you're working on without clocking out (p3.02). The shift stays
  * one shift; the switch is saved under its own action key, so tapping again
@@ -1915,6 +1956,9 @@ function WorkCategorySwitcher({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [refreshWarning, setRefreshWarning] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const openButtonRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef(false);
 
   const data = clock.state.status === 'ready' ? clock.state.data : null;
   const currentId = data?.workCategory?.current?.id ?? null;
@@ -1923,6 +1967,23 @@ function WorkCategorySwitcher({
   useEffect(() => {
     if (targetId && !options.some((category) => category.id === targetId)) setTargetId('');
   }, [options, targetId]);
+
+  // With one other job there is nothing to pick: its name is on the button, and a tap asks first.
+  const onlyOption = options.length === 1 ? options[0] : null;
+  const onlyOptionId = onlyOption?.id ?? null;
+  const confirming = onlyOptionId !== null && confirmingId === onlyOptionId;
+  useEffect(() => {
+    // The question was about another job (or none is left), so it never comes back by itself.
+    if (data && confirmingId !== null && confirmingId !== onlyOptionId) {
+      setConfirmingId(null);
+      setAttempt(null);
+    }
+  }, [data, confirmingId, onlyOptionId]);
+  useEffect(() => {
+    if (confirming || !returnFocusRef.current) return;
+    returnFocusRef.current = false;
+    openButtonRef.current?.focus();
+  }, [confirming]);
 
   // The server refuses a switch less than a minute into the current segment
   // (segment_too_short), so the switcher waits that minute out instead of
@@ -1957,9 +2018,9 @@ function WorkCategorySwitcher({
   const canSwitch = options.length > 0;
   if (!enabled || !data || clock.isViewOnly || (!canSwitch && !notice && !refreshWarning)) return null;
 
-  const submit = async () => {
-    if (!targetId) return;
-    const next = attempt?.categoryId === targetId ? attempt : { categoryId: targetId, actionKey: createActionKey() };
+  const submit = async (categoryId: string) => {
+    if (!categoryId) return;
+    const next = attempt?.categoryId === categoryId ? attempt : { categoryId, actionKey: createActionKey() };
     setAttempt(next);
     setSaving(true);
     setNotice(null);
@@ -1968,6 +2029,7 @@ function WorkCategorySwitcher({
       const result = await api.switchWorkCategory(clock.linkId, next.actionKey, next.categoryId);
       setAttempt(null);
       setTargetId('');
+      setConfirmingId(null);
       setNotice({ tone: 'good', text: `Switched to ${result.entry.toWorkCategoryName}.` });
       notifyTimekeepingLiveChange('category_switch');
       if (!(await clock.reconcileSwitch(result.workCategory))) setRefreshWarning(true);
@@ -1977,7 +2039,7 @@ function WorkCategorySwitcher({
         return;
       }
       if (isRetryableClockError(error)) {
-        setNotice({ tone: 'bad', text: "We couldn't confirm the switch. Tap Switch work again to finish it safely." });
+        setNotice({ tone: 'bad', text: `We couldn't confirm the switch. Tap ${onlyOption ? 'Switch' : 'Switch work'} again to finish it safely.` });
         return;
       }
       setAttempt(null);
@@ -1988,9 +2050,45 @@ function WorkCategorySwitcher({
     }
   };
 
+  const cancelConfirm = () => {
+    const unconfirmed = attempt !== null;
+    returnFocusRef.current = true;
+    setConfirmingId(null);
+    setAttempt(null);
+    setNotice(null);
+    setRefreshWarning(false);
+    // A switch we couldn't confirm may have saved, so show the job the server has now.
+    if (unconfirmed) void clock.reconcileSwitch(null).then((fresh) => { if (!fresh) setRefreshWarning(true); });
+  };
+
   return (
     <div className="space-y-2 rounded-lg border border-neutral-200 p-2.5" data-testid="work-category-switch">
-      {canSwitch && (
+      {onlyOption && (confirming ? (
+        <SwitchWorkConfirm
+          clock={data}
+          timezone={data.activeShift?.timezone ?? data.timezone}
+          currentName={data.workCategory?.current?.name ?? null}
+          nextName={onlyOption.name}
+          saving={saving}
+          switchDisabled={disabled || saving || waiting}
+          onSwitch={() => { void submit(onlyOption.id); }}
+          onCancel={cancelConfirm}
+        />
+      ) : (
+        // The wait shows on the button itself, so nothing moves when it ends (UI-07).
+        <EmpButton
+          ref={openButtonRef}
+          variant="secondary"
+          block
+          className="min-h-[44px]"
+          disabled={disabled || saving || waiting}
+          onClick={() => { setNotice(null); setRefreshWarning(false); setConfirmingId(onlyOption.id); }}
+        >
+          {waiting ? <Clock aria-hidden="true" className="size-4 shrink-0" /> : <Repeat aria-hidden="true" className="size-4 shrink-0" />}
+          <span className="min-w-0 break-words">{waiting ? 'You can switch in a moment' : `Switch to ${onlyOption.name}`}</span>
+        </EmpButton>
+      ))}
+      {options.length > 1 && (
         <>
           <label className="block text-sm">
             <span className="emp-label-quiet mb-1 block">Switch work category</span>
@@ -2008,7 +2106,7 @@ function WorkCategorySwitcher({
             </select>
           </label>
           {/* The wait shows on the button itself, so nothing moves when it ends (UI-07). */}
-          <EmpButton variant="secondary" block disabled={disabled || saving || waiting || !targetId} onClick={() => { void submit(); }}>
+          <EmpButton variant="secondary" block disabled={disabled || saving || waiting || !targetId} onClick={() => { void submit(targetId); }}>
             {waiting ? <Clock aria-hidden="true" className="size-4" /> : <Repeat aria-hidden="true" className="size-4" />}
             {saving ? 'Switching…' : waiting ? 'You can switch in a moment' : 'Switch work'}
           </EmpButton>
