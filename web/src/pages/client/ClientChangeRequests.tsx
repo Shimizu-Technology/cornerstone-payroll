@@ -17,6 +17,7 @@ import { LoadMoreFooter } from '@/components/ui/load-more';
 import { appendUniqueById, hasMorePages } from '@/lib/paged-list';
 import { ApiError, clientEmployeeChangeRequestsApi } from '@/services/api';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { formatDate } from '@/lib/display-date';
 import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload';
@@ -25,6 +26,7 @@ import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 
 export function ClientChangeRequests() {
   const viewOnly = useClientViewOnly();
+  const userId = useOptionalAuth()?.user?.id;
   const location = useLocation();
   const navigate = useNavigate();
   const routeState = location.state as { portalNotice?: string; selectedRequestId?: number | null } | null;
@@ -309,7 +311,9 @@ export function ClientChangeRequests() {
                       <Button variant="outline" onClick={() => { setReviewNotes(''); setDecision('reject'); }}>Reject</Button>
                     </div>
                   )}
-                  {!viewOnly && selected.request_kind === 'create' && selected.status === 'pending' && selected.company_id && (
+                  {/* The server also limits this to the manager who sent the request. */}
+                  {!viewOnly && selected.request_kind === 'create' && selected.status === 'pending' && selected.company_id
+                    && selected.requested_by_id === userId && (
                     <RequestW9FirstAction key={selected.id} companyId={selected.company_id} employeeId={selected.employee_id}
                       audience="client" onDone={() => {
                         setNotice('This hire is now a contractor waiting on a W-9. Send the W-9 from their page.');

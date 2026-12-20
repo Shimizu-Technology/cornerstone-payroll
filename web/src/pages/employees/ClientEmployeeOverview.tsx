@@ -218,6 +218,9 @@ export function ClientEmployeeOverview() {
                     readOnly={viewOnly}
                     defaultEmail={employee.email}
                     onEmployeeChanged={() => {
+                      // Engage also changes the app panel, returned items and tasks.
+                      setAppPanelVersion((version) => version + 1);
+                      setLifecycleVersion((version) => version + 1);
                       void clientEmployeesApi.get(employeeId).then(
                         ({ data }) => setEmployee((previous) => previous?.id === data.id ? { ...previous, ...data } : previous),
                         () => {},

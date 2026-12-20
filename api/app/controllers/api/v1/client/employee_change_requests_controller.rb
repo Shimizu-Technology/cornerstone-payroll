@@ -123,6 +123,7 @@ module Api
 
           payload = {
             id: change_request.id,
+            company_id: current_company_id,
             status: change_request.status,
             request_kind: change_request.request_kind,
             profile_address: change_request.profile_address?,
