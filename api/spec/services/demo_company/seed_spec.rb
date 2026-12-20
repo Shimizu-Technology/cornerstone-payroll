@@ -234,8 +234,15 @@ RSpec.describe DemoCompany::Seed do
     end
 
     it "adds no clock subjects beside a run an older seed approved without a seal, so its commit still goes through" do
+      # An older seed, without clock subjects, that approved the first period
+      # and stopped before committing it (the approval and commit share one
+      # transaction, so the first commit is skipped and the second interrupted).
       allow_any_instance_of(described_class).to receive(:ensure_clock_subjects!).and_return(nil)
-      allow_any_instance_of(PayPeriodLifecycleService).to receive(:commit!).and_raise("Interrupted")
+      commits = 0
+      allow_any_instance_of(PayPeriodLifecycleService).to receive(:commit!) do
+        commits += 1
+        raise "Interrupted" if commits > 1
+      end
       expect { seed! }.to raise_error("Interrupted")
       approved = kitchen.pay_periods.where(status: "approved")
       expect(approved.count).to eq(1)
