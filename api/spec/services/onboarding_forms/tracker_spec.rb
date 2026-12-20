@@ -368,6 +368,24 @@ RSpec.describe OnboardingForms::Tracker do
   end
 
   describe "W-9 statuses" do
+    it "reads a W-9 as out of date when the TIN changed but kept its last four" do
+      allow(Rails.application.credentials).to receive(:[]).and_call_original
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return("synthetic-test-key")
+      contractor = create(:employee, :contractor, company: company, email: "tin.change@example.test")
+      allow(contractor).to receive(:form_1099_tin).and_return({ type: "SSN", digits: "123456789" })
+      submission = Struct.new(:tin_last4, :tin_type, :payload, :tin_fingerprint, :tin_fingerprint_key_version)
+      tracker = described_class.new(company, today: today)
+      same = submission.new("6789", "ssn", {}, W9TinFingerprint.compute("123456789"), 1)
+      changed = submission.new("6789", "ssn", {}, W9TinFingerprint.compute("987656789"), 1)
+      legacy = submission.new("6789", "ssn", {}, nil, nil)
+
+      expect(tracker.send(:w9_out_of_date?, contractor, same)).to be(false)
+      expect(tracker.send(:w9_out_of_date?, contractor, changed)).to be(true)
+      expect(tracker.send(:w9_out_of_date?, contractor, legacy)).to be(false)
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+      expect(tracker.send(:w9_out_of_date?, contractor, changed)).to be(false)
+    end
+
     it "reads an approved paper W-9 as on file, though a paper upload stores no TIN fields" do
       contractor = create(:employee, :contractor, company: company, email: "paper.w9@example.test")
       allow(contractor).to receive(:form_1099_tin).and_return({ type: "SSN", digits: "123456789" })

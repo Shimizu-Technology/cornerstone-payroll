@@ -317,10 +317,24 @@ module OnboardingForms
     # The profile's payee name, TIN or TIN type changed after the W-9 was
     # applied. The payee is the business name for a business contractor
     # (Line 2 counts for a disregarded entity), otherwise the legal name.
+    # The whole TIN, as W9ApplyGuards.replaces_tin? compares it: the HMAC of
+    # the profile TIN (already read for the last four) against the
+    # submission's fingerprint. A legacy submission with no fingerprint, or a
+    # key that isn't available here, falls back to the last four and type.
+    def tin_fingerprint_differs?(digits, submission)
+      fingerprint = submission.try(:tin_fingerprint)
+      return false if fingerprint.blank?
+
+      !W9TinFingerprint.matches?(digits, fingerprint: fingerprint, version: submission.tin_fingerprint_key_version)
+    rescue KeyError
+      false
+    end
+
     def w9_out_of_date?(employee, submission)
       tin = employee.form_1099_tin
       return true if tin.nil? || submission.tin_last4.to_s != tin[:digits].last(4)
       return true unless W9_TIN_TYPES.fetch(tin[:type]).include?(submission.tin_type)
+      return true if tin_fingerprint_differs?(tin[:digits], submission)
 
       line1 = submission.payload["line1_name"]
       return false if line1.blank?
