@@ -1471,24 +1471,20 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertIn("web/playwright-report", frontend_uploads[0]["with"]["path"])
         self.assertIn("${{ strategy.job-index }}", frontend_uploads[0]["with"]["name"])
 
-        # The public/employee Chromium suite runs in a complete shard set (1/n .. n/n), and
-        # the WebKit suite runs unsharded on exactly one of them.
+        # The Chromium and WebKit suites both run in a complete shard set (1/n .. n/n).
         frontend_strategy = jobs["frontend-e2e"]["strategy"]
         self.assertIs(frontend_strategy["fail-fast"], False)
         self.assertEqual(set(frontend_strategy["matrix"]), {"shard"})
         frontend_shards = frontend_strategy["matrix"]["shard"]
         shard_total = len(frontend_shards)
         self.assertEqual(frontend_shards, [f"{i}/{shard_total}" for i in range(1, shard_total + 1)])
-        public_step = next(
-            step for step in jobs["frontend-e2e"]["steps"] if "test:e2e:public" in str(step.get("run", ""))
-        )
-        self.assertNotIn("if", public_step)
-        self.assertTrue(public_step["run"].endswith('npm run test:e2e:public -- --shard="${{ matrix.shard }}"'))
-        webkit_step = next(
-            step for step in jobs["frontend-e2e"]["steps"] if "test:e2e:employee-webkit" in str(step.get("run", ""))
-        )
-        self.assertEqual(webkit_step["if"], "strategy.job-index == 0")
-        self.assertNotIn("--shard", webkit_step["run"])
+        for script in ("test:e2e:public", "test:e2e:employee-webkit"):
+            suite_steps = [step for step in jobs["frontend-e2e"]["steps"] if script in str(step.get("run", ""))]
+            self.assertEqual(len(suite_steps), 1, script)
+            self.assertNotIn("if", suite_steps[0], script)
+            self.assertTrue(
+                suite_steps[0]["run"].endswith(f'npm run {script} -- --shard="${{{{ matrix.shard }}}}"'), script
+            )
         self.assertIn("frontend-e2e", jobs["frontend"]["needs"])
 
         # Pinned container image version matches PLAYWRIGHT_IMAGE_VERSION and lockfile.

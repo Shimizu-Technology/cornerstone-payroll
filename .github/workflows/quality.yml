@@ -457,12 +457,12 @@ jobs:
   # and workspace cleanup never meet root-owned files. Each test step has its own
   # timeout and a Playwright globalTimeout set below its step timeout, so a hung run
   # fails with Playwright's own report instead of the job kill.
-  # The public/employee Chromium suite outgrew one runner's 16-minute globalTimeout, so it
-  # runs in three Playwright shards; the short WebKit suite runs whole, on the first shard
-  # only. A matrix job reports one result: success only if every shard passed, which is
-  # what the `frontend` check requires. To add a shard, extend the `shard` list (1/n .. n/n).
+  # Both suites outgrew one runner (Chromium hit its 16-minute globalTimeout, WebKit came
+  # within seconds of its 8), so each job runs one Playwright shard of each. A matrix job
+  # reports one result: success only if every shard passed, which is what the `frontend`
+  # check requires. To add a shard, extend the `shard` list (1/n .. n/n).
   frontend-e2e:
-    name: Frontend E2E (${{ strategy.job-index == 0 && 'Chromium + WebKit' || 'Chromium' }} ${{ matrix.shard }})
+    name: Frontend E2E (Chromium + WebKit ${{ matrix.shard }})
     needs: [changes, prepare-playwright-image]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && (needs.prepare-playwright-image.result == 'success' || needs.prepare-playwright-image.result == 'skipped') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
@@ -512,9 +512,8 @@ jobs:
           VITE_CLERK_PUBLISHABLE_KEY: ""
           E2E_GLOBAL_TIMEOUT_MS: "960000"
       - name: Employee mobile WebKit E2E
-        if: strategy.job-index == 0
         timeout-minutes: 10
-        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit -- --shard="${{ matrix.shard }}"
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
           E2E_GLOBAL_TIMEOUT_MS: "480000"
