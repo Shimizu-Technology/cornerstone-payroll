@@ -144,14 +144,14 @@ module OnboardingForms
     def process!(batch)
       return unless batch.running?
 
-      # Client wording: a batch's results are shown to the client too.
-      tracker = Tracker.new(batch.company)
       batch.sends.where(status: "queued").order(:id).each do |send|
         break unless OnboardingFormBatch.where(id: batch.id, company_id: batch.company_id, status: "running").exists?
 
         begin
-          W4Invite.call(employee: send.employee, actor: batch.started_by, batch_send: send, ignore_open_request: false,
-            tracker: tracker)
+          # A fresh read for each person (W4Invite builds its own tracker, in
+          # client wording): someone who signed while earlier invites went out
+          # is held back, not emailed from a stale snapshot.
+          W4Invite.call(employee: send.employee, actor: batch.started_by, batch_send: send, ignore_open_request: false)
         rescue W4Invite::Refused, EmployeeLinks::Forbidden => error
           # W4Invite has usually recorded its own refusal already; this covers
           # the rest (the starter lost access) without the staff detail.

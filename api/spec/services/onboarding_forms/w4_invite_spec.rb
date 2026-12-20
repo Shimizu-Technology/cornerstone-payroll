@@ -45,4 +45,29 @@ RSpec.describe OnboardingForms::W4Invite do
     invite(stale)
     expect(OnboardingFormSend.find(stale.id)).to have_attributes(status: "cancelled", message: "Batch cancelled")
   end
+
+  it "holds back someone whose W-4 arrived for review while earlier invites went out" do
+    allow(EmployeeLinks::Invite).to receive(:call).and_call_original
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
+    later = create(:employee, company: company, email: "later.worker@example.test")
+    batch, = TenantScope.with_company(company.id) do
+      OnboardingForms::Batch.start!(company: company, actor: manager, employee_ids: [ employee.id, later.id ],
+        request_key: SecureRandom.uuid)
+    end
+    first_delivery = true
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver) do
+      if first_delivery
+        first_delivery = false
+        # The second worker signs a W-4 in the app while the first invite goes out.
+        create(:employee_change_request, company: company, employee: later, requested_by: manager)
+          .update_columns(request_kind: "w4")
+      end
+      :sent
+    end
+
+    TenantScope.with_company(company.id) { OnboardingForms::Batch.process!(batch) }
+    sends = batch.sends.index_by(&:employee_id)
+    expect(sends[employee.id].reload.status).to eq("sent")
+    expect(sends[later.id].reload).to have_attributes(status: "skipped", message: "Signed, ready to review")
+  end
 end
