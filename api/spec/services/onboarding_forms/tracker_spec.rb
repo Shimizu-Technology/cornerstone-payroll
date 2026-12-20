@@ -368,6 +368,15 @@ RSpec.describe OnboardingForms::Tracker do
   end
 
   describe "W-9 statuses" do
+    it "reads an approved paper W-9 as on file, though a paper upload stores no TIN fields" do
+      contractor = create(:employee, :contractor, company: company, email: "paper.w9@example.test")
+      allow(contractor).to receive(:form_1099_tin).and_return({ type: "SSN", digits: "123456789" })
+      paper = Struct.new(:tin_last4, :tin_type, :payload, :paper_upload?).new(nil, nil, { "upload" => true }, true)
+      review = Struct.new(:status, :submission).new("applied", paper)
+      status, = described_class.new(company, today: today).send(:w9_status, contractor, nil, review)
+      expect(status).to eq("paper_w9_on_file")
+    end
+
     let(:contractor) { create(:employee, :contractor, company: company, email: "contractor@example.test") }
 
     it "reads a contractor with a TIN and no W-9 as Missing — TIN on file" do

@@ -302,9 +302,12 @@ module OnboardingForms
 
       if review&.status == "applied"
         submission = review.submission
+        # A paper upload stores the scan, not the TIN fields, so there is
+        # nothing digital to compare: an approved paper W-9 is on file.
+        return [ "paper_w9_on_file", nil ] if submission.paper_upload?
         return [ "out_of_date", nil ] if w9_out_of_date?(employee, submission)
 
-        return [ submission.paper_upload? ? "paper_w9_on_file" : "signed_electronically", nil ]
+        return [ "signed_electronically", nil ]
       end
       return [ "marked_on_file", nil ] if employee.w9_on_file?
 
