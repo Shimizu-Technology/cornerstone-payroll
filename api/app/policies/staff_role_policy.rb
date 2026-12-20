@@ -32,8 +32,9 @@ class StaffRolePolicy
     manage_loan_schedule_exceptions: %w[super_admin org_admin admin accountant],
     view_audit_history: %w[super_admin org_admin admin accountant],
     manage_client_configuration: %w[super_admin org_admin admin manager],
-    # Lock now or move an AIRE pay period's lock time. Deliberately narrower
-    # than client configuration: platform and organization admins only.
+    # Lock now or move an AIRE pay period's lock time, and choose who else may
+    # lock native time for a company (Timekeeping::LockGrants). Deliberately
+    # narrower than client configuration: platform and organization admins only.
     manage_time_tracking_lock: %w[super_admin org_admin],
     manage_client_administration: %w[super_admin org_admin admin manager],
     # Mark a worker inactive or bring an inactive or terminated worker back.
@@ -192,7 +193,10 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_work_details" => :manage_client_configuration,
     "api/v1/admin/timekeeping_hours_reports" => :manage_client_configuration,
     "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
-    "api/v1/admin/timekeeping_cutoffs" => :manage_client_configuration,
+    # Any staff member may hold a per-company time-lock grant, so
+    # Timekeeping::LockAuthority and shift review access decide in the controller.
+    "api/v1/admin/timekeeping_cutoffs" => :staff_workspace,
+    "api/v1/admin/timekeeping_lock_grants" => :manage_time_tracking_lock,
     "api/v1/admin/timekeeping_location_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_clock_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
@@ -201,7 +205,7 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_team_views" => :manage_client_configuration,
     "api/v1/admin/timekeeping_today" => :manage_client_configuration,
     "api/v1/admin/timekeeping_leave_requests" => :manage_client_configuration,
-    "api/v1/admin/timekeeping_period_locks" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_period_locks" => :staff_workspace,
     "api/v1/admin/timekeeping_activity_history" => :manage_client_configuration,
     "api/v1/admin/timekeeping_workforce_exports" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
@@ -367,7 +371,6 @@ class StaffRolePolicy
     "api/v1/admin/aire_payroll_calendars#publish" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#retry_delivery" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#change_cutoff" => :manage_time_tracking_lock,
-    "api/v1/admin/timekeeping_cutoffs#change" => :manage_time_tracking_lock,
     "api/v1/admin/aire_payroll_cockpits#approve_time_entry" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_cockpits#approve_time_entry_overtime" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_cockpits#correct_time_entry" => :manage_client_configuration,

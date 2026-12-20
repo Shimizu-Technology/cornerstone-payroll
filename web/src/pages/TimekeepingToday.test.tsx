@@ -198,15 +198,61 @@ describe('TimekeepingToday', () => {
     expect(within(list).getByRole('link', { name: /Review requests/ }).getAttribute('href')).toBe('/companies/14/timekeeping-pay-stubs');
 
     // Who's Working board shows status, site/category, elapsed time, break elapsed time, and stale highlight
-    const workingList = screen.getByRole('list', { name: 'Staff currently clocked in' });
+    const workingList = screen.getByRole('list', { name: 'Working now' });
     expect(within(workingList).getByText('Ana Cruz')).toBeTruthy();
-    expect(within(workingList).getByText('Working')).toBeTruthy();
     expect(within(workingList).getByText('2h')).toBeTruthy();
     expect(within(workingList).getByText(/Harbor Kitchen · Line Cook/)).toBeTruthy();
-    expect(within(workingList).getByText('Ben Santos')).toBeTruthy();
-    expect(within(workingList).getByText('On break')).toBeTruthy();
-    expect(within(workingList).getByText('12h+ · auto-clock-out overdue')).toBeTruthy();
-    expect(within(workingList).getByText('15m')).toBeTruthy();
+    expect(within(workingList).queryByText('Ben Santos')).toBeNull();
+    const breakList = screen.getByRole('list', { name: 'On break' });
+    expect(within(breakList).getByText('Ben Santos')).toBeTruthy();
+    expect(within(breakList).getByText('12h+ · auto-clock-out overdue')).toBeTruthy();
+    expect(within(breakList).getByText('15m')).toBeTruthy();
+  });
+
+  it('puts who’s working first, then needs your attention, then the checked areas', async () => {
+    const payload = makePayload({ scope: 'supervisor' });
+    // People simply being clocked in is the board's news: it stays out of "Needs your attention".
+    const openClocks = { ...payload.categories[1], severity: 'info' as const, summary: '2 workers currently clocked in' };
+    payload.attention_items = [...payload.attention_items.filter((item) => item.category !== 'open_clocks'), openClocks];
+    payload.categories = payload.attention_items;
+    render(
+      <MemoryRouter>
+        <TimekeepingToday audience="supervisor" todayApi={{ getToday: vi.fn().mockResolvedValue(payload), getWhosWorking: vi.fn() }} />
+      </MemoryRouter>,
+    );
+    const board = await screen.findByTestId('whos-working-board');
+    const attention = screen.getByTestId('today-attention');
+    const areas = screen.getByRole('region', { name: 'Checked areas' });
+    expect(board.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(attention.compareDocumentPosition(areas) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(attention).queryByText('Open clocks')).toBeNull();
+    expect(within(attention).getByText('6 areas')).toBeTruthy();
+    expect(within(areas).getByText('Open clocks')).toBeTruthy();
+  });
+
+  it('counts late and missing people apart from later shifts, and shows a long group five at a time', async () => {
+    const payload = makePayload();
+    const [ana] = payload.whos_working.working;
+    payload.whos_working.working = Array.from({ length: 9 }, (_, index) => ({ ...ana, employee_id: index, shift_id: `w${index}`, full_name: `Worker ${index + 1}` }));
+    const scheduled = (id: string, full_name: string, state: 'late' | 'upcoming') => ({
+      employee_id: 900, full_name, state,
+      scheduled_shift: { id, work_date: '2026-12-17', starts_at: '2026-12-17T09:00:00+10:00', ends_at: '2026-12-17T17:00:00+10:00', duration_seconds: 28800 },
+    });
+    payload.whos_working.scheduled_not_clocked_in = [scheduled('1', 'Lena Late', 'late'), scheduled('2', 'Uri Upcoming', 'upcoming')];
+    render(
+      <MemoryRouter>
+        <TimekeepingToday todayApi={{ getToday: vi.fn().mockResolvedValue(payload), getWhosWorking: vi.fn() }} />
+      </MemoryRouter>,
+    );
+    const working = await screen.findByRole('list', { name: 'Working now' });
+    expect(within(working).getAllByRole('listitem')).toHaveLength(5);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 9: Working now' }));
+    expect(within(working).getAllByRole('listitem')).toHaveLength(9);
+
+    const notIn = screen.getByRole('list', { name: 'Late or not in' });
+    expect(within(notIn).getByText('Lena Late')).toBeTruthy();
+    expect(within(notIn).queryByText('Uri Upcoming')).toBeNull();
+    expect(screen.getByText(/Uri Upcoming/)).toBeTruthy();
   });
 
   it('never renders admin-only /companies/ links in supervisor view', async () => {
@@ -268,9 +314,8 @@ describe('TimekeepingToday', () => {
       </MemoryRouter>,
     );
 
-    const workingList = await screen.findByRole('list', { name: 'Staff currently clocked in' });
+    const workingList = await screen.findByRole('list', { name: 'Working now' });
     expect(within(workingList).getByText('Ana Cruz')).toBeTruthy();
-    expect(within(workingList).getByText('Working')).toBeTruthy();
 
     // Live punch/break event polls ONLY the cheap whos_working endpoint (not full getToday)
     act(() => {
@@ -279,16 +324,11 @@ describe('TimekeepingToday', () => {
 
     await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(1));
     expect(getToday).toHaveBeenCalledTimes(1);
-    expect(await within(screen.getByRole('list', { name: 'Staff currently clocked in' })).findByText('7m')).toBeTruthy();
+    expect(await within(await screen.findByRole('list', { name: 'On break' })).findByText('7m')).toBeTruthy();
     expect(screen.queryByText('Ben Santos')).toBeNull();
 
-    // Who's Working board Refresh button calls ONLY getWhosWorking; top-level Refresh calls full getToday
-    const refreshButtons = screen.getAllByRole('button', { name: /Refresh/ });
-    fireEvent.click(refreshButtons[1]);
-    await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(2));
-    expect(getToday).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(refreshButtons[0]);
+    // The one Refresh button reloads the whole page
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(getToday).toHaveBeenCalledTimes(2));
   });
 
@@ -409,7 +449,7 @@ describe('TimekeepingToday', () => {
     expect(screen.getByRole('list', { name: 'Today attention items' })).toBeTruthy();
   });
 
-  it('clears the Who’s Working spinner when a full refresh supersedes an in-flight Who’s Working poll', async () => {
+  it('keeps the newer full refresh when an older Who’s Working poll answers late', async () => {
     const initial = makePayload({ scope: 'staff' });
     const fullRefreshPayload = makePayload({
       scope: 'staff',
@@ -445,28 +485,18 @@ describe('TimekeepingToday', () => {
 
     await screen.findByRole('list', { name: 'Today attention items' });
 
-    // Start an in-flight Who's Working poll -> board Refresh button becomes disabled "Refreshing…"
-    const [topRefreshButton, boardRefreshButton] = screen.getAllByRole('button', { name: /Refresh/ });
-    fireEvent.click(boardRefreshButton);
+    // A Who's Working poll is still in flight when a full refresh completes
+    act(() => notifyTimekeepingLiveChange('break_end'));
     expect(getWhosWorking).toHaveBeenCalledTimes(1);
-    expect((boardRefreshButton as HTMLButtonElement).disabled).toBe(true);
-    expect(boardRefreshButton.textContent).toContain('Refreshing…');
-
-    // Full refresh completes while the older Who's Working request is still in flight ->
-    // board Refresh button MUST clear its spinner immediately instead of staying stuck!
-    fireEvent.click(topRefreshButton);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(getToday).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect((boardRefreshButton as HTMLButtonElement).disabled).toBe(false));
-    expect(boardRefreshButton.textContent).toContain('Refresh');
-    expect(boardRefreshButton.textContent).not.toContain('Refreshing…');
-    expect(screen.queryByText('Ben Santos')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Ben Santos')).toBeNull());
 
-    // Settling the superseded Who's Working promise later neither re-sticks the spinner nor overwrites newer data
+    // The superseded poll's late answer never overwrites the newer data
     await act(async () => {
       resolveStaleWhosWorking(initial.whos_working);
       await Promise.resolve();
     });
-    expect((boardRefreshButton as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText('Ben Santos')).toBeNull();
   });
 
@@ -502,25 +532,26 @@ describe('TimekeepingToday', () => {
     );
 
     await screen.findByRole('list', { name: 'Today attention items' });
-    const [topRefreshButton, boardRefreshButton] = screen.getAllByRole('button', { name: /Refresh/ });
+    const topRefreshButton = screen.getByRole('button', { name: 'Refresh' });
+    const pollBoard = () => act(() => notifyTimekeepingLiveChange('break_end'));
 
     // Full attention refresh fails -> attention error alert appears
     fireEvent.click(topRefreshButton);
     expect(await screen.findByText('Today attention temporarily unavailable')).toBeTruthy();
 
     // Subsequent successful Who's Working poll updates the board WITHOUT clearing the attention error
-    fireEvent.click(boardRefreshButton);
+    pollBoard();
     await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByText('Ben Santos')).toBeNull());
     expect(screen.getByText('Today attention temporarily unavailable')).toBeTruthy();
 
     // A Who's Working error displays separately without overwriting the attention error
-    fireEvent.click(boardRefreshButton);
+    pollBoard();
     expect(await screen.findByText('Who’s Working feed hiccup')).toBeTruthy();
     expect(screen.getByText('Today attention temporarily unavailable')).toBeTruthy();
 
     // A successful Who's Working poll clears only the Who's Working error
-    fireEvent.click(boardRefreshButton);
+    pollBoard();
     await waitFor(() => expect(screen.queryByText('Who’s Working feed hiccup')).toBeNull());
     expect(screen.getByText('Today attention temporarily unavailable')).toBeTruthy();
 
@@ -571,7 +602,7 @@ describe('TimekeepingToday', () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText(/Nothing needs your attention right now/)).toBeTruthy();
-    expect(screen.getByText(/Nobody in your authorized scope is clocked in right now/)).toBeTruthy();
+    expect(screen.getByText('Nobody is clocked in right now.')).toBeTruthy();
 
     view.rerender(
       <MemoryRouter>

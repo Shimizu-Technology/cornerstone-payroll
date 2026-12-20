@@ -22,6 +22,7 @@ require_relative "../db/migrate/support/timekeeping_staff_time_history_guards"
 require_relative "../db/migrate/support/timekeeping_time_authority_guards"
 require_relative "../db/migrate/support/timekeeping_schedule_board_guards"
 require_relative "../db/migrate/support/timekeeping_period_lock_guards"
+require_relative "../db/migrate/support/timekeeping_lock_grant_guards"
 require_relative "../db/migrate/support/timekeeping_leave_request_guards"
 require_relative "../db/migrate/support/timekeeping_clock_rule_guards"
 require_relative "../db/migrate/support/timekeeping_review_batch_guards"
@@ -197,6 +198,7 @@ module DatabaseIntegrity
       TimekeepingTimeAuthorityGuards.schema_sql +
       TimekeepingScheduleBoardGuards.schema_sql +
       TimekeepingPeriodLockGuards.schema_sql +
+      TimekeepingLockGrantGuards.schema_sql +
       TimekeepingLeaveRequestGuards.schema_sql +
       PayrollSourceSealGuards.schema_sql +
       NativeTimePayGuards.schema_sql(allow_real_companies: true, schema: schema) +

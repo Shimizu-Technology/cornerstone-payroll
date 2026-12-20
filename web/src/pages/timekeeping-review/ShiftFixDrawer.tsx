@@ -158,6 +158,19 @@ interface ShiftFixDrawerProps {
   isMutationBlocked: boolean;
 }
 
+/**
+ * Every button, field and select in the drawer is 44px tall at every width, set here once so no
+ * control (or one added later) picks its own height.
+ */
+const ONE_CONTROL_HEIGHT =
+  '[&_button]:min-h-11 [&_select]:h-11 [&_input:not([type=checkbox]):not([type=radio])]:h-11';
+
+const SUBMIT_VARIANT: Partial<Record<ShiftDecisionStatus, 'success' | 'warning' | 'danger'>> = {
+  approved: 'success',
+  needs_correction: 'warning',
+  denied: 'danger',
+};
+
 export function ShiftFixDrawer({
   open,
   onClose,
@@ -300,7 +313,7 @@ export function ShiftFixDrawer({
     >
       <DialogContent
         variant="drawer"
-        className="flex h-full w-full flex-col overflow-x-hidden overflow-y-hidden bg-white p-0 shadow-2xl"
+        className={`flex h-full w-full flex-col overflow-x-hidden overflow-y-hidden bg-white p-0 shadow-2xl ${ONE_CONTROL_HEIGHT}`}
         data-testid="shift-fix-drawer"
       >
         {/* Fixed Header */}
@@ -330,7 +343,7 @@ export function ShiftFixDrawer({
             onClick={() => {
               if (!saving) onClose();
             }}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-600 transition hover:bg-neutral-50 hover:text-neutral-900 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-600 transition hover:bg-neutral-50 hover:text-neutral-900 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -355,7 +368,6 @@ export function ShiftFixDrawer({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={onRetryRefresh}
                         disabled={detailLoading}
                       >
@@ -448,7 +460,6 @@ export function ShiftFixDrawer({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={onRetryRefresh}
                         disabled={detailLoading}
                       >
@@ -546,7 +557,6 @@ export function ShiftFixDrawer({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={onReapplyStaleDecision}
                         disabled={isMutationBlocked}
                       >
@@ -555,7 +565,6 @@ export function ShiftFixDrawer({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={onDismissStaleDecision}
                       >
                         Dismiss
@@ -583,7 +592,6 @@ export function ShiftFixDrawer({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={onReapplyStaleCorrection}
                         disabled={isMutationBlocked}
                       >
@@ -592,7 +600,6 @@ export function ShiftFixDrawer({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={onDismissStaleCorrection}
                       >
                         Dismiss
@@ -843,7 +850,6 @@ export function ShiftFixDrawer({
                         <Button
                           type="button"
                           variant="outline"
-                          size="sm"
                           disabled={!canSaveTimeEditsOnly}
                           aria-describedby={timeEditsHintId}
                           onClick={onSaveTimeEditsOnly}
@@ -890,7 +896,7 @@ export function ShiftFixDrawer({
                         return (
                           <label
                             key={option.value}
-                            className={`relative flex min-h-11 sm:min-h-10 items-center justify-center rounded-xl border px-2.5 py-2 text-center text-xs sm:text-sm font-semibold transition focus-within:outline-none focus-within:ring-2 focus-within:ring-primary-300 ${
+                            className={`relative flex min-h-11 items-center justify-center rounded-xl border px-2.5 py-2 text-center text-xs sm:text-sm font-semibold transition focus-within:outline-none focus-within:ring-2 focus-within:ring-primary-300 ${
                               optionDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
                             } ${
                               active
@@ -1037,7 +1043,6 @@ export function ShiftFixDrawer({
                     <Button
                       type="submit"
                       variant="outline"
-                      size="sm"
                       disabled={isMutationBlocked || lockBlocked || !attestReason.trim() || !attestEvidence.trim()}
                     >
                       Save employer confirmation
@@ -1051,7 +1056,7 @@ export function ShiftFixDrawer({
                 key={shift.id}
                 className="group min-w-0 rounded-xl border border-neutral-200 bg-neutral-50/50"
               >
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-3 text-sm font-semibold text-neutral-800 [&::-webkit-details-marker]:hidden">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-3 text-sm font-semibold text-neutral-800 [&::-webkit-details-marker]:hidden">
                   <span>History &amp; audit log ({historyCount})</span>
                   <ChevronDown
                     className="h-4 w-4 shrink-0 text-neutral-500 transition-transform group-open:rotate-180"
@@ -1325,12 +1330,7 @@ export function ShiftFixDrawer({
                 loading={saving}
                 loadingLabel="Saving…"
                 disabled={isDecisionSubmitDisabled}
-                variant={
-                  decisionStatus === 'denied' ? 'danger'
-                    : decisionStatus === 'approved' ? 'success'
-                      : decisionStatus === 'needs_correction' ? 'warning'
-                        : 'primary'
-                }
+                variant={SUBMIT_VARIANT[decisionStatus] ?? 'primary'}
               >
                 {submitLabel}
               </Button>

@@ -803,7 +803,7 @@ module Timekeeping
           end
         end
 
-        override_lock = enforce_period_lock!(
+        override_lock, override_basis = enforce_period_lock!(
           company: locked_company, actor: fresh_actor, acknowledged: acknowledged,
           dates: Timekeeping::PeriodLocks.shift_dates(shift, correction_dates(latest_correction))
         )
@@ -896,7 +896,7 @@ module Timekeeping
             "bulk_action_key" => bulk_action_key
           }.compact
         )
-        record_override_audit!(company: locked_company, actor: fresh_actor, lock: override_lock, shift: shift,
+        record_override_audit!(company: locked_company, actor: fresh_actor, lock: override_lock, basis: override_basis, shift: shift,
           record: decision, reason: normalized_reason)
         finalize_single_shift_batch!(single_shift_batch, decision: decision, actor: fresh_actor, company: locked_company, now: now) if single_shift_batch
 
@@ -1482,7 +1482,7 @@ module Timekeeping
         in_cal = resolve_calendar(locked_company.id, in_at)
         out_work_date = PayrollBusinessClock.date_for(out_at)
         # The time it moves from and the time it moves to both count.
-        override_lock = enforce_period_lock!(
+        override_lock, override_basis = enforce_period_lock!(
           company: locked_company, actor: fresh_actor, acknowledged: acknowledged,
           dates: Timekeeping::PeriodLocks.shift_dates(shift, correction_dates(latest_correction),
             { clock_in_work_date: in_cal[:work_date], clock_out_work_date: out_work_date })
@@ -1616,7 +1616,7 @@ module Timekeeping
             "unpaid_meal_interval_count" => meal_intervals.length
           }
         )
-        record_override_audit!(company: locked_company, actor: fresh_actor, lock: override_lock, shift: shift,
+        record_override_audit!(company: locked_company, actor: fresh_actor, lock: override_lock, basis: override_basis, shift: shift,
           record: correction, reason: normalized_reason)
 
         shift.association(:corrections).reset
@@ -2579,23 +2579,23 @@ module Timekeeping
     # A locked period refuses routine review writes. The authorized correction
     # route is the same request with locked_period_override acknowledged by a
     # reviewer who may override locks (PeriodLocks.can_override?); it returns
-    # the lock so the write records the override.
+    # the lock and why they may, so the write records both.
     def enforce_period_lock!(company:, actor:, dates:, acknowledged:)
       lock = Timekeeping::PeriodLocks.covering_lock(company_id: company.id, from: dates.first, to: dates.last)
       return nil unless lock
 
-      can_override = Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company)
-      if acknowledged && !can_override
-        raise ForbiddenError.new("period_lock_override_unauthorized", "Only an organization admin can change time in a locked period.")
+      basis = Timekeeping::LockAuthority.basis(audience: @audience, user: actor, company: company, lock: "FOR SHARE")
+      if acknowledged && !basis
+        raise ForbiddenError.new("period_lock_override_unauthorized", Timekeeping::PeriodLocks::UNAUTHORIZED_MESSAGE)
       end
-      return lock if acknowledged
+      return [ lock, basis ] if acknowledged
 
       raise ConflictError.new(
         Timekeeping::PeriodLocks::LOCKED_CODE,
         Timekeeping::PeriodLocks::LOCKED_MESSAGE,
         details: {
           "locked_period" => Timekeeping::PeriodLocks.serialize_brief(lock),
-          "authorized_correction_available" => can_override
+          "authorized_correction_available" => basis.present?
         }
       )
     end
@@ -2608,14 +2608,15 @@ module Timekeeping
       Timekeeping::PeriodLocks.serialize_brief(lock).merge("acknowledged_by_user_id" => actor.id, "acknowledged" => true)
     end
 
-    def record_override_audit!(company:, actor:, lock:, shift:, record:, reason:)
+    def record_override_audit!(company:, actor:, lock:, basis:, shift:, record:, reason:)
       return unless lock
 
       AuditLog.record!(
         user: actor, organization_id: company.organization_id, company_id: company.id,
         action: "timekeeping_period_lock#authorized_override", record_type: record.class.name, record_id: record.id,
         metadata: { shift_id: shift.id, period_lock_id: lock.id, starts_on: lock.starts_on.iso8601, ends_on: lock.ends_on.iso8601,
-                    reason: reason, override_of: record.is_a?(TimekeepingShiftCorrection) ? "correction" : "decision" }
+                    reason: reason, override_of: record.is_a?(TimekeepingShiftCorrection) ? "correction" : "decision",
+                    authority: basis.metadata }
       )
     end
 
