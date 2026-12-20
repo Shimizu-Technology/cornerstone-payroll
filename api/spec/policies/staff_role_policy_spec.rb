@@ -114,12 +114,16 @@ RSpec.describe StaffRolePolicy do
         .to eq(:manage_client_configuration)
     end
 
-    it "gates changing the timekeeping cutoff on the time tracking lock, like the AIRE cutoff change" do
-      change = described_class.capability_for(controller_path: "api/v1/admin/timekeeping_cutoffs", action_name: "change")
-      expect(change).to eq(:manage_time_tracking_lock)
-      expect(change).to eq(described_class.capability_for(controller_path: "api/v1/admin/aire_payroll_calendars", action_name: "change_cutoff"))
-      expect(described_class.capability_for(controller_path: "api/v1/admin/timekeeping_cutoffs", action_name: "show"))
-        .to eq(:manage_client_configuration)
+    it "leaves time locks and cutoffs to Timekeeping::LockAuthority, and who may hold a grant to organization admins" do
+      %w[timekeeping_cutoffs timekeeping_period_locks].each do |controller|
+        expect(described_class.capability_for(controller_path: "api/v1/admin/#{controller}", action_name: "change")).to eq(:staff_workspace)
+      end
+      %w[index create revoke].each do |action|
+        expect(described_class.capability_for(controller_path: "api/v1/admin/timekeeping_lock_grants", action_name: action))
+          .to eq(:manage_time_tracking_lock)
+      end
+      expect(described_class.capability_for(controller_path: "api/v1/admin/aire_payroll_calendars", action_name: "change_cutoff"))
+        .to eq(:manage_time_tracking_lock)
     end
 
     it "gates hours exports and timekeeping activity like shift review (#883)" do

@@ -377,7 +377,7 @@ describe('TimekeepingWorkDetails', () => {
     const row = await screen.findByTestId('work-detail-day_log:900');
     await user.click(within(row).getByRole('button', { name: 'Approve' }));
 
-    expect(await within(row).findByText(/This time is in a locked period\. An organization admin can unlock the period in Shift review/)).toBeTruthy();
+    expect(await within(row).findByText(/This time is in a locked period\. Someone allowed to lock time for this company can unlock the period in Shift review/)).toBeTruthy();
     expect(within(row).queryByText(/We refreshed the list/)).toBeNull();
     expect(approve).toHaveBeenCalledTimes(1);
     expect(getWorkspace).toHaveBeenCalledTimes(1);

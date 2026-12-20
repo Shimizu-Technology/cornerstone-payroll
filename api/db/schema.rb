@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_140000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -10292,6 +10292,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_140000) do
     t.check_constraint "unavailable_action::text = ANY (ARRAY['block'::character varying::text, 'flag'::character varying::text])", name: "timekeeping_location_policies_unavailable_check"
   end
 
+  create_table "timekeeping_lock_grants", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "user_id", null: false
+    t.string "grantee_kind", null: false
+    t.text "grant_reason", null: false
+    t.bigint "granted_by_user_id", null: false
+    t.datetime "granted_at", null: false
+    t.datetime "expires_at"
+    t.bigint "revoked_by_user_id"
+    t.datetime "revoked_at"
+    t.text "revocation_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "user_id"], name: "idx_tk_lock_grants_one_open_per_user", unique: true, where: "(revoked_at IS NULL)"
+    t.index ["granted_by_user_id"], name: "index_timekeeping_lock_grants_on_granted_by_user_id"
+    t.index ["id", "company_id"], name: "idx_tk_lock_grants_tenant_key", unique: true
+    t.index ["revoked_by_user_id"], name: "index_timekeeping_lock_grants_on_revoked_by_user_id"
+    t.index ["user_id"], name: "index_timekeeping_lock_grants_on_user_id"
+    t.check_constraint "char_length(btrim(grant_reason)) >= 1 AND char_length(btrim(grant_reason)) <= 500", name: "tk_lock_grants_reason_check"
+    t.check_constraint "expires_at IS NULL OR expires_at > granted_at", name: "tk_lock_grants_expiry_check"
+    t.check_constraint "grantee_kind::text = ANY (ARRAY['staff'::character varying, 'client'::character varying]::text[])", name: "tk_lock_grants_kind_check"
+    t.check_constraint "revoked_at IS NULL AND revoked_by_user_id IS NULL AND revocation_reason IS NULL OR revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL AND revocation_reason IS NOT NULL AND char_length(btrim(revocation_reason)) >= 1 AND char_length(btrim(revocation_reason)) <= 500", name: "tk_lock_grants_lifecycle_check"
+    t.check_constraint "user_id <> granted_by_user_id", name: "tk_lock_grants_not_self_check"
+  end
+
   create_table "timekeeping_period_locks", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.date "starts_on", null: false
@@ -13380,6 +13405,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_140000) do
   add_foreign_key "timekeeping_leave_requests", "users", column: "requested_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_location_policies", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_location_policies", "users", column: "updated_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_lock_grants", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_lock_grants", "users", column: "granted_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_lock_grants", "users", column: "revoked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_lock_grants", "users", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "users", column: "locked_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "users", column: "unlocked_by_user_id", on_delete: :restrict
