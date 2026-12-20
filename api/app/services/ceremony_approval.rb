@@ -50,7 +50,9 @@ module CeremonyApproval
 
     def approve!(actor:, acknowledged_company_ids: [])
       W9CeremonyVersion.transaction do
-        W9CeremonyVersion.connection.execute("SELECT pg_advisory_xact_lock(hashtext('w9_ceremony:approve'))")
+        # Before any read: a company turning Digital W-9 on right now either
+        # finishes first and is listed below, or waits for this to finish.
+        ModuleSwitch.lock_w9_signing_wording!
         if (row = existing)
           next Result.new(status: :already_recorded, ceremony: row)
         end

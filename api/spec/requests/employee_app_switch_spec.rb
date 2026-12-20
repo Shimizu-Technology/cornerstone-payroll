@@ -393,14 +393,17 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(check.fetch("detail")).not_to include("reference to the Guam DRT answer")
     end
 
-    it "says in-house while only one of the two services has DRT's answer" do
+    it "fails closed, in both directions, when the two services have different bases" do
       enable_w4_review!(company, org_admin)
       [ [ "DRT answer", :in_house ], [ nil, :drt_answer ] ].each do |payroll_answer, employee_basis|
         allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(payroll_answer)
         allow(ENV).to receive(:[]).with(W4GoLiveGates::AGENCY_POSITION_REFERENCE_ENV).and_return("synthetic position")
         observe!(w4_agency_position_basis: employee_basis)
         check = EmployeeAppSwitch::Readiness.new(company: company).w4_checks.find { |row| row.key == "drt_answer" }
-        expect(check).to have_attributes(status: "passed", detail: /\AIn-house position \(DRT not confirmed\)/)
+        expect(check).to have_attributes(status: "failed", detail: /Payroll API and the employee API don't agree.*Both must carry the same setting/)
+        expect(check.detail).not_to include("on both APIs")
+        switch!({ key => true })
+        expect(blocked_checks).to include("drt_answer")
       end
     end
 

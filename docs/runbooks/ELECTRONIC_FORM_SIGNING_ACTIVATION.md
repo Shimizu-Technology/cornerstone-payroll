@@ -53,7 +53,7 @@ The approved wording row can't be edited or deleted. It opens nothing while the 
 
 W-4 wording is recorded per company and per signing mode. Do self-service first. Assisted signing carries more audit risk and comes last.
 
-1. Set `W4_AGENCY_POSITION_REFERENCE=docs/legal/M4_12A_12C_IN_HOUSE_FINALIZATION_2026-12-20.md` on both the Payroll API and the employee API. This applies to every company. Each company still needs its own wording and switches.
+1. Set `W4_AGENCY_POSITION_REFERENCE=docs/legal/M4_12A_12C_IN_HOUSE_FINALIZATION_2026-12-20.md` on both the Payroll API and the employee API. Both must carry the same setting, or the self-service check fails. If Guam DRT answers later, set `W4_DRT_ANSWER_REFERENCE` on both too. This applies to every company. Each company still needs its own wording and switches.
 2. Preview, then record the wording. Use the version for the form year offered today. The 2027 versions are refused until the final 2027 form is in the app.
 
    ```bash

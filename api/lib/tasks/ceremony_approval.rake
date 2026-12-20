@@ -17,7 +17,9 @@ module CeremonyApprovalTask
   def print_target
     config = ActiveRecord::Base.connection_db_config.configuration_hash
     database = ActiveRecord::Base.connection.select_value("SELECT current_database()")
-    puts "Database: #{database} on #{config[:host].presence || 'local socket'} (#{Rails.env})"
+    host = config[:host].presence || ENV["PGHOST"].presence || "local socket"
+    server = [ host, config[:port] || ENV["PGPORT"] ].compact.join(" ")
+    puts "Database: #{database} on #{server} (#{Rails.env})"
   end
 
   def print_row(entry, attributes)

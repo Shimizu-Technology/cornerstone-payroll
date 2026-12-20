@@ -75,6 +75,17 @@ RSpec.describe "electronic signing wording tasks" do
       expect(AuditLog.where(action: "w9_ceremony#approved")).to be_empty
     end
 
+    it "prints the server and port, falling back to PGHOST and PGPORT" do
+      config = ActiveRecord::Base.connection_db_config
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with("PGHOST").and_return("db.example.test")
+      allow(ENV).to receive(:[]).with("PGPORT").and_return("6543")
+      { { host: "127.0.0.1", port: 5432 } => "127.0.0.1 5432", {} => "db.example.test 6543" }.each do |settings, server|
+        allow(config).to receive(:configuration_hash).and_return(config.configuration_hash.except(:host, :port).merge(settings))
+        expect { CeremonyApprovalTask.print_target }.to output(/ on #{Regexp.escape(server)} \(test\)/).to_stdout
+      end
+    end
+
     it "records the row and its audit entry once, and opens a switched-on real company" do
       out, = run_task("w9_ceremony:approve", **confirm)
       expect(out).to include("Recorded #{version}", "Wording in use now: #{version}.")
