@@ -1477,6 +1477,7 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertEqual(set(frontend_strategy["matrix"]), {"shard"})
         frontend_shards = frontend_strategy["matrix"]["shard"]
         shard_total = len(frontend_shards)
+        self.assertGreaterEqual(shard_total, 1)
         self.assertEqual(frontend_shards, [f"{i}/{shard_total}" for i in range(1, shard_total + 1)])
         for script in ("test:e2e:public", "test:e2e:employee-webkit"):
             suite_steps = [step for step in jobs["frontend-e2e"]["steps"] if script in str(step.get("run", ""))]
@@ -1521,14 +1522,25 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         shards = {}
         for entry in kiosk["strategy"]["matrix"]["include"]:
             index, total = (int(n) for n in str(entry["shard"]).split("/"))
-            shards.setdefault(entry["project"], []).append((index, total))
+            shards.setdefault(entry["project"], {}).setdefault(entry["suite"], []).append((index, total))
         self.assertEqual(set(shards), config_projects)
-        for project, entries in shards.items():
-            total = entries[0][1]
-            self.assertEqual(sorted(entries), [(i, total) for i in range(1, total + 1)], project)
+        for project, suites in shards.items():
+            # Unfiltered, or the tap matrix plus its exact complement: never one half alone.
+            self.assertIn(set(suites), ({"all"}, {"taps", "rest"}), project)
+            for suite, entries in suites.items():
+                total = entries[0][1]
+                self.assertEqual(
+                    sorted(entries), [(i, total) for i in range(1, total + 1)], f"{project} {suite}"
+                )
         run_steps = [step for step in kiosk["steps"] if step.get("name") == "Kiosk E2E"]
         self.assertEqual(len(run_steps), 1)
         self.assertIn('--shard="${{ matrix.shard }}"', run_steps[0]["run"])
+        self.assertIn(
+            "${{ matrix.suite == 'taps' && '--grep=kiosk-redesign-taps'"
+            " || matrix.suite == 'rest' && '--grep-invert=kiosk-redesign-taps' || '' }}",
+            run_steps[0]["run"],
+        )
+        self.assertTrue((REPO_ROOT / "web" / "e2e" / "kiosk-redesign-taps.spec.ts").is_file())
         self.assertIn("--env E2E_KIOSK_ONLY", run_steps[0]["run"])
         self.assertEqual(run_steps[0]["env"]["E2E_KIOSK_ONLY"], "1")
         uploads = [step for step in kiosk["steps"] if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
