@@ -190,7 +190,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
 
     it "answers who may change the cutoff before it reads the payload" do
       expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/timekeeping_cutoffs", action_name: "change"))
-        .to eq(:manage_time_tracking_lock)
+        .to eq(:staff_workspace)
       bad = { pay_period_id: "x", lock_action: "bogus", reason: "", request_id: "nope", expected_notice_version: "later" }.to_json
 
       [ manager, supervisor ].each do |user|

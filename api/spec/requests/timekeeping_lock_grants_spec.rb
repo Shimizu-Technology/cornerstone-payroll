@@ -118,10 +118,11 @@ RSpec.describe "Time-lock authority and grants", type: :request do
 
       grant = grant_to(client_manager, expires_at: 1.hour.from_now)
       expect(allowed.call).to be(true)
-      travel 1.hour do
-        expect(allowed.call).to be(false)
-        refused.call
-      end
+      started_at = Time.current
+      travel 1.hour
+      expect(allowed.call).to be(false)
+      refused.call
+      travel_to started_at
 
       TenantScope.with_company(company.id) do
         grant.update!(revoked_at: Time.current, revoked_by_user: org_admin, revocation_reason: "Left")
@@ -144,7 +145,7 @@ RSpec.describe "Time-lock authority and grants", type: :request do
 
       client_manager.company_assignments.find_by!(company: company).update!(expires_at: 1.second.ago)
       expect(allowed.call).to be(false)
-      refused.call
+      refused_status.call
       expect(TenantScope.with_company(company.id) { TimekeepingPeriodLock.find(id) }).to be_locked
     end
 
@@ -272,7 +273,9 @@ RSpec.describe "Time-lock authority and grants", type: :request do
     end
 
     it "refuses people who could not use it, bad dates, and another company's grant" do
-      outsider = create(:user, role: :accountant, organization: create(:organization), clerk_id: "user_lock_outsider")
+      elsewhere = create(:organization)
+      outsider = create(:user, role: :accountant, organization: elsewhere, company: create(:company, organization: elsewhere),
+        clerk_id: "user_lock_outsider")
       unassigned = create(:user, role: :manager, organization: organization, company: other_company, clerk_id: "user_lock_unassigned")
       [ outsider, unassigned, client("viewer"), org_admin ].each do |user|
         call(:post, "timekeeping_lock_grants", { user_id: user.id, reason: "x" }, as: org_admin)
