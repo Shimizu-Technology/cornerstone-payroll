@@ -37,4 +37,30 @@ RSpec.describe OnboardingForms::Batch, ".revoke_open_invite!" do
     expect(revoke(link)).to eq(:revoked)
     expect(link.reload).to be_revoked
   end
+
+  it "leaves a later generation of the same link open" do
+    link = invite!(employee, actor: manager).link
+    issued = link.invite_generation
+    as_staff_in(company) { EmployeeLinks::Resend.call(link: link.reload, actor: manager) }
+    expect(link.reload.invite_generation).to be > issued
+
+    result = as_staff_in(company) { described_class.revoke_open_invite!(link, manager, nil, generation: issued) }
+    expect(result).to eq(:superseded)
+    expect(link.reload).to be_invited
+  end
+
+  it "records the generation a batch send issued and a cancel leaves a later resend open" do
+    batch, = as_staff_in(company) do
+      described_class.start!(company: company, actor: manager, employee_ids: [ employee.id ], request_key: SecureRandom.uuid)
+    end
+    send = batch.sends.first
+    as_staff_in(company) { OnboardingForms::W4Invite.call(employee: employee, actor: manager, batch_send: send, ignore_open_request: false) }
+    link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
+    expect(send.invite_generation).to eq(link.invite_generation)
+
+    as_staff_in(company) { EmployeeLinks::Resend.call(link: link, actor: manager) }
+    as_staff_in(company) { described_class.cancel!(batch: batch, actor: manager) }
+    expect(link.reload).to be_invited
+    expect(send.reload).to have_attributes(status: "sent", message: a_string_including("newer invite"))
+  end
 end

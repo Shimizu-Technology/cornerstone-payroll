@@ -107,7 +107,8 @@ module OnboardingForms
       status = %w[sent captured].include?(email_status) ? "sent" : email_status == "skipped" ? "skipped" : "failed"
       attributes = {
         channel: channel, wording: wording, status: status, email_status: email_status,
-        employee_account_link_id: link&.id, sent_at: (Time.current if status == "sent"),
+        employee_account_link_id: link&.id,
+        invite_generation: (link&.invite_generation if %w[invite resend].include?(channel)), sent_at: (Time.current if status == "sent"),
         message: ({ "skipped" => "email is off", "failed" => "email failed" }[status])
       }
       cancelled = false

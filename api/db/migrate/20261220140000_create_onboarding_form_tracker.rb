@@ -98,6 +98,9 @@ class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
       t.string :reason_code
       t.text :staff_message
       t.bigint :employee_account_link_id
+      # The link's invite_generation this send issued: a cancel revokes only
+      # that generation, never a later resend's.
+      t.integer :invite_generation
       t.bigint :sent_by_id, null: false
       t.datetime :sent_at
       t.timestamps
@@ -116,6 +119,7 @@ class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
       t.check_constraint "status IN ('queued', 'sent', 'failed', 'skipped', 'cancelled', 'revoked', 'revoke_failed')", name: :onboarding_form_sends_status_check
       t.check_constraint "message IS NULL OR char_length(message) <= 500", name: :onboarding_form_sends_message_check
       t.check_constraint "staff_message IS NULL OR char_length(staff_message) <= 500", name: :onboarding_form_sends_staff_message_check
+      t.check_constraint "invite_generation IS NULL OR invite_generation > 0", name: :onboarding_form_sends_invite_generation_check
       t.check_constraint "reason_code IS NULL OR reason_code ~ '^[a-z_]{1,50}$'", name: :onboarding_form_sends_reason_code_check
       t.check_constraint "(status IN ('sent', 'revoked', 'revoke_failed')) = (sent_at IS NOT NULL)", name: :onboarding_form_sends_sent_at_check
     end

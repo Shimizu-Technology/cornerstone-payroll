@@ -5422,6 +5422,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_140000) do
     t.string "reason_code"
     t.text "staff_message"
     t.bigint "employee_account_link_id"
+    t.integer "invite_generation"
     t.bigint "sent_by_id", null: false
     t.datetime "sent_at"
     t.datetime "created_at", null: false
@@ -5434,6 +5435,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_140000) do
     t.check_constraint "(status::text = ANY (ARRAY['sent'::character varying, 'revoked'::character varying, 'revoke_failed'::character varying]::text[])) = (sent_at IS NOT NULL)", name: "onboarding_form_sends_sent_at_check"
     t.check_constraint "channel IS NULL OR (channel::text = ANY (ARRAY['invite'::character varying, 'resend'::character varying, 'app_request'::character varying]::text[]))", name: "onboarding_form_sends_channel_check"
     t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying]::text[])", name: "onboarding_form_sends_kind_check"
+    t.check_constraint "invite_generation IS NULL OR invite_generation > 0", name: "onboarding_form_sends_invite_generation_check"
     t.check_constraint "message IS NULL OR char_length(message) <= 500", name: "onboarding_form_sends_message_check"
     t.check_constraint "reason_code IS NULL OR reason_code::text ~ '^[a-z_]{1,50}$'::text", name: "onboarding_form_sends_reason_code_check"
     t.check_constraint "staff_message IS NULL OR char_length(staff_message) <= 500", name: "onboarding_form_sends_staff_message_check"

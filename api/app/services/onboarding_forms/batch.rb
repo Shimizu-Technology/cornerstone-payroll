@@ -348,15 +348,18 @@ module OnboardingForms
     # Ends the link only if it is still an open invite, decided under the
     # same login-then-link locks EmployeeLinks::Revoke takes: a worker who
     # finishes signing up meanwhile keeps their login (Revoke itself would
-    # end an active link, and possibly the login). :revoked, :signed_up or
-    # :ended.
-    def revoke_open_invite!(link, actor, request)
+    # end an active link, and possibly the login). generation: the
+    # invite_generation this send issued; a later resend rotated the link to a
+    # new one, which this cancel must not end. :revoked, :superseded,
+    # :signed_up or :ended.
+    def revoke_open_invite!(link, actor, request, generation: nil)
       EmployeeLinks.require_access_management!(actor, link.company)
       ApplicationRecord.transaction do
         unless EmployeeLinks::Close.lock_link_and_login!(link)
           raise EmployeeLinks::Error, "This employee's app access changed while it was being ended. Try again."
         end
         next(link.active? || link.former? ? :signed_up : :ended) unless link.invited?
+        next :superseded if generation && link.invite_generation != generation
 
         EmployeeLinks::Close.revoke!(link, reason: CANCEL_REVOKE_REASON, actor: actor, request: request)
         Current.domain_audit_recorded = true
@@ -369,9 +372,11 @@ module OnboardingForms
     # the send says so.
     def revoke_link!(send, actor, request)
       link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id).find_by(id: send.employee_account_link_id)
-      case link && revoke_open_invite!(link, actor, request)
+      case link && revoke_open_invite!(link, actor, request, generation: send.invite_generation)
       when :revoked
         send.update!(status: "revoked", message: "Invite revoked when the batch was cancelled")
+      when :superseded
+        send.update!(message: "A newer invite replaced this one before the cancel, so the newer one stays open.")
       when :signed_up
         send.update!(message: "Already signed up when the batch was cancelled. Their app login stays.")
       else
