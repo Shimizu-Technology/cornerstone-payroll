@@ -26,7 +26,7 @@ module EmployeeAppSwitch
     Observation = Data.define(
       :revision, :process_role, :rls_guard_mode, :rls_runtime_role_verified, :rls_kill_switch_bypass, :require_mfa,
       :mfa_evidence_recorded, :authorized_parties_valid, :dependencies_healthy, :service_checks_passed,
-      :failed_checks, :issued_at, :w4_drt_answer_recorded
+      :failed_checks, :issued_at, :w4_drt_answer_recorded, :w4_agency_position_basis
     ) do
       def rls_guard_raise?
         rls_guard_mode == "raise" && rls_runtime_role_verified == true && rls_kill_switch_bypass == false
@@ -86,6 +86,7 @@ module EmployeeAppSwitch
         require_mfa: MfaPolicy.enabled?(env: env),
         mfa_evidence_recorded: RolloutEnvironment.mfa_evidence_recorded?(env),
         w4_drt_answer_recorded: W4GoLiveGates.drt_answer_recorded?(env: env),
+        w4_agency_position_basis: W4GoLiveGates.agency_position_basis(env: env),
         authorized_parties_valid: RolloutEnvironment.clerk_authorized_parties_valid?(env),
         dependencies_healthy: dependencies_healthy == true,
         service_checks_passed: service_checks.all?(&:passed),
@@ -138,6 +139,14 @@ module EmployeeAppSwitch
       [ nil, :unsigned ]
     end
 
+    # A service deployed before the basis was signed reports only whether DRT
+    # answered. Anything but a known basis counts as none.
+    def agency_position_basis_from(data)
+      return :drt_answer if data["w4_drt_answer_recorded"] == true
+
+      :in_house if data["w4_agency_position_basis"] == "in_house"
+    end
+
     def observation_from(data, issued_at)
       Observation.new(
         revision: data["revision"].to_s.first(80), process_role: data["process_role"],
@@ -148,7 +157,8 @@ module EmployeeAppSwitch
         authorized_parties_valid: data["authorized_parties_valid"] == true,
         dependencies_healthy: data["dependencies_healthy"] == true, service_checks_passed: data["service_checks_passed"] == true,
         failed_checks: Array(data["failed_checks"]).map(&:to_s).first(10), issued_at: issued_at,
-        w4_drt_answer_recorded: data["w4_drt_answer_recorded"] == true
+        w4_drt_answer_recorded: data["w4_drt_answer_recorded"] == true,
+        w4_agency_position_basis: agency_position_basis_from(data)
       )
     end
 

@@ -250,8 +250,9 @@ const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boo
   w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone', offLabel: 'Digital W-4',
     laterNote: 'To use it later, turn on Digital W-4 for this company in Modules first.', turnOnFirst: "turn on Digital W-4 in Modules first. It's off now." },
   counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone', offLabel: 'Self-service signing text' },
-  drt_answer: { label: 'Guam DRT answer is recorded', owner: 'Cornerstone', offLabel: 'Guam DRT answer',
-    laterNote: 'To use it later, Cornerstone records the Guam DRT answer first.' },
+  // The position may be ours and not Guam DRT's, so the server's detail always shows which one it is.
+  drt_answer: { label: 'Guam DRT answer or in-house position is recorded', owner: 'Cornerstone', offLabel: 'Guam DRT answer or in-house position',
+    laterNote: 'To use it later, Cornerstone records the Guam DRT answer or the in-house position first.' },
   w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true, offLabel: 'Two-step sign-in for self-service W-4',
     laterNote: 'To use it later, Shimizu Technology turns on two-step sign-in first.' },
 };

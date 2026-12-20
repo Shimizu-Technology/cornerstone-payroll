@@ -90,7 +90,7 @@ describe('EmployeeAppSwitch', () => {
     const fixture = state();
     fixture.readiness.w4_checks = [
       { ...passed('counsel_text', 'Self-service signing text'), detail: 'Demo approval uses draft wording.' },
-      { ...passed('drt_answer', 'Guam DRT answer'), detail: 'Demo approval for synthetic workers.' },
+      { ...passed('drt_answer', 'Guam DRT answer or in-house position'), detail: 'Demo approval for synthetic workers.' },
       { key: 'w4_mfa', name: 'W-4 MFA', status: 'failed', detail: 'Online W-4 signing requires two-step sign-in.' },
     ];
     mocks.get.mockResolvedValue({ data: fixture });
@@ -144,7 +144,7 @@ describe('EmployeeAppSwitch', () => {
     fixture.readiness.w4_checks = [
       { key: 'w4_digital', name: 'Digital W-4', status: 'failed', detail: 'Turn on Digital W-4 for this company in Modules.' },
       { key: 'counsel_text', name: 'Signing text', status: 'failed', detail: 'No final Form W-4 edition is available for 2026.' },
-      { key: 'drt_answer', name: 'Guam DRT answer', status: 'failed', detail: 'The employee API has not confirmed a recorded Guam DRT answer.' },
+      { key: 'drt_answer', name: 'Guam DRT answer or in-house position', status: 'failed', detail: 'The employee API has not confirmed a recorded Guam DRT answer or in-house position.' },
       { key: 'w4_mfa', name: 'Two-step', status: 'failed', detail: 'Online W-4 signing requires two-step sign-in. Enable REQUIRE_MFA on both services.' },
     ];
     mocks.get.mockResolvedValue({ data: fixture });
@@ -160,7 +160,7 @@ describe('EmployeeAppSwitch', () => {
     expect(within(w4).queryByText(/fixes this/)).toBeNull();
     for (const [name, note] of [
       ['Self-service signing text', 'No final Form W-4 edition is available for 2026.'],
-      ['Guam DRT answer', 'To use it later, Cornerstone records the Guam DRT answer first.'],
+      ['Guam DRT answer or in-house position', 'To use it later, Cornerstone records the Guam DRT answer or the in-house position first.'],
       ['Two-step sign-in for self-service W-4', 'To use it later, Shimizu Technology turns on two-step sign-in first.'],
       ['Electronic delivery consent wording', 'To use it later, Cornerstone loads the approved consent wording first.'],
     ]) expect(within(screen.getByText(name).closest('li') as HTMLElement).getByText(note)).toBeTruthy();
@@ -170,11 +170,23 @@ describe('EmployeeAppSwitch', () => {
     expect(screen.queryByText('Not ready')).toBeNull();
   });
 
+  it('never says Guam DRT answered when only an in-house position is recorded', async () => {
+    const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);
+    const detail = 'In-house position (DRT not confirmed), recorded on both APIs. Guam DRT has not answered; review continues in parallel.';
+    fixture.readiness.w4_checks = [{ ...passed('drt_answer', 'Guam DRT answer or in-house position'), detail }];
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+    const row = (await screen.findByText('Guam DRT answer or in-house position is recorded')).closest('li') as HTMLElement;
+    expect(within(row).getByText('Passed')).toBeTruthy();
+    expect(within(row).getByText(detail)).toBeTruthy();
+    expect(screen.queryByText('Guam DRT answer is recorded')).toBeNull();
+  });
+
   // The switch names a check exactly as its checklist row does, whichever check is left.
   it.each([
     ['employee_portal.features.delivery_consent', 'Electronic delivery consent', 'consent', 'Electronic delivery consent wording'],
     ['employee_portal.features.w4_requests', 'Self-service Form W-4', 'counsel_text', 'Self-service signing text'],
-    ['employee_portal.features.w4_requests', 'Self-service Form W-4', 'drt_answer', 'Guam DRT answer'],
+    ['employee_portal.features.w4_requests', 'Self-service Form W-4', 'drt_answer', 'Guam DRT answer or in-house position'],
     ['employee_portal.features.w4_requests', 'Self-service Form W-4', 'w4_mfa', 'Two-step sign-in for self-service W-4'],
   ])('names the one unfinished check for %s the way the checklist does (%s, %s)', async (key, label, checkKey, title) => {
     const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);

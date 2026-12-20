@@ -74,6 +74,23 @@ RSpec.describe "Employee app switch security" do
       expect(observation).to have_attributes(service_checks_passed: true, failed_checks: [], require_mfa: false, mfa_evidence_recorded: false, w4_drt_answer_recorded: false)
     end
 
+    it "signs which agency position the employee service has" do
+      position = { W4GoLiveGates::AGENCY_POSITION_REFERENCE_ENV => "synthetic position" }
+      answer = { W4GoLiveGates::DRT_REFERENCE_ENV => "synthetic answer" }
+      [ [ {}, false, nil ], [ position, false, :in_house ], [ position.merge(answer), true, :drt_answer ] ].each do |settings, answered, basis|
+        nonce = attestation.new_nonce
+        body = { attestation: signed(nonce, sign_env: env.merge(settings)) }.to_json
+        observation, = attestation.verify(body, nonce: nonce, env: env)
+        expect(observation).to have_attributes(w4_drt_answer_recorded: answered, w4_agency_position_basis: basis)
+      end
+    end
+
+    it "reads a service from before the basis was signed, and ignores an unknown basis" do
+      expect(attestation.agency_position_basis_from({ "w4_drt_answer_recorded" => true })).to eq(:drt_answer)
+      expect(attestation.agency_position_basis_from({ "w4_drt_answer_recorded" => false })).to be_nil
+      expect(attestation.agency_position_basis_from({ "w4_agency_position_basis" => "drt_answer" })).to be_nil
+    end
+
     it "answers only a caller that proves it holds the secret" do
       nonce = attestation.new_nonce
       headers = attestation.request_headers(nonce, env: env)

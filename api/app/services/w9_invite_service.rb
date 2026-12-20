@@ -31,7 +31,7 @@ class W9InviteService
     ceremony = W9CeremonyVersion.ensure_draft!
     unless ceremony.usable_for_company?(company)
       raise GateBlocked.new(
-        "Electronic Form W-9 signing requires counsel-approved ceremony wording and recorded Guam DRT confirmation before inviting real contractors.",
+        "Electronic Form W-9 invites need approved signing wording and a recorded Guam DRT answer or in-house position. Paper Form W-9 still works.",
         code: "w9_ceremony_not_approved"
       )
     end

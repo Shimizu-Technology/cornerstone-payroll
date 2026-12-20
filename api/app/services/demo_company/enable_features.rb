@@ -17,7 +17,8 @@ module DemoCompany
 
     W9_CEREMONY_SKIPPED_REASON =
       "w9_ceremony_versions is global (no company_id), so no demo-only row was created. " \
-      "Demo companies use W9CeremonyVersion.ensure_draft! (2024-03-draft-1, status=draft) on demand; " \
+      "Demo companies use W9CeremonyVersion.ensure_draft! on demand: the approved wording once " \
+      "w9_ceremony:approve has recorded it, otherwise 2024-03-draft-1 (status=draft); " \
       "W9CeremonyVersion#usable_for_company? keeps draft wording blocked for all real companies."
 
     RESERVED_SWITCH_REASONS = {
@@ -1675,7 +1676,7 @@ module DemoCompany
     def gates_left_in_place
       gates = [
         "Admin second-factor verification on ModuleSwitch.turn_on!, EmployeeAppSwitch::Update#call, and HTTP switch endpoints (unchanged for real companies and browser requests).",
-        "W4GoLiveGates as the single authority for self-service and assisted W-4 signing (enforced employee MFA via REQUIRE_MFA=true + second factor within 10 minutes, ASSISTED_W4_PROXY_SIGNING_SECRET, real-company W4_DRT_ANSWER_REFERENCE, counsel-approved W4CeremonyVersion rows, and facilitator second factor for every non-demo company in every deployment).",
+        "W4GoLiveGates as the single authority for self-service and assisted W-4 signing (enforced employee MFA via REQUIRE_MFA=true + second factor within 10 minutes, ASSISTED_W4_PROXY_SIGNING_SECRET, real-company W4_DRT_ANSWER_REFERENCE or W4_AGENCY_POSITION_REFERENCE, approved W4CeremonyVersion rows, and facilitator second factor for every non-demo company in every deployment).",
         "Global W9CeremonyVersion draft rejection for all non-demo companies.",
         "DemoOutbound / DEMO_EMAIL_ALLOWLIST containment on all outbound emails and invitations."
       ]
