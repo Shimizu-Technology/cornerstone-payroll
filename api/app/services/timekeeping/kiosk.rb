@@ -4202,6 +4202,7 @@ module Timekeeping
       )
       return subject if subject || !create_if_missing
 
+      Timekeeping::GoLiveGuard.refuse_new_subject!(locked_company, error_class: ConflictError)
       now = Time.current
       TimekeepingClockSubject.connection.exec_insert(
         <<~SQL.squish,

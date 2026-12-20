@@ -933,6 +933,7 @@ module Timekeeping
       subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
       return subject if subject
 
+      Timekeeping::GoLiveGuard.refuse_new_subject!(company, error_class: ConflictError)
       begin
         TimekeepingClockSubject.transaction(requires_new: true) do
           TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee")

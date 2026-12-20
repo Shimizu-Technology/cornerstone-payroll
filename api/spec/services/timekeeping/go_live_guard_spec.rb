@@ -19,10 +19,10 @@ RSpec.describe Timekeeping::GoLiveGuard do
 
   around { |example| travel_to(now) { example.run } }
 
-  def run!(target = company, status: "committed", purpose: "regular", pay_date: Date.new(2026, 11, 13))
+  def run!(target = company, status: "committed", purpose: "regular", pay_date: Date.new(2026, 11, 13), **attributes)
     create(:pay_period, company: target, status: status, run_purpose: purpose, pay_date: pay_date,
       start_date: pay_date - 19, end_date: pay_date - 6, committed_at: (Time.current if status == "committed"),
-      includes_base_salary: purpose == "regular")
+      includes_base_salary: purpose == "regular", **attributes)
   end
 
   def commit_seal!(period)
@@ -67,6 +67,25 @@ RSpec.describe Timekeeping::GoLiveGuard do
       commit_seal!(run!)
       run!(create(:company, organization: organization, payroll_environment: "live"))
       expect(described_class.blocker(company)).to be_nil
+    end
+
+    it "accepts an approved run whose approval seal PayrollSourceFreshness would check it against" do
+      period = run!(status: "approved", pay_date: Date.new(2026, 12, 4))
+      period.update_columns(approved_at: Time.current)
+      expect(described_class.blocker(company)).to include("regular payroll paid Dec 4, 2026 (approved, not committed)")
+
+      # A commit-stage seal doesn't cover an approved run; its staff approval seal does.
+      commit_seal!(period)
+      expect(described_class.blocker(company)).to be_present
+      PayrollSourceSeal.create!(company_id: company.id, pay_period_id: period.id, stage: "staff_approval",
+        payable_revision_digest: digest, source_digest: digest, spanning_started_on: period.start_date,
+        spanning_ended_on: period.end_date, material_ended_on: period.end_date, sealed_at: period.approved_at, evidence: {})
+      expect(described_class.blocker(company)).to be_nil
+    end
+
+    it "counts a voided committed run without a seal, and says it was voided" do
+      run!(correction_status: "voided", voided_at: Time.current, void_reason: "Wrong week")
+      expect(described_class.blocker(company)).to include("regular payroll paid Nov 13, 2026 (committed, voided)")
     end
 
     it "names five runs and counts the rest" do

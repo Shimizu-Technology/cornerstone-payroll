@@ -5,22 +5,29 @@ module Timekeeping
   #
   # Once a worker has a clock subject, PayrollSourceFreshness checks native
   # time for every pay run that pays them. A run approved or committed before
-  # time tracking existed has no commit seal, so its payments go on the
-  # "unsealed" hold: no printing, reprints, mark printed, record as issued or
-  # direct deposit confirmations, and nobody can clear it in the app. That
-  # reaches every run type (regular, off-cycle, bonus, adjustment and the
-  # rest), because subjects_scope finds workers through payroll items.
+  # time tracking existed has no seal, so its payments go on the "unsealed"
+  # hold (no printing, reprints, mark printed, record as issued or direct
+  # deposit confirmations, and nobody can clear it in the app), or its commit
+  # refuses. That reaches every run type (regular, off-cycle, bonus,
+  # adjustment and the rest), because subjects_scope finds workers through
+  # payroll items.
   #
   # Until the hold-rule fix ships (W-F, after the AIRE cutover), a real
-  # company can't start time tracking while it has any approved or committed
-  # run without a commit seal. That covers turning on the phone clock
-  # (ModuleSwitch, the module switch screen, Tax cutover readiness) and an
-  # external workforce history conversion, which creates clock subjects.
-  # Demo companies and test workspaces are exempt.
+  # company can't start time tracking, and can't give any worker their first
+  # clock subject, while it has such a run. Checked when turning on the phone
+  # clock (ModuleSwitch, the module switch screen, Tax cutover readiness), when
+  # an external workforce history conversion runs, and right before every new
+  # clock subject is inserted (#refuse_new_subject!: phone clock, kiosk,
+  # assignments, schedule board, staff-assisted entry). Demo companies and test
+  # workspaces are exempt.
   #
-  # Read-only: it reads pay periods and commit seals and changes nothing.
+  # Read-only: it reads pay periods and seals, always uncached, and changes
+  # nothing. A committed run needs its commit seal; an approved run needs the
+  # approval seal PayrollSourceFreshness would check it against
+  # (#reference_seal: Cornerstone's approval, or the client's once a required
+  # client approval is recorded).
   module GoLiveGuard
-    RUN_STATUSES = %w[approved committed].freeze
+    CODE = "earlier_payroll_unsealed"
     LISTED_RUNS = 5
     PURPOSE_LABELS = {
       "regular" => "regular payroll", "off_cycle_tips" => "off-cycle tips payroll", "bonus" => "bonus payroll",
@@ -34,20 +41,26 @@ module Timekeeping
       company.present? && !company.demo? && !company.test_workspace?
     end
 
-    # Approved or committed runs with no commit seal, oldest pay date first.
+    # Approved or committed runs PayrollSourceFreshness would treat as
+    # unsealed once a worker has a clock subject, oldest pay date first.
     def unsealed_runs(company)
-      sealed = PayrollSourceSeal.where(company_id: company.id, stage: "commit").select(:pay_period_id)
-      PayPeriod.where(company_id: company.id, status: RUN_STATUSES).where.not(id: sealed).order(:pay_date, :id)
+      ActiveRecord::Base.uncached do
+        sealed = PayrollSourceSeal.where(company_id: company.id, stage: "commit").select(:pay_period_id)
+        committed = PayPeriod.where(company_id: company.id, status: "committed").where.not(id: sealed).to_a
+        approved = PayPeriod.where(company_id: company.id, status: "approved").to_a
+          .reject { |run| PayrollSourceFreshness.new(run).reference_seal }
+        (committed + approved).sort_by { |run| [ run.pay_date || Date.new(1, 1, 1), run.id ] }
+      end
     end
 
     # The plain reason time tracking can't start for this company, or nil.
     def blocker(company)
       return unless applies_to?(company)
 
-      runs = unsealed_runs(company).limit(LISTED_RUNS + 1).to_a
+      runs = unsealed_runs(company)
       return if runs.empty?
 
-      total = runs.size > LISTED_RUNS ? unsealed_runs(company).count : runs.size
+      total = runs.size
       listed = runs.first(LISTED_RUNS).map { |run| describe(run) }
       listed << "and #{total - LISTED_RUNS} more" if total > LISTED_RUNS
       "Time tracking can't start for this company yet. It has #{total} pay #{total == 1 ? 'run' : 'runs'} " \
@@ -57,9 +70,20 @@ module Timekeeping
         "payroll ships (planned after the January payroll cutover)."
     end
 
+    # Call right before inserting a new clock subject (never when one already
+    # exists), under the caller's company lock. Raises the caller's own
+    # conflict error, so each surface answers 409 with the plain message.
+    def refuse_new_subject!(company, error_class:)
+      message = blocker(company)
+      raise error_class.new(CODE, message) if message
+    end
+
     def describe(run)
       purpose = PURPOSE_LABELS.fetch(run.run_purpose, "payroll")
-      state = run.status == "committed" ? "committed" : "approved, not committed"
+      state = if run.status != "committed" then "approved, not committed"
+      elsif run.voided? then "committed, voided"
+      else "committed"
+      end
       "#{purpose} paid #{run.pay_date&.strftime('%b %-d, %Y') || 'with no pay date'} (#{state})"
     end
   end
