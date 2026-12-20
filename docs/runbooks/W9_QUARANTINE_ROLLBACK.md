@@ -8,7 +8,7 @@ From this release on, staff or a client manager can mark a signed W-9 as "reache
 
 The API before this release doesn't know that status. The rows survive a rollback (the migration refuses to roll back while one exists), but an older API, running alone or beside the new one, opens the W-9 again in four places:
 
-- staff W-9 reviews: the list with every status, one review, the masked copy and the full copy,
+- staff and client W-9 reviews: the list with every status, one review, the masked copy and the full copy,
 - the W-9 section on the contractor's page, for staff and clients,
 - the contractor's signed form scans, list and download, for staff and clients,
 - the contractor's own W-9 page in the employee app.
@@ -56,7 +56,7 @@ ORDER BY r.company_id;
 
 ## If a rollback already happened
 
-1. Run the query, and turn both switches off for the listed clients at once.
+1. Run the query, and turn `hr.w9_digital` and `hr.signed_form_uploads` off for the listed clients at once. Turn `hr.form_requests` off too, for every client that has it on: if the new build is still running beside the older one, that stops anyone quarantining another W-9 the older build would show. On its own it closes nothing.
 2. Check the audit log for reads while the older build was live: `employee_w9#masked_copy`, `employee_w9#agency_copy` and `signed_form_upload#download`, for the listed clients' quarantined submissions and scans. Opening a review or the W-9 section on screen isn't audited, so treat the masked details as possibly seen.
 
 ## Why there is no database guard
