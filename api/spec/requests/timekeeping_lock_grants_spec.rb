@@ -149,6 +149,22 @@ RSpec.describe "Time-lock authority and grants", type: :request do
       expect(TenantScope.with_company(company.id) { TimekeepingPeriodLock.find(id) }).to be_locked
     end
 
+    it "never lets staff lock time for a closed firm, or from a practice-only login" do
+      super_admin = staff(:super_admin)
+      allowed = ->(user) { Timekeeping::LockAuthority.allowed?(user: user, company: Company.find(company.id)) }
+      TenantScope.with_company(company.id) do
+        expect(allowed.call(super_admin)).to be(true)
+        expect(Timekeeping::LockAuthority.can_administer?(user: super_admin, company: company)).to be(true)
+
+        allow(org_admin).to receive(:practice_company_id?).and_return(true)
+        expect(allowed.call(org_admin)).to be(false)
+
+        organization.update_columns(status: "inactive")
+        expect(allowed.call(super_admin)).to be(false)
+        expect(Timekeeping::LockAuthority.can_administer?(user: super_admin, company: Company.find(company.id))).to be(false)
+      end
+    end
+
     it "doesn't carry a staff grant over to the client side or the other way round" do
       grant_to(client_manager, grantee_kind: "staff")
       lock_as(client_manager)
@@ -210,10 +226,23 @@ RSpec.describe "Time-lock authority and grants", type: :request do
       call(:post, "timekeeping_reviews/shifts/#{shift_id}/corrections", fix, as: client_manager)
       expect_refused("period_lock_override_unauthorized")
 
-      grant_to(client_manager)
+      grant = grant_to(client_manager)
       expect(call(:get, "timekeeping_reviews", as: client_manager)["can_correct_locked_time"]).to be(true)
       call(:post, "timekeeping_reviews/shifts/#{shift_id}/corrections", fix, as: client_manager)
       expect(response).to have_http_status(:created), response.body
+      expect(audit("timekeeping_period_lock#authorized_override").metadata)
+        .to include("override_of" => "correction", "authority" => { "source" => "grant", "grant_id" => grant.id })
+
+      detail = call(:get, "timekeeping_reviews/shifts/#{shift_id}", as: client_manager)
+      expect(response).to have_http_status(:ok), response.body
+      rev = detail.dig("shift", "source_revision")
+      call(:post, "timekeeping_reviews/shifts/#{shift_id}/decisions",
+        { action_key: "approve", review_status: "approved", reason: "Checked", expected_correction_revision: rev["correction_revision"],
+          expected_decision_number: rev["decision_number"], expected_revision_token: rev["revision_token"], locked_period_override: true },
+        as: client_manager)
+      expect(response).to have_http_status(:created), response.body
+      expect(audit("timekeeping_period_lock#authorized_override").metadata)
+        .to include("override_of" => "decision", "authority" => { "source" => "grant", "grant_id" => grant.id })
     end
   end
 
@@ -248,7 +277,16 @@ RSpec.describe "Time-lock authority and grants", type: :request do
       old = grant_to(accountant, granted_at: 2.days.ago, expires_at: 1.day.ago)
       call(:post, "timekeeping_lock_grants", { user_id: accountant.id, reason: "Another month" }, as: org_admin)
       expect(response).to have_http_status(:created), response.body
-      expect(TenantScope.with_company(company.id) { old.reload }).to be_revoked
+      expect(TenantScope.with_company(company.id) { old.reload }).to have_attributes(
+        revoked?: true, revocation_reason: "Expired, replaced by a new grant"
+      )
+    end
+
+    it "says the role changed when it replaces a grant from the person's old side" do
+      old = grant_to(accountant, grantee_kind: "client")
+      call(:post, "timekeeping_lock_grants", { user_id: accountant.id, reason: "Joined the firm" }, as: org_admin)
+      expect(response).to have_http_status(:created), response.body
+      expect(TenantScope.with_company(company.id) { old.reload.revocation_reason }).to eq("Role changed, replaced by a new grant")
     end
 
     it "refuses everyone else, with or without a grant, and any request without a fresh sign-in check" do

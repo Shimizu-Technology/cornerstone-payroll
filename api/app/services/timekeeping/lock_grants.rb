@@ -13,6 +13,7 @@ module Timekeeping
     CANDIDATE_LIMIT = 200
     LIST_LIMIT = 100
     EXPIRED_REASON = "Expired, replaced by a new grant"
+    ROLE_CHANGED_REASON = "Role changed, replaced by a new grant"
 
     class Error < StandardError
       attr_reader :code, :status
@@ -56,7 +57,7 @@ module Timekeeping
             raise Error.new("lock_grant_exists", "#{target.name} can already lock time for this company.", status: :conflict)
           end
 
-          revoke_row!(open, actor: actor, company: company, reason: EXPIRED_REASON, now: now)
+          revoke_row!(open, actor: actor, company: company, reason: open.expired?(now) ? EXPIRED_REASON : ROLE_CHANGED_REASON, now: now)
         end
 
         grant = TimekeepingLockGrant.create!(

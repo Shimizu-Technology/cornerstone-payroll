@@ -79,7 +79,9 @@ module Timekeeping
     end
 
     def staff_for_company?(user, company)
+      return false if user.practice_company_id?
       return false unless user.active? && user.staff_member? && user.payroll_access_allowed?(deactivate_closed_practice: false)
+      return false unless company.organization&.active?
       return false unless company.active? && company.operating? && !company.practice_copy?
       return false unless user.super_admin? || user.organization_id == company.organization_id
       return user.can_access_company?(company.id) if user.organization_admin?
