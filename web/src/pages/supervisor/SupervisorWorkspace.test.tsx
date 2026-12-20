@@ -339,7 +339,7 @@ describe('SupervisorWorkspace', () => {
     expect(screen.getByText(/you never see the stub or the pay on it/)).toBeTruthy();
   });
 
-  it.each(['/supervisor/today', '/supervisor'])('does not duplicate or load locked-PIN or pay-stub banners on the way to Today (%s)', async (path) => {
+  it.each(['/supervisor/today', '/supervisor/today/', '/supervisor', '/supervisor/', '/', '/employees'])('does not duplicate or load locked-PIN or pay-stub banners on the way to Today (%s)', async (path) => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
       companies: [{ id: 14, name: 'Demo Bakery Co', demo: true, today_available: true, statements_available: true }],

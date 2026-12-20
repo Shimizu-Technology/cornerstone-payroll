@@ -8,7 +8,7 @@
  *
  * Checks every string the className can produce: plain strings, template
  * literals, `+` concatenation, TS as/satisfies/! wrappers, same-file `const` names,
- * and the arguments of cn()/clsx() including both sides of && and ?:.
+ * and the arguments of cn()/clsx() including object keys and both sides of && and ?:.
  */
 
 const BUTTONS = new Set(['Button', 'ButtonLink', 'EmpButton', 'EmpButtonLink']);
@@ -71,9 +71,9 @@ function collectStrings(context, node, out, seen = new Set()) {
       node.elements.forEach(walk);
       break;
     case 'ObjectExpression':
-      // clsx({ 'min-h-11': cond })
+      // clsx({ 'min-h-11': cond }). An unquoted key is its own name, never a const to look up.
       for (const prop of node.properties) {
-        if (prop.type === 'Property') walk(prop.key);
+        if (prop.type === 'Property' && (prop.computed || prop.key.type !== 'Identifier')) walk(prop.key);
       }
       break;
     case 'TSAsExpression':

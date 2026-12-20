@@ -376,7 +376,6 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
                   type="button"
                   variant="outline"
                   size="sm"
-                 
                   disabled={saving}
                   onClick={() => {
                     setSuggestError('');
@@ -411,7 +410,6 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
                       <Button
                         variant="outline"
                         size="sm"
-                       
                         disabled={saving}
                         aria-label={`Edit ${preset.name}`}
                         onClick={() => startEditPreset(preset)}
@@ -421,7 +419,6 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
                       <Button
                         variant="outline"
                         size="sm"
-                       
                         disabled={saving}
                         aria-label={`Archive ${preset.name}`}
                         onClick={() => {
@@ -546,7 +543,6 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
               <Button
                 variant="outline"
                 size="sm"
-               
                 disabled={allShifts.length === 0 || saving}
                 onClick={() => {
                   rememberOpener();
@@ -561,7 +557,6 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
               <Button
                 variant="outline"
                 size="sm"
-               
                 disabled={allShifts.length === 0 || saving}
                 onClick={() => {
                   rememberOpener();

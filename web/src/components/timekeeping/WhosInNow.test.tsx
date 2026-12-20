@@ -59,7 +59,8 @@ describe("Who's in now", () => {
     render(<WhosInNowSection load={load} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Ana Cruz')).toBeTruthy();
-    expect(screen.getByText("Who's in now")).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 2, name: "Who's in now" })).toBeTruthy();
+    expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)).toEqual(['Working now', 'On break', 'Late or not in']);
 
     act(() => notifyTimekeepingLiveChange('clock_in'));
     expect(await screen.findByText(/last refresh didn.t go through/)).toBeTruthy();
