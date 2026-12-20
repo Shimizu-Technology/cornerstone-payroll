@@ -1040,6 +1040,10 @@ class EmployeeW4SummaryBuilder
     cleared_by_later_election = elections.any? do |candidate|
       next false if candidate.source == "default_withholding"
       next false if candidate.effective_on <= signal_pay_date
+      # From 2027, a later election clears the signal only once it is in force and signed as of
+      # the summary date, as for recorded claims. The 2026 rule is unchanged.
+      next false if signal_year != 2026 && (candidate.effective_on > as_of_pay_date ||
+        (candidate.w4_signed_on.present? && candidate.w4_signed_on > as_of_pay_date))
       next true if candidate.source == "system_exempt_lapse"
 
       election_tax_year(candidate) >= renewal_year ||

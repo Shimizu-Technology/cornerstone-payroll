@@ -98,14 +98,17 @@ export function StaffPaperW4Section({
     ?? availableEditions[availableEditions.length - 1];
   const availableEditionYears = availableEditions.map((edition) => edition.year).join(',');
   // Until someone picks an edition, keep the current Guam year's edition, including after the
-  // edition list arrives or the parent form resets its draft.
-  const [editionChosen, setEditionChosen] = useState(false);
+  // edition list arrives or the parent form resets its draft. The choice lives in the draft, so
+  // it survives this section remounting (for example after switching employment type and back).
+  const editionChosen = value.w4_edition_chosen;
 
   useEffect(() => {
     if (editionChosen) return;
     const defaultYear = defaultW4EditionYear(availableEditions, guamToday);
     onChange((current) => {
-      if (current.w4_corrects_election_id || current.w4_form_version === defaultYear) return current;
+      if (current.w4_edition_chosen || current.w4_corrects_election_id || current.w4_form_version === defaultYear) {
+        return current;
+      }
       const followsEdition = current.withholding_exempt && current.exempt_tax_year === current.w4_form_version;
       return {
         ...current,
@@ -252,15 +255,14 @@ export function StaffPaperW4Section({
   };
 
   const handleEditionChange = (nextYear: number) => {
-    setEditionChosen(true);
     update({
+      w4_edition_chosen: true,
       w4_form_version: nextYear,
       exempt_tax_year: value.withholding_exempt ? nextYear : null,
     });
   };
 
   const startCorrection = (election: EmployeeW4Election) => {
-    setEditionChosen(true);
     const parsedRef = parseSourceReference(election.w4_source_reference);
     const editionYear = availableEditions.some((item) => item.year === election.w4_form_version)
       ? election.w4_form_version
@@ -270,6 +272,7 @@ export function StaffPaperW4Section({
       received_on: election.received_on || guamToday,
       w4_signed_on: election.w4_signed_on || '',
       w4_form_version: editionYear,
+      w4_edition_chosen: true,
       withholding_exempt: Boolean(election.withholding_exempt),
       exempt_tax_year: election.withholding_exempt ? (election.exempt_tax_year ?? editionYear) : null,
       nonresident_alien: Boolean(election.nonresident_alien),

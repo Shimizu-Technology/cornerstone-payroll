@@ -613,6 +613,36 @@ RSpec.describe EmployeeW4SummaryBuilder do
         exempt_year: 2026)
     end
 
+    def add_paper_election(year:, effective_on:, signed_on:)
+      employee.employee_w4_elections.create!(
+        company: company, effective_on: effective_on, filing_status: "single", w4_form_version: year,
+        w4_signed_on: signed_on, received_on: signed_on, receipt_method: "paper", withholding_exempt: false,
+        w4_source_reference: "Client office: HR folder", source: "paper", reason: "Synthetic W-4", created_by: staff_user
+      )
+    end
+
+    it "keeps the 2027 signal until a later non-exempt election is in force on the as-of date" do
+      travel_to(Time.utc(2027, 3, 5, 2)) do
+        pay_date = Date.new(2027, 3, 5)
+        add_zero_fit_paycheck(pay_date)
+        add_paper_election(year: 2027, effective_on: Date.new(2027, 4, 1), signed_on: Date.new(2027, 3, 1))
+
+        expect(summary_at(pay_date)[:exempt_renewal]).to include(possible_exempt: true, exempt_year: 2027)
+        expect(summary_at(Date.new(2027, 4, 2))[:exempt_renewal]).to include(possible_exempt: false, status: "none")
+      end
+    end
+
+    it "keeps the 2026 rule: an election effective after the paycheck clears the signal before it starts" do
+      travel_to(Time.utc(2026, 6, 1, 2)) do
+        pay_date = Date.new(2026, 6, 1)
+        add_zero_fit_paycheck(pay_date)
+        expect(summary_at(pay_date)[:exempt_renewal]).to include(possible_exempt: true, exempt_year: 2026)
+
+        add_paper_election(year: 2026, effective_on: Date.new(2026, 7, 1), signed_on: Date.new(2026, 5, 28))
+        expect(summary_at(pay_date)[:exempt_renewal]).to include(possible_exempt: false, status: "none")
+      end
+    end
+
     it "ignores a 2027 zero override dated after the as-of pay date" do
       as_of = Date.new(2027, 1, 8)
       add_zero_fit_paycheck(Date.new(2027, 2, 26)).update!(withholding_tax_override: 0)

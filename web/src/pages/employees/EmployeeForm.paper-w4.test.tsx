@@ -472,5 +472,29 @@ describe('EmployeeForm staff paper W-4 flow (W4-2b)', () => {
       await waitFor(() => expect(mocks.timing).toHaveBeenCalled());
       expect(editionSelect().value).toBe('2027');
     });
+
+    it('keeps a picked 2027 edition and exempt year after switching a new hire to 1099 Contractor and back', async () => {
+      vi.setSystemTime(new Date('2026-12-20T02:00:00Z'));
+      mocks.activeCompany.w4_editions = editions2027;
+      mocks.timing.mockResolvedValue({ data: { ...timingFixture, editions: editions2027 } });
+      renderNewHire();
+      await screen.findByTestId('staff-paper-w4-section');
+      fireEvent.click(screen.getByRole('checkbox', { name: /Record a paper Form W-4 with this hire/i }));
+      expect(editionSelect().value).toBe('2026');
+
+      fireEvent.change(editionSelect(), { target: { value: '2027' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: /Exempt from income tax withholding/i }));
+      expect((screen.getByLabelText(/Exempt tax year/i) as HTMLInputElement).value).toBe('2027');
+
+      const employmentType = screen.getByLabelText(/^Employment Type/i);
+      fireEvent.change(employmentType, { target: { value: 'contractor' } });
+      await waitFor(() => expect(screen.queryByTestId('staff-paper-w4-section')).toBeNull());
+      fireEvent.change(employmentType, { target: { value: 'hourly' } });
+      await screen.findByTestId('staff-paper-w4-section');
+
+      await waitFor(() => expect(mocks.timing).toHaveBeenCalled());
+      expect(editionSelect().value).toBe('2027');
+      expect((screen.getByLabelText(/Exempt tax year/i) as HTMLInputElement).value).toBe('2027');
+    });
   });
 });

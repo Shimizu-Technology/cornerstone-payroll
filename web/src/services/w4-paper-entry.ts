@@ -23,6 +23,8 @@ export interface StaffPaperW4Value {
   w4_effective_on: string;
   w4_change_reason: string;
   w4_corrects_election_id: number | null;
+  /** Someone picked the edition; stop following the current Guam year's default. UI only, never sent. */
+  w4_edition_chosen: boolean;
 }
 
 export const DEFAULT_W4_EDITIONS: W4EditionOption[] = [
@@ -91,6 +93,7 @@ export function initialStaffPaperW4Value(editions?: W4EditionOption[]): StaffPap
     w4_effective_on: '',
     w4_change_reason: '',
     w4_corrects_election_id: null,
+    w4_edition_chosen: false,
   };
 }
 
