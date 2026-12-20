@@ -49,6 +49,9 @@ module OnboardingForms
 
         send = OnboardingFormSend.find_by(id: send_id)
         next outcome = :not_owed unless send&.status == "revoke_pending"
+        # Not due yet: stop before taking any company, login or link lock. The
+        # check under the send's lock (owed) still decides.
+        next outcome = :not_due if sweep && send.revoke_due_at > Time.current
 
         link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id)
           .find_by(id: send.employee_account_link_id)

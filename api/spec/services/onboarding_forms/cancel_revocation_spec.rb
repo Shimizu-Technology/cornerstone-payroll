@@ -249,6 +249,21 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(lines[employee.id]).to eq("Signed up, W-4 not started")
   end
 
+  it "skips a send that isn't due before taking any lock" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Error, "Synthetic lock trouble")
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+    expect(send.reload).to have_attributes(status: "revoke_pending", revoke_attempts: 1)
+    allow(EmployeeLinks).to receive(:lock_company!).and_call_original
+
+    expect(described_class.attempt!(send.id, sweep: true)).to eq(:not_due)
+    expect(OnboardingForms::Batch).to have_received(:revoke_open_invite!).once # the cancel's own try only
+    expect(EmployeeLinks).not_to have_received(:lock_company!)
+    expect(send.reload.revoke_attempts).to eq(1)
+  end
+
   it "gives an app user's email one provider key per send" do
     make_app_user!
     send = start_batch.sends.first
