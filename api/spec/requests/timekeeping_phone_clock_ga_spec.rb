@@ -38,6 +38,7 @@ RSpec.describe "Phone clock general availability for a real company", type: :req
     EmployeeAppSwitch::Enforcement.reset_cache!
     enable_employee_app!(company, subdomain: true)
     TenantSubdomainRegistry.invalidate!
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def staff_headers(user = org_admin)

@@ -189,6 +189,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
         confirmed_by: org_admin, confirmed_at: Time.current, notes: "Other workweek"
       )
     end
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def staff_headers(user, target: company, act: nil)

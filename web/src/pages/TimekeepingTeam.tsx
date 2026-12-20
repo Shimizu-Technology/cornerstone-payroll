@@ -206,6 +206,9 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   const workspaceApi = audience === 'client' ? clientTimekeepingScheduleApi : timekeepingScheduleApi;
   const [working, setWorking] = useState<WhosWorking | null>(null);
   const [activity, setActivity] = useState<TeamActivity | null>(null);
+  // The after-lunch "I did no work" question is opt-in per company (W-B).
+  // Off: no relief checkbox, and the server's company policy decides.
+  const askMealRelief = (working?.meal_relief_question ?? activity?.meal_relief_question) === true;
   const [weekStart, setWeekStart] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [switchedOff, setSwitchedOff] = useState(false);
@@ -419,7 +422,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   function addRecordBreak(): void {
     if (recordBreaks.length >= MAX_RECORD_BREAKS) return;
     const offered: readonly StaffAssistedBreakType[] =
-      working?.break_types ?? activity?.break_types ?? ['paid_rest', 'unpaid_meal'];
+      working?.break_types ?? activity?.break_types ?? ['unpaid_meal'];
     if (offered.length === 0) return;
     const defaultType: StaffAssistedBreakType = offered.includes('unpaid_meal') ? 'unpaid_meal' : offered[0];
     const window = defaultBreakWindow(recordStart, recordEnd);
@@ -498,7 +501,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
         break_type: item.breakType,
         started_at: bStart,
         ended_at: bEnd,
-        ...(item.breakType === 'unpaid_meal' ? { fully_relieved: item.fullyRelieved } : {}),
+        // With the after-lunch question off, the company's policy decides (W-B).
+        ...(item.breakType === 'unpaid_meal' && askMealRelief ? { fully_relieved: item.fullyRelieved } : {}),
       });
     }
     breakIntervals.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
@@ -638,7 +642,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
 
   function openBreak(target: BreakTarget) {
     const available: readonly StaffAssistedBreakType[] =
-      working?.break_types ?? activity?.break_types ?? ['paid_rest', 'unpaid_meal'];
+      working?.break_types ?? activity?.break_types ?? ['unpaid_meal'];
     if (target.kind === 'start' && available.length === 0) return;
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     actionKeyRef.current = newActionKey();
@@ -678,7 +682,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
           action_key: actionKeyRef.current,
           ...(explicitAt ? { ended_at: explicitAt } : {}),
           reason: breakReason.trim(),
-          ...(breakTarget.activeBreakType === 'unpaid_meal' ? { fully_relieved: breakFullyRelieved } : {}),
+          ...(breakTarget.activeBreakType === 'unpaid_meal' && askMealRelief ? { fully_relieved: breakFullyRelieved } : {}),
         });
       const label = breakTypeLabel(result.break.break_type).toLowerCase();
       setFeedback(breakTarget.kind === 'start'
@@ -732,7 +736,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   })();
   const recordReady = recordTarget?.employeeId !== null && recordReason.trim() !== '' && Boolean(recordStart) && Boolean(recordEnd);
   const offeredBreakTypes: readonly StaffAssistedBreakType[] =
-    working.break_types ?? activity.break_types ?? ['paid_rest', 'unpaid_meal'];
+    working.break_types ?? activity.break_types ?? ['unpaid_meal'];
   const minUnpaidMealMinutes = working.minimum_unpaid_meal_minutes ?? activity.minimum_unpaid_meal_minutes ?? 30;
   const workerAllowedSites = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedSites : [];
   const workerAllowedCategories = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedWorkCategories : [];
@@ -1266,7 +1270,12 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                       />
                     </label>
                   </div>
-                  {item.breakType === 'unpaid_meal' && (
+                  {item.breakType === 'unpaid_meal' && !askMealRelief && (
+                    <p className="text-xs text-neutral-600" data-testid="lunch-policy-note">
+                      A lunch of at least {minUnpaidMealMinutes} min counts as unpaid under the company’s policy; shorter lunches stay paid.
+                    </p>
+                  )}
+                  {item.breakType === 'unpaid_meal' && askMealRelief && (
                     <div className="space-y-1">
                       <label className="flex min-h-[44px] items-center gap-2 text-xs text-neutral-800">
                         <input
@@ -1486,7 +1495,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                 required
               />
             </label>
-            {breakTarget?.kind === 'end' && breakTarget.activeBreakType === 'unpaid_meal' && (
+            {breakTarget?.kind === 'end' && breakTarget.activeBreakType === 'unpaid_meal' && !askMealRelief && (
+              <p className="text-xs text-neutral-600" data-testid="lunch-policy-note">
+                A lunch of at least {minUnpaidMealMinutes} min counts as unpaid under the company’s policy; a shorter lunch stays paid.
+                If the worker worked during lunch, mark it paid in shift review.
+              </p>
+            )}
+            {breakTarget?.kind === 'end' && breakTarget.activeBreakType === 'unpaid_meal' && askMealRelief && (
               <div className="space-y-1.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3" data-testid="lunch-relief-prompt">
                 <p className="text-sm font-medium text-neutral-900">Lunch relief check</p>
                 <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-neutral-800">

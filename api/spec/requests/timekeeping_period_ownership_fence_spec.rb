@@ -82,6 +82,7 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
       ModuleSwitch.turn_on_for_demo!(dark_demo, Timekeeping::Cutoff::PARENT_KEY, actor: org_admin, expected_id: nil)
     end
     enable_fence_switches!(other_demo, org_admin)
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   after { travel_back }

@@ -113,6 +113,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/breaks/end" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/breaks/worked_lunch_reports" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/exceptions" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/recoveries" ] =>
@@ -664,9 +666,13 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       travel 61.seconds
       { action_key: "ck-iso-cs-#{SecureRandom.hex(6)}", work_category_id: clock_switch_category_id! }
     when "/api/v1/employee/clock/breaks/start"
-      { action_key: "ck-iso-bs-#{SecureRandom.hex(6)}", break_type: "paid_rest" }
+      { action_key: "ck-iso-bs-#{SecureRandom.hex(6)}", break_type: "unpaid_meal" }
     when "/api/v1/employee/clock/breaks/end"
       { action_key: "ck-iso-be-#{SecureRandom.hex(6)}" }
+    when "/api/v1/employee/clock/breaks/worked_lunch_reports"
+      # Worker A's latest unpaid lunch with no report yet; "1" is no lunch at
+      # all, so every refusal dimension stops before the lookup.
+      { action_key: "ck-iso-wl-#{SecureRandom.hex(6)}", break_id: clock_reportable_lunch_id || "1" }
     when "/api/v1/employee/clock/exceptions"
       {
         action_key: "ck-iso-ex-#{SecureRandom.hex(6)}",
@@ -718,6 +724,36 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { id: leave&.id || 1, expected_version: leave&.version || 0 }
     else
       {}
+    end
+  end
+
+  # Worker A's latest unpaid lunch with no worked-lunch report yet, or nil.
+  def clock_reportable_lunch_id
+    TenantScope.with_company(clock_demo_alpha.id) do
+      subject = TimekeepingClockSubject.find_by(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+      next nil unless subject
+
+      shifts = TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject.id).to_a
+      Timekeeping::WorkedDuringMeal.reportable_breaks(company_id: clock_demo_alpha.id, shifts: shifts).first&.id&.to_s
+    end
+  end
+
+  # A finished 31-minute lunch for Worker A, unpaid under the company's
+  # no-question default (W-B1), so the worked-lunch report has something to
+  # report. It is yesterday's outage recovery, clear of the logged entries
+  # (two or more days back) and the recoveries route (hours ago), and it
+  # moves no clock, so the example's tokens stay fresh.
+  def seed_clock_unpaid_lunch!
+    return if clock_reportable_lunch_id
+
+    day = PayrollBusinessClock.today - 1
+    at = ->(hour, minute) { Time.find_zone!("Pacific/Guam").local(day.year, day.month, day.day, hour, minute).iso8601 }
+    TenantScope.with_company(clock_demo_alpha.id) do
+      Timekeeping::PhoneClock.new(context: clock_link_a, actor: clock_worker_a, link: clock_link_a).recover!(
+        action_key: "iso-wl-#{SecureRandom.hex(4)}", recovery_kind: "outage_shift", recovery_source: "outage",
+        reason: "Outage recovery", clocked_in_at: at.call(10, 0), clocked_out_at: at.call(11, 0),
+        breaks: [ { "break_type" => "unpaid_meal", "started_at" => at.call(10, 10), "ended_at" => at.call(10, 41) } ]
+      )
     end
   end
 
@@ -915,8 +951,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         TenantScope.with_company(clock_demo_alpha.id) do
           clock = Timekeeping::PhoneClock.new(context: clock_link_a, actor: clock_worker_a, link: clock_link_a)
           clock.clock_in!(action_key: "iso-base-in-#{SecureRandom.hex(4)}")
-          clock.start_break!(action_key: "iso-base-bs-#{SecureRandom.hex(4)}", break_type: "paid_rest")
+          clock.start_break!(action_key: "iso-base-bs-#{SecureRandom.hex(4)}", break_type: "unpaid_meal")
         end
+      elsif route == [ "POST", "/api/v1/employee/clock/breaks/worked_lunch_reports" ]
+        seed_clock_unpaid_lunch!
       elsif route == [ "POST", "/api/v1/employee/clock/category_switches" ]
         # A switch needs an open shift that isn't on a break.
         TenantScope.with_company(clock_demo_alpha.id) do
@@ -1418,6 +1456,17 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           expect(Timekeeping::KioskPinVerifier.verify_pin(generated_pin, credential_a.pin_verifier)).to be(true)
           expect(TimekeepingKioskWorkerCredential.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
         end
+      },
+      # Last, so the recovered shift it reports on doesn't change the clock
+      # effects' shift counts above.
+      [ "POST", "/api/v1/employee/clock/breaks/worked_lunch_reports" ] => lambda {
+        subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        TenantScope.with_company(clock_demo_alpha.id) do
+          reports = TimekeepingShiftException.where(company_id: clock_demo_alpha.id,
+            exception_type: TimekeepingShiftException::MEAL_INTERRUPTION_REPORT)
+          expect(reports.where(clock_subject_id: subject_a.id).count).to eq(1)
+          expect(reports.where.not(clock_subject_id: subject_a.id)).to be_empty
+        end
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }
@@ -1432,6 +1481,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     expect((effects.keys + locked_writes).sort).to eq(no_id_writes.sort), "Every link-scoped write without a resource ID needs an effect check here"
 
     effects.each do |route, expect_effect_on_a|
+      # A real unpaid lunch to report, before the payload names it.
+      seed_clock_unpaid_lunch! if route.last == "/api/v1/employee/clock/breaks/worked_lunch_reports"
       # None of these routes takes a target selector; the body names B anyway.
       meta = ENDPOINT_MANIFEST.fetch(route)
       contractor_route = meta[:contractor_only]

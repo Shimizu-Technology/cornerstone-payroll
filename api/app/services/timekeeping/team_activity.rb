@@ -90,7 +90,7 @@ module Timekeeping
           serialize_active_shift(shift, now, categories_by_subject, policy: policy, switches_open: switches_open)
         end
         {
-          **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
+          **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company), company: company),
           "company_id" => company.id,
           "timezone" => PayrollBusinessClock::TIME_ZONE,
           "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
@@ -189,7 +189,7 @@ module Timekeeping
       refusals, refusals_truncated = visible_refusals(company, assigned_group_ids, first_day, last_day)
 
       {
-        **Timekeeping::PolicySettings.for(company).break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
+        **Timekeeping::PolicySettings.for(company).break_configuration(Timekeeping::PolicySettings.break_types_for(company), company: company),
         "company_id" => company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
         "week_start" => first_day.iso8601,

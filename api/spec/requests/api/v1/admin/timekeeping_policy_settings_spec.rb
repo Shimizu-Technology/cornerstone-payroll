@@ -41,7 +41,7 @@ RSpec.describe "Timekeeping policy settings", type: :request do
       .to eq([ [ "paid_until_reviewed", true ], [ "unpaid_until_reviewed", false ] ])
     expect(body).to include("version" => 1, "persisted" => false)
     expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => nil, "required_for_switch_on" => true,
-      "revision" => "revision-6", "can_manage" => true)
+      "revision" => "revision-7", "can_manage" => true)
   end
 
   it "updates the staff break settings and returns them on reload" do
@@ -136,11 +136,11 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     expect(TimekeepingPolicySetting.where(company_id: company.id)).to be_empty
 
     sign_in(org_admin)
-    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-6", note: "Dafne confirmed by email" },
+    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-7", note: "Client confirmed by email" },
       headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body
-    expect(body.fetch("kiosk_wording")).to include("approved" => true, "note" => "Dafne confirmed by email",
-      "approved_revision" => "revision-6", "can_manage" => true,
+    expect(body.fetch("kiosk_wording")).to include("approved" => true, "note" => "Client confirmed by email",
+      "approved_revision" => "revision-7", "can_manage" => true,
       "approved_by" => { "id" => org_admin.id, "name" => org_admin.name })
     expect(AuditLog.where(company_id: company.id, action: "timekeeping_policy#kiosk_wording_approved").count).to eq(1)
 
@@ -156,7 +156,7 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     expect(response).to have_http_status(:conflict)
     expect(body).to include("code" => "wording_revision_changed")
 
-    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-5", note: "Stale tab" },
+    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-6", note: "Stale tab" },
       headers: headers, as: :json
     expect(response).to have_http_status(:conflict)
     expect(body).to include("code" => "wording_revision_changed")
@@ -167,13 +167,13 @@ RSpec.describe "Timekeeping policy settings", type: :request do
 
   it "shows an approval of an earlier wording revision as not approved, and lets it be withdrawn" do
     sign_in(org_admin)
-    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-6" }, headers: headers, as: :json
+    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-7" }, headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body
 
-    stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-7")
+    stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-8")
     get path, headers: headers
-    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => "revision-6",
-      "revision" => "revision-7", "required_for_switch_on" => true)
+    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => "revision-7",
+      "revision" => "revision-8", "required_for_switch_on" => true)
 
     post "#{path}/wording_approval", params: { expected_version: 2, approved: false }, headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body

@@ -133,6 +133,10 @@ export interface WhosWorking {
   break_types?: StaffAssistedBreakType[];
   rest_break_minutes?: number;
   minimum_unpaid_meal_minutes?: number;
+  // Ask "I did no work" after lunch (W-B); off by default.
+  meal_relief_question?: boolean;
+  // The offered breaks: company types or built-ins (W-B).
+  break_options?: StaffAssistedBreakOption[];
   company_id: number;
   timezone: string;
   as_of: string;
@@ -179,6 +183,17 @@ export interface RefusedClockIn {
 
 export type StaffAssistedBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
 
+export interface StaffAssistedBreakOption {
+  id: string;
+  company_break_type_id: string | null;
+  built_in_key: StaffAssistedBreakType | null;
+  name: string;
+  kind: StaffAssistedBreakType;
+  paid: boolean;
+  expected_minutes: number;
+  minimum_unpaid_minutes: number | null;
+}
+
 export interface WorkerWorkSiteChoice {
   id: string;
   name: string;
@@ -215,6 +230,10 @@ export interface TeamActivity {
   break_types?: StaffAssistedBreakType[];
   rest_break_minutes?: number;
   minimum_unpaid_meal_minutes?: number;
+  // Ask "I did no work" after lunch (W-B); off by default.
+  meal_relief_question?: boolean;
+  // The offered breaks: company types or built-ins (W-B).
+  break_options?: StaffAssistedBreakOption[];
   company_id: number;
   timezone: string;
   week_start: string;

@@ -194,8 +194,8 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       <TimekeepingKiosks audience="client" />
     </MemoryRouter></FeedbackProvider>);
     fireEvent.change(await screen.findByLabelText('Paid rest length (minutes)'), { target: { value: '12' } });
-    expect(screen.getAllByLabelText('Rest break')).toHaveLength(1);
-    fireEvent.click(screen.getByLabelText('On-duty meal'));
+    expect(screen.getAllByLabelText(/^Short paid breaks \(rest\)/)).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText(/^On-duty meal \(advanced\)/));
     fireEvent.click(screen.getByRole('button', { name: 'Save break settings' }));
     await screen.findByText('Break settings saved.');
     expect(patch).toHaveBeenCalledWith('/client/timekeeping_break_settings', {

@@ -10,6 +10,21 @@ export interface KioskSiteSummary {
 
 export type KioskIdentificationMode = 'pin_only' | 'worker_code_and_pin';
 export type KioskBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
+
+// One offered break as the server resolves it (W-B): a company-defined type
+// or a built-in ("built_in:<kind>"). Lunch only by default.
+export interface KioskBreakOption {
+  id: string;
+  company_break_type_id: string | null;
+  built_in_key: KioskBreakType | null;
+  name: string;
+  kind: KioskBreakType;
+  paid: boolean;
+  expected_minutes: number;
+  minimum_unpaid_minutes: number | null;
+}
+
+export const DEFAULT_KIOSK_BREAK_TYPES: readonly KioskBreakType[] = ['unpaid_meal'];
 // Configurable pairing and renewal lengths (p1.17); strictly no infinite option.
 export type KioskPairingDurationDays = 30 | 90 | 180 | 365;
 export type KioskPauseTrigger = 'hourly_device' | 'daily_device' | 'hourly_company' | 'daily_company' | 'repeat_pause' | 'manager_lock';
