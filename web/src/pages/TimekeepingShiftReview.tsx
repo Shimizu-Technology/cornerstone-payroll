@@ -6,6 +6,7 @@ import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { BulkReviewDialog, ReviewBatchesPanel, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
 import { ShiftChangeRequestsPanel } from '@/components/timekeeping/ShiftChangeRequestsPanel';
+import { WhosInNowSection, WhosInNowStrip } from '@/components/timekeeping/WhosInNow';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,6 +44,7 @@ import {
   clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
 } from '@/services/timekeeping-workforce-exports';
+import { getClientWhosWorking, staffTimekeepingTodayApi, supervisorTimekeepingTodayApi } from '@/services/timekeeping-today';
 import { clientCutoffApi, staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
 import { TimeLockPanel } from '@/components/timekeeping/TimeLockPanel';
 import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
@@ -95,6 +97,8 @@ interface TimekeepingShiftReviewProps {
   exportsApi?: TimekeepingWorkforceExportsApi;
   /** The active cutoff and its notice (#879); hidden while the company doesn't use cutoffs. */
   cutoffApi?: TimekeepingCutoffApi;
+  /** Where "See everyone" opens the full live board. Staff get their company's Today page by default. */
+  todayPath?: string;
 }
 
 type ReviewWorkspaceTab = 'review' | 'report';
@@ -260,6 +264,7 @@ function TimekeepingShiftReviewContent({
   reviewsApi = audience === 'client' ? clientTimekeepingReviewsApi : timekeepingReviewsApi,
   exportsApi = audience === 'client' ? clientTimekeepingWorkforceExportsApi : timekeepingWorkforceExportsApi,
   cutoffApi = audience === 'supervisor' ? supervisorCutoffApi : audience === 'client' ? clientCutoffApi : staffCutoffApi,
+  todayPath,
   activeTab,
   onSelectTab,
   initialStatus,
@@ -336,8 +341,8 @@ function TimekeepingShiftReviewContent({
   const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
   const [knownShiftLabels, setKnownShiftLabels] = useState<Map<string, string>>(() => new Map());
   // Bumped after every saved decision, edit, confirmation or undo, so the cutoff card recounts.
-  const [cutoffRefreshToken, setCutoffRefreshToken] = useState(0);
-  const refreshCutoff = () => setCutoffRefreshToken((token) => token + 1);
+  const [panelRefreshToken, setPanelRefreshToken] = useState(0);
+  const refreshPanels = () => setPanelRefreshToken((token) => token + 1);
   // The last single approval saved as an undoable 1-shift batch (AP-5), with who and which day.
   const [singleUndo, setSingleUndo] = useState<{ batch: TimekeepingReviewBatchItem; label: string } | null>(null);
   // Returns whether the notice is shown; it confirms the save itself.
@@ -514,7 +519,7 @@ function TimekeepingShiftReviewContent({
       setBatchesRefreshToken((token) => token + 1);
       // The 30 s poll also recounts the cutoff card, so its waiting count follows new shifts. Saves,
       // undos, change requests and the Refresh button recount it themselves.
-      if (silent) setCutoffRefreshToken((token) => token + 1);
+      if (silent) setPanelRefreshToken((token) => token + 1);
       setCanCorrectLocked(data?.can_correct_locked_time === true);
       // Keep selected shift IDs across refreshes, pruning only shifts that disappeared or stopped being
       // eligible, and any shift a refused bulk approval named.
@@ -822,7 +827,7 @@ function TimekeepingShiftReviewContent({
         expected_decision_number: shift.source_revision.decision_number,
         expected_revision_token: shift.source_revision.revision_token,
       });
-      refreshCutoff();
+      refreshPanels();
       updateShiftInWorkspace(res.shift);
       const name = workerDisplayName(res.shift);
       if (offerSingleUndo(res.review_batch, res.shift)) setFeedback('');
@@ -985,7 +990,7 @@ function TimekeepingShiftReviewContent({
         ...(corrExportRequired && corrExportConfirmed ? { export_acknowledged: true } : {}),
         ...(targetShift.period_lock && canCorrectLocked && lockAcknowledged ? { locked_period_override: true } : {}),
       });
-      refreshCutoff();
+      refreshPanels();
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return null;
       setStaleCorrectionDraft(null);
       setRefreshBlockedShiftId(null);
@@ -1115,7 +1120,7 @@ function TimekeepingShiftReviewContent({
         expected_revision_token: shiftForDecision.source_revision.revision_token,
         ...(isLockOverride ? { locked_period_override: true } : {}),
       });
-      refreshCutoff();
+      refreshPanels();
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setStaleDecisionDraft(null);
       setRefreshBlockedShiftId(null);
@@ -1198,7 +1203,7 @@ function TimekeepingShiftReviewContent({
         work_date: attestType === 'meal_waiver' ? attestWorkDate || undefined : undefined,
         related_shift_id: attestType === 'split_shift_emergency' ? attestRelatedShiftId.trim() || undefined : undefined,
       });
-      refreshCutoff();
+      refreshPanels();
       const fresh = await reviewsApi.getShiftDetail(targetShift.id);
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setSelectedShift(fresh.shift);
@@ -1499,7 +1504,7 @@ function TimekeepingShiftReviewContent({
           undoBatch={reviewsApi.undoBatch}
           onDismiss={() => setSingleUndo(null)}
           onUndone={() => {
-            refreshCutoff();
+            refreshPanels();
             setBatchesRefreshToken((token) => token + 1);
             void loadWorkspace({ preserveSelection: true });
           }}
@@ -1529,9 +1534,8 @@ function TimekeepingShiftReviewContent({
             <Button
               type="button"
               variant="outline"
-              size="sm"
               onClick={() => {
-                refreshCutoff();
+                refreshPanels();
                 void loadWorkspace({ preserveSelection: true });
               }}
               disabled={loading || detailLoading || saving}
@@ -1614,13 +1618,25 @@ function TimekeepingShiftReviewContent({
           aria-labelledby={showReportTab ? 'timekeeping-tab-review' : undefined}
           className="space-y-5"
         >
+      {/* Who's in now comes first: the full board for a client manager (they have no Today page), one line for reviewers who do. */}
+      {audience === 'client' ? (
+        <WhosInNowSection key={activeCompanyId ?? 'none'} load={getClientWhosWorking} refreshToken={panelRefreshToken} />
+      ) : (
+        <WhosInNowStrip
+          key={activeCompanyId ?? 'none'}
+          load={audience === 'supervisor' ? supervisorTimekeepingTodayApi.getWhosWorking : staffTimekeepingTodayApi.getWhosWorking}
+          refreshToken={panelRefreshToken}
+          todayPath={todayPath ?? (audience === 'staff' && activeCompanyId !== null ? `/companies/${activeCompanyId}/timekeeping-today` : undefined)}
+        />
+      )}
+
       <TimeLockPanel
-        key={activeCompanyId ?? 'none'}
+        key={`time-lock-${activeCompanyId ?? 'none'}`}
         audience={audience}
         cutoffApi={cutoffApi}
         cutoffEnabled={cutoffCompanyMatches ? workspace.cutoff_controls_enabled : false}
         showLocks={canAttest && cutoffCompanyMatches}
-        refreshToken={cutoffRefreshToken}
+        refreshToken={panelRefreshToken}
         onLocksChanged={() => void loadWorkspace({ preserveSelection: true })}
         onDialogOpenChange={setPeriodLockDialogOpen}
       />
@@ -1655,8 +1671,7 @@ function TimekeepingShiftReviewContent({
           <Button
             type="button"
             variant="outline"
-            size="sm"
-            className="shrink-0 border-warning-300 bg-warning-100 text-warning-900 hover:bg-warning-200"
+            className="shrink-0"
             onClick={() => void openShiftDrawer(stillClockedInShift.id)}
           >
             {stillClockedInTotal <= 1 ? 'Review shift' : `Review ${workerDisplayName(stillClockedInShift)}'s shift`}
@@ -1905,7 +1920,6 @@ function TimekeepingShiftReviewContent({
                 </span>
                 <Button
                   type="button"
-                  size="sm"
                   variant="success"
                   disabled={selectedBulkApproveItems.length === 0 || selectedBulkApproveItems.length > BULK_REVIEW_LIMIT}
                   title={
@@ -1919,7 +1933,6 @@ function TimekeepingShiftReviewContent({
                 </Button>
                 <Button
                   type="button"
-                  size="sm"
                   variant="outline"
                   disabled={selectedBulkItems.length === 0 || selectedBulkItems.length > BULK_REVIEW_LIMIT}
                   onClick={() => setBulkStatus('needs_correction')}
@@ -1929,7 +1942,6 @@ function TimekeepingShiftReviewContent({
                 {selectedBulkItems.length > 0 && (
                   <Button
                     type="button"
-                    size="sm"
                     variant="ghost"
                     onClick={() => setSelectedIds(new Set())}
                   >
@@ -1955,7 +1967,6 @@ function TimekeepingShiftReviewContent({
                   </p>
                   <Button
                     type="button"
-                    size="sm"
                     variant="ghost"
                     onClick={() => setUncheckedAfterRefusal(new Map())}
                   >
@@ -1972,7 +1983,7 @@ function TimekeepingShiftReviewContent({
             refreshToken={batchesRefreshToken}
             shiftLabels={shiftLabels}
             onUndone={() => {
-              refreshCutoff();
+              refreshPanels();
               void loadWorkspace({ preserveSelection: true });
             }}
           />
@@ -1982,7 +1993,7 @@ function TimekeepingShiftReviewContent({
             refreshToken={batchesRefreshToken}
             onDecided={() => {
               // An applied change can move a shift's hours or status, so the cutoff card recounts too.
-              refreshCutoff();
+              refreshPanels();
               void loadWorkspace({ preserveSelection: true });
             }}
           />
@@ -2008,7 +2019,7 @@ function TimekeepingShiftReviewContent({
                         : 'No shifts match the current filters on this page.'}
                   </p>
                   {searchQuery.trim() && (
-                    <Button type="button" variant="outline" size="sm" onClick={() => setSearchQuery('')}>
+                    <Button type="button" variant="outline" onClick={() => setSearchQuery('')}>
                       Clear search
                     </Button>
                   )}
@@ -2179,20 +2190,16 @@ function TimekeepingShiftReviewContent({
                               )}
                             </div>
 
-                            <div
-                              className={`grid gap-2 ${
-                                canQuickApprove ? 'grid-cols-2 lg:flex lg:items-center' : 'grid-cols-1 lg:flex lg:items-center'
-                              }`}
-                            >
+                            {/* Two equal halves on every row: Approve on the left, the drawer action always on the right. */}
+                            <div data-testid="shift-row-actions" className="grid grid-cols-2 gap-2 lg:w-64">
                               {canQuickApprove && (
                                 <Button
                                   type="button"
-                                  size="sm"
+                                  variant="success"
                                   loading={isApproving}
                                   loadingLabel="Approving…"
                                   disabled={isApproving}
                                   aria-label={`Approve ${name}'s shift`}
-                                  variant="success"
                                   onClick={() => void handleQuickApprove(shift)}
                                 >
                                   <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -2202,8 +2209,8 @@ function TimekeepingShiftReviewContent({
                               <Button
                                 type="button"
                                 variant={needsAttn && !canQuickApprove ? 'warning' : 'outline'}
-                                size="sm"
                                 aria-label={drawerActionAriaLabel}
+                                className="col-start-2"
                                 onClick={() => void openShiftDrawer(shift.id)}
                               >
                                 <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -2224,7 +2231,6 @@ function TimekeepingShiftReviewContent({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
                   disabled={loading || pageCursors.length === 1}
                   onClick={() => changeQueuePage(pageCursors.slice(0, -1))}
                 >
@@ -2233,7 +2239,6 @@ function TimekeepingShiftReviewContent({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
                   disabled={loading || !workspace.pagination?.next_cursor}
                   onClick={() => {
                     const cursor = workspace.pagination?.next_cursor;
@@ -2359,7 +2364,7 @@ function TimekeepingShiftReviewContent({
           onRefreshList={() => {
             setBulkStatus(null);
             // Another reviewer may have decided a refused shift, so the cutoff card recounts too.
-            refreshCutoff();
+            refreshPanels();
             void loadWorkspace({ preserveSelection: true });
           }}
           allOrNothing={workspace?.review_batches_available === true}
@@ -2368,7 +2373,7 @@ function TimekeepingShiftReviewContent({
             if (changed) {
               setSelectedIds(new Set());
               setUncheckedAfterRefusal(new Map());
-              refreshCutoff();
+              refreshPanels();
               setBatchesRefreshToken((token) => token + 1);
               void loadWorkspace({ preserveSelection: true });
             }

@@ -1,124 +1,191 @@
-import { RefreshCw } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { cn } from '@/lib/utils';
 import { formatGuamTime, formatShiftRange } from '@/services/timekeeping-schedule';
 import {
   formatBreakLabel,
   formatElapsedDuration,
   formatStaleReason,
+  notInYetCount,
   type WhosWorkingBoardData,
+  type WhosWorkingScheduledRow,
+  type WhosWorkingShiftRow,
 } from '@/services/timekeeping-today';
+
+/** Names shown per group before "Show all", so a big team never pushes the review work off the page. */
+export const BOARD_GROUP_LIMIT = 5;
 
 const NOT_CLOCKED_IN_LABELS = {
   starting: 'Starting now',
-  late: 'Late, not clocked in',
+  late: 'Late',
   missed: 'Missed',
-  upcoming: 'Upcoming',
+  upcoming: 'Later today',
 } as const;
+
+const GROUP_TONES = {
+  working: 'border-success-200 bg-success-50 text-success-800',
+  break: 'border-primary-200 bg-primary-50 text-primary-800',
+  late: 'border-warning-300 bg-warning-50 text-warning-900',
+  quiet: 'border-neutral-200 bg-neutral-50 text-neutral-700',
+} as const;
+
+interface BoardGroupProps {
+  label: string;
+  emptyText: string;
+  rows: ReactNode[];
+}
+
+function BoardGroup({ label, emptyText, rows }: BoardGroupProps) {
+  const [expanded, setExpanded] = useState(false);
+  const shown = expanded ? rows : rows.slice(0, BOARD_GROUP_LIMIT);
+
+  return (
+    // An empty group is already a 0 in the counts above, so a phone skips it.
+    <section aria-label={label} className={cn('min-w-0', rows.length === 0 && 'hidden lg:block')}>
+      <h3 className="text-sm font-semibold text-neutral-900">{label}</h3>
+      {rows.length === 0 ? (
+        <p className="py-2.5 text-sm text-neutral-600">{emptyText}</p>
+      ) : (
+        <ul className="divide-y divide-neutral-200" aria-label={label}>{shown}</ul>
+      )}
+      {rows.length > BOARD_GROUP_LIMIT && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          aria-expanded={expanded}
+          aria-label={expanded ? `Show fewer: ${label}` : `Show all ${rows.length}: ${label}`}
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? 'Show fewer' : `Show all ${rows.length}`}
+        </Button>
+      )}
+    </section>
+  );
+}
+
+function ClockedInRow({ row }: { row: WhosWorkingShiftRow }) {
+  const place = [row.site_name, row.work_category_name].filter(Boolean).join(' · ');
+  const onBreak = row.status === 'on_break';
+  return (
+    <li className="space-y-0.5 py-2 text-sm">
+      <div className="flex items-start justify-between gap-2">
+        <span className="min-w-0 break-words font-semibold text-neutral-900">{row.full_name}</span>
+        <span className="shrink-0 font-medium tabular-nums text-neutral-800">
+          <span className="sr-only">{onBreak ? 'Break so far ' : 'In for '}</span>
+          <span>{formatElapsedDuration(onBreak ? row.break_elapsed_seconds : row.elapsed_seconds)}</span>
+        </span>
+      </div>
+      {onBreak && row.on_break_since && (
+        <p className="text-neutral-700">{formatBreakLabel(row.break_type)} since {formatGuamTime(row.on_break_since)}</p>
+      )}
+      <p className="break-words text-neutral-600">
+        In since {formatGuamTime(row.clocked_in_at)}
+        {place && ` · ${place}`}
+      </p>
+      {(row.stale || row.attendance) && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {row.stale && <Badge variant="danger">{formatStaleReason(row.stale_reason)}</Badge>}
+          <AttendanceBadge attendance={row.attendance} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+function ScheduledRow({ row }: { row: WhosWorkingScheduledRow }) {
+  return (
+    <li className="flex items-start justify-between gap-2 py-2 text-sm">
+      <div className="min-w-0 space-y-0.5">
+        <p className="break-words font-semibold text-neutral-900">{row.full_name}</p>
+        <p className="text-neutral-600">{formatShiftRange(row.scheduled_shift.starts_at, row.scheduled_shift.ends_at)}</p>
+      </div>
+      <Badge variant={row.state === 'late' || row.state === 'missed' ? 'warning' : 'outline'} className="shrink-0">
+        {NOT_CLOCKED_IN_LABELS[row.state]}
+      </Badge>
+    </li>
+  );
+}
 
 interface WhosWorkingBoardProps {
   data: WhosWorkingBoardData;
-  refreshing?: boolean;
-  onRefresh?: () => void;
+  title?: string;
+  /** A short line under the title when the last refresh failed and the names may be behind. */
+  staleNote?: ReactNode;
   id?: string;
 }
 
-export function WhosWorkingBoard({ data, refreshing = false, onRefresh, id = 'whos-working' }: WhosWorkingBoardProps) {
-  const totalClockedIn = data.summary.total_clocked_in ?? data.working.length;
-  const staleCount = data.summary.stale_count ?? data.working.filter((row) => row.stale).length;
+/** Who's clocked in right now: three counts that read at a glance, then the names behind each one. */
+export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id = 'whos-working' }: WhosWorkingBoardProps) {
+  const working = data.working.filter((row) => row.status !== 'on_break');
+  const onBreak = data.working.filter((row) => row.status === 'on_break');
+  const notInYet = data.scheduled_not_clocked_in.filter((row) => row.state !== 'upcoming');
+  const later = data.scheduled_not_clocked_in.filter((row) => row.state === 'upcoming');
+  const notIn = notInYetCount(data);
+
+  const counts = [
+    { label: 'Working now', value: working.length, tone: working.length > 0 ? GROUP_TONES.working : GROUP_TONES.quiet },
+    { label: 'On break', value: onBreak.length, tone: onBreak.length > 0 ? GROUP_TONES.break : GROUP_TONES.quiet },
+    { label: 'Late or not in', value: notIn, tone: notIn > 0 ? GROUP_TONES.late : GROUP_TONES.quiet },
+  ];
 
   return (
-    <Card id={id}>
+    <Card id={id} data-testid="whos-working-board" className="scroll-mt-4">
       <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <CardTitle>Who&apos;s working</CardTitle>
-            <p className="mt-1 text-sm text-neutral-600">
-              Updated {formatGuamTime(data.as_of)} (Guam time) · {data.summary.working_count} working ·{' '}
-              {data.summary.on_break_count} on break
-              {staleCount > 0 ? ` · ${staleCount} stale` : ''}
-            </p>
-          </div>
-          {onRefresh && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={refreshing}
-              onClick={onRefresh}
-            >
-              <RefreshCw className={`mr-1.5 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-              {refreshing ? 'Refreshing…' : 'Refresh'}
-            </Button>
-          )}
-        </div>
+        <CardTitle>{title}</CardTitle>
+        <p className="mt-1 text-sm text-neutral-600">
+          Updated {formatGuamTime(data.as_of)}, Guam time. Refreshes by itself.
+        </p>
+        {staleNote}
       </CardHeader>
       <CardContent className="space-y-4">
         {data.review_groups_assigned === false ? (
           <p className="text-sm text-neutral-600">
             You are not assigned to a timekeeping review group for this company yet, so live team shifts are hidden.
           </p>
-        ) : totalClockedIn === 0 ? (
-          <p className="text-sm text-neutral-600">Nobody in your authorized scope is clocked in right now.</p>
         ) : (
-          <ul className="divide-y divide-neutral-200" aria-label="Staff currently clocked in">
-            {data.working.map((row) => {
-              const locationParts = [row.site_name, row.work_category_name].filter(Boolean);
-              return (
-                <li
-                  key={row.shift_id}
-                  className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-neutral-900">{row.full_name}</span>
-                      <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>
-                        {row.status === 'on_break' ? 'On break' : 'Working'}
-                      </Badge>
-                      {row.stale && (
-                        <Badge variant="danger">{formatStaleReason(row.stale_reason)}</Badge>
-                      )}
-                      <AttendanceBadge attendance={row.attendance} />
-                    </div>
-                    <p className="text-neutral-600">
-                      Clocked in {formatGuamTime(row.clocked_in_at)} · Elapsed{' '}
-                      <span className="font-medium text-neutral-800">{formatElapsedDuration(row.elapsed_seconds)}</span>
-                      {locationParts.length > 0 && ` · ${locationParts.join(' · ')}`}
-                    </p>
-                    {row.status === 'on_break' && row.on_break_since && (
-                      <p className="text-xs text-primary-700">
-                        {formatBreakLabel(row.break_type)} since {formatGuamTime(row.on_break_since)} · Break elapsed{' '}
-                        <span className="font-medium">{formatElapsedDuration(row.break_elapsed_seconds)}</span>
-                      </p>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-
-        {data.scheduled_not_clocked_in.length > 0 && (
-          <div className="border-t border-neutral-200 pt-3">
-            <h3 className="mb-2 text-sm font-semibold text-neutral-900">Scheduled today, not clocked in</h3>
-            <ul className="divide-y divide-neutral-100">
-              {data.scheduled_not_clocked_in.map((row) => (
-                <li key={row.scheduled_shift.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                  <span>
-                    <span className="font-medium text-neutral-900">{row.full_name}</span>{' '}
-                    <span className="text-neutral-600">
-                      {formatShiftRange(row.scheduled_shift.starts_at, row.scheduled_shift.ends_at)}
-                    </span>
-                  </span>
-                  <Badge variant={row.state === 'upcoming' || row.state === 'starting' ? 'outline' : 'warning'}>
-                    {NOT_CLOCKED_IN_LABELS[row.state]}
-                  </Badge>
-                </li>
+          <>
+            <dl className="grid grid-cols-3 gap-2 lg:gap-6">
+              {counts.map((count) => (
+                <div key={count.label} className={cn('flex flex-col-reverse justify-end rounded-xl border px-3 py-2', count.tone)}>
+                  <dt className="text-xs font-medium">{count.label}</dt>
+                  <dd className="text-2xl font-bold tabular-nums">{count.value}</dd>
+                </div>
               ))}
-            </ul>
-          </div>
+            </dl>
+            {data.working.length === 0 && (
+              <p className="text-sm text-neutral-600 lg:hidden">Nobody is clocked in right now.</p>
+            )}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 lg:gap-6">
+              <BoardGroup
+                label="Working now"
+                emptyText="Nobody is working right now."
+                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} />)}
+              />
+              <BoardGroup
+                label="On break"
+                emptyText="Nobody is on break."
+                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} />)}
+              />
+              <BoardGroup
+                label="Late or not in"
+                emptyText="Everyone scheduled by now is in."
+                rows={notInYet.map((row) => <ScheduledRow key={row.scheduled_shift.id} row={row} />)}
+              />
+            </div>
+            {later.length > 0 && (
+              <p className="border-t border-neutral-200 pt-3 text-sm text-neutral-600">
+                <span className="font-semibold text-neutral-800">Later today:</span>{' '}
+                {later.slice(0, BOARD_GROUP_LIMIT)
+                  .map((row) => `${row.full_name} (${formatGuamTime(row.scheduled_shift.starts_at)})`)
+                  .join(', ')}
+                {later.length > BOARD_GROUP_LIMIT && ` and ${later.length - BOARD_GROUP_LIMIT} more`}
+              </p>
+            )}
+          </>
         )}
       </CardContent>
     </Card>
