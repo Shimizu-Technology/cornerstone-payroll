@@ -91,6 +91,30 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
     end
   end
 
+  it "refuses to convert for a real company while earlier payroll has no commit seal, and creates no clock subject" do
+    create(:pay_period, company: company, status: "committed", committed_at: Time.current, pay_date: Date.new(2026, 11, 13),
+      start_date: Date.new(2026, 10, 25), end_date: Date.new(2026, 11, 7))
+    # A demo company stands in for a real one here: conversion is set up the same way.
+    allow(Timekeeping::GoLiveGuard).to receive(:applies_to?).and_call_original
+    allow(Timekeeping::GoLiveGuard).to receive(:applies_to?).with(have_attributes(id: company.id)).and_return(true)
+    subjects = -> { in_company.call { TimekeepingClockSubject.where(company_id: company.id).count } }
+    before = subjects.call
+
+    expect { convert_ready! }.to raise_error(ExternalWorkforceHistory::Error) { |error|
+      expect(error.code).to eq("earlier_payroll_unsealed")
+      expect(error.status).to eq(:conflict)
+      expect(error.message).to start_with("Time tracking can't start for this company yet.")
+    }
+    expect(subjects.call).to eq(before)
+  end
+
+  it "still converts for a demo company with unsealed earlier payroll" do
+    create(:pay_period, company: company, status: "committed", committed_at: Time.current, pay_date: Date.new(2026, 11, 13),
+      start_date: Date.new(2026, 10, 25), end_date: Date.new(2026, 11, 7))
+    _snapshot, result = convert_ready!
+    expect(result).to be_present
+  end
+
   it "keeps AIRE roles as facts and reviewer candidates and never grants access or touches a sign-in" do
     _snapshot, _result = convert_ready!
     in_company.call do

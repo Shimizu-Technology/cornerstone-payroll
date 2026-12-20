@@ -60,6 +60,17 @@ function limitSkippedText(skipped: number, limit: number): string {
   return `${skipped} ${skipped === 1 ? 'worker still needs' : 'workers still need'} a PIN, but PIN only is full at ${limit} workers. Switch to worker number + PIN to give ${skipped === 1 ? 'that worker' : 'those workers'} one.`;
 }
 
+function unsealedSkippedText(skipped: number): string {
+  return `${skipped} ${skipped === 1 ? 'worker is' : 'workers are'} new to time tracking and didn’t get a PIN: this company has earlier payroll that time tracking can’t start with yet. Cornerstone staff can see the pay runs involved under Modules, Phone clock.`;
+}
+
+function skippedText(limitSkipped: number, unsealedSkipped: number, limit: number): string {
+  return [
+    limitSkipped > 0 ? limitSkippedText(limitSkipped, limit) : '',
+    unsealedSkipped > 0 ? unsealedSkippedText(unsealedSkipped) : '',
+  ].filter(Boolean).join(' ');
+}
+
 function pinStatus(worker: AdminKioskWorkerRow): string {
   const credential = worker.credential;
   if (!credential) return 'Needs a PIN';
@@ -257,12 +268,12 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
     setGivingPins(true);
     try {
       const res = await kioskApi.assignAllWorkerPins();
-      const skipped = res.skipped_for_limit_count ?? 0;
+      const skipped = skippedText(res.skipped_for_limit_count ?? 0, res.skipped_for_unsealed_payroll_count ?? 0, limit);
       if (res.pins.length > 0) {
         showSlips(res.pins);
-        notify('success', `Gave new PINs to ${res.pins.length} ${res.pins.length === 1 ? 'worker' : 'workers'}. Hand out the slips.${skipped > 0 ? ` ${limitSkippedText(skipped, limit)}` : ''}`);
-      } else if (skipped > 0) {
-        notify('info', `No PINs were given. ${limitSkippedText(skipped, limit)}`);
+        notify('success', `Gave new PINs to ${res.pins.length} ${res.pins.length === 1 ? 'worker' : 'workers'}. Hand out the slips.${skipped ? ` ${skipped}` : ''}`);
+      } else if (skipped) {
+        notify('info', `No PINs were given. ${skipped}`);
       } else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
       await reload();
     } catch (err) {
@@ -296,7 +307,8 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
       setRotateOpen(false);
       if (res.pins.length > 0) {
         showSlips(res.pins);
-        notify('success', `Changed ${res.pins.length} ${res.pins.length === 1 ? 'PIN' : 'PINs'}. Hand out the new slips.${(res.skipped_for_limit_count ?? 0) > 0 ? ` ${limitSkippedText(res.skipped_for_limit_count ?? 0, limit)}` : ''}`);
+        const skipped = skippedText(res.skipped_for_limit_count ?? 0, res.skipped_for_unsealed_payroll_count ?? 0, limit);
+        notify('success', `Changed ${res.pins.length} ${res.pins.length === 1 ? 'PIN' : 'PINs'}. Hand out the new slips.${skipped ? ` ${skipped}` : ''}`);
       } else notify('info', 'No worker had a PIN to change.');
       await reload();
     } catch (err) {

@@ -198,7 +198,8 @@ module Api
               return Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
             end
 
-            blocker = ModuleSwitch.phone_clock_single_clock_blocker(@module_company)
+            blocker = ModuleSwitch.phone_clock_single_clock_blocker(@module_company) ||
+              Timekeeping::GoLiveGuard.blocker(@module_company)
             return blocker if blocker
           end
           if key == ModuleSwitch::CUTOFF_CONTROLS_KEY && (blocker = ModuleSwitch.cutoff_controls_activation_blocker(@module_company))

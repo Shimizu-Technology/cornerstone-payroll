@@ -179,7 +179,7 @@ describe('KioskWorkersPanel bulk PINs match the server', () => {
     repair_count: 0, create_count: 0, skipped_for_limit_count: 0, rotate_count: 0, rotate_slip_count: 0, ...overrides,
   });
   const withPreview = (workers: AdminKioskWorkerRow[], bulk: KioskBulkPinsPreview): TimekeepingKiosksWorkspace => ({ ...workspace(workers), bulk_pins: bulk });
-  const assignAll = (result: { pins: Array<Record<string, string>>; assigned_count: number; skipped_for_limit_count?: number }) =>
+  const assignAll = (result: { pins: Array<Record<string, string>>; assigned_count: number; skipped_for_limit_count?: number; skipped_for_unsealed_payroll_count?: number }) =>
     ({ assignAllWorkerPins: vi.fn().mockResolvedValue(result) } as unknown as KioskWorkersApi);
 
   it('counts the server\'s plan, not every active worker the list can see', () => {
@@ -223,6 +223,31 @@ describe('KioskWorkersPanel bulk PINs match the server', () => {
     await waitFor(() => expect(notify).toHaveBeenCalled());
     expect(showSlips).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith('info', expect.stringMatching(/^No PINs were given\. 3 workers still need a PIN, but PIN only is full at 100 workers\./));
+  });
+
+  it('reports workers new to time tracking who were skipped because of earlier payroll, after the PINs it gave', async () => {
+    const api = assignAll({ pins: [{ employee_id: '21', full_name: 'Ana Cruz', worker_code: '1001', credential_id: '1', pin: '482913' }], assigned_count: 1, skipped_for_unsealed_payroll_count: 1 });
+    const notify = vi.fn();
+    const showSlips = vi.fn();
+    renderPanel(withPreview([worker('21', 'Ana Cruz', null), worker('22', 'Ben Santos', null)], preview({ create_count: 2 })), { api, notify, showSlips });
+    fireEvent.click(screen.getByRole('button', { name: /Give PINs to workers who need one/ }));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(showSlips).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('success', 'Gave new PINs to 1 worker. Hand out the slips. 1 worker is new to time tracking and didn’t get a PIN: ' +
+      'this company has earlier payroll that time tracking can’t start with yet. Cornerstone staff can see the pay runs involved under Modules, Phone clock.');
+  });
+
+  it('says no PINs were given when every worker is new to time tracking and skipped because of earlier payroll', async () => {
+    const api = assignAll({ pins: [], assigned_count: 0, skipped_for_unsealed_payroll_count: 2 });
+    const notify = vi.fn();
+    const showSlips = vi.fn();
+    renderPanel(withPreview([worker('21', 'Ana Cruz', null), worker('22', 'Ben Santos', null)], preview({ create_count: 2 })), { api, notify, showSlips });
+    fireEvent.click(screen.getByRole('button', { name: /Give PINs to workers who need one/ }));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(showSlips).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('info', 'No PINs were given. 2 workers are new to time tracking and didn’t get a PIN: ' +
+      'this company has earlier payroll that time tracking can’t start with yet. Cornerstone staff can see the pay runs involved under Modules, Phone clock.');
+    expect(notify).not.toHaveBeenCalledWith('info', 'Every worker with a time clock sign-in already has a PIN.');
   });
 
   it('promises the slips the server will print, not the number of active credentials', () => {
