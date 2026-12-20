@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2288,6 +2288,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_130000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["company_id", "employee_id", "id"], name: "idx_emergency_contacts_employee"
+  end
+
+  create_table "employee_form_searches", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "form_kind", null: false
+    t.string "outcome", default: "not_found", null: false
+    t.text "reason", null: false
+    t.bigint "recorded_by_id", null: false
+    t.boolean "recorded_by_staff", default: false, null: false
+    t.datetime "recorded_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "employee_id", "form_kind", "recorded_at"], name: "idx_employee_form_searches_employee"
+    t.index ["id", "company_id"], name: "idx_employee_form_searches_tenant_key", unique: true
+    t.index ["recorded_by_id"], name: "idx_employee_form_searches_recorded_by"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "employee_form_searches_reason_check"
+    t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying]::text[])", name: "employee_form_searches_kind_check"
+    t.check_constraint "outcome::text = 'not_found'::text", name: "employee_form_searches_outcome_check"
   end
 
   create_table "employee_hr_task_events", force: :cascade do |t|
@@ -5317,6 +5335,39 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_130000) do
     t.check_constraint "tax_quarter IS NULL OR tax_quarter >= 1 AND tax_quarter <= 4", name: "non_employee_checks_tax_quarter_check"
   end
 
+  create_table "onboarding_form_batches", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "form_kind", default: "w4", null: false
+    t.string "request_key", null: false
+    t.string "status", default: "running", null: false
+    t.bigint "started_by_id", null: false
+    t.boolean "started_by_staff", default: false, null: false
+    t.integer "selected_count", null: false
+    t.integer "excluded_count", default: 0, null: false
+    t.jsonb "exclusions", default: [], null: false
+    t.datetime "started_at", null: false
+    t.datetime "finished_at"
+    t.datetime "cancelled_at"
+    t.bigint "cancelled_by_id"
+    t.string "request_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cancelled_by_id"], name: "idx_onboarding_form_batches_cancelled_by", where: "(cancelled_by_id IS NOT NULL)"
+    t.index ["company_id", "request_key"], name: "idx_onboarding_form_batches_request_key", unique: true
+    t.index ["company_id", "started_at"], name: "idx_onboarding_form_batches_company_started"
+    t.index ["company_id"], name: "idx_onboarding_form_batches_one_running", unique: true, where: "((status)::text = 'running'::text)"
+    t.index ["id", "company_id"], name: "idx_onboarding_form_batches_tenant_key", unique: true
+    t.index ["started_by_id"], name: "idx_onboarding_form_batches_started_by"
+    t.check_constraint "(status::text = 'cancelled'::text) = (cancelled_at IS NOT NULL)", name: "onboarding_form_batches_cancelled_check"
+    t.check_constraint "(status::text = 'running'::text) = (finished_at IS NULL)", name: "onboarding_form_batches_finished_check"
+    t.check_constraint "char_length(request_key::text) >= 16 AND char_length(request_key::text) <= 64", name: "onboarding_form_batches_key_check"
+    t.check_constraint "excluded_count >= 0", name: "onboarding_form_batches_excluded_check"
+    t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying]::text[])", name: "onboarding_form_batches_kind_check"
+    t.check_constraint "jsonb_typeof(exclusions) = 'array'::text", name: "onboarding_form_batches_exclusions_check"
+    t.check_constraint "selected_count >= 1 AND selected_count <= 50", name: "onboarding_form_batches_size_check"
+    t.check_constraint "status::text = ANY (ARRAY['running'::character varying, 'finished'::character varying, 'cancelled'::character varying]::text[])", name: "onboarding_form_batches_status_check"
+  end
+
   create_table "onboarding_form_requests", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
@@ -5356,6 +5407,49 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_130000) do
     t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying]::text[])", name: "onboarding_form_requests_kind_check"
     t.check_constraint "reminder_count >= 0", name: "onboarding_form_requests_reminder_count_check"
     t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'closed'::character varying, 'cancelled'::character varying, 'superseded'::character varying]::text[])", name: "onboarding_form_requests_status_check"
+  end
+
+  create_table "onboarding_form_sends", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "onboarding_form_batch_id"
+    t.string "form_kind", default: "w4", null: false
+    t.string "channel"
+    t.string "wording", null: false
+    t.string "status", default: "queued", null: false
+    t.string "email_status"
+    t.text "message"
+    t.string "reason_code"
+    t.text "staff_message"
+    t.bigint "employee_account_link_id"
+    t.bigint "sent_by_id", null: false
+    t.datetime "sent_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "employee_id", "form_kind", "created_at"], name: "idx_onboarding_form_sends_employee"
+    t.index ["employee_account_link_id"], name: "idx_onboarding_form_sends_link", where: "(employee_account_link_id IS NOT NULL)"
+    t.index ["id", "company_id"], name: "idx_onboarding_form_sends_tenant_key", unique: true
+    t.index ["onboarding_form_batch_id", "employee_id"], name: "idx_onboarding_form_sends_batch_person", unique: true, where: "(onboarding_form_batch_id IS NOT NULL)"
+    t.index ["sent_by_id"], name: "idx_onboarding_form_sends_sent_by"
+    t.check_constraint "(status::text = ANY (ARRAY['sent'::character varying, 'revoked'::character varying, 'revoke_failed'::character varying]::text[])) = (sent_at IS NOT NULL)", name: "onboarding_form_sends_sent_at_check"
+    t.check_constraint "channel IS NULL OR (channel::text = ANY (ARRAY['invite'::character varying, 'resend'::character varying, 'app_request'::character varying]::text[]))", name: "onboarding_form_sends_channel_check"
+    t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying]::text[])", name: "onboarding_form_sends_kind_check"
+    t.check_constraint "message IS NULL OR char_length(message) <= 500", name: "onboarding_form_sends_message_check"
+    t.check_constraint "reason_code IS NULL OR reason_code::text ~ '^[a-z_]{1,50}$'::text", name: "onboarding_form_sends_reason_code_check"
+    t.check_constraint "staff_message IS NULL OR char_length(staff_message) <= 500", name: "onboarding_form_sends_staff_message_check"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sent'::character varying, 'failed'::character varying, 'skipped'::character varying, 'cancelled'::character varying, 'revoked'::character varying, 'revoke_failed'::character varying]::text[])", name: "onboarding_form_sends_status_check"
+    t.check_constraint "wording::text = ANY (ARRAY['please_complete'::character varying, 'optional_update'::character varying, 'redo_requested'::character varying, 'exempt_renewal'::character varying, 'w9_required'::character varying]::text[])", name: "onboarding_form_sends_wording_check"
+  end
+
+  create_table "onboarding_form_settings", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.datetime "redo_all_since"
+    t.bigint "updated_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id"], name: "idx_onboarding_form_settings_company", unique: true
+    t.index ["id", "company_id"], name: "idx_onboarding_form_settings_tenant_key", unique: true
+    t.index ["updated_by_id"], name: "idx_onboarding_form_settings_updated_by", where: "(updated_by_id IS NOT NULL)"
   end
 
   create_table "operational_queue_probes", force: :cascade do |t|
@@ -12236,6 +12330,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_130000) do
   add_foreign_key "employee_email_change_notices", "employees", on_delete: :restrict
   add_foreign_key "employee_emergency_contacts", "companies"
   add_foreign_key "employee_emergency_contacts", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_emergency_contacts_employee", on_delete: :cascade
+  add_foreign_key "employee_form_searches", "companies", on_delete: :restrict
+  add_foreign_key "employee_form_searches", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_employee_form_searches_employee", on_delete: :restrict
+  add_foreign_key "employee_form_searches", "users", column: "recorded_by_id", on_delete: :restrict
   add_foreign_key "employee_hr_task_events", "companies", on_delete: :restrict
   add_foreign_key "employee_hr_task_events", "employee_hr_tasks", column: ["employee_hr_task_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_employee_hr_task_events_task", on_delete: :restrict
   add_foreign_key "employee_hr_task_events", "users", column: "actor_id", on_delete: :restrict
@@ -12644,6 +12741,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_130000) do
   add_foreign_key "non_employee_checks", "pay_periods"
   add_foreign_key "non_employee_checks", "users", column: "created_by_id"
   add_foreign_key "non_employee_checks", "users", column: "paid_by_id", on_delete: :restrict
+  add_foreign_key "onboarding_form_batches", "companies", on_delete: :restrict
+  add_foreign_key "onboarding_form_batches", "users", column: "cancelled_by_id", on_delete: :restrict
+  add_foreign_key "onboarding_form_batches", "users", column: "started_by_id", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "companies", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_onboarding_form_requests_app_link", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "employee_w9_invites", column: ["employee_w9_invite_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_onboarding_form_requests_w9_invite", on_delete: :restrict
@@ -12651,6 +12751,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_130000) do
   add_foreign_key "onboarding_form_requests", "onboarding_form_requests", column: ["superseded_by_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_requests_superseded_by", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "users", column: "closed_by_id", on_delete: :restrict
   add_foreign_key "onboarding_form_requests", "users", column: "requested_by_id", on_delete: :restrict
+  add_foreign_key "onboarding_form_sends", "companies", on_delete: :restrict
+  add_foreign_key "onboarding_form_sends", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_onboarding_form_sends_link", on_delete: :restrict
+  add_foreign_key "onboarding_form_sends", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_sends_employee", on_delete: :restrict
+  add_foreign_key "onboarding_form_sends", "onboarding_form_batches", column: ["onboarding_form_batch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_sends_batch", on_delete: :restrict
+  add_foreign_key "onboarding_form_sends", "users", column: "sent_by_id", on_delete: :restrict
+  add_foreign_key "onboarding_form_settings", "companies", on_delete: :restrict
+  add_foreign_key "onboarding_form_settings", "users", column: "updated_by_id", on_delete: :restrict
   add_foreign_key "organization_compliance_clearances", "organizations", on_delete: :restrict
   add_foreign_key "organization_compliance_clearances", "users", column: "granted_by_id", on_delete: :restrict
   add_foreign_key "organization_compliance_clearances", "users", column: "revoked_by_id", on_delete: :restrict

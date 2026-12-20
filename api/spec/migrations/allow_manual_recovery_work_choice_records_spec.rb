@@ -96,6 +96,6 @@ RSpec.describe AllowManualRecoveryWorkChoiceRecords, type: :migration do
   end
 
   it "adds no table, so the RLS table count is unchanged" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(323)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(327)
   end
 end
