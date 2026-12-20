@@ -2,7 +2,7 @@
 
 # Forms tracker MVP-1 (onboarding spec v6 §3, §4, §7; owner decision Dec 20).
 # Additive only: four new, empty company-scoped tables under the standard
-# company RLS policy (EXPECT_RLS 322 -> 326).
+# company RLS policy (EXPECT_RLS 323 -> 327).
 #
 # - onboarding_form_settings: the per-company "ask everyone for a new form"
 #   choice. Off unless someone turns it on. It preselects every worker for a
