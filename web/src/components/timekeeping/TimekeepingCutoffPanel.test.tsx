@@ -204,7 +204,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     base.cutoff = { ...base.cutoff!, history: [item, item] };
     render(<TimekeepingCutoffPanel cutoffApi={apiWith(base)} />);
     expect((await screen.findAllByText('Move cutoff: Fri, Dec 18, 9:00 AM, changed Wed, Dec 16, 10:00 AM.')).length).toBe(2);
-    expect(screen.queryByText(/an admin|undefined/)).toBeNull();
+    expect(screen.queryByText(/someone|an admin|undefined/)).toBeNull();
   });
 
   it('refreshes after a 409 acknowledgment and never updates after unmount', async () => {
