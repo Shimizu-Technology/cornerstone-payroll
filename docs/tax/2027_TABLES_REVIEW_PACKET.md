@@ -3,7 +3,7 @@
 **To:** Dafne Shimizu, CPA  
 **From:** Shimizu Technology (Cornerstone Payroll)  
 **Date:** December 16, 2026 (ChST)  
-**Status:** **FINAL IRS TABLES. AWAITING YOUR SIGN-OFF. NOT VERIFIED. NOT LIVE.**
+**Status:** **FINAL IRS TABLES. AWAITING YOUR CONFIRMATION (BEFORE THE FIRST 2027 PAYDAY). NOT VERIFIED. NOT LIVE.**
 
 ---
 
@@ -235,7 +235,10 @@ The manifest's revision text is `IRS Publication 15-T (For use in 2027), Dec 2, 
 
 ### What happens next
 
-1. **Benjo's check (runbook Steps 3–4):** Benjo checks the 48 rows and the 30-case formula sheet against his own copy of the final PDF, and initials both.
-2. **Stage as a draft (Step 5):** We import the final manifest into production as a **draft**. 2027 payroll stays blocked. We record the `review_digest` and send it to you.
-3. **Your sign-off (Step 6):** You confirm the items under "What we are asking you to confirm" and the digest, in writing.
-4. **Activation (Steps 7–9, PR #941):** We merge and deploy the supported-year switch, mark 2027 verified with your signed note, and rehearse each client in a Test Workspace before its first live 2027 payroll.
+The order changed on December 20, 2026. An independent model review of the tables replaces Benjo's check and your sign-off as the gate before PR #941 merges. Merging still does not turn on 2027 payroll: 2027 stays blocked until an administrator marks the 2027 tables verified with your signed note.
+
+1. **Independent review (before merge):** A second model family audits the 48 rows and the 30-case formula sheet against the final PDF. PR #941 merges only after it passes and the required checks are green.
+2. **Merge and deploy PR #941 (runbook Step 7):** The supported-year switch ships. 2027 payroll stays blocked.
+3. **Stage as a draft (Step 5):** We import the final manifest into production as a **draft**. We record the `review_digest` and send it to you.
+4. **Your confirmation (Step 6), before the first 2027 payday:** You confirm the items under "What we are asking you to confirm" and the digest, in writing. Benjo's row and formula check is still welcome and goes with it, but no longer blocks the merge.
+5. **Activation (Steps 8–9):** An administrator compares the on-screen digest with the one you signed, pastes your signed note, and marks 2027 verified. Each client is then rehearsed in a Test Workspace before its first live 2027 payroll.
