@@ -359,6 +359,7 @@ code - api/app/services/time_tracking/source_earnings_conservation.rb
 code - api/app/services/timekeeping/assignments.rb
 code - api/app/services/timekeeping/attendance.rb
 code - api/app/services/timekeeping/clock_rules.rb
+code - api/app/services/timekeeping/go_live_guard.rb
 code - api/app/services/timekeeping/kiosk.rb
 code - api/app/services/timekeeping/kiosk_lockout.rb
 code - api/app/services/timekeeping/kiosk_lookup_key.rb
