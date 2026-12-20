@@ -64,19 +64,23 @@ export function ContractorW9Section({
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  // Sending, uploading and Engage each reload. Only the newest load may write,
+  // so a slow earlier answer can't put back what has changed since.
+  const latestLoadRef = useRef(0);
   const load = useCallback((signal?: AbortSignal) => {
+    const requestId = ++latestLoadRef.current;
+    const stale = () => signal?.aborted || requestId !== latestLoadRef.current;
     setLoading(true);
     setLoadError('');
     return contractorW9Api.get(companyId, employeeId, audience, signal)
       .then(({ data }) => {
-        if (signal?.aborted) return;
-        setOverview(data);
+        if (!stale()) setOverview(data);
       })
       .catch((err: unknown) => {
-        if (!signal?.aborted) setLoadError(msg(err));
+        if (!stale()) setLoadError(msg(err));
       })
       .finally(() => {
-        if (!signal?.aborted) setLoading(false);
+        if (!stale()) setLoading(false);
       });
   }, [companyId, employeeId, audience]);
 
