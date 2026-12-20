@@ -68,7 +68,7 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
       <p className="text-sm font-semibold text-neutral-900">{cutoffNoticeTitle(notice)}</p>
       {showWaiting && <p className="mt-1 text-sm font-medium text-neutral-900">{waitingForApprovalText(waiting)}</p>}
       {/* The waiting shifts can be in an earlier pay period than the notice: say which. */}
-      {showWaiting && waiting.period.startDate !== notice.period.startDate && (
+      {showWaiting && (waiting.period.startDate !== notice.period.startDate || waiting.period.endDate !== notice.period.endDate) && (
         <p className="mt-1 text-sm text-neutral-700">{waitingForApprovalDetail(waiting)}</p>
       )}
       <p className="mt-1 text-sm text-neutral-700">

@@ -203,11 +203,14 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
     expect(screen.getByRole('button', { name: 'Got it' })).toBeTruthy();
   });
 
-  it('says which pay period the waiting shifts are in when it is not the one in the notice', async () => {
-    const earlier = waiting({ count: 1, cutoffPassed: true, period: { startDate: '2026-11-16', endDate: '2026-11-30' } });
+  it.each([
+    ['2026-11-16', '2026-11-30', 'Nov 16–30'],
+    ['2026-12-01', '2026-12-07', 'Dec 1–7'],
+  ])('says which pay period the waiting shifts are in when it is not the one in the notice (%s to %s)', async (startDate, endDate, label) => {
+    const earlier = waiting({ count: 1, cutoffPassed: true, period: { startDate, endDate } });
     setSession({ cutoffNotice: vi.fn().mockResolvedValue(state({}, earlier)), acknowledgeCutoffNotice: vi.fn() });
     render(<PhoneCutoffNoticeBlock available />);
     await settle();
-    expect(screen.getByText('Time cutoff for Nov 16–30 has passed. Your manager can still review them.')).toBeTruthy();
+    expect(screen.getByText(`Time cutoff for ${label} has passed. Your manager can still review them.`)).toBeTruthy();
   });
 });

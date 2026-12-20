@@ -423,6 +423,58 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       travel_to(guam.local(2026, 12, 20, 18)) { expect(waiting).to be_nil }
     end
 
+    it "never counts archived payroll history or committed runs, and is nil when nothing else is open" do
+      group = review_group_with(supervisor)
+      completed_shift!(employee, group, work_date: Date.new(2026, 11, 20))
+      completed_shift!(employee, group)
+      archived = scoped { create(:pay_period, company: company, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30), pay_date: Date.new(2026, 12, 5)) }
+      travel_to(guam.local(2026, 12, 6, 9)) { expect(waiting).to include(period: include(start_date: "2026-11-16")) }
+
+      scoped do
+        batch = create(:historical_import_batch, company: company)
+        archived.update_columns(status: "retired_history", retired_to_historical_import_batch_id: batch.id)
+      end
+      travel_to(guam.local(2026, 12, 16, 9)) { expect(waiting).to include(count: 1, period: include(start_date: "2026-12-01")) }
+
+      scoped { pay_period.update_columns(status: "committed") }
+      # Shortly after payday and long after: neither selector brings a closed run back.
+      [ guam.local(2026, 12, 6, 9), guam.local(2026, 12, 16, 9), guam.local(2027, 1, 20, 9) ].each do |time|
+        travel_to(time) do
+          expect(waiting).to be_nil
+          expect(active).to be_nil
+          expect(scoped { Timekeeping::Cutoff.open_periods(company) }).to all(be_empty)
+        end
+      end
+    end
+
+    it "finds an old overdue period behind more than six newer ones with nothing waiting" do
+      group = review_group_with(supervisor)
+      completed_shift!(employee, group)
+      scoped do
+        8.times do |index|
+          start = Date.new(2026, 12, 16) + (index * 7)
+          create(:pay_period, company: company, start_date: start, end_date: start + 6, pay_date: start + 11)
+        end
+      end
+      approve!(completed_shift!(employee, group, work_date: Date.new(2026, 12, 18)), group)
+      travel_to(guam.local(2027, 3, 15, 9)) do
+        expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+        expect(waiting(other_employee)).to include(count: 0)
+      end
+    end
+
+    it "reads the pay schedules of open periods in one query" do
+      scoped do
+        schedule = CompanyPaySchedule.find_by!(company_id: company.id)
+        create(:pay_period, company: company, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
+        PayPeriod.where(company_id: company.id).update_all(company_pay_schedule_id: schedule.id)
+      end
+      queries = 0
+      count = ->(*, payload) { queries += 1 if payload[:sql].match?(/FROM "company_pay_schedules"/) }
+      ActiveSupport::Notifications.subscribed(count, "sql.active_record") { expect(waiting).to include(count: 0) }
+      expect(queries).to eq(1)
+    end
+
     it "counts the first open period with shifts waiting, so an approved one never hides a later one" do
       group = review_group_with(supervisor)
       first = completed_shift!(employee, group)

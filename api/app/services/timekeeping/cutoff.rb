@@ -21,6 +21,8 @@ module Timekeeping
     NOTICE_RETENTION = 3.days
     STAGE_WINDOWS = { "4h" => 4.hours, "24h" => 24.hours, "48h" => 48.hours }.freeze
     CANDIDATE_LIMIT = 6
+    # Runs whose time can no longer change: paid, or archived payroll history.
+    CLOSED_STATUSES = %w[committed retired_history].freeze
     NOTICE_ID_FORMAT = /\A([1-9]\d{0,18})\.(\d{1,9})\.(\d{1,12})\z/
 
     class Error < StandardError
@@ -170,27 +172,25 @@ module Timekeeping
       )
     end
 
-    # Regular, uncommitted runs whose cutoff hasn't been passed for longer
+    # Regular, open runs (CLOSED_STATUSES left out) whose cutoff hasn't been passed for longer
     # than the notice retention. The earliest one is the active cutoff.
     def candidate_periods(company, now:)
       floor = PayrollBusinessClock.date_for(now) - (NOTICE_RETENTION.in_days.ceil + 1)
       PayPeriod.where(company_id: company.id).portal_submission_runs
-        .where.not(status: "committed").where.not(pay_date: nil).where(pay_date: floor..)
-        .order(:end_date, :id).limit(CANDIDATE_LIMIT).to_a
+        .where.not(status: CLOSED_STATUSES).where.not(pay_date: nil).where(pay_date: floor..)
+        .includes(:company_pay_schedule).order(:end_date, :id).limit(CANDIDATE_LIMIT).to_a
     end
 
-    # Every open regular period with a cutoff, earliest first, however long
-    # ago that cutoff passed: an uncommitted period past candidate_periods'
-    # payday floor still counts, newest first, after the current ones. For
-    # work still waiting, not for notices.
-    def open_resolved(company, now: Time.current)
+    # Every open regular period, however long ago its cutoff passed: the
+    # current ones earliest first, then those past candidate_periods' payday
+    # floor, newest first. For work still waiting, not for notices.
+    def open_periods(company, now: Time.current)
       current = candidate_periods(company, now: now)
       overdue = PayPeriod.where(company_id: company.id).portal_submission_runs
-        .where.not(status: "committed").where.not(pay_date: nil).where.not(id: current.map(&:id))
-        .where(pay_date: ..PayrollBusinessClock.date_for(now)).order(end_date: :desc, id: :desc).limit(CANDIDATE_LIMIT).to_a
-      periods = current + overdue
-      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
-      periods.filter_map { |period| resolve(period, row: rows[period.id]) }
+        .where.not(status: CLOSED_STATUSES).where.not(pay_date: nil).where.not(id: current.map(&:id))
+        .where(pay_date: ..PayrollBusinessClock.date_for(now))
+        .includes(:company_pay_schedule).order(end_date: :desc, id: :desc).to_a
+      [ current, overdue ]
     end
 
     def active(company, now: Time.current)
@@ -275,10 +275,16 @@ module Timekeeping
     def worker_waiting_for_approval(company:, employee:, now: Time.current)
       return unless employee && enabled?(company)
 
+      current, overdue = open_periods(company, now: now)
+      # Only overdue periods this worker has finished shifts in are counted, so a long backlog stays cheap to read.
+      worked = CutoffPendingApprovals.periods_worked(overdue, employee: employee)
+      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: (current + overdue).map(&:id)).index_by(&:pay_period_id)
+      resolved_for = Hash.new { |cache, period| cache[period] = resolve(period, row: rows[period.id]) }
       count = 0
-      open = open_resolved(company, now: now)
-      resolved = open.find { |candidate| (count = CutoffPendingApprovals.count_for_employee(candidate.pay_period, employee: employee, now: now)).positive? }
-      resolved ||= open.find { |candidate| candidate.cutoff_at > now - NOTICE_RETENTION } || open.first
+      resolved = (current + worked).lazy.filter_map { |period| resolved_for[period] }
+        .find { |candidate| (count = CutoffPendingApprovals.count_for_employee(candidate.pay_period, employee: employee, now: now)).positive? }
+      resolved ||= current.lazy.filter_map { |period| resolved_for[period] }.find { |candidate| candidate.cutoff_at > now - NOTICE_RETENTION }
+      resolved ||= (current + overdue).lazy.filter_map { |period| resolved_for[period] }.first
       return unless resolved
 
       {

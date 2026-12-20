@@ -37,6 +37,9 @@ module Timekeeping
         LIMIT 1
       ) latest_corr ON TRUE
     SQL
+    EFFECTIVE_FIRST_DATE = "COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
+    EFFECTIVE_LAST_DATE = "COALESCE(latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
+                          "latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
 
     # Every completed shift in the period that still needs approval. The period
     # is read by effective (corrected) work date and a decision counts only
@@ -68,6 +71,18 @@ module Timekeeping
       needing_approval(pay_period, period_shifts(pay_period).where(clock_subject_id: subject_ids).to_a, now: now).size
     end
 
+    # The given periods (of one company) that hold any of this worker's
+    # finished shifts, by effective work date as period_shifts reads it. One query.
+    def periods_worked(periods, employee:)
+      return [] if periods.empty?
+
+      company_id = employee.company_id
+      subject_ids = TimekeepingClockSubject.where(company_id: company_id, employee_id: employee.id).select(:id)
+      worked = TimekeepingShift.where(company_id: company_id, status: "completed", clock_subject_id: subject_ids)
+        .joins(LATEST_CORRECTION_JOIN).pluck(Arel.sql(EFFECTIVE_FIRST_DATE), Arel.sql(EFFECTIVE_LAST_DATE))
+      periods.select { |period| worked.any? { |first, last| last >= period.start_date && first <= period.end_date } }
+    end
+
     def needing_approval(pay_period, shifts, now:)
       return [] if shifts.empty?
 
@@ -79,9 +94,8 @@ module Timekeeping
     def period_shifts(pay_period)
       TimekeepingShift.where(company_id: pay_period.company_id, status: "completed")
         .joins(LATEST_CORRECTION_JOIN)
-        .where("COALESCE(latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
-               "latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) >= ?", pay_period.start_date)
-        .where("COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) <= ?", pay_period.end_date)
+        .where("#{EFFECTIVE_LAST_DATE} >= ?", pay_period.start_date)
+        .where("#{EFFECTIVE_FIRST_DATE} <= ?", pay_period.end_date)
         .order(:id)
     end
 
