@@ -19,7 +19,7 @@
 # send (a delivery attempt) to its request once both are on main. form_kind
 # already allows 'w9' on batches and sends, and wording 'w9_required', so W-9
 # sending in MVP-2 needs no constraint change. This migration sorts after
-# #1448's (20261219200000).
+# #1448's (20261220130000) and main's 20261220120000.
 class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
   SETTINGS = :onboarding_form_settings
   BATCHES = :onboarding_form_batches

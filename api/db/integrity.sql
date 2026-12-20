@@ -3466,7 +3466,7 @@ BEFORE TRUNCATE ON employee_legal_texts
 FOR EACH STATEMENT
 EXECUTE FUNCTION prevent_published_employee_legal_text_mutation();
 
--- 20261220120000_create_onboarding_form_tracker.rb
+-- 20261220140000_create_onboarding_form_tracker.rb
 CREATE OR REPLACE FUNCTION prevent_employee_form_search_mutation()
 RETURNS trigger AS $$
 BEGIN
