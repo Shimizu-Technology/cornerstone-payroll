@@ -41,7 +41,7 @@ export interface OnboardingFormRequestRow {
   employee_w9_invite_id: number | null;
 }
 
-/** Present on the contractor W-9 overview only while the gate is on. */
+/** On the contractor W-9 overview only while the gate is on, and on its own route for when digital W-9 is off. */
 export interface ContractorOnboardingState {
   permissions: OnboardingPermissions;
   w9_intake: { pending: true; closed_at: string | null; w9_applied: boolean } | null;
@@ -95,6 +95,8 @@ export const onboardingApi = {
     api.get<{ data: OnboardingPermissions }>(`${root(audience)}/onboarding_permissions`, undefined, { companyId, signal }),
   addContractor: (companyId: number, audience: OnboardingAudience, input: NewContractorInput) =>
     api.post<{ data: W9IntakeContractor }>(`${root(audience)}/w9_intake_contractors`, input, { companyId }),
+  state: (companyId: number, audience: OnboardingAudience, employeeId: number, signal?: AbortSignal) =>
+    api.get<{ data: ContractorOnboardingState }>(`${root(audience)}/employees/${employeeId}/w9_intake`, undefined, { companyId, signal }),
   engage: (companyId: number, audience: OnboardingAudience, employeeId: number, input: EngageInput) =>
     api.post<{ data: W9IntakeContractor & { w9_applied: boolean } }>(
       `${root(audience)}/employees/${employeeId}/w9_intake/engage`, input, { companyId },

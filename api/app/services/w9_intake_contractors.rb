@@ -67,6 +67,29 @@ module W9IntakeContractors
     )
   end
 
+  # What the contractor's page shows about onboarding (spec v5 §3.1, §8.2,
+  # §8.4). It doesn't need digital W-9: Engage works without it.
+  def onboarding_state(employee, actor:)
+    company = employee.company
+    worker = { company_id: company.id, employee_id: employee.id }
+    open_request = OnboardingFormRequest.open_requests.w9.where(worker).order(:id).last
+    quarantined_at = EmployeeW9ReviewRequest.quarantined.where(worker).maximum(:quarantined_at)
+    {
+      permissions: OnboardingFormAccess.permissions(actor, company),
+      w9_intake: employee.w9_intake_pending? ? {
+        pending: true, closed_at: employee.w9_intake_closed_at&.utc&.iso8601, w9_applied: applied_w9?(employee)
+      } : nil,
+      open_request: open_request && OnboardingFormRequests.serialize(open_request),
+      quarantined_at: quarantined_at&.utc&.iso8601
+    }
+  end
+
+  # Applied, with a taxpayer ID on the profile. "Applied For" has no TIN yet.
+  def applied_w9?(employee)
+    EmployeeW9ReviewRequest.where(company_id: employee.company_id, employee_id: employee.id, status: "applied").exists? &&
+      employee.form_1099_tin.present?
+  end
+
   def serialize(employee)
     {
       id: employee.id,

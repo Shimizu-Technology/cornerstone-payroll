@@ -57,7 +57,7 @@ module W9IntakeContractors
         raise Conflict.new(W9IntakeContractors::CLOSED, code: "w9_intake_closed") if employee.w9_intake_closed_at
         refuse_own_record!(employee, actor)
 
-        w9_applied = applied_w9?(employee)
+        w9_applied = W9IntakeContractors.applied_w9?(employee)
         tin_override = !w9_applied
         if tin_override && (input[:tin].nil? || input[:override_reason].blank?)
           raise Error.new("No applied W-9 is on file. Enter the contractor's taxpayer ID and a reason to engage without one.",
@@ -160,12 +160,6 @@ module W9IntakeContractors
       rate.negative? ? nil : rate.round(2)
     rescue ArgumentError
       nil
-    end
-
-    # Applied, with a taxpayer ID on the profile. "Applied For" has no TIN yet.
-    def applied_w9?(employee)
-      EmployeeW9ReviewRequest.where(company_id: employee.company_id, employee_id: employee.id, status: "applied").exists? &&
-        employee.form_1099_tin.present?
     end
 
     # The digits alone can't say whether they are an SSN or an EIN, so the

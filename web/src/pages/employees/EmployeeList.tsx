@@ -199,16 +199,15 @@ export function EmployeeList() {
     }
   }, [companyId, intakeStatus, configurationReviewStatus, departmentId, employmentType, isClient, listStatus, needsAttention, page, search, setError, sortBy, sortDirection, w9Intake]);
 
-  const w9DigitalOn = activeCompany?.id === companyId && activeCompany?.w9_digital_enabled === true;
+  // Not tied to digital W-9: Engage also works from a paper W-9 or a typed taxpayer ID.
   useEffect(() => {
-    if (!w9DigitalOn) return;
     const controller = new AbortController();
     void loadOnboardingPermissions(companyId, isClient ? 'client' : 'staff', controller.signal).then((permissions) => {
       if (!controller.signal.aborted) setOnboarding({ companyId, permissions });
     });
     return () => controller.abort();
-  }, [companyId, isClient, w9DigitalOn]);
-  const onboardingPermissions = w9DigitalOn && onboarding?.companyId === companyId ? onboarding.permissions : null;
+  }, [companyId, isClient]);
+  const onboardingPermissions = onboarding?.companyId === companyId ? onboarding.permissions : null;
 
   const fetchDepartments = useCallback(async (): Promise<void> => {
     const requestedCompanyId = companyId;

@@ -54,6 +54,14 @@ module W9IntakeActions
     render json: { data: OnboardingFormAccess.permissions(current_user, current_company) }
   end
 
+  # The contractor's onboarding state on its own, for when digital W-9 is off
+  # and the W-9 overview that carries it answers 404.
+  def show
+    employee = intake_employee
+    skip_default_audit_log!
+    render json: { data: W9IntakeContractors.onboarding_state(employee, actor: current_user) }
+  end
+
   def create
     result = W9IntakeContractors::Create.call!(company: current_company, actor: current_user,
       attrs: params.permit(:first_name, :middle_name, :last_name, :business_name, :contractor_type, :email).to_h) do

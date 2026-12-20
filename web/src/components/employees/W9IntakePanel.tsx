@@ -21,6 +21,8 @@ interface W9IntakePanelProps {
   audience: OnboardingAudience;
   onboarding: ContractorOnboardingState;
   readOnly?: boolean;
+  /** False while the company's digital W-9 is off, so nothing points at sending one. */
+  canSendW9?: boolean;
   /** Reload the W-9 overview and the page after a change. */
   onChanged: () => void | Promise<void>;
 }
@@ -34,7 +36,7 @@ const today = () => new Date().toISOString().slice(0, 10);
  * §8.4): the open W-9 request, the "reached the wrong person" notice, and,
  * for a pre-engagement contractor, Engage and Close intake.
  */
-export function W9IntakePanel({ companyId, employeeId, audience, onboarding, readOnly = false, onChanged }: W9IntakePanelProps) {
+export function W9IntakePanel({ companyId, employeeId, audience, onboarding, readOnly = false, canSendW9 = true, onChanged }: W9IntakePanelProps) {
   const { permissions, w9_intake: intake, open_request: openRequest, quarantined_at: quarantinedAt } = onboarding;
   const [busy, setBusy] = useState<'cancel' | 'close' | null>(null);
   const [error, setError] = useState('');
@@ -88,7 +90,7 @@ export function W9IntakePanel({ companyId, employeeId, audience, onboarding, rea
       {quarantinedAt && (
         <Alert tone="warning" data-testid="w9-quarantined-notice">
           <span className="font-medium">Reached the wrong person</span> · {formatDate(quarantinedAt)}. The signed form is closed.
-          Fix the address in the contractor&apos;s profile, then resend the W-9 below.
+          Fix the address in the contractor&apos;s profile{canSendW9 ? ', then resend the W-9 below' : ''}.
         </Alert>
       )}
 

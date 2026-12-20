@@ -505,6 +505,7 @@ Rails.application.routes.draw do
         # and W-9 requests. 404 while the company's hr.form_requests gate is off.
         resources :w9_intake_contractors, only: :create
         get "onboarding_permissions", to: "w9_intake_contractors#permissions"
+        get "employees/:employee_id/w9_intake", to: "w9_intake_contractors#show"
         post "employees/:employee_id/w9_intake/engage", to: "w9_intake_contractors#engage"
         post "employees/:employee_id/w9_intake/close", to: "w9_intake_contractors#close"
         post "employees/:employee_id/request_w9_first", to: "w9_intake_contractors#request_w9_first"
@@ -1126,6 +1127,7 @@ Rails.application.routes.draw do
         # and W-9 requests. 404 while the company's hr.form_requests gate is off.
         resources :w9_intake_contractors, only: :create
         get "onboarding_permissions", to: "w9_intake_contractors#permissions"
+        get "employees/:employee_id/w9_intake", to: "w9_intake_contractors#show"
         post "employees/:employee_id/w9_intake/engage", to: "w9_intake_contractors#engage"
         post "employees/:employee_id/w9_intake/close", to: "w9_intake_contractors#close"
         post "employees/:employee_id/request_w9_first", to: "w9_intake_contractors#request_w9_first"

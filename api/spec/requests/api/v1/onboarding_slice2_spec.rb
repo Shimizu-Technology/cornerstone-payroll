@@ -58,6 +58,8 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       expect(response).to have_http_status(:not_found)
       get "/api/v1/client/onboarding_permissions", headers: headers(manager)
       expect(response).to have_http_status(:not_found)
+      get "/api/v1/client/employees/#{create(:employee, company: company).id}/w9_intake", headers: headers(manager)
+      expect(response).to have_http_status(:not_found)
 
       contractor = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
         email: "casey@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
@@ -162,6 +164,39 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       expect(response).to have_http_status(:forbidden)
       get "/api/v1/client/onboarding_permissions", headers: headers(manager)
       expect(response.parsed_body.dig("data", "engage")).to be(false)
+    end
+
+    it "engages with digital W-9 off: the directory, the contractor's state and Engage need only form requests" do
+      employee = slice2_intake!(company, manager)
+      in_company do
+        %w[hr.signed_form_uploads hr.w9_digital].each do |key|
+          switch = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: key)
+          ModuleSwitch.turn_off!(company, key, actor: admin, expected_id: switch.id, reason: "Paper only")
+        end
+      end
+      get "/api/v1/client/employees/#{employee.id}/w9", headers: headers(manager)
+      expect(response).to have_http_status(:not_found)
+
+      [ [ "admin", admin ], [ "client", manager ] ].each do |namespace, actor|
+        get "/api/v1/#{namespace}/onboarding_permissions", headers: headers(actor)
+        expect(response.parsed_body["data"]).to include("add_contractor" => true, "engage" => true)
+        get "/api/v1/#{namespace}/employees/#{employee.id}", headers: headers(actor)
+        expect(response.parsed_body.dig("data", "w9_intake_pending")).to be(true)
+        get "/api/v1/#{namespace}/employees/#{employee.id}/w9_intake", headers: headers(actor)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body["data"]).to include("open_request" => nil, "quarantined_at" => nil,
+          "w9_intake" => { "pending" => true, "closed_at" => nil, "w9_applied" => false })
+        expect(response.parsed_body.dig("data", "permissions", "engage")).to be(true)
+      end
+      get "/api/v1/client/employees/#{employee.id}/w9_intake", headers: headers(viewer)
+      expect(response.parsed_body.dig("data", "permissions").values).to all(be(false))
+
+      post "/api/v1/client/employees/#{employee.id}/w9_intake/engage",
+        params: slice2_engage_attrs(tin: "900-55-3333", tin_type: "ssn", override_reason: "Signed paper W-9 on site",
+          address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910"),
+        headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "status")).to eq("active")
     end
 
     it "refuses a paper W-9 once intake is closed" do

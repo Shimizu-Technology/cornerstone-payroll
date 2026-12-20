@@ -57,7 +57,7 @@ module EmployeeW9Actions
 
     skip_default_audit_log!
     render json: {
-      data: onboarding_w9_details(quarantined, read_only: read_only).merge(
+      data: onboarding_w9_details.merge(
         employee_id: @contractor.id,
         w9_on_file: @contractor.w9_on_file?,
         recipient_email_default: @contractor.email,
@@ -160,33 +160,13 @@ module EmployeeW9Actions
     render json: { error: "Digital W-9 applies only to 1099 contractors." }, status: :unprocessable_entity
   end
 
-  # Onboarding slice 2 (spec v5 §3.1, §8.2, §8.4), only while the company's
-  # hr.form_requests gate is open, so the response is unchanged otherwise.
-  # A quarantined W-9 shows only that it reached the wrong person, and when.
-  def onboarding_w9_details(quarantined, read_only:)
+  # Onboarding slice 2, only while the company's hr.form_requests gate is
+  # open, so the response is unchanged otherwise. A quarantined W-9 shows only
+  # that it reached the wrong person, and when.
+  def onboarding_w9_details
     return {} unless OnboardingFormAccess.gate_open?(current_company)
 
-    latest_quarantine = quarantined.order(quarantined_at: :desc, id: :desc).pick(:quarantined_at)
-    open_request = OnboardingFormRequest.open_requests.w9
-      .where(company_id: current_company_id, employee_id: @contractor.id).order(:id).last
-    permissions = if read_only
-      OnboardingFormAccess::STAFF_CAPABILITIES.keys.index_with { false }
-    else
-      OnboardingFormAccess.permissions(current_user, current_company)
-    end
-    {
-      onboarding: {
-        permissions: permissions,
-        w9_intake: @contractor.w9_intake_pending? ? {
-          pending: true,
-          closed_at: @contractor.w9_intake_closed_at&.utc&.iso8601,
-          w9_applied: EmployeeW9ReviewRequest.where(company_id: current_company_id, employee_id: @contractor.id,
-            status: "applied").exists? && @contractor.form_1099_tin.present?
-        } : nil,
-        open_request: open_request && OnboardingFormRequests.serialize(open_request),
-        quarantined_at: latest_quarantine&.utc&.iso8601
-      }
-    }
+    { onboarding: W9IntakeContractors.onboarding_state(@contractor, actor: current_user) }
   end
 
   def serialize_invite(invite)

@@ -81,7 +81,7 @@ const pendingReview = {
   review_reason_label: null, review_notes: null, form: null, comparison: [{ label: 'W-9 on file', before: 'No', after: 'Yes' }],
 };
 
-async function mockApi(page: Page): Promise<void> {
+async function mockApi(page: Page, digitalW9 = true): Promise<void> {
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -90,7 +90,7 @@ async function mockApi(page: Page): Promise<void> {
     if (path.endsWith('/auth/me')) {
       body = { user: clientManager, roles: { staff: false, client: true, employee_links_count: 0 } };
     } else if (path.endsWith('/companies')) {
-      body = { companies: [company], can_manage_clients: false, can_view_client_management: false, can_switch_company: false,
+      body = { companies: [{ ...company, w9_digital_enabled: digitalW9 }], can_manage_clients: false, can_view_client_management: false, can_switch_company: false,
         billing_company_ids: [], current_company_id: companyId };
     } else if (path.endsWith('/client/onboarding_permissions')) {
       body = { data: permissions };
@@ -100,6 +100,8 @@ async function mockApi(page: Page): Promise<void> {
       body = { data: rows, meta: { current_page: 1, total_pages: 1, total_count: rows.length, per_page: 500 } };
     } else if (path.endsWith(`/client/employees/${contractorId}`)) {
       body = { data: intake };
+    } else if (path.endsWith(`/client/employees/${contractorId}/w9_intake`)) {
+      body = { data: { ...w9Overview.onboarding, open_request: null } };
     } else if (path.endsWith(`/client/employees/${contractorId}/w9`)) {
       body = { data: w9Overview };
     } else if (path.endsWith('/employee_pay_history')) {
@@ -117,6 +119,13 @@ async function mockApi(page: Page): Promise<void> {
     }
     await route.fulfill({ json: body });
   });
+}
+
+async function fillEngage(page: Page): Promise<void> {
+  await page.getByLabel('Amount per pay period').fill('500');
+  await page.getByLabel('Taxpayer ID type').selectOption('ein');
+  await page.getByLabel('Taxpayer ID', { exact: true }).fill('00-0000000');
+  await page.getByLabel("Why there's no applied W-9").fill('Paper W-9 at the office');
 }
 
 async function shot(page: Page, name: string, width: number): Promise<void> {
@@ -153,7 +162,7 @@ for (const width of [390, 1280]) {
     await panel.getByRole('button', { name: 'Engage' }).click();
     await expect(page.getByRole('dialog', { name: 'Engage contractor' })).toBeVisible();
     await expect(page.getByLabel('Taxpayer ID type')).toBeVisible();
-    await page.getByLabel('Taxpayer ID type').selectOption('ein');
+    await fillEngage(page);
     await shot(page, '04-engage-dialog', width);
     await page.keyboard.press('Escape');
 
@@ -164,5 +173,21 @@ for (const width of [390, 1280]) {
     await page.getByRole('button', { name: 'Yes, it reached the wrong person' }).click();
     await expect(page.getByTestId('w9-quarantine-done')).toBeVisible();
     await shot(page, '06-wrong-person-closed', width);
+  });
+
+  test(`a client manager can still engage with digital W-9 off at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockApi(page, false);
+    await page.goto(`/companies/${companyId}/employees`);
+    await expect(page.getByRole('button', { name: 'Add contractor (W-9 first)' })).toBeVisible();
+
+    await page.goto(`/companies/${companyId}/employees/${contractorId}/overview`);
+    const panel = page.getByTestId('w9-intake-panel');
+    await expect(panel).toBeVisible();
+    await expect(page.getByText('Send digital W-9 request')).toHaveCount(0);
+    await panel.scrollIntoViewIfNeeded();
+    await shot(page, '07-engage-digital-w9-off', width);
+    await panel.getByRole('button', { name: 'Engage' }).click();
+    await expect(page.getByRole('dialog', { name: 'Engage contractor' })).toBeVisible();
   });
 }
