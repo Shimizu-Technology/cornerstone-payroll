@@ -100,6 +100,25 @@ RSpec.describe "Timekeeping cutoff", type: :model do
     end
   end
 
+  # Moves a shift to another work date the way a reviewer's correction does.
+  def move_shift!(shift, group, to:, revision: 1)
+    scoped do
+      in_at = guam.local(to.year, to.month, to.day, 9).utc
+      previous = TimekeepingShiftCorrection.where(shift: shift).order(:revision_number).last
+      TimekeepingShiftCorrection.create!(
+        company: company, clock_subject: shift.clock_subject, employee: shift.clock_subject.employee, shift: shift,
+        module_switch: phone_activation, review_group: group, actor_user: supervisor, revision_number: revision,
+        supersedes_correction: previous,
+        corrected_clocked_in_at: in_at, corrected_clocked_out_at: in_at + 8.hours,
+        corrected_clock_in_work_date: to, corrected_clock_out_work_date: to,
+        corrected_workweek_started_on: to.beginning_of_week(:sunday), timezone: "Pacific/Guam",
+        corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 28_800,
+        reason: "Worked a different day", action_key: "cutoff-move-#{shift.id}-#{revision}", request_fingerprint: SecureRandom.hex(32),
+        recorded_at: Time.current
+      )
+    end
+  end
+
   # Approves the way a reviewer does: the decision records the evidence it covered.
   def approve!(shift, group)
     scoped do
@@ -485,6 +504,70 @@ RSpec.describe "Timekeeping cutoff", type: :model do
         approve!(first, group)
         expect(waiting).to include(count: 1, cutoff_passed: false, period: include(start_date: "2026-12-16"))
       end
+    end
+    it "is nil for a worker from another company, without reading their shifts" do
+      foreign = TenantScope.as_system(reason: "Fixture") { create(:employee, company: live_company, department: nil) }
+      completed_shift!(employee, review_group_with(supervisor))
+      shift_reads = 0
+      count = ->(*, payload) { shift_reads += 1 if payload[:sql].match?(/FROM "timekeeping_(shifts|clock_subjects)"/) }
+      ActiveSupport::Notifications.subscribed(count, "sql.active_record") do
+        expect(waiting(foreign)).to be_nil
+        travel_to(guam.local(2026, 12, 16, 9)) { expect(scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: foreign) }).to be_nil }
+      end
+      expect(shift_reads).to eq(0)
+      travel_to(guam.local(2026, 12, 16, 9)) { expect(scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: employee) }).to be_present }
+    end
+
+    it "counts a shift a correction moved into an overdue period, however long ago it was clocked" do
+      group = review_group_with(supervisor)
+      scoped { create(:pay_period, company: company, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30), pay_date: Date.new(2026, 12, 5)) }
+      moved = completed_shift!(employee, group, work_date: Date.new(2026, 9, 1))
+      expect(waiting).to include(count: 0, period: include(start_date: "2026-12-01"))
+
+      move_shift!(moved, group, to: Date.new(2026, 11, 20))
+      expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-11-16", end_date: "2026-11-30" })
+
+      move_shift!(moved, group, to: Date.new(2026, 12, 3), revision: 2)
+      expect(waiting).to include(count: 1, cutoff_passed: false, period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+    end
+
+    it "reads the same number of queries however many closed runs and worked overdue periods there are" do
+      group = review_group_with(supervisor)
+      scoped { pay_period.update_columns(status: "committed") }
+      add_runs = lambda do |weeks, status|
+        scoped do
+          weeks.each do |week|
+            start = Date.new(2027, 1, 3) + (week * 7)
+            period = create(:pay_period, company: company, start_date: start, end_date: start + 6, pay_date: start + 11)
+            if status == "committed"
+              period.update_columns(status: "committed")
+            else
+              completed_shift!(employee, group, work_date: start + 2)
+            end
+          end
+        end
+      end
+      reads = lambda do
+        queries = 0
+        count = ->(*, payload) { queries += 1 unless payload[:name] == "SCHEMA" || payload[:sql].match?(/\A\s*(BEGIN|COMMIT|SAVEPOINT|RELEASE|ROLLBACK|SET|RESET|SELECT set_config)/i) }
+        result = nil
+        travel_to(guam.local(2027, 9, 1, 9)) do
+          ActiveSupport::Notifications.subscribed(count, "sql.active_record") { result = waiting }
+        end
+        [ result, queries ]
+      end
+
+      expect(reads.call.first).to be_nil
+      add_runs.call(0..1, "committed")
+      add_runs.call(2..3, "open")
+      small, small_queries = reads.call
+      expect(small).to include(count: 1, cutoff_passed: true, period: include(start_date: "2027-01-24"))
+
+      add_runs.call(4..19, "committed")
+      add_runs.call(20..24, "open")
+      large, large_queries = reads.call
+      expect(large).to include(count: 1, cutoff_passed: true, period: include(start_date: "2027-06-20"))
+      expect(large_queries).to eq(small_queries)
     end
   end
 

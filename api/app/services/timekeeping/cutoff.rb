@@ -22,7 +22,9 @@ module Timekeeping
     STAGE_WINDOWS = { "4h" => 4.hours, "24h" => 24.hours, "48h" => 48.hours }.freeze
     CANDIDATE_LIMIT = 6
     # Runs whose time can no longer change: paid, or archived payroll history.
-    CLOSED_STATUSES = %w[committed retired_history].freeze
+    # Runs still open for time: listed, not excluded, so the status index can
+    # seek them past a long history of committed and archived runs.
+    OPEN_STATUSES = %w[draft calculated approved].freeze
     NOTICE_ID_FORMAT = /\A([1-9]\d{0,18})\.(\d{1,9})\.(\d{1,12})\z/
 
     class Error < StandardError
@@ -172,12 +174,12 @@ module Timekeeping
       )
     end
 
-    # Regular, open runs (CLOSED_STATUSES left out) whose cutoff hasn't been passed for longer
+    # Regular, open runs (OPEN_STATUSES) whose cutoff hasn't been passed for longer
     # than the notice retention. The earliest one is the active cutoff.
     def candidate_periods(company, now:)
       floor = PayrollBusinessClock.date_for(now) - (NOTICE_RETENTION.in_days.ceil + 1)
       PayPeriod.where(company_id: company.id).portal_submission_runs
-        .where.not(status: CLOSED_STATUSES).where.not(pay_date: nil).where(pay_date: floor..)
+        .where(status: OPEN_STATUSES).where.not(pay_date: nil).where(pay_date: floor..)
         .includes(:company_pay_schedule).order(:end_date, :id).limit(CANDIDATE_LIMIT).to_a
     end
 
@@ -187,7 +189,7 @@ module Timekeeping
     def open_periods(company, now: Time.current)
       current = candidate_periods(company, now: now)
       overdue = PayPeriod.where(company_id: company.id).portal_submission_runs
-        .where.not(status: CLOSED_STATUSES).where.not(pay_date: nil).where.not(id: current.map(&:id))
+        .where(status: OPEN_STATUSES).where.not(pay_date: nil).where.not(id: current.map(&:id))
         .where(pay_date: ..PayrollBusinessClock.date_for(now))
         .includes(:company_pay_schedule).order(end_date: :desc, id: :desc).to_a
       [ current, overdue ]
@@ -257,7 +259,7 @@ module Timekeeping
     # The notice for a worker (kiosk or phone), or nil when the feature is off
     # or there is nothing to show. Read only.
     def worker_notice(company:, employee:, now: Time.current)
-      return unless employee && enabled?(company)
+      return unless own_worker?(company, employee) && enabled?(company)
 
       resolved = active(company, now: now)
       return unless resolved
@@ -273,20 +275,32 @@ module Timekeeping
     # the cutoff is off or no pay period is open. Read only; counts and dates,
     # never hours or pay.
     def worker_waiting_for_approval(company:, employee:, now: Time.current)
-      return unless employee && enabled?(company)
+      return unless own_worker?(company, employee) && enabled?(company)
 
       current, overdue = open_periods(company, now: now)
-      # Only overdue periods this worker has finished shifts in are counted, so a long backlog stays cheap to read.
-      worked = CutoffPendingApprovals.periods_worked(overdue, employee: employee)
-      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: (current + overdue).map(&:id)).index_by(&:pay_period_id)
-      resolved_for = Hash.new { |cache, period| cache[period] = resolve(period, row: rows[period.id]) }
-      count = 0
-      resolved = (current + worked).lazy.filter_map { |period| resolved_for[period] }
-        .find { |candidate| (count = CutoffPendingApprovals.count_for_employee(candidate.pay_period, employee: employee, now: now)).positive? }
+      periods = current + overdue
+      return if periods.empty?
+
+      # One bounded read of this worker's waiting shifts across every open
+      # period, then counted per period by effective work date.
+      pending = CutoffPendingApprovals.pending_dates_for_employee(
+        company, employee: employee, from: periods.map(&:start_date).min, to: periods.map(&:end_date).max, now: now
+      )
+      counts = periods.to_h do |period|
+        [ period, pending.count { |first, last| last >= period.start_date && first <= period.end_date } ]
+      end
+      # Cutoff rows only for the periods that can be shown: the current ones and any with shifts waiting.
+      usable = current + overdue.select { |period| counts[period].positive? }
+      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: usable.map(&:id)).index_by(&:pay_period_id)
+      loaded = usable.to_set(&:id)
+      # Any other period is read on its own, and only while looking for one to show.
+      resolved_for = Hash.new { |cache, period| cache[period] = resolve(period, row: loaded.include?(period.id) ? rows[period.id] : :load) }
+      resolved = usable.lazy.select { |period| counts[period].positive? }.filter_map { |period| resolved_for[period] }.first
       resolved ||= current.lazy.filter_map { |period| resolved_for[period] }.find { |candidate| candidate.cutoff_at > now - NOTICE_RETENTION }
-      resolved ||= (current + overdue).lazy.filter_map { |period| resolved_for[period] }.first
+      resolved ||= periods.lazy.filter_map { |period| resolved_for[period] }.first
       return unless resolved
 
+      count = counts[resolved.pay_period]
       {
         count: count,
         cutoff_at: format_time(resolved.cutoff_at, resolved.time_zone),
@@ -294,6 +308,11 @@ module Timekeeping
         time_zone: resolved.time_zone,
         period: period_json(resolved.pay_period, include_id: false)
       }
+    end
+
+    # A worker's notices come only from their own company.
+    def own_worker?(company, employee)
+      employee.present? && company.present? && employee.company_id == company.id
     end
 
     # Records an acknowledgment of the current notice and stage. Idempotent:

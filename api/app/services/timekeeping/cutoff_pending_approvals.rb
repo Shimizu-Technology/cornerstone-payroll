@@ -48,7 +48,7 @@ module Timekeeping
     # makes Monday's approval stale without touching Monday's corrections.
     def pending_shifts(pay_period, now: Time.current)
       company_id = pay_period.company_id
-      pending = needing_approval(pay_period, period_shifts(pay_period).to_a, now: now)
+      pending = needing_approval(pay_period.company, period_shifts(pay_period).to_a, now: now)
       return [] if pending.empty?
 
       subject_ids = pending.map(&:clock_subject_id).uniq
@@ -64,31 +64,40 @@ module Timekeeping
       end
     end
 
-    # One worker's own shifts that still need approval, for their phone and the
-    # kiosk. Reads only that worker's shifts.
-    def count_for_employee(pay_period, employee:, now: Time.current)
-      subject_ids = TimekeepingClockSubject.where(company_id: pay_period.company_id, employee_id: employee.id).select(:id)
-      needing_approval(pay_period, period_shifts(pay_period).where(clock_subject_id: subject_ids).to_a, now: now).size
+    # How far a shift's clock-in can sit from its work dates: time zones and
+    # overnight shifts. Shifts a correction moved are found through the
+    # correction instead.
+    CLOCK_IN_BUFFER = 2.days
+
+    # One worker's own finished shifts that still need approval and fall in
+    # from..to by effective work date, as [first_date, last_date] pairs, for
+    # their phone and the kiosk. Reads only that worker's shifts in this
+    # company, bounded to the window on indexed columns (clock-in time, or the
+    # corrected workweek for a moved shift), whatever the shift history's length.
+    def pending_dates_for_employee(company, employee:, from:, to:, now: Time.current)
+      subject_ids = TimekeepingClockSubject.where(company_id: company.id, employee_id: employee.id).pluck(:id)
+      return [] if subject_ids.empty?
+
+      mine = TimekeepingShift.where(company_id: company.id, status: "completed", clock_subject_id: subject_ids)
+      moved_ids = TimekeepingShiftCorrection
+        .where(company_id: company.id, clock_subject_id: subject_ids, corrected_workweek_started_on: (from - 6.days)..to)
+        .distinct.pluck(:shift_id)
+      clocked_in = (from - CLOCK_IN_BUFFER).beginning_of_day..(to + CLOCK_IN_BUFFER).end_of_day
+      shifts = mine.where(clocked_in_at: clocked_in).or(mine.where(id: moved_ids))
+        .joins(LATEST_CORRECTION_JOIN)
+        .where("#{EFFECTIVE_LAST_DATE} >= ?", from).where("#{EFFECTIVE_FIRST_DATE} <= ?", to)
+        .select("timekeeping_shifts.*", "#{EFFECTIVE_FIRST_DATE} AS effective_first_date",
+          "#{EFFECTIVE_LAST_DATE} AS effective_last_date")
+        .order(:id).to_a
+      needing_approval(company, shifts, now: now).map { |shift| [ shift.effective_first_date, shift.effective_last_date ] }
     end
 
-    # The given periods (of one company) that hold any of this worker's
-    # finished shifts, by effective work date as period_shifts reads it. One query.
-    def periods_worked(periods, employee:)
-      return [] if periods.empty?
-
-      company_id = employee.company_id
-      subject_ids = TimekeepingClockSubject.where(company_id: company_id, employee_id: employee.id).select(:id)
-      worked = TimekeepingShift.where(company_id: company_id, status: "completed", clock_subject_id: subject_ids)
-        .joins(LATEST_CORRECTION_JOIN).pluck(Arel.sql(EFFECTIVE_FIRST_DATE), Arel.sql(EFFECTIVE_LAST_DATE))
-      periods.select { |period| worked.any? { |first, last| last >= period.start_date && first <= period.end_date } }
-    end
-
-    def needing_approval(pay_period, shifts, now:)
+    def needing_approval(company, shifts, now:)
       return [] if shifts.empty?
 
       ActiveRecord::Associations::Preloader.new(records: shifts, associations: %i[corrections review_decisions work_choice_record]).call
       needing, decided = shifts.partition { |shift| needs_approval?(latest_decision(shift), latest_revision(shift)) }
-      (needing + stale_decisions(pay_period.company, decided, now)).sort_by(&:id)
+      (needing + stale_decisions(company, decided, now)).sort_by(&:id)
     end
 
     def period_shifts(pay_period)
