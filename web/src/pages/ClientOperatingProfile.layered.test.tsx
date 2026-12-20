@@ -22,6 +22,8 @@ vi.mock('@/contexts/AuthContext', () => {
   return { useAuth: auth, useOptionalAuth: auth };
 });
 
+vi.mock('@/components/timekeeping/TimeLockSettings', () => ({ TimeLockSettings: () => <p>Time lock settings</p> }));
+
 const entry = { what: 'What it does.', example: 'Example', effect: 'Effect', requires: [] as string[] };
 const catalog: CatalogEntry[] = [
   { ...entry, id: 'client_portal_enabled', label: 'Client portal enabled', section: 'client_portal', storage: 'column', type: 'boolean', default: false, allowed: [true, false] },
@@ -90,7 +92,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     open();
     const nav = within(await screen.findByRole('navigation', { name: 'Sections on this page' }));
     const links = nav.getAllByRole('link');
-    expect(links.map((link) => link.textContent)).toEqual(['Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Version history']);
+    expect(links.map((link) => link.textContent)).toEqual(['Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Time lock', 'Version history']);
     for (const link of links) expect(document.getElementById(link.getAttribute('href')!.slice(1))).toBeTruthy();
   });
 
