@@ -19,7 +19,7 @@ Turning `hr.form_requests` off doesn't close these. It also removes the reason a
 
 **Count the quarantined W-9s before redeploying an older build. If there are any, either roll forward instead, or first turn off `hr.w9_digital` and `hr.signed_form_uploads` for every client listed.** No guard in the older API can enforce this, so it is a runbook step.
 
-All four places answer 404 while `hr.w9_digital` is off. `hr.signed_form_uploads` closes the scans a second way. Both also stop new W-9 links, signing and paper uploads for that client, and `hr.signed_form_uploads` stops W-4 and I-9 scans too, so tell the client first.
+While `hr.w9_digital` is off, the first, second and fourth answer 404, W-9 scans are left out of the scan list, and their download answers 404. `hr.signed_form_uploads` closes the scans a second way. Both also stop new W-9 links, signing and paper uploads for that client, and `hr.signed_form_uploads` stops W-4 and I-9 scans too, so tell the client first.
 
 If the query below returns no rows, the rollback needs nothing more for quarantined W-9s.
 
