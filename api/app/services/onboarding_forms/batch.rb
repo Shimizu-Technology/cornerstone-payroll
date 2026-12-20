@@ -30,7 +30,9 @@ module OnboardingForms
 
     module_function
 
-    Exclusion = Data.define(:employee_id, :name, :reason)
+    Exclusion = Data.define(:employee_id, :name, :reason, :reason_code)
+    # What a client reads for a refusal made as a staff member.
+    REFUSED_FOR_CLIENT = "This invite couldn't be sent. Ask Cornerstone why."
     Recipient = Data.define(:employee_id, :name, :masked_email, :wording, :status_label)
 
     # What a batch for these people would do, without sending anything.
@@ -44,12 +46,17 @@ module OnboardingForms
         row = tracker.row_for(id, form: "w4")
         unless row
           name = company.employees.where(id: id).pick(:first_name, :last_name)&.compact&.join(" ")
-          excluded << Exclusion.new(employee_id: id, name: name.presence || "Employee", reason: "Not an active W-2 employee")
+          excluded << Exclusion.new(employee_id: id, name: name.presence || "Employee", reason: "Not an active W-2 employee",
+            reason_code: "not_w2")
           next
         end
         if row.send_block || row.open_request
+          code = if row.send_block.nil? then "already_asked"
+          elsif row.send_block == Tracker::STAFF_LOGIN_BLOCK then "staff_login"
+          else "send_blocked"
+          end
           excluded << Exclusion.new(employee_id: id, name: row.employee.display_name,
-            reason: row.send_block || already_asked(row.open_request))
+            reason: row.send_block || already_asked(row.open_request), reason_code: code)
         else
           recipients << Recipient.new(employee_id: id, name: row.employee.display_name,
             masked_email: mask_email(row.employee.email), wording: row.wording, status_label: row.status_label)
@@ -88,7 +95,7 @@ module OnboardingForms
         batch = OnboardingFormBatch.create!(
           company: company, form_kind: "w4", request_key: request_key, status: "running", started_by: actor,
           started_by_staff: actor.staff_member?, selected_count: recipients.size, excluded_count: plan[:excluded].size,
-          exclusions: plan[:excluded].map(&:to_h), started_at: Time.current, request_id: request&.request_id
+          exclusions: plan[:excluded].map { |exclusion| stored_exclusion(exclusion) }, started_at: Time.current, request_id: request&.request_id
         )
         recipients.each do |recipient|
           OnboardingFormSend.create!(company_id: company.id, employee_id: recipient.employee_id, batch: batch,
@@ -146,10 +153,15 @@ module OnboardingForms
           W4Invite.call(employee: send.employee, actor: batch.started_by, batch_send: send, ignore_open_request: false,
             tracker: tracker)
         rescue W4Invite::Refused, EmployeeLinks::Forbidden => error
-          settle_queued_send!(send, status: "skipped", message: error.message)
+          # W4Invite has usually recorded its own refusal already; this covers
+          # the rest (the starter lost access) without the staff detail.
+          settle_queued_send!(send, status: "skipped", message: client_safe_message(error.message, batch.started_by),
+            reason_code: error.is_a?(EmployeeLinks::Forbidden) ? "forbidden" : "not_sendable",
+            staff_message: error.message.truncate(500))
         rescue StandardError => error
           Rails.logger.error("[OnboardingForms::Batch] send #{send.id} failed: #{error.class}")
-          settle_queued_send!(send, status: "failed", message: "Couldn't send this invite. Check the employee's app status.")
+          settle_queued_send!(send, status: "failed", message: "Couldn't send this invite. Check the employee's app status.",
+            reason_code: "error")
         end
       end
       finish!(batch) if batch.reload.running? && !batch.sends.where(status: "queued").exists?
@@ -221,12 +233,33 @@ module OnboardingForms
         id: batch.id, status: batch.status, started_at: batch.started_at.iso8601, finished_at: batch.finished_at&.iso8601,
         started_by: for_staff || !batch.started_by_staff ? batch.started_by.name : "Cornerstone",
         counts: counts(batch),
-        excluded: batch.exclusions.map { |row| row.slice("employee_id", "name", "reason") },
+        excluded: batch.exclusions.map do |row|
+          reason = for_staff ? row["staff_reason"] || row["reason"] : client_reason(row["reason"])
+          row.slice("employee_id", "name").merge("reason" => reason)
+        end,
         results: batch.sends.order(:id).map do |send|
           { employee_id: send.employee_id, name: names[send.employee_id]&.display_name || "Employee", status: send.status,
-            email_status: send.email_status, message: send.message }.compact
+            email_status: send.email_status, message: for_staff ? send.staff_message || send.message : send.message }.compact
         end
       }
+    end
+
+    # A refusal's text for clients: a staff actor's EmployeeLinks or
+    # EmployeeContactValidator wording is staff-only, so clients get a
+    # generic line; a client actor's wording was already written for them.
+    def client_safe_message(detail, actor)
+      actor&.staff_member? ? REFUSED_FOR_CLIENT : detail.to_s
+    end
+
+    def client_reason(reason)
+      reason == Tracker::STAFF_LOGIN_BLOCK ? EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR : reason
+    end
+
+    # Stored with client-safe text; the staff wording only when it differs.
+    def stored_exclusion(exclusion)
+      reason = client_reason(exclusion.reason)
+      { "employee_id" => exclusion.employee_id, "name" => exclusion.name, "reason" => reason,
+        "reason_code" => exclusion.reason_code, "staff_reason" => (exclusion.reason if exclusion.reason != reason) }.compact
     end
 
     def already_asked(date)
@@ -285,7 +318,9 @@ module OnboardingForms
       # Never silent: the invite may still be open, and the tracker and the
       # batch say so until someone revokes it from the employee page.
       Rails.logger.warn("[OnboardingForms::Batch] revoke failed for send #{send.id}: #{error.class}")
-      send.update!(status: "revoke_failed", message: "Couldn't revoke this invite: #{error.message}".truncate(500))
+      send.update!(status: "revoke_failed", reason_code: "revoke_failed",
+        message: "Couldn't revoke this invite. Revoke it from the employee page.",
+        staff_message: "Couldn't revoke this invite: #{error.message}".truncate(500))
       AuditLog.record!(
         user: actor, organization_id: send.company.organization_id, company_id: send.company_id,
         action: "onboarding_form#revoke_failed", record_type: "OnboardingFormSend", record_id: send.id,

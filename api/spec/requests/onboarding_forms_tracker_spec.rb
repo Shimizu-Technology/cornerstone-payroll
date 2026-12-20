@@ -406,6 +406,36 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(row["request_line"]).to include("couldn't be revoked")
     end
 
+    it "never shows a client the staff-only reason for a batch staff started" do
+      ready = create(:employee, company: company, email: "ready.worker@example.test")
+      staff_address = create(:employee, company: company, email: "teammate@example.test")
+      create(:user, company: company, role: :manager, email: "teammate@example.test")
+      allow(EmployeeLinks::Invite).to receive(:call)
+        .and_raise(EmployeeLinks::Error, "belongs to Pat Synthetic, a payroll manager login")
+
+      start_batch(staff, [ ready.id, staff_address.id ])
+      expect(response).to have_http_status(:accepted)
+      perform_enqueued_jobs
+      batch = OnboardingFormBatch.last
+      expect(batch.exclusions.first).to include("reason" => EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR,
+        "reason_code" => "staff_login", "staff_reason" => "Address belongs to a staff member or manager")
+      expect(batch.sends.first).to have_attributes(status: "skipped", reason_code: "invite_refused",
+        message: "This invite couldn't be sent. Ask Cornerstone why.")
+
+      get base(manager), headers: headers(manager)
+      shown = data["batch"].to_json + data["rows"].to_json
+      expect(shown).not_to include("staff member")
+      expect(shown).not_to include("Pat Synthetic")
+      expect(data["batch"]["excluded"].first["reason"]).to eq(EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR)
+      expect(data["batch"]["results"].first["message"]).to eq("This invite couldn't be sent. Ask Cornerstone why.")
+
+      get base(staff), headers: headers(staff)
+      expect(data["batch"]["excluded"].first["reason"]).to eq("Address belongs to a staff member or manager")
+      expect(data["batch"]["results"].first["message"]).to include("Pat Synthetic")
+      row = data["rows"].find { |item| item["employee_id"] == ready.id }
+      expect(row["request_line"]).to include("Pat Synthetic")
+    end
+
     it "shows a client 'Cornerstone' for a batch staff started" do
       start_batch(staff, workers(1).map(&:id))
       get base(manager), headers: headers(manager)

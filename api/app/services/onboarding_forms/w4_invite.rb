@@ -51,20 +51,26 @@ module OnboardingForms
       channel, result = deliver(link, form_request)
       record!(channel: channel, wording: row.wording, link: result[:link], email_status: result[:email_status])
     rescue EmployeeLinks::SignUpAccepted => error
-      record_failure!(row&.wording, error.message, status: "failed")
-      raise Refused, EmployeeLinks::AppUrl.client_message_for(error.message, @actor)
+      message = EmployeeLinks::AppUrl.client_message_for(error.message, @actor)
+      record_failure!(row&.wording, message, status: "failed", reason_code: "sign_up_accepted")
+      raise Refused, message
     rescue EmployeeLinks::Forbidden
       raise
-    rescue EmployeeLinks::Error, Refused => error
+    rescue EmployeeLinks::Error => error
       message = EmployeeLinks::AppUrl.client_message_for(error.message, @actor)
-      record_failure!(row&.wording, message, status: "skipped") if @batch_send
+      record_failure!(row&.wording, message, status: "skipped", reason_code: "invite_refused")
       raise Refused, message
+    rescue Refused => error
+      # This class's own checks, worded by the tracker for a client in a batch.
+      record_failure!(row&.wording, error.message, status: "skipped", reason_code: "not_sendable", client_safe: true)
+      raise
     end
 
     private
 
     def tracker
-      @tracker ||= Tracker.new(@employee.company, staff: @actor.staff_member?)
+      # A batch's results are shown to clients, so a batch send uses client wording.
+      @tracker ||= Tracker.new(@employee.company, staff: @actor.staff_member? && @batch_send.nil?)
     end
 
     # Single sends count toward the company's daily cap, and the same person
@@ -140,10 +146,14 @@ module OnboardingForms
       Result.new(send_record: send_record.reload, email_status: email_status)
     end
 
-    def record_failure!(wording, message, status:)
+    # The send keeps text anyone may read; a staff starter's refusal (which
+    # can name a login and its role) goes to staff_message only.
+    def record_failure!(wording, detail, status:, reason_code:, client_safe: false)
       return unless @batch_send
 
-      Batch.settle_queued_send!(@batch_send, status: status, message: message, wording: wording || @batch_send.wording)
+      message = client_safe ? detail : Batch.client_safe_message(detail, @actor)
+      Batch.settle_queued_send!(@batch_send, status: status, message: message, reason_code: reason_code,
+        staff_message: (detail.to_s.truncate(500) if detail.to_s != message), wording: wording || @batch_send.wording)
     end
   end
 end

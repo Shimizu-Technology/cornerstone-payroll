@@ -30,7 +30,9 @@ RSpec.describe OnboardingForms::W4Invite do
   it "records a failed invite on a send that is still queued" do
     send = batch_send
     invite(send)
-    expect(send.reload).to have_attributes(status: "skipped", message: a_string_including("Synthetic invite failure"))
+    # A staff sender's refusal detail is kept for staff only.
+    expect(send.reload).to have_attributes(status: "skipped", reason_code: "invite_refused",
+      message: "This invite couldn't be sent. Ask Cornerstone why.", staff_message: "Synthetic invite failure")
   end
 
   it "never overwrites a send the batch's cancel already settled" do

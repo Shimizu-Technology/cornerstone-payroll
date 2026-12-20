@@ -243,7 +243,7 @@ module OnboardingForms
       case send.status
       when "queued" then "Sending…"
       when "failed" then "Invite couldn't be sent"
-      when "skipped" then "Invite not sent (#{send.message.presence || 'skipped'})"
+      when "skipped" then "Invite not sent (#{(@staff && send.staff_message.presence) || send.message.presence || 'skipped'})"
       when "cancelled" then "Request cancelled"
       when "revoked" then "Invite revoked #{day}"
       when "revoke_failed" then "Batch cancelled, but this invite couldn't be revoked. Revoke it from the employee page."
