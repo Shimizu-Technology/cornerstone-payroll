@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useStepUpPost } from '@/lib/useStepUpPost';
@@ -38,16 +37,18 @@ function errorMessage(error: unknown): string {
 }
 
 /**
- * The active timekeeping cutoff on shift review (p3.06, #879). Everyone who reviews shifts sees
+ * The active timekeeping cutoff, a part of the Time lock card on shift review (p3.06, #879). Everyone who reviews shifts sees
  * the cutoff, how many shifts in their scope still need approval, and the notice to acknowledge.
- * Operators also lock, move or reset it. Renders nothing while the company's cutoff switch is off.
+ * People who may lock time here also end, move or reset it. Renders nothing while the company's cutoff switch is off.
  */
-export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }: {
+export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, onPeriodChange }: {
   cutoffApi: TimekeepingCutoffApi;
   /** False skips fetching; true fetches and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
   enabled?: boolean;
   /** Changes after a saved review decision, edit or undo: reloads the card in place. */
   refreshToken?: number;
+  /** The cutoff's pay period, or null without one. Pass a stable function. */
+  onPeriodChange?: (period: { start_date: string; end_date: string } | null) => void;
 }) {
   const postWithStepUp = useStepUpPost();
   const isEnabled = enabled !== false;
@@ -137,11 +138,17 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
     void load(true);
   }, [action, isEnabled, load, refreshToken]);
 
+  const periodStart = workspace?.cutoff?.period.start_date;
+  const periodEnd = workspace?.cutoff?.period.end_date;
+  useEffect(() => {
+    onPeriodChange?.(periodStart && periodEnd ? { start_date: periodStart, end_date: periodEnd } : null);
+  }, [onPeriodChange, periodEnd, periodStart]);
+
   // A refresh that started before a save here may carry the old notice or cutoff: ask again instead.
   const restartLoad = () => { if (loading.current) void load(true); };
 
   if (!isEnabled) return null;
-  if (!workspace?.enabled) return error ? <Alert tone="error">{error}</Alert> : null;
+  if (!workspace?.enabled) return error ? <div data-time-lock-part="cutoff"><Alert tone="error">{error}</Alert></div> : null;
 
   const { cutoff, notice } = workspace;
   const scopeLabel = cutoff?.pending_approval_scope === 'company' ? 'in this company' : 'in your review scope';
@@ -229,11 +236,10 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
   };
 
   return (
-    <Card aria-labelledby="tk-cutoff-heading" data-testid="timekeeping-cutoff-panel">
-      <CardContent className="space-y-4 pt-4">
+    <section aria-labelledby="tk-cutoff-heading" data-testid="timekeeping-cutoff-panel" data-time-lock-part="cutoff" className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
-            <h2 id="tk-cutoff-heading" className="text-base font-semibold">Time cutoff</h2>
+            <h3 id="tk-cutoff-heading" className="text-base font-semibold">Time cutoff</h3>
             {cutoff ? (
               <p className="text-sm text-neutral-700">
                 {formatCutoffPeriod(cutoff.period)} {cutoff.state === 'locked' ? 'cutoff passed' : 'cutoff is'}{' '}
@@ -249,7 +255,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
               <Badge variant={cutoff.state === 'locked' ? 'warning' : 'info'}>
                 {cutoff.state === 'locked' ? 'Cutoff passed' : 'Scheduled'}
               </Badge>
-              {cutoff.source === 'override' && <Badge variant="outline">Moved by an admin</Badge>}
+              {cutoff.source === 'override' && <Badge variant="outline">Moved</Badge>}
             </div>
           )}
         </div>
@@ -348,14 +354,14 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
 
             {cutoff.history && cutoff.history.length > 0 && (
               <div className="space-y-1">
-                <h3 className="text-sm font-medium">Recent changes</h3>
+                <h4 className="text-sm font-medium">Recent changes</h4>
                 <ul className="space-y-1 text-sm text-neutral-700">
                   {cutoff.history.map((item, index) => (
                     <li key={item.id ?? `${item.created_at}:${index}`}>
                       {ACTION_LABEL[item.action]}: {formatCutoffTime(item.cutoff_at, cutoff.time_zone)}
                       {item.id === undefined
                         ? `, changed ${formatCutoffTime(item.created_at, cutoff.time_zone)}.`
-                        : ` by ${item.actor_name || 'an admin'}. ${item.reason ?? ''}`}
+                        : ` by ${item.actor_name || 'someone'}. ${item.reason ?? ''}`}
                     </li>
                   ))}
                 </ul>
@@ -363,7 +369,6 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
             )}
           </div>
         )}
-      </CardContent>
-    </Card>
+    </section>
   );
 }

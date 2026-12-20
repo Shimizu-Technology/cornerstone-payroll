@@ -5,8 +5,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { formatDateRange } from '@/lib/display-date';
 import { formatGuamInstant, readableSummary } from '@/lib/guam-instant';
+import { useGuamToday } from '@/lib/useGuamToday';
 import { useStepUpPost } from '@/lib/useStepUpPost';
+import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
   timekeepingPeriodLocksApi,
@@ -661,10 +664,13 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, shiftLab
 /** Locked periods, locking a reviewed range, and the audited unlock. */
 export function PeriodLocksPanel({
   audience = 'staff',
+  suggestedPeriod,
   onChanged,
   onDialogOpenChange,
 }: {
   audience?: 'staff' | 'client';
+  /** The cutoff's pay period, which the lock form starts with once its last day is over. */
+  suggestedPeriod?: { start_date: string; end_date: string } | null;
   onChanged: () => void;
   onDialogOpenChange?: (open: boolean) => void;
 }) {
@@ -672,6 +678,8 @@ export function PeriodLocksPanel({
   const postWithStepUp = useStepUpPost();
   const [workspace, setWorkspace] = useState<TimekeepingPeriodLocksWorkspace | null>(null);
   const [hidden, setHidden] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const [saved, setSaved] = useState('');
   const [startsOn, setStartsOn] = useState('');
   const [endsOn, setEndsOn] = useState('');
   const [reason, setReason] = useState('');
@@ -683,6 +691,7 @@ export function PeriodLocksPanel({
   const lockKeyRef = useRef(generateReviewActionKey('lock'));
   const unlockKeyRef = useRef('');
 
+  const guamToday = useGuamToday();
   const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -707,6 +716,22 @@ export function PeriodLocksPanel({
 
   if (hidden || !workspace) return null;
 
+  const all = workspace.locks ?? [];
+  const active = all.filter((lock) => lock.status === 'locked');
+  const past = all.filter((lock) => lock.status === 'unlocked');
+
+  const openForm = () => {
+    const covered = suggestedPeriod && suggestedPeriod.end_date < guamToday
+      && !active.some((lock) => lock.starts_on <= suggestedPeriod.end_date && lock.ends_on >= suggestedPeriod.start_date)
+      ? suggestedPeriod : null;
+    setStartsOn(covered?.start_date ?? '');
+    setEndsOn(covered?.end_date ?? '');
+    setReason('');
+    setError('');
+    setSaved('');
+    setFormOpen(true);
+  };
+
   const lockPeriod = async (event: FormEvent) => {
     event.preventDefault();
     if (!startsOn || !endsOn || !reason.trim()) return;
@@ -715,9 +740,8 @@ export function PeriodLocksPanel({
     try {
       await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() }, postWithStepUp);
       lockKeyRef.current = generateReviewActionKey('lock');
-      setStartsOn('');
-      setEndsOn('');
-      setReason('');
+      setFormOpen(false);
+      setSaved(`${formatDateRange(startsOn, endsOn)} is locked.`);
       await load();
       onChanged();
     } catch (err) {
@@ -735,6 +759,7 @@ export function PeriodLocksPanel({
     setUnlockError('');
     try {
       await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() }, postWithStepUp);
+      setSaved(`${formatDateRange(unlockTarget.starts_on, unlockTarget.ends_on)} is open for changes again.`);
       setUnlockTarget(null);
       await load();
       onChanged();
@@ -746,74 +771,96 @@ export function PeriodLocksPanel({
     }
   };
 
-  const active = (workspace.locks ?? []).filter((lock) => lock.status === 'locked');
   return (
-    <Card className="min-w-0">
-      <CardHeader>
-        <CardTitle>Locked periods</CardTitle>
-        <p className="text-sm text-neutral-600">
-          Lock past dates once shifts are checked so routine edits stop. {workspace.can_unlock
-            ? 'Give a reason to unlock a period or correct a locked shift. Both changes are recorded.'
-            : 'Only people allowed to lock time for this company can unlock a period or correct a locked shift.'}
-        </p>
-      </CardHeader>
-      <CardContent className="min-w-0 space-y-3">
-        {active.length === 0 ? (
-          <p className="text-sm text-neutral-500">No periods are locked.</p>
-        ) : (
-          <ul className="divide-y text-sm" aria-label="Locked periods">
-            {active.map((lock) => (
-              <li key={lock.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <span className="min-w-0">
-                  <span className="font-medium text-neutral-900">{lock.starts_on} to {lock.ends_on}</span>
-                  <span className="block break-words text-xs text-neutral-500">{lock.lock_reason} · Locked by {lock.locked_by}</span>
+    <section aria-labelledby="tk-locks-heading" data-time-lock-part="locks" className="min-w-0 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-64 space-y-1">
+          <h3 id="tk-locks-heading" className="text-base font-semibold">Locked dates</h3>
+          <p className="text-sm text-neutral-600">
+            {workspace.can_unlock
+              ? 'Lock dates once their shifts are checked. Unlocking them, or correcting a locked shift, needs a reason.'
+              : 'Only people allowed to lock time for this company can unlock dates or correct a locked shift.'}
+          </p>
+        </div>
+        {workspace.can_lock && !formOpen && (
+          <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={openForm}>Lock dates</Button>
+        )}
+      </div>
+      {saved && <Alert tone="success" role="status">{saved}</Alert>}
+      {workspace.can_lock && formOpen && (
+        <form aria-label="Lock dates" className="grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-neutral-200 p-3 sm:grid-cols-4" onSubmit={(event) => void lockPeriod(event)}>
+          {error && <div className="min-w-0 sm:col-span-4"><Alert tone="error">{error}</Alert></div>}
+          <label className="min-w-0 space-y-1 text-sm">
+            <span className="text-neutral-700">From</span>
+            <Input type="date" aria-label="Lock from" className="min-w-0 w-full max-w-full box-border" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
+          </label>
+          <label className="min-w-0 space-y-1 text-sm">
+            <span className="text-neutral-700">Through</span>
+            <Input type="date" aria-label="Lock through" className="min-w-0 w-full max-w-full box-border" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
+          </label>
+          <label className="min-w-0 space-y-1 text-sm sm:col-span-2">
+            <span className="text-neutral-700">Reason</span>
+            <Input aria-label="Lock reason" className="min-w-0 w-full max-w-full box-border" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} />
+          </label>
+          <div className="flex min-w-0 gap-2 sm:col-span-4">
+            <Button type="submit" size="sm" disabled={saving || !startsOn || !endsOn || !reason.trim()}>{saving ? 'Locking…' : 'Lock these dates'}</Button>
+            <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setFormOpen(false)}>Cancel</Button>
+          </div>
+        </form>
+      )}
+      {active.length === 0 ? (
+        <p className="text-sm text-neutral-600">No dates are locked.</p>
+      ) : (
+        <ul className="divide-y divide-neutral-200 text-sm" aria-label="Locked dates">
+          {active.map((lock) => (
+            <li key={lock.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <span className="min-w-0">
+                <span className="font-medium text-neutral-900">{formatDateRange(lock.starts_on, lock.ends_on)}</span>
+                <span className="block break-words text-xs text-neutral-600">{lock.lock_reason} · Locked by {lock.locked_by}</span>
+              </span>
+              {workspace.can_unlock && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  aria-label={`Unlock ${formatDateRange(lock.starts_on, lock.ends_on)}`}
+                  onClick={() => {
+                    unlockKeyRef.current = generateReviewActionKey('unlock');
+                    setUnlockReason('');
+                    setUnlockError('');
+                    setSaved('');
+                    setUnlockTarget(lock);
+                  }}
+                >
+                  Unlock
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {past.length > 0 && (
+        <details className="text-sm">
+          <summary className="min-h-11 cursor-pointer py-2.5 font-medium text-neutral-800">History ({past.length})</summary>
+          <ul className="space-y-2 pb-1 text-neutral-700">
+            {past.map((lock) => (
+              <li key={lock.id} className="break-words">
+                <span className="font-medium text-neutral-900">{formatDateRange(lock.starts_on, lock.ends_on)}</span>
+                <span className="block text-xs text-neutral-600">Locked by {lock.locked_by}: {lock.lock_reason}</span>
+                <span className="block text-xs text-neutral-600">
+                  Unlocked by {lock.unlocked_by}{lock.unlocked_at ? ` on ${formatGuamDate(lock.unlocked_at)}` : ''}: {lock.unlock_reason}
                 </span>
-                {workspace.can_unlock && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="shrink-0"
-                    onClick={() => {
-                      unlockKeyRef.current = generateReviewActionKey('unlock');
-                      setUnlockReason('');
-                      setUnlockError('');
-                      setUnlockTarget(lock);
-                    }}
-                  >
-                    Unlock
-                  </Button>
-                )}
               </li>
             ))}
           </ul>
-        )}
-        {workspace.can_lock && (
-          <form className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-4" onSubmit={(event) => void lockPeriod(event)}>
-            {error && <div className="min-w-0 sm:col-span-4"><Alert tone="error">{error}</Alert></div>}
-            <label className="min-w-0 space-y-1 text-sm">
-              <span className="text-neutral-700">From</span>
-              <Input type="date" aria-label="Lock from" className="min-w-0 w-full max-w-full box-border" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
-            </label>
-            <label className="min-w-0 space-y-1 text-sm">
-              <span className="text-neutral-700">Through</span>
-              <Input type="date" aria-label="Lock through" className="min-w-0 w-full max-w-full box-border" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
-            </label>
-            <label className="min-w-0 space-y-1 text-sm sm:col-span-2">
-              <span className="text-neutral-700">Reason</span>
-              <Input aria-label="Lock reason" className="min-w-0 w-full max-w-full box-border" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} />
-            </label>
-            <div className="min-w-0 sm:col-span-4">
-              <Button type="submit" variant="outline" disabled={saving || !startsOn || !endsOn || !reason.trim()}>Lock period</Button>
-            </div>
-          </form>
-        )}
-      </CardContent>
+        </details>
+      )}
 
       <Dialog open={unlockTarget !== null} onOpenChange={(next) => { if (!next && !saving) setUnlockTarget(null); }}>
         <DialogContent className="w-full max-w-lg">
           <DialogHeader>
-            <DialogTitle>Unlock {unlockTarget?.starts_on} to {unlockTarget?.ends_on}</DialogTitle>
+            <DialogTitle>Unlock {unlockTarget ? formatDateRange(unlockTarget.starts_on, unlockTarget.ends_on) : 'dates'}</DialogTitle>
             <DialogDescription>Routine time changes open again for these dates. Your name and reason are kept with the lock.</DialogDescription>
           </DialogHeader>
           <form className="space-y-3" onSubmit={(event) => void unlock(event)}>
@@ -829,6 +876,6 @@ export function PeriodLocksPanel({
           </form>
         </DialogContent>
       </Dialog>
-    </Card>
+    </section>
   );
 }

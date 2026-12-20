@@ -46,7 +46,7 @@ vi.mock('@/services/timekeeping-cutoff', async () => {
   const actual = await vi.importActual<typeof import('@/services/timekeeping-cutoff')>('@/services/timekeeping-cutoff');
   const { ApiError: OffError } = await vi.importActual<typeof import('@/services/api')>('@/services/api');
   const off = { get: vi.fn(() => Promise.reject(new OffError('off', 404))), acknowledge: vi.fn(), change: vi.fn() };
-  return { ...actual, staffCutoffApi: off, supervisorCutoffApi: off };
+  return { ...actual, staffCutoffApi: off, clientCutoffApi: off, supervisorCutoffApi: off };
 });
 
 vi.mock('@/services/timekeeping-period-locks', async () => {
@@ -276,7 +276,7 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview audience="client" />);
     await screen.findByText('Ana Cruz');
     expect(screen.getByRole('tab', { name: /Hours report/ })).toBeTruthy();
-    expect(await screen.findByText(/Give a reason to unlock/)).toBeTruthy();
+    expect(await screen.findByText(/Unlocking them, or correcting a locked shift, needs a reason/)).toBeTruthy();
     expect(queue).toHaveBeenCalled();
     expect(locks).toHaveBeenCalled();
     expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
@@ -3446,7 +3446,7 @@ describe('TimekeepingShiftReview', () => {
       expect(screen.getByTestId('bulk-review-bar')).toBeTruthy();
       await waitFor(() => expect(supervisorApi.listBatches).toHaveBeenCalled());
       await openRecentApprovals();
-      expect(screen.queryByText('Locked periods')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Locked dates' })).toBeNull();
       expect(timekeepingPeriodLocksApi.list).not.toHaveBeenCalled();
       expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
 
@@ -4145,7 +4145,7 @@ describe('TimekeepingShiftReview', () => {
       });
     });
 
-    it('renders PeriodLocksPanel for staff, locks a period, and passes flag/sort filters to getWorkspace', async () => {
+    it('shows the Time lock card to staff, locks dates, and passes flag/sort filters to getWorkspace', async () => {
       vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([buildShift()]));
       vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValue({
         timezone: 'Pacific/Guam',
@@ -4170,7 +4170,7 @@ describe('TimekeepingShiftReview', () => {
       });
 
       render(<TimekeepingShiftReview />);
-      expect(await screen.findByText('Locked periods')).toBeTruthy();
+      expect(await screen.findByRole('heading', { name: 'Locked dates' })).toBeTruthy();
 
       fireEvent.change(screen.getByLabelText('Filter by flag'), { target: { value: 'auto_closed' } });
       fireEvent.change(screen.getByLabelText('Sort order'), { target: { value: 'oldest' } });
@@ -4180,10 +4180,11 @@ describe('TimekeepingShiftReview', () => {
         ),
       );
 
+      fireEvent.click(screen.getByRole('button', { name: 'Lock dates' }));
       fireEvent.change(screen.getByLabelText('Lock from'), { target: { value: '2026-12-01' } });
       fireEvent.change(screen.getByLabelText('Lock through'), { target: { value: '2026-12-07' } });
       fireEvent.change(screen.getByLabelText('Lock reason'), { target: { value: 'Closed pay week' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Lock period' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Lock these dates' }));
       await waitFor(() => expect(timekeepingPeriodLocksApi.lock).toHaveBeenCalledTimes(1));
     });
 

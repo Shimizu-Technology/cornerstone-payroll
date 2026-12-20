@@ -82,7 +82,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     expect(api.change).toHaveBeenCalledWith(expect.objectContaining({
       pay_period_id: 143, lock_action: 'change', cutoff_at: '2026-12-18T09:00:00+10:00', reason: 'Holiday week', expected_notice_version: 0,
     }), expect.any(Function));
-    expect(screen.getByText('Moved by an admin')).toBeTruthy();
+    expect(screen.getByText('Moved')).toBeTruthy();
   });
 
   it('hides controls from managers, skips fetching while the switch is off, and shows a real 404 error when on', async () => {

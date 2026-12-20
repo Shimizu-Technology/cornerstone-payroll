@@ -4,7 +4,7 @@ import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, Slider
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
-import { BulkReviewDialog, PeriodLocksPanel, ReviewBatchesPanel, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
+import { BulkReviewDialog, ReviewBatchesPanel, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
 import { ShiftChangeRequestsPanel } from '@/components/timekeeping/ShiftChangeRequestsPanel';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
@@ -43,8 +43,8 @@ import {
   clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
 } from '@/services/timekeeping-workforce-exports';
-import { staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
-import { TimekeepingCutoffPanel } from '@/components/timekeeping/TimekeepingCutoffPanel';
+import { clientCutoffApi, staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
+import { TimeLockPanel } from '@/components/timekeeping/TimeLockPanel';
 import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
 import {
   ShiftFixDrawer,
@@ -93,7 +93,7 @@ interface TimekeepingShiftReviewProps {
   audience?: 'staff' | 'supervisor' | 'client';
   reviewsApi?: Omit<TimekeepingReviewsApi, ReviewBatchApiKey> & Partial<Pick<TimekeepingReviewsApi, ReviewBatchApiKey>>;
   exportsApi?: TimekeepingWorkforceExportsApi;
-  /** The active cutoff and its notice (#879); hidden while the company's cutoff switch is off and in the client portal. */
+  /** The active cutoff and its notice (#879); hidden while the company doesn't use cutoffs. */
   cutoffApi?: TimekeepingCutoffApi;
 }
 
@@ -259,7 +259,7 @@ function TimekeepingShiftReviewContent({
   audience = 'staff',
   reviewsApi = audience === 'client' ? clientTimekeepingReviewsApi : timekeepingReviewsApi,
   exportsApi = audience === 'client' ? clientTimekeepingWorkforceExportsApi : timekeepingWorkforceExportsApi,
-  cutoffApi = audience === 'supervisor' ? supervisorCutoffApi : audience === 'staff' ? staffCutoffApi : undefined,
+  cutoffApi = audience === 'supervisor' ? supervisorCutoffApi : audience === 'client' ? clientCutoffApi : staffCutoffApi,
   activeTab,
   onSelectTab,
   initialStatus,
@@ -1614,13 +1614,16 @@ function TimekeepingShiftReviewContent({
           aria-labelledby={showReportTab ? 'timekeeping-tab-review' : undefined}
           className="space-y-5"
         >
-      {cutoffApi && (
-        <TimekeepingCutoffPanel
-          cutoffApi={cutoffApi}
-          enabled={cutoffCompanyMatches ? workspace.cutoff_controls_enabled : false}
-          refreshToken={cutoffRefreshToken}
-        />
-      )}
+      <TimeLockPanel
+        key={activeCompanyId ?? 'none'}
+        audience={audience}
+        cutoffApi={cutoffApi}
+        cutoffEnabled={cutoffCompanyMatches ? workspace.cutoff_controls_enabled : false}
+        showLocks={canAttest && cutoffCompanyMatches}
+        refreshToken={cutoffRefreshToken}
+        onLocksChanged={() => void loadWorkspace({ preserveSelection: true })}
+        onDialogOpenChange={setPeriodLockDialogOpen}
+      />
 
       {/* Page-level error/conflict alerts when drawer is closed */}
       {!drawerOpen && error && <Alert tone="error">{error}</Alert>}
@@ -2242,14 +2245,6 @@ function TimekeepingShiftReviewContent({
               </div>
             )}
           </section>
-
-          {canAttest && (
-            <PeriodLocksPanel
-              audience={audience}
-              onChanged={() => void loadWorkspace({ preserveSelection: true })}
-              onDialogOpenChange={setPeriodLockDialogOpen}
-            />
-          )}
         </>
       )}
 
