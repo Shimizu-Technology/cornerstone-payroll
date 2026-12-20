@@ -7,7 +7,10 @@ RSpec.describe "Staff IRS TIN match results", type: :request do
   include EmployeeLinkHelpers
 
   let(:company) { create(:company) }
-  let(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization, clerk_id: "clerk_tin_admin") }
+  let(:admin) do
+    create(:user, role: :org_admin, name: "Tin Check Admin", company: company, organization: company.organization,
+      clerk_id: "clerk_tin_admin")
+  end
   let(:payroll_staff) { create(:user, role: :accountant, company: company, organization: company.organization, clerk_id: "clerk_tin_staff") }
   let(:client_manager) do
     create(:user, :with_client_assignment, role: :client, client_access_level: "manager", company: company,
@@ -37,7 +40,8 @@ RSpec.describe "Staff IRS TIN match results", type: :request do
     expect(response).to have_http_status(:created), response.body
     expect(response.parsed_body.dig("data", "status")).to eq("mismatch")
     expect(response.parsed_body.dig("data", "history").sole).to include("result" => "mismatch", "source" => "irs_interactive")
-    expect(response.body).not_to include("1010", contractor.last_name)
+    # Hex digests (subject_version, etc.) can contain any 4 digits by chance; check the rest of the body.
+    expect(response.body.gsub(/\b\h{64}\b/, "")).not_to include("1010", contractor.last_name)
 
     post path, params: { result: "maybe", source: "irs_interactive", checked_on: "2026-06-01" }, headers: headers(admin), as: :json
     expect(response).to have_http_status(:unprocessable_content)
