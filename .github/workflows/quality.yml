@@ -401,13 +401,13 @@ jobs:
           VITEST_MAX_WORKERS: "4"
 
   # Pulls the pinned Playwright image from mcr.microsoft.com ONCE per run and saves it to
-  # the Actions cache, so the frontend and kiosk E2E shards (up to 8 jobs) restore it
+  # the Actions cache, so the frontend and kiosk E2E shards (up to 14 jobs) restore it
   # instead of all pulling from MCR at the same moment, which stalled every attempt
   # (#1314). The key carries the Playwright version, so a version bump misses once and
   # re-warms. A hit does no pull and no save (lookup-only downloads nothing; the save is an
   # explicit step because a lookup-only restore never saves). Not run on
   # the self-hosted runner, which keeps the image locally. If this job fails the E2E jobs
-  # are skipped and the `frontend` check fails, rather than 8 shards stalling on MCR too.
+  # are skipped and the `frontend` check fails, rather than 14 shards stalling on MCR too.
   prepare-playwright-image:
     name: Prepare Playwright image
     needs: [changes]
@@ -457,16 +457,23 @@ jobs:
   # and workspace cleanup never meet root-owned files. Each test step has its own
   # timeout and a Playwright globalTimeout set below its step timeout, so a hung run
   # fails with Playwright's own report instead of the job kill.
+  # Both suites outgrew one runner (Chromium hit its 16-minute globalTimeout, WebKit came
+  # within seconds of its 8), so each job runs one Playwright shard of each. A matrix job
+  # reports one result: success only if every shard passed, which is what the `frontend`
+  # check requires. To add a shard, extend the `shard` list (1/n .. n/n).
   frontend-e2e:
-    name: Frontend E2E (Chromium + WebKit)
+    name: Frontend E2E (Chromium + WebKit ${{ matrix.shard }})
     needs: [changes, prepare-playwright-image]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && (needs.prepare-playwright-image.result == 'success' || needs.prepare-playwright-image.result == 'skipped') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    # The public lane alone takes 8-11 minutes and the iPhone WebKit lane (incl. the
-    # phone-width no-sideways-scroll checks) 2-3 more; the step timeouts below are the
-    # real bounds, this is the backstop (image 8 + public 18 + WebKit 10 + setup).
+    # The step timeouts below are the real bounds, this is the backstop
+    # (image 8 + public 18 + WebKit 10 + setup).
     # The run steps `exec` the wrapper so the runner's cancel signal reaches its trap.
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/3, 2/3, 3/3]
     env:
       PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
     defaults:
@@ -499,14 +506,14 @@ jobs:
         run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Public and employee mobile Chromium E2E
         timeout-minutes: 18
-        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:public
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:public -- --shard="${{ matrix.shard }}"
         env:
           VITE_AUTH_ENABLED: "false"
           VITE_CLERK_PUBLISHABLE_KEY: ""
           E2E_GLOBAL_TIMEOUT_MS: "960000"
       - name: Employee mobile WebKit E2E
         timeout-minutes: 10
-        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit -- --shard="${{ matrix.shard }}"
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
           E2E_GLOBAL_TIMEOUT_MS: "480000"
@@ -514,7 +521,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: frontend-e2e-failure-evidence
+          name: frontend-e2e-failure-evidence-${{ strategy.job-index }}
           path: |
             web/test-results
             web/playwright-report
@@ -525,31 +532,37 @@ jobs:
   # transition, the double/triple-tap matrix, the journeys and the layout and axe
   # checks, at five viewports and +40% text, with every kiosk API call mocked, a fake
   # clock and the fonts served from web/e2e/fonts (no internet). It runs beside
-  # frontend-e2e, so the frontend lane's wall time doesn't grow: kiosk-phone, the
-  # largest project (Safari viewport sizes included), in three shards, kiosk-tablet and
-  # kiosk-ipad-webkit in two each. A matrix
+  # frontend-e2e, so the frontend lane's wall time doesn't grow. Playwright shards by
+  # test count, not time, and the tap-matrix tests (kiosk-redesign-taps.spec.ts) take about
+  # 16s each against 3s for the others, so on phone and tablet they get their own shards:
+  # suite `taps` runs only that file and `rest` runs everything else, by the same pattern
+  # inverted, so a new spec always lands in one of them. `all` is unfiltered. A matrix
   # job reports one result: success only if every shard passed. A pull_request whose
   # diff touches no kiosk path (the `kiosk` output of `changes`) skips it; merge_group
   # and every other event always run it.
   kiosk-e2e:
-    name: Kiosk E2E (${{ matrix.project }} ${{ matrix.shard }})
+    name: Kiosk E2E (${{ matrix.project }} ${{ matrix.suite }} ${{ matrix.shard }})
     needs: [changes, prepare-playwright-image]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.kiosk != 'false' && (needs.prepare-playwright-image.result == 'success' || needs.prepare-playwright-image.result == 'skipped') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    # The slowest shards take 10-16 minutes; the step timeouts below are the real
-    # bounds, this is the backstop (pull 8 + test 20 + setup).
+    # The step timeouts below are the real bounds, this is the backstop
+    # (pull 8 + test 20 + setup).
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { project: kiosk-tablet, shard: 1/2 }
-          - { project: kiosk-tablet, shard: 2/2 }
-          - { project: kiosk-phone, shard: 1/3 }
-          - { project: kiosk-phone, shard: 2/3 }
-          - { project: kiosk-phone, shard: 3/3 }
-          - { project: kiosk-ipad-webkit, shard: 1/2 }
-          - { project: kiosk-ipad-webkit, shard: 2/2 }
+          - { project: kiosk-tablet, suite: taps, shard: 1/2 }
+          - { project: kiosk-tablet, suite: taps, shard: 2/2 }
+          - { project: kiosk-tablet, suite: rest, shard: 1/2 }
+          - { project: kiosk-tablet, suite: rest, shard: 2/2 }
+          - { project: kiosk-phone, suite: taps, shard: 1/2 }
+          - { project: kiosk-phone, suite: taps, shard: 2/2 }
+          - { project: kiosk-phone, suite: rest, shard: 1/3 }
+          - { project: kiosk-phone, suite: rest, shard: 2/3 }
+          - { project: kiosk-phone, suite: rest, shard: 3/3 }
+          - { project: kiosk-ipad-webkit, suite: all, shard: 1/2 }
+          - { project: kiosk-ipad-webkit, suite: all, shard: 2/2 }
     # Pulled and run the same way as frontend-e2e; see the comment there.
     env:
       PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
@@ -583,7 +596,7 @@ jobs:
         run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Kiosk E2E
         timeout-minutes: 20
-        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env E2E_KIOSK_ONLY --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npx playwright test --project="${{ matrix.project }}" --shard="${{ matrix.shard }}"
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env E2E_KIOSK_ONLY --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npx playwright test --project="${{ matrix.project }}" ${{ matrix.suite == 'taps' && '--grep=kiosk-redesign-taps' || matrix.suite == 'rest' && '--grep-invert=kiosk-redesign-taps' || '' }} --shard="${{ matrix.shard }}"
         env:
           E2E_KIOSK_ONLY: "1"
           VITE_AUTH_ENABLED: "false"

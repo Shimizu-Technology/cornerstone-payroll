@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -9455,26 +9455,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_150000) do
     t.string "break_type_label", limit: 80
     t.string "meal_relief_source", limit: 32
     t.index ["actor_user_id"], name: "index_timekeeping_breaks_on_actor_user_id"
+    t.index ["company_break_type_id", "company_id"], name: "idx_timekeeping_breaks_company_break_type", where: "(company_break_type_id IS NOT NULL)"
     t.index ["company_id", "clock_subject_id", "end_action_key"], name: "idx_timekeeping_breaks_scoped_end_key", unique: true, where: "(end_action_key IS NOT NULL)"
     t.index ["company_id", "clock_subject_id", "start_action_key"], name: "idx_timekeeping_breaks_scoped_start_key", unique: true
     t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_breaks_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
-    t.index ["company_break_type_id", "company_id"], name: "idx_timekeeping_breaks_company_break_type", where: "(company_break_type_id IS NOT NULL)"
     t.index ["company_id", "kiosk_device_id"], name: "idx_timekeeping_breaks_kiosk_device", where: "(kiosk_device_id IS NOT NULL)"
     t.index ["company_id", "shift_id", "started_at", "id"], name: "idx_timekeeping_breaks_shift_history"
     t.index ["company_id", "shift_id"], name: "idx_timekeeping_breaks_one_active_per_shift", unique: true, where: "((status)::text = 'active'::text)"
     t.index ["employee_account_link_id"], name: "index_timekeeping_breaks_on_employee_account_link_id"
     t.index ["id", "company_id"], name: "idx_timekeeping_breaks_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_timekeeping_breaks_module_switch"
-    t.check_constraint "break_type_label IS NULL OR char_length(btrim(break_type_label::text)) >= 1 AND char_length(btrim(break_type_label::text)) <= 80", name: "timekeeping_breaks_type_label_check"
     t.check_constraint "break_type::text = ANY (ARRAY['paid_rest'::character varying::text, 'unpaid_meal'::character varying::text, 'on_duty_meal'::character varying::text])", name: "timekeeping_breaks_type_check"
+    t.check_constraint "break_type_label IS NULL OR char_length(btrim(break_type_label::text)) >= 1 AND char_length(btrim(break_type_label::text)) <= 80", name: "timekeeping_breaks_type_label_check"
     t.check_constraint "capture_channel::text <> 'kiosk'::text OR kiosk_device_id IS NOT NULL AND kiosk_session_id IS NOT NULL AND employee_id IS NOT NULL AND actor_user_id IS NULL AND employee_account_link_id IS NULL", name: "timekeeping_breaks_kiosk_check"
     t.check_constraint "capture_channel::text <> 'manual_recovery'::text OR kiosk_device_id IS NULL AND kiosk_session_id IS NULL", name: "timekeeping_breaks_manual_no_kiosk_check"
     t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL AND kiosk_device_id IS NULL AND kiosk_session_id IS NULL", name: "timekeeping_breaks_phone_link_check"
     t.check_constraint "capture_channel::text = 'kiosk'::text OR actor_user_id IS NOT NULL", name: "timekeeping_breaks_actor_check"
     t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text, 'kiosk'::character varying::text])", name: "timekeeping_breaks_channel_check"
-    t.check_constraint "company_break_type_id IS NULL OR break_type_label IS NOT NULL", name: "timekeeping_breaks_company_type_label_check"
     t.check_constraint "char_length(btrim(start_action_key::text)) >= 1 AND char_length(btrim(start_action_key::text)) <= 128", name: "timekeeping_breaks_start_key_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_breaks_timezone_check"
+    t.check_constraint "company_break_type_id IS NULL OR break_type_label IS NOT NULL", name: "timekeeping_breaks_company_type_label_check"
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_breaks_link_employee_check"
     t.check_constraint "end_action_key IS NULL OR char_length(btrim(end_action_key::text)) >= 1 AND char_length(btrim(end_action_key::text)) <= 128", name: "timekeeping_breaks_end_key_check"
     t.check_constraint "end_capture_channel IS NULL OR (end_capture_channel::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text, 'kiosk'::character varying::text]))", name: "timekeeping_breaks_end_channel_check"
@@ -10330,6 +10330,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_150000) do
     t.index ["updated_by_user_id"], name: "idx_timekeeping_location_policies_updated_by"
     t.check_constraint "enforcement::text = ANY (ARRAY['off'::character varying::text, 'flag'::character varying::text, 'require'::character varying::text])", name: "timekeeping_location_policies_enforcement_check"
     t.check_constraint "unavailable_action::text = ANY (ARRAY['block'::character varying::text, 'flag'::character varying::text])", name: "timekeeping_location_policies_unavailable_check"
+  end
+
+  create_table "timekeeping_lock_grants", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "user_id", null: false
+    t.string "grantee_kind", null: false
+    t.text "grant_reason", null: false
+    t.bigint "granted_by_user_id", null: false
+    t.datetime "granted_at", null: false
+    t.datetime "expires_at"
+    t.bigint "revoked_by_user_id"
+    t.datetime "revoked_at"
+    t.text "revocation_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "user_id"], name: "idx_tk_lock_grants_one_open_per_user", unique: true, where: "(revoked_at IS NULL)"
+    t.index ["granted_by_user_id"], name: "index_timekeeping_lock_grants_on_granted_by_user_id"
+    t.index ["id", "company_id"], name: "idx_tk_lock_grants_tenant_key", unique: true
+    t.index ["revoked_by_user_id"], name: "index_timekeeping_lock_grants_on_revoked_by_user_id"
+    t.index ["user_id"], name: "index_timekeeping_lock_grants_on_user_id"
+    t.check_constraint "char_length(btrim(grant_reason)) >= 1 AND char_length(btrim(grant_reason)) <= 500", name: "tk_lock_grants_reason_check"
+    t.check_constraint "expires_at IS NULL OR expires_at > granted_at", name: "tk_lock_grants_expiry_check"
+    t.check_constraint "grantee_kind::text = ANY (ARRAY['staff'::character varying, 'client'::character varying]::text[])", name: "tk_lock_grants_kind_check"
+    t.check_constraint "revoked_at IS NULL AND revoked_by_user_id IS NULL AND revocation_reason IS NULL OR revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL AND revocation_reason IS NOT NULL AND char_length(btrim(revocation_reason)) >= 1 AND char_length(btrim(revocation_reason)) <= 500", name: "tk_lock_grants_lifecycle_check"
+    t.check_constraint "user_id <> granted_by_user_id", name: "tk_lock_grants_not_self_check"
   end
 
   create_table "timekeeping_period_locks", force: :cascade do |t|
@@ -13428,6 +13453,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_150000) do
   add_foreign_key "timekeeping_leave_requests", "users", column: "requested_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_location_policies", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_location_policies", "users", column: "updated_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_lock_grants", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_lock_grants", "users", column: "granted_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_lock_grants", "users", column: "revoked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_lock_grants", "users", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "users", column: "locked_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "users", column: "unlocked_by_user_id", on_delete: :restrict

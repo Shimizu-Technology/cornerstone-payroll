@@ -43,7 +43,7 @@ module TimekeepingCutoffManagerActions
   def require_cutoff_viewer!
     return if Timekeeping::ShiftReview.can_review_company?(
       user: current_user, company: current_company, request_method: request.method, action_name: action_name
-    )
+    ) || Timekeeping::LockAuthority.allowed?(user: current_user, company: current_company)
 
     render json: { code: "cutoff_forbidden", error: "You can't view this company's timekeeping cutoff." }, status: :forbidden
   end

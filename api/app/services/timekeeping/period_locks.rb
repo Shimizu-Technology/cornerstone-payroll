@@ -7,13 +7,15 @@ module Timekeeping
   # Timekeeping period locks (p2.09). A reviewer closes a date range once its
   # time is reviewed; routine writes dated in it are then refused with
   # period_locked: clock actions, breaks, recovery, staff-assisted time, work
-  # lines, time-only entries, review decisions and corrections. An
-  # organization-level admin or the company's client manager can amend locked time through the shift
+  # lines, time-only entries, review decisions and corrections. Someone with
+  # time-lock rights (Timekeeping::LockAuthority: organization admins, and
+  # people granted it for this company) can amend locked time through the shift
   # review correction route by acknowledging the lock, which records the
   # override, or unlock the period with a reason. Both are audited.
   #
   # Lock order: Organization (FOR SHARE) -> Company (FOR NO KEY UPDATE) ->
-  # CompanyModuleSwitch (FOR SHARE) -> actor User (FOR SHARE). Every timekeeping
+  # CompanyModuleSwitch (FOR SHARE) -> actor User (FOR SHARE) -> their
+  # TimekeepingLockGrant (FOR SHARE). Every timekeeping
   # write takes Company FOR SHARE first, which conflicts with FOR NO KEY UPDATE,
   # so a lock or unlock waits for writes already in flight and every later
   # write reads the new state. Foreign key checks (FOR KEY SHARE) don't wait.
@@ -23,12 +25,8 @@ module Timekeeping
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     CONTROLLER_PATH = "api/v1/admin/timekeeping_period_locks"
     LOCKED_CODE = "period_locked"
-    LOCKED_MESSAGE = "This time is in a locked period. An organization admin can unlock the period before it is changed."
-    # Locking only narrows what can change, so a company reviewer can do it.
-    LOCK_CAPABILITY = :manage_client_administration
-    # Unlocking and amending locked time reopen reviewed totals: platform and
-    # organization admins for staff, assigned managers for the client portal.
-    OVERRIDE_CAPABILITY = :manage_time_tracking_lock
+    LOCKED_MESSAGE = "This time is in a locked period. Someone who can lock time for this company needs to unlock it first."
+    UNAUTHORIZED_MESSAGE = "You aren't set up to lock or unlock time for this company. Ask a Cornerstone organization admin."
     LIST_LIMIT = 100
 
     Error = Timekeeping::ShiftReview::Error
@@ -68,13 +66,11 @@ module Timekeeping
       end
 
       def can_lock?(user:, company:, audience: :staff)
-        Timekeeping::ShiftReview.can_review_company?(audience: audience, user: user, company: company, request_method: "POST", action_name: "create",
-          controller_path: CONTROLLER_PATH) && (audience == :client || StaffRolePolicy.allowed?(user, LOCK_CAPABILITY, company: company))
+        Timekeeping::LockAuthority.allowed?(audience: audience, user: user, company: company)
       end
 
       def can_override?(user:, company:, audience: :staff)
-        Timekeeping::ShiftReview.can_review_company?(audience: audience, user: user, company: company, request_method: "POST", action_name: "unlock",
-          controller_path: CONTROLLER_PATH) && (audience == :client || StaffRolePolicy.allowed?(user, OVERRIDE_CAPABILITY, company: company))
+        Timekeeping::LockAuthority.allowed?(audience: audience, user: user, company: company)
       end
 
       def serialize_brief(lock)
@@ -110,8 +106,10 @@ module Timekeeping
 
     def workspace_payload(company:, actor:)
       require_module_on!(company)
-      unless Timekeeping::ShiftReview.can_review_company?(audience: @audience, user: actor, company: company, request_method: "GET", action_name: "index",
-          controller_path: CONTROLLER_PATH)
+      # Reviewers see the locks; someone granted only time-lock rights does too.
+      allowed = self.class.can_lock?(audience: @audience, user: actor, company: company)
+      unless allowed || Timekeeping::ShiftReview.can_review_company?(audience: @audience, user: actor, company: company,
+          request_method: "GET", action_name: "index", controller_path: CONTROLLER_PATH)
         raise ForbiddenError.new("review_unauthorized", "You are not authorized to see timekeeping period locks for this company.")
       end
 
@@ -119,9 +117,9 @@ module Timekeeping
         .order(starts_on: :desc, id: :desc).limit(LIST_LIMIT).to_a
       {
         "timezone" => PayrollBusinessClock::TIME_ZONE,
-        "can_lock" => self.class.can_lock?(audience: @audience, user: actor, company: company),
-        "can_unlock" => self.class.can_override?(audience: @audience, user: actor, company: company),
-        "can_correct_locked_time" => self.class.can_override?(audience: @audience, user: actor, company: company),
+        "can_lock" => allowed,
+        "can_unlock" => allowed,
+        "can_correct_locked_time" => allowed,
         "locks" => locks.map { |lock| self.class.serialize(lock) }
       }
     end
@@ -139,11 +137,7 @@ module Timekeeping
         raise ValidationError.new("period_not_ended", "Lock only days that have ended. Today and later days are still open for time.")
       end
 
-      with_lock_writes(company: company, actor: actor, action_name: "create") do |locked_company, fresh_actor|
-        unless self.class.can_lock?(audience: @audience, user: fresh_actor, company: locked_company)
-          raise ForbiddenError.new("period_lock_unauthorized", "You are not authorized to lock timekeeping periods for this company.")
-        end
-
+      with_lock_writes(company: company, actor: actor, refusal_code: "period_lock_unauthorized") do |locked_company, fresh_actor, basis|
         fingerprint = Digest::SHA256.hexdigest(JSON.generate(
           { version: 1, action: "lock", company_id: locked_company.id, actor_user_id: fresh_actor.id,
             starts_on: from.iso8601, ends_on: to.iso8601, reason: normalized_reason }
@@ -178,7 +172,7 @@ module Timekeeping
         AuditLog.record!(
           user: fresh_actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
           action: "timekeeping_period_lock#lock", record_type: "TimekeepingPeriodLock", record_id: lock.id,
-          metadata: { starts_on: from.iso8601, ends_on: to.iso8601, reason: normalized_reason }
+          metadata: { starts_on: from.iso8601, ends_on: to.iso8601, reason: normalized_reason, authority: basis.metadata }
         )
         Result.new(status_code: 201, payload: { "lock" => self.class.serialize(lock) }, replayed: false)
       end
@@ -196,11 +190,7 @@ module Timekeeping
 
       normalized_reason = normalize_reason!(reason, "Give the reason you are unlocking this period.")
 
-      with_lock_writes(company: company, actor: actor, action_name: "unlock") do |locked_company, fresh_actor|
-        unless self.class.can_override?(audience: @audience, user: fresh_actor, company: locked_company)
-          raise ForbiddenError.new("period_unlock_unauthorized", "Only an organization admin can unlock a timekeeping period.")
-        end
-
+      with_lock_writes(company: company, actor: actor, refusal_code: "period_unlock_unauthorized") do |locked_company, fresh_actor, basis|
         lock = TimekeepingPeriodLock.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: id)
         raise NotFoundError.new("period_lock_not_found", "That lock wasn't found.") unless lock
 
@@ -219,7 +209,7 @@ module Timekeeping
         AuditLog.record!(
           user: fresh_actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
           action: "timekeeping_period_lock#unlock", record_type: "TimekeepingPeriodLock", record_id: lock.id,
-          metadata: { starts_on: lock.starts_on.iso8601, ends_on: lock.ends_on.iso8601, reason: normalized_reason }
+          metadata: { starts_on: lock.starts_on.iso8601, ends_on: lock.ends_on.iso8601, reason: normalized_reason, authority: basis.metadata }
         )
         Result.new(status_code: 200, payload: { "lock" => self.class.serialize(lock) }, replayed: false)
       end
@@ -229,7 +219,7 @@ module Timekeeping
 
     private
 
-    def with_lock_writes(company:, actor:, action_name:)
+    def with_lock_writes(company:, actor:, refusal_code:)
       raise ForbiddenError if Current.view_as_grant.present?
       raise ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
 
@@ -250,12 +240,10 @@ module Timekeeping
               locked_company.company_assignments.where(user_id: fresh_actor.id).lock("FOR SHARE").load
               fresh_actor.association(:organization).target = locked_organization if fresh_actor.organization_id == locked_organization.id
               fresh_actor.association(:company).target = locked_company if fresh_actor.company_id == locked_company.id
-              unless Timekeeping::ShiftReview.can_review_company?(audience: @audience, user: fresh_actor, company: locked_company, request_method: "POST",
-                  action_name: action_name, controller_path: CONTROLLER_PATH)
-                raise ForbiddenError.new("review_unauthorized", "You are not authorized to manage timekeeping period locks for this company.")
-              end
+              basis = Timekeeping::LockAuthority.basis(audience: @audience, user: fresh_actor, company: locked_company, lock: "FOR SHARE")
+              raise ForbiddenError.new(refusal_code, UNAUTHORIZED_MESSAGE) unless basis
 
-              yield locked_company, fresh_actor
+              yield locked_company, fresh_actor, basis
             end
           end
         end

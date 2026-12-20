@@ -81,7 +81,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     await screen.findByText(/Move cutoff saved/);
     expect(api.change).toHaveBeenCalledWith(expect.objectContaining({
       pay_period_id: 143, lock_action: 'change', cutoff_at: '2026-12-18T09:00:00+10:00', reason: 'Holiday week', expected_notice_version: 0,
-    }));
+    }), expect.any(Function));
     expect(screen.getByText('Moved by an admin')).toBeTruthy();
   });
 

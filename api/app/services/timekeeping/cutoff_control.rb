@@ -14,7 +14,8 @@ module Timekeeping
   # an append-only event and an audit log row. A retried request_id replays
   # the first result. expected_notice_version refuses a change made from a
   # stale screen. Lock order: Organization -> Company -> switches (see
-  # Cutoff.with_enabled_company) -> TimekeepingCutoff (FOR UPDATE).
+  # Cutoff.with_enabled_company) -> actor User and their time-lock grant
+  # (FOR SHARE) -> TimekeepingCutoff (FOR UPDATE).
   class CutoffControl
     MIN_LEAD = 15.minutes
     UUID_FORMAT = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/
@@ -22,13 +23,10 @@ module Timekeeping
     Result = Data.define(:event, :resolved, :replayed)
     Error = Cutoff::Error
 
-    def self.can_manage?(user:, company:)
-      return false unless user.is_a?(User) && company.is_a?(Company)
-      return false if Current.view_as_grant.present? || user.time_supervisor?
+    UNAUTHORIZED_MESSAGE = "You aren't set up to change the time cutoff for this company. Ask a Cornerstone organization admin."
 
-      user.active? && user.payroll_access_allowed? && user.can_access_company?(company.id) &&
-        StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company) &&
-        StaffRolePolicy.allowed?(user, :manage_time_tracking_lock, company: company)
+    def self.can_manage?(user:, company:, audience: :staff)
+      LockAuthority.allowed?(user: user, company: company, audience: audience)
     end
 
     def self.bounds(pay_period, now:)
@@ -75,7 +73,8 @@ module Timekeeping
     end
 
     def initialize(company:, actor:, pay_period_id:, action:, reason:, request_id:, expected_notice_version:,
-                   cutoff_at: nil, now: nil)
+                   cutoff_at: nil, now: nil, audience: :staff)
+      @audience = audience
       @company = company
       @actor = actor
       @pay_period_id = pay_period_id
@@ -91,10 +90,10 @@ module Timekeeping
       # Who may change the cutoff is answered before the payload is looked at,
       # so someone who may not change it gets a 403, never a 422, and is told
       # nothing about the request. Checked again under the locks below.
-      authorize!(@company)
+      authorize!(@actor, @company)
       validate_input!
       Cutoff.with_enabled_company(@company) do |locked_company|
-        authorize!(locked_company)
+        basis = lock_and_authorize_actor!(locked_company)
 
         replay = replay_result(locked_company)
         next replay if replay
@@ -139,7 +138,7 @@ module Timekeeping
           action: @action, previous_cutoff_at: previous, cutoff_at: target, policy_cutoff_at: resolved.policy_cutoff_at || target,
           reason: @reason, request_id: @request_id, notice_version: row.notice_version
         )
-        record_audit!(locked_company, event, resolved.time_zone)
+        record_audit!(locked_company, event, resolved.time_zone, basis)
         Result.new(event: event, resolved: Cutoff.resolve(pay_period, row: row), replayed: false)
       end
     rescue ActiveRecord::RecordNotUnique
@@ -151,10 +150,19 @@ module Timekeeping
 
     private
 
-    def authorize!(company)
-      return if self.class.can_manage?(user: @actor, company: company)
+    def authorize!(user, company, lock: nil)
+      basis = LockAuthority.basis(user: user, company: company, audience: @audience, lock: lock)
+      return basis if basis
 
-      raise Error.new("cutoff_forbidden", StaffRolePolicy.error_message(:manage_time_tracking_lock), status: :forbidden)
+      raise Error.new("cutoff_forbidden", UNAUTHORIZED_MESSAGE, status: :forbidden)
+    end
+
+    # A deactivation, removed assignment or revoked grant either committed
+    # before this and is seen here, or waits for the change to finish.
+    def lock_and_authorize_actor!(locked_company)
+      @actor = User.lock("FOR SHARE").find_by(id: @actor.id)
+      locked_company.company_assignments.where(user_id: @actor&.id).lock("FOR SHARE").load
+      authorize!(@actor, locked_company, lock: "FOR SHARE")
     end
 
     def validate_input!
@@ -222,7 +230,7 @@ module Timekeeping
       end
     end
 
-    def record_audit!(company, event, zone)
+    def record_audit!(company, event, zone, basis)
       AuditLog.record!(
         user: @actor,
         company_id: company.id,
@@ -239,7 +247,8 @@ module Timekeeping
           policy_cutoff_at: Cutoff.format_time(event.policy_cutoff_at, zone),
           notice_version: event.notice_version,
           reason: event.reason,
-          request_id: event.request_id
+          request_id: event.request_id,
+          authority: basis.metadata
         }
       )
     end

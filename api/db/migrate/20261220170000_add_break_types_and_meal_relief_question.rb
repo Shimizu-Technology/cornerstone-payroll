@@ -10,7 +10,7 @@
 # - timekeeping_break_types: company-defined break types (name, kind, paid,
 #   expected length, unpaid minimum). An unpaid type must be a meal of at
 #   least 30 minutes (29 CFR 785.18, 785.19), enforced here as well as in the
-#   service. New and empty, company RLS (EXPECT_RLS 327 -> 328).
+#   service. New and empty, company RLS (EXPECT_RLS 328 -> 329, after W-D's lock grants).
 # - timekeeping_breaks.company_break_type_id / break_type_label: the type a
 #   break was started from and its name, snapshotted at break start. Nullable;
 #   existing breaks are not backfilled. break_type, minimum_unpaid_meal_seconds
