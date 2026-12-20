@@ -345,15 +345,34 @@ module OnboardingForms
       end
     end
 
+    # Ends the link only if it is still an open invite, decided under the
+    # same login-then-link locks EmployeeLinks::Revoke takes: a worker who
+    # finishes signing up meanwhile keeps their login (Revoke itself would
+    # end an active link, and possibly the login). :revoked, :signed_up or
+    # :ended.
+    def revoke_open_invite!(link, actor, request)
+      EmployeeLinks.require_access_management!(actor, link.company)
+      ApplicationRecord.transaction do
+        unless EmployeeLinks::Close.lock_link_and_login!(link)
+          raise EmployeeLinks::Error, "This employee's app access changed while it was being ended. Try again."
+        end
+        next(link.active? || link.former? ? :signed_up : :ended) unless link.invited?
+
+        EmployeeLinks::Close.revoke!(link, reason: CANCEL_REVOKE_REASON, actor: actor, request: request)
+        Current.domain_audit_recorded = true
+        :revoked
+      end
+    end
+
     # Marks the send revoked only when an open invite was actually revoked.
     # A link already used to sign up, or already ended, stays as it is, and
     # the send says so.
     def revoke_link!(send, actor, request)
       link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id).find_by(id: send.employee_account_link_id)
-      if link&.invited?
-        EmployeeLinks::Revoke.call(link: link, actor: actor, reason: CANCEL_REVOKE_REASON, request: request)
+      case link && revoke_open_invite!(link, actor, request)
+      when :revoked
         send.update!(status: "revoked", message: "Invite revoked when the batch was cancelled")
-      elsif link&.active?
+      when :signed_up
         send.update!(message: "Already signed up when the batch was cancelled. Their app login stays.")
       else
         send.update!(message: "The invite link had already ended when the batch was cancelled.")

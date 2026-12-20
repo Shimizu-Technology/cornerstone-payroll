@@ -379,7 +379,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       OnboardingForms::W4Invite.call(employee: send.employee, actor: manager, batch_send: send, ignore_open_request: false)
       allow_any_instance_of(EmployeeAccountLink).to receive(:invited?).and_return(false)
       allow_any_instance_of(EmployeeAccountLink).to receive(:active?).and_return(true)
-      expect(EmployeeLinks::Revoke).not_to receive(:call)
+      expect(EmployeeLinks::Close).not_to receive(:revoke!)
 
       post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
       expect(response).to have_http_status(:ok)
@@ -393,7 +393,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       batch = OnboardingFormBatch.find(data["id"])
       send = batch.sends.first
       OnboardingForms::W4Invite.call(employee: send.employee, actor: manager, batch_send: send, ignore_open_request: false)
-      allow(EmployeeLinks::Revoke).to receive(:call).and_raise(EmployeeLinks::Forbidden, "Employee app access management required")
+      allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Forbidden, "Employee app access management required")
 
       post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
       expect(response).to have_http_status(:ok)
@@ -406,7 +406,6 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(row["request_line"]).to include("couldn't be revoked")
 
       # Once the manager revokes the link from the employee page, the warning is over.
-      allow(EmployeeLinks::Revoke).to receive(:call).and_call_original
       link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
       EmployeeLinks::Revoke.call(link: link, actor: manager, reason: "Synthetic manual revoke")
       get base(manager), headers: headers(manager)
