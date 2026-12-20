@@ -39,6 +39,7 @@ module OnboardingForms
     IMPORTED_SOURCES = %w[legacy_profile quickbooks_history].freeze
     # The W-9 TIN types that match the profile's 1099 TIN type (an ITIN files as an SSN).
     STAFF_LOGIN_BLOCK = "Address belongs to a staff member or manager"
+    PENDING_REVIEW = "Signed, ready to review"
     W9_TIN_TYPES = { "SSN" => %w[ssn itin], "EIN" => %w[ein] }.freeze
     NEXT_ACTIONS = {
       "keyed_scan_missing" => "Upload the scan",
@@ -201,15 +202,19 @@ module OnboardingForms
 
     def w4_send_block(employee, status)
       return "Set by a tax agency letter" if status == "set_by_agency"
+      # Their signed W-4 is waiting for staff review: asking again would
+      # re-email someone who already answered. Not selected, not batched.
+      return PENDING_REVIEW if pending_w4_review_ids.include?(employee.id)
 
       contact_block(employee) || app_block(employee)
     end
 
     # The Guam date of an open W-4 request (queued, or sent in the last
     # OPEN_REQUEST_FOR), or nil. Bulk skips these; a single send replaces one.
-    # A request the worker has answered is closed, by the same rule as
-    # w4_request_line: a W-4 signed in the app (awaiting review or not), or
-    # paper received since it went out.
+    # A request the worker has answered is closed: an election signed in the
+    # app (applied) or paper received since it went out. A signed W-4 still
+    # awaiting review doesn't close it here; w4_send_block holds that worker
+    # back instead, so they are never re-emailed meanwhile.
     def open_request_on(employee, send)
       return unless send
       return PayrollBusinessClock.today if send.status == "queued"
@@ -220,14 +225,12 @@ module OnboardingForms
     end
 
     def w4_request_answered?(employee, sent_at)
-      return true if pending_w4_review_ids.include?(employee.id)
-
       paper = latest_w4_upload_at(employee)
       (paper && paper >= sent_at) || signed_in_app_since?(employee, sent_at)
     end
 
     def w4_request_line(employee, send)
-      return "Signed, ready to review" if pending_w4_review_ids.include?(employee.id)
+      return PENDING_REVIEW if pending_w4_review_ids.include?(employee.id)
 
       paper = latest_w4_upload_at(employee)
       return "Paper received" if send&.sent_at && paper && paper >= send.sent_at

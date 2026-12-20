@@ -265,6 +265,24 @@ RSpec.describe OnboardingForms::Tracker do
       expect(send.reload.status).to eq("sent")
     end
 
+    it "keeps a worker whose signed W-4 awaits review out of selection and bulk sends" do
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee)).to have_attributes(status: "missing", default_selected: false)
+      expect(row(employee).open_request).to be_present
+
+      # Signed in the app, waiting for staff review: still answered, never re-emailed.
+      allow_any_instance_of(described_class).to receive(:pending_w4_review_ids).and_return(Set[employee.id])
+      expect(row(employee)).to have_attributes(send_block: "Signed, ready to review", default_selected: false,
+        request_line: "Signed, ready to review")
+      travel_to(8.days.from_now) do
+        expect(row(employee)).to have_attributes(open_request: nil, default_selected: false)
+        plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
+        expect(plan[:recipients]).to be_empty
+        expect(plan[:excluded].map(&:reason)).to eq([ "Signed, ready to review" ])
+      end
+    end
+
     it "refuses Searched, not found where it wouldn't change the status" do
       elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
       expect(row(employee).status).to eq("keyed_scan_missing")
