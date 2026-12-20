@@ -257,8 +257,34 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       # A format suffix routes to the same action and is throttled too.
       expect(key.call("POST", "/api/v1/admin/forms_tracker/#{company.id}/batches.json")).to be_present
       expect(key.call("POST", "/api/v1/client/forms_tracker/#{company.id}/employees/12/w4_invite.JSON")).to be_present
+      # Any suffix at all, not only letters and digits.
+      expect(key.call("POST", "/api/v1/admin/forms_tracker/#{company.id}/batches.foo-bar")).to be_present
+      expect(key.call("POST", "/api/v1/client/forms_tracker/#{company.id}/employees/12/w4_invite.a_b.c%20d")).to be_present
       expect(key.call("GET", "/api/v1/admin/forms_tracker/#{company.id}")).to be_nil
       expect(key.call("POST", "/api/v1/admin/forms_tracker/#{company.id}/preview")).to be_nil
+    end
+
+    it "doesn't route a send path with a format suffix, so the throttle sees the only way in" do
+      %w[admin client].each do |side|
+        base_path = "/api/v1/#{side}/forms_tracker/#{company.id}"
+        expect(Rails.application.routes.recognize_path("#{base_path}/batches", method: :post))
+          .to include(action: "start_batch")
+        [ "#{base_path}/batches.foo-bar", "#{base_path}/batches.json", "#{base_path}/employees/12/w4_invite.foo-bar" ].each do |path|
+          expect { Rails.application.routes.recognize_path(path, method: :post) }
+            .to raise_error(ActionController::RoutingError), path
+        end
+      end
+    end
+
+    it "starts nothing from a send path with a non-alphanumeric format suffix" do
+      people = workers(1)
+      expect do
+        post "#{base(manager)}/batches.foo-bar", params: { employee_ids: people.map(&:id), request_key: SecureRandom.uuid },
+          headers: headers(manager), as: :json
+      rescue ActionController::RoutingError
+        nil # the test env may raise instead of rendering the 404
+      end.not_to change(OnboardingFormBatch, :count)
+      expect(response.status).to eq(404) if response
     end
 
     it "uses the please-complete wording for a worker with no W-4" do

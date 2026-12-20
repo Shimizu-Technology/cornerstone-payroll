@@ -537,15 +537,19 @@ Rails.application.routes.draw do
         post "employee_app_rollout/:company_id/invite", to: "employee_app_rollouts#bulk_invite"
         post "employee_app_rollout/:company_id/resend", to: "employee_app_rollouts#bulk_resend"
         get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
-        get "forms_tracker/:company_id", to: "onboarding_forms#show"
-        post "forms_tracker/:company_id/preview", to: "onboarding_forms#preview"
-        post "forms_tracker/:company_id/batches", to: "onboarding_forms#start_batch"
-        get "forms_tracker/:company_id/batches/:batch_id", to: "onboarding_forms#batch"
-        post "forms_tracker/:company_id/batches/:batch_id/cancel", to: "onboarding_forms#cancel_batch"
-        post "forms_tracker/:company_id/employees/:employee_id/w4_invite", to: "onboarding_forms#w4_invite"
-        post "forms_tracker/:company_id/employees/:employee_id/paper_search", to: "onboarding_forms#paper_search"
-        put "forms_tracker/:company_id/settings", to: "onboarding_forms#update_settings"
-        get "forms_tracker/:company_id/blank_forms", to: "onboarding_forms#blank_forms"
+        # No format suffix: "/batches.foo-bar" is not a second path to these
+        # actions, so the send throttle (config/initializers/rack_attack.rb) sees one.
+        scope format: false do
+          get "forms_tracker/:company_id", to: "onboarding_forms#show"
+          post "forms_tracker/:company_id/preview", to: "onboarding_forms#preview"
+          post "forms_tracker/:company_id/batches", to: "onboarding_forms#start_batch"
+          get "forms_tracker/:company_id/batches/:batch_id", to: "onboarding_forms#batch"
+          post "forms_tracker/:company_id/batches/:batch_id/cancel", to: "onboarding_forms#cancel_batch"
+          post "forms_tracker/:company_id/employees/:employee_id/w4_invite", to: "onboarding_forms#w4_invite"
+          post "forms_tracker/:company_id/employees/:employee_id/paper_search", to: "onboarding_forms#paper_search"
+          put "forms_tracker/:company_id/settings", to: "onboarding_forms#update_settings"
+          get "forms_tracker/:company_id/blank_forms", to: "onboarding_forms#blank_forms"
+        end
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
           constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up|replace_phone_login/ }
@@ -1056,15 +1060,19 @@ Rails.application.routes.draw do
         post "employee_app_rollout/:company_id/invite", to: "employee_app_rollouts#bulk_invite"
         post "employee_app_rollout/:company_id/resend", to: "employee_app_rollouts#bulk_resend"
         get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
-        get "forms_tracker/:company_id", to: "onboarding_forms#show"
-        post "forms_tracker/:company_id/preview", to: "onboarding_forms#preview"
-        post "forms_tracker/:company_id/batches", to: "onboarding_forms#start_batch"
-        get "forms_tracker/:company_id/batches/:batch_id", to: "onboarding_forms#batch"
-        post "forms_tracker/:company_id/batches/:batch_id/cancel", to: "onboarding_forms#cancel_batch"
-        post "forms_tracker/:company_id/employees/:employee_id/w4_invite", to: "onboarding_forms#w4_invite"
-        post "forms_tracker/:company_id/employees/:employee_id/paper_search", to: "onboarding_forms#paper_search"
-        put "forms_tracker/:company_id/settings", to: "onboarding_forms#update_settings"
-        get "forms_tracker/:company_id/blank_forms", to: "onboarding_forms#blank_forms"
+        # No format suffix: "/batches.foo-bar" is not a second path to these
+        # actions, so the send throttle (config/initializers/rack_attack.rb) sees one.
+        scope format: false do
+          get "forms_tracker/:company_id", to: "onboarding_forms#show"
+          post "forms_tracker/:company_id/preview", to: "onboarding_forms#preview"
+          post "forms_tracker/:company_id/batches", to: "onboarding_forms#start_batch"
+          get "forms_tracker/:company_id/batches/:batch_id", to: "onboarding_forms#batch"
+          post "forms_tracker/:company_id/batches/:batch_id/cancel", to: "onboarding_forms#cancel_batch"
+          post "forms_tracker/:company_id/employees/:employee_id/w4_invite", to: "onboarding_forms#w4_invite"
+          post "forms_tracker/:company_id/employees/:employee_id/paper_search", to: "onboarding_forms#paper_search"
+          put "forms_tracker/:company_id/settings", to: "onboarding_forms#update_settings"
+          get "forms_tracker/:company_id/blank_forms", to: "onboarding_forms#blank_forms"
+        end
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
           constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up|replace_phone_login/ }

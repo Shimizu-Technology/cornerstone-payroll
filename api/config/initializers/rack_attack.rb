@@ -259,8 +259,9 @@ class Rack::Attack
   # W-4 invites from the forms tracker: one person at a time, or a batch.
   # Each send emails a worker, so a runaway client stops well before the
   # per-company daily cap (OnboardingForms::Batch::DAILY_CAP) is reached.
-  # Rails also routes these with a format suffix (".json"), which must not skip the throttle.
-  FORMS_TRACKER_SEND_PATH = %r{\A/api/v1/(?:admin|client)/forms_tracker/\d+/(?:employees/\d+/w4_invite|batches)(?:\.[a-z0-9]+)?/?\z}i
+  # The routes take no format suffix (format: false), and any suffix is
+  # throttled here too, so a ".json" or ".foo-bar" never skips the limit.
+  FORMS_TRACKER_SEND_PATH = %r{\A/api/v1/(?:admin|client)/forms_tracker/\d+/(?:employees/\d+/w4_invite|batches)(?:\.[^/]+)?/?\z}i
 
   throttle("forms_tracker_send/session", limit: 30, period: 1.minute) do |request|
     session_or_ip(request) if request.post? && FORMS_TRACKER_SEND_PATH.match?(throttle_path(request))
