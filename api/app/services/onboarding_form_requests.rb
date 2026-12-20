@@ -12,6 +12,9 @@ module OnboardingFormRequests
   class Conflict < StandardError; end
 
   DUE_BUSINESS_DAYS = 3
+  # What W9Notifications::InviteEmail.deliver_invite answers once the email has
+  # left. skipped, failed, bounced and complained didn't reach anyone.
+  DISPATCHED_STATUSES = %w[sent captured delivered delayed].freeze
   # How a W9Routes close reason ends an open request. Reasons not listed
   # (reissued, email_changed, recipient_reported) leave it open: the sender
   # fixes the address or resends, which updates the same request.
@@ -28,7 +31,8 @@ module OnboardingFormRequests
 
   # Called by W9InviteService.create! under its company → employee lock, after
   # the new link exists. Without the gate nothing is recorded, so a company
-  # that hasn't opened form requests sees no change.
+  # that hasn't opened form requests sees no change. The deadline starts with
+  # the email (start_deadline!).
   def record_w9_sent!(employee:, invite:, actor:, at: Time.current)
     return unless actor.is_a?(User) && OnboardingFormAccess.gate_open?(employee.company)
 
@@ -40,9 +44,25 @@ module OnboardingFormRequests
 
     OnboardingFormRequest.create!(
       company_id: employee.company_id, employee: employee, form_kind: "w9", channel: "w9_link",
-      employee_w9_invite: invite, requested_by: actor, requested_at: at, due_on: due_on_after(at),
+      employee_w9_invite: invite, requested_by: actor, requested_at: at,
       request_key: SecureRandom.uuid
     )
+  end
+
+  # After the W-9 email: the first one that goes out starts the deadline, and a
+  # resend keeps it. The link is already sent, so a failure here is logged,
+  # not raised; the next resend starts the deadline instead.
+  def start_deadline!(request, delivery_status:, at: Time.current)
+    return unless request && request.due_on.nil? && DISPATCHED_STATUSES.include?(delivery_status.to_s)
+
+    OnboardingFormRequest.transaction(requires_new: true) do
+      Company.lock.find(request.company_id)
+      Employee.where(company_id: request.company_id).lock.find(request.employee_id)
+      locked = OnboardingFormRequest.where(company_id: request.company_id).lock.find(request.id)
+      locked.update!(due_on: due_on_after(at)) if locked.open? && locked.due_on.nil?
+    end
+  rescue StandardError => error
+    Rails.logger.error("[OnboardingFormRequests] deadline request=#{request.id} error=#{error.class}")
   end
 
   # Open W-9 requests for a worker whose row the caller has locked.

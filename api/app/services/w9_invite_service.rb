@@ -45,6 +45,7 @@ class W9InviteService
     token_digest = EmployeeW9Invite.digest_token(raw_token)
     now = Time.current
     invite = nil
+    request = nil
 
     EmployeeW9Invite.transaction do
       company = Company.lock.find(company.id)
@@ -110,11 +111,12 @@ class W9InviteService
             email_binding_confirmed: true
           }
         )
-        OnboardingFormRequests.record_w9_sent!(employee: employee, invite: invite, actor: actor, at: now)
+        request = OnboardingFormRequests.record_w9_sent!(employee: employee, invite: invite, actor: actor, at: now)
       end
     end
 
     delivery_status = W9Notifications::InviteEmail.deliver_invite(invite: invite, token: raw_token)
+    OnboardingFormRequests.start_deadline!(request, delivery_status: delivery_status)
     CreateResult.new(invite: invite, raw_token: raw_token, delivery_status: delivery_status)
   end
 

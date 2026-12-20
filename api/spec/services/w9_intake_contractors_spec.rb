@@ -7,6 +7,7 @@ require "rails_helper"
 RSpec.describe "Pre-engagement contractors and W-9 requests" do
   include W9SpecHelpers
   include OnboardingSlice2Helpers
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company) }
   let(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization) }
@@ -176,8 +177,6 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
         request = OnboardingFormRequest.find_by!(employee_id: employee.id)
         expect(request).to have_attributes(status: "open", form_kind: "w9", channel: "w9_link",
           employee_w9_invite_id: first.id, requested_by_id: manager.id)
-        expect(request.due_on).to be > PayrollBusinessClock.today
-
         second = W9InviteService.create!(company: company, employee: employee, actor: manager,
           recipient_email: employee.email, email_binding_confirmed: true).invite
         expect(OnboardingFormRequest.where(employee_id: employee.id).count).to eq(1)
@@ -187,6 +186,40 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
         slice2_sign_via_invite!(company, employee, manager)
         expect(request.reload).to have_attributes(status: "closed", close_reason: "signed")
         expect(request.closed_at).to be_present
+      end
+    end
+
+    it "starts the deadline with the first email that goes out, and keeps it on a resend" do
+      employee = slice2_intake!(company, manager)
+      send_w9 = ->(delivery) do
+        allow(W9Notifications::InviteEmail).to receive(:deliver_invite).and_return(delivery)
+        W9InviteService.create!(company: company, employee: employee, actor: manager,
+          recipient_email: employee.email, email_binding_confirmed: true)
+        OnboardingFormRequest.find_by!(employee_id: employee.id).due_on
+      end
+
+      in_company do
+        create_approved_w9_ceremony!
+        expect(%i[skipped failed bounced].map(&send_w9)).to all(be_nil)
+
+        travel 10.days
+        due_on = send_w9.call(:sent)
+        expect(due_on).to eq(OnboardingFormRequests.due_on_after(Time.current))
+        travel 5.days
+        expect(send_w9.call(:delivered)).to eq(due_on)
+      end
+    end
+
+    it "still returns the sent link when the deadline can't be saved" do
+      employee = slice2_intake!(company, manager)
+      in_company do
+        create_approved_w9_ceremony!
+        allow(W9Notifications::InviteEmail).to receive(:deliver_invite).and_return(:sent)
+        allow(OnboardingFormRequests).to receive(:due_on_after).and_raise(ActiveRecord::LockWaitTimeout)
+        result = W9InviteService.create!(company: company, employee: employee, actor: manager,
+          recipient_email: employee.email, email_binding_confirmed: true)
+        expect(result.invite.reload.status).to eq("pending")
+        expect(OnboardingFormRequest.find_by!(employee_id: employee.id).due_on).to be_nil
       end
     end
 
