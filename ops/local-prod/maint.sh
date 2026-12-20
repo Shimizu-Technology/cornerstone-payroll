@@ -14,7 +14,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 MAINT_TASKS=(rls:status rls:install rls:enforce rls:disable rls:shadow_report db:safe_prepare db:schema:load
-  local_prod:synthetic:seed local_prod:synthetic:check)
+  local_prod:synthetic:seed local_prod:synthetic:check local_prod:synthetic:install_guards local_prod:synthetic:guards)
 [[ $# -eq 1 ]] || die "usage: maint.sh <task>, one of: ${MAINT_TASKS[*]} (no arguments)"
 listed=false
 for task in "${MAINT_TASKS[@]}"; do [[ "$1" == "$task" ]] && listed=true; done

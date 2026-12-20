@@ -14,6 +14,7 @@ require_relative "../db/migrate/support/timekeeping_practice_choice_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 require_relative "../db/migrate/support/timekeeping_policy_settings_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
+require_relative "../db/migrate/support/timekeeping_shift_change_request_guards"
 require_relative "../db/migrate/support/timekeeping_time_only_guards"
 require_relative "../db/migrate/support/timekeeping_work_line_guards"
 require_relative "../db/migrate/support/timekeeping_hours_report_export_guards"
@@ -55,6 +56,9 @@ require_relative "../db/migrate/support/external_workforce_statement_obligation_
 require_relative "../db/migrate/support/timekeeping_period_ownership_fence_guards"
 require_relative "../db/migrate/support/external_workforce_conversion_guards"
 require_relative "../db/migrate/support/timekeeping_handoff_rehearsal_guards"
+require_relative "../db/migrate/support/external_workforce_evidence_hold_guards"
+require_relative "../db/migrate/support/employee_tin_match_result_guards"
+require_relative "../db/migrate/support/check_non_clearing_proof_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -155,7 +159,8 @@ module DatabaseIntegrity
     canonical_namespace = connection.select_value("SELECT quote_ident(current_schema())")
     function_attributes = FUNCTION_ATTRIBUTES.merge(
       NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_NAME =>
-        NativeTimePayGuards.authorization_insert_function_attributes(canonical_namespace)
+        NativeTimePayGuards.authorization_insert_function_attributes(canonical_namespace),
+      FinalPayRehearsalGuards::INSERT_FUNCTION_NAME => FinalPayRehearsalGuards.insert_function_attributes(canonical_namespace)
     )
     drifted = function_attributes.reject do |name, attributes|
       config = attributes.fetch(:config).map { |setting| connection.quote(setting) }.join(", ")
@@ -176,13 +181,14 @@ module DatabaseIntegrity
       LoginEligibleLinkFunction.schema_sql(schema) + DemoEmailApprovalFunction.schema_sql(schema) +
       DemoOrganizationEmailApprovalFunction.schema_sql(schema) +
       DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_form_941x: true, include_w2c: true) +
-      PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql(include_worker_undo: true) +
+      PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql(include_worker_undo: true, include_withdrawal: true) +
       TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true, include_worker_undo: true, include_meal_minimum: true) +
       TimekeepingAssignmentGuards.schema_sql +
       TimekeepingKioskGuards.schema_sql(include_lock_events: true, include_settings: true, include_session_extension: true,
         include_delivery: true, include_leaving_reports: true) +
       TimekeepingPolicySettingsGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
+      TimekeepingShiftChangeRequestGuards.schema_sql +
       TimekeepingTimeOnlyGuards.schema_sql +
       TimekeepingPracticeChoiceGuards.schema_sql +
       TimekeepingWorkLineGuards.schema_sql(include_native_ids: true) +
@@ -194,7 +200,7 @@ module DatabaseIntegrity
       TimekeepingLeaveRequestGuards.schema_sql +
       PayrollSourceSealGuards.schema_sql +
       NativeTimePayGuards.schema_sql(allow_real_companies: true, schema: schema) +
-      FinalPayRehearsalGuards.schema_sql +
+      FinalPayRehearsalGuards.schema_sql(allow_real_companies: true, schema: schema) +
       TimekeepingClockRuleGuards.schema_sql +
       TimekeepingReviewBatchGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
@@ -228,7 +234,10 @@ module DatabaseIntegrity
       ExternalWorkforceStatementObligationGuards.schema_sql +
       TimekeepingPeriodOwnershipFenceGuards.schema_sql +
       ExternalWorkforceConversionGuards.schema_sql +
-      TimekeepingHandoffRehearsalGuards.schema_sql
+      TimekeepingHandoffRehearsalGuards.schema_sql +
+      ExternalWorkforceEvidenceHoldGuards.schema_sql +
+      CheckNonClearingProofGuards.schema_sql +
+      EmployeeTinMatchResultGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

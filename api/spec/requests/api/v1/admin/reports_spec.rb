@@ -578,6 +578,58 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(payroll_checks["count"]).to eq(0)
     end
 
+    it "offers the same non-employee checks the transmittal PDF lists, leaving out a FIT draft with no number" do
+      create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Treasurer of Guam",
+        check_type: "tax_deposit", auto_generated_type: "fit_deposit", payment_method: "check", check_number: nil, amount: 100)
+      numbered = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Island Supply",
+        check_type: "vendor", payment_method: "check", check_number: "4100", amount: 25)
+      electronic = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "EFTPS Deposit",
+        check_type: "tax_deposit", payment_method: "eftps", check_number: nil, amount: 30)
+
+      get "/api/v1/admin/reports/transmittal_preview", params: { pay_period_id: pay_period.id }
+
+      expect(response).to have_http_status(:ok)
+      previewed = response.parsed_body["non_employee_checks"]
+      expect(previewed.map { |check| check["id"] }).to eq([ numbered.id, electronic.id ])
+
+      pdf_text = PDF::Reader.new(StringIO.new(TransmittalLogPdfGenerator.new(pay_period).generate)).pages.map(&:text).join(" ")
+      expect(pdf_text).to include("Island Supply").and include("EFTPS Deposit")
+      expect(pdf_text).not_to include("Check for Treasurer of Guam")
+    end
+
+    it "keeps a paid paper check with no number in both the preview and the PDF, while an unpaid draft stays out of both" do
+      draft = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Draft Vendor",
+        check_type: "vendor", payment_method: "check", check_number: nil, amount: 12)
+      paid = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Paid Vendor",
+        check_type: "vendor", payment_method: "check", check_number: nil, amount: 14.25, payment_date: pay_period.pay_date)
+      # Paid before this release, when a number could still be cleared.
+      paid.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago,
+      paid_by_id: create(:user, company:, organization: company.organization, role: "admin").id)
+
+      get "/api/v1/admin/reports/transmittal_preview", params: { pay_period_id: pay_period.id }
+
+      previewed = response.parsed_body["non_employee_checks"]
+      expect(previewed.map { |check| check["id"] }).to include(paid.id)
+      expect(previewed.map { |check| check["id"] }).not_to include(draft.id)
+      expect(previewed.find { |check| check["id"] == paid.id }).to include("check_number" => nil, "amount" => 14.25,
+        "paid_without_number" => true)
+
+      # A cover override can't give the paid check a number no check carries.
+      post "/api/v1/admin/reports/transmittal_log_pdf",
+        params: { pay_period_id: pay_period.id, non_employee_check_numbers: { paid.id.to_s => "8888" } }
+      expect(response).to have_http_status(:ok)
+      overridden = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join(" ")
+      expect(overridden).not_to include("8888")
+      expect(overridden).to match(/Check #:\s+____\s+Payable to:\s+Paid Vendor/)
+
+      # A number override sent for the unpaid draft has nothing to label: the draft isn't on the PDF either.
+      pdf = TransmittalLogPdfGenerator.new(pay_period, non_employee_check_numbers: { draft.id => "9999" }).generate
+      pdf_text = PDF::Reader.new(StringIO.new(pdf)).pages.map(&:text).join(" ")
+      expect(pdf_text).to include("Check for Paid Vendor")
+      expect(pdf_text).not_to include("Draft Vendor")
+      expect(pdf_text).not_to include("9999")
+    end
+
     it "saves editable payroll check numbers for generated transmittals" do
       post "/api/v1/admin/reports/transmittal_log_pdf", params: {
         pay_period_id: pay_period.id,

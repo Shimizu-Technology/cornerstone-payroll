@@ -11,9 +11,10 @@ module EmployeeLinks
   #   or the client resend it to the new address.
   # - the change is audited with who made it and both addresses, as side
   #   effects, so the edit's own audit is still written.
-  # - a pending notice to the OLD address is saved when the person has an
-  #   invite or an active or former link. The job sends it after commit and
-  #   a recurring sweep retries what's left (the ActivationNoticeEmail
+  # - a pending notice to the OLD address is saved when the person has any
+  #   link, an ended one included, and another to each of their logins'
+  #   own email when it differs. The job sends it after commit and a
+  #   recurring sweep retries what's left (the ActivationNoticeEmail
   #   pattern), so a queue outage can't lose it.
   #
   # An active link's sign-in is the login's own email, which this never
@@ -34,30 +35,69 @@ module EmployeeLinks
 
       revoke_w9_invites!(employee, actor || Current.user) if employee.contractor?
       links = EmployeeAccountLink.where(employee_id: employee.id).where.not(status: "revoked").order(:id).lock.to_a
-      return if links.empty?
+      # Ended links, and every link on the records this one replaced (each
+      # W-2/1099 change), read without a lock: only open invites change
+      # here. A person whose access ended still hears that their address
+      # changed, before anyone can invite the new one.
+      ended = EmployeeAccountLink.where(company_id: employee.company_id, employee_id: EmployeeLinks.record_chain_ids(employee))
+        .where.not(id: links.map(&:id)).to_a
+      return if links.empty? && ended.empty?
 
       user = actor || Current.user
       audit_actor = change_actor(user)
       now = Time.current
+      recipients = notice_recipients(links + ended, from, to)
       EmployeeLinks.side_effect_audit do
         closed = links.select(&:invited?).each { |link| close_invite!(link, now, user, audit_actor) }
-        record_audit!(employee, from, to, closed, user, audit_actor)
+        record_audit!(employee, from, to, closed, user, audit_actor, recipients)
       end
-      return unless links.any? { |link| link.invited? || link.active? || link.former? }
-
-      schedule_notice!(employee, from)
+      recipients.each { |recipient| schedule_notice!(employee, recipient[:email]) }
     end
 
-    def revoke_w9_invites!(employee, user)
-      now = Time.current
-      count = EmployeeW9Invite.where(company_id: employee.company_id, employee_id: employee.id, status: "pending")
-        .update_all(status: "revoked", revoked_at: now, updated_at: now, otp_digest: nil,
-          otp_session_digest: nil, w9_signing_preview: nil)
-      return if count.zero?
+    # Who hears about the change: the previous email on file, and the email
+    # of each login that signed up for or claimed this record, when it
+    # differs (a printed-code sign-up or a claimed login can use another
+    # address). Never the new address, and each address once.
+    def notice_recipients(links, from, to)
+      new_address = EmployeeLinks.normalized_email(to).to_s
+      seen = [ new_address ]
+      candidates = [ [ from, "previous_email" ] ]
+      used_ids = links.select(&:activated_at).map(&:user_id).compact
+      bound_ids = links.map(&:user_id).compact
+      User.where(id: used_ids).or(User.where(id: bound_ids, invitation_status: "accepted"))
+        .where.not(clerk_id: nil).order(:id).each do |login|
+        candidates << [ login.email, "login_email" ]
+      end
+      candidates.filter_map do |address, kind|
+        email = EmployeeLinks.normalized_email(address).to_s
+        next if email.empty? || seen.include?(email) || !EmployeeLinks.email_format?(email)
 
-      AuditLog.record!(user: user, actor: change_actor(user), company_id: employee.company_id,
-        organization_id: employee.company.organization_id, action: "employee_w9#invites_revoked_after_email_change",
-        record_type: "Employee", record_id: employee.id, event_category: "compliance", metadata: { revoked_count: count })
+        seen << email
+        { email: email, kind: kind }
+      end
+    end
+
+    # Closes the contractor's open W-9 links through W9Routes, the same way
+    # every other route closes them (#1420): row by row in id order under the
+    # employee row this edit's UPDATE already holds, with reason
+    # "email_changed" and every digest cleared. A preview in the employee app
+    # is cleared too. revoked_by is the person who made the change; it stays
+    # empty for a system job or the worker's own edit, whose audit actor still
+    # names them. The audit below is kept as it was, for each edit that closed
+    # a link.
+    def revoke_w9_invites!(employee, user)
+      audit_actor = change_actor(user)
+      closer = user && audit_actor.type != "employee" ? user : audit_actor
+      closed = W9Routes.close_others!(employee: employee, reason: "email_changed", actor: closer)
+      return if closed.empty?
+
+      # A side effect, like every audit here, so the edit's own audit
+      # (employees#update) is still written.
+      EmployeeLinks.side_effect_audit do
+        AuditLog.record!(user: user, actor: audit_actor, company_id: employee.company_id,
+          organization_id: employee.company.organization_id, action: "employee_w9#invites_revoked_after_email_change",
+          record_type: "Employee", record_id: employee.id, event_category: "compliance", metadata: { revoked_count: closed.size })
+      end
     end
 
     def close_invite!(link, now, user, audit_actor)
@@ -66,13 +106,13 @@ module EmployeeLinks
       EmployeeLinks.audit!(link, "invite_closed_by_email_change", user: user, actor: audit_actor)
     end
 
-    def record_audit!(employee, from, to, closed, user, audit_actor)
+    def record_audit!(employee, from, to, closed, user, audit_actor, recipients)
       AuditLog.record!(
         user: user, actor: audit_actor, organization_id: employee.company.organization_id, company_id: employee.company_id,
         action: "employee_links#contact_email_changed", record_type: "employees", record_id: employee.id,
         subject_name: employee.display_name, event_category: "security",
         metadata: { from_email: EmployeeLinks.normalized_email(from).presence, to_email: EmployeeLinks.normalized_email(to).presence,
-                    closed_invite_link_ids: closed.map(&:id) }.compact
+                    closed_invite_link_ids: closed.map(&:id), notified: recipients.map { |recipient| recipient[:kind] } }.compact
       )
     end
 
@@ -86,8 +126,8 @@ module EmployeeLinks
 
     # Saved in the change's transaction, one row (and one change_id) per
     # committed change; sent after commit.
-    def schedule_notice!(employee, from)
-      to = EmployeeLinks.normalized_email(from)
+    def schedule_notice!(employee, recipient)
+      to = EmployeeLinks.normalized_email(recipient)
       return unless EmployeeLinks.email_format?(to)
 
       notice = EmployeeEmailChangeNotice.create!(company_id: employee.company_id, employee: employee,

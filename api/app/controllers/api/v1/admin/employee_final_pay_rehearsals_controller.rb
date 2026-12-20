@@ -5,8 +5,9 @@ module Api
     module Admin
       # Final pay rehearsal for a separated worker (p3.11): calculation from time
       # earned before separation, timely delivery evidence and the disputed-wage
-      # record. Dark-gated to demo companies with the phone clock on. Nothing
-      # here pays anyone.
+      # record. For demo companies with the phone clock on, and real companies
+      # that also turn on timekeeping.final_pay_rehearsal. Nothing here pays
+      # anyone.
       class EmployeeFinalPayRehearsalsController < BaseController
         include FinalPayRehearsalAccess
 

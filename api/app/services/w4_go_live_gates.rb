@@ -5,7 +5,12 @@
 class W4GoLiveGates
   SELF_SERVICE = :self_service
   ASSISTED = :assisted_in_person
+  # A reference to an answer Guam DRT actually gave. Never put an in-house
+  # position here: it goes in AGENCY_POSITION_REFERENCE_ENV.
   DRT_REFERENCE_ENV = "W4_DRT_ANSWER_REFERENCE"
+  # A reference to the recorded in-house position that stands in until DRT answers.
+  AGENCY_POSITION_REFERENCE_ENV = "W4_AGENCY_POSITION_REFERENCE"
+  AGENCY_POSITION_BASES = %i[drt_answer in_house].freeze
 
   Check = Data.define(:key, :name, :status, :detail, :code) do
     def blocking?
@@ -23,6 +28,14 @@ class W4GoLiveGates
 
   def self.drt_answer_recorded?(env: ENV)
     env[DRT_REFERENCE_ENV].present?
+  end
+
+  # What lets a real company sign: DRT's own answer, else the in-house
+  # position, else nil.
+  def self.agency_position_basis(env: ENV)
+    return :drt_answer if drt_answer_recorded?(env: env)
+
+    :in_house if env[AGENCY_POSITION_REFERENCE_ENV].present?
   end
 
   def initialize(company, env:)
@@ -86,10 +99,17 @@ class W4GoLiveGates
 
   def drt_check
     demo = @company.demo?
-    check("drt_answer", "Guam DRT answer", demo || self.class.drt_answer_recorded?(env: @env), "w4_drt_answer_missing",
-      "Record the Guam DRT answer on Form W-4, the exempt date, and agency letters before enabling electronic signing.",
-      demo ? "Demo approval for synthetic workers. Guam DRT confirmation is required for real companies." :
-        "The API has a reference to the Guam DRT answer.")
+    basis = self.class.agency_position_basis(env: @env)
+    detail = if demo
+      "Demo approval for synthetic workers. Real companies need a Guam DRT answer or a recorded in-house position."
+    elsif basis == :drt_answer
+      "The API has a reference to the Guam DRT answer."
+    else
+      "In-house position (DRT not confirmed). Guam DRT has not answered; review continues in parallel."
+    end
+    check("drt_answer", "Guam DRT answer or in-house position", demo || basis.present?, "w4_drt_answer_missing",
+      "Record the Guam DRT answer on Form W-4, the exempt date, and agency letters, or the in-house position, before enabling electronic signing.",
+      detail)
   end
 
   def ceremony_check(mode)
@@ -104,12 +124,12 @@ class W4GoLiveGates
     end
 
     detail = if readiness.status == :approved
-      "Counsel-approved version #{readiness.version} is available."
+      "Approved version #{readiness.version} is available. Approval: #{readiness.ceremony.approval_reference}."
     else
       "Demo approval uses draft #{readiness.version} for synthetic workers only."
     end
     check(key, label, readiness.ready, "w4_ceremony_unavailable",
-      "Load counsel-approved signing text for this company and an available Form W-4 edition.", detail)
+      "Load approved signing text for this company and an available Form W-4 edition.", detail)
   end
 
   def mfa_check

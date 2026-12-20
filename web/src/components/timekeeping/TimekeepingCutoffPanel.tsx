@@ -10,6 +10,7 @@ import {
   formatCutoffPeriod,
   formatCutoffTime,
   newCutoffRequestId,
+  timeZoneLabel,
   toZonedLocalInput,
   zonedLocalToIso,
   type CutoffAction,
@@ -19,13 +20,13 @@ import {
 } from '@/services/timekeeping-cutoff';
 
 const STAGE_LABEL: Record<CutoffNotice['stage'], string> = {
-  '24h': 'Less than a day left',
-  '4h': 'Less than 4 hours left',
-  locked: 'Time for this period is locked',
+  '24h': 'Cutoff is coming up — less than a day left',
+  '4h': 'Cutoff is coming up — less than 4 hours left',
+  locked: 'Cutoff passed — payroll review in progress',
 };
 
 const ACTION_LABEL: Record<CutoffAction, string> = {
-  lock_now: 'Lock now',
+  lock_now: 'End cutoff now',
   change: 'Move cutoff',
   reset: 'Reset to schedule',
 };
@@ -39,7 +40,15 @@ function errorMessage(error: unknown): string {
  * the cutoff, how many shifts in their scope still need approval, and the notice to acknowledge.
  * Operators also lock, move or reset it. Renders nothing while the company's cutoff switch is off.
  */
-export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCutoffApi }) {
+export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }: {
+  cutoffApi: TimekeepingCutoffApi;
+  /** False skips fetching; true fetches and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
+  enabled?: boolean;
+  /** Changes after a saved review decision, edit or undo: reloads the card in place. */
+  refreshToken?: number;
+}) {
+  const isEnabled = enabled !== false;
+  const flagKnown = enabled === true;
   const [workspace, setWorkspace] = useState<CutoffWorkspace | null>(null);
   const [error, setError] = useState('');
   const [acknowledging, setAcknowledging] = useState(false);
@@ -62,21 +71,73 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
   // first result instead of making a second change; editing the draft or a success starts a new one.
   const requestId = useRef<string | null>(null);
 
-  const load = useCallback(async () => {
+  const loading = useRef(false);
+  const enabledRef = useRef(isEnabled);
+  enabledRef.current = isEnabled;
+  const flagKnownRef = useRef(flagKnown);
+  flagKnownRef.current = flagKnown;
+
+  const load = useCallback(async (silent = false) => {
+    if (!enabledRef.current) return;
     const seq = ++loadSeq.current;
+    loading.current = true;
     try {
       const next = await cutoffApi.get();
-      if (isMounted.current && loadSeq.current === seq) setWorkspace(next);
+      if (isMounted.current && enabledRef.current && loadSeq.current === seq) {
+        setWorkspace(next);
+        if (!silent) setError('');
+      }
     } catch (err) {
-      if (!isMounted.current || loadSeq.current !== seq) return;
-      // Switched off or not visible to this viewer: show nothing.
-      if (err instanceof ApiError && (err.status === 404 || err.status === 403)) setWorkspace(null);
-      else setError(errorMessage(err));
+      if (!isMounted.current || !enabledRef.current || loadSeq.current !== seq) return;
+      // Not visible to this viewer: show nothing.
+      if (err instanceof ApiError && err.status === 403) {
+        setWorkspace(null);
+      } else if (err instanceof ApiError && err.status === 404) {
+        // Clear stale controls; surface the error only when the API explicitly reported cutoff enabled.
+        // Older API responses omit the flag during a web-first deploy, so keep legacy dark-gate 404 silent.
+        setWorkspace(null);
+        setAction(null);
+        if (flagKnownRef.current) setError(errorMessage(err));
+        else setError('');
+      } else if (!silent) {
+        // The review itself was saved, so a failed background refresh keeps the last card.
+        setError(errorMessage(err));
+      }
+    } finally {
+      if (loadSeq.current === seq) loading.current = false;
     }
   }, [cutoffApi]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    enabledRef.current = isEnabled;
+    flagKnownRef.current = flagKnown;
+    if (!isEnabled) {
+      loadSeq.current += 1;
+      loading.current = false;
+      setWorkspace(null);
+      setAction(null);
+      setError('');
+      return;
+    }
+    void load();
+  }, [isEnabled, flagKnown, load]);
 
+  // An open cutoff form keeps the cutoff it was based on; the refresh runs once the form closes.
+  const seenRefresh = useRef(refreshToken);
+  useEffect(() => {
+    if (!isEnabled) {
+      seenRefresh.current = refreshToken;
+      return;
+    }
+    if (action !== null || seenRefresh.current === refreshToken) return;
+    seenRefresh.current = refreshToken;
+    void load(true);
+  }, [action, isEnabled, load, refreshToken]);
+
+  // A refresh that started before a save here may carry the old notice or cutoff: ask again instead.
+  const restartLoad = () => { if (loading.current) void load(true); };
+
+  if (!isEnabled) return null;
   if (!workspace?.enabled) return error ? <Alert tone="error">{error}</Alert> : null;
 
   const { cutoff, notice } = workspace;
@@ -95,10 +156,13 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
     setError('');
     try {
       const response = await cutoffApi.acknowledge(notice);
-      if (mounted()) setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
+      if (!mounted() || !enabledRef.current) return;
+      setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
+      restartLoad();
     } catch (err) {
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       if (err instanceof ApiError && err.status === 409) await load();
+      if (!mounted() || !enabledRef.current) return;
       setError(errorMessage(err));
     } finally {
       if (mounted()) setAcknowledging(false);
@@ -130,7 +194,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
     // The chosen wall time in the cutoff's own zone, with that date's offset (DST included).
     const cutoffIso = action === 'change' ? zonedLocalToIso(cutoffAt, cutoff.time_zone) : undefined;
     if (action === 'change' && !cutoffIso) {
-      setError(`Choose a time that exists in ${cutoff.time_zone}.`);
+      setError(`Choose a time that exists in ${timeZoneLabel(cutoff.time_zone)}.`);
       return;
     }
     setSaving(true);
@@ -145,14 +209,16 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
         request_id: requestId.current,
         expected_notice_version: cutoff.notice_version,
       });
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       requestId.current = null;
       setWorkspace(next);
+      restartLoad();
       setSaved(`${ACTION_LABEL[action]} saved. Workers and managers will see the new cutoff.`);
       setAction(null);
     } catch (err) {
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       if (err instanceof ApiError && err.status === 409) await load();
+      if (!mounted() || !enabledRef.current) return;
       setError(errorMessage(err));
     } finally {
       if (mounted()) setSaving(false);
@@ -167,9 +233,9 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
             <h2 id="tk-cutoff-heading" className="text-base font-semibold">Time cutoff</h2>
             {cutoff ? (
               <p className="text-sm text-neutral-700">
-                {formatCutoffPeriod(cutoff.period)} {cutoff.state === 'locked' ? 'locked' : 'locks'}{' '}
+                {formatCutoffPeriod(cutoff.period)} {cutoff.state === 'locked' ? 'cutoff passed' : 'cutoff is'}{' '}
                 <span className="font-medium">{formatCutoffTime(cutoff.cutoff_at, cutoff.time_zone)}</span>{' '}
-                <span className="text-neutral-500">({cutoff.time_zone})</span>
+                <span className="text-neutral-500">{timeZoneLabel(cutoff.time_zone, cutoff.cutoff_at)}</span>
               </p>
             ) : (
               <p className="text-sm text-neutral-700">No open pay period has a cutoff yet. Check the pay schedule.</p>
@@ -177,11 +243,19 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
           </div>
           {cutoff && (
             <div className="flex gap-2">
-              <Badge variant={cutoff.state === 'locked' ? 'danger' : 'info'}>{cutoff.state === 'locked' ? 'Locked' : 'Scheduled'}</Badge>
+              <Badge variant={cutoff.state === 'locked' ? 'warning' : 'info'}>
+                {cutoff.state === 'locked' ? 'Cutoff passed' : 'Scheduled'}
+              </Badge>
               {cutoff.source === 'override' && <Badge variant="outline">Moved by an admin</Badge>}
             </div>
           )}
         </div>
+
+        {cutoff?.state === 'locked' && (
+          <p className="text-sm text-neutral-600" data-testid="cutoff-review-note">
+            Supervisors can still review, edit, and approve shifts until payroll locks this period.
+          </p>
+        )}
 
         {cutoff && (
           <p className="text-sm text-neutral-700" data-testid="cutoff-pending">
@@ -230,7 +304,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
             {cutoff.unavailable_reason && <p className="text-sm text-neutral-600">{cutoff.unavailable_reason}.</p>}
             {!cutoff.unavailable_reason && !cutoff.can_lock_now && cutoff.window && (
               <p className="text-sm text-neutral-600">
-                Lock now opens {formatCutoffTime(cutoff.window.lock_now_available_at, cutoff.time_zone)}, after the period ends.
+                End cutoff now opens {formatCutoffTime(cutoff.window.lock_now_available_at, cutoff.time_zone)}, after the period ends.
               </p>
             )}
 
@@ -240,7 +314,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
                   {action === 'change' && cutoff.window && (
                     <Input
                       type="datetime-local"
-                      label={`New cutoff (${cutoff.time_zone})`}
+                      label={`New cutoff · ${timeZoneLabel(cutoff.time_zone)}`}
                       required
                       value={cutoffAt}
                       min={toZonedLocalInput(cutoff.window.earliest_at, cutoff.time_zone)}
@@ -249,7 +323,11 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
                       helperText={`Between ${formatCutoffTime(cutoff.window.earliest_at, cutoff.time_zone)} and ${formatCutoffTime(cutoff.window.latest_at, cutoff.time_zone)}.`}
                     />
                   )}
-                  {action === 'lock_now' && <p className="text-sm text-neutral-700">Time for {formatCutoffPeriod(cutoff.period)} locks as soon as you save. This can&apos;t be undone.</p>}
+                  {action === 'lock_now' && (
+                    <p className="text-sm text-neutral-700">
+                      Ends the cutoff for {formatCutoffPeriod(cutoff.period)} as soon as you save. Supervisors can still review shifts until payroll locks this period. This can&apos;t be undone.
+                    </p>
+                  )}
                   {action === 'reset' && cutoff.policy_cutoff_at && (
                     <p className="text-sm text-neutral-700">Back to the schedule&apos;s cutoff: {formatCutoffTime(cutoff.policy_cutoff_at, cutoff.time_zone)}.</p>
                   )}

@@ -12,6 +12,7 @@ import { clientDashboardApi, clientDocumentsApi, clientPayPeriodsApi, clientRepo
 import { formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useCompany } from '@/contexts/CompanyContext';
+import { OpenPeriodStatus } from '@/components/payroll/OpenPeriodStatus';
 import { clientPayrollStatus, clientPayRunStatus, clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 
@@ -91,6 +92,7 @@ export function ClientDashboard(): ReactElement {
   // card and the files card, so the two can never disagree.
   const firmOps = currentSummary?.summary?.enabled === true ? currentSummary.summary : null;
   const summaryPending = activeCompanyId != null && !currentSummary;
+  const nextPayday = currentSummary?.summary?.enabled === false ? currentSummary.summary.next_payday ?? null : null;
   const attention = payroll?.pay_periods.filter(period => period.can_decide_payroll_review === true) ?? [];
   const open = payroll?.open_period;
   const openReview = payroll?.pay_periods.find(period => period.id === open?.review_pay_period_id);
@@ -262,10 +264,16 @@ export function ClientDashboard(): ReactElement {
             {open && openReview?.can_decide_payroll_review !== true && (
               <div className="border-t border-neutral-200 pt-3">
                 <p className="font-medium">Next payroll · {formatDateRange(open.start_date, open.end_date)}</p>
-                <p>{open.pay_date ? `Pay date ${formatDate(open.pay_date)}` : 'Pay date to be set'} · {clientPayrollStatus(open.client_payroll_status)}</p>
+                <OpenPeriodStatus period={open} />
                 <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={open.review_pay_period_id ? payRunHref(open.review_pay_period_id) : `/payroll-files/${encodeURIComponent(open.ref)}`}>
                   {open.review_pay_period_id ? 'Open payroll preview' : 'Open pay period files'}
                 </Link>
+              </div>
+            )}
+            {!open && nextPayday && (
+              <div className="border-t border-neutral-200 pt-3">
+                <p className="font-medium">Next payday {formatDate(nextPayday.date)}</p>
+                {nextPayday.expected && <p>Expected, from your pay schedule. The date is set when payroll for this period starts.</p>}
               </div>
             )}
           </CardContent>

@@ -2,8 +2,8 @@
 
 module PortalMessages
   # Resolves the files a person asked to attach, in their order, within the
-  # selected company. Clients only ever see shared files, so a staff-only or
-  # other-company file is simply "not found" to them. Visibility, archive and
+  # selected company. Clients only reach files ClientDocumentAccess shows them,
+  # so a hidden or other-company file is simply "not found" to them. Visibility, archive and
   # safety are rechecked under lock when the message is saved.
   module Attachments
     module_function
@@ -20,7 +20,7 @@ module PortalMessages
       return [] if ids.empty?
 
       scope = ClientDocument.where(company_id: company_id, id: ids)
-      scope = scope.client_visible unless user&.staff_member?
+      scope = ClientDocumentAccess.new(company: Company.find(company_id), user: user).scope(scope) unless user&.staff_member?
       found = scope.index_by(&:id)
       raise invalid("not found") unless ids.all? { |id| found.key?(id) }
 

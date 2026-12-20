@@ -2128,3 +2128,65 @@ select.emp-input {
   color: #475569;
   font-size: 0.875rem;
 }
+
+/* ---------- Phone clock work chips ---------- */
+/* Quick-tap work categories: 44px targets that wrap inside a 390px phone. */
+.emp-work-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.emp-work-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #fff;
+  color: #0f172a;
+  font-weight: 600;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.emp-work-chip[aria-pressed="true"] {
+  border-color: var(--action);
+  background: var(--action);
+  color: #fff;
+}
+
+.emp-work-chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.emp-work-chip:focus-visible {
+  outline: 3px solid var(--emp-focus);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .emp-work-chip:not([aria-pressed="true"]):not(:disabled):hover { background: #f1f5f9; }
+}
+
+/* The "Clock out now?" sheet: above the bottom menu, its answers always on
+   screen, scrolling inside itself on a very short screen. */
+.emp-stop-check {
+  gap: 8px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* .emp-dialog's white is unlayered, so it beats Tailwind's bg-amber-50; the
+   under-an-hour and over-12-hours checks keep their amber warning tint. */
+.emp-stop-check[data-check-kind="short"],
+.emp-stop-check[data-check-kind="long"] {
+  background: #fffbeb;
+}

@@ -75,9 +75,13 @@ describe('errors.ts', () => {
     expect(signInFailureFrom(new KioskApiError(RAW, 429, 'pin_retry_delay', 10))).toEqual({ kind: 'wait', seconds: 10 });
     expect(signInFailureFrom(new KioskApiError(RAW, 429, 'kiosk_paused', 2140, {
       paused_until: '2026-12-07T13:05:00+10:00', requires_manager: false, scope: 'device',
-    }))).toEqual({ kind: 'paused', until: '2026-12-07T13:05:00+10:00', requiresManager: false });
+    }))).toEqual({ kind: 'paused', until: '2026-12-07T13:05:00+10:00', requiresManager: false, managerLock: false });
     expect(signInFailureFrom(new KioskApiError(RAW, 429, 'kiosk_paused', undefined, { paused_until: null, requires_manager: true })))
-      .toEqual({ kind: 'paused', until: null, requiresManager: true });
+      .toEqual({ kind: 'paused', until: null, requiresManager: true, managerLock: false });
+    // A manager's Lock all (AP-2) is told apart by its trigger, never by the message.
+    expect(signInFailureFrom(new KioskApiError(RAW, 429, 'kiosk_paused', undefined, {
+      paused_until: null, requires_manager: true, scope: 'company', trigger: 'manager_lock',
+    }))).toEqual({ kind: 'paused', until: null, requiresManager: true, managerLock: true });
     expect(signInFailureFrom(new KioskApiError(RAW, 429, 'pin_attempts_limited', 900, { locked_until: '2026-12-07T07:20:00+10:00' })))
       .toEqual({ kind: 'codeLocked', until: '2026-12-07T07:20:00+10:00', retryAfterSeconds: 900 });
     expect(signInFailureFrom(new KioskApiError(RAW, 422, 'identification_mode_changed', undefined, {

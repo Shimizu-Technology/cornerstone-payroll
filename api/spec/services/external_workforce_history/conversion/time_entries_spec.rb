@@ -343,6 +343,170 @@ RSpec.describe "Converting historical time entries (p3.13 / #886)" do
       shift = in_company.call { TimekeepingShift.sole }
       expect(shift.clocked_out_at - shift.clocked_in_at).to eq(8.hours)
     end
+
+    # AIRE's time_entries.start_time/end_time are UTC clock times. Its pay reads them with
+    # Payroll::PayableIntervals.bounds: each is shown in Guam and anchored on work_date, and an
+    # end at or before the start moves to the next day. These expectations are that method's output.
+    describe "UTC clock times read the way AIRE pays them" do
+      def guam(*parts) = ActiveSupport::TimeZone["Pacific/Guam"].local(*parts)
+
+      def shift_for(snapshot, id)
+        TimekeepingShift.find(item(snapshot, "time_entry", id).target_id)
+      end
+
+      it "keeps a morning that crosses UTC midnight on its Guam work date (W05, Nov 30)" do
+        rows = [
+          timed(2709, start_time: "23:30:00", end_time: "00:30:00", work_date: "2026-11-30", hours: "1.00"),
+          timed(2710, start_time: "01:00:00", end_time: "03:00:00", work_date: "2026-11-30", hours: "2.00"),
+          timed(2711, start_time: "03:00:00", end_time: "04:30:00", work_date: "2026-11-30", hours: "1.50"),
+          timed(2712, start_time: "05:00:00", end_time: "06:48:00", work_date: "2026-11-30", hours: "1.80")
+        ]
+        snapshot = convert!(rows.map { |row| rec.call("time_entry", row) })
+        expected = {
+          2709 => [ guam(2026, 11, 30, 9, 30), guam(2026, 11, 30, 10, 30) ], 2710 => [ guam(2026, 11, 30, 11, 0), guam(2026, 11, 30, 13, 0) ],
+          2711 => [ guam(2026, 11, 30, 13, 0), guam(2026, 11, 30, 14, 30) ], 2712 => [ guam(2026, 11, 30, 15, 0), guam(2026, 11, 30, 16, 48) ]
+        }
+        in_company.call do
+          expected.each do |id, (from, to)|
+            expect(item(snapshot, "time_entry", id)).to have_attributes(disposition: "converted")
+            shift = shift_for(snapshot, id)
+            expect([ shift.clocked_in_at, shift.clocked_out_at ]).to eq([ from, to ])
+            expect([ shift.clock_in_work_date, shift.clock_out_work_date ]).to eq([ Date.new(2026, 11, 30), Date.new(2026, 11, 30) ])
+          end
+          expect(shift_for(snapshot, 2709).clocked_in_at).to eq(Time.utc(2026, 11, 29, 23, 30))
+        end
+        expect(rows.sum { |row| item(snapshot, "time_entry", row["id"]).facts["hours_difference_seconds"] }).to eq(0)
+        expect(reconcile(company, snapshot)).to include(reconciled: true, unexplained_difference_total: 0)
+      end
+
+      it "carries a shift straddling Guam midnight into the next Guam day" do
+        snapshot = convert!([ rec.call("time_entry", timed(2720, start_time: "13:30:00", end_time: "15:30:00", work_date: "2026-11-03", hours: "2.00")) ])
+        in_company.call do
+          shift = shift_for(snapshot, 2720)
+          expect([ shift.clocked_in_at, shift.clocked_out_at ]).to eq([ guam(2026, 11, 3, 23, 30), guam(2026, 11, 4, 1, 30) ])
+          expect([ shift.clocked_in_at, shift.clocked_out_at ]).to eq([ Time.utc(2026, 11, 3, 13, 30), Time.utc(2026, 11, 3, 15, 30) ])
+          expect([ shift.clock_in_work_date, shift.clock_out_work_date ]).to eq([ Date.new(2026, 11, 3), Date.new(2026, 11, 4) ])
+          expect(shift.worked_seconds).to eq(2 * 3600)
+        end
+      end
+
+      it "does not collide a short next-day entry with the previous day's shift (W02, Nov 21/22)" do
+        snapshot = convert!([
+          rec.call("time_entry", timed(2600, start_time: "21:00:00", end_time: "04:00:00", work_date: "2026-11-21", hours: "7.00")),
+          rec.call("time_entry", timed(2601, start_time: "01:00:00", end_time: "02:12:00", work_date: "2026-11-22", hours: "1.20"))
+        ])
+        expect(item(snapshot, "time_entry", 2600)).to have_attributes(disposition: "converted")
+        expect(item(snapshot, "time_entry", 2601)).to have_attributes(disposition: "converted")
+        in_company.call do
+          expect([ shift_for(snapshot, 2600).clocked_in_at, shift_for(snapshot, 2600).clocked_out_at ]).to eq([ guam(2026, 11, 21, 7, 0), guam(2026, 11, 21, 14, 0) ])
+          expect([ shift_for(snapshot, 2601).clocked_in_at, shift_for(snapshot, 2601).clocked_out_at ]).to eq([ guam(2026, 11, 22, 11, 0), guam(2026, 11, 22, 12, 12) ])
+        end
+        expect(reconcile(company, snapshot)).to include(reconciled: true, unexplained_difference_total: 0)
+      end
+
+      it "honors seconds and an explicit offset on the clock time" do
+        snapshot = convert!([ rec.call("time_entry", timed(2730, start_time: "2000-01-01T22:00:30.000Z", end_time: "08:00:00+10:00", hours: "1.99")) ])
+        in_company.call do
+          shift = shift_for(snapshot, 2730)
+          expect([ shift.clocked_in_at, shift.clocked_out_at ]).to eq([ guam(2026, 11, 3, 8, 0, 30), guam(2026, 11, 3, 8, 0) + 1.day ])
+        end
+      end
+    end
+  end
+
+  describe "denied entries" do
+    # W01, Nov 23: the manager denied 2576 (filed as "Other"); the worker re-filed the same
+    # hours as 2677 under "Admin Duties" and that one was approved.
+    def w01_records(location: true)
+      times = { start_time: "21:45:00", end_time: "03:00:00" }
+      entry = lambda do |id, category, status|
+        aire_entry(id, user_id: 11, work_date: "2026-11-23", hours: "5.25", break_minutes: 0, time_category_id: category, approval_status: status,
+          approved_by_id: 3, approved_at: "2026-11-24T01:00:00.000Z").merge("clock_in_at" => nil, "clock_out_at" => nil, "start_time" => times[:start_time],
+            "end_time" => times[:end_time], "entry_method" => "manual", "clock_source" => nil)
+      end
+      settings = [
+        [ 91, "clock_in_location_name", "AIRE Services Guam" ], [ 92, "clock_in_location_latitude", "13.4787886" ],
+        [ 93, "clock_in_location_longitude", "144.79611939999998" ], [ 94, "clock_in_location_radius_meters", "75" ], [ 95, "clock_in_location_enforced", "true" ]
+      ]
+      [
+        rec.call("worker", ana_row), rec.call("time_category", aire_category(4, name: "Admin Duties")), rec.call("time_category", aire_category(8, name: "Other")),
+        rec.call("worker_time_category", aire_worker_category(41, user_id: 11, time_category_id: 4)),
+        rec.call("worker_time_category", aire_worker_category(48, user_id: 11, time_category_id: 8)),
+        rec.call("time_entry", entry.call(2576, 8, "denied")), rec.call("time_entry", entry.call(2677, 4, "approved"))
+      ] + (location ? settings.map { |id, key, value| rec.call("setting", aire_setting(id, key, value)) } : [])
+    end
+
+    it "keeps a denied entry as evidence only, so the approved re-filed entry with the same hours converts with its work choice" do
+      snapshot = import_history!(company, admin, w01_records)
+      match_worker!(company, admin, 11, ana)
+      convert_snapshot!(company, admin, snapshot)
+
+      expect(item(snapshot, "time_entry", 2576)).to have_attributes(disposition: "unmatched", reason_code: "denied_in_aire", owner: "source_data", target_id: nil)
+      approved = item(snapshot, "time_entry", 2677)
+      expect(approved).to have_attributes(disposition: "converted", target_type: "TimekeepingShift")
+      in_company.call do
+        shift = TimekeepingShift.sole
+        expect(shift.id).to eq(approved.target_id)
+        expect(shift).to have_attributes(status: "completed", worked_seconds: 5.25 * 3600, clock_in_work_date: Date.new(2026, 11, 23))
+        expect([ shift.clocked_in_at, shift.clocked_out_at ]).to eq([ Time.utc(2026, 11, 22, 21, 45), Time.utc(2026, 11, 23, 3, 0) ])
+        choice = shift.work_choice_record
+        expect(choice).to have_attributes(capture_channel: "manual_recovery", work_category_id: TimekeepingWorkCategory.find_by!(name: "Admin Duties").id,
+          site_id: TimekeepingSite.find_by!(name: "AIRE Services Guam").id)
+        expect(TimekeepingWorkChoiceRecord.count).to eq(1)
+        expect(TimekeepingShiftReviewDecision.sole).to have_attributes(shift_id: shift.id, review_status: "approved")
+        # Nothing for the denied entry: no shift, punch or decision holds its time.
+        expect(TimekeepingPunch.where(shift_id: shift.id).count).to eq(TimekeepingPunch.count)
+      end
+
+      report = reconcile(company, snapshot)
+      expect(report[:approvals]).to include(converted_native_by_status: { "approved" => 1 }, unmatched_source_by_status: { "denied" => 1 }, unexplained_difference: 0)
+      expect(report[:hours]).to include(unmatched_source_hours: "5.25", converted_native_hours: "5.25", unexplained_hours_difference_seconds: 0)
+      expect(report[:differences][:listed]).to include(a_hash_including(record_type: "time_entry", source_id: "2576", reason_code: "denied_in_aire"))
+      expect(report).to include(reconciled: true, unexplained_difference_total: 0)
+    end
+
+    it "records no work choice without the converted kiosk location, which is what left real AIRE data with none" do
+      snapshot = import_history!(company, admin, w01_records(location: false))
+      match_worker!(company, admin, 11, ana)
+      convert_snapshot!(company, admin, snapshot)
+      expect(item(snapshot, "time_entry", 2677)).to have_attributes(disposition: "converted")
+      expect(in_company.call { TimekeepingWorkChoiceRecord.count }).to eq(0)
+    end
+
+    it "leaves a denied entry's break, revision and review batch item unmatched with it and still reconciles" do
+      denied = aire_entry(2590, user_id: 11, approval_status: "denied", approved_by_id: 3, approved_at: "2026-11-04T01:00:00.000Z")
+      snapshot = convert!([
+        rec.call("time_entry", denied),
+        rec.call("time_entry_break", aire_break(690, time_entry_id: 2590)),
+        rec.call("time_entry_revision", aire_revision(990, source_time_entry_id: 2590, source_version: 1, snapshot: aire_entry(2590, user_id: 11, hours: "7.50"))),
+        rec.call("review_batch", aire_batch(9)),
+        rec.call("review_batch_item", aire_batch_item(91, review_batch_id: 9, time_entry_id: 2590))
+      ])
+
+      expect(item(snapshot, "time_entry", 2590)).to have_attributes(disposition: "unmatched", reason_code: "denied_in_aire")
+      { "time_entry_break" => 690, "time_entry_revision" => 990, "review_batch_item" => 91 }.each do |type, id|
+        child = item(snapshot, type, id)
+        expect(child).to have_attributes(disposition: "unmatched", reason_code: "parent_unmatched", owner: "source_data", target_id: nil)
+        expect(child.facts).to include("parent_reason_code" => "denied_in_aire")
+      end
+      expect(in_company.call { [ TimekeepingShift.count, TimekeepingBreak.count, TimekeepingShiftCorrection.count, TimekeepingShiftReviewDecision.count ] }).to eq([ 0, 0, 0, 0 ])
+
+      report = reconcile(company, snapshot)
+      %w[time_entries breaks revisions_and_corrections review_batch_items].each do |entity|
+        expect(report[:entities].find { |row| row[:entity] == entity }).to include(converted: 0, unmatched: 1, not_attempted: 0, unexplained_difference: 0)
+      end
+      expect(report).to include(reconciled: true, unexplained_difference_total: 0)
+    end
+
+    it "treats rejected and declined like denied" do
+      snapshot = convert!([
+        rec.call("time_entry", aire_entry(2580, user_id: 11, approval_status: "rejected")),
+        rec.call("time_entry", aire_entry(2581, user_id: 11, clock_in_at: "2026-11-04T22:00:00.000Z", clock_out_at: "2026-11-05T06:30:00.000Z", approval_status: "declined"))
+      ])
+      expect(item(snapshot, "time_entry", 2580)).to have_attributes(disposition: "unmatched", reason_code: "denied_in_aire")
+      expect(item(snapshot, "time_entry", 2581)).to have_attributes(disposition: "unmatched", reason_code: "denied_in_aire")
+      expect(in_company.call { TimekeepingShift.count }).to eq(0)
+    end
   end
 
   describe "overlapping shifts" do

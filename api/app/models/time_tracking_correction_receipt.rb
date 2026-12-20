@@ -9,7 +9,8 @@ class TimeTrackingCorrectionReceipt < ApplicationRecord
 
   def self.dispatch_pending!
     return unless ConnectedPayrollMode.enabled?
-    StagingQuarantine.excluding(where(delivered_at: nil)).where("enqueued_at IS NULL OR enqueued_at < ?", 30.minutes.ago).find_each(&:dispatch!)
+    scope = StagingQuarantine.excluding(where(delivered_at: nil)).where("enqueued_at IS NULL OR enqueued_at < ?", 30.minutes.ago)
+    Timekeeping::Retirement::LegacyConnectionPolicy.dispatchable(scope).find_each(&:dispatch!)
   end
 
   def retryable?
@@ -29,6 +30,7 @@ class TimeTrackingCorrectionReceipt < ApplicationRecord
     with_lock do
       return false if delivered_at.present?
       return false if enqueued_at.present? && enqueued_at >= 30.minutes.ago && !(retry_failed && last_error.present?)
+      return false if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(self)
       TimeTrackingCorrectionReceiptJob.perform_later(id)
       update!(enqueued_at: Time.current, last_error: nil)
     end

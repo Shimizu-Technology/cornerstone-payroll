@@ -20,6 +20,7 @@ module AirePayrollCalendar
       period.time_tracking_source.with_lock do
         # A lock-time change can replace this version after the claim and
         # before this lock; nothing can replace it while the lock is held.
+        next { publication_id: publication.id, status: "retired" } if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(publication)
         superseded = supersede_replaced!(publication.reload)
         next superseded if superseded
         fenced = fence_refusal(publication)
@@ -49,6 +50,9 @@ module AirePayrollCalendar
           aire_payroll_calendar_period: :time_tracking_source
         ).find(@publication_id)
         return { publication_id: publication.id, status: "delivered" } if publication.delivered?
+        if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(publication)
+          next { publication_id: publication.id, status: "retired" }
+        end
         return { publication_id: publication.id, status: "skipped" } if publication.next_delivery_attempt_at&.>(@now)
         superseded = supersede_replaced!(publication)
         return superseded if superseded

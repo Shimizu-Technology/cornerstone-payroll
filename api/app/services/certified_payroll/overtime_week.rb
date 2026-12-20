@@ -18,16 +18,27 @@ module CertifiedPayroll
   # ones. Every other chain contributes its regular and overtime hours,
   # floored at 0, toward every workweek its pay period overlaps (fail closed).
   #
-  # G5: certified plus ordinary hours may not exceed the threshold (the lowest
-  # weekly threshold among the regimes on the week's covered lines, never
-  # above 40). G6: a week with covered certified hours is paid on exactly one
-  # member. A chain below zero blocks on its own.
+  # G5 (CP-1.3b, CALCULATION_DESIGN.md §11.6): a week with overtime (certified
+  # plus ordinary hours past the weekly threshold, or a day past a daily
+  # threshold) passes only when all of its hours are on one paycheck that
+  # delegates, because only then did the certified calculation split the
+  # hours and pay the premium. Thresholds come from OvertimeAllocation: the
+  # lowest of 40, the company workweek policy and the rule sets of the regimes
+  # on the week's covered lines. Such a week also blocks when a bonus or other
+  # regular-rate addition sits on another paycheck in that week, or when the
+  # certified paycheck carries a recurring payroll field, since neither is in
+  # the regular rate the calculation used. G6: a week with covered certified
+  # hours is paid on exactly one member. A chain below zero blocks on its own.
   class OvertimeWeek
     ZERO = BigDecimal("0")
     STATUTORY = BigDecimal("40")
+    BLOCKED = "Overtime on certified payroll is paid only when all of the week's hours are certified hours on one payroll, " \
+      "so this payroll can't be approved."
     # negative: a regular or overtime component below zero after netting.
     # days: certified hours by work date, for a daily threshold.
-    Member = Data.define(:run, :hours, :certified_hours, :covered, :negative, :days)
+    # delegates: paid (or to be paid) from certified hours. item: the original
+    # paycheck, nil for orphan supplementals and runs with no paycheck.
+    Member = Data.define(:run, :hours, :certified_hours, :covered, :negative, :days, :delegates, :item)
 
     def self.weeks_overlapping(run)
       (run.start_date..run.end_date).map { |date| week_start(run, date) }.uniq.sort
@@ -48,7 +59,7 @@ module CertifiedPayroll
     def problem
       return unless evidence?
 
-      negative_message || g5_message || daily_message || g6_message
+      negative_message || boundary_message || overtime_message || g6_message
     end
 
     private
@@ -151,7 +162,8 @@ module CertifiedPayroll
       regular = parts.sum(ZERO) { |part| part[0] }
       overtime = parts.sum(ZERO) { |part| part[1] }
       Member.new(run: run, hours: [ regular, ZERO ].max + [ overtime, ZERO ].max, certified_hours: ZERO, covered: false,
-        negative: regular.negative? || overtime.negative? || parts.any? { |part| part[2] }, days: {})
+        negative: regular.negative? || overtime.negative? || parts.any? { |part| part[2] }, days: {}, delegates: false,
+        item: items.first.correction_for_payroll_item_id.nil? ? items.first : nil)
     end
 
     def days_hash(pairs)
@@ -175,7 +187,8 @@ module CertifiedPayroll
             # A certified paycheck stays a covered G6 member whatever its live hours read.
             covered = covered_entries?(live_entries(run.id)) ||
               frozen_lines.any? { |line| line.payroll_item_id == original.id && line.project_regime_ids.any? }
-            Member.new(run: run, hours: hours, certified_hours: hours, covered: covered, negative: false, days: days_hash(days))
+            Member.new(run: run, hours: hours, certified_hours: hours, covered: covered, negative: false, days: days_hash(days),
+              delegates: true, item: original)
           else
             ordinary_member(run, [ original ] + supplementals_of(original))
           end
@@ -209,7 +222,7 @@ module CertifiedPayroll
 
         hours = live.sum(ZERO, &:hours_worked)
         Member.new(run: live.first.pay_period, hours: hours, certified_hours: hours, covered: covered_entries?(live), negative: false,
-          days: days_hash(live.map { |entry| [ entry.work_date, entry.hours_worked.to_d ] }))
+          days: days_hash(live.map { |entry| [ entry.work_date, entry.hours_worked.to_d ] }), delegates: true, item: nil)
       end
     end
 
@@ -232,39 +245,157 @@ module CertifiedPayroll
       end
     end
 
-    def rule_values(param)
-      regime_dates.filter_map do |regime_key, date|
-        value = Rules.for(regime_key, on: date).params[param]
-        BigDecimal(value.to_s) unless value.nil?
-      rescue Rules::NotFound
-        nil
-      end
+    def thresholds
+      @thresholds ||= OvertimeAllocation.thresholds(company_id: @company.id, week_start: @week, regime_dates: regime_dates)
     end
 
-    def threshold
-      [ *rule_values("weekly_ot_threshold_hours"), STATUTORY ].min
+    def total_hours
+      members.sum(ZERO) { |member| [ member.hours, ZERO ].max }
     end
 
-    # §5.2 G5: when a rule set in force sets a daily threshold, no day's
-    # certified hours may exceed it (review round 1, GPT 4).
-    def daily_message
-      daily = rule_values("daily_ot_threshold_hours").min
+    # The first day whose certified hours pass the daily threshold, as
+    # [date, hours]; or [nil, hours] when ordinary hours that can't be placed by
+    # date could put a day past it (fail closed).
+    def daily_excess
+      daily = thresholds.last
       return unless daily
 
       totals = members.each_with_object(Hash.new(ZERO)) { |member, sums| member.days.each { |date, hours| sums[date] += hours } }
       date, hours = totals.sort.find { |_, value| value > daily }
-      return unless date
+      return [ date, hours ] if date
+      return [ nil, total_hours ] if total_hours > daily && members.any? { |member| member.hours.positive? && member.days.empty? }
 
-      "#{name} worked #{format('%.2f', hours)} hours on #{CertifiedPayroll::LongDate.call(date)}, over the #{format('%.2f', daily)}-hour " \
-        "daily overtime threshold. Overtime on certified payroll isn't available yet, so this payroll can't be approved."
+      nil
     end
 
-    def g5_message
-      total = members.sum(ZERO) { |member| [ member.hours, ZERO ].max }
-      return if total <= threshold
+    # The one member paying the week, when it is paid from certified hours.
+    def sole_certified_member
+      paid = members.select { |member| member.hours.positive? }
+      paid.first if paid.one? && paid.first.delegates
+    end
 
-      "#{name} worked #{format('%.2f', total)} hours in the week of #{CertifiedPayroll::LongDate.call(@week)}. " \
-        "Overtime on certified payroll isn't available yet, so this payroll can't be approved."
+    def overtime_message
+      excess = daily_excess
+      return if total_hours <= thresholds.first && excess.nil?
+
+      member = sole_certified_member
+      return additions_message(member) if member
+
+      if total_hours <= thresholds.first
+        date, hours = excess
+        where = date ? "on #{CertifiedPayroll::LongDate.call(date)}" : "in the week of #{CertifiedPayroll::LongDate.call(@week)}"
+        return "#{name} worked #{format('%.2f', hours)} hours #{where}, over the #{format('%.2f', thresholds.last)}-hour daily overtime " \
+          "threshold. #{BLOCKED}"
+      end
+
+      "#{name} worked #{format('%.2f', total_hours)} hours in the week of #{CertifiedPayroll::LongDate.call(@week)}. #{BLOCKED}"
+    end
+
+    # §11.6, P1-2: a week holding certified hours whose dates, or the six
+    # days before, fall under more than one workweek definition overlaps an
+    # old and a new workweek. 29 CFR 778.301-778.302 then needs overtime under
+    # both and the greater paid; that isn't calculated, so the week blocks.
+    # Round 2: only a week with certified hours is checked (fix 1), and each
+    # date is read by the definition that governed it, so a date before the
+    # company's first workweek row is the Sunday default rather than the
+    # run's pinned definition (fix 2). TimeEntries.workweek_for, which ordinary
+    # payroll and the entry grid use, is unchanged.
+    def boundary_message
+      return unless certified_hours?
+
+      definitions = ((@week - 6)..@week_end).to_h { |date| [ date, governing_definition(date) ] }
+      return mismatch_message if definitions.values.uniq.one?
+
+      change = definitions.keys.drop(1).find { |date| definitions[date] != definitions[date - 1] }
+      "#{name} has certified hours in the week of #{CertifiedPayroll::LongDate.call(@week)}, which overlaps a change to the " \
+        "company's workweek on #{CertifiedPayroll::LongDate.call(change)}. Overtime across a workweek change isn't calculated yet, " \
+        "so this payroll can't be approved. Move the workweek change to a date outside weeks with certified hours, or take these " \
+        "hours off certified payroll."
+    end
+
+    # The calculation groups hours by TimeEntries.workweek_for, which falls
+    # back to the run's pinned definition on a date no row covers. A certified
+    # date grouped by a definition that didn't govern it blocks too.
+    def mismatch_message
+      dated = entries.select { |entry| live_entries(entry.pay_period_id).include?(entry) }.map { |entry| [ entry.pay_period, entry.work_date ] } +
+        frozen_lines.map { |line| [ run_of_id(line.pay_period_id), line.work_date ] }
+      _, date = dated.sort_by { |_, work_date| work_date }.find do |run, work_date|
+        TimeEntries.workweek_for(run, work_date).values_at(:start_weekday, :timezone) != governing_definition(work_date)
+      end
+      return unless date
+
+      "#{name}'s certified hours on #{CertifiedPayroll::LongDate.call(date)} are grouped by a workweek that wasn't in effect " \
+        "that day. Overtime across a workweek change isn't calculated yet, so this payroll can't be approved. Move the workweek " \
+        "change to a date outside weeks with certified hours, or take these hours off certified payroll."
+    end
+
+    def run_of_id(run_id)
+      overlapping_runs.find { |run| run.id == run_id } || PayPeriod.find(run_id)
+    end
+
+    def certified_hours?
+      entries.any? { |entry| entry.hours_worked.to_d.positive? && live_entries(entry.pay_period_id).include?(entry) } ||
+        frozen_lines.any? { |line| line.hours_worked.to_d.positive? }
+    end
+
+    # [start weekday, timezone] of the workweek row in effect on the date, or
+    # TimeEntries' default when no row is.
+    def governing_definition(date)
+      week = CompanyWorkweek.for_date(@company.id, date)
+      [ week&.starts_on_weekday || 0, week&.timezone.presence || TimeEntries::DEFAULT_TIMEZONE ]
+    end
+
+    # The workweeks holding a paycheck's certified hours: its entries on the
+    # run and its saved lines.
+    def paycheck_weeks(item)
+      run = run_of(item)
+      dates = CertifiedPayrollTimeEntry.where(company_id: @company.id, employee_id: @employee_id, pay_period_id: item.pay_period_id)
+        .distinct.pluck(:work_date)
+      (dates.map { |date| self.class.week_start(run, date) } +
+        PayrollItemCertifiedLine.where(payroll_item_id: item.id).distinct.pluck(:workweek_started_on)).uniq
+    end
+
+    # §11.3, §11.6: the calculation's regular rate holds only the certified
+    # paycheck's own bonus and taxable additions, attributed to the paycheck's
+    # one workweek. With more than one workweek the earning week isn't known
+    # (29 CFR 778.209(a)), so overtime plus an addition blocks (P1-3).
+    def additions_message(member)
+      if member.item && RegularRateAdditions.components(member.item).any? && paycheck_weeks(member.item).size > 1
+        # A correction run must hold the voided run's whole pay period, so it
+        # can't be split by week (round 2, fix 4).
+        advice = if member.run.correction_status == "correction"
+          "A correction run must hold the whole original pay period, so take the addition off it and contact Cornerstone " \
+            "support to pay the addition."
+        else
+          "Pay each workweek on its own payroll and put the addition on the week it was earned in."
+        end
+        return "#{name}'s paycheck on the #{label(member.run)} payroll covers more than one workweek, has overtime, and has a bonus " \
+          "or other addition. Certified overtime can't tell which week the addition was earned in yet, so this payroll can't be " \
+          "approved. #{advice}"
+      end
+      if member.item && (labels = RegularRateAdditions.payroll_field_labels(member.item)).any?
+        return "#{name}'s paycheck on the #{label(member.run)} payroll has overtime and a recurring payroll field " \
+          "(#{labels.uniq.to_sentence}). Certified overtime can't include recurring payroll fields in the regular rate yet; " \
+          "remove it from this payroll, or enter it as a bonus or custom earning."
+      end
+
+      others = items.reject { |item| item.id == member.item&.id }
+      others += supplementals_of(member.item) if member.item
+      other = others.uniq(&:id).sort_by(&:id).find do |item|
+        RegularRateAdditions.components(item).any? || RegularRateAdditions.payroll_field_labels(item).any?
+      end
+      return unless other
+
+      # Round 2, fix 5: say where the addition goes. A paycheck with more than
+      # one workweek can't take it either (P1-3), so that case goes to support.
+      advice = if member.item && paycheck_weeks(member.item).size > 1
+        "Take the addition off the #{label(run_of(other))} payroll and contact Cornerstone support to pay it."
+      else
+        "Move the addition to the #{label(member.run)} payroll with the hours."
+      end
+      "#{name} has overtime in the week of #{CertifiedPayroll::LongDate.call(@week)} and a bonus or other addition on the " \
+        "#{label(run_of(other), kind: true)} payroll. Certified overtime includes such pay in the regular rate only when it is on " \
+        "the same payroll as the hours, so this payroll can't be approved. #{advice}"
     end
 
     def g6_message
@@ -278,7 +409,10 @@ module CertifiedPayroll
         "Certified pay can't be split yet; pay the whole week on one payroll. Covered work needs a weekly pay schedule aligned to the workweek."
     end
 
-    def label(run, kind: false)
+    def label(run, kind: false) = self.class.run_label(run, kind: kind)
+
+    # "June 7–13", or with kind "June 7–13 (regular)", for messages.
+    def self.run_label(run, kind: false)
       dates = if run.start_date == run.end_date
         run.start_date.strftime("%B %-d")
       elsif run.start_date.month == run.end_date.month

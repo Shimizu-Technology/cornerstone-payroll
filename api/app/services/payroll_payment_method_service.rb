@@ -46,6 +46,8 @@ class PayrollPaymentMethodService
           raise Error, "A bank payment has already been confirmed. Its delivery method cannot be changed."
         end
         raise Error, "This payment is linked to a duplicate check record. Review that reconciliation before changing its delivery method." if item.duplicate_check_linked?
+        # p5.04: neither a switch nor a cancellation can retire a detached AIRE check without bank proof.
+        Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse!(item, :payment_method, error_class: Error) if instrument_changes && period.committed?
         if instrument_changes && (blocker = TimeTracking::PaymentCancellationBridge.blocker_for(item))
           raise Error, blocker
         end

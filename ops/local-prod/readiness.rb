@@ -5,7 +5,8 @@
 # and Catering), computed in the staff web process's own environment (smoke.sh
 # runs this with staff.env): the real ping to the employee API over HTTPS, its
 # signed attestation, and the database's RLS state. Other demo companies, such
-# as the office, are not employee-app employers and are not checked. Prints one
+# as the office, are not employee-app employers and are not checked. MFA is
+# enforced in the mirror, so every check, mfa included, must pass. Prints one
 # READINESS line per company.
 
 keys = LocalProd::FixtureManifest.load.employer_keys
@@ -24,8 +25,7 @@ failed = false
 companies.each do |company|
   readiness = TenantScope.with_company(company.id) { EmployeeAppSwitch::Readiness.new(company: company) }
   checks = TenantScope.with_company(company.id) { readiness.platform_checks + readiness.counsel_checks.values }
-  # Only the MFA check may be waived (REQUIRE_MFA off); anything else must pass.
-  failed ||= checks.any? { |check| check.status != "passed" && !(check.key == "mfa" && check.status == "waived") }
+  failed ||= checks.any? { |check| check.status != "passed" }
   puts "READINESS " + JSON.generate(company: company.subdomain_slug, checks: checks.map { |check| check.as_json.slice(:key, :status, :detail) })
 end
 exit(failed ? 1 : 0)

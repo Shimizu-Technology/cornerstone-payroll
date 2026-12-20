@@ -6,12 +6,18 @@
 #   LOCAL_PROD_RLS_PHASE=shadow ops/local-prod/up.sh   # fresh data only
 #   LOCAL_PROD_CLERK_MODE=stub LOCAL_PROD_HOME=~/.cplp/<8 hex> ops/local-prod/up.sh   # no Clerk requests
 #
+# Real Clerk mode needs the operator-approved ops/local-prod/clerk-instance.pin
+# and its MFA evidence (README, Operator setup); every Clerk call goes through
+# clerk_guard.py.
+#
 # See ops/local-prod/README.md for what runs and how to reach it.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 PHASE="${LOCAL_PROD_RLS_PHASE:-enforced}"
 [[ "$PHASE" == enforced || "$PHASE" == shadow ]] || die "LOCAL_PROD_RLS_PHASE must be enforced or shadow"
-REQUIRE_MFA_VALUE="${LOCAL_PROD_REQUIRE_MFA:-false}"
+# MFA is enforced (REQUIRE_MFA=true with the pinned instance's attestation) in
+# both service environments. Only a non-audit run may turn it off.
+REQUIRE_MFA_VALUE="${LOCAL_PROD_REQUIRE_MFA:-true}"
 [[ "$REQUIRE_MFA_VALUE" == true || "$REQUIRE_MFA_VALUE" == false ]] || die "LOCAL_PROD_REQUIRE_MFA must be true or false"
 VIEW_AS_READY_VALUE="${LOCAL_PROD_VIEW_AS_READY:-true}"
 [[ "$VIEW_AS_READY_VALUE" == true || "$VIEW_AS_READY_VALUE" == false ]] || die "LOCAL_PROD_VIEW_AS_READY must be true or false"
@@ -26,6 +32,13 @@ DEMO_EMAIL_ALLOWLIST_VALUE="${LOCAL_PROD_DEMO_EMAIL_ALLOWLIST:-demo.client+clerk
 STUB_CLERK_ISSUER="https://local-prod-stub.clerk.accounts.dev"
 STUB_CLERK_PUBLISHABLE_KEY="pk_test_Y2xlcmstc3R1Yi5jb3JuZXJzdG9uZS5sb2NhbGhvc3Qk"
 STUB_CLERK_SECRET_KEY="sk_test_localprodstubnotakey"
+# Where the API reads its token keys in stub mode: this home's own JWKS
+# (stub_session.py keys), served by Caddy on loopback. Tokens it accepts are
+# the ones stub_session.py signs with this home's key.
+STUB_CLERK_API_BASE="https://clerk-stub.$ROOT_DOMAIN:$HTTPS_PORT"
+# Stub mode's MFA attestation names no real instance, and says so.
+STUB_MFA_ENV="CLERK_MFA_ATTESTED_INSTANCE_ID='ins_localprodstub'
+CLERK_MFA_EVIDENCE_REF='stub mode: no Clerk instance (LOCAL_PROD_CLERK_MODE=stub)'"
 # validated_env.py's Rails probe gives up after PROBE_TIMEOUT; a server's
 # launcher is waited for longer than that.
 PROBE_TIMEOUT=120
@@ -63,6 +76,18 @@ check_home_state() {
   local recorded mode="${CLERK_MODE:-real}"
   recorded="$(cat "$STATE/clerk-mode" 2>/dev/null || true)"
   [[ -z "$recorded" || "$recorded" == "$mode" ]] || die "refusing $STATE: it was built with Clerk mode $recorded, not $mode"
+  # Seeded before the managed identities and timekeeping fixtures (M1.2):
+  # bootstrap runs once, so this home would come up without them.
+  [[ ! -f "$STATE/seeded" || -f "$STATE/fixtures-applied" ]] ||
+    die "refusing $STATE: it was seeded before the managed identities and timekeeping fixtures; purge it with down.sh --purge and run up.sh again"
+}
+
+# Real mode signs in with Playwright's Chromium (activate_tenants, smoke). Its
+# browser binary isn't part of the npm package, so check before building.
+check_chromium() {
+  [[ "$CLERK_MODE" != stub ]] || return 0
+  compgen -G "$HOME/Library/Caches/ms-playwright/chromium*" >/dev/null ||
+    die "real Clerk mode needs Playwright's Chromium: (cd web && npx playwright install chromium)"
 }
 
 begin_build() {
@@ -112,6 +137,42 @@ ensure_certs() {
   cat "$system_bundle" "$(clean_env mkcert -CAROOT)/rootCA.pem" >"$certs/ca-bundle.pem"
 }
 
+# Real Clerk mode, before anything is built: the pin names an approved
+# instance and its MFA evidence matches (clerk_guard.py mfa-env; no request).
+# configure_clerk verifies the instance itself before any Clerk write.
+MFA_ENV=""
+check_clerk_pin() {
+  [[ "$CLERK_MODE" != stub ]] || return 0
+  MFA_ENV="$(clean_env python3 -I "$LP_DIR/clerk_guard.py" mfa-env)" ||
+    die "real Clerk mode needs the operator-approved clerk-instance.pin and its MFA evidence (README, Operator setup); or use LOCAL_PROD_CLERK_MODE=stub"
+}
+
+# Real Clerk mode: read the keys file once (strict grammar), verify that exact
+# set (read-only requests) and keep it as this home's snapshot. Rails' env
+# files, both web builds and clerk_setup.py read only the snapshot, so nothing
+# re-reads the keys file after it was verified.
+CLERK_SNAPSHOT_ENV="" CLERK_SNAPSHOT_RECORD=""
+snapshot_clerk_target() {
+  [[ "$CLERK_MODE" != stub ]] || return 0
+  CLERK_SNAPSHOT_ENV="$STATE/clerk-target.env" CLERK_SNAPSHOT_RECORD="$STATE/clerk-target.json"
+  log "verifying the pinned Clerk instance (read-only) and snapshotting its keys"
+  clean_env ${AUDIT_RUN:+LOCAL_PROD_AUDIT_RUN="$AUDIT_RUN"} python3 -I "$LP_DIR/clerk_guard.py" snapshot \
+    "$CLERK_ENV_FILE" "$CLERK_SNAPSHOT_ENV" "$CLERK_SNAPSHOT_RECORD" || die "the Clerk target guard refused (nothing was changed)"
+}
+
+# One value from the verified snapshot, read with the same strict grammar.
+snapshot_value() {
+  clean_env python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import clerk_guard as g; print(g.load_env_file(sys.argv[2])[sys.argv[3]])' \
+    "$LP_DIR" "$CLERK_SNAPSHOT_ENV" "$1"
+}
+
+# The verified frontend host (clerk-target.json), which a publishable key must decode to.
+check_publishable_host() {
+  clean_env python3 -I -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import clerk_guard as g
+sys.exit(0 if g.publishable_host(sys.argv[3]) == json.load(open(sys.argv[2]))["frontend_host"] else 1)' \
+    "$LP_DIR" "$CLERK_SNAPSHOT_RECORD" "$1" 2>/dev/null
+}
+
 refuse_dotenv_files() {
   # The API skips api/.env in local mode; a web .env would still reach Vite.
   local found
@@ -132,6 +193,9 @@ write_envs() {
     echo "RAILS_LOG_LEVEL='info'"
     echo "AUTH_ENABLED='true'"
     echo "REQUIRE_MFA='$REQUIRE_MFA_VALUE'"
+    if [[ "$REQUIRE_MFA_VALUE" == true ]]; then
+      if [[ "$CLERK_MODE" == stub ]]; then echo "$STUB_MFA_ENV"; else echo "$MFA_ENV"; fi
+    fi
     echo "FORCE_SSL='true'"
     echo "USE_SOLID_CACHE='true'"
     echo "USE_SOLID_QUEUE='true'"
@@ -140,9 +204,10 @@ write_envs() {
       echo "CLERK_SECRET_KEY='$STUB_CLERK_SECRET_KEY'"
       echo "CLERK_PUBLISHABLE_KEY='$STUB_CLERK_PUBLISHABLE_KEY'"
       echo "CLERK_ISSUER='$STUB_CLERK_ISSUER'"
+      echo "CLERK_API_BASE='$STUB_CLERK_API_BASE'"
       echo "LOCAL_CLERK_MODE='stub'"
     else
-      grep -E '^(CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|CLERK_ISSUER)=' "$CLERK_ENV_FILE"
+      grep -E '^(CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|CLERK_ISSUER)=' "$CLERK_SNAPSHOT_ENV"
     fi
     echo "CLERK_AUTHORIZED_PARTIES='$STAFF_ORIGIN'"
     echo "CORS_ORIGINS='$STAFF_ORIGIN'"
@@ -376,29 +441,56 @@ prepare_database() {
   fi
 }
 
+# The demo-shape triggers on organizations and companies (local_prod:synthetic:
+# install_guards; never in a migration or schema.rb). Installed on every run,
+# before bootstrap writes any organization or company, so DemoCompany::Seed and
+# DemoCompany::ConvertToFlag run under them. Cluster identity comes first,
+# stage 1 and then stage 2: a refusal means no DDL and no data change.
+install_guards() {
+  verify_cluster_stage1
+  log "installing the demo-shape guards (local_prod:synthetic:install_guards)"
+  mutate "local_prod:synthetic:install_guards" "$LOGS/install_guards.log" rails_maint local_prod:synthetic:install_guards ||
+    die "installing the demo-shape guards failed (see $LOGS/install_guards.log)"
+}
+
+# Every Clerk call goes through clerk_guard.py: the pinned instance, verified,
+# with no unknown user. An audit run (start and reset) reconciles the managed
+# identities to fixtures.json; a plain run only provisions what's missing.
 configure_clerk() {
-  local origins=("$STAFF_ORIGIN")
+  local origins=("$STAFF_ORIGIN") mode=provision
   for slug in "${TENANT_HOSTS[@]}"; do origins+=("https://$slug.$ROOT_DOMAIN:$HTTPS_PORT"); done
   if [[ "$CLERK_MODE" == stub ]]; then
     log "Clerk stub mode: recording the Clerk setup instead of running it (no Clerk requests)"
     clean_env python3 -I "$LP_DIR/clerk_stub.py" "$STATE/clerk.json" "$STATE/clerk-stub.json" "${origins[@]}" || die "Clerk stub failed"
+    clean_env python3 -I "$LP_DIR/stub_session.py" keys "$STATE" || die "the stub session keys could not be created"
     return
   fi
-  log "configuring the Clerk development instance (allowed origins, staff user)"
-  clean_env python3 -I "$LP_DIR/clerk_setup.py" "$CLERK_ENV_FILE" "$SECRETS" "$STATE/clerk.json" "${origins[@]}" || die "Clerk setup failed"
+  [[ -z "$AUDIT_RUN" ]] || mode=reconcile
+  log "Clerk ($mode): verifying the pinned instance, then the managed identities in fixtures.json"
+  clean_env python3 -I "$LP_DIR/clerk_setup.py" "$mode" "$CLERK_SNAPSHOT_ENV" "$CLERK_SNAPSHOT_RECORD" "$STATE/clerk.json" "${origins[@]}" ||
+    die "Clerk $mode failed (nothing past the refusal was changed)"
+}
+
+# The kiosk workers in fixtures.json whose PIN bootstrap sets.
+kiosk_pin_workers() {
+  python3 -I -c 'import json,sys; print(" ".join(w["employee"] for w in json.load(open(sys.argv[1]))["timekeeping"]["workers"] if w.get("kiosk_pin")))' "$LP_DIR/fixtures.json"
 }
 
 bootstrap_data() {
   [[ -f "$STATE/seeded" ]] && return
-  log "creating the organization, the staff login and the Harbor Finch demo companies"
-  local staff_id
-  staff_id="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["staff_user_id"])' "$STATE/clerk.json")"
+  log "creating the organization, the managed identities, the Harbor Finch demo companies and Kitchen's timekeeping fixtures"
+  local workers
+  workers="$(kiosk_pin_workers)"
   verify_cluster_stage2
   log "target: database $DB_NAME on $MIRROR_PG_HOST port $MIRROR_PG_PORT (local_prod:synthetic:bootstrap)"
-  (cd "$API_DIR" && with_env maint "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID="$staff_id" \
-    LP_TENANT_ORIGIN_SUFFIX=".$ROOT_DOMAIN:$HTTPS_PORT" bundle exec rails local_prod:synthetic:bootstrap) >"$LOGS/bootstrap.log" 2>&1 ||
+  # New kiosk PINs go to Keychain (cornerstone-local-kiosk-pin-<employee>) and
+  # reach bootstrap on its standard input only.
+  # shellcheck disable=SC2086
+  clean_env python3 -I "$LP_DIR/qa_secrets.py" kiosk-pins $workers |
+    (cd "$API_DIR" && with_env maint "$ENVS/maint.env" env LP_CLERK_JSON="$STATE/clerk.json" \
+      LP_TENANT_ORIGIN_SUFFIX=".$ROOT_DOMAIN:$HTTPS_PORT" bundle exec rails local_prod:synthetic:bootstrap) >"$LOGS/bootstrap.log" 2>&1 ||
     die "bootstrap failed (see $LOGS/bootstrap.log)"
-  touch "$STATE/seeded"
+  touch "$STATE/fixtures-applied" "$STATE/seeded"
 }
 
 enforce_rls() {
@@ -409,14 +501,15 @@ enforce_rls() {
 }
 
 build_web() {
+  local publishable="$STUB_CLERK_PUBLISHABLE_KEY"
+  if [[ "$CLERK_MODE" != stub ]]; then
+    # From the verified snapshot only, and it must name the verified frontend host.
+    publishable="$(snapshot_value VITE_CLERK_PUBLISHABLE_KEY)" || die "the Clerk snapshot has no VITE_CLERK_PUBLISHABLE_KEY"
+    check_publishable_host "$publishable" || die "the staff and employee builds' publishable key doesn't name the verified Clerk frontend host"
+  fi
   if [[ ! -x "$WEB_DIR/node_modules/.bin/vite" ]]; then
     log "installing web dependencies (npm ci)"
     (cd "$WEB_DIR" && clean_env npm ci --no-audit --no-fund) >"$LOGS/npm-ci.log" 2>&1 || die "npm ci failed (see $LOGS/npm-ci.log)"
-  fi
-  local publishable="$STUB_CLERK_PUBLISHABLE_KEY"
-  if [[ "$CLERK_MODE" != stub ]]; then
-    publishable="$(grep -E '^VITE_CLERK_PUBLISHABLE_KEY=' "$CLERK_ENV_FILE" | cut -d= -f2- | tr -d "'\"" || true)"
-    [[ "$publishable" == pk_test_* ]] || die "VITE_CLERK_PUBLISHABLE_KEY (pk_test_) is missing from $CLERK_ENV_FILE"
   fi
 
   # The source fingerprint covers commits, staged and unstaged edits and
@@ -447,7 +540,10 @@ build_web() {
 }
 
 start_caddy() {
-  python3 -I "$LP_DIR/caddyfile.py" "$STATE" "$ROOT_DOMAIN" "$HTTPS_PORT" "$STAFF_PORT" "$EMPLOYEE_PORT" "$CADDY_ADMIN" >"$STATE/Caddyfile"
+  local stub_keys=()
+  [[ "$CLERK_MODE" != stub ]] || stub_keys=("$STATE/clerk-stub/public")
+  python3 -I "$LP_DIR/caddyfile.py" "$STATE" "$ROOT_DOMAIN" "$HTTPS_PORT" "$STAFF_PORT" "$EMPLOYEE_PORT" "$CADDY_ADMIN" \
+    ${stub_keys[@]+"${stub_keys[@]}"} >"$STATE/Caddyfile"
   clean_env caddy validate --config "$STATE/Caddyfile" --adapter caddyfile >"$LOGS/caddy-validate.log" 2>&1 || die "Caddyfile invalid (see $LOGS/caddy-validate.log)"
   if service_alive caddy; then
     clean_env caddy reload --config "$STATE/Caddyfile" --adapter caddyfile --address "$CADDY_ADMIN" >/dev/null
@@ -483,28 +579,63 @@ check_caddy_listeners() {
   log "caddy listens on loopback only (HTTP/3 $http3): $(echo $tcp $udp)"
 }
 
+# One launch at a time per home: an exclusive flock(2) on $RUN/launch.lock
+# (fd 8, taken by a short-lived python3 on the inherited file, as audit.sh
+# does), held from the checks through the launch and its record. Nothing
+# launched keeps fd 8.
+take_launch_lock() {
+  exec 8>>"$RUN/launch.lock"
+  python3 -I -c '
+import fcntl, sys, time
+deadline = time.time() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.time() > deadline:
+            sys.exit(1)
+        time.sleep(0.2)
+' "$LAUNCH_WAIT" || die "another launch held $RUN/launch.lock for ${LAUNCH_WAIT}s"
+}
+
 start_rails() {
-  local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid"; shift 2
-  local old; old="$(service_pid "$name")"
+  local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid" record; shift 2
+  record="$(identity_file "$name")"
+  take_launch_lock
+  # The running copy, by its recorded pid and start time, is stopped first,
+  # unless another up.sh that is still running launched it.
+  local old by by_started holders; old="$(service_pid "$name")"
   if [[ -n "$old" ]]; then
-    kill "$old" 2>/dev/null || true
-    for _ in {1..30}; do kill -0 "$old" 2>/dev/null || break; sleep 1; done
-    kill -0 "$old" 2>/dev/null && die "$name ($old) did not stop; not starting a second copy"
+    by="" by_started=""
+    if [[ -f "$record" ]]; then by="$(marker_value "$record" by)" by_started="$(marker_value "$record" by_started)"; fi
+    if [[ -n "$by" && "$by" != "$$" && -n "$by_started" && "$(process_started "$by")" == "$by_started" ]]; then
+      die "$name ($old) was started by another up.sh ($by) that is still running; not starting a second copy"
+    fi
+    stop_rails_service "$name" "$old" || die "$name ($old) did not stop; not starting a second copy"
     release "$old"
   fi
-  rm -f "$pidfile"
+  # Never a second copy beside one no record vouches for.
+  holders="$(unresolved_holders "$name")"
+  [[ -z "$holders" ]] ||
+    die "pid $holders holds $name's pid file or writes its log ($LOGS/$name.log), and no record matches its start time; not starting a second copy. Check it and stop it by hand."
+  rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
+  # The record (identity_file in lib.sh) starts with the pending claim, so if
+  # this script dies before claiming, the next up.sh or down.sh reconciles it.
+  { [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]] || echo "claim=pending"; printf 'by=%s\nby_started=%s\n' "$$" "$(process_started "$$")"; } >"$record"
   # One process per service: validated_env.py records its own pid, checks
   # the env file and execs the app with exactly its settings, and nothing
-  # holds this script's output open after it exits.
+  # holds this script's output (or the launch lock) open after it exits.
   (cd "$API_DIR" && exec env -i HOME="$HOME" USER="${USER:-}" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} \
     nohup python3 -I "$LP_DIR/validated_env.py" --profile "$name" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} --cache "$RUN/probe" \
       --probe-timeout "$PROBE_TIMEOUT" --supervisor "$$" --pidfile "$pidfile" "$envfile" -- "$@") \
-    >>"$LOGS/$name.log" 2>&1 </dev/null &
-  # The launcher's pid is the eventual server's (exec all the way down). Wait
-  # longer than its probe may take; give up only after stopping it.
+    >>"$LOGS/$name.log" 2>&1 </dev/null 8>&- &
+  # The launcher's pid and start time are the eventual server's (exec all the
+  # way down). Wait longer than its probe may take; give up only after stopping it.
   PENDING_LAUNCHER=$!
+  printf 'pid=%s\nstarted=%s\n' "$PENDING_LAUNCHER" "$(process_started "$PENDING_LAUNCHER")" >>"$record"
   for ((waited = 0; waited < LAUNCH_WAIT; waited++)); do
     [[ -s "$pidfile" ]] && break
     kill -0 "$PENDING_LAUNCHER" 2>/dev/null || break
@@ -512,23 +643,40 @@ start_rails() {
   done
   if [[ ! -s "$pidfile" ]]; then
     stop_launcher
-    rm -f "$pidfile"
+    rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity"
     die "$name did not start within ${LAUNCH_WAIT}s, or its settings were refused (see $LOGS/$name.log)"
   fi
   PENDING_LAUNCHER=""
-  service_alive "$name" || die "$name did not start (see $LOGS/$name.log)"
-  if [[ "$name" == worker ]]; then
-    # dev-lifecycle ties a claim to the exact command line, and Solid Queue
-    # renames its process once it boots; claim the final name.
-    local worker_pid
-    for _ in {1..60}; do
-      worker_pid="$(service_pid worker)"
-      [[ -n "$worker_pid" ]] || die "worker exited while starting (see $LOGS/worker.log)"
-      [[ "$(ps -ww -p "$worker_pid" -o command= 2>/dev/null)" == solid-queue* ]] && break
-      sleep 1
-    done
+  local pid; pid="$(service_pid "$name")"
+  [[ -n "$pid" ]] || die "$name did not start (see $LOGS/$name.log)"
+  # A check at record time only: the pid file names the recorded launch, and
+  # it runs from this checkout with this service's log.
+  [[ "$(head -1 "$pidfile" | tr -d '[:space:]')" == "$pid" ]] && runs_here "$name" "$pid" ||
+    die "$name's pid file or process ($pid) is not the launch up.sh recorded; stop it with down.sh"
+  claim "$pid" "local-prod $name"
+  record_claimed "$name"
+  exec 8>&-
+}
+
+# Post-start (M1.2): Kitchen's employee app goes on through the staff app,
+# signed in as qa-admin with TOTP (the step-up); Catering stays off. Needs RLS
+# enforced, Caddy and the employee API healthy, so it runs last. Stub mode
+# makes the same staff API calls with a token stub_session.py signs (M1.3).
+activate_tenants() {
+  if [[ "$PHASE" != enforced ]]; then
+    printf '{"mode": "shadow", "skipped": "the employee app switch needs enforced RLS; Kitchen and Catering stay off"}\n' >"$STATE/activation.json"
+    log "RLS shadow phase: skipping activate_tenants (the switch needs enforced RLS); Kitchen and Catering stay off"
+    return
   fi
-  claim "$(service_pid "$name")" "local-prod $name"
+  log "activate_tenants: qa-admin turns Kitchen's employee app on through the staff app; Catering stays off"
+  if [[ "$CLERK_MODE" == stub ]]; then
+    clean_env python3 -I "$LP_DIR/stub_session.py" activate "$STATE" "$STAFF_ORIGIN" "$API_ORIGIN" "$STATE/activation.json" \
+      >"$LOGS/activate_tenants.log" 2>&1 || die "activate_tenants failed (see $LOGS/activate_tenants.log and $STATE/activation.json)"
+    return
+  fi
+  clean_env LOCAL_PROD_CLERK_TARGET="$CLERK_SNAPSHOT_RECORD" node "$LP_DIR/activate_tenants.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" \
+    "$STATE/activation.json" >"$LOGS/activate_tenants.log" 2>&1 ||
+    die "activate_tenants failed (see $LOGS/activate_tenants.log and $STATE/activation.json)"
 }
 
 up_ok() { curl_local -o /dev/null "$1/up"; }
@@ -550,6 +698,7 @@ main() {
   [[ $# -eq 0 ]] || die "up.sh takes no arguments (see README.md)"
   check_clerk_mode
   refuse_audit_overrides
+  check_clerk_pin
   # Before anything is created: the home's name and socket length.
   check_home_layout
   check_socket_path
@@ -558,10 +707,13 @@ main() {
   ensure_dirs
   check_run_json
   check_home_state
+  reconcile_pending_claims
+  check_chromium
   begin_build
   ensure_secrets
   refuse_dotenv_files
   ensure_certs
+  snapshot_clerk_target
   write_envs
   preflight_target
   start_postgres
@@ -571,6 +723,7 @@ main() {
   load_schema
   start_redis
   prepare_database
+  install_guards
   write_process_envs
   configure_clerk
   bootstrap_data
@@ -579,6 +732,7 @@ main() {
   start_caddy
   check_caddy_listeners
   start_processes
+  activate_tenants
   echo "$PHASE" >"$STATE/phase"
   rm -f "$STATE/building"
   log "up. Smoke checks: ops/local-prod/smoke.sh   Stop: ops/local-prod/down.sh"

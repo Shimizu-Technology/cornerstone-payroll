@@ -133,6 +133,24 @@ describe('StaffPaperW4Section', () => {
   });
   afterEach(cleanup);
 
+  it('defaults to the current Guam year with the next paper edition available in December', () => {
+    const editions = [
+      ...timingFixture.editions,
+      { year: 2027, available_on: '2026-12-01', exempt_renewal_deadline: '2028-02-15',
+        step3_child_amount: 2300, source_url: 'https://www.irs.gov/pub/irs-pdf/fw4.pdf' },
+    ];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-31T13:59:00Z'));
+      expect(initialStaffPaperW4Value(editions)).toMatchObject({ received_on: '2026-12-31', w4_form_version: 2026 });
+
+      vi.setSystemTime(new Date('2026-12-31T14:00:00Z'));
+      expect(initialStaffPaperW4Value(editions)).toMatchObject({ received_on: '2027-01-01', w4_form_version: 2027 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows W4Timing pay-date radio choices and never renders a raw date picker for effective_on', async () => {
     const user = userEvent.setup();
     render(<Harness />);
@@ -382,5 +400,115 @@ describe('StaffPaperW4Section', () => {
     await waitFor(() => {
       expect(screen.getByText(/on or before Feb 16, 2027/i)).toBeTruthy();
     });
+  });
+});
+
+describe('StaffPaperW4Section edition defaults', () => {
+  const editions2027 = [
+    ...timingFixture.editions,
+    { year: 2027, available_on: '2026-12-19', exempt_renewal_deadline: '2028-02-15',
+      step3_child_amount: 2300, source_url: 'https://www.irs.gov/pub/irs-pdf/fw4.pdf' },
+  ];
+
+  function EditionHarness({
+    entryMode,
+    editions,
+    initial,
+  }: {
+    entryMode: 'staff' | 'client-review' | 'client-direct';
+    editions?: typeof editions2027;
+    initial?: Partial<StaffPaperW4Value>;
+  }) {
+    // A new hire starts from the plain default, before any edition list has loaded.
+    const [value, setValue] = useState<StaffPaperW4Value>(() => ({ ...initialStaffPaperW4Value(), ...initial }));
+    return (
+      <>
+        <output data-testid="form-version">{value.w4_form_version}</output>
+        <output data-testid="exempt-year">{String(value.exempt_tax_year)}</output>
+        <StaffPaperW4Section
+          companyId={7}
+          entryMode={entryMode}
+          isEditing={false}
+          hireDate="2026-12-21"
+          editions={editions}
+          value={value}
+          onChange={setValue}
+          errors={{}}
+        />
+      </>
+    );
+  }
+
+  function editionOptions(): string[] {
+    const select = screen.getByLabelText(/Form edition year/i) as HTMLSelectElement;
+    return Array.from(select.options).map((option) => option.textContent ?? '');
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('lets a client manager in review mode pick Form W-4 (2027) on December 20, 2026 while 2026 stays the default', async () => {
+    vi.setSystemTime(new Date('2026-12-20T02:00:00Z')); // December 20, 2026 in Guam
+    render(<EditionHarness entryMode="client-review" editions={editions2027} initial={{ active: true }} />);
+
+    expect(editionOptions()).toEqual(['Form W-4 (2026)', 'Form W-4 (2027)']);
+    expect(screen.getByTestId('form-version').textContent).toBe('2026');
+    expect(w4PaperEntryApi.timing).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Form edition year/i), { target: { value: '2027' } });
+    expect(screen.getByTestId('form-version').textContent).toBe('2027');
+  });
+
+  it('defaults a client-review entry to Form W-4 (2027) from January 1, 2027 in Guam', async () => {
+    vi.setSystemTime(new Date('2027-01-02T02:00:00Z')); // January 2, 2027 in Guam
+    render(<EditionHarness entryMode="client-review" editions={editions2027} initial={{ active: true, w4_form_version: 2026 }} />);
+
+    await waitFor(() => expect(screen.getByTestId('form-version').textContent).toBe('2027'));
+    expect(editionOptions()).toEqual(['Form W-4 (2026)', 'Form W-4 (2027)']);
+    expect(w4PaperEntryApi.timing).not.toHaveBeenCalled();
+  });
+
+  it('re-defaults a new hire to the 2027 edition when the timing editions arrive after the Guam new year', async () => {
+    vi.setSystemTime(new Date('2027-01-02T02:00:00Z'));
+    vi.mocked(w4PaperEntryApi.timing).mockResolvedValue({ data: { ...timingFixture, editions: editions2027 } });
+    render(
+      <EditionHarness
+        entryMode="staff"
+        initial={{ active: true, w4_form_version: 2026, withholding_exempt: true, exempt_tax_year: 2026,
+          received_on: '2027-01-02', w4_signed_on: '2027-01-02' }}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('form-version').textContent).toBe('2027'));
+    expect(screen.getByTestId('exempt-year').textContent).toBe('2027');
+  });
+
+  it('keeps 2026 as the new-hire default on December 20, 2026 when both editions are offered', async () => {
+    vi.setSystemTime(new Date('2026-12-20T02:00:00Z'));
+    vi.mocked(w4PaperEntryApi.timing).mockResolvedValue({ data: { ...timingFixture, editions: editions2027 } });
+    render(<EditionHarness entryMode="client-direct" initial={{ active: true, received_on: '2026-12-20', w4_signed_on: '2026-12-20' }} />);
+
+    await waitFor(() => expect(editionOptions()).toEqual(['Form W-4 (2026)', 'Form W-4 (2027)']));
+    expect(screen.getByTestId('form-version').textContent).toBe('2026');
+    expect(initialStaffPaperW4Value(editions2027).w4_form_version).toBe(2026);
+  });
+
+  it('does not override an edition someone already picked', async () => {
+    vi.setSystemTime(new Date('2027-01-02T02:00:00Z'));
+    const { rerender } = render(<EditionHarness entryMode="client-review" editions={editions2027} initial={{ active: true }} />);
+    await waitFor(() => expect(screen.getByTestId('form-version').textContent).toBe('2027'));
+
+    fireEvent.change(screen.getByLabelText(/Form edition year/i), { target: { value: '2026' } });
+    expect(screen.getByTestId('form-version').textContent).toBe('2026');
+
+    const laterList = [...editions2027, { ...editions2027[1], year: 2028, available_on: '2027-12-18' }];
+    rerender(<EditionHarness entryMode="client-review" editions={laterList} initial={{ active: true }} />);
+    expect(screen.getByTestId('form-version').textContent).toBe('2026');
   });
 });

@@ -44,7 +44,7 @@ it('displays a purpose badge for non-regular pay runs and omits it for regular r
       start_date: '2026-12-01',
       end_date: '2026-12-15',
       pay_date: '2026-12-20',
-      client_payroll_status: 'preparing',
+      client_payroll_status: 'preparing', client_state: 'not_started', pay_date_expected: true,
     },
     pay_periods: [
       {
@@ -65,6 +65,10 @@ it('displays a purpose badge for non-regular pay runs and omits it for regular r
   render(<MemoryRouter initialEntries={['/companies/2/pay-runs']}>
     <Routes><Route path="/companies/:companyId/pay-runs" element={<ClientPayPeriods />} /></Routes>
   </MemoryRouter>);
+
+  expect(await screen.findByText('Expected pay date Dec 20, 2026 · Not started yet')).toBeTruthy();
+  expect(screen.getByText('Cornerstone hasn’t started this payroll yet. The pay date is set when they do.')).toBeTruthy();
+  expect(screen.queryByText(/Being prepared/)).toBeNull();
 
   const bonusRow = await screen.findByRole('row', { name: /Dec 1 – 15, 2026/ });
   expect(within(bonusRow).getByText('Bonus')).toBeTruthy();

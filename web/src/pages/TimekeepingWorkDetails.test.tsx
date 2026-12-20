@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -233,15 +233,27 @@ describe('TimekeepingWorkDetails', () => {
   it('shows the dates the list covers and loads another range', async () => {
     const user = userEvent.setup();
     const getWorkspace = vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace({ window: { from: '2026-12-07', to: '2026-12-07' } }));
-    render(<TimekeepingWorkDetails />);
-    const form = await screen.findByRole('form', { name: 'Date range' });
-    expect(within(form).getByLabelText('From')).toHaveProperty('value', '2026-12-07');
+    // Let the first load finish, effects included, before touching the form, as a person would. RangeCard copies the
+    // loaded window into its fields from an effect; picked before that effect ran, a date snapped back to the window
+    // and Show range sent the old dates (the CI flake on PR #1445).
+    await act(async () => { render(<TimekeepingWorkDetails />); });
+    const form = screen.getByRole('form', { name: 'Date range' });
+    const from = within(form).getByLabelText('From');
+    expect(from).toHaveProperty('value', '2026-12-07');
 
-    fireEvent.change(within(form).getByLabelText('From'), { target: { value: '2026-11-01' } });
+    // A date picker sets the whole value at once; the form reads it on submit.
+    fireEvent.change(from, { target: { value: '2026-11-01' } });
+    expect(from).toHaveProperty('value', '2026-11-01');
     await user.click(within(form).getByRole('button', { name: 'Show range' }));
-    await waitFor(() => expect(getWorkspace).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-12-07' }));
-    await user.click(await screen.findByRole('button', { name: 'Use the default range' }));
-    await waitFor(() => expect(getWorkspace).toHaveBeenLastCalledWith({}));
+    // Show range asks for the dates synchronously on submit, so no polling is needed.
+    expect(getWorkspace).toHaveBeenLastCalledWith({ from: '2026-11-01', to: '2026-12-07' });
+    expect(await screen.findByRole('button', { name: 'Refresh' })).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Use the default range' }));
+    expect(getWorkspace).toHaveBeenLastCalledWith({});
+    expect(await screen.findByRole('button', { name: 'Refresh' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Use the default range' })).toBeNull();
+    expect(getWorkspace).toHaveBeenCalledTimes(3);
   });
 
   it('says when the list is cut or starts after the required date, and never claims nothing is missing then', async () => {

@@ -21,8 +21,8 @@ RSpec.describe "Digital W-9 RLS and append-only protections", :rls do
         company: company, employee: contractor, actor: admin,
         recipient_email: contractor.email, email_binding_confirmed: true
       )
-      otp = W9InviteService.send_otp!(invite: invite_result.invite)
-      verified = W9InviteService.verify_otp!(invite: invite_result.invite, code: otp)
+      otp = send_w9_code!(invite_result.invite)
+      verified = verify_w9_code!(invite_result.invite, otp)
       entries = synthetic_w9_entries("tin" => "899-43-1#{suffix}0")
       args = {
         company: company, employee: contractor, entries: entries,

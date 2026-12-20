@@ -46,7 +46,8 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Reconciliation do
     convert_snapshot!(company, admin, snapshot)
     report = reconcile(company, snapshot)
 
-    expect(entity(report, "time_entries")).to include(source_count: 5, converted: 3, unmatched: 2, failed: 0, not_attempted: 0, unexplained_difference: 0)
+    # 502 was denied in AIRE, so it is kept as evidence and never becomes a shift.
+    expect(entity(report, "time_entries")).to include(source_count: 5, converted: 2, unmatched: 3, failed: 0, not_attempted: 0, unexplained_difference: 0)
     expect(entity(report, "breaks")).to include(source_count: 0)
     expect(entity(report, "categories")).to include(source_count: 1, converted: 1)
     expect(entity(report, "schedules")).to include(source_count: 1, converted: 1)
@@ -56,12 +57,12 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Reconciliation do
     expect(entity(report, "sites_and_location_rules")).to include(source_count: 0)
 
     hours = report[:hours]
-    expect(hours).to include(source_total_hours: "32.00", unmatched_source_hours: "11.00", converted_native_hours: "21.50", unexplained_hours_difference_seconds: 0)
+    expect(hours).to include(source_total_hours: "32.00", unmatched_source_hours: "16.50", converted_native_hours: "16.00", unexplained_hours_difference_seconds: 0)
     # 503 records 7.5 hours but its times give 8: shown as an explained disagreement, not hidden.
     expect(hours[:explained_source_disagreement_seconds]).to eq(1800)
     expect(report[:approvals]).to include(source_by_status: { "approved" => 1, "denied" => 1, "pending" => 3 },
-      converted_native_by_status: { "approved" => 1, "denied" => 1, "pending" => 1 },
-      unmatched_source_by_status: { "pending" => 2 }, unexplained_difference: 0)
+      converted_native_by_status: { "approved" => 1, "pending" => 1 },
+      unmatched_source_by_status: { "denied" => 1, "pending" => 2 }, unexplained_difference: 0)
     expect(report[:approvals][:converted_native_overtime]).to include("approved" => 1)
     expect(report[:leave]).to include(open_other_source: 2, open_other_converted: 1, open_other_unmatched: 1)
     expect(report[:out_of_scope][:record_counts]).to include("payroll_batch" => 1, "setting_not_location" => 1)
@@ -69,7 +70,7 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Reconciliation do
     listed = report[:differences][:listed]
     expect(listed.map { |row| [ row[:record_type], row[:source_id], row[:reason_code] ] }).to include(
       [ "time_entry", "504", "worker_not_matched" ], [ "time_entry", "505", "no_worked_interval" ], [ "leave_request", "72", "worker_not_matched" ],
-      [ "time_entry", "503", "source_hours_disagree_with_times" ]
+      [ "time_entry", "503", "source_hours_disagree_with_times" ], [ "time_entry", "502", "denied_in_aire" ]
     )
     expect(report[:unexplained_difference_total]).to eq(0)
     expect(report[:reconciled]).to be(true)
@@ -104,7 +105,7 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Reconciliation do
     match_worker!(company, admin, 13, cara)
     convert_snapshot!(company, admin, snapshot)
     final = reconcile(company, snapshot)
-    expect(entity(final, "time_entries")).to include(converted: 4, unmatched: 1, unexplained_difference: 0)
+    expect(entity(final, "time_entries")).to include(converted: 3, unmatched: 2, unexplained_difference: 0)
     expect(final[:leave]).to include(open_other_converted: 2, open_other_unmatched: 0)
     expect(final[:unexplained_difference_total]).to eq(0)
     expect(final[:run]).to include(status: "completed_with_exceptions", attempt_count: 3)

@@ -47,6 +47,9 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { currentAppPath, employeeContactDetailsPath, employeePath, newEmployeePath, w4ExemptRenewalsPath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
 import { EmployeeIntakeSettingsPanel } from '@/components/employees/EmployeeIntakeSettingsPanel';
 import { EmployeeBulkImportModal } from '@/components/employees/EmployeeBulkImportModal';
+import { AddW9ContractorDialog } from '@/components/employees/AddW9ContractorDialog';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
+import { loadOnboardingPermissions, type OnboardingPermissions } from '@/services/onboarding-requests';
 import { employeePaymentDelivery, paymentMethodMissing } from '@/lib/employee-payment-delivery';
 import type { Employee, Department, EmployeeWageRate, PaginationMeta } from '@/types';
 
@@ -104,6 +107,9 @@ export function EmployeeList() {
   const [attentionRetry, setAttentionRetry] = useState(0);
   const [attentionError, setAttentionError] = useState<number>();
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  // Onboarding requests (slice 2): null while hr.form_requests is off.
+  const [onboarding, setOnboarding] = useState<{ companyId: number; permissions: OnboardingPermissions | null }>();
+  const [showAddContractor, setShowAddContractor] = useState(false);
   const employeeRequestIdRef = useRef(0);
   const departmentRequestIdRef = useRef(0);
   const companyIdRef = useRef(companyId);
@@ -123,6 +129,10 @@ export function EmployeeList() {
   const departmentId = searchParams.get('department_id') || '';
   const employmentType = searchParams.get('employment_type') || '';
   const intakeStatus = searchParams.get('intake_status') || '';
+  const w9IntakeParam = searchParams.get('w9_intake');
+  const w9Intake: 'only' | 'include' | undefined = w9IntakeParam === 'only' || w9IntakeParam === 'include' ? w9IntakeParam : undefined;
+  // Pre-engagement contractors are inactive until Engage, so the W-9 view ignores the status filter.
+  const listStatus = w9Intake === 'only' || status === 'all' ? undefined : (status || undefined);
   const configurationReviewStatus = searchParams.get('configuration_review_status') || '';
   const sortBy = (searchParams.get('sort_by') as 'name' | 'department' | 'rate' | 'status' | null) ?? 'name';
   const sortDirection = (searchParams.get('sort_direction') as 'asc' | 'desc' | null) ?? 'asc';
@@ -146,7 +156,8 @@ export function EmployeeList() {
       const payload = isClient
         ? await clientEmployeesApi.list({
             search: search || undefined,
-            status: status === 'all' ? undefined : (status || undefined),
+            status: listStatus,
+            w9_intake: w9Intake,
             department_id: departmentId ? parseInt(departmentId, 10) : undefined,
             employment_type: employmentType || undefined,
             page,
@@ -159,7 +170,8 @@ export function EmployeeList() {
         : await employeesApi.list({
             company_id: companyId,
             search: search || undefined,
-            status: status === 'all' ? undefined : (status || undefined),
+            status: listStatus,
+            w9_intake: w9Intake,
             department_id: departmentId ? parseInt(departmentId, 10) : undefined,
             employment_type: employmentType || undefined,
             intake_status: intakeStatus === 'incomplete' ? 'incomplete' : undefined,
@@ -185,7 +197,17 @@ export function EmployeeList() {
         setIsLoading(false);
       }
     }
-  }, [companyId, intakeStatus, configurationReviewStatus, departmentId, employmentType, isClient, needsAttention, page, search, setError, sortBy, sortDirection, status]);
+  }, [companyId, intakeStatus, configurationReviewStatus, departmentId, employmentType, isClient, listStatus, needsAttention, page, search, setError, sortBy, sortDirection, w9Intake]);
+
+  // Not tied to digital W-9: Engage also works from a paper W-9 or a typed taxpayer ID.
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadOnboardingPermissions(companyId, isClient ? 'client' : 'staff', controller.signal).then((permissions) => {
+      if (!controller.signal.aborted) setOnboarding({ companyId, permissions });
+    });
+    return () => controller.abort();
+  }, [companyId, isClient]);
+  const onboardingPermissions = onboarding?.companyId === companyId ? onboarding.permissions : null;
 
   const fetchDepartments = useCallback(async (): Promise<void> => {
     const requestedCompanyId = companyId;
@@ -373,6 +395,12 @@ export function EmployeeList() {
                 Bulk Import
               </Button>
             )}
+            {onboardingPermissions?.add_contractor && !readOnlyWorkspace && (
+              <Button variant="outline" onClick={() => setShowAddContractor(true)}>
+                <Plus className="w-4 h-4 mr-2" />
+                Add contractor (W-9 first)
+              </Button>
+            )}
             {canAddEmployee && (
               <Button onClick={() => navigate(newEmployeePath(companyId, { returnTo }))}>
                 <Plus className="w-4 h-4 mr-2" />
@@ -479,6 +507,14 @@ export function EmployeeList() {
             )}
           </div>
         </div>
+
+        {onboardingPermissions && (
+          <FilterChipRow ariaLabel="W-9 requests" className="-mt-2 mb-6">
+            <FilterChip label="Workers" active={!w9Intake} onClick={() => updateFilter('w9_intake', '')} />
+            <FilterChip label="W-9 requested" active={w9Intake === 'only'} onClick={() => updateFilter('w9_intake', 'only')} />
+            <FilterChip label="Everyone" active={w9Intake === 'include'} onClick={() => updateFilter('w9_intake', 'include')} />
+          </FilterChipRow>
+        )}
 
         {/* Error State */}
         {error && (
@@ -674,6 +710,18 @@ export function EmployeeList() {
         onClose={() => setShowBulkImport(false)}
         onComplete={() => { setShowBulkImport(false); fetchEmployees(); }}
       />
+      {onboardingPermissions?.add_contractor && (
+        <AddW9ContractorDialog
+          open={showAddContractor}
+          onOpenChange={setShowAddContractor}
+          companyId={companyId}
+          audience={isClient ? 'client' : 'staff'}
+          onAdded={(contractor) => {
+            setShowAddContractor(false);
+            openEmployee(contractor.id);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -733,6 +781,7 @@ function EmployeeMobileCard({
                 {statusConfig.label}
               </Badge>
               {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
+              {employee.w9_intake_pending && <Badge variant="info">{employee.w9_intake_closed_at ? 'W-9 intake closed' : 'W-9 requested'}</Badge>}
               {employee.configuration_review_status === 'needs_review' && <Badge variant="warning">Setup review</Badge>}
             </div>
           </div>
@@ -858,6 +907,7 @@ function EmployeeTableRow({
           </Badge>
           {showReadiness && employee.readiness && <EmployeeReadinessBadge status={employee.readiness.status} />}
           {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
+          {employee.w9_intake_pending && <Badge variant="info">{employee.w9_intake_closed_at ? 'W-9 intake closed' : 'W-9 requested'}</Badge>}
               {employee.configuration_review_status === 'needs_review' && <Badge variant="warning">Setup review</Badge>}
         </div>
       </TableCell>

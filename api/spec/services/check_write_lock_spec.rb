@@ -69,7 +69,7 @@ RSpec.describe CheckWriteLock, :check_write_guard do
       end
       ApplicationRecord.transaction(requires_new: true) do
         expect { described_class.lock!(company_id: company.id) }
-          .to raise_error(CheckWriteLock::Error, "This client moved to another organization while its checks were being changed. Try again.")
+          .to raise_error(CheckWriteLock::OrganizationChanged, "This client moved to another organization while its checks were being changed. Try again.")
         raise ActiveRecord::Rollback
       end
     end

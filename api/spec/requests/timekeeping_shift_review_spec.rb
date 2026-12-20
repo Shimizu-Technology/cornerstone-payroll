@@ -320,6 +320,9 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body["code"]).to eq("stale_review_revision")
     expect(response.parsed_body["current_decision_number"]).to eq(1)
+    # Plain words: who already reviewed it, never "review evidence" (row 13).
+    expect(response.parsed_body).to include("change" => "review_decision", "changed_by" => manager_north.name)
+    expect(response.parsed_body["error"]).to start_with("This shift changed after you opened it: #{manager_north.name} already reviewed it at ")
     TenantScope.with_company(company.id) do
       expect(TimekeepingShiftReviewDecision.where(shift_id: ctx[:shift_a_id]).count).to eq(1)
     end
@@ -731,7 +734,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
         headers: staff_headers(manager_north)
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("overlapping_shift")
-      expect(response.parsed_body).not_to have_key("conflicting_shift_id")
+      # Nothing about the other group's shift: no ID, time or date.
+      expect(response.parsed_body).to eq("code" => "overlapping_shift", "error" => "This overlaps another shift for this worker.")
     end
   end
 
@@ -2312,7 +2316,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response).to have_http_status(:ok)
     sparse_p1 = response.parsed_body
     expect(sparse_p1["shifts"]).to eq([])
-    expect(sparse_p1.dig("summary", "total_shifts")).to eq(0)
+    # The counts still cover the whole scanned page, not just the shifts the filter left (row 65).
+    expect(sparse_p1["summary"]).to include("total_shifts" => 100, "exceptions_count" => 0)
     sparse_cursor = sparse_p1.dig("pagination", "next_cursor")
     expect(sparse_cursor).to be_a(String).and be_present
 
@@ -2346,6 +2351,54 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     get "/api/v1/admin/timekeeping_reviews", params: { cursor: unauth_cursor }, headers: staff_headers(manager_north)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body["shifts"].map { |s| s["id"] } & unauthorized_ids).to be_empty
+  end
+
+  it "names the overlapping shift by the start time it counts with now, with the date when it is another day" do
+    ctx = setup_groups_and_shifts!(shift_date: "2026-12-07")
+    evening_id = nil
+    travel_to Time.zone.parse("2026-12-09 09:00:00 +10:00") do
+      TenantScope.with_company(company.id) do
+        evening = TimekeepingShift.create!(
+          company: company, clock_subject: TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id),
+          module_switch: CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY),
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: Time.zone.parse("2026-12-07 19:22:00 +10:00").utc, clocked_out_at: Time.zone.parse("2026-12-07 23:30:00 +10:00").utc,
+          clock_in_work_date: Date.new(2026, 12, 7), clock_out_work_date: Date.new(2026, 12, 7),
+          workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam", worked_seconds: 14_880
+        )
+        evening_id = evening.id.to_s
+      end
+
+      correct = lambda do |shift_id, key, from, to, revision: 0|
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+          params: {
+            action_key: key, corrected_clocked_in_at: from, corrected_clocked_out_at: to, reason: "Overlap wording",
+            expected_correction_revision: revision, expected_decision_number: 0,
+            expected_revision_token: fetch_shift_revision_token(shift_id, manager_north)
+          }.to_json,
+          headers: staff_headers(manager_north)
+      end
+      refused = lambda do |message|
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to eq("code" => "overlapping_shift", "error" => message, "conflicting_shift_id" => evening_id)
+      end
+
+      # Same day, as first recorded.
+      correct.call(ctx[:shift_a_id], "name-raw", "2026-12-07T08:00:00+10:00", "2026-12-07T20:00:00+10:00")
+      refused.call("This overlaps their 7:22 PM shift.")
+
+      # A reviewer moves the evening shift: its corrected start is the one named.
+      correct.call(evening_id, "move-evening", "2026-12-07T19:15:00+10:00", "2026-12-07T23:30:00+10:00")
+      expect(response).to have_http_status(:created)
+      correct.call(ctx[:shift_a_id], "name-corrected", "2026-12-07T08:00:00+10:00", "2026-12-07T19:20:00+10:00")
+      refused.call("This overlaps their 7:15 PM shift.")
+
+      # Moved to the next day by a correction, and reached from an overnight edit: the date is named too.
+      correct.call(evening_id, "move-evening-next-day", "2026-12-08T01:05:00+10:00", "2026-12-08T05:00:00+10:00", revision: 1)
+      expect(response).to have_http_status(:created)
+      correct.call(ctx[:shift_a_id], "name-other-day", "2026-12-07T18:00:00+10:00", "2026-12-08T02:00:00+10:00")
+      refused.call("This overlaps their Dec 8, 1:05 AM shift.")
+    end
   end
 
   it "prevents completed-shift corrections from overlapping an active shift while allowing exact past touching and clean phone clock-out" do
@@ -2413,6 +2466,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("overlapping_shift")
       expect(response.parsed_body["conflicting_shift_id"]).to eq(active_shift_id)
+      expect(response.parsed_body["error"]).to eq("This overlaps their active 9:00 AM shift.")
 
       # Attempted correction 08:00-09:30 -> 409 overlapping_shift!
       post "/api/v1/admin/timekeeping_reviews/shifts/#{past_shift_id}/corrections",
@@ -3338,6 +3392,95 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       b1_approve!(monday)
       expect_approved(monday)
       expect(saturday).to be_present
+    end
+
+    def b1_correct!(shift_id, from, to)
+      source = b1_state(shift_id)["source_revision"]
+      travel_to(review_now) do
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+          params: {
+            action_key: "b1-#{SecureRandom.hex(6)}", corrected_clocked_in_at: guam_zone.parse(from).iso8601,
+            corrected_clocked_out_at: guam_zone.parse(to).iso8601, reason: "Fixed the times",
+            expected_correction_revision: source["correction_revision"], expected_decision_number: source["decision_number"],
+            expected_revision_token: source["revision_token"]
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:created), response.body
+      end
+    end
+
+    it "keeps the counts on every shift in the dates and group while a status, alert or overtime filter narrows the list (row 65)" do
+      approved = [ "2026-12-14", "2026-12-15" ].map { |day| b1_shift!("#{day} 08:00", "#{day} 12:00") }
+      approved.each { |id| b1_approve!(id) }
+      waiting = b1_shift!("2026-12-16 08:00", "2026-12-16 12:00")
+      open = b1_shift!("2026-12-22 08:00", nil, status: "working")
+
+      workspace = lambda do |filters|
+        travel_to(review_now) do
+          get "/api/v1/admin/timekeeping_reviews",
+            params: { work_date_from: "2026-12-14", work_date_to: "2026-12-22" }.merge(filters), headers: staff_headers(manager_north)
+          expect(response).to have_http_status(:ok), response.body
+          response.parsed_body
+        end
+      end
+
+      unfiltered = workspace.call({})
+      expect(unfiltered["summary"]).to include(
+        "total_shifts" => 4, "pending_count" => 1, "open_count" => 1, "approved_count" => 2, "denied_count" => 0, "needs_correction_count" => 0
+      )
+
+      pending = workspace.call(status: "pending")
+      expect(pending["shifts"].map { |row| row["id"] }).to contain_exactly(waiting.to_s, open.to_s)
+      expect(pending["summary"]).to eq(unfiltered["summary"])
+
+      expect(workspace.call(status: "approved")["shifts"].map { |row| row["id"] }).to match_array(approved.map(&:to_s))
+      [ { status: "approved" }, { status: "denied" }, { exceptions_only: "true" }, { flag: "exceptions" }, { flag: "overtime" } ].each do |filters|
+        expect(workspace.call(filters)["summary"]).to eq(unfiltered["summary"]), filters.inspect
+      end
+
+      # Stuck shifts are picked in SQL, so those counts describe the stuck shifts alone.
+      stuck = travel_to(guam_zone.local(2026, 12, 22, 23, 0)) do
+        get "/api/v1/admin/timekeeping_reviews", params: { work_date_from: "2026-12-14", flag: "stuck", status: "approved" }, headers: staff_headers(manager_north)
+        response.parsed_body
+      end
+      expect(stuck["shifts"]).to eq([])
+      expect(stuck["summary"]).to include("total_shifts" => 1, "open_count" => 1, "stuck_count" => 1, "approved_count" => 0)
+    end
+
+    it "says which way the 14-hour split-shift span changed (row 67)" do
+      morning = b1_shift!("2026-12-14 06:00", "2026-12-14 08:00")
+      b1_approve!(morning)
+      evening = b1_shift!("2026-12-14 19:00", "2026-12-14 21:00")
+
+      over = expect_needs_reapproval(morning, changes: [ "split" ])["summary"]
+      expect(over).to include("The time between this shift and another shift on the same day now exceeds the 14-hour split-shift limit.")
+      expect(over).not_to match(/or no longer|no longer exceeds/)
+
+      b1_approve!(morning)
+      b1_correct!(evening, "2026-12-14 17:00", "2026-12-14 19:00")
+      under = expect_needs_reapproval(morning, changes: [ "split" ])["summary"]
+      expect(under).to include("The time between this shift and another shift on the same day no longer exceeds the 14-hour split-shift limit.")
+      expect(under).not_to match(/or no longer|now exceeds/)
+    end
+
+    it "says which way the week's overtime changed, and claims neither when a time edit only moved the shift's week (row 67)" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 16:00")
+      b1_approve!(monday)
+      %w[15 16 17 18].each { |day| b1_shift!("2026-12-#{day} 08:00", "2026-12-#{day} 16:00") }
+      saturday = b1_shift!("2026-12-19 08:00", "2026-12-19 10:00")
+      over = expect_needs_reapproval(monday, changes: [ "overtime" ])["summary"]
+      expect(over).to include("The week's hours now cross the overtime line.")
+
+      b1_approve!(monday)
+      b1_correct!(saturday, "2026-12-20 08:00", "2026-12-20 10:00")
+      under = expect_needs_reapproval(monday, changes: [ "overtime" ])["summary"]
+      expect(under).to include("The week's hours no longer cross the overtime line.")
+
+      b1_approve!(saturday)
+      b1_correct!(saturday, "2026-12-12 08:00", "2026-12-12 10:00")
+      moved = expect_needs_reapproval(saturday, changes: %w[correction overtime])["summary"]
+      expect(moved).to include("the workweek this shift counts in changed").and include("This shift was corrected")
+      expect(moved).not_to include("overtime line")
     end
 
     it "matrix case 1: an ordinary Tuesday clock-in and out under 40h leaves Monday approved" do

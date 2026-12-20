@@ -115,6 +115,18 @@ export function formatElapsedDuration(seconds: number | null | undefined): strin
   return `${hours}h ${minutes}m`;
 }
 
+export function getProjectedOvertimeHours(item: TodayAttentionItem): number | null {
+  if (item.category !== 'pending_time_and_overtime') return null;
+  const raw = item.details?.projected_overtime_hours;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null;
+  return raw;
+}
+
+export function formatProjectedOvertimeHours(hours: number): string {
+  const normalized = Number(hours.toFixed(2));
+  return `${normalized}h`;
+}
+
 export function formatBreakLabel(breakType: string | null): string {
   switch (breakType) {
     case 'unpaid_meal':

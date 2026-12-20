@@ -19,6 +19,23 @@ namespace :local_prod do
       abort "[local_prod:synthetic:bootstrap] #{e.message}"
     end
 
+    desc "Install the demo-shape triggers on organizations and companies (local production copy only; up.sh runs it after cluster identity)"
+    task install_guards: :environment do
+      LocalProd::DemoGuards.install!
+      LocalProd::DemoGuards.status.each { |check| puts "PASS  #{check[:name]}" }
+    rescue LocalProd::DemoGuards::Refused => e
+      abort "[local_prod:synthetic:install_guards] #{e.message}"
+    end
+
+    desc "Read back the demo-shape triggers: table, events, timing, level, function and its hash (read-only)"
+    task guards: :environment do
+      abort "[local_prod:synthetic:guards] runs only in a local production copy" unless LocalProd::DemoGuards.local_production?
+
+      checks = LocalProd::DemoGuards.status
+      checks.each { |check| puts "#{check[:ok] ? 'PASS' : 'FAIL'}  #{check[:name]}" }
+      abort "[local_prod:synthetic:guards] #{checks.count { |check| !check[:ok] }} check(s) failed" unless checks.all? { |check| check[:ok] }
+    end
+
     desc "List the files in ops/local-prod/fixtures.lock whose SHA-256 no longer matches (changes nothing)"
     task :check do
       require_relative "../local_prod/fixture_manifest"

@@ -34,7 +34,8 @@ class AirePayrollCalendarPublication < ApplicationRecord
 
   def self.dispatch_due!(now: Time.current, enqueue: nil)
     return unless ConnectedPayrollMode.enabled?
-    StagingQuarantine.excluding(due_for_delivery(now)).order(:created_at, :id).limit(BATCH_SIZE).pluck(:id).filter_map do |id|
+    due = StagingQuarantine.excluding(due_for_delivery(now))
+    Timekeeping::Retirement::LegacyConnectionPolicy.dispatchable(due).order(:created_at, :id).limit(BATCH_SIZE).pluck(:id).filter_map do |id|
       begin
         id if dispatch_one!(id, now: now, enqueue: enqueue)
       rescue StandardError => e
@@ -70,6 +71,8 @@ class AirePayrollCalendarPublication < ApplicationRecord
       return if publication.next_delivery_attempt_at.nil?
       return if publication.next_delivery_attempt_at&.>(now)
       return if publication.delivery_enqueued_until&.>(now)
+
+      return if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(publication)
 
       reservation = now + ENQUEUE_RESERVATION
       publication.update!(delivery_enqueued_until: reservation)

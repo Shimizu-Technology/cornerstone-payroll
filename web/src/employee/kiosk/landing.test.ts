@@ -26,7 +26,7 @@ export type Spot =
   | 'A' | 'A:pager-l' | 'A:pager-r'
   | 'Q' | 'Q:chained'
   | 'B:l' | 'B:r' | 'B:full'
-  | 'safe' | 'header' | 'dialog:yes' | 'dialog:exit'
+  | 'safe' | 'header' | 'header:l' | 'dialog:yes' | 'dialog:exit'
   | 'idle:continue' | 'idle:keypad' | 'info';
 
 export interface LandingTransition {
@@ -97,6 +97,8 @@ export const LANDING_MAP: LandingTransition[] = [
 /** The band a control sits in, read from the DOM's landing-map markers. */
 export function spotOf(el: Element): Spot {
   if (el.closest('.k-dialog')) return el.classList.contains('k-dialog-exit') ? 'dialog:exit' : 'dialog:yes';
+  // The manager control keeps to the header's left; tokens.css and the landing spec hold it there.
+  if (el.matches('.k-hdr-mgr')) return 'header:l';
   if (el.closest('.k-hdr')) return 'header';
   if (el.matches('[data-kiosk-continue]')) return 'idle:continue';
   if (el.closest('[data-kiosk-keypad]')) return 'idle:keypad';
@@ -126,6 +128,7 @@ const OVERLAPS: Record<Spot, Spot[]> = {
   'idle:keypad': ['A', 'A:pager-l', 'A:pager-r', 'Q', 'idle:keypad'],
   safe: ['safe'],
   header: ['header'],
+  'header:l': ['header:l'],
   'dialog:yes': ['dialog:yes'],
   'dialog:exit': ['dialog:exit', 'B:l', 'B:r', 'B:full', 'idle:continue'],
   info: ['info'],

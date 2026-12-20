@@ -866,9 +866,87 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(within(row).queryByRole('button', { name: 'Unlock' })).toBeNull();
 
       fireEvent.click(screen.getByRole('button', { name: /Unlock all time clocks/ }));
+      // It asks first, as Lock all does; nothing is unlocked until the reviewer confirms.
+      const confirm = await screen.findByRole('dialog', { name: 'Unlock all time clocks?' });
+      expect(unlockAll).not.toHaveBeenCalled();
+      fireEvent.click(within(confirm).getByRole('button', { name: /Unlock all time clocks/ }));
       await waitFor(() => expect(unlockAll).toHaveBeenCalled());
       expect(await screen.findByText('Unlocked all time clocks (1). They take sign-ins again.')).toBeTruthy();
       await waitFor(() => expect(screen.queryByText('All time clocks are paused')).toBeNull());
+      // Unlock all is gone now, so focus lands on the panel heading instead of the page body.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Paired and pending kiosks' })));
+    });
+
+    it('locks every time clock only with a reason, then shows who locked them and why (AP-2)', async () => {
+      const managerLock = {
+        state: 'paused' as const, scope: 'company' as const, paused_until: null, retry_after_seconds: 3600, requires_manager: true,
+        trigger: 'manager_lock' as const, pause_count_24h: 0,
+        manager_lock: { locked_at: '2026-12-07T09:00:00+10:00', locked_by: 'Mia Santos', reason: 'Front tablet is missing' },
+      };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(workspace())
+        .mockResolvedValue(workspace({ company_lock: managerLock }));
+      const lockAll = vi.spyOn(timekeepingKiosksApi, 'lockAllDevices').mockResolvedValue({
+        locked: true, already_locked: false, devices_count: 1, lock_event_id: '55', company_lock: managerLock,
+      });
+
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: /^Lock all time clocks$/ }));
+      const dialog = await screen.findByRole('dialog');
+      const submit = within(dialog).getByRole('button', { name: /Lock all time clocks/ }) as HTMLButtonElement;
+      // A blank or spaces-only reason can't be sent.
+      expect(submit.disabled).toBe(true);
+      fireEvent.change(within(dialog).getByLabelText('Reason (required)'), { target: { value: '   ' } });
+      expect(submit.disabled).toBe(true);
+      expect(lockAll).not.toHaveBeenCalled();
+
+      fireEvent.change(within(dialog).getByLabelText('Reason (required)'), { target: { value: '  Front tablet is missing ' } });
+      fireEvent.click(submit);
+      await waitFor(() => expect(lockAll).toHaveBeenCalledWith('Front tablet is missing'));
+      expect(await screen.findByText('Locked all time clocks (1). No one can sign in until you unlock them.')).toBeTruthy();
+
+      const banner = await screen.findByTestId('kiosk-manager-lock');
+      expect(banner.textContent).toContain('All time clocks are locked');
+      expect(banner.textContent).toContain('Mia Santos locked them');
+      // In the site's zone, like the device rows (9:00 AM Guam, whatever the test machine's zone).
+      expect(banner.textContent).toContain('on Mon, Dec 7, 9:00 AM');
+      expect(banner.textContent).toContain('Reason: Front tablet is missing');
+      // Never the wrong-PIN wording, and Lock all hides while the lock lasts.
+      expect(screen.queryByText('All time clocks are paused')).toBeNull();
+      expect(screen.queryByText(/possible PIN guessing/)).toBeNull();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(within(screen.getByTestId('kiosk-lock-actions')).queryByRole('button', { name: /^Lock all time clocks$/ })).toBeNull();
+      expect(within(screen.getByTestId('kiosk-lock-actions')).getByRole('button', { name: /Unlock all time clocks/ })).toBeTruthy();
+      // The tab counts a manager lock as locked, never with the wrong-PIN word "paused".
+      const badge = screen.getByTestId('kiosk-tab-count-devices');
+      expect(badge.textContent).toBe('1 locked');
+      expect(badge.getAttribute('aria-label')).toBe('1 locked');
+    });
+
+    it('offers Unlock all time clocks only while something is locked, and Cancel keeps the lock', async () => {
+      const managerLock = {
+        state: 'paused' as const, scope: 'company' as const, paused_until: null, retry_after_seconds: 3600, requires_manager: true,
+        trigger: 'manager_lock' as const, pause_count_24h: 0,
+        manager_lock: { locked_at: '2026-12-07T09:00:00+10:00', locked_by: 'Demo Admin', reason: 'Front tablet is missing' },
+      };
+      const getWorkspace = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const unlockAll = vi.spyOn(timekeepingKiosksApi, 'unlockAllDevices').mockResolvedValue({ unlocked: true, devices_count: 1 });
+      const first = renderPage();
+      await screen.findByRole('button', { name: /^Lock all time clocks$/ });
+      expect(screen.queryByRole('button', { name: /Unlock all time clocks/ })).toBeNull();
+      first.unmount();
+
+      getWorkspace.mockResolvedValue(workspace({ company_lock: managerLock }));
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: /Unlock all time clocks/ }));
+      const confirm = await screen.findByRole('dialog', { name: 'Unlock all time clocks?' });
+      expect(confirm.textContent).toContain('Locked because: Front tablet is missing');
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(unlockAll).not.toHaveBeenCalled();
+      // Cancel leaves the button in place, so focus goes back to it.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Unlock all time clocks/ })));
+      expect(screen.getByTestId('kiosk-manager-lock')).toBeTruthy();
     });
 
     it('shows Setup ends in N days from 7 days out and renews', async () => {
@@ -1594,7 +1672,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(region.hasAttribute('data-feedback-portal')).toBe(true);
       expect(region.parentElement).toBe(document.body);
       expect(region.className).toContain('fixed');
-      expect(region.className).toContain('top-[');
+      expect(region.className).toContain('top-(--feedback-top)');
       expect(region.className).not.toContain('bottom-');
       expect(region.textContent).toBe('');
     });

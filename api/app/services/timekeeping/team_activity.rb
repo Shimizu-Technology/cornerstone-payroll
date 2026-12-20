@@ -77,11 +77,18 @@ module Timekeeping
           }
         end
 
-        # Category switches (p3.02) are demo-only and staff-only: elsewhere the
-        # row shows the clock-in category, as before.
-        switches_open = !client_manager_company_scope? && Timekeeping::ClockRules.available?(company)
-        categories_by_subject = switches_open ? assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id)) : nil
-        working = active_shifts.map { |shift| serialize_active_shift(shift, now, categories_by_subject, policy: policy) }
+        # Category switches (p3.02): wherever clock rules are available, the
+        # row shows the worker's current category, to staff and client
+        # managers alike; elsewhere it shows the clock-in category, as before.
+        # Staff and client portal managers (AP-5) get the categories to switch
+        # to wherever clock rules are available.
+        switches_open = Timekeeping::ClockRules.available?(company)
+        categories_by_subject = if switches_open
+          assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id))
+        end
+        working = active_shifts.map do |shift|
+          serialize_active_shift(shift, now, categories_by_subject, policy: policy, switches_open: switches_open)
+        end
         {
           **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
           "company_id" => company.id,
@@ -254,7 +261,7 @@ module Timekeeping
     def covered_scheduled_shift_ids(company, scheduled)
       return Set.new if scheduled.empty?
 
-      covered = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: scheduled.map(&:id))
+      covered = TimekeepingShiftAttendance.counted.where(company_id: company.id, scheduled_shift_id: scheduled.map(&:id))
         .distinct.pluck(:scheduled_shift_id).to_set
       remaining = scheduled.reject { |row| covered.include?(row.id) }
       return covered if remaining.empty?
@@ -263,16 +270,66 @@ module Timekeeping
         .where(company_id: company.id, clock_subject_id: remaining.map(&:clock_subject_id).uniq)
         .where("clocked_in_at < ? AND COALESCE(clocked_out_at, clocked_in_at + interval '24 hours') > ?",
           remaining.map(&:ends_at).max, remaining.map(&:starts_at).min)
-        .pluck(:clock_subject_id, :clocked_in_at, :clocked_out_at)
-        .group_by(&:first)
+        .pluck(:id, :clock_subject_id, :clocked_in_at, :clocked_out_at)
+        .group_by(&:second)
 
+      overlap_used = Set.new
       remaining.each do |row|
-        overlaps = (clock_shifts[row.clock_subject_id] || []).any? do |(_, clocked_in_at, clocked_out_at)|
+        overlapping = (clock_shifts[row.clock_subject_id] || []).select do |(_, _, clocked_in_at, clocked_out_at)|
           clocked_in_at < row.ends_at && (clocked_out_at || clocked_in_at + Timekeeping::ScheduleBoard::OPEN_SHIFT_COVERAGE) > row.starts_at
         end
-        covered << row.id if overlaps
+        next if overlapping.empty?
+
+        covered << row.id
+        overlap_used.merge(overlapping.map(&:first))
       end
-      covered
+      covered.merge(worked_and_left_scheduled_ids(company, scheduled.reject { |row| covered.include?(row.id) }, exclude_shift_ids: overlap_used))
+    end
+
+    # A worker who already worked and clocked out on the scheduled date, before
+    # the scheduled start (an early clock-in and out), is never "Starting now".
+    # Each finished shift covers at most one scheduled block, the earliest one
+    # still uncovered for that worker and date, and never one it already
+    # overlapped or that attendance matched it to elsewhere, so a split shift's
+    # later half still shows. Dates and clock-outs use the latest correction.
+    def worked_and_left_scheduled_ids(company, rows, exclude_shift_ids: Set.new)
+      return Set.new if rows.empty?
+
+      effective_date = "COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
+      effective_out = "COALESCE(latest_corr.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at)"
+      finished = TimekeepingShift.not_undone
+        .joins(
+          "LEFT JOIN LATERAL (" \
+          "  SELECT c.corrected_clock_in_work_date, c.corrected_clocked_out_at " \
+          "  FROM timekeeping_shift_corrections c " \
+          "  WHERE c.company_id = timekeeping_shifts.company_id AND c.shift_id = timekeeping_shifts.id " \
+          "  ORDER BY c.revision_number DESC, c.id DESC LIMIT 1" \
+          ") latest_corr ON TRUE"
+        )
+        .where(company_id: company.id, clock_subject_id: rows.map(&:clock_subject_id).uniq)
+        .where("#{effective_date} IN (?)", rows.map(&:work_date).uniq)
+        .where("#{effective_out} IS NOT NULL AND #{effective_out} <= ?", rows.map(&:starts_at).max)
+        .where.not(id: exclude_shift_ids.to_a)
+        .pluck(Arel.sql("timekeeping_shifts.id"), :clock_subject_id, Arel.sql(effective_date), Arel.sql(effective_out))
+        .sort_by { |(id, _, _, clocked_out_at)| [ clocked_out_at, id ] }
+      return Set.new if finished.empty?
+
+      matched = TimekeepingShiftAttendance.where(company_id: company.id, shift_id: finished.map(&:first))
+        .where.not(scheduled_shift_id: nil)
+        .pluck(:shift_id, :scheduled_shift_id)
+        .to_h
+      row_ids = rows.to_set(&:id)
+      ordered_rows = rows.sort_by { |row| [ row.starts_at, row.id ] }
+      finished.each_with_object(Set.new) do |(shift_id, subject_id, work_date, clocked_out_at), ids|
+        target = matched[shift_id]
+        next if target && !row_ids.include?(target)
+
+        row = ordered_rows.find do |candidate|
+          !ids.include?(candidate.id) && (target.nil? || candidate.id == target) &&
+            candidate.clock_subject_id == subject_id && candidate.work_date == work_date && clocked_out_at <= candidate.starts_at
+        end
+        ids << row.id if row
+      end
     end
 
     # Active non-terminated workers currently assigned to one of this reviewer's
@@ -465,8 +522,10 @@ module Timekeeping
       }
     end
 
-    # `categories_by_subject` is nil where category switches are closed.
-    def serialize_active_shift(shift, now, categories_by_subject = nil, policy: nil)
+    # `switches_open`: category switches are open, so the row shows the
+    # current category. `categories_by_subject`: the categories a staff
+    # reviewer can switch the worker to, nil when not offered.
+    def serialize_active_shift(shift, now, categories_by_subject = nil, policy: nil, switches_open: !categories_by_subject.nil?)
       active_break = shift.breaks.find(&:active?)
       employee = shift.clock_subject.employee
       worked = Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now, breaks: shift.breaks.to_a)
@@ -484,7 +543,7 @@ module Timekeeping
         "on_break_since" => active_break&.started_at&.in_time_zone(shift.timezone)&.iso8601,
         "break_elapsed_seconds" => break_elapsed_seconds,
         "break_type" => active_break&.break_type,
-        **work_category_fields(shift, categories_by_subject),
+        **work_category_fields(shift, categories_by_subject, switches_open),
         "site_name" => shift.work_choice_record&.site_name_snapshot,
         "stale" => stale_flag,
         "stale_reason" => stale_reason,
@@ -510,15 +569,13 @@ module Timekeeping
       [ false, nil ]
     end
 
-    def work_category_fields(shift, categories_by_subject)
-      return { "work_category_name" => shift.work_choice_record&.work_category_name_snapshot } if categories_by_subject.nil?
+    def work_category_fields(shift, categories_by_subject, switches_open)
+      return { "work_category_name" => shift.work_choice_record&.work_category_name_snapshot } unless switches_open
 
       current_category_id, current_category_name = Timekeeping::CategorySwitches.current_category(shift)
-      {
-        "work_category_id" => current_category_id&.to_s,
-        "work_category_name" => current_category_name,
-        "allowed_work_categories" => categories_by_subject.fetch(shift.clock_subject_id, [])
-      }
+      fields = { "work_category_id" => current_category_id&.to_s, "work_category_name" => current_category_name }
+      fields["allowed_work_categories"] = categories_by_subject.fetch(shift.clock_subject_id, []) if categories_by_subject
+      fields
     end
   end
 end

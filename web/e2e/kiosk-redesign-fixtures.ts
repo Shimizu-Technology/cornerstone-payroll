@@ -142,6 +142,90 @@ export const WORKERS = {
   rest: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('paid_rest', '2026-12-07T08:50:00+10:00') },
   longBreak: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: longBreak },
   staleLongBreak: { status: 'on_break', active_shift: shift('2026-12-06T07:02:00+10:00', stale), active_break: longBreak },
+  // Clocked in on Line cook with seven other jobs: Switch work is offered (AP-2).
+  workingSwitch: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+  },
+  // The same, 20 s after the last switch: the first-minute wait (AP-2).
+  workingSwitchWait: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    work_switch: { current_work_category: { id: '41', name: 'Prep' }, segment_started_at: '2026-12-07T08:59:40+10:00', min_segment_seconds: 60 },
+  },
+  // "I stopped earlier" (AP-2b): clocked in at 5:00 AM; the server's earliest stop is clock-in.
+  workingEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
+  // On a lunch since 6:00 AM: the break end comes first, then the lunch question (AP-2b).
+  mealEarly: {
+    status: 'on_break',
+    active_shift: shift('2026-12-07T05:00:00+10:00', { status: 'on_break' }),
+    active_break: { ...breakAt('unpaid_meal', '2026-12-07T06:00:00+10:00'), minimum_unpaid_meal_seconds: 1_800 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T06:00:00.000000+10:00', earliest_break_end_at: '2026-12-07T06:00:00.000000+10:00' },
+  },
+  // The stale-shift and short-shift checks, each offering "I stopped earlier" (AP-2b).
+  staleEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-06T07:02:00+10:00', stale),
+    stop_earlier: { earliest_stop_at: '2026-12-06T07:02:00.000000+10:00' },
+  },
+  shortEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T08:48:00+10:00'),
+    stop_earlier: { earliest_stop_at: '2026-12-07T08:48:00.000000+10:00' },
+  },
+  // A busy band A on a phone: "I stopped earlier" takes the end of Clock out's row (AP-2b).
+  switchEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
+  threeBreaksEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'],
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
+  // The busiest band A: three breaks, and Switch work in the bottom row on a sideways phone.
+  switchThreeBreaksEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'],
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
+  // Dec 19 QA: clocked in at 7:29 AM, a 31-minute unpaid meal already ended, back at work at 9:00 AM.
+  // 1 h 31 min on the clock, 1 h 0 min paid; Switch work and "I stopped earlier" offered as in Video 04.
+  workingAfterMeal: {
+    status: 'working',
+    active_shift: shift('2026-12-07T07:29:00+10:00', { ended_unpaid_break_seconds: 1_860 }),
+    work_switch: { current_work_category: { id: '41', name: 'Prep' }, segment_started_at: '2026-12-07T07:29:00+10:00', min_segment_seconds: 60 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T08:30:00.000000+10:00' },
+  },
+  // 36 min on the clock with a 31 min 40 sec unpaid meal ended: 4 paid minutes.
+  shortAfterMeal: {
+    status: 'working',
+    active_shift: shift('2026-12-07T08:24:00+10:00', { ended_unpaid_break_seconds: 1_900 }),
+    hours_summary: { today_date: '2026-12-07', week_start_date: '2026-12-06', today_completed_seconds: 0, week_completed_seconds: 0 },
+  },
+  // Two jobs only, so the button names the other one; and the same worker seconds after clocking in.
+  twoJobsEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    allowed_work_categories: CATEGORIES.slice(0, 2),
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
+  justClockedIn: {
+    status: 'working',
+    active_shift: shift('2026-12-07T08:59:40+10:00'),
+    stop_earlier: { earliest_stop_at: '2026-12-07T08:59:40.000000+10:00' },
+  },
   // A meal of 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
   meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00') },
 } satisfies Record<string, Record<string, unknown>>;
@@ -171,6 +255,10 @@ export interface MockState {
   lock: Record<string, unknown> | null;
   /** Refuse every pairing with this error code (Setup's red banner). */
   pairError: string | null;
+  /** The paired site's name, when it isn't the fixture's. */
+  siteName: string | null;
+  /** The sign-in carries a time cutoff notice (#879). */
+  cutoffNotice: boolean;
   /** Every request the time clock sent, in order; `attended` is false once the worker has left (X-Kiosk-Attended). */
   calls: { method: string; path: string; body: Record<string, unknown> | null; attended: boolean }[];
 }
@@ -207,6 +295,12 @@ function sessionFor(state: MockState) {
     },
     session_max_expires_at: iso(900_000),
     commit_grant: { token: COMMIT_GRANT, expires_at: iso(state.grantSeconds * 1000) },
+    ...(state.cutoffNotice ? {
+      cutoff_notice: {
+        notice_id: '1.0.1796659200', stage: '24h', cutoff_at: '2026-12-07T17:00:00+10:00', time_zone: TZ,
+        period: { start_date: '2026-11-22', end_date: '2026-12-05' }, acknowledged: false,
+      },
+    } : {}),
   };
 }
 
@@ -260,7 +354,11 @@ async function handle(route: Route, holder: Holder): Promise<void> {
   const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
   state.calls.push({ method: req.method(), path, body, attended: (await req.allHeaders())['x-kiosk-attended'] !== 'false' });
 
-  const dev = state.expiresAt ? { ...device, expires_at: state.expiresAt } : device;
+  const dev = {
+    ...device,
+    ...(state.expiresAt ? { expires_at: state.expiresAt } : {}),
+    ...(state.siteName ? { site_name: state.siteName } : {}),
+  };
   if (path === '/status') {
     if (state.statusDown) return abort();
     return json(200, {
@@ -296,6 +394,41 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       worker: sessionFor(state).worker,
     });
   }
+  if (/^\/shifts\/[^/]+\/category_switches$/.test(path)) {
+    const to = CATEGORIES.find((c) => c.id === body?.work_category_id) ?? CATEGORIES[1];
+    return json(201, {
+      action: 'switch_work_category',
+      action_key: typeof body?.action_key === 'string' ? body.action_key : 'k',
+      saved: true,
+      switch: {
+        id: '900', sequence_number: 1, from_work_category_id: '40', from_work_category_name: 'Line cook',
+        to_work_category_id: to.id, to_work_category_name: to.name, switched_at: NOW, capture_channel: 'kiosk',
+      },
+      work_switch: { current_work_category: { id: to.id, name: to.name }, segment_started_at: NOW, min_segment_seconds: 60 },
+    });
+  }
+  if (/^\/shifts\/[^/]+\/stopped_earlier$/.test(path)) {
+    const stop = typeof body?.clocked_out_at === 'string' ? body.clocked_out_at : NOW;
+    const breakEnd = typeof body?.break_ended_at === 'string' ? body.break_ended_at : null;
+    if (state.netDown) return abort();
+    const result = () => json(200, {
+      action: 'stopped_earlier',
+      action_key: typeof body?.action_key === 'string' ? body.action_key : 'k',
+      saved: true,
+      status: 'completed',
+      timezone: TZ,
+      site: { id: '5', name: 'Kitchen Main' },
+      shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: stop }),
+      stopped_earlier: { clocked_out_at: stop, reported_at: NOW, ...(breakEnd ? { break_ended_at: breakEnd } : {}) },
+      undo_available: false,
+      review_exceptions: [{ id: '1', exception_type: 'stale_shift_review' }],
+    });
+    if (state.holdPunches) {
+      state.held.push(result);
+      return undefined;
+    }
+    return result();
+  }
   if (path === '/sessions/end' || path.startsWith('/actions/')) return json(202, {});
   if (path === '/sessions/extend') {
     return json(200, { expires_at: iso(240_000), server_now: NOW, ttl_seconds: 120, session_max_expires_at: iso(900_000) });
@@ -329,6 +462,10 @@ export interface KioskOptions {
   expiresAt?: string;
   lock?: Record<string, unknown>;
   pairError?: string;
+  /** The paired site's name, when it isn't the fixture's (a site named like its company). */
+  siteName?: string;
+  /** Show the time cutoff card after sign-in. */
+  cutoffNotice?: boolean;
 }
 
 /** Answers every held punch (see `holdPunches`). */
@@ -404,6 +541,8 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
     expiresAt: options.expiresAt ?? null,
     lock: options.lock ?? null,
     pairError: options.pairError ?? null,
+    siteName: options.siteName ?? null,
+    cutoffNotice: Boolean(options.cutoffNotice),
     calls: [],
   };
   const existing = mocks.get(page);
@@ -489,6 +628,62 @@ export async function advance(page: Page, ms: number): Promise<void> {
   await page.clock.runFor(ms);
 }
 
+/**
+ * Half of `KIOSK_REQUEST_TIMEOUT_MS` (10 s): no single `clock.runFor` step can
+ * cross a request's own abort timeout before Playwright's real-time route handler
+ * delivers its response.
+ */
+const SAFE_ADVANCE_STEP_MS = 5_000;
+
+/** Waits until every non-held kiosk fetch started by the page has settled and its response handlers have run. */
+async function waitForKioskRequests(page: Page, state: MockState, sawCalls: boolean): Promise<void> {
+  const pending = () => page.evaluate(() => (window as KioskE2EWindow).__e2eKioskInFlight ?? 0);
+  let flushed = false;
+  for (;;) {
+    const hadInFlight = (await pending()) > state.held.length;
+    if (hadInFlight) {
+      await expect.poll(async () => (await pending()) - state.held.length, {
+        message: 'in-flight kiosk requests settled',
+        timeout: 5_000,
+      }).toBeLessThanOrEqual(0);
+    }
+    if (!hadInFlight && (!sawCalls || flushed)) return;
+    // Flush one real-time task (not fake-clock setTimeout) so `response.json()`,
+    // `clearTimeout(timer)` and delivery listeners finish before the clock moves again.
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => resolve();
+      channel.port2.postMessage(0);
+    }));
+    flushed = true;
+  }
+}
+
+/**
+ * Moves the fake clock up to `ms` in steps smaller than `KIOSK_REQUEST_TIMEOUT_MS` (10 s),
+ * pausing between steps for any in-flight kiosk fetch to settle in real time. That prevents
+ * a long `clock.runFor` from firing `kioskRequest`'s 10 s `AbortController` timeout before
+ * Playwright's mock route handler delivers a 200/202 response under CPU load.
+ * Stops early once `until()` returns true (after that step's requests have settled).
+ */
+export async function advanceSettled(
+  page: Page,
+  state: MockState,
+  ms: number,
+  options: { until?: () => boolean } = {},
+): Promise<void> {
+  let remaining = ms;
+  while (remaining > 0) {
+    if (options.until?.()) return;
+    const stepMs = Math.min(remaining, SAFE_ADVANCE_STEP_MS);
+    const callsBefore = state.calls.length;
+    await advance(page, stepMs);
+    remaining -= stepMs;
+    await waitForKioskRequests(page, state, state.calls.length > callsBefore);
+    if (options.until?.()) return;
+  }
+}
+
 /** Past the 1 s forward lock and the 2 s landing guard, like a person moving on to a new spot. */
 export const settle = (page: Page) => advance(page, 2_100);
 
@@ -510,7 +705,7 @@ export async function screenSnapshot(page: Page) {
       heading: main?.querySelector('h1')?.textContent ?? null,
       kind: main?.getAttribute('data-kind') ?? null,
       page: document.querySelector('.k-pg')?.textContent ?? null,
-      digits: document.querySelectorAll('[data-dot="on"], [data-dot="reveal"]').length,
+      digits: document.querySelectorAll('[data-dot="on"]').length,
       stillHere: document.querySelectorAll('[data-kiosk-still-here]').length,
     };
   });
@@ -566,7 +761,8 @@ export async function enterPin(page: Page, options: { taps?: boolean; pin?: stri
   await advance(page, 1_100);
   if (!options.taps) {
     await page.keyboard.type(pin);
-    await expect(page.locator('[data-dot="on"], [data-dot="reveal"]')).toHaveCount(pin.length);
+    await expect(page.locator('[data-dot="on"]')).toHaveCount(pin.length);
+    await expect(page.locator('[data-dot="reveal"]')).toHaveCount(0);
     return;
   }
   for (const digit of pin) {

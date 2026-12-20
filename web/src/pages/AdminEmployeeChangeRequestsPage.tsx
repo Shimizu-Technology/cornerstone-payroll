@@ -4,6 +4,7 @@ import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCompany } from '@/contexts/CompanyContext';
+import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstAction';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { ChangeComparison } from '@/components/employees/ChangeComparison';
 import { Header } from '@/components/layout/Header';
@@ -244,13 +245,17 @@ export function AdminEmployeeChangeRequestsPage() {
                     </label>
                   )}
                   {selected.status === 'pending' ? (
-                    <div className="flex gap-3">
+                    <div className="flex flex-wrap gap-3">
                       <Button disabled={saving || !canReview || Boolean(selected.proposed_compensation_effective_on && !effectiveOn)} onClick={() => void updateRequest('approve')}>
                         {savingAction === 'approve' ? 'Approving…' : 'Approve'}
                       </Button>
                       <Button variant="outline" disabled={saving || !canReview} onClick={() => void updateRequest('reject')}>
                         {savingAction === 'reject' ? 'Rejecting…' : 'Reject'}
                       </Button>
+                      {canWrite && selected.request_kind === 'create' && activeCompanyId && (
+                        <RequestW9FirstAction key={selected.id} companyId={activeCompanyId} employeeId={selected.employee_id}
+                          audience="staff" onDone={() => { setSelected(null); void load(); }} />
+                      )}
                     </div>
                   ) : null}
                 </>

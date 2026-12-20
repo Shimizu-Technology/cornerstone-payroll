@@ -55,7 +55,8 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     observation = EmployeeAppSwitch::ServiceAttestation::Observation.new(**{
       revision: "abc123", process_role: "employee_web", rls_guard_mode: "raise", rls_runtime_role_verified: true,
       rls_kill_switch_bypass: false, require_mfa: true, mfa_evidence_recorded: true, authorized_parties_valid: true,
-      dependencies_healthy: true, service_checks_passed: true, failed_checks: [], issued_at: Time.current, w4_drt_answer_recorded: false
+      dependencies_healthy: true, service_checks_passed: true, failed_checks: [], issued_at: Time.current, w4_drt_answer_recorded: false,
+      w4_agency_position_basis: nil
     }.merge(overrides))
     @ping = { configured: true, ok: true, observation: observation, attestation_error: nil }
   end
@@ -171,6 +172,31 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true)
       get path, headers: auth
       expect(response.parsed_body.dig("data", "company", "subdomain_ready")).to be(true)
+    end
+
+    it "alerts operations once each time the web address is turned on, never for other switches or a turn-off" do
+      previous_adapter = ActiveJob::Base.queue_adapter
+      ActiveJob::Base.queue_adapter = :test
+      expect { switch!({ "employee_portal_enabled" => true }) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => true }) }.to have_enqueued_job(NewWebAddressAlertJob).exactly(:once)
+      expect(response).to have_http_status(:ok), response.body
+      expect { switch!({ "employee_portal.features.stubs" => true }) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => false }, recent: false) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => true }) }.to have_enqueued_job(NewWebAddressAlertJob).exactly(:once)
+
+      turn_on_directly!(demo, %w[employee_portal_enabled])
+      expect { switch!({ "subdomain_enabled" => true }, target: demo) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect(response).to have_http_status(:ok), response.body
+    ensure
+      ActiveJob::Base.queue_adapter = previous_adapter
+    end
+
+    it "still turns the web address on when the alert can't be queued" do
+      expect(NewWebAddressAlertJob).to receive(:perform_later).once.and_raise(ActiveJob::EnqueueError)
+      switch!({ "employee_portal_enabled" => true })
+      switch!({ "subdomain_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(stored).to include("subdomain_enabled" => true)
     end
 
     it "keeps operating_profiles:parity explaining every version it writes" do
@@ -318,6 +344,7 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     before do
       allow(ENV).to receive(:[]).and_call_original
       allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(nil)
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::AGENCY_POSITION_REFERENCE_ENV).and_return(nil)
       turn_on_directly!(company, %w[employee_portal_enabled employee_portal.features.tax_forms])
     end
 
@@ -341,12 +368,43 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       switch!({ key => true })
       expect(blocked_checks).to eq([ "drt_answer" ])
 
-      observe!(w4_drt_answer_recorded: true)
+      observe!(w4_drt_answer_recorded: true, w4_agency_position_basis: :drt_answer)
       switch!({ key => true })
       expect(response).to have_http_status(:ok), response.body
       expect(EmployeeAppActivation.find_by!(company: company, part: key).checks).to include(
         { "key" => "counsel_text", "status" => "passed" }, { "key" => "drt_answer", "status" => "passed" })
       expect(EmployeeAppSwitch.effective_values(company).fetch(key)).to be(true)
+    end
+
+    it "opens on an in-house position only when both services have one, and never calls it DRT's answer" do
+      enable_w4_review!(company, org_admin)
+      W4CeremonyVersion.create!(company: company, version: "approved-12a", text: W4EmployeeSigning::DRAFT_TEXT,
+        status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic in-house approval")
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::AGENCY_POSITION_REFERENCE_ENV).and_return("synthetic position")
+      switch!({ key => true })
+      expect(blocked_checks).to eq([ "drt_answer" ])
+
+      observe!(w4_agency_position_basis: :in_house)
+      switch!({ key => true })
+      expect(response).to have_http_status(:ok), response.body
+      check = response.parsed_body.dig("data", "readiness", "w4_checks").find { |row| row.fetch("key") == "drt_answer" }
+      expect(check).to include("status" => "passed", "name" => "Guam DRT answer or in-house position",
+        "detail" => /\AIn-house position \(DRT not confirmed\)/)
+      expect(check.fetch("detail")).not_to include("reference to the Guam DRT answer")
+    end
+
+    it "fails closed, in both directions, when the two services have different bases" do
+      enable_w4_review!(company, org_admin)
+      [ [ "DRT answer", :in_house ], [ nil, :drt_answer ] ].each do |payroll_answer, employee_basis|
+        allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(payroll_answer)
+        allow(ENV).to receive(:[]).with(W4GoLiveGates::AGENCY_POSITION_REFERENCE_ENV).and_return("synthetic position")
+        observe!(w4_agency_position_basis: employee_basis)
+        check = EmployeeAppSwitch::Readiness.new(company: company).w4_checks.find { |row| row.key == "drt_answer" }
+        expect(check).to have_attributes(status: "failed", detail: /Payroll API and the employee API don't agree.*Both must carry the same setting/)
+        expect(check.detail).not_to include("on both APIs")
+        switch!({ key => true })
+        expect(blocked_checks).to include("drt_answer")
+      end
     end
 
     it "revokes self-service when Tax forms turns off and leaves it off when Tax forms comes back" do
@@ -479,6 +537,37 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       switch!({ "employee_portal.features.stubs" => false }, recent: false)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to start_with("Nothing to change")
+    end
+
+    # #1372: the override alert to the owner is refused (the owner's address
+    # isn't on the demo organization's list) inside the demo's tenant scope.
+    context "in a demo organization with row-level security enforced", :rls do
+      include EnforcedRlsHelpers
+
+      let(:organization) { create(:organization, demo: true) }
+      let(:connection) { ActiveRecord::Base.connection }
+
+      it "saves the change and audits the refused alert under the organization" do
+        TenantScope.as_system(reason: "Spec fixture") do
+          owner
+          turn_on_directly!(demo, %w[employee_portal_enabled])
+        end
+        allow(RlsContextGuard).to receive(:mode).and_return("raise")
+        enforce_as_runtime_role!
+
+        switch!({ "employee_portal_enabled" => false }, reason: "Pause the demo", target: demo, recent: false)
+        expect(response).to have_http_status(:ok), response.body
+
+        TenantScope.as_system(reason: "Read spec audit") do
+          expect(stored(demo)["employee_portal_enabled"]).to be(false)
+          refusal = AuditLog.where(action: "outbound#recipient_refused", record_type: "Organization").sole
+          expect(refusal).to have_attributes(organization_id: organization.id, company_id: demo.id,
+            record_id: organization.id, event_category: "security")
+          expect(refusal.metadata).to include("scope" => "organization", "channel" => "portal_notification", "user_id" => owner.id,
+            "recipient_digest" => Digest::SHA256.hexdigest(owner.email))
+          expect(PortalNotificationDelivery.where(user: owner).pluck(:status, :skip_reason).uniq).to eq([ [ "skipped", "recipient_not_allowed" ] ])
+        end
+      end
     end
   end
 

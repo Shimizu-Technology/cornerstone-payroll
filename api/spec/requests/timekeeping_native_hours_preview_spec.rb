@@ -158,7 +158,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
     Time.find_zone!("Pacific/Guam").parse("#{date_str} #{time_str}").utc
   end
 
-  def create_completed_shift!(subject:, in_at:, out_at:, breaks: [], exceptions: [])
+  def create_completed_shift!(subject:, in_at:, out_at:, breaks: [], exceptions: [], entry_source: "phone")
     TenantScope.with_company(company.id) do
       in_date = PayrollBusinessClock.date_for(in_at)
       out_date = PayrollBusinessClock.date_for(out_at)
@@ -181,7 +181,7 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
         clock_subject: subject,
         module_switch: @activation,
         status: "completed",
-        entry_source: "phone",
+        entry_source: entry_source,
         timezone: "Pacific/Guam",
         clocked_in_at: in_at,
         clocked_out_at: out_at,
@@ -680,6 +680,26 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
   end
 
   describe "Tenant scope, reviewer scope, switch off (J4), and zero mutation of payable paths" do
+    it "leaves a withdrawn manual entry out of the worksheet (AP-6)" do
+      kept = create_completed_shift!(subject: @subject_b, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00"))
+      approve_shift!(kept, actor: manager_south)
+      manual = create_completed_shift!(subject: @subject_b, in_at: guam_ts("2026-12-08", "08:00:00"), out_at: guam_ts("2026-12-08", "12:00:00"),
+        entry_source: "manual_recovery")
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_south)
+      expect(response).to have_http_status(:ok)
+      days = response.parsed_body.fetch("employees").find { |e| e["employee_id"] == employee_b.id }.fetch("days")
+      expect(days.map { |day| day["work_date"] }).to include("2026-12-08")
+
+      TenantScope.with_company(company.id) { manual.update!(status: "withdrawn", withdrawn_at: Time.current) }
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager_south)
+      expect(response).to have_http_status(:ok)
+      ben = response.parsed_body.fetch("employees").find { |e| e["employee_id"] == employee_b.id }
+      expect(ben.fetch("days").map { |day| day["work_date"] }).to eq([ "2026-12-07" ])
+      expect(ben.dig("compensable_hours", "total_hours")).to eq(8.0)
+    end
+
     it "enforces review group scoping, company tenant isolation, and demo-only switch gating" do
       s_south = create_completed_shift!(subject: @subject_b, in_at: guam_ts("2026-12-07", "08:00:00"), out_at: guam_ts("2026-12-07", "16:00:00"))
       approve_shift!(s_south, actor: manager_south)

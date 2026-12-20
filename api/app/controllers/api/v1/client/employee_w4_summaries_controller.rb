@@ -17,7 +17,8 @@ module Api
 
           pay_date = EmployeeW4SummaryBuilder.parse_pay_date(params[:pay_date])
           render json: {
-            data: EmployeeW4SummaryBuilder.new(employee: employee, as_of_pay_date: pay_date, audience: :client).call
+            data: EmployeeW4SummaryBuilder.new(employee: employee, as_of_pay_date: pay_date, audience: :client,
+              viewer: current_user).call
           }
         rescue EmployeeW4SummaryBuilder::InvalidPayDateError => error
           render json: { error: error.message }, status: :unprocessable_entity

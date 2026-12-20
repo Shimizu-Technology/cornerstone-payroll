@@ -279,6 +279,11 @@ module DemoOutbound
     organization ||= company&.organization
     scope = company ? "company_id=#{company.id}" : "company_id= organization_id=#{organization&.id}"
     Rails.logger.info("[DemoOutbound] refused channel=#{channel} #{scope} domain=#{domain}")
+    # A local production copy's decision log (inert elsewhere).
+    if LocalDeployment::MailEvents.enabled?
+      LocalDeployment::MailEvents.record("suppressed", recipient: address, reason: reason || "not_on_demo_list",
+        channel: channel, company_id: company&.id)
+    end
     if tax_channel?(channel)
       return refuse_tax!(organization: organization, channel: channel, domain: domain, digest: digest, user: user, reason: reason)
     end
@@ -303,17 +308,28 @@ module DemoOutbound
   end
 
   # A demo organization's refusal with no company: an organization security
-  # event, recorded in system mode.
+  # event, recorded in system mode. Inside a company's tenant scope, which
+  # can't be left and only writes that company's rows (#1372), it is recorded
+  # under that company when it belongs to the organization. The insert runs
+  # in a savepoint, so a failed audit never aborts the sender's transaction.
   def refuse_organization!(organization:, channel:, domain:, digest:, user:)
     return unless organization
 
+    context = TenantScope.current
+    company_id = context.company_id.to_i if context&.mode == "company"
+    if company_id && !Company.exists?(id: company_id, organization_id: organization.id)
+      Rails.logger.error("[DemoOutbound] refusal audit skipped: company scope outside organization_id=#{organization.id}")
+      return
+    end
     actor = Current.actor || AuditActor.system_job(name)
     record = lambda do
       Current.set(domain_audit_recorded: nil) do
-        AuditLog.record!(actor: actor, organization_id: organization.id, company_id: nil,
-          action: "outbound#recipient_refused", record_type: "Organization", record_id: organization.id,
-          metadata: { channel: channel, recipient_domain: domain, recipient_digest: digest, user_id: user&.id, scope: "organization" },
-          event_category: "security")
+        AuditLog.transaction(requires_new: true) do
+          AuditLog.record!(actor: actor, organization_id: organization.id, company_id: company_id,
+            action: "outbound#recipient_refused", record_type: "Organization", record_id: organization.id,
+            metadata: { channel: channel, recipient_domain: domain, recipient_digest: digest, user_id: user&.id, scope: "organization" },
+            event_category: "security")
+        end
       end
     end
     outside_scope(-> { TenantScope.as_system(reason: "Record a demo organization outbound refusal") { record.call } }) { record.call }

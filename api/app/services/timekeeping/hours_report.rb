@@ -243,7 +243,7 @@ module Timekeeping
     # review groups.
     def scoped_shifts
       corrected = TimekeepingShiftCorrection.where(company_id: @company.id, corrected_clock_in_work_date: @range).select(:shift_id)
-      base = TimekeepingShift.where(company_id: @company.id)
+      base = TimekeepingShift.not_withdrawn.where(company_id: @company.id)
       shifts = group_scoped_shifts(base.where(clock_in_work_date: @range).or(base.where(id: corrected)))
         .preload(:corrections, :review_decisions, clock_subject: :employee, work_attribution: %i[client_choice category_choice task_choice])
         .order(:clocked_in_at, :id).limit(ROW_LIMIT + 1).to_a

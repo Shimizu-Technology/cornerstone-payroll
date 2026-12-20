@@ -105,12 +105,16 @@ module EmployeeCredentialActions
   def linkable_documents_payload
     scope = ClientDocumentScanner.usable(ClientDocument.where(company_id: current_company_id).active)
       .where("employee_id IS NULL OR employee_id = ?", @credential_employee.id)
-    scope = scope.client_visible if client_audience?
+    scope = credential_document_access.scope(scope) if client_audience?
     scope.recent_first.limit(50).filter_map do |doc|
       next unless ClientDocumentScanner.adapter.allowed?(document: doc, purpose: :download)
 
       { id: doc.id, title: doc.title, file_name: doc.file_name, category: doc.category, scan_status: doc.scan_status }
     end
+  end
+
+  def credential_document_access
+    @credential_document_access ||= ClientDocumentAccess.new(company: current_company, user: current_user)
   end
 
   def credential_create_params
@@ -292,7 +296,7 @@ module EmployeeCredentialActions
     }
 
     doc = cred.client_document
-    if doc&.visible_to_client?
+    if doc && credential_document_access.visible?(doc)
       payload[:client_document] = {
         id: doc.id,
         title: doc.title,

@@ -23,13 +23,6 @@ RSpec.describe W4ExemptLapseService do
     )
   end
 
-  def register_synthetic_2027_edition!
-    edition = W4FormEdition.fetch(2026).with(
-      year: 2027, available_on: Date.new(2027, 1, 1), exempt_renewal_deadline: Date.new(2028, 2, 15)
-    )
-    stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.merge(2027 => edition))
-  end
-
   def create_exempt_2026!(target_employee = employee)
     target_employee.employee_w4_elections.create!(
       company: target_employee.company,
@@ -156,6 +149,45 @@ RSpec.describe W4ExemptLapseService do
     expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
   end
 
+  describe "the registered final 2027 edition (renew by Feb 15, 2028)" do
+    def exempt_election!(year:, effective_on:, received_on:, reason:)
+      employee.employee_w4_elections.create!(
+        company: company, effective_on: effective_on, filing_status: "single", w4_form_version: year,
+        w4_signed_on: received_on, received_on: received_on, receipt_method: "paper", withholding_exempt: true,
+        exempt_tax_year: year, nonresident_alien: false, w4_source_reference: "Cornerstone file: Binder B",
+        source: "paper", reason: reason, created_by: admin
+      )
+    end
+
+    before do
+      enable_w4_digital!(company)
+      exempt_election!(year: 2027, effective_on: Date.new(2027, 1, 8), received_on: Date.new(2027, 1, 4), reason: "2027 paper exempt W-4")
+    end
+
+    it "keeps a 2027 exemption through Feb 15, 2028 and lapses it on Feb 16, 2028" do
+      expect(W4FormEdition.fetch(2027).exempt_renewal_deadline).to eq(Date.new(2028, 2, 15))
+      expect(described_class.expired_editions_on(Date.new(2028, 2, 15)).map(&:year)).not_to include(2027)
+
+      on_deadline = described_class.run_for_company!(company.id, as_of: Date.new(2028, 2, 15))
+      expect(on_deadline.lapsed_employee_ids).to be_empty
+
+      after_deadline = described_class.run_for_company!(company.id, as_of: Date.new(2028, 2, 16))
+      expect(after_deadline.lapsed_employee_ids).to eq([ employee.id ])
+      expect(employee.employee_w4_elections.find_by!(source: "system_exempt_lapse"))
+        .to have_attributes(effective_on: Date.new(2028, 2, 16), withholding_exempt: false, exempt_tax_year: nil)
+    end
+
+    it "does not lapse a 2027 exemption renewed on the deadline, Feb 15, 2028" do
+      travel_to(Time.zone.local(2028, 2, 15, 12)) do
+        exempt_election!(year: 2028, effective_on: Date.new(2028, 2, 16), received_on: Date.new(2028, 2, 15), reason: "2028 exempt renewal")
+      end
+
+      result = described_class.run_for_company!(company.id, as_of: Date.new(2028, 2, 16))
+      expect(result.lapsed_employee_ids).to be_empty
+      expect(employee.employee_w4_elections.where(source: "system_exempt_lapse")).to be_empty
+    end
+  end
+
   it "skips an employee when the pending exempt renewal hook returns true (W4-3 hook)" do
     enable_w4_digital!(company)
     create_exempt_2026!
@@ -250,7 +282,6 @@ RSpec.describe W4ExemptLapseService do
   end
 
   it "holds the lapse for a timely pending renewal, then lapses in the same transaction on invalidation" do
-    register_synthetic_2027_edition!
     manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
     travel_to(Time.utc(2027, 2, 18, 1)) do
       enable_w4_digital!(company)
@@ -271,7 +302,6 @@ RSpec.describe W4ExemptLapseService do
   end
 
   it "lapses after the last reportable closed payday when invalidating a pending renewal" do
-    register_synthetic_2027_edition!
     enable_w4_digital!(company)
     expired = create_exempt_2026!
     manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)
@@ -294,7 +324,6 @@ RSpec.describe W4ExemptLapseService do
   end
 
   it "lapses even with an undecided timely renewal after the switch is turned off" do
-    register_synthetic_2027_edition!
     enable_w4_digital!(company)
     create_exempt_2026!
     manager = create(:user, :with_client_assignment, company: company, organization: organization, role: :client)

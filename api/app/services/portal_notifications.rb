@@ -162,6 +162,9 @@ module PortalNotifications
     "w4_status_changed" => { category: "payroll_updates", client_managers_only: true },
     "w9_submitted" => { category: "employee_changes" },
     "w9_status_changed" => { category: "payroll_updates", client_managers_only: true },
+    "w9_link_reported" => { category: "employee_changes", scopes: {
+      "account_team" => "employee_changes", "client_managers" => "payroll_updates"
+    } },
     "w9_applied" => { category: "employee_address_decisions" },
     "w9_invalid" => { category: "employee_address_decisions" },
     "employee_address_decided" => { category: "employee_address_decisions" },
@@ -304,6 +307,20 @@ module PortalNotifications
       record!(event_type: "w4_status_changed", company: change_request.company, actor: actor,
         subject: change_request, dedupe_key: "w4_status_changed:#{change_request.id}:#{change_request.status}",
         metadata: { status: change_request.status })
+    end
+
+    # The person who opened a W-9 link said it wasn't meant for them. The link
+    # is already closed and stays closed even if this alert can't be written.
+    def w9_link_reported!(invite)
+      ApplicationRecord.transaction(requires_new: true) do
+        %w[account_team client_managers].each do |scope|
+          record!(event_type: "w9_link_reported", company: invite.company, actor: nil, subject: invite,
+            dedupe_key: "w9_link_reported:#{invite.id}:#{scope}", metadata: { recipient_scope: scope, employee_id: invite.employee_id })
+        end
+      end
+    rescue StandardError => error
+      Rails.logger.error("W-9 link report notification failed: invite=#{invite.id} error=#{error.class}")
+      nil
     end
 
     def employee_address_decided!(change_request, actor:)

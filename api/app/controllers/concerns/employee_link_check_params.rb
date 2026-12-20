@@ -62,9 +62,10 @@ module EmployeeLinkCheckParams
   end
 
   # Asks for the floor on this response; apply_response_floor waits once the
-  # action is done.
-  def wait_for_response_floor
+  # action is done. step: wait for the next full multiple of it instead.
+  def wait_for_response_floor(step: nil)
     @response_floor_requested = true
+    @response_floor_step = step
   end
 
   def apply_response_floor
@@ -72,6 +73,6 @@ module EmployeeLinkCheckParams
     return unless @response_floor_requested && @link_check_started_at
 
     ActiveRecord::Base.connection_handler.clear_active_connections!(:all)
-    EmployeeLinks::ResponseFloor.wait_since(@link_check_started_at)
+    EmployeeLinks::ResponseFloor.wait_since(@link_check_started_at, step: @response_floor_step)
   end
 end

@@ -43,19 +43,21 @@ RSpec.describe "ops/local-prod/rails_probe.rb" do
 
   # A stand-in launcher: starts the real probe the way validated_env.py does
   # (its own session, LOCAL_PROD_PROBE_PARENT naming the launcher), prints the
-  # probe's pid, then waits to be killed.
-  def with_probe_launcher(env_values, output)
+  # probe's pid, then waits to be killed. The probe writes `ready` once its
+  # watchdog thread is polling.
+  def with_probe_launcher(env_values, output, ready)
     launcher = <<~PY
       import json, os, subprocess, sys, time
       env = json.loads(sys.argv[1])
-      env.update({"HOME": os.environ["HOME"], "PATH": sys.argv[2] + ":/usr/bin:/bin", "LOCAL_PROD_PROBE_PARENT": str(os.getpid())})
+      env.update({"HOME": os.environ["HOME"], "PATH": sys.argv[2] + ":/usr/bin:/bin", "LOCAL_PROD_PROBE_PARENT": str(os.getpid()),
+                  "LOCAL_PROD_PROBE_READY": sys.argv[5]})
       child = subprocess.Popen(["bundle", "exec", "ruby", sys.argv[3]], env=env, stdout=open(sys.argv[4], "w"),
                                stderr=subprocess.DEVNULL, start_new_session=True)
       print(child.pid, flush=True)
       time.sleep(60)
     PY
     IO.popen([ "python3", "-I", "-c", launcher, env_values.to_json, RbConfig::CONFIG["bindir"], lp_dir.join("rails_probe.rb").to_s,
-      output ], chdir: Rails.root.to_s) do |io|
+      output, ready ], chdir: Rails.root.to_s) do |io|
       yield io.pid, Integer(io.gets)
     ensure
       Process.kill("KILL", io.pid) rescue Errno::ESRCH # rubocop:disable Style/RescueModifier
@@ -71,9 +73,12 @@ RSpec.describe "ops/local-prod/rails_probe.rb" do
 
   it "exits within a second when its launcher is killed with SIGKILL, and never reports" do
     Dir.mktmpdir("probe-orphan") do |dir|
-      output = File.join(dir, "probe.out")
-      with_probe_launcher(maint, output) do |launcher_pid, probe_pid|
-        sleep 0.2 # still starting: Bundler, then the app's boot
+      output, ready = File.join(dir, "probe.out"), File.join(dir, "probe.ready")
+      with_probe_launcher(maint, output, ready) do |launcher_pid, probe_pid|
+        # However long Bundler takes, signal only once the watchdog is polling.
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
+        sleep 0.05 until File.exist?(ready) || !alive?(probe_pid) || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        expect(File.exist?(ready)).to be(true), "the probe (#{probe_pid}) never reported its watchdog ready"
         expect(alive?(probe_pid)).to be(true)
         Process.kill("KILL", launcher_pid)
         gone_at = (1..20).find { sleep 0.05; !alive?(probe_pid) }

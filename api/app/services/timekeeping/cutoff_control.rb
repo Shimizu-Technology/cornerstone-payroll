@@ -188,7 +188,7 @@ module Timekeeping
       case @action
       when "lock_now"
         if now < window[:earliest_at]
-          raise Error.new("lock_now_unavailable", "Lock now is available after the period ends (#{window[:earliest_at].strftime('%b %-d')})")
+          raise Error.new("lock_now_unavailable", "End cutoff now is available after the period ends (#{window[:earliest_at].strftime('%b %-d')})")
         end
 
         now.in_time_zone(resolved.time_zone).change(usec: 0)
@@ -204,7 +204,7 @@ module Timekeeping
         raise Error.new("cutoff_already_default", "This pay period already uses the schedule's cutoff") unless resolved.source == "override"
         policy = resolved.policy_cutoff_at
         raise Error.new("cutoff_unavailable", "Confirm this pay period's pay schedule before resetting its cutoff.") unless policy
-        raise Error.new("cutoff_too_soon", "The schedule's cutoff is less than 15 minutes away. Use Lock now instead.") if policy < now + MIN_LEAD
+        raise Error.new("cutoff_too_soon", "The schedule's cutoff is less than 15 minutes away. Use End cutoff now instead.") if policy < now + MIN_LEAD
 
         policy
       end

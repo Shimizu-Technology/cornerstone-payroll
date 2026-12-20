@@ -3,11 +3,11 @@
 module Api
   module V1
     module Integrations
-      # Resend's webhook for email delivery events (M4-5): records delivered,
-      # delayed, bounced and complained on the employee document notice that
-      # sent the message. Signed by Resend through Svix and checked against
-      # RESEND_WEBHOOK_SECRET; without that secret the endpoint is a 404 and
-      # every notice's delivery stays "unknown".
+      # Resend's webhook for email delivery events (M4-5, W-9 slice 6): records
+      # delivered, delayed, bounced and complained on the employee document
+      # notice or contractor W-9 invite that sent the message. Signed by Resend
+      # through Svix and checked against RESEND_WEBHOOK_SECRET; without that
+      # secret the endpoint is a 404 and delivery stays "unknown".
       #
       # Every verified event is stored (once per Svix event id) before the
       # 2xx, so an event that arrives before its notice records the provider

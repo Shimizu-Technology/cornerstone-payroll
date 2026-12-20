@@ -32,7 +32,16 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const flag = revision.remittance_estimates_enabled;
+  const enabled = flag !== false;
+  const flagKnown = flag === true;
+
   useEffect(() => {
+    if (!enabled) {
+      setData(null);
+      setError(null);
+      return;
+    }
     const controller = new AbortController();
     void getRemittanceEstimates(companyId, controller.signal, page).then(result => {
       if (controller.signal.aborted) return;
@@ -40,13 +49,19 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
       setError(null);
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return;
+      // Older API responses omit the flag during a web-first deploy; keep legacy dark-gate 403/404 silent until the API sends it.
+      if (!flagKnown && failure instanceof ApiError && [403, 404].includes(failure.status)) {
+        setData(null);
+        setError(null);
+        return;
+      }
       setOpen(true);
       const timedOut = failure instanceof ApiError && failure.status === 503 &&
         (failure.data as { code?: string } | null | undefined)?.code === 'remittance_estimates_timeout';
       setError(timedOut ? 'Due-date estimates took too long to load. Try again.' : 'Due-date estimates could not be loaded.');
     });
     return () => controller.abort();
-  }, [companyId, revision, attempt, page]);
+  }, [companyId, enabled, flagKnown, revision, attempt, page]);
 
   const acceptDate = async (row: RemittanceEstimateRow, dueDate: string) => {
     const proposal = row.tax_deposit_date;

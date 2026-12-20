@@ -120,6 +120,8 @@ class W9SigningService
       end
       context.update!(w9_signing_preview: nil)
       events_snapshot = finalize_invite!(now)
+      W9Routes.close_others!(employee: @employee, keep: @invite, reason: "signed_elsewhere",
+        actor: AuditActor.employee(@employee), at: now)
       w9_tin_key = EmployeeTaxIdHistory.capture_w9_version!(@employee, built)
 
       EmployeeW9ReviewRequest.where(company_id: @company.id, employee_id: @employee.id, status: "pending")
@@ -205,38 +207,54 @@ class W9SigningService
   def usable_ceremony!
     Current.prevent_view_as_side_effects!
     raise ModuleSwitch::Off, "Digital W-9 is not enabled for this company" unless ModuleSwitch.on?(@company, W9Digital::KEY)
-    raise MissingPortalAccess, "Contractor not found." unless @employee.contractor? && @employee.company_id == @company.id
+    raise MissingPortalAccess, "Contractor not found." unless @employee.company_id == @company.id && (@invite || @employee.contractor?)
+    # A link that can't be used says only that, before any answer about the
+    # entries. It is checked again in the transaction that writes.
+    with_signing_context { } if @invite
 
     ceremony = resolve_ceremony!
     unless ceremony.usable_for_company?(@company)
-      raise GateBlocked.new("Electronic Form W-9 signing requires approved wording and Guam DRT confirmation.",
+      raise GateBlocked.new("Electronic Form W-9 signing needs approved signing wording and a recorded Guam DRT answer or in-house position. Paper Form W-9 still works.",
         code: "w9_ceremony_not_approved")
     end
     ceremony
   end
 
+  # Company, employee, then invite or app link, as in W9InviteService.on_link!
+  # but with the stronger FOR UPDATE that signing needs.
   def with_signing_context
+    refusal = nil
     EmployeeW9Submission.transaction(requires_new: true) do
       @company = Company.lock.find(@company.id)
       @employee.lock!
-      raise MissingPortalAccess, "Contractor not found." unless @employee.contractor? && @employee.company_id == @company.id
+      raise MissingPortalAccess, "Contractor not found." unless @employee.company_id == @company.id
 
       ModuleSwitch.with_open!(@company, W9Digital::KEY) do
         if @invite
           @invite.lock!
           now = Time.current
-          W9InviteService.ensure_verified_session!(@invite, @session_ref_sha256, at: now)
-          unless @invite.company_id == @company.id && @invite.employee_id == @employee.id &&
-              EmployeeLinks.same_email?(@invite.recipient_email, @employee.email)
-            raise W9InviteService::Expired.new("This Form W-9 link is no longer active.", code: "invite_revoked")
-          end
-          yield @invite, now, @invite.otp_verified_at
+          # Raised after the commit, so a stale link stays closed.
+          refusal = invite_refusal(now)
+          yield @invite, now, @invite.otp_verified_at unless refusal
         else
+          if !@employee.contractor? || @employee.status == "terminated" || @employee.w9_intake_closed?
+            raise MissingPortalAccess, "Contractor not found."
+          end
+
           locked_link, now, verified_at = lock_portal!
           yield locked_link, now, verified_at
         end
       end
     end
+    raise refusal if refusal
+  end
+
+  def invite_refusal(now)
+    unless @invite.employee_id == @employee.id && W9InviteService.open_link?(@invite, @employee, at: now)
+      return W9InviteService.unavailable
+    end
+
+    W9InviteService.session_refusal(@invite, @session_ref_sha256, at: now)
   end
 
   def lock_portal!
@@ -253,24 +271,44 @@ class W9SigningService
     end
 
     now = Time.current
-    age = MfaPolicy.factor_age_minutes(@portal_claims, MfaPolicy.enabled? ? 1 : 0, now: now) if @portal_claims
+    second = MfaPolicy.enabled? || MfaPolicy.phone_login?(@actor)
+    age = MfaPolicy.factor_age_minutes(@portal_claims, second ? 1 : 0, now: now) if @portal_claims
     expires_at = @portal_claims&.fetch("exp", nil)
     unless @session_ref_sha256.present? && expires_at.is_a?(Integer) && expires_at > now.to_i &&
-        age && MfaPolicy.recently_step_up_verified?(@portal_claims, now: now)
+        age && MfaPolicy.recently_step_up_verified?(@portal_claims, now: now, user: @actor)
       raise PortalVerificationExpired, "Verify your sign-in again."
     end
 
     [ link, now, now - age.minutes ]
   end
 
+  # Uncached: the check under the lock must see what committed since the first.
   def preview_binding(built, ceremony, token)
+    EmployeeW9Submission.uncached { build_preview_binding(built, ceremony, token) }
+  end
+
+  def build_preview_binding(built, ceremony, token)
     {
       "token_digest" => EmployeeW9Invite.digest_token(token),
       "session_digest" => @session_ref_sha256,
       "payload_sha256" => built.payload_sha256,
       "ceremony_id" => ceremony.id,
-      "ceremony_digest" => ceremony.digest
-    }
+      "ceremony_digest" => ceremony.digest,
+      # A W-9 received or a link sent since the review ends this preview.
+      "after_submission_id" => EmployeeW9Submission.where(company_id: @company.id, employee_id: @employee.id).maximum(:id),
+      "after_invite_id" => EmployeeW9Invite.where(company_id: @company.id, employee_id: @employee.id).maximum(:id)
+    }.merge(withdrawn_since)
+  end
+
+  # Cancelling a request or quarantining a W-9 ends earlier previews, even one
+  # W9Routes couldn't clear because its app link was locked. Counts, left out
+  # while zero, so a preview made before either exists keeps the same shape.
+  def withdrawn_since
+    worker = { company_id: @company.id, employee_id: @employee.id }
+    {
+      "after_cancelled_requests" => OnboardingFormRequest.w9.where(worker.merge(status: "cancelled")).count.nonzero?,
+      "after_quarantined_reviews" => EmployeeW9ReviewRequest.quarantined.where(worker).count.nonzero?
+    }.compact
   end
 
   def validate_preview!(saved, built, ceremony, now)
@@ -313,7 +351,7 @@ class W9SigningService
         "user_agent" => @user_agent.to_s.truncate(250).presence
       }.compact
       events = Array(@invite.access_events) + [ signed_event ]
-      @invite.update!(status: "completed", completed_at: now, otp_session_digest: nil, access_events: events)
+      @invite.update!(status: "completed", completed_at: now, access_events: events, **W9Routes::CLEARED)
       return events
     end
 

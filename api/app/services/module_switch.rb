@@ -41,6 +41,27 @@ module ModuleSwitch
   CUTOFF_CONTROLS_KEY = "timekeeping.cutoff_controls"
   CUTOFF_CONTROLS_READINESS_BLOCKER =
     "Cutoff notices can be turned on only for an active company that runs live payroll."
+  # Clock rules, hours alerts, work category switches, auto-approval and
+  # reversible review batches (Timekeeping::ClockRules). Demo companies have
+  # them with Phone clock; a real company only after an admin turns this on
+  # for it, on top of cutoff notices, so a company with only Phone clock (or
+  # Phone clock and cutoff notices) on sees no change.
+  CLOCK_RULES_KEY = "timekeeping.clock_rules"
+  CLOCK_RULES_READINESS_BLOCKER =
+    "Clock rules can be turned on only for an active company that runs live payroll."
+  # Final pay rehearsals and separation previews
+  # (Timekeeping::FinalPayRehearsal). Demo companies have them with Phone
+  # clock; a real company only after an admin turns this on for it, on top of
+  # cutoff notices, which it needs before Payroll time can fill the final
+  # payroll a rehearsal reads (Timekeeping::NativePayOwnership). The database guard on timekeeping_final_pay_rehearsals checks this key too.
+  FINAL_PAY_REHEARSAL_KEY = "timekeeping.final_pay_rehearsal"
+  FINAL_PAY_REHEARSAL_READINESS_BLOCKER =
+    "Final pay rehearsal can be turned on only for an active company that runs live payroll."
+  # Onboarding form requests (spec v5 §5): sending, the tracker, reminders,
+  # client manager reviews, Engage and quarantine. Off by default, so the
+  # client manager settings in OperatingProfileCatalog do nothing until a
+  # company's switch is on (ClientManagerPolicy).
+  FORM_REQUESTS_KEY = "hr.form_requests"
   PHONE_CLOCK_REHEARSAL_ONLY_ERROR = "Rehearsal activation is allowed only for the practice company in the isolated rehearsal"
 
   KEYS = %w[
@@ -57,6 +78,7 @@ module ModuleSwitch
     hr.w9_digital
     hr.signed_form_uploads
     hr.pto_handoff
+    hr.form_requests
     payroll.remittance_estimates
     payroll.remittance_recording
     payroll.remittance_tax_dates
@@ -70,6 +92,8 @@ module ModuleSwitch
     company.website.publishing
     payroll.certified_payroll
     timekeeping.cutoff_controls
+    timekeeping.clock_rules
+    timekeeping.final_pay_rehearsal
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -95,19 +119,23 @@ module ModuleSwitch
     "hr.final_pay_proof" => "hr.checklists",
     "hr.w4_digital" => "hr.w4_summary",
     "hr.w4_assisted_signing" => "hr.w4_digital",
+    "hr.form_requests" => "hr.checklists",
     "payroll.remittance_tax_dates" => "payroll.remittance_estimates",
     "payroll.remittance_client_view" => "payroll.remittance_recording",
     "payroll.remittance_queue" => "payroll.remittance_estimates",
-    "timekeeping.cutoff_controls" => "timekeeping.phone_clock"
+    "timekeeping.cutoff_controls" => "timekeeping.phone_clock",
+    "timekeeping.clock_rules" => "timekeeping.cutoff_controls",
+    "timekeeping.final_pay_rehearsal" => "timekeeping.cutoff_controls"
   }.freeze
 
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
-    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
+    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Form requests and client manager reviews", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
     "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
     "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll",
-    "Timekeeping cutoff notices & reminders"
+    "Timekeeping cutoff notices & reminders", "Clock rules, hours alerts & review batches",
+    "Final pay rehearsal"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -130,7 +158,7 @@ module ModuleSwitch
   # REQUIRE_MFA is off. Not an activation blocker: the admin can verify and
   # retry (CompanyModuleSwitchesController answers with Clerk's prompt).
   SECOND_FACTOR_KEYS = %W[
-    hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads #{CERTIFIED_PAYROLL_KEY} #{PHONE_CLOCK_KEY}
+    hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads hr.form_requests #{CERTIFIED_PAYROLL_KEY} #{PHONE_CLOCK_KEY}
   ].freeze
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
@@ -147,6 +175,10 @@ module ModuleSwitch
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
     "hr.w4_digital" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
     "hr.w9_digital" => { "w9_walkthrough" => "Digital W-9 invite, paper upload, and review walkthrough passed for this client" },
+    "hr.form_requests" => {
+      "manager_two_step" => "Every client manager who will review forms has two-step sign-in set up",
+      "manager_walkthrough" => "Client manager review walkthrough passed for this client"
+    },
     "hr.signed_form_uploads" => {
       "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
       "r2_private_bucket" => "Production bucket has no r2.dev or custom-domain public access",
@@ -612,6 +644,22 @@ module ModuleSwitch
       CUTOFF_CONTROLS_READINESS_BLOCKER unless company.active? && company.operating? && !company.practice_copy?
     end
 
+    # The same readiness rule as cutoff notices; the parent chain (cutoff
+    # notices, then Phone clock) is the check every child key already gets.
+    def clock_rules_activation_blocker(company)
+      return if company.demo?
+
+      CLOCK_RULES_READINESS_BLOCKER unless company.active? && company.operating? && !company.practice_copy?
+    end
+
+    # The same readiness rule as cutoff notices, with the same parent chain as
+    # clock rules.
+    def final_pay_rehearsal_activation_blocker(company)
+      return if company.demo?
+
+      FINAL_PAY_REHEARSAL_READINESS_BLOCKER unless company.active? && company.operating? && !company.practice_copy?
+    end
+
     def website_publishing_activation_blocker(company)
       return "Modules stay off in practice copies." if company.practice_copy?
 
@@ -636,6 +684,17 @@ module ModuleSwitch
           lock_name = connection.quote("module-switch:#{company_id}:#{root}")
           connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
         end
+      end
+    end
+
+    # Recording the shared W-9 wording opens signing for every company with
+    # Digital W-9 on (CeremonyApproval::W9), so that list must hold still until
+    # the wording commits. Switch changes share this lock with one another;
+    # recording the wording takes it alone. Held to the end of the transaction.
+    def lock_w9_signing_wording!(shared: false)
+      function = shared ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock"
+      CompanyModuleSwitch.with_connection do |connection|
+        connection.execute("SELECT #{function}(hashtextextended('w9-signing-wording', 0))")
       end
     end
 
@@ -781,6 +840,7 @@ module ModuleSwitch
         #   Organization (FOR SHARE)
         #   -> Company (FOR KEY SHARE)
         #   -> module-switch family advisory lock
+        #   -> W-9 signing wording lock (shared, Digital W-9 only)
         #   -> CompanyModuleSwitch (FOR UPDATE)
         OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock("FOR KEY SHARE").find(company.id)
@@ -791,6 +851,7 @@ module ModuleSwitch
         raise Invalid, "Modules stay off in practice copies" if locked_company.practice_copy?
 
         acquire_family_advisory_locks!([ [ locked_company.id, key ] ])
+        lock_w9_signing_wording!(shared: true) if key == W9Digital::KEY
 
         latest = history.order(id: :desc).lock.first
         # A real company's Phone clock row without go-live results is inert,
@@ -811,6 +872,12 @@ module ModuleSwitch
         raise Invalid, blocker
       end
       if key == CUTOFF_CONTROLS_KEY && (blocker = cutoff_controls_activation_blocker(company))
+        raise Invalid, blocker
+      end
+      if key == CLOCK_RULES_KEY && (blocker = clock_rules_activation_blocker(company))
+        raise Invalid, blocker
+      end
+      if key == FINAL_PAY_REHEARSAL_KEY && (blocker = final_pay_rehearsal_activation_blocker(company))
         raise Invalid, blocker
       end
 

@@ -162,8 +162,15 @@ module TimekeepingReviewActions
     }, status: :forbidden
   end
 
-  def render_module_switched_off
-    render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+  # Review batches off while Phone clock stays on gets its own code, so the client keeps its
+  # action key for a retry; Phone clock itself off stays module_switched_off.
+  def render_module_switched_off(error = nil)
+    if error.is_a?(Timekeeping::ShiftReview::ReviewBatchesOff) &&
+        ModuleSwitch.on?(current_company, Timekeeping::ShiftReview::SWITCH_KEY)
+      render json: { code: "review_batches_switched_off", error: error.message }, status: :not_found
+    else
+      render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+    end
   end
 
   def render_review_error(error)

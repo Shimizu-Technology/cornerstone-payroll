@@ -102,12 +102,12 @@ describe('strings.en.ts', () => {
     expect(t('actions.mealBreakSub', { minutes: 45 })).toBe('Unpaid if 45+ min off duty · Shorter counts as paid');
     expect(STRINGS['meal.notEnded']).toBe('Your break has NOT ended yet. Answer to end it.');
     expect(t('meal.eyebrow', { dur: '34 min' })).toBe('Meal break · 34 min');
-    expect(STRINGS['meal.question']).toBe('Were you completely off duty for your entire lunch break?');
+    expect(STRINGS['meal.question']).toBe('Were you completely off duty for your entire meal break?');
     expect(STRINGS['meal.payLine']).toBe('If you worked or had to stay responsible for any duties, your break is paid.');
     expect(STRINGS['meal.help']).toBe('Work means any task, even a short one.');
     expect(STRINGS['meal.offDuty']).toBe('Yes, completely off duty');
     expect(STRINGS['meal.notOffDuty']).toBe('No, or I’m unsure');
-    expect(STRINGS['meal.over30']).toBe('Your break reached the lunch minimum, so we need to ask.');
+    expect(STRINGS['meal.over30']).toBe('Your break reached the meal break minimum, so we need to ask.');
     expect(t('check.breakFact', { type: 'meal break', time: '11:00 AM', ago: '4 hours 35 minutes' }))
       .toBe('Your meal break started at 11:00 AM. That was 4 hours 35 minutes ago.');
     expect(STRINGS['check.breakQ']).toBe('Are you still on your break?');

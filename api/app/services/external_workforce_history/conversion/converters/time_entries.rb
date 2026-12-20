@@ -34,11 +34,12 @@ module ExternalWorkforceHistory
 
         def call(record, children_by_type)
           row = data(record)
+          approval = status_for(APPROVAL_FOR, row["approval_status"], "approval_status_unsupported", "approval status")
+          assert_not_denied!(record, row) if approval == "denied"
           worker = ctx.worker!(row["user_id"])
           interval = interval_for(row, record)
           category = category_for(row)
           assert_unlocked!(interval)
-          approval = status_for(APPROVAL_FOR, row["approval_status"], "approval_status_unsupported", "approval status")
           overtime = status_for(OVERTIME_FOR, row["overtime_status"], "overtime_status_unsupported", "overtime status")
           assert_overtime_has_approval!(record, approval, overtime)
 
@@ -111,8 +112,9 @@ module ExternalWorkforceHistory
         def interval_for(row, record)
           clock_in = Parsing.instant(row["clock_in_at"])
           clock_out = Parsing.instant(row["clock_out_at"])
-          start_time = Parsing.minutes_of_day(row["start_time"])
-          end_time = Parsing.minutes_of_day(row["end_time"])
+          # AIRE stores time_entries.start_time/end_time as UTC clock times (08:00 Guam is "22:00:00").
+          start_time = Parsing.guam_seconds_of_utc_clock(row["start_time"])
+          end_time = Parsing.guam_seconds_of_utc_clock(row["end_time"])
           date = Parsing.date(row["work_date"])
           if clock_in && clock_out
             # use the recorded instants
@@ -123,9 +125,7 @@ module ExternalWorkforceHistory
               raise Unmatched.new("invalid_interval", "AIRE time entry #{record.source_id} starts and ends at the same time of day, so its length is unknown (it could be nothing or a full day).", owner: "source_data")
             end
 
-            clock_in = Parsing.local_time(date, start_time)
-            clock_out = Parsing.local_time(date, end_time)
-            clock_out += 1.day if end_time < start_time
+            clock_in, clock_out = Parsing.guam_interval(date, start_time, end_time)
           else
             raise Unmatched.new("no_worked_interval", "AIRE time entry #{record.source_id} records #{row['hours'].inspect} hours but no clock-in and clock-out (or start and end) times, so no exact worked interval can be built.", owner: "source_data")
           end
@@ -134,6 +134,15 @@ module ExternalWorkforceHistory
           end
 
           [ clock_in, clock_out ]
+        end
+
+        # AIRE never pays a denied entry (its batch builder excludes it as denied_approval), and a
+        # native shift, even one with a denied decision, would still hold its time against the
+        # worker's other shifts: a corrected re-submission of the same hours could not convert.
+        # So a denied entry stays as evidence only and is not converted.
+        def assert_not_denied!(record, row)
+          raise Unmatched.new("denied_in_aire", "AIRE time entry #{record.source_id} was denied (#{row['approval_status']}), so AIRE never paid it. It is kept as evidence and not converted into a shift.",
+            owner: "source_data", details: { approval_status: row["approval_status"] })
         end
 
         def category_for(row)

@@ -1,11 +1,12 @@
 import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { CalendarClock, LockOpen, ShieldAlert } from 'lucide-react';
+import { CalendarClock, Lock, LockOpen, ShieldAlert } from 'lucide-react';
 import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
+  KIOSK_LOCK_REASON_MAX,
   type AdminKioskDevice,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
@@ -17,6 +18,8 @@ import {
   formatDate,
   isCompanyPaused,
   isConflict,
+  isManagerLock,
+  formatDayTime,
   pairingDurationDays,
   pairingDurationLabel,
   pauseAlerted,
@@ -61,20 +64,43 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
   const activeSites = workspace.sites.filter((site) => site.status === 'active');
   const companyLock = workspace.company_lock;
   const companyPaused = isCompanyPaused(companyLock) ? companyLock : null;
+  const managerLocked = isManagerLock(companyPaused);
   const liveDevices = workspace.devices.filter((device) => device.status !== 'revoked');
   const revokedDevices = workspace.devices.filter((device) => device.status === 'revoked');
+  // Unlock all is offered only while something is locked or paused (a manager lock, a company
+  // pause, or one paused tablet); with nothing locked it would do nothing.
+  const anythingLocked = Boolean(companyPaused) || liveDevices.some((device) => devicePause(device, companyLock, now));
+  // A company lock has no site of its own: show it in the zone the device rows use.
+  const companyTimeZone = (liveDevices[0] && timeZoneBySite.get(liveDevices[0].site_id)) ?? activeSites[0]?.timezone;
 
   const [busy, setBusy] = useState<{ deviceId: string; action: 'unlock' | 'renew' } | null>(null);
   const busyRef = useRef(false);
   // One per row, so a tap on another row never shifts this one (UI-07).
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [unlockingAll, setUnlockingAll] = useState(false);
+  // Unlock all asks first, as Lock all does: one slip would reopen every tablet.
+  const [unlockConfirmOpen, setUnlockConfirmOpen] = useState(false);
+  // After the dialog closes focus goes back to Unlock all if it is still there (Cancel), or to the
+  // panel heading once a successful unlock has removed the button.
+  const unlockAllButtonRef = useRef<HTMLButtonElement>(null);
+  const devicesHeadingRef = useRef<HTMLHeadingElement>(null);
+  const [unlockReturnFocusRef] = useState<{ readonly current: HTMLElement | null }>(() => ({
+    get current() {
+      const button = unlockAllButtonRef.current;
+      return button && button.isConnected ? button : devicesHeadingRef.current;
+    },
+  }));
+  // Lock all time clocks (AP-2): a confirmation with a required reason.
+  const [lockOpen, setLockOpen] = useState(false);
+  const [lockReason, setLockReason] = useState('');
+  const [lockError, setLockError] = useState('');
+  const [locking, setLocking] = useState(false);
   const [moveTarget, setMoveTarget] = useState<AdminKioskDevice | null>(null);
   const [moveSiteId, setMoveSiteId] = useState('');
   const [moveError, setMoveError] = useState('');
   const [moving, setMoving] = useState(false);
 
-  const isPanelBusy = moveTarget !== null || busy !== null || unlockingAll || moving;
+  const isPanelBusy = moveTarget !== null || busy !== null || unlockingAll || unlockConfirmOpen || moving || lockOpen || locking;
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
   useEffect(() => {
@@ -153,12 +179,52 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
     setUnlockingAll(true);
     try {
       const res = await timekeepingKiosksApi.unlockAllDevices();
+      setUnlockConfirmOpen(false);
       notify('success', `Unlocked all time clocks (${res.devices_count}). They take sign-ins again.`);
       await reload();
     } catch (err) {
       notify('error', errorText(err, 'Unable to unlock the time clocks.'));
     } finally {
       setUnlockingAll(false);
+    }
+  }
+
+  function openLockDialog() {
+    setLockReason('');
+    setLockError('');
+    setLockOpen(true);
+  }
+
+  function closeLockDialog() {
+    if (locking) return;
+    setLockOpen(false);
+    setLockError('');
+  }
+
+  async function handleLockAll(event: FormEvent) {
+    event.preventDefault();
+    const reason = lockReason.trim();
+    if (!reason) {
+      setLockError('Say why you are locking every time clock.');
+      return;
+    }
+    if (locking) return;
+    setLocking(true);
+    setLockError('');
+    try {
+      const res = await timekeepingKiosksApi.lockAllDevices(reason);
+      setLockOpen(false);
+      notify(
+        res.already_locked ? 'info' : 'success',
+        res.already_locked
+          ? 'Every time clock was already locked. Nothing changed.'
+          : `Locked all time clocks (${res.devices_count}). No one can sign in until you unlock them.`,
+      );
+      await reload();
+    } catch (err) {
+      setLockError(errorText(err, 'Unable to lock the time clocks.'));
+    } finally {
+      setLocking(false);
     }
   }
 
@@ -201,23 +267,55 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
     <section aria-labelledby="kiosk-devices-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h2 id="kiosk-devices-heading" className="text-lg font-semibold text-neutral-900">Paired and pending kiosks</h2>
-          <p className="mt-1 text-sm text-neutral-600">A time clock pauses after too many wrong PINs. Unlock it here once you know why.</p>
+          <h2 id="kiosk-devices-heading" ref={devicesHeadingRef} tabIndex={-1} className="text-lg font-semibold text-neutral-900 focus:outline-none">Paired and pending kiosks</h2>
+          <p className="mt-1 text-sm text-neutral-600">
+            A time clock pauses after too many wrong PINs. Unlock it here once you know why. Lock all time clocks stops every sign-in at once, for example when a tablet goes missing.
+          </p>
         </div>
-        {(liveDevices.length > 0 || Boolean(companyPaused)) && (
-          <Button
-            type="button"
-            variant={companyPaused ? 'danger' : 'outline'}
-            onClick={() => { void unlockAll(); }}
-            loading={unlockingAll}
-            loadingLabel="Unlocking…"
-          >
-            <LockOpen aria-hidden="true" className="mr-2 h-4 w-4" />Unlock all time clocks
-          </Button>
+        {((liveDevices.length > 0 && !managerLocked) || anythingLocked) && (
+          <div className="flex flex-col gap-2 sm:shrink-0 sm:flex-row" data-testid="kiosk-lock-actions">
+            {liveDevices.length > 0 && !managerLocked && (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 whitespace-nowrap sm:min-h-11"
+                disabled={locking || unlockingAll}
+                onClick={openLockDialog}
+              >
+                <Lock aria-hidden="true" className="mr-2 h-4 w-4" />Lock all time clocks
+              </Button>
+            )}
+            {anythingLocked && (
+              <Button
+                ref={unlockAllButtonRef}
+                type="button"
+                variant={companyPaused ? 'danger' : 'outline'}
+                className="min-h-11 whitespace-nowrap sm:min-h-11"
+                disabled={locking || unlockingAll}
+                onClick={() => setUnlockConfirmOpen(true)}
+              >
+                <LockOpen aria-hidden="true" className="mr-2 h-4 w-4" />Unlock all time clocks
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
-      {companyPaused && (
+      {companyPaused && managerLocked && (
+        <div role="alert" data-testid="kiosk-manager-lock" className="mt-4 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-900">
+          <p className="flex items-center gap-2 font-semibold">
+            <Lock aria-hidden="true" className="h-4 w-4" />All time clocks are locked
+          </p>
+          <p className="mt-1 break-words">
+            {companyLock?.manager_lock?.locked_by ? `${companyLock.manager_lock.locked_by} locked them` : 'A manager locked them'}
+            {companyLock?.manager_lock?.locked_at ? ` on ${formatDayTime(companyLock.manager_lock.locked_at, companyTimeZone)}` : ''}.
+            {companyLock?.manager_lock?.reason ? ` Reason: ${companyLock.manager_lock.reason}` : ''}
+          </p>
+          <p className="mt-1">No one can sign in on any tablet. Unlock all time clocks reopens them, and the unlock is recorded.</p>
+        </div>
+      )}
+
+      {companyPaused && !managerLocked && (
         <div role="alert" className="mt-4 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-900">
           <p className="flex items-center gap-2 font-semibold">
             <ShieldAlert aria-hidden="true" className="h-4 w-4" />All time clocks are paused
@@ -278,10 +376,12 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                         {pause && (
                           <>
                             <Badge variant="danger" className="bg-red-600 text-white">
-                              <ShieldAlert aria-hidden="true" className="mr-1 h-3.5 w-3.5" />Paused
+                              {isManagerLock(pause)
+                                ? <><Lock aria-hidden="true" className="mr-1 h-3.5 w-3.5" />Locked</>
+                                : <><ShieldAlert aria-hidden="true" className="mr-1 h-3.5 w-3.5" />Paused</>}
                             </Badge>
                             <p className="text-xs text-red-800">
-                              {pause.scope === 'company' ? 'All time clocks paused. ' : ''}{pauseDetail(pause, timeZone)}
+                              {pause.scope === 'company' && !isManagerLock(pause) ? 'All time clocks paused. ' : ''}{pauseDetail(pause, timeZone)}
                             </p>
                             {countText && <p className="text-xs text-red-800">{countText}</p>}
                             {ownPause && pauseAlerted(pause) && <p className="max-w-xs text-xs text-red-800">{ALERT_NOTE}</p>}
@@ -304,13 +404,14 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                       {device.status === 'paired' && device.expires_at ? formatDate(device.expires_at, timeZone) : '—'}
                     </td>
                     <td className="border-b border-neutral-100 px-3 py-3">
+                      {/* sm:min-h-11 replaces the small Button's sm:min-h-0, so these stay 44px on desktop too. */}
                       <div data-scroll-row className="flex flex-nowrap items-start gap-2 overflow-x-auto">
                         {(ownPause || delay) && (
                           <Button
                             type="button"
                             size="sm"
                             variant="danger"
-                            className="min-h-11 shrink-0 whitespace-nowrap"
+                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
                             disabled={busy !== null}
                             loading={rowBusy === 'unlock'}
                             loadingLabel="Unlocking…"
@@ -324,7 +425,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             type="button"
                             size="sm"
                             variant={endsIn !== null && renewReason === null ? 'primary' : 'outline'}
-                            className="min-h-11 shrink-0 whitespace-nowrap"
+                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
                             disabled={busy !== null || renewReason !== null}
                             loading={rowBusy === 'renew'}
                             loadingLabel="Renewing…"
@@ -342,7 +443,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="min-h-11 shrink-0 whitespace-nowrap"
+                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
                             disabled={busy !== null || revokingId !== null || moving}
                             onClick={() => openMoveDialog(device)}
                           >
@@ -353,7 +454,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="min-h-11 shrink-0 whitespace-nowrap border-red-300 text-red-700"
+                          className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11 border-red-300 text-red-700"
                           disabled={revokingId !== null}
                           loading={revokingId === device.id}
                           loadingLabel="Revoking…"
@@ -362,7 +463,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
                         </Button>
                         {workspace.module_open && device.status === 'pending_pairing' && (
-                          <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
+                          <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
                         )}
                       </div>
                       {/* Reserved under the buttons so a refusal never moves them (UI-07). */}
@@ -436,6 +537,97 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
           })}
         </ul>
       </ArchivedListSection>
+
+      <Dialog open={lockOpen} onOpenChange={(next) => { if (!next) closeLockDialog(); }}>
+        <DialogContent className="w-full max-w-md overflow-x-hidden">
+          <DialogHeader>
+            <DialogTitle>Lock all time clocks?</DialogTitle>
+            <DialogDescription>
+              Every tablet stops taking sign-ins right away, and anyone signed in is signed out. Only Unlock all time clocks reopens them.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => { void handleLockAll(e); }} className="mt-4 space-y-4" noValidate>
+            <div className="space-y-1.5">
+              <label htmlFor="kiosk-lock-all-reason" className="block text-sm font-medium text-neutral-800">
+                Reason (required)
+              </label>
+              <textarea
+                id="kiosk-lock-all-reason"
+                value={lockReason}
+                maxLength={KIOSK_LOCK_REASON_MAX}
+                rows={3}
+                disabled={locking}
+                required
+                aria-invalid={lockError ? true : undefined}
+                aria-describedby="kiosk-lock-all-reason-help"
+                placeholder="For example: the front desk tablet is missing"
+                onChange={(e) => {
+                  setLockReason(e.target.value);
+                  if (lockError) setLockError('');
+                }}
+                className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
+              />
+              <p id="kiosk-lock-all-reason-help" className="text-xs text-neutral-600">
+                Saved with your name in the audit history and shown on this page while the lock lasts.
+              </p>
+            </div>
+            {lockError && (
+              <p role="alert" className="text-sm text-red-700">
+                {lockError}
+              </p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-11" disabled={locking} onClick={closeLockDialog}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="danger"
+                className="min-h-11"
+                disabled={locking || lockReason.trim() === ''}
+                loading={locking}
+                loadingLabel="Locking…"
+              >
+                <Lock aria-hidden="true" className="mr-2 h-4 w-4" />Lock all time clocks
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={unlockConfirmOpen} returnFocusRef={unlockReturnFocusRef} onOpenChange={(next) => { if (!next && !unlockingAll) setUnlockConfirmOpen(false); }}>
+        <DialogContent className="w-full max-w-md overflow-x-hidden">
+          <DialogHeader>
+            <DialogTitle>Unlock all time clocks?</DialogTitle>
+            <DialogDescription>
+              {managerLocked
+                ? 'Every tablet takes sign-ins again right away. Make sure the reason for the lock is sorted out first, for example that the missing tablet is found.'
+                : 'Every paused tablet takes sign-ins again right away.'}{' '}
+              The unlock is recorded with your name.
+            </DialogDescription>
+          </DialogHeader>
+          {managerLocked && companyLock?.manager_lock?.reason && (
+            <p className="mt-2 break-words rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-800">
+              Locked because: {companyLock.manager_lock.reason}
+            </p>
+          )}
+          <DialogFooter className="mt-4 gap-2">
+            <Button type="button" variant="outline" className="min-h-11" disabled={unlockingAll} onClick={() => setUnlockConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              className="min-h-11"
+              onClick={() => { void unlockAll(); }}
+              loading={unlockingAll}
+              loadingLabel="Unlocking…"
+            >
+              <LockOpen aria-hidden="true" className="mr-2 h-4 w-4" />Unlock all time clocks
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={moveTarget !== null} onOpenChange={(next) => { if (!next) closeMoveDialog(); }}>
         <DialogContent className="w-full max-w-md overflow-x-hidden">

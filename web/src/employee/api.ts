@@ -7,6 +7,7 @@
 // 404 to close the session. The client still never distinguishes inaccessible
 // from missing records. Recognized 403s handle two-step sign-in and step-up.
 // Response shapes live in contracts.ts.
+import { parseEntryChangeRequest, parseEntryChanges, type EntryChangeRequest, type EntryChangesState } from './entry-changes-contracts';
 import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, type W4Entries, type W4History,
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
@@ -14,6 +15,7 @@ import {
   parseTimeOnlyEntryResult, parseTimeOnlyState, parseWorkspaces,
   type TimeOnlyEntry, type TimeOnlyState, type WorkspaceDestinations,
 } from './time-only-contracts';
+import { keepPhoneDeviceToken } from './phoneSignInDevice';
 import { parseWorkLinesState, parseWorkLog, type SavedWorkLog, type WorkLinesState } from './work-lines-contracts';
 import { parseWorkSummary, type WorkSummaryState } from './work-summary-contracts';
 import { parseClockCategorySwitchResult, type ClockCategorySwitchResult } from './clock-rules-contracts';
@@ -47,7 +49,8 @@ export type EmployeeApiErrorKind =
   | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
-  | 'email_mismatch' | 'code_retired'
+  | 'email_mismatch' | 'code_retired' | 'phone_sign_in_off' | 'phone_code_only' | 'phone_number_unsupported'
+  | 'password_required' | 'password_rejected' | 'phone_sign_in_failed'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
   | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
@@ -70,7 +73,13 @@ export type EmployeeApiErrorKind =
   | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
   | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
   | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off'
-  | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked';
+  | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked'
+  | 'entry_not_withdrawable' | 'change_not_allowed' | 'change_request_open' | 'entry_change_key_reused' | 'invalid_change_times'
+  | 'nothing_changed' | 'entry_in_saved_export' | 'overlapping_shift' | 'invalid_reason';
+
+/** Refusals of a worker's withdraw or change request (AP-6), shown with the server's own sentence. */
+export const ENTRY_CHANGE_CODES = new Set(['entry_not_withdrawable', 'change_not_allowed', 'change_request_open', 'entry_change_key_reused',
+  'invalid_change_times', 'nothing_changed', 'entry_in_saved_export', 'overlapping_shift', 'invalid_reason', 'period_locked']);
 
 /** Work line refusals whose body says which line and what it needs (p2.03). */
 const WORK_LINE_DETAIL_CODES = new Set(['work_details_required', 'invalid_service_period', 'invalid_minutes', 'invalid_description',
@@ -193,8 +202,22 @@ export function errorForStatus(
   if (status === 403 && code === 'employee_app_unavailable') return new EmployeeApiError('employee_app_unavailable', status);
   // Sign-up and claim name these only after the invite check passed
   // (EmployeeLinks::EMAIL_MISMATCH, CODE_RETIRED), so they reveal nothing.
-  if ((status === 403 || status === 422) && (code === 'email_mismatch' || code === 'code_retired')) {
+  if ((status === 403 || status === 422) && (code === 'email_mismatch' || code === 'code_retired' || code === 'phone_sign_in_off'
+    || code === 'phone_code_only')) {
     return new EmployeeApiError(code, status);
+  }
+  // About the typed number alone, answered before any invite check; names the allowed places.
+  if (status === 422 && code === 'phone_number_unsupported') {
+    return new EmployeeApiError('phone_number_unsupported', status, null, null, record(body));
+  }
+  // The chosen password: missing, or refused by Clerk with its own reason (after the invite check passed).
+  if (status === 422 && (code === 'password_required' || code === 'password_rejected')) {
+    return new EmployeeApiError(code, status, null, null, record(body));
+  }
+  // The one answer for a phone sign-in's wrong number, wrong password, or no such login.
+  if (status === 422 && code === 'phone_sign_in_failed') return new EmployeeApiError('phone_sign_in_failed', status);
+  if ((status === 409 || status === 422) && typeof code === 'string' && ENTRY_CHANGE_CODES.has(code)) {
+    return new EmployeeApiError(code as EmployeeApiErrorKind, status, null, null, record(body));
   }
   // Any other 403 is treated like 404 so nothing leaks.
   if (status === 403 || status === 404) return new EmployeeApiError('not_found', status);
@@ -530,7 +553,9 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
   return {
     request,
     async links(signal?: AbortSignal): Promise<EmployeeLink[]> {
-      return parseLinks(await request<unknown>('/employee/links', { signal }));
+      const body = await request<unknown>('/employee/links', { signal });
+      keepPhoneDeviceToken(record(body)?.phone_device_token);
+      return parseLinks(body);
     },
     /** Other destinations for this login (staff console, time entry). Never stops the employee app from opening. */
     async workspaces(signal?: AbortSignal): Promise<WorkspaceDestinations> {
@@ -657,6 +682,35 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     async deliveryConsents(linkId: string, signal?: AbortSignal): Promise<DeliveryConsentsState> {
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents', { linkId, signal }));
     },
+    /** AP-6: what each recent shift allows (withdraw, request a change) and the entries you withdrew. */
+    async entryChanges(linkId: string, signal?: AbortSignal): Promise<EntryChangesState> {
+      const parsed = parseEntryChanges(await request<unknown>('/employee/clock/entry_changes', { linkId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async withdrawEntry(linkId: string, actionKey: string, input: { shiftId: string; reason: string }): Promise<EntryChangeRequest> {
+      const body = await request<unknown>('/employee/clock/entry_changes/withdrawals', {
+        linkId, method: 'POST', body: { action_key: actionKey, shift_id: input.shiftId, reason: input.reason },
+      });
+      const parsed = parseEntryChangeRequest(record(body)?.withdrawal);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async requestShiftChange(linkId: string, actionKey: string, input: {
+      shiftId: string; clockedInAt: string; clockedOutAt: string; unpaidBreakMinutes: number | null; reason: string;
+    }): Promise<EntryChangeRequest> {
+      const body = await request<unknown>('/employee/clock/entry_changes/change_requests', {
+        linkId,
+        method: 'POST',
+        body: {
+          action_key: actionKey, shift_id: input.shiftId, clocked_in_at: input.clockedInAt, clocked_out_at: input.clockedOutAt,
+          unpaid_break_minutes: input.unpaidBreakMinutes, reason: input.reason,
+        },
+      });
+      const parsed = parseEntryChangeRequest(record(body)?.change_request);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
     /** Practice work lines (p2.03): what Log my day and splitting a session need. */
     async workLines(linkId: string, signal?: AbortSignal): Promise<WorkLinesState> {
       const parsed = parseWorkLinesState(await request<unknown>('/employee/work_lines', { linkId, signal }));
@@ -755,9 +809,23 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },
-    async clockOut(linkId: string, actionKey: string, shiftId?: string | null): Promise<PhoneClockActionResult> {
-      const body: Record<string, string> = { action_key: actionKey };
+    /**
+     * With endActiveBreak the open break ends at the clock-out time in the same
+     * request ("End break & clock out"); fullyRelieved answers the lunch question.
+     */
+    async clockOut(
+      linkId: string,
+      actionKey: string,
+      shiftId?: string | null,
+      endBreak?: { breakId?: string | null; fullyRelieved?: boolean | null },
+    ): Promise<PhoneClockActionResult> {
+      const body: Record<string, unknown> = { action_key: actionKey };
       if (shiftId) body.shift_id = shiftId;
+      if (endBreak) {
+        body.end_active_break = true;
+        if (endBreak.breakId) body.break_id = endBreak.breakId;
+        if (typeof endBreak.fullyRelieved === 'boolean') body.fully_relieved = endBreak.fullyRelieved;
+      }
       const response = await send(
         employeeUrl(base, '/employee/clock/out'),
         { linkId, method: 'POST', body },
@@ -849,8 +917,9 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       linkId: string,
       actionKey: string,
       payload: {
-        recoveryKind: ClockRecoveryKind;
-        recoverySource: ClockRecoverySource;
+        /** completed_work is the routine "Log completed work" entry; it has no incident source. */
+        recoveryKind: ClockRecoveryKind | 'completed_work';
+        recoverySource?: ClockRecoverySource | null;
         reason: string;
         shiftId?: string | null;
         clockedInAt?: string | null;
@@ -883,13 +952,13 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const body: Record<string, unknown> = {
         action_key: actionKey,
         recovery_kind: payload.recoveryKind,
-        recovery_source: payload.recoverySource,
         reason: payload.reason.trim(),
         clocked_out_at: payload.clockedOutAt,
       };
+      if (payload.recoveryKind !== 'completed_work' && payload.recoverySource) body.recovery_source = payload.recoverySource;
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.clockedInAt) body.clocked_in_at = payload.clockedInAt;
-      if (payload.recoveryKind === 'outage_shift') {
+      if (payload.recoveryKind === 'outage_shift' || payload.recoveryKind === 'completed_work') {
         if (payload.siteId) body.site_id = payload.siteId;
         if (payload.workCategoryId) body.work_category_id = payload.workCategoryId;
         if (payload.assignmentVersion !== undefined && payload.assignmentVersion !== null) {
@@ -1018,20 +1087,38 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents/keep_paper', { linkId, method: 'POST', body: { kind } }));
     },
     /**
-     * Sign-up, before any session: the invite check and the email in one call.
-     * `sign_up` opens Clerk's sign-up; `sign_in` means this email can't start
-     * a new account here (it may already have one).
+     * Sign-up, before any session: the invite check and the email (or phone)
+     * in one call. `sign_up` opens Clerk's sign-up; `sign_in` means this email
+     * or phone can't start a new account here (it may already have one);
+     * `sign_in_phone` means sign in with a text code to finish.
      */
-    async activate(check: IdentityCheck, account: { email: string; useForNotices: boolean; termsVersion: string | null }, pageOrigin: string): Promise<ActivationOutcome> {
+    async activate(
+      check: IdentityCheck,
+      account: { email: string; useForNotices: boolean; termsVersion: string | null } | { phone: string; password: string; termsVersion: string | null },
+      pageOrigin: string,
+    ): Promise<ActivationOutcome> {
       const body = {
         ...identityBody(check),
-        email: account.email.trim(),
-        use_for_notices: account.useForNotices,
+        // A phone sign-up sends the phone instead of the email (`sign_in_phone`).
+        // A phone sign-up's password goes to Clerk only; Payroll never keeps it.
+        ...('phone' in account ? { phone: account.phone.trim(), password: account.password } : { email: account.email.trim(), use_for_notices: account.useForNotices }),
         ...(account.termsVersion ? { terms_version: account.termsVersion } : {}),
       };
       const outcome = parseActivation(await request<unknown>('/employee/activation', { method: 'POST', body, anonymous: true }), pageOrigin);
       if (!outcome) throw new EmployeeApiError('server');
       return outcome;
+    },
+    /** A phone sign-in's first step, before any session: a one-use Clerk ticket, which then needs the texted code. */
+    async startPhoneSignIn(phone: string, password: string, deviceToken: string | null): Promise<{ ticket: string }> {
+      const body = record(await request<unknown>('/employee/phone_sign_in', {
+        method: 'POST', body: { phone, password, ...(deviceToken ? { device_token: deviceToken } : {}) }, anonymous: true,
+      }));
+      if (typeof body?.ticket !== 'string' || !body.ticket) throw new EmployeeApiError('server');
+      return { ticket: body.ticket };
+    },
+    /** Whether any employer offers phone sign-in; asked only on the shared address. */
+    async phoneSignInAvailable(signal?: AbortSignal): Promise<boolean> {
+      return record(await request<unknown>('/employee/phone_sign_in', { anonymous: true, signal }))?.available === true;
     },
     /** Adds employee access to the login the person is signed in with. Behind step-up. */
     async claimLink(check: IdentityCheck, termsVersion: string | null): Promise<EmployeeLink | null> {
@@ -1045,7 +1132,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     /** After Clerk sign-up: /auth/me runs the invitation bind (M4-2 step 3). */
     async bindAccount(): Promise<void> {
-      await readJson<unknown>(await send(authMeUrl(base), {}, 'application/json'));
+      const me = record(await readJson<unknown>(await send(authMeUrl(base), {}, 'application/json')));
+      // /auth/me answers 200 without binding while the session still needs
+      // its second step (AuthController#render_mfa_required), so set it up first.
+      if (me?.mfa_required === true && me.mfa_verified === false) {
+        throw new EmployeeApiError(me.code === 'mfa_required' ? 'mfa_required' : 'mfa_enrollment_required', 403);
+      }
     },
   };
 }

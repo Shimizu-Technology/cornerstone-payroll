@@ -24,6 +24,8 @@ class AuditLogPresenter
   VERBS = {
     "employee_pay_stubs#notice_bounced" => "recorded a bounced pay stub correction email for",
     "employee_pay_stubs#notice_complained" => "recorded a spam complaint about the pay stub correction email for",
+    "employee_w9#invite_bounced" => "recorded a bounced W-9 invite email for",
+    "employee_w9#invite_complained" => "recorded a spam complaint about the W-9 invite email for",
     "view_as#started" => "viewed as",
     "companies#create" => "created",
     "client_operating_profile.update" => "updated the operating profile for",
@@ -107,6 +109,7 @@ class AuditLogPresenter
     "pay_periods#destroy" => "deleted the pay period",
     "pay_periods#update" => "updated the pay period",
     "pay_periods#generate_fit_check" => "generated the FIT check for",
+    "pay_periods#connected_fit_check" => "connected the existing FIT check to payroll liabilities for",
     "pay_periods#void" => "voided payroll for",
     "pay_periods#correct_pay_date" => "corrected the pay date for",
     "checks#update_check_number" => "updated the check number for",

@@ -61,9 +61,7 @@ module EmployeeAppSwitch
       @w4_checks ||= W4GoLiveGates.for(company, env: env).checks_for(W4GoLiveGates::SELF_SERVICE).map do |check|
         next check unless check.key == "drt_answer" && !demo? && !check.blocking?
 
-        recorded = fresh_observation&.w4_drt_answer_recorded == true
-        check.with(status: recorded ? "passed" : "failed", detail: recorded ?
-          "Both APIs have a reference to the Guam DRT answer." : "The employee API has not confirmed a recorded Guam DRT answer.")
+        agency_position_check(check, fresh_observation&.w4_agency_position_basis)
       end
     end
 
@@ -144,6 +142,21 @@ module EmployeeAppSwitch
     private
 
     attr_reader :company, :env
+
+    # Both services must have the same basis, so what each one relies on is
+    # never misstated. A mismatch fails closed.
+    def agency_position_check(check, employee_basis)
+      unless W4GoLiveGates::AGENCY_POSITION_BASES.include?(employee_basis)
+        return check.with(status: "failed", detail: "The employee API has not confirmed a recorded Guam DRT answer or in-house position.")
+      end
+
+      unless employee_basis == W4GoLiveGates.agency_position_basis(env: env)
+        return check.with(status: "failed", detail: "The Payroll API and the employee API don't agree: one has the Guam DRT answer and the other has only the in-house position. Both must carry the same setting.")
+      end
+
+      check.with(detail: employee_basis == :drt_answer ? "Both APIs have a reference to the Guam DRT answer." :
+        "In-house position (DRT not confirmed), recorded on both APIs. Guam DRT has not answered; review continues in parallel.")
+    end
 
     # The verified statement from this check's own ping, or nil.
     def fresh_observation

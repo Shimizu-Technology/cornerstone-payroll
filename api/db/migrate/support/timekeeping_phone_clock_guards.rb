@@ -10,7 +10,38 @@ module TimekeepingPhoneClockGuards
   #   30s of OLD.clocked_out_at;
   # - a punch may be stamped undone_at / undone_action_key once within 30s of
   #   occurred_at, while timekeeping_clock_actions remains strictly append-only.
-  def self.schema_sql(include_worker_undo: false)
+  #
+  # With worker withdrawal (20261218200000, AP-6), a worker's own pending
+  # manual entry may move once from 'completed' to 'withdrawn': only status
+  # and withdrawn_at change (updated_at aside), so its recorded times stay
+  # exactly as entered, and a withdrawn shift is immutable.
+  def self.schema_sql(include_worker_undo: false, include_withdrawal: false)
+    withdrawal_guards = if include_withdrawal
+      <<~SQL.gsub(/^(?=.)/, "        ")
+        IF OLD.status = 'withdrawn' THEN
+          RAISE EXCEPTION 'Withdrawn timekeeping shifts are immutable'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF NEW.status = 'withdrawn' THEN
+          IF OLD.status = 'completed'
+             AND OLD.entry_source = 'manual_recovery'
+             AND OLD.withdrawn_at IS NULL
+             AND NEW.withdrawn_at IS NOT NULL
+             AND NEW.withdrawn_at >= OLD.clocked_out_at
+             AND (to_jsonb(NEW) - ARRAY['status', 'withdrawn_at', 'updated_at'])
+                 = (to_jsonb(OLD) - ARRAY['status', 'withdrawn_at', 'updated_at']) THEN
+            RETURN NEW;
+          END IF;
+          RAISE EXCEPTION 'Only a completed manual entry can be withdrawn, and nothing else about it can change'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+      SQL
+    else
+      ""
+    end
+
     shift_undo_guards = if include_worker_undo
       <<~SQL.gsub(/^(?=.)/, "        ")
         IF OLD.status = 'undone' THEN
@@ -128,7 +159,7 @@ module TimekeepingPhoneClockGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
-#{shift_undo_guards}
+#{withdrawal_guards}#{shift_undo_guards}
         RETURN NEW;
       END;
       $$;

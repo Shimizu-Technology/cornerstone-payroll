@@ -12,6 +12,7 @@ import {
   VIEWPORTS,
   WORKERS,
   advance,
+  advanceSettled,
   boxOf,
   centerOf,
   collectErrors,
@@ -157,8 +158,8 @@ for (const vp of VIEWPORTS) {
       await step(page, answer('some-work'), 'success');
       const home = punches(state).at(-1);
       expect([home?.path, home?.body?.fully_relieved, home?.body?.clock_out]).toEqual(['/breaks/end', false, true]);
-      // Success with Undo clears itself after 5 s.
-      await advance(page, 6_000);
+      // Success with Undo clears itself after 10 s.
+      await advance(page, 11_000);
       await screenIs(page, 'idle');
       expect(punches(state)).toHaveLength(4);
       await expectNoSecretsInStorage(page);
@@ -287,10 +288,12 @@ for (const vp of VIEWPORTS) {
       // queued_ms putting it at the tap's time; idle shows the saved banner.
       const ten = await openKiosk(page, { worker: 'out', netDown: true });
       await walkAway(ten);
-      await advance(page, 602_000 - AWAY_MS);
+      await advanceSettled(page, ten, 602_000 - AWAY_MS);
       const sentBefore = ten.calls.length;
       ten.netDown = false;
-      await advance(page, 31_000);
+      await advanceSettled(page, ten, 31_000, {
+        until: () => ten.calls.slice(sentBefore).some((c) => c.path === '/clock/in'),
+      });
       await expect.poll(() => ten.calls.slice(sentBefore).filter((c) => c.path === '/clock/in').length, { message: 'the retry after the outage' }).toBe(1);
       await expect(page.locator('.kiosk')).toContainText(textPattern('idle.savedBanner', { action: 'clock-in', time: NINE_AM }));
       await expect(page.locator('.kiosk')).not.toContainText('Luis');
@@ -310,11 +313,8 @@ for (const vp of VIEWPORTS) {
       // the action as failed, and idle shows the couldn't-save banner, naming no one.
       const lost = await openKiosk(page, { worker: 'out', netDown: true });
       await walkAway(lost);
-      await advance(page, 1_500_000 - AWAY_MS);
-      // One action is reported, and the tablet gives up on it once (delivery.test.ts pins that). The fake
-      // clock can run past the 10 s request timeout before the mock's real-time 202 lands; the tablet then
-      // resends the same report, as it must, since an aborted try may never have arrived. The server
-      // dedupes by action key (a repeat finds the intent already settled), so a resend is harmless.
+      await advanceSettled(page, lost, 1_500_000 - AWAY_MS);
+      // One action is reported, and the tablet gives up on it once (delivery.test.ts pins that).
       const failed = lost.calls.filter((c) => /^\/actions\/[^/]+\/failed$/.test(c.path));
       expect(failed.length, 'a failure report').toBeGreaterThanOrEqual(1);
       expect(new Set(failed.map((c) => c.path)).size, 'every failure report is for the one action').toBe(1);
@@ -323,7 +323,7 @@ for (const vp of VIEWPORTS) {
       await expect(page.locator('.kiosk')).toContainText(textPattern('idle.failBanner', { time: NINE_AM }));
       await expect(page.locator('.kiosk')).not.toContainText('Luis');
       const attempts = clockIns(lost).length;
-      await advance(page, 120_000);
+      await advanceSettled(page, lost, 120_000);
       expect(clockIns(lost), 'no retry after the grant ran out').toHaveLength(attempts);
       // The next sign-in says the clock-in was NOT saved, and "I'm going home now" reports leaving.
       lost.netDown = false;
@@ -417,7 +417,7 @@ for (const vp of VIEWPORTS) {
           // On the smallest phone at +40% text, the 3-line undone notice pushes band A and Exit
           // down into the safety scroll container without changing width, height, or horizontal alignment.
           expect(afterNotice.map(([x, , w, h]) => [x, w, h])).toEqual(before.map(([x, , w, h]) => [x, w, h]));
-          for (const [idx, name] of [[0, 'Clock out'], [1, 'Rest break'], [2, 'Lunch break'], [3, 'Exit']] as const) {
+          for (const [idx, name] of [[0, 'Clock out'], [1, 'Rest break'], [2, 'Meal break'], [3, 'Exit']] as const) {
             const shift = afterNotice[idx][1] - before[idx][1];
             expect(shift, `${name} never moves up`).toBeGreaterThanOrEqual(0);
           }

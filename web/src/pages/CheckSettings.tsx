@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select } from '@/components/ui/select';
 import { CheckLayoutEditor } from '@/components/checks/CheckLayoutEditor';
 import { checksApi, printerProfilesApi } from '@/services/api';
@@ -26,6 +27,8 @@ import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapabili
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { safeCheckPrintingReturnPath } from '@/lib/routes';
+import { formatGuamDate } from '@/lib/utils';
+import type { NextCheckNumberSource } from '@/types';
 
 type TestCheckType = 'payroll' | 'fit' | 'grt' | 'vendor';
 
@@ -184,6 +187,10 @@ export function CheckSettingsPage() {
   const [autoCreateFitCheck, setAutoCreateFitCheck] = useState(false);
   const [nextCheckNumber, setNextCheckNumber] = useState('');
   const [nextCheckNumberSaving, setNextCheckNumberSaving] = useState(false);
+  // The change waiting on the in-app confirmation: the number typed and the one it replaces, as they were when asked.
+  const [nextCheckNumberConfirm, setNextCheckNumberConfirm] = useState<{ num: number; current: number | undefined; question: string } | null>(null);
+  const updateNextCheckNumberRef = useRef<HTMLButtonElement>(null);
+  const nextCheckNumberSavingRef = useRef(false);
   // Shown in the Check numbers card, next to the number it is about.
   // invalid: the message is about what is typed in the field.
   const [nextCheckNumberFeedback, setNextCheckNumberFeedback] = useState<{ tone: 'success' | 'error'; message: string; invalid?: boolean } | null>(null);
@@ -476,7 +483,12 @@ export function CheckSettingsPage() {
     }
   };
 
-  const handleUpdateNextCheckNumber = async () => {
+  // Access that ends under the confirmation drops the change, so it never comes back if access returns.
+  useEffect(() => {
+    if (!canManageClientCheckSettings) setNextCheckNumberConfirm(null);
+  }, [canManageClientCheckSettings]);
+
+  const handleUpdateNextCheckNumber = () => {
     if (!canManageClientCheckSettings) {
       setError('Changing the client check-number sequence requires permission for the selected client.');
       return;
@@ -492,10 +504,28 @@ export function CheckSettingsPage() {
       setNextCheckNumberFeedback({ tone: 'success', message: `The next check number is already ${num}.` });
       return;
     }
+    // The server refuses a number at or below every issued, used or retired
+    // one: say so now, rather than ask to confirm a number it will refuse.
+    const floor = Number(settings?.next_check_number_source?.highest_blocked_check_number);
+    if (Number.isSafeInteger(floor) && floor > 0 && num <= floor) {
+      setNextCheckNumberFeedback({
+        tone: 'error',
+        message: `Next check number must be higher than the highest issued, used, or retired check number (${floor}). Enter ${floor + 1} or higher.`,
+        invalid: true,
+      });
+      return;
+    }
     const question = current != null && num < current
       ? `Set the next check number back down from ${current} to ${num}? Future checks will start at ${num}.`
       : `Set the next check number to ${num}? Future checks will start at ${num}.`;
-    if (!window.confirm(question)) return;
+    setNextCheckNumberConfirm({ num, current, question });
+  };
+
+  const saveNextCheckNumber = async ({ num, current }: { num: number; current: number | undefined }) => {
+    // A second press before the dialog closes would send the same change twice, and the second would read as someone else's.
+    if (nextCheckNumberSavingRef.current || !canManageClientCheckSettings) return;
+    nextCheckNumberSavingRef.current = true;
+    setNextCheckNumberConfirm(null);
     setNextCheckNumberSaving(true);
     setNextCheckNumberFeedback(null);
     setError(null);
@@ -520,6 +550,7 @@ export function CheckSettingsPage() {
         message: changed?.message ?? (err instanceof Error && err.message.trim() ? err.message : 'Could not change the next check number. Nothing was changed.'),
       });
     } finally {
+      nextCheckNumberSavingRef.current = false;
       setNextCheckNumberSaving(false);
     }
   };
@@ -957,7 +988,7 @@ export function CheckSettingsPage() {
 
         <nav aria-label="Start here" className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-blue-950">
           <p className="font-semibold">Start here</p>
-          <p className="mt-1 text-sm">Do these once for each printer. After that, print checks from the pay period&apos;s <strong>Checks</strong> tab.</p>
+          <p className="mt-1 text-sm">Do these once for each printer. After that, print checks from the pay run&apos;s <PayRunChecksTab />.</p>
           <ol className="mt-3 grid gap-2 sm:grid-cols-3">
             <li><a href="#printer-profiles" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">1</span>Add or choose your printer</a></li>
             <li><a href="#line-up-checks" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">2</span>Print a test page and line it up</a></li>
@@ -1498,6 +1529,7 @@ export function CheckSettingsPage() {
                 />
               </div>
               <Button
+                ref={updateNextCheckNumberRef}
                 variant="outline"
                 onClick={handleUpdateNextCheckNumber}
                 disabled={nextCheckNumberSaving}
@@ -1518,6 +1550,7 @@ export function CheckSettingsPage() {
               <p>This is the next blank check number the app will use, not the last check number used.</p>
               <p>You can move it forward, or set it back down if it was moved too far by mistake. It must stay higher than every check number this client has already issued, used, voided, or retired.</p>
               <p>Current next number: <span className="font-mono font-medium text-gray-900">{settings?.next_check_number}</span></p>
+              <NextNumberSource source={settings?.next_check_number_source} />
             </div>
           </CardContent>
         </Card></>}
@@ -1531,10 +1564,10 @@ export function CheckSettingsPage() {
             <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
               <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. <strong>Print checks</strong> only lets you choose from the printers added here.</li>
               <li>Run and commit a payroll — check numbers are automatically assigned.</li>
-              <li>Open the pay run and go to its <strong>Checks</strong> section.</li>
+              <li>Open the pay run and go to its <PayRunChecksTab />.</li>
               <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
               <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
-              <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the Checks tab.</li>
+              <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the pay run&apos;s <PayRunChecksTab />.</li>
               <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Create another package</strong>, then <strong>Select all checks</strong>, and save the new package.</li>
               <li>If a check is damaged, use <strong>Reissue</strong> to preserve the old record and assign a new number.</li>
               <li>If a check must be cancelled, use <strong>Void</strong> with a written reason.</li>
@@ -1545,6 +1578,60 @@ export function CheckSettingsPage() {
       </div>
 
       <PdfPreview artifact={checkPreview} onClose={() => setCheckPreview(null)} />
+
+      <Dialog
+        open={Boolean(nextCheckNumberConfirm && canManageClientCheckSettings)}
+        onOpenChange={(open) => { if (!open) setNextCheckNumberConfirm(null); }}
+        returnFocusRef={updateNextCheckNumberRef}
+      >
+        {nextCheckNumberConfirm && (
+          <DialogContent className="w-full sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Change the next check number?</DialogTitle>
+              <DialogDescription>{nextCheckNumberConfirm.question}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => setNextCheckNumberConfirm(null)}>Cancel</Button>
+              <Button type="button" onClick={() => void saveNextCheckNumber(nextCheckNumberConfirm)}>
+                Set to {nextCheckNumberConfirm.num}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   );
+}
+
+// Where the next check number came from: the highest number any check uses
+// (and which check), and the last recorded change to the counter.
+function NextNumberSource({ source }: { source?: NextCheckNumberSource }) {
+  if (!source) return null;
+  const change = source.last_change;
+  return (
+    <>
+      {source.highest_used_check_number && (
+        <p>
+          Highest check number in use: <span className="font-mono font-medium text-gray-900">#{source.highest_used_check_number}</span>
+          {source.highest_used_description ? `, ${source.highest_used_description}` : ''}.{' '}
+          {source.highest_used_link && (
+            <Link className="font-medium text-primary-800 underline underline-offset-2" to={source.highest_used_link.path}>{source.highest_used_link.label}</Link>
+          )}
+        </p>
+      )}
+      {change && (
+        <p>
+          Last changed {formatGuamDate(change.at)}{change.by ? ` by ${change.by}` : ''}
+          {change.before != null && change.after != null ? `, from ${change.before} to ${change.after}` : ''}
+          {change.how === 'set_in_check_printing_setup' ? ', in Check printing setup.' : `, while saving a check${change.reason ? ` (${change.reason})` : ''}.`}
+        </p>
+      )}
+    </>
+  );
+}
+
+// The pay run's tab for checks, named as it shows at every size: the pay run
+// shortens it to "Checks" on a phone (PayRunWorkspace mobileLabel).
+function PayRunChecksTab() {
+  return <><strong>Checks &amp; payments</strong> tab (<strong>Checks</strong> on a phone)</>;
 }

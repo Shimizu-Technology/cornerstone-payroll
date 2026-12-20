@@ -14,6 +14,7 @@ class AirePayrollEntryStatusSyncJob < ConnectedPayrollJob
       time_tracking_import: [ :time_tracking_source, { pay_period: :company } ]
     ).find(acknowledgement_id)
     return if acknowledgement.delivered_at.present?
+    return if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(acknowledgement)
     dependencies = Array(acknowledgement.delivery_dependencies)
     unless AirePayrollEntryAcknowledgement.where(id: dependencies).where.not(delivered_at: nil).count == dependencies.length
       raise TimeTracking::Client::Error, "An earlier source payment receipt must be delivered before this transition"

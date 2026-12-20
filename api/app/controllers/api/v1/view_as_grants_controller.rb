@@ -5,6 +5,8 @@ module Api
     class ViewAsGrantsController < ApplicationController
       include RecentVerification
 
+      EMPLOYEE_SITE_NOT_LIVE = "This company's web address isn't live yet, so you can't view the employee app there."
+
       skip_before_action :track_authenticated_user_activity
       before_action :no_store
       before_action :require_support_company!, only: %i[targets create]
@@ -20,12 +22,14 @@ module Api
               target_payload(user, user.name) if grant.client_target
             end
           employees = []
-          if employee_site_enabled?
+          site_ready = employee_site_ready?
+          if site_ready
             employees = Employee.where(company_id: @support_company.id)
               .where("concat_ws(' ', first_name, last_name) ILIKE ?", pattern)
               .order(:last_name, :first_name, :id).limit(30).map { |employee| target_payload(employee, employee.display_name) }
           end
-          render json: { clients: clients.first(30), employees: employees, employee_site_enabled: employee_site_enabled? }
+          render json: { clients: clients.first(30), employees: employees, employee_site_enabled: employee_site_enabled?,
+            employee_site_ready: site_ready }
         end
       end
 
@@ -35,6 +39,9 @@ module Api
 
         target = grant_target_attributes
         return view_as_unavailable unless target
+        if target.key?(:target_employee_id) && TenantScope.with_company(@support_company.id) { employee_site_enabled? && !employee_site_ready? }
+          return render json: { error: EMPLOYEE_SITE_NOT_LIVE }, status: :unprocessable_content
+        end
 
         token = SecureRandom.urlsafe_base64(32)
         now = Time.current
@@ -142,6 +149,12 @@ module Api
         features = CompanyFeatures.for(@support_company)
         features.employee_portal_enabled? && features.subdomain_enabled? &&
           TenantSubdomainRegistry::SLUG_PATTERN.match?(@support_company.subdomain_slug.to_s)
+      end
+
+      # The address is turned on and opens the employee app, the same check
+      # invites wait for; until then viewing as an employee would open a dead page.
+      def employee_site_ready?
+        employee_site_enabled? && EmployeeLinks::AppUrl.subdomain_ready?(@support_company)
       end
 
       def target_payload(target, name)

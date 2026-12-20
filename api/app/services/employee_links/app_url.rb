@@ -51,7 +51,8 @@ module EmployeeLinks
     # auth bootstrap and the supervisor workspace.
     def employee_companies_for_login(user)
       user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
-        link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(user, link.company) &&
+        link.company if link.portal_enabled? && EmployeeLinks.phone_login_allowed_at?(user, link.company) &&
+          EmployeeLinks.demo_boundary_allows?(user, link.company) &&
           EmployeeLinks.demo_address_listed?(user, link.company)
       end.uniq
     end
@@ -75,6 +76,19 @@ module EmployeeLinks
       end
     end
 
+    # Whether a browser Origin is the employee app's: an enabled client
+    # subdomain or the shared EMPLOYEE_APP_URL. Outside production, also the
+    # local development servers.
+    def app_origin?(origin)
+      return false unless origin.is_a?(String) && origin.present?
+      return true if TenantSubdomainRegistry.enabled_origin_company_id(origin)
+
+      shared = TenantSubdomainRegistry.https_url(ENV["EMPLOYEE_APP_URL"].to_s.strip)
+      return true if shared && origin == URI(shared).origin.downcase
+
+      !Rails.env.production? && PayrollCors.static_origin?(origin)
+    end
+
     # The company's address is turned on, so its origin may sign in and call
     # the API. It may not open yet: invite links wait for subdomain_ready?.
     def subdomain_live?(company)
@@ -87,6 +101,12 @@ module EmployeeLinks
     # Turned on, and the host serves the employee app: links can use it.
     def subdomain_ready?(company)
       subdomain_live?(company) && SubdomainReadiness.ready?(company)
+    end
+
+    # What a screen may say about the address: nil while it's off, false while
+    # it's on but doesn't open the employee app yet, true once it does.
+    def address_ready(company)
+      SubdomainReadiness.ready?(company) if subdomain_live?(company)
     end
 
     # origin: an address the caller already checked with link_origin_for.

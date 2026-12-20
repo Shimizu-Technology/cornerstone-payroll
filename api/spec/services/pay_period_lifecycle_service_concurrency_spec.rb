@@ -302,7 +302,7 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
           attachment_backend_pid << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
           session = ActionDispatch::Integration::Session.new(Rails.application)
           session.patch "/api/v1/admin/non_employee_checks/#{payment.id}",
-            params: { non_employee_check: { pay_period_id: pay_period.id } }, as: :json
+            params: { **reviewed_check_params(payment), non_employee_check: { pay_period_id: pay_period.id } }, as: :json
           results << [ :ok, session.response.status ]
         rescue StandardError => e
           results << [ :error, e ]

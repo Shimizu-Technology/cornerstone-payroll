@@ -25,26 +25,36 @@ class MfaPolicy
     TRUTHY_VALUES.include?(env.fetch("REQUIRE_MFA", "false").to_s.strip.downcase)
   end
 
+  # A phone sign-in login always needs one, whatever REQUIRE_MFA says: its
+  # password alone never opens it (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
   def self.required_for?(user:, env: ENV, surface: nil)
     return false unless user.present?
     return true if surface == :tax_portal
-    return true if enabled?(env: env)
+    return true if enabled?(env: env) || phone_login?(user)
 
     (user.respond_to?(:tax_only?) && user.tax_only?) ||
       (user.respond_to?(:tax_client?) && user.tax_client?)
   end
 
-  # The Clerk reverification level a step-up action asks for.
-  def self.step_up_level(env: ENV)
-    enabled?(env: env) ? "second_factor" : "first_factor"
+  def self.phone_login?(user)
+    user.respond_to?(:phone_sign_in?) && user.phone_sign_in?
+  end
+
+  # The Clerk reverification level a step-up action asks for. A phone
+  # sign-in login always steps up with its second factor.
+  def self.step_up_level(env: ENV, user: nil)
+    enabled?(env: env) || phone_login?(user) ? "second_factor" : "first_factor"
   end
 
   # The one step-up check (employee app switch, early access, view-as and the
   # employee portal's protected changes). With MFA on, a second factor
   # verified within the window; with it off, a first factor (password or
   # email code) re-verified through Clerk within the window.
-  def self.recently_step_up_verified?(payload, env: ENV, max_age_minutes: STEP_UP_MAX_AGE_MINUTES, now: Time.current)
-    if enabled?(env: env)
+  #
+  # user: the signed-in login; a phone sign-in login always needs the second
+  # factor.
+  def self.recently_step_up_verified?(payload, env: ENV, max_age_minutes: STEP_UP_MAX_AGE_MINUTES, now: Time.current, user: nil)
+    if enabled?(env: env) || phone_login?(user)
       recently_verified_second_factor?(payload, max_age_minutes: max_age_minutes, now: now)
     else
       recently_verified_first_factor?(payload, max_age_minutes: max_age_minutes, now: now)
@@ -55,14 +65,29 @@ class MfaPolicy
     second_factor_enrolled?(payload) && (factor_ages(payload)&.last || -1) >= 0
   end
 
+  # verified_second_factor?, plus, for a phone sign-in login, the rules of
+  # PhoneSecondFactor (its Clerk account's shape, Clerk's settings and the
+  # company's setting). Every other login is judged exactly as before.
+  def self.verified_for?(user, payload)
+    return false unless verified_second_factor?(payload)
+    return true unless user.respond_to?(:phone_sign_in?) && user.phone_sign_in?
+
+    PhoneSecondFactor.verified?(user, payload)
+  end
+
   def self.second_factor_enrolled?(payload)
     payload.is_a?(Hash) && payload[ENROLLMENT_CLAIM] == true
   end
 
   # The 403 body when a session lacks the second factor MFA requires: set one
   # up first (not enrolled), or sign in again and finish it (enrolled).
-  def self.denial_body(payload)
-    if second_factor_enrolled?(payload)
+  # A phone login whose Clerk account no longer passes PhoneSecondFactor is
+  # sent to its settings; one whose company turned phone sign-in off is sent
+  # to sign in again, where the app says so.
+  def self.denial_body(payload, user: nil)
+    phone_unenrolled = phone_login?(user) && verified_second_factor?(payload) &&
+      EmployeeLinks.phone_sign_in_on_for?(user) && !PhoneSecondFactor.verified?(user, payload)
+    if second_factor_enrolled?(payload) && !phone_unenrolled
       { error: ERROR_MESSAGE, code: ERROR_CODE }
     else
       { error: ENROLLMENT_REQUIRED_MESSAGE, code: ENROLLMENT_REQUIRED_CODE }
@@ -196,7 +221,7 @@ class MfaPolicy
     return nil unless sid.is_a?(String) && sid.present?
     return nil if cache.nil? || cache.is_a?(ActiveSupport::Cache::NullStore)
 
-    [ "mfa_denial", user.id, source, denial_body(payload)[:code],
+    [ "mfa_denial", user.id, source, denial_body(payload, user: user)[:code],
       Digest::SHA256.hexdigest([ sid, ip_address.to_s ].join("|")) ].join(":")
   end
   private_class_method :denial_audit_key

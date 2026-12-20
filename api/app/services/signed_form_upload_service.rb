@@ -2,11 +2,12 @@
 
 class SignedFormUploadService
   class Error < StandardError
-    attr_reader :field
+    attr_reader :field, :code
 
-    def initialize(message, field: :base)
+    def initialize(message, field: :base, code: nil)
       super(message)
       @field = field
+      @code = code
     end
   end
 

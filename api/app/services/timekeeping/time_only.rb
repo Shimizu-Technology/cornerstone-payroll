@@ -90,6 +90,7 @@ module Timekeeping
         grant.active? && grant.user_id == user.id && login_eligible?(user) && company_eligible?(company) &&
           company.organization_id == user.organization_id &&
           ModuleSwitch.on?(company, SWITCH_KEY) &&
+          EmployeeLinks.phone_login_allowed_at?(user, company) &&
           EmployeeLinks.demo_boundary_allows?(user, company) &&
           EmployeeLinks.demo_address_listed?(user, company) &&
           !payable_worker?(user, company)
@@ -106,6 +107,7 @@ module Timekeeping
       # Payroll workers are refused separately.
       def grantable?(user, company)
         login_eligible?(user) && user.organization_id == company.organization_id &&
+          EmployeeLinks.phone_login_allowed_at?(user, company) &&
           EmployeeLinks.demo_boundary_allows?(user, company) &&
           EmployeeLinks.demo_address_listed?(user, company) &&
           EmployeeAccountLink.portal_enabled_for?(company)

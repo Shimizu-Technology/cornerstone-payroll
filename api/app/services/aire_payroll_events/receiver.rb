@@ -82,7 +82,6 @@ module AirePayrollEvents
       raise UnauthorizedError, "Invalid AIRE integration credentials" unless calendar_period
 
       source = calendar_period.time_tracking_source
-      raise UnauthorizedError, "Invalid AIRE integration credentials" unless source.active?
       # A demo company never accepts inbound AIRE events.
       raise UnauthorizedError, "Invalid AIRE integration credentials" if source.company&.demo? || calendar_period.company&.demo?
 
@@ -91,6 +90,13 @@ module AirePayrollEvents
                       expected.bytesize == @shared_secret.bytesize &&
                       ActiveSupport::SecurityUtils.secure_compare(expected, @shared_secret)
       raise UnauthorizedError, "Invalid AIRE integration credentials" unless authenticated
+
+      # Authenticate before accepting an idempotency key into the audit log.
+      # Keep the same generic refusal and never refresh or verify this source.
+      unless source.active?
+        Timekeeping::Retirement::LegacyConnectionPolicy.refuse_inbound(source, @idempotency_key)
+        raise UnauthorizedError, "Invalid AIRE integration credentials"
+      end
 
       raise Error, "Unsupported event source" unless @payload["source"] == source.connector.source_identifier
       source.connector.require!(:finalized_batch_v2)

@@ -8,16 +8,27 @@ require "rails_helper"
 # expected_workings.md. Expected values are computed by hand, never by the
 # code under test. Each run is calculated through PayrollItem#calculate! under
 # Company FOR UPDATE and approved through PayPeriodLifecycleService.
-RSpec.describe "Certified payroll golden cases (CP-1.3a)" do
+#
+# CP-1.3b (CALCULATION_DESIGN.md §11): a case may set per-project overtime
+# settings and give a run its own worksheet (a bonus, for example); expected
+# lines may carry their overtime split. Overtime is always the weighted
+# average (29 CFR 778.115). A case
+# with expected_matrix.yml is also calculated under every combination of the
+# settings it lists, and each combination must match exactly one hand-computed
+# outcome.
+RSpec.describe "Certified payroll golden cases (CP-1.3a, CP-1.3b)" do
   GOLDEN_ROOT = Rails.root.join("spec/fixtures/certified_payroll/golden")
   SINGLE_RUN_CASES = %w[
     j2_split_trades_private_ot cash_fringe_only_no_ot mixed_week_covered_under_40_total_over_40 private_week_over_40
     layered_dbra_and_ch55_offset j1_layered_regimes j1_wd_revision_mid_period synthetic_wd_rate_change_mid_week
     penny_allocation_three_lines govguam_5801_biweekly_two_workweeks holiday_on_covered_week partial_excess_cash_offset
-    entry_rate_below_minimum_wage
+    entry_rate_below_minimum_wage two_covered_projects_same_week nondiscretionary_bonus_in_regular_rate
+    two_rates_one_week_weighted
   ].freeze
+  MATRIX_CASES = %w[j2_split_trades_private_ot two_covered_projects_same_week].freeze
 
-  def build_case(input)
+  # overrides: { "PROJ-A" => { "weighted_ot_floor_mode" => ... } }.
+  def build_case(input, overrides: {})
     setup = certified_setup!
     company, admin = setup.values_at(:company, :admin)
     open_certified_switch!(company, admin)
@@ -31,8 +42,9 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a)" do
       [ row.fetch("code"), certified_classification!(company, admin, row.fetch("code"), row.fetch("name")) ]
     end
     projects = Array(input["projects"]).to_h do |row|
+      settings = row.fetch("settings", {}).merge(overrides.fetch(row.fetch("code"), {}))
       project = CertifiedPayrollProject.create!(company: company, code: row.fetch("code"), name: "Project #{row.fetch('code')}",
-        contractor_role: "prime", created_by: admin)
+        contractor_role: "prime", created_by: admin, **settings.symbolize_keys)
       row.fetch("layers").each do |layer_row|
         layer = certified_layer!(project, admin, regime_key: layer_row.fetch("regime"), effective_on: Date.iso8601(layer_row.fetch("effective_on")))
         layer_row.fetch("wds").sort_by { |wd| wd.fetch("effective_on") }.each do |wd_row|
@@ -55,7 +67,10 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a)" do
       end
       certified_entries!(runs.fetch(key), employee, admin, lines)
     end
-    { company: company, admin: admin, employee: employee, runs: runs }
+    worksheets = input.fetch("runs").to_h do |row|
+      [ row.fetch("key"), input.fetch("worksheet", {}).merge(row.fetch("worksheet", {})).to_h { |key, value| [ key.to_sym, BigDecimal(value.to_s) ] } ]
+    end
+    { company: company, admin: admin, employee: employee, runs: runs, worksheets: worksheets }
   end
 
   def decimal_text(value, places)
@@ -68,11 +83,10 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a)" do
       expected = YAML.safe_load_file(GOLDEN_ROOT.join(name, "expected_paycheck.yml"))
       expect(GOLDEN_ROOT.join(name, "expected_workings.md")).to exist
       built = build_case(input)
-      worksheet = input.fetch("worksheet", {}).transform_values { |value| BigDecimal(value.to_s) }
 
       expected.each do |run_key, want|
         run = built.fetch(:runs).fetch(run_key)
-        item = certified_calculate!(run, built.fetch(:employee), **worksheet.symbolize_keys)
+        item = certified_calculate!(run, built.fetch(:employee), **built.fetch(:worksheets).fetch(run_key))
 
         expect(decimal_text(item.gross_pay, 2)).to eq(want.fetch("gross_pay"))
         expect(decimal_text(item.hours_worked, 2)).to eq(want.fetch("hours_worked"))
@@ -87,8 +101,18 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a)" do
           end).to eq(want.fetch("lines"))
         end
         expect(lines.map(&:line_index)).to eq((0...lines.size).to_a)
-        expect(lines.map(&:regular_hours)).to eq(lines.map(&:hours_worked))
-        expect(lines.map(&:overtime_hours).uniq).to eq([ 0 ])
+        expect(lines.map { |line| line.regular_hours + line.overtime_hours }).to eq(lines.map(&:hours_worked))
+        if want["overtime_lines"]
+          # [regular_hours, overtime_hours, ot_basic_rate, ot_premium_rate or nil, ot_premium_amount]
+          expect(lines.map do |line|
+            [ decimal_text(line.regular_hours, 4), decimal_text(line.overtime_hours, 4), decimal_text(line.ot_basic_rate, 4),
+              line.ot_premium_rate && decimal_text(line.ot_premium_rate, 4), decimal_text(line.ot_premium_amount, 2) ]
+          end).to eq(want.fetch("overtime_lines"))
+          expect(lines.map(&:overtime_method).uniq).to eq([ "weighted_average" ])
+        else
+          expect(lines.map(&:overtime_hours).uniq).to eq([ 0 ])
+          expect(lines.map(&:ot_premium_amount).uniq).to eq([ 0 ])
+        end
         expect(lines.first.binding_regime_keys.sort).to eq(want["binding_regime_keys"].sort) if want["binding_regime_keys"]
         if want["line_modifications"]
           expect(lines.map { |line| line.regime_floors.first.fetch("modification_number") }).to eq(want["line_modifications"])
@@ -109,6 +133,38 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a)" do
             .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, include(want.fetch("approval").fetch("blocked")))
           expect(run.reload).to be_calculated
         end
+      end
+    end
+  end
+  # Every combination of the listed settings, each matching exactly one
+  # hand-computed outcome (BUILD_PLAN.md CP-1.3b acceptance 1).
+  MATRIX_CASES.each do |name|
+    matrix = YAML.safe_load_file(GOLDEN_ROOT.join(name, "expected_matrix.yml"))
+    dimensions = matrix.fetch("dimensions")
+    combinations = dimensions.values.first.product(*dimensions.values.drop(1)).map { |values| dimensions.keys.zip(values).to_h }
+
+    combinations.each do |combination|
+      it "#{name} under #{combination.map { |key, value| "#{key}=#{value}" }.join(', ')} matches its hand-computed outcome" do
+        outcomes = matrix.fetch("outcomes").select { |outcome| outcome.fetch("when").all? { |key, value| combination.fetch(key) == value } }
+        expect(outcomes.size).to eq(1), "expected one outcome for #{combination}, found #{outcomes.size}"
+        want = outcomes.first
+
+        overrides = combination.each_with_object({}) do |(key, value), settings|
+          project, setting = key.split(".")
+          (settings[project] ||= {})[setting] = value
+        end
+        input = YAML.safe_load_file(GOLDEN_ROOT.join(name, "input.yml"))
+        built = build_case(input, overrides: overrides)
+        run_key = matrix.fetch("run")
+        run = built.fetch(:runs).fetch(run_key)
+        item = certified_calculate!(run, built.fetch(:employee), **built.fetch(:worksheets).fetch(run_key))
+        lines = item.certified_lines.in_line_order.to_a
+
+        expect(decimal_text(item.gross_pay, 2)).to eq(want.fetch("gross_pay"))
+        expect(lines.map(&:overtime_method).uniq).to eq([ "weighted_average" ])
+        expect(lines.map { |line| decimal_text(line.ot_premium_amount, 2) }).to eq(want.fetch("line_premiums"))
+        expect(lines.map { |line| line.ot_premium_rate && decimal_text(line.ot_premium_rate, 4) }).to eq(want.fetch("line_premium_rates"))
+        expect { certified_approve!(run, built.fetch(:admin)) }.not_to raise_error
       end
     end
   end

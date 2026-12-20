@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Lock, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { W4Selections } from '@/employee/withholding';
-import { W4_STEPS, w4AmountInCents, type W4Copy, type W4Entries, type W4Review, type W4Step } from '@/employee/w4-contracts';
+import { W4_STEPS, w4AmountInCents, w4CreditsHeading, w4PageLayout, type W4Copy, type W4Entries, type W4Review, type W4Step } from '@/employee/w4-contracts';
 import { IrsText, W4References } from '@/employee/w4-worksheets';
 import { longDate } from '@/employee/format';
 import { stopAnalyticsForAssistedW4 } from '@/lib/analytics';
@@ -172,18 +172,21 @@ function TextInputField({
 
 function StepFields({
   screen,
+  year,
   copy,
   entries,
   setEntry,
 }: {
   screen: 'filing' | 'jobs' | 'credits' | 'adjustments' | 'exempt';
+  year: number;
   copy: W4Copy;
   entries: W4Entries;
   setEntry: (key: string, value: string | boolean) => void;
 }): ReactElement {
   const nra = entries.nonresident_alien === true;
   const exempt = entries.exempt_intent === true;
-  const official = (text: string): ReactElement => <IrsText text={text} nra={nra} />;
+  const pages = w4PageLayout(year);
+  const official = (text: string): ReactElement => <IrsText text={text} nra={nra} pages={pages} />;
 
   if (screen === 'exempt') {
     return (
@@ -256,7 +259,7 @@ function StepFields({
           {nra && (
             <>
               <p className="text-sm leading-6 text-neutral-700">
-                Follow {official('Notice 1392')} for your own jobs only. If you use Step 2(b), include “Nonresident Alien” on only one form. If you use Step 2(c), include it only on the form for your highest paying job. Otherwise, include it on your Form W-4.
+                Under {official('Notice 1392')}, Step 2 is for your own jobs only, not a spouse’s job. If you use Step 2(b), “Nonresident Alien” goes on only one Form W-4. If you use Step 2(c), which is for two jobs only, it goes only on the form for your highest paying job. Otherwise, it goes on your Form W-4.
               </p>
               <YesNoField
                 field="nra_notation"
@@ -273,7 +276,7 @@ function StepFields({
           <p className="text-sm leading-6 text-neutral-700">{official(copy.credits.intro)}</p>
           {nra && (
             <p className="text-sm leading-6 text-neutral-700">
-              {official('Notice 1392')} generally limits these credits to eligible nonresident aliens from Canada, Mexico, South Korea or India. Cornerstone reviews entries you make here.
+              See {official('Notice 1392')} for which nonresident aliens may claim credits in Step 3. Cornerstone reviews entries you make here.
             </p>
           )}
         </>
@@ -356,11 +359,13 @@ export function AssistedW4SignPage(): ReactElement {
   }, [wipeAllMemory]);
 
   // Set page title and focus heading on screen changes.
+  const formYear = session?.edition.year;
+  const heading = screen === 'credits' ? w4CreditsHeading(formYear) : HEADINGS[screen];
   useEffect(() => {
-    document.title = `${HEADINGS[screen]} · Form W-4`;
+    document.title = `${heading} · Form W-4`;
     headingRef.current?.focus({ preventScroll: true });
     window.scrollTo?.(0, 0);
-  }, [screen]);
+  }, [heading]);
 
   // Redeem the one-time launch grant on mount AFTER confirming
   // manager sign-out in the browser (and letting the server confirm Clerk revocation).
@@ -686,7 +691,7 @@ export function AssistedW4SignPage(): ReactElement {
             tabIndex={-1}
             className="text-2xl font-bold tracking-tight text-neutral-950 focus:outline-none sm:text-3xl"
           >
-            {HEADINGS[screen]}
+            {heading}
           </h1>
           {stepIndex >= 0 && (
             <p className="text-sm text-neutral-600">
@@ -761,7 +766,7 @@ export function AssistedW4SignPage(): ReactElement {
           <>
             <section className="rounded-2xl border border-neutral-200 bg-white p-5 shadow-xs sm:p-6">
               <form
-                aria-label={HEADINGS[screen]}
+                aria-label={heading}
                 className="space-y-5"
                 autoComplete="off"
                 data-ph-no-capture
@@ -850,7 +855,7 @@ export function AssistedW4SignPage(): ReactElement {
                             onChange={(event) => setEntry('exempt_intent', event.target.checked)}
                           />
                           <span>
-                            I plan to claim exemption. I had no federal income tax liability last year and expect none this year.
+                            I plan to claim exemption from withholding. Form W-4 allows this only if you had no federal income tax liability last year and expect none this year; the “Exempt from withholding” step shows the full conditions.
                           </span>
                         </label>
                       )}
@@ -860,6 +865,7 @@ export function AssistedW4SignPage(): ReactElement {
                   {referenceStep && (
                     <StepFields
                       screen={referenceStep}
+                      year={session.edition.year}
                       copy={session.edition.text}
                       entries={entries}
                       setEntry={setEntry}
@@ -959,6 +965,7 @@ export function AssistedW4SignPage(): ReactElement {
             {referenceStep && (
               <W4References
                 active={referenceStep}
+                year={session.edition.year}
                 copy={session.edition.text}
                 nra={nra}
                 disabled={entries.exempt_intent === true || busy}

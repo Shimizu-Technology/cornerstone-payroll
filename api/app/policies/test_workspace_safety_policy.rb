@@ -18,8 +18,10 @@ class TestWorkspaceSafetyPolicy
     "api/v1/admin/check_numbers" => %w[update],
     "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered mark_all_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
+    "api/v1/admin/detached_check_corrections" => %w[reissue whole_payroll_void_proof stop_payment_renewal],
     "api/v1/admin/check_print_generations" => %w[create],
     "api/v1/admin/check_register" => %w[create_event],
+    "api/v1/admin/check_catch_ups" => %w[preview save_preview execute reverse],
     "api/v1/admin/non_employee_checks" => %w[
       create update destroy mark_printed void_check batch_pdf mark_all_printed check_pdf voucher_pdf mark_paid supersede_with_payroll_item
     ],
@@ -54,6 +56,7 @@ class TestWorkspaceSafetyPolicy
     # Plain-paper checks only; preprinted bank stock refuses a demo.
     "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered mark_all_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
+    "api/v1/admin/detached_check_corrections" => %w[reissue whole_payroll_void_proof stop_payment_renewal],
     "api/v1/admin/check_print_generations" => %w[create],
     "api/v1/admin/check_register" => %w[create_event],
     "api/v1/admin/check_numbers" => %w[update],
@@ -73,6 +76,7 @@ class TestWorkspaceSafetyPolicy
   # legacy_demo is true.
   DEMO_LIVE_FLAG_ALLOWED_ACTIONS = {
     "api/v1/admin/pay_periods" => %w[generate_fit_check],
+    "api/v1/admin/check_catch_ups" => %w[preview save_preview execute reverse],
     "api/v1/admin/non_employee_checks" => %w[
       create update destroy mark_printed void_check batch_pdf mark_all_printed check_pdf voucher_pdf mark_paid supersede_with_payroll_item
     ],

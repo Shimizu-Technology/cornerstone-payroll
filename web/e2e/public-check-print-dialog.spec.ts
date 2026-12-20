@@ -266,7 +266,8 @@ test('a payment release hold is explained above the fold on desktop and phone', 
     await page.setViewportSize(viewport);
     const banner = workspace.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText('Ask an administrator to review those hours. Printing can resume once the hold is cleared.');
+    await expect(banner).toContainText('No one can clear this hold in the app, administrators included: contact support and give them this pay run\'s pay date. Printing can resume once the hold is cleared.');
+    await expect(banner).not.toContainText('Ask an administrator');
     const bounds = await banner.boundingBox();
     // The sticky footer must not cover the banner.
     const footer = await workspace.locator('#check-print-hold-footer').locator('..').boundingBox();
@@ -279,6 +280,111 @@ test('a payment release hold is explained above the fold on desktop and phone', 
     await expect(generate).toHaveAccessibleDescription(/Payment is on hold, so no checks can print yet/);
     await expect(workspace.getByText('Payment is on hold, so no checks can print yet. See the note at the top.')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+});
+
+test('a time-changed hold says who clears it and links to the pay run', async ({ page }): Promise<void> => {
+  const hold = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, {
+    ...queueResponse,
+    items: [
+      { ...queueResponse.items[0], eligible: false, disabled_reason: hold },
+      { ...queueResponse.items[0], key: 'payroll_item:902', source_id: 902, check_number: '1002', payee: 'Sample Worker', amount: 250, eligible: false, disabled_reason: hold },
+    ],
+    meta: { ...queueResponse.meta, total: 2, eligible: 0, unprinted: 2 },
+  }));
+  await mountHarness(page);
+  const workspace = page.getByRole('dialog', { name: 'Print checks' });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const banner = workspace.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('An Organization Admin clears it by opening the pay run and recording an approved late-correction plan there');
+    // This viewer can't clear the hold, so the link doesn't tell them to.
+    await expect(banner.getByRole('link', { name: 'Go to the pay run', exact: true })).toHaveAttribute('href', '/pay-periods/703');
+    await expect(banner.getByRole('link', { name: /clear the hold/ })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (process.env.EVIDENCE_DIR) await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/held-pay-run-${viewport.width}.png`, animations: 'disabled' });
+  }
+});
+
+test('a paused pay run hides the printer and numbering controls, and focus starts inside the dialog', async ({ page }): Promise<void> => {
+  const hold = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, {
+    ...queueResponse,
+    items: [
+      { ...queueResponse.items[0], eligible: false, disabled_reason: hold },
+      { ...queueResponse.items[0], key: 'payroll_item:902', source_id: 902, check_number: '1002', payee: 'Sample Worker', amount: 250, eligible: false, disabled_reason: hold },
+    ],
+    meta: { ...queueResponse.meta, total: 2, eligible: 0, unprinted: 2, printer_profile: null },
+  }));
+  await mountHarness(page);
+  const workspace = page.getByRole('dialog', { name: 'Print checks' });
+  await expect(workspace.getByRole('alert', { name: /Printing is paused/ })).toBeVisible();
+  // Keyboard focus is inside the dialog, never left on the page behind it.
+  await expect.poll(() => workspace.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const printer = workspace.getByRole('region', { name: 'Printer' });
+    await expect(printer).toContainText('Printing is paused, so there is no printer to choose yet. Choose one after the hold is cleared.');
+    await expect(workspace.getByText('No printer chosen yet')).toHaveCount(0);
+    await expect(workspace.getByText(/Choose a printer before you save the package/)).toHaveCount(0);
+    await expect(workspace.getByRole('combobox', { name: 'Printer profile' })).toHaveCount(0);
+    await expect(workspace.getByText('Number checks starting from')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (process.env.EVIDENCE_DIR) {
+      await printer.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/paused-print-dialog-${viewport.width}.png`, animations: 'disabled' });
+    }
+  }
+});
+
+test('Check printing setup names the pay run tab at every size, and says a too-low number before asking', async ({ page }): Promise<void> => {
+  await page.route('**/api/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
+      id: 1, role: 'admin', name: 'Demo Admin', company_id: 1, organization_id: 1, assigned_company_ids: [1],
+      capabilities: ['use_printer_profiles', 'manage_printer_profile_library', 'manage_client_check_settings'],
+    } } });
+    if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [{ id: 1, name: 'Sample Client Co', active: true, client_capabilities: ['manage_client_check_settings'] }], can_switch_company: false, current_company_id: 1 } });
+    if (path.endsWith('/check_settings')) return route.fulfill({ json: { check_settings: {
+      check_stock_type: 'bottom_check', check_offset_x: 0, check_offset_y: 0, bank_name: 'Sample Bank', bank_address: '', check_layout_config: {},
+      check_memo_template: '', auto_create_fit_check: false, require_distinct_check_print_confirmer: false, next_check_number: 1044,
+      active_printer_profile_id: 8, active_printer_profile_name: printerProfile.name, active_printer_profile_lock_version: 3,
+      next_check_number_source: { highest_used_check_number: '1041', highest_blocked_check_number: '1043', highest_used_description: null, highest_used_link: null, last_change: null },
+    } } });
+    if (path.endsWith('/check_layout')) return route.fulfill({ json: { check_layout: null } });
+    if (path.endsWith('/printer_profiles')) return route.fulfill({ json: { printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 } });
+    return route.fulfill({ json: {} });
+  });
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/check-settings');
+    const howItWorks = page.locator('#how-check-printing-works');
+    await expect(howItWorks).toContainText('Open the pay run and go to its Checks & payments tab (Checks on a phone).');
+    await expect(howItWorks).toContainText("choose Record Issued for it on the pay run's Checks & payments tab (Checks on a phone).");
+    await expect(page.locator('main')).not.toContainText(/Checks tab|Checks section/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (process.env.EVIDENCE_DIR) {
+      await howItWorks.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/check-setup-tab-name-${viewport.width}.png`, animations: 'disabled' });
+    }
+
+    // A number at or below a used or retired one is refused before any confirmation.
+    const card = page.locator('#check-numbers');
+    await card.getByLabel('Next Check Number').fill('1043');
+    await card.getByRole('button', { name: 'Update Next Number' }).click();
+    await expect(card.getByRole('alert')).toHaveText('Next check number must be higher than the highest issued, used, or retired check number (1043). Enter 1044 or higher.');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    if (process.env.EVIDENCE_DIR) {
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/check-number-too-low-${viewport.width}.png`, animations: 'disabled' });
+    }
   }
 });
 
@@ -508,12 +614,12 @@ test('Check printing setup sets the next check number back down, on desktop and 
     if (path.endsWith('/printer_profiles')) return route.fulfill({ json: { printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 } });
     return route.fulfill({ json: {} });
   });
-  const questions: string[] = [];
-  page.on('dialog', (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
+  // The change is confirmed in the app's own dialog, never a browser one.
+  const browserDialogs: string[] = [];
+  page.on('dialog', (dialog) => { browserDialogs.push(dialog.message()); void dialog.dismiss(); });
 
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
     nextNumber = 5005;
-    questions.length = 0;
     await page.setViewportSize(viewport);
     await page.goto('/check-settings');
     const card = page.locator('#check-numbers');
@@ -525,16 +631,20 @@ test('Check printing setup sets the next check number back down, on desktop and 
     await card.getByRole('button', { name: 'Update Next Number' }).click();
     await expect(card.getByRole('alert')).toHaveText('Use a whole number for the next check number, like 1041, with no decimals.');
     await expect(field).toHaveValue('1041.5');
-    expect(questions).toHaveLength(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
 
     await field.fill('1041');
     await card.getByRole('button', { name: 'Update Next Number' }).click();
+    const confirm = page.getByRole('dialog', { name: 'Change the next check number?' });
+    await expect(confirm).toContainText('Set the next check number back down from 5005 to 1041? Future checks will start at 1041.');
+    await confirm.getByRole('button', { name: 'Set to 1041' }).click();
+    await expect(confirm).toHaveCount(0);
 
     await expect(card.getByRole('status')).toHaveText('Next check number changed from 5005 to 1041.');
-    expect(questions).toEqual(['Set the next check number back down from 5005 to 1041? Future checks will start at 1041.']);
     await expect(card.getByText('Current next number:')).toContainText('1041');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
+  expect(browserDialogs).toEqual([]);
   expect(requests).toEqual([
     { next_check_number: 1041, expected_next_check_number: 5005 },
     { next_check_number: 1041, expected_next_check_number: 5005 },

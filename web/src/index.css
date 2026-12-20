@@ -4,6 +4,8 @@
 /* The employee app (VITE_APP_SURFACE=employee) builds its own Tailwind root in employee/employee.css. */
 @source not "./employee";
 @source not "./EmployeeApp.tsx";
+/* Playwright specs never ship, so their class names must not reach the CSS (or make a test-only change a frontend input). */
+@source not "../e2e";
 @import "./theme.css";
 @import "./ios-date-inputs.css";
 

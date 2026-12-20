@@ -8,6 +8,7 @@ class StaffRolePolicy
   PRIVILEGED_ROLES = %w[super_admin org_admin].freeze
 
   CAPABILITY_ROLES = {
+    catch_up_checks: %w[super_admin org_admin admin],
     break_glass: %w[super_admin org_admin admin],
     override_client_approval: %w[super_admin org_admin admin],
     # Pay a time change found after approval or commit through one later
@@ -86,6 +87,7 @@ class StaffRolePolicy
   }.freeze
 
   CAPABILITY_ERRORS = {
+    catch_up_checks: "Firm admin access required",
     break_glass: "Admin access required",
     override_client_approval: "Admin access required",
     approve_late_time_correction: "Admin access required to approve a late-correction plan",
@@ -136,6 +138,7 @@ class StaffRolePolicy
     "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
     "api/v1/admin/external_workforce_conversions" => :manage_external_workforce_history,
     "api/v1/admin/external_workforce_cutoff_carries" => :manage_external_workforce_history,
+    "api/v1/admin/workforce_evidence" => :manage_external_workforce_history,
     "api/v1/admin/timekeeping_period_ownership_fences" => :manage_period_ownership_fence,
     "api/v1/admin/timekeeping_handoff_rehearsals" => :manage_period_ownership_fence,
     "api/v1/admin/overrides_report" => :manage_client_administration,
@@ -147,6 +150,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_hours_evidence" => :payroll_operations,
     "api/v1/admin/employee_w4_summaries" => :payroll_operations,
     "api/v1/admin/employee_withholding_letters" => :manage_client_configuration,
+    "api/v1/admin/employee_tin_match_results" => :manage_client_configuration,
     "api/v1/admin/employee_w4_paper_entries" => :payroll_operations,
     "api/v1/admin/employee_signed_form_uploads" => :payroll_operations,
     "api/v1/admin/w4_exempt_renewals" => :payroll_operations,
@@ -220,8 +224,13 @@ class StaffRolePolicy
     "api/v1/admin/year_end" => :payroll_operations,
     "api/v1/admin/year_end_box12_classifications" => :payroll_operations,
     "api/v1/admin/payroll_liability_center" => :payroll_operations,
+    "api/v1/admin/check_catch_ups" => :catch_up_checks,
     "api/v1/admin/remittance_recordings" => :payroll_operations,
     "api/v1/admin/check_register" => :payroll_operations,
+    # Picking a saved payee or template, prefilling and "Add new" payee follow
+    # payroll operations; managing them needs client check settings access.
+    "api/v1/admin/check_payees" => :payroll_operations,
+    "api/v1/admin/check_payment_templates" => :payroll_operations,
     "api/v1/admin/payroll_final_records" => :payroll_operations,
     "api/v1/admin/tax_configs" => :manage_organization,
     "api/v1/admin/annual_retirement_limits" => :payroll_operations,
@@ -451,6 +460,10 @@ class StaffRolePolicy
     # The 1099 sign-off: the same access as the W-2 sign-off.
     "api/v1/admin/year_end#form_1099_mark_ready" => :manage_client_administration,
     "api/v1/admin/checks#reverse_paycheck" => :payroll_operations,
+    # p5.04: retiring a detached AIRE check needs whole-payroll void authority.
+    "api/v1/admin/detached_check_corrections#reissue" => :break_glass,
+    "api/v1/admin/detached_check_corrections#whole_payroll_void_proof" => :break_glass,
+    "api/v1/admin/detached_check_corrections#stop_payment_renewal" => :break_glass,
     "api/v1/admin/non_employee_checks#mark_paid" => :payroll_operations,
     "api/v1/admin/payroll_items#update_payment_method" => :payroll_operations,
     # Certified payroll removals (docs/certified-payroll/CALCULATION_DESIGN.md §1.4 steps 3 and 8).
@@ -469,6 +482,13 @@ class StaffRolePolicy
     "api/v1/admin/payroll_reminder_configs#test" => :manage_client_configuration,
     "api/v1/admin/checks#update_check_settings" => :manage_client_check_settings,
     "api/v1/admin/checks#update_next_check_number" => :manage_client_check_settings,
+    "api/v1/admin/check_payees#update" => :manage_client_check_settings,
+    "api/v1/admin/check_payees#deactivate" => :manage_client_check_settings,
+    "api/v1/admin/check_payees#reactivate" => :manage_client_check_settings,
+    "api/v1/admin/check_payment_templates#create" => :manage_client_check_settings,
+    "api/v1/admin/check_payment_templates#update" => :manage_client_check_settings,
+    "api/v1/admin/check_payment_templates#deactivate" => :manage_client_check_settings,
+    "api/v1/admin/check_payment_templates#reactivate" => :manage_client_check_settings,
     "api/v1/admin/printer_profiles#create" => :create_printer_profiles,
     "api/v1/admin/printer_profiles#clone" => :create_printer_profiles,
     "api/v1/admin/printer_profiles#apply" => :use_printer_profiles,

@@ -53,9 +53,11 @@ import {
   type Session,
   type StopReason,
   type WorkerNotice,
+  type WorkerState,
 } from './state';
 import { INPUT_LOCK_MS } from './tapGuard';
 import { deadlineFromServer, monotonicNow, serverNowMs, SLEEP_GAP_MS, useSleepGap } from './timers';
+import { activeShiftPaidSeconds } from './view';
 
 export const HEARTBEAT_MS = 5 * 60_000;
 export const HEARTBEAT_RETRY_MS = 10_000;
@@ -281,6 +283,67 @@ export function breakTypesFor(worker: KioskWorker, companyTypes: KioskBreakType[
   return worker.break_types ?? companyTypes;
 }
 
+/** The notice for a switch the server refused, or one we couldn't confirm (AP-2). */
+export function switchNotice(code: string | null, network: boolean): WorkerNotice {
+  if (network) return { tone: 'info', titleKey: 'notice.switchUnconfirmed.t', bodyKey: 'notice.switchUnconfirmed.b' };
+  switch (code) {
+    case 'segment_too_short':
+      return { tone: 'info', titleKey: 'switch.wait.t', bodyKey: 'switch.wait.b' };
+    case 'same_work_category':
+      return { tone: 'info', titleKey: 'notice.switchSame.t' };
+    case 'on_break':
+    case 'not_clocked_in':
+    case 'shift_mismatch':
+      return { tone: 'err', titleKey: 'notice.switchShiftChanged.t', bodyKey: 'notice.switchShiftChanged.b' };
+    case 'work_switch_unavailable':
+      return { tone: 'err', titleKey: 'notice.switchOff.t', bodyKey: 'notice.switchOff.b' };
+    case 'invalid_work_category':
+    case 'work_category_not_assigned':
+    case 'work_category_archived':
+    case 'no_active_assignment':
+      return { tone: 'err', titleKey: 'notice.switchCategory.t', bodyKey: 'notice.switchCategory.b' };
+    case 'too_many_switches':
+      return { tone: 'err', titleKey: 'notice.switchTooMany.t', bodyKey: 'notice.switchTooMany.b' };
+    default:
+      return { tone: 'err', titleKey: 'notice.switchFailed.t', bodyKey: 'notice.generic.b' };
+  }
+}
+
+/** The answer to a refused or unconfirmed "I stopped earlier" (AP-2b), in the screen's notice slot. */
+export function stoppedEarlierNotice(code: string | null, network: boolean): WorkerNotice {
+  if (network) return { tone: 'info', titleKey: 'early.err.offline.t', bodyKey: 'early.err.offline.b' };
+  switch (code) {
+    case 'invalid_clock_out_time':
+    case 'invalid_break_time':
+    case 'future_recovery_time':
+    case 'overlapping_break':
+      return { tone: 'err', titleKey: 'early.err.time.t', bodyKey: 'early.err.time.b' };
+    case 'overlapping_shift':
+      return { tone: 'err', titleKey: 'early.err.overlap.t', bodyKey: 'early.err.overlap.b' };
+    case 'period_locked':
+      return { tone: 'err', titleKey: 'early.err.locked.t', bodyKey: 'early.err.locked.b' };
+    case 'meal_relief_required':
+      return { tone: 'info', titleKey: 'early.err.meal.t', bodyKey: 'early.err.meal.b' };
+    case 'not_clocked_in':
+    case 'shift_mismatch':
+    case 'shift_already_completed':
+    case 'active_break_end_required':
+    case 'break_mismatch':
+    case 'no_active_break':
+    case 'inconsistent_active_break':
+      return { tone: 'err', titleKey: 'early.err.changed.t', bodyKey: 'early.err.changed.b' };
+    default:
+      return { tone: 'err', titleKey: 'early.err.failed.t', bodyKey: 'notice.generic.b' };
+  }
+}
+
+/** What "I stopped earlier" sends (AP-2b): exact ISO times the worker picked. */
+export interface StoppedEarlierInput {
+  stopAt: string;
+  breakEndAt?: string | null;
+  fullyRelieved?: boolean;
+}
+
 export interface KioskController {
   model: KioskModel;
   deviceToken: string | null;
@@ -316,6 +379,16 @@ export interface KioskController {
   requestPayStub: () => void;
   /** True while that request is on the wire. */
   payStubBusy: boolean;
+  /** Switch work mid-shift (AP-2): open the category screen, then save the chosen one. */
+  openSwitchWork: () => void;
+  switchWork: (categoryId: string, categoryName: string) => void;
+  /** True while a switch is on the wire. */
+  switchBusy: boolean;
+  /** "I stopped earlier" (AP-2b): open the time picker, then save the stated times. */
+  openStoppedEarlier: () => void;
+  saveStoppedEarlier: (input: StoppedEarlierInput) => void;
+  /** True while that save is on the wire. */
+  stoppedEarlierBusy: boolean;
   /** Countdown (4.10). */
   cancelCountdown: () => void;
   commitNow: () => void;
@@ -371,7 +444,7 @@ export function useKioskController({
     setModel(next);
   }, []);
 
-  const stop = useCallback((reason: StopReason, extra: { until?: string | null; requiresManager?: boolean } = {}) => {
+  const stop = useCallback((reason: StopReason, extra: { until?: string | null; requiresManager?: boolean; managerLock?: boolean } = {}) => {
     epochRef.current += 1;
     const session = sessionOf(modelRef.current.state);
     if (session) queue.endSession(session.token);
@@ -670,31 +743,41 @@ export function useKioskController({
   const serverNow = useCallback(() => serverNowMs(modelRef.current.config.serverClock), []);
 
   // ----- Exits (4.14) -----
+  // The session token whose "I stopped earlier" save may have reached the server (a dropped
+  // connection): its exits say "We don't know if your clock-out was saved", never "Nothing was changed".
+  const stoppedEarlierUncertainRef = useRef<string | null>(null);
+  /** The idle message after a saved switch or earlier stop (none), an uncertain earlier stop, or else `fallback`. */
+  const exitMessage = useCallback((s: WorkerState, fallback: IdleMessage): IdleMessage | null => {
+    if (s.switched || s.stoppedEarly) return null;
+    if (stoppedEarlierUncertainRef.current === s.session.token) return { kind: 'unconfirmed', action: 'clock_out' };
+    return fallback;
+  }, []);
+
   const exit = useCallback(() => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
+    // A saved work switch (AP-2) or earlier stop (AP-2b) did change something: clear like Done after a saved punch.
     // Exit on the meal question: the break did NOT end. Everywhere else: nothing was changed.
-    const message: IdleMessage = s.view === 'mealQuestion'
+    clearToIdle(exitMessage(s, s.view === 'mealQuestion'
       ? { kind: 'breakNotEnded' }
-      : { kind: 'done', still: stillKeyFor(s.session.data.worker) };
-    clearToIdle(message, true);
-  }, [clearToIdle]);
+      : { kind: 'done', still: stillKeyFor(s.session.data.worker) }), true);
+  }, [clearToIdle, exitMessage]);
 
   const notMe = useCallback(() => {
-    const kind = modelRef.current.state.kind;
-    if (kind !== 'worker') return;
-    clearToIdle({ kind: 'notMe' }, true);
-  }, [clearToIdle]);
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker') return;
+    // After a saved work switch (AP-2) or earlier stop (AP-2b), "Nothing was saved" would be untrue.
+    clearToIdle(exitMessage(s, { kind: 'notMe' }), true);
+  }, [clearToIdle, exitMessage]);
 
   /** The session timed out (Still here ran out, or the server session lapsed). */
   const timeOut = useCallback((endServer: boolean) => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
-    const message: IdleMessage = viewOf(s) === 'mealQuestion'
+    clearToIdle(exitMessage(s, viewOf(s) === 'mealQuestion'
       ? { kind: 'breakNotEnded' }
-      : { kind: 'privacy', still: stillKeyFor(s.session.data.worker) };
-    clearToIdle(message, endServer);
-  }, [clearToIdle]);
+      : { kind: 'privacy', still: stillKeyFor(s.session.data.worker) }), endServer);
+  }, [clearToIdle, exitMessage]);
 
   /** Leaving the "we don't know" card: the tablet keeps trying, unattended, on the grant (4.15). */
   const leaveFailed = useCallback((endServer: boolean) => {
@@ -783,6 +866,130 @@ export function useKioskController({
       .finally(() => {
         payStubInFlightRef.current = false;
         setPayStubBusy(false);
+      });
+  }, [handleDeviceError, send, timeOut]);
+
+  // ----- Switch work (AP-2) -----
+  // Like the pay stub request: no countdown and no delivery queue. The switch saves
+  // at once, and the session stays open so the confirmation can show; Done ends it.
+  // A dropped connection keeps the action key, so trying the same job again replays
+  // the saved switch rather than adding a second one.
+  const [switchBusy, setSwitchBusy] = useState(false);
+  const switchInFlightRef = useRef(false);
+  const switchKeyRef = useRef<{ categoryId: string; key: string } | null>(null);
+  const openSwitchWork = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker' || s.view !== 'actions' || !s.session.data.worker.work_switch) return;
+    switchKeyRef.current = null;
+    send({ type: 'SHOW_VIEW', view: 'switchWork' });
+  }, [send]);
+  const switchWork = useCallback((categoryId: string, categoryName: string) => {
+    const token = tokenRef.current;
+    const s = modelRef.current.state;
+    const shiftId = s.kind === 'worker' ? s.session.data.worker.active_shift?.id : null;
+    if (!token || s.kind !== 'worker' || s.view !== 'switchWork' || s.switched || !shiftId || switchInFlightRef.current) return;
+    const epoch = epochRef.current;
+    const kept = switchKeyRef.current;
+    const actionKey = kept && kept.categoryId === categoryId ? kept.key : generateKioskActionKey('kiosk-switch');
+    switchKeyRef.current = { categoryId, key: actionKey };
+    switchInFlightRef.current = true;
+    setSwitchBusy(true);
+    kioskApi.switchWorkCategory(token, s.session.token, { actionKey, shiftId, workCategoryId: categoryId })
+      .then((res) => {
+        if (epochRef.current !== epoch) return;
+        switchKeyRef.current = null;
+        send({
+          type: 'SWITCH_WORK_OK',
+          token: s.session.token,
+          switched: { name: res.switch.to_work_category_name || categoryName, at: res.switch.switched_at },
+          workSwitch: res.work_switch,
+        });
+      })
+      .catch((err: unknown) => {
+        if (epochRef.current !== epoch || handleDeviceError(err)) return;
+        const code = err instanceof KioskApiError ? err.code : null;
+        if (code && isSessionInvalidCode(code)) {
+          timeOut(false);
+          return;
+        }
+        // Only a dropped connection keeps the key: the switch may have saved.
+        if (!(err instanceof KioskNetworkError)) switchKeyRef.current = null;
+        send({ type: 'NOTICE', notice: switchNotice(code, err instanceof KioskNetworkError) });
+      })
+      .finally(() => {
+        switchInFlightRef.current = false;
+        setSwitchBusy(false);
+      });
+  }, [handleDeviceError, send, timeOut]);
+
+  // ----- I stopped earlier (AP-2b) -----
+  // Like Switch work: no countdown and no delivery queue, because the worker picks
+  // and confirms the times on their own screen. A dropped connection keeps the action
+  // key for the same times, so Save again replays the saved answer instead of a second save.
+  const [stoppedEarlierBusy, setStoppedEarlierBusy] = useState(false);
+  const stoppedEarlierInFlightRef = useRef(false);
+  const stoppedEarlierKeyRef = useRef<{ body: string; key: string } | null>(null);
+  const openStoppedEarlier = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker' || s.stillHere) return;
+    if (s.view !== 'actions' && s.view !== 'shortCheck' && s.view !== 'shiftCheck') return;
+    if (s.session.data.worker.status === 'clocked_out' || !s.session.data.worker.active_shift) return;
+    stoppedEarlierKeyRef.current = null;
+    send({ type: 'SHOW_VIEW', view: 'stoppedEarlier' });
+  }, [send]);
+  const saveStoppedEarlier = useCallback((input: StoppedEarlierInput) => {
+    const token = tokenRef.current;
+    const s = modelRef.current.state;
+    if (!token || s.kind !== 'worker' || s.view !== 'stoppedEarlier' || s.stoppedEarly || stoppedEarlierInFlightRef.current) return;
+    const worker = s.session.data.worker;
+    const shiftId = worker.active_shift?.id;
+    if (!shiftId) return;
+    const breakId = worker.status === 'on_break' ? worker.active_break?.id ?? null : null;
+    const body = JSON.stringify([shiftId, input.stopAt, breakId, input.breakEndAt ?? null, input.fullyRelieved ?? null]);
+    const kept = stoppedEarlierKeyRef.current;
+    const actionKey = kept && kept.body === body ? kept.key : generateKioskActionKey('kiosk-stopped-earlier');
+    stoppedEarlierKeyRef.current = { body, key: actionKey };
+    const epoch = epochRef.current;
+    stoppedEarlierInFlightRef.current = true;
+    setStoppedEarlierBusy(true);
+    kioskApi.stoppedEarlier(token, s.session.token, {
+      actionKey,
+      shiftId,
+      clockedOutAt: input.stopAt,
+      breakId,
+      breakEndedAt: breakId ? input.breakEndAt ?? null : null,
+      fullyRelieved: breakId ? input.fullyRelieved : undefined,
+    })
+      .then((res) => {
+        if (epochRef.current !== epoch) return;
+        stoppedEarlierKeyRef.current = null;
+        stoppedEarlierUncertainRef.current = null;
+        send({
+          type: 'STOPPED_EARLIER_OK',
+          token: s.session.token,
+          saved: {
+            stoppedAt: res.stopped_earlier?.clocked_out_at ?? res.shift.clocked_out_at ?? input.stopAt,
+            breakEndedAt: res.stopped_earlier?.break_ended_at ?? null,
+          },
+        });
+      })
+      .catch((err: unknown) => {
+        if (epochRef.current !== epoch || handleDeviceError(err)) return;
+        const code = err instanceof KioskApiError ? err.code : null;
+        if (code && isSessionInvalidCode(code)) {
+          timeOut(false);
+          return;
+        }
+        // Only a dropped connection keeps the key: the stop may have saved. Until a save succeeds,
+        // leaving says "We don't know", not "Nothing was changed"; a later refusal doesn't settle it,
+        // since the dropped save may be why a changed time is refused.
+        if (err instanceof KioskNetworkError) stoppedEarlierUncertainRef.current = s.session.token;
+        else stoppedEarlierKeyRef.current = null;
+        send({ type: 'NOTICE', notice: stoppedEarlierNotice(code, err instanceof KioskNetworkError) });
+      })
+      .finally(() => {
+        stoppedEarlierInFlightRef.current = false;
+        setStoppedEarlierBusy(false);
       });
   }, [handleDeviceError, send, timeOut]);
 
@@ -902,9 +1109,10 @@ export function useKioskController({
   const clockOut = useCallback(() => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'working') return;
-    // A shift under 1 hour gets its own step before saving (4.21); the server's clock-in time decides.
+    // A shift under 1 paid hour gets its own step before saving (4.21); the server's times decide.
+    // Only from `working`: clocking out from a break goes through endBreak and its meal question.
     const inMs = isoMs(w.worker.active_shift?.clocked_in_at);
-    if (!w.s.shiftCheck && inMs !== null && w.serverMs !== null && w.serverMs - inMs < SHORT_SHIFT_MS) {
+    if (!w.s.shiftCheck && inMs !== null && w.serverMs !== null && activeShiftPaidSeconds(w.worker, w.serverMs) * 1000 < SHORT_SHIFT_MS) {
       send({ type: 'SHOW_VIEW', view: 'shortCheck' });
       return;
     }
@@ -1261,11 +1469,12 @@ export function useKioskController({
       return;
     }
     if (s.kind !== 'worker') return;
+    // After a saved work switch or earlier stop, something was changed: say nothing on idle.
     // OK at the time limit, or Exit: nothing was changed.
-    clearToIdle(s.view === 'mealQuestion' && !s.stillHere?.limit
+    clearToIdle(exitMessage(s, s.view === 'mealQuestion' && !s.stillHere?.limit
       ? { kind: 'breakNotEnded' }
-      : { kind: 'done', still: stillKeyFor(s.session.data.worker) }, true);
-  }, [clearToIdle, leaveFailed]);
+      : { kind: 'done', still: stillKeyFor(s.session.data.worker) }), true);
+  }, [clearToIdle, exitMessage, leaveFailed]);
 
   // Any touch on a worker screen is activity; with under 60 s left it also extends in the background (7.1).
   // On the success screen a touch restarts the 15 s, but not during its first second (4.12, R3-N3).
@@ -1428,6 +1637,12 @@ export function useKioskController({
     page,
     requestPayStub,
     payStubBusy,
+    openSwitchWork,
+    switchWork,
+    switchBusy,
+    openStoppedEarlier,
+    saveStoppedEarlier,
+    stoppedEarlierBusy,
     cancelCountdown,
     commitNow,
     retryNow,

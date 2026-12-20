@@ -296,7 +296,7 @@ RSpec.describe PayrollSourceFreshness do
   end
 
   describe "evidence coverage" do
-    it "invalidates a weighted mixed-rate run for time on the trailing days of its last workweek" do
+    it "leaves a weighted mixed-rate worker's trailing days out while they have no overtime by the period end" do
       employee
       TenantScope.with_company(company.id) do
         create(:employee_work_profile, employee: employee, company: company, confirmed_by: admin,
@@ -305,14 +305,57 @@ RSpec.describe PayrollSourceFreshness do
       period = period_with_native_time!
       approve!(period)
       seal = PayrollSourceSeal.find_by!(pay_period_id: period.id)
-      expect(seal.material_ended_on).to eq(Date.new(2026, 11, 21))
+      expect(seal.material_ended_on).to eq(PayrollSourceFreshnessFixture::PERIOD_END)
 
       # Thursday Nov 19 is after the period end but inside its last workweek.
       native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 11, 19))
 
-      expect { commit!(period) }.to raise_error(PayPeriodLifecycleService::CommitConflict) { |error|
-        expect(error.code).to eq("payroll_source_changed")
-      }
+      expect { commit!(period) }.not_to raise_error
+    end
+
+    it "records the version 2 evidence for older seals, and still compares a version 2 seal with everyone's trailing days" do
+      employee
+      TenantScope.with_company(company.id) do
+        create(:employee_work_profile, employee: employee, company: company, confirmed_by: admin,
+          mixed_rate_pay_basis: "weighted_average_778_115")
+      end
+      other = native_employee!(company, first_name: "Noa", last_name: "Hourly")
+      other_subject = clock_subject!(company, other)
+      native_shift!(company: company, subject: other_subject, activation: activation, work_date: Date.new(2026, 11, 19))
+      period = period_with_native_time!
+      approve!(period)
+
+      TenantScope.with_company(company.id) do
+        service = described_class.new(period.reload)
+        current = service.evidence
+        expect(current.material_ended_on).to eq(PayrollSourceFreshnessFixture::PERIOD_END)
+        expect(current.entries.map { |row| row["employee_id"] }.compact.uniq).to eq([ employee.id ])
+        # Version 2 ran every worker's evidence to the span end for a weighted profile.
+        version_2 = current.as_of(2)
+        expect(version_2.material_ended_on).to eq(Date.new(2026, 11, 21))
+        expect(version_2.entries.map { |row| row["employee_id"] }.compact.uniq).to contain_exactly(employee.id, other.id)
+        expect(version_2.source_watermark_at).to be >= current.source_watermark_at
+
+        seal = PayrollSourceSeal.find_by!(pay_period_id: period.id)
+        expect(seal.evidence).to include("version" => 3, "version_2_source_digest" => version_2.source_digest)
+        expect(described_class.source_digest_as_of(seal, 2)).to eq(version_2.source_digest)
+        expect(described_class.source_digest_as_of(seal, 1)).to eq(current.as_of(1).source_digest)
+
+        # A seal as the code before evidence version 3 wrote it.
+        legacy = PayrollSourceSeal.create!(company_id: company.id, pay_period_id: period.id, stage: "staff_approval",
+          payable_revision_digest: version_2.payable_revision_digest, source_digest: version_2.source_digest,
+          native_manifest_digest: version_2.native_manifest_digest, source_watermark_at: version_2.source_watermark_at,
+          spanning_started_on: version_2.spanning_started_on, spanning_ended_on: version_2.spanning_ended_on,
+          material_ended_on: version_2.material_ended_on, sealed_by: admin, sealed_at: Time.current,
+          evidence: { "version" => 2, "entries" => version_2.entries })
+        expect(service.send(:verify_against!, legacy, stage: "staff_approval", allow_disposition: false)).to eq(legacy)
+
+        # The other worker's next-period time changes only what version 2 counted.
+        native_shift!(company: company, subject: other_subject, activation: activation, work_date: Date.new(2026, 11, 20))
+        expect(service.send(:verify_against!, seal, stage: "staff_approval", allow_disposition: false)).to eq(seal)
+        expect { service.send(:verify_against!, legacy, stage: "staff_approval", allow_disposition: false) }
+          .to raise_error(PayrollSourceFreshness::StaleError)
+      end
     end
 
     it "counts a worker with no pay at approval who then records a shift on a regular run" do

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { isReverificationCancelledError } from '@clerk/react/errors';
 import { Link, useLocation } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -7,8 +8,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Textarea } from '@/components/ui/textarea';
 import { employeeAppRolloutPath, employeeAppStatusPath, employeeEditPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import {
-  employeeAppOff, employeeAppRolloutApi, formatEmployeeAppDate, inviteEmailMessages,
+  employeeAppOff, employeeAppRolloutApi, formatEmployeeAppDate, inviteEmailMessages, sendReplacePhoneLogin,
   type EmployeeAppAccess, type EmployeeAppOperation, type EmployeeAppStatus, type InviteDelivery, type PrintedInvite,
 } from '@/services/employee-app-rollout-api';
 import { accountTone } from '@/services/employee-app-status-api';
@@ -31,6 +34,10 @@ const operations: Record<EmployeeAppOperation, { label: string; description: str
     description: 'They lose the employee app right away, including their pay stubs and tax forms there, and any invite still open stops working. Their pay isn’t affected.',
   },
   reset_sign_up: { label: 'Reset sign-up', description: 'Clear the unfinished sign-up and issue a new invitation. The employee will need to start again.' },
+  replace_phone_login: {
+    label: 'Replace phone login',
+    description: 'For an employee with a new phone number. Ends their current phone login and creates a printed code so they can sign up again with the new number. Check who they are in person first: a call or text to the old number proves nothing.',
+  },
 };
 
 export function EmployeeAppPanel({ companyId, companyName, employeeId, audience, canEditContact = true, onEditContact }: {
@@ -53,6 +60,16 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   const location = useLocation();
   const viewOnly = useClientViewOnly() && audience === 'client';
   const getAccess = useCallback(() => employeeAppRolloutApi(companyId, audience).employee(employeeId), [companyId, audience, employeeId]);
+  // Replacing a phone login asks for the staff member's own second factor first (the API's step-up).
+  const sendReplace = useOptionalStepUpRequest(sendReplacePhoneLogin, { notifyMfaRequired: false });
+  const replacePhoneLogin = useCallback(async (payload: Parameters<Change>[2]): Promise<ChangeResponse> => {
+    const response = await sendReplace(companyId, employeeId, {
+      access_id: payload.access_id, reason: payload.reason ?? '', identity_check_method: 'in_person',
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) throw new ApiError(stepUpErrorMessage(body, 'Could not replace the phone login. Try again.'), response.status, undefined, body);
+    return body as ChangeResponse;
+  }, [companyId, employeeId, sendReplace]);
 
   useEffect(() => {
     const generation = ++accessReadGeneration.current;
@@ -75,6 +92,10 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   const canRevoke = !viewOnly && (access?.can_revoke ?? access?.staff_actions) === true;
   if (canUnlock && access?.status === 'locked' && !access.reset_pending) actions.push('unlock');
   if (canInvite && access.staff_actions && open) actions.push('reset_sign_up');
+  if (audience === 'admin' && !viewOnly && canInvite && access.can_replace_phone_login === true && access.status === 'active'
+    && access.sign_in_method === 'phone') {
+    actions.push('replace_phone_login');
+  }
   if (canRevoke && (open || access?.status === 'active' || access?.status === 'former')) actions.push('revoke');
   // Resetting a sign-up and printed codes stay with Cornerstone.
   const askCornerstone = access && audience === 'client' && access.enabled && !viewOnly && access.can_manage_invites && !access.staff_actions;
@@ -114,6 +135,11 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
                   : null}
               </p>
             )}
+            {access.status === 'active' && access.sign_in_method === 'phone' && (
+              <p className="text-sm text-neutral-700">
+                Signs in with phone{access.sign_in_phone_last4 ? ` ending ${access.sign_in_phone_last4}` : ''}
+              </p>
+            )}
             {!access.enabled && <p className="text-sm text-neutral-700">{employeeAppOff}</p>}
             {access.status === 'former' && access.former_access_until && <p className="text-sm">Former employee access through {formatEmployeeAppDate(access.former_access_until)}.</p>}
             {open && access.invite_expires_at && !access.reset_pending && (
@@ -151,7 +177,9 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
               access={access}
               operation={operation}
               onClose={() => setOperation(null)}
-              submit={(payload) => employeeAppRolloutApi(companyId, audience).change(employeeId, operation, payload)}
+              submit={(payload) => operation === 'replace_phone_login'
+                ? replacePhoneLogin(payload)
+                : employeeAppRolloutApi(companyId, audience).change(employeeId, operation, payload)}
               refresh={() => setLoadAttempt((attempt) => attempt + 1)}
               onSuccess={(result) => {
                 accessReadGeneration.current += 1;
@@ -193,8 +221,10 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const [alreadyRegistered, setAlreadyRegistered] = useState(false);
+  const [checkedInPerson, setCheckedInPerson] = useState(false);
+  const replacesPhone = operation === 'replace_phone_login';
   const sendsInvite = operation === 'invite' || operation === 'resend' || operation === 'reset_sign_up';
-  const needsReason = operation === 'revoke' || operation === 'reset_sign_up';
+  const needsReason = operation === 'revoke' || operation === 'reset_sign_up' || replacesPhone;
   const { label } = operations[operation];
   const description = operation !== 'revoke' ? operations[operation].description : `${operations.revoke.description} ${
     access.status === 'former'
@@ -211,8 +241,14 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
         access_id: access.access_id, delivery: sendsInvite ? delivery : undefined,
         reason: needsReason ? reason.trim() : undefined,
         confirm_same_person_email: sendsInvite && delivery === 'email' && confirmEmail,
+        identity_check_method: replacesPhone && checkedInPerson ? 'in_person' : undefined,
       }));
     } catch (caught) {
+      // Closing the "confirm it's you" prompt changes nothing.
+      if (isReverificationCancelledError(caught)) {
+        setProblem('Sign-in check cancelled. Nothing was changed.');
+        return;
+      }
       setProblem(caught instanceof Error ? caught.message : 'Could not complete this action. Try again.');
       setAlreadyRegistered(caught instanceof ApiError && (caught.data as { code?: string } | undefined)?.code === 'sign_up_accepted');
       refresh();
@@ -253,13 +289,19 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
               <Textarea id={reasonId} required maxLength={500} className="text-base" value={reason} onChange={(event) => setReason(event.target.value)} disabled={busy} />
             </div>
           )}
+          {replacesPhone && (
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="accent-primary-700" checked={checkedInPerson} disabled={busy} onChange={(event) => setCheckedInPerson(event.target.checked)} />
+              I checked who this employee is in person.
+            </label>
+          )}
           {problem && <p role={alreadyRegistered ? 'status' : 'alert'} className={alreadyRegistered ? 'rounded-lg bg-blue-50 p-3 text-sm text-blue-950' : 'text-sm text-danger-700'}>{problem}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{alreadyRegistered ? 'Done' : 'Cancel'}</Button>
             {!alreadyRegistered && (
               <Button type="submit" variant={operation === 'revoke' ? 'danger' : 'primary'} loading={busy}
-                disabled={(needsReason && !reason.trim()) || (sendsInvite && delivery === 'email' && !access.email)}>
-                {sendsInvite && delivery === 'code' ? (operation === 'reset_sign_up' ? 'Reset and create code' : 'Create code') : label}
+                disabled={(needsReason && !reason.trim()) || (sendsInvite && delivery === 'email' && !access.email) || (replacesPhone && !checkedInPerson)}>
+                {replacesPhone ? 'Replace and create code' : sendsInvite && delivery === 'code' ? (operation === 'reset_sign_up' ? 'Reset and create code' : 'Create code') : label}
               </Button>
             )}
           </DialogFooter>

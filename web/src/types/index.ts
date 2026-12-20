@@ -602,6 +602,9 @@ export interface PayrollAdjustment {
 }
 
 export interface Employee {
+  /** Pre-engagement contractor waiting on a W-9 (onboarding slice 2); sent only while true. */
+  w9_intake_pending?: boolean;
+  w9_intake_closed_at?: string | null;
   readiness_gate_enforced?: boolean;
   readiness?: import('@/services/clientEmployeeLifecycle').EmployeeReadiness;
   lifecycle_edit_context?: import('@/services/clientEmployeeLifecycle').LifecycleEditContext | null;
@@ -753,8 +756,8 @@ export interface EmployeeDeliveryConsentsSummary {
   feature_enabled: boolean;
   paper_delivery_continues: boolean;
   items: EmployeeDeliveryConsentItem[];
-  /** How the company's active employees answered, per kind. */
-  company_counts?: Partial<Record<EmployeeDeliveryConsentItem['kind'], EmployeeDeliveryAnswerCounts>>;
+  /** How the company's active employees answered, per kind; null while the feature is off. */
+  company_counts?: Partial<Record<EmployeeDeliveryConsentItem['kind'], EmployeeDeliveryAnswerCounts>> | null;
 }
 
 export type EmployeeW4ElectionSource =
@@ -2789,6 +2792,8 @@ export interface CheckPrintQueueItem {
   prepared_at: string | null;
   eligible: boolean;
   disabled_reason: string | null;
+  /** A standalone check's saved version, sent back with a check-number save. */
+  version?: string;
 }
 
 export interface CheckPrintQueueResponse {
@@ -2888,6 +2893,26 @@ export interface CheckSettings {
   active_printer_profile_id: number | null;
   active_printer_profile_name: string | null;
   active_printer_profile_lock_version: number | null;
+  /** Where the next check number came from: the highest number in use and the last recorded change. */
+  next_check_number_source?: NextCheckNumberSource;
+}
+
+export interface NextCheckNumberSource {
+  highest_used_check_number: string | null;
+  /** The number the next check number must stay above: issued, used or retired (voided, reissued, replaced). */
+  highest_blocked_check_number?: string | null;
+  highest_used_description: string | null;
+  highest_used_link: { path: string; label: string } | null;
+  last_change: {
+    at: string;
+    /** Only for staff who may read audit history. */
+    by?: string | null;
+    before: number | null;
+    after: number | null;
+    how: 'set_in_check_printing_setup' | 'confirmed_while_saving_a_check';
+    /** Only for staff who may read audit history. */
+    reason?: string | null;
+  } | null;
 }
 
 /** Confirms that saving check numbers may move the next check number from expected to confirmed. */
@@ -2898,7 +2923,9 @@ export interface NextCheckNumberAdvanceConfirmation {
 }
 
 export type CheckRegisterSourceType = 'payroll_item' | 'non_employee_check';
-export type CheckPaymentStatus = 'unprepared' | 'prepared' | 'issued' | 'cleared' | 'replacement_required' | 'voided';
+export type CheckPaymentStatus = 'unprepared' | 'prepared' | 'issued' | 'cleared' | 'replacement_required' | 'voided'
+  // A paid catch-up check with no number: in the register, never reconcilable.
+  | 'not_reconcilable';
 
 export interface CheckReconciliationEvent {
   id: number;
@@ -2914,6 +2941,8 @@ export interface CheckReconciliationEvent {
 export interface CheckRegisterRow {
   source_type: CheckRegisterSourceType;
   source_id: number;
+  /** The payment's type for an other payment (GRT, vendor, ...); null for a paycheck. */
+  check_type?: NonEmployeeCheckType | null;
   pay_period_id: number | null;
   check_number: string;
   previous_check_numbers: string[];
@@ -2921,11 +2950,16 @@ export interface CheckRegisterRow {
   amount: string;
   register_date: string;
   status: CheckPaymentStatus;
-  reconciliation_status: 'reconciled' | 'outstanding' | 'action_required';
+  reconciliation_status: 'reconciled' | 'outstanding' | 'action_required' | 'not_reconcilable';
+  /** Planned until the check is issued; printed once printed but not yet issued. */
+  issue_state: 'planned' | 'printed' | 'issued';
+  issue_state_on: string | null;
   issued_on: string | null;
   issued_by: string | null;
   issuance_method: string | null;
   issuance_reference: string | null;
+  /** Recorded as paid through Catch up past payments, never printed here. */
+  issued_outside_app?: boolean;
   latest_reconciliation_event: CheckReconciliationEvent | null;
 }
 
@@ -2936,11 +2970,25 @@ export interface CheckRegister {
   summary: {
     count: number;
     amount: string;
+    /** Every check except voided ones: the total the page shows. */
+    active_amount?: string;
+    voided_count?: number;
     reconciled_count: number;
     outstanding_count: number;
     action_required_count: number;
     by_status: Record<CheckPaymentStatus, { count: number; amount: string }>;
   };
+  /** Present when a page was asked for: the summary still covers every matching row. */
+  pagination?: ListPagination;
+}
+
+/** One page of a server-paged list; total_count covers every match of its filters. */
+export interface ListPagination {
+  page: number;
+  per_page: number;
+  total_count: number;
+  total_pages: number;
+  next_page: number | null;
 }
 
 export interface CheckLayoutPageMetadata {
@@ -3309,6 +3357,14 @@ export interface NonEmployeeCheck {
   confirmation_number?: string | null;
   payment_method: OutgoingPaymentMethod;
   paid_at?: string | null;
+  // Recorded through the paper-check catch-up: previews as a HISTORICAL RECORD.
+  caught_up?: boolean;
+  // The active catch-up. Its confirmed_by says who confirmed the payment;
+  // paid_by is then the staff member who recorded it.
+  catch_up?: { id: number; confirmed_by: 'client' | 'staff' } | null;
+  // A catch-up recorded it, even one reversed since: the server keeps the
+  // payment for that history, so it can be voided but not deleted.
+  catch_up_history?: boolean;
   paid_by_id?: number | null;
   paid_by_name?: string | null;
   liability_payment?: boolean;
@@ -3321,11 +3377,42 @@ export interface NonEmployeeCheck {
   void_reason?: string;
   voided_at?: string;
   check_status: string;
+  /** The page's one status vocabulary, worked out on the server. */
+  list_status?: PaymentListStatus;
+  /** Recorded through the catch-up without a print record. */
+  issued_outside_app?: boolean;
+  /** The pay run this payment came from. */
+  pay_period?: { id: number; start_date: string; end_date: string; pay_date: string } | null;
+  /** Who marked it printed, where the audit log has it. */
+  printed_by_name?: string | null;
+  /** Who paid, only when recorded proof establishes it. */
+  payer?: { kind: string; label: string; name: string } | null;
   edit_count?: number;
   created_by_id?: number;
   created_by_name?: string | null;
   created_at: string;
   updated_at: string;
+  /** The saved version (updated_at to the microsecond) sent back with what the page reviewed. */
+  version: string;
+}
+
+/**
+ * What a page shows for a standalone check it acts on: the number and the
+ * saved version. Print, check PDFs, vouchers, Mark Printed, Confirm Paid and
+ * edits send it back, and the server refuses (409 check_changed) if either
+ * moved since. Kept here, not in components/checks/checkChanged.ts, so the
+ * API client doesn't pull a checks component into the employee app.
+ */
+export type ReviewedCheck = Pick<NonEmployeeCheck, 'id' | 'check_number' | 'version'>;
+
+export type PaymentListStatus =
+  | 'draft' | 'prepared' | 'printed' | 'paid' | 'cleared' | 'replacement_needed' | 'superseded' | 'voided';
+
+/** A payments list page: the count and total cover the whole filtered set. */
+export interface PaymentListSummary {
+  count: number;
+  active_count: number;
+  active_amount: number;
 }
 
 export type PayrollLiabilityObligationStatus =
@@ -3355,6 +3442,13 @@ export interface PayrollLiabilityCenterObligation {
   status: PayrollLiabilityObligationStatus;
   entry_ids: number[];
   categories: Array<{ category: string; amount: number; outstanding_amount?: number; unreserved_amount?: number }>;
+  /** Payments prepared or paid against it (not voided). */
+  payments?: Array<{
+    id: number; payable_to: string; check_number?: string | null; payment_method: OutgoingPaymentMethod;
+    payment_date?: string | null; paid_at?: string | null;
+    /** The Payments tab's status word for it. */
+    status: PaymentListStatus; amount: number;
+  }>;
 }
 
 export interface PayrollLiabilityCenterPayment {
@@ -3380,6 +3474,10 @@ export interface PayrollLiabilityCenterPayment {
 export interface PayrollLiabilityCenter {
   company_id: number;
   as_of: string;
+  /** False skips GET /admin/payroll_liability_center/estimates; true enables it and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
+  remittance_estimates_enabled?: boolean;
+  /** False skips GET /admin/remittance_recording; true enables it (or withdraw-only proof) and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
+  remittance_recording_enabled?: boolean;
   totals: {
     calculated_amount: number;
     prepared_amount: number;

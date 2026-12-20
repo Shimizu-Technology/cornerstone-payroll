@@ -17,7 +17,8 @@ module DemoCompany
 
     W9_CEREMONY_SKIPPED_REASON =
       "w9_ceremony_versions is global (no company_id), so no demo-only row was created. " \
-      "Demo companies use W9CeremonyVersion.ensure_draft! (2024-03-draft-1, status=draft) on demand; " \
+      "Demo companies use W9CeremonyVersion.ensure_draft! on demand: the approved wording once " \
+      "w9_ceremony:approve has recorded it, otherwise 2024-03-draft-1 (status=draft); " \
       "W9CeremonyVersion#usable_for_company? keeps draft wording blocked for all real companies."
 
     RESERVED_SWITCH_REASONS = {
@@ -32,7 +33,11 @@ module DemoCompany
       ModuleSwitch::REGISTER_IMPORT_KEY => "Register import stays off on Harbor Finch; DemoCompany::MultiYearHistory enables it on its own demo company.",
       ModuleSwitch::WEBSITE_PUBLISHING_KEY => "Company website publishing stays off by default until explicitly enabled for a website demo.",
       ModuleSwitch::CERTIFIED_PAYROLL_KEY => "Certified payroll is turned on per demo company for its demo script, not by demo setup.",
-      "timekeeping.cutoff_controls" => "Cutoff notices and approver reminders stay off until explicitly enabled for a test fixture company."
+      "timekeeping.cutoff_controls" => "Cutoff notices and approver reminders stay off until explicitly enabled for a test fixture company.",
+      ModuleSwitch::CLOCK_RULES_KEY => "Demo companies already have clock rules with Phone clock (Timekeeping::ClockRules.demo_gate?); " \
+        "the switch is for real companies.",
+      ModuleSwitch::FINAL_PAY_REHEARSAL_KEY => "Demo companies already have final pay rehearsals with Phone clock " \
+        "(Timekeeping::FinalPayRehearsal.demo_gate?); the switch is for real companies."
     }.freeze
 
     HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze
@@ -379,10 +384,10 @@ module DemoCompany
       end
 
       W4CeremonyVersion::CEREMONY_KINDS.each do |kind|
-        ceremony, created = W4CeremonyVersion.ensure_demo_draft!(company: company, kind: kind, date: today)
+        ceremony, created = W4CeremonyVersion.ensure_demo_draft!(company: company, kind: kind, date: today, edition: edition)
         if created && ceremony
           @w4_ceremonies_created << { kind: kind, version: ceremony.version, id: ceremony.id }
-        elsif ceremony&.status == "approved" && !W4CeremonyVersion.valid_text?(ceremony.text, date: today)
+        elsif ceremony&.status == "approved" && !W4CeremonyVersion.valid_text?(ceremony.text, edition: edition)
           @notes << "Existing approved #{kind} W-4 ceremony ##{ceremony.id} on #{company.name} " \
             "(company ##{company.id}) does not match an offered edition on #{today.iso8601}; preserved without creating a draft."
         end
@@ -1012,7 +1017,7 @@ module DemoCompany
             {
               filing_status: "married",
               w4_step2_multiple_jobs: false,
-              w4_dependent_credit: "2200.00",
+              w4_dependent_credit: edition.step3_child_amount,
               w4_step4a_other_income: "0",
               w4_step4b_deductions: "0",
               additional_withholding: "25.00",
@@ -1671,7 +1676,7 @@ module DemoCompany
     def gates_left_in_place
       gates = [
         "Admin second-factor verification on ModuleSwitch.turn_on!, EmployeeAppSwitch::Update#call, and HTTP switch endpoints (unchanged for real companies and browser requests).",
-        "W4GoLiveGates as the single authority for self-service and assisted W-4 signing (enforced employee MFA via REQUIRE_MFA=true + second factor within 10 minutes, ASSISTED_W4_PROXY_SIGNING_SECRET, real-company W4_DRT_ANSWER_REFERENCE, counsel-approved W4CeremonyVersion rows, and facilitator second factor for every non-demo company in every deployment).",
+        "W4GoLiveGates as the single authority for self-service and assisted W-4 signing (enforced employee MFA via REQUIRE_MFA=true + second factor within 10 minutes, ASSISTED_W4_PROXY_SIGNING_SECRET, real-company W4_DRT_ANSWER_REFERENCE or W4_AGENCY_POSITION_REFERENCE, approved W4CeremonyVersion rows, and facilitator second factor for every non-demo company in every deployment).",
         "Global W9CeremonyVersion draft rejection for all non-demo companies.",
         "DemoOutbound / DEMO_EMAIL_ALLOWLIST containment on all outbound emails and invitations."
       ]

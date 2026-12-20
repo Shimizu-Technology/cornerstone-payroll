@@ -457,20 +457,20 @@ describe('kioskReducer', () => {
     it('Undo hides at its deadline however often taps keep the screen up, and a failed Undo never outlasts the 60 s cap', () => {
       const result = { action: 'clock_out' } as KioskClockActionResponse;
       const saving = run(signedIn('working'), { type: 'BEGIN_SAVE', pending, now: 3_000 });
-      // Tapped at 3 s, so Undo is offered until 15 s; it shows at 4 s with a 5 s window.
+      // Tapped at 3 s, so Undo is offered until 15 s; it shows at 4 s with a 10 s window.
       let m = run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 15_000, now: 4_000 });
-      expect(m.state).toMatchObject({ kind: 'success', canUndo: true, undoUntil: 15_000, windowMs: 5_000, clearsAt: 9_000 });
+      expect(m.state).toMatchObject({ kind: 'success', canUndo: true, undoUntil: 15_000, windowMs: 10_000, clearsAt: 14_000 });
       m = run(m, { type: 'SUCCESS_TAP', now: 8_000 }, { type: 'SUCCESS_TAP', now: 12_000 });
-      expect(m.state).toMatchObject({ canUndo: true, clearsAt: 17_000 });
+      expect(m.state).toMatchObject({ canUndo: true, clearsAt: 22_000 });
       expect(run(m, { type: 'UNDO_CLOSE', now: 14_999 })).toBe(m);
       const closed = run(m, { type: 'UNDO_CLOSE', now: 15_000 });
-      expect(closed.state).toMatchObject({ kind: 'success', canUndo: false, keepSession: true, clearsAt: 17_000 });
-      // Taps keep restarting the same 5 s the bar shows, never 15 s.
-      expect(run(closed, { type: 'SUCCESS_TAP', now: 16_000 }).state).toMatchObject({ clearsAt: 21_000 });
+      expect(closed.state).toMatchObject({ kind: 'success', canUndo: false, keepSession: true, clearsAt: 22_000 });
+      // Taps keep restarting the same 10 s the bar shows, never 15 s.
+      expect(run(closed, { type: 'SUCCESS_TAP', now: 16_000 }).state).toMatchObject({ clearsAt: 26_000 });
 
       // An Undo answered past its deadline doesn't bring the button back, and the screen still ends by shownAt + 60 s.
       const late = run(m, { type: 'UNDO_START' }, { type: 'UNDO_FAILED', errorKey: 'success.undoFailed', now: 62_000 });
-      expect(late.state).toMatchObject({ canUndo: false, undoError: 'success.undoFailed', clearsAt: 64_000, windowMs: 5_000 });
+      expect(late.state).toMatchObject({ canUndo: false, undoError: 'success.undoFailed', clearsAt: 64_000, windowMs: 10_000 });
 
       // A save that landed after the deadline never offers Undo.
       const tooLate = run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 15_000, now: 15_000 });
@@ -524,5 +524,22 @@ describe('kioskReducer', () => {
     const stale = { ...pinOnly, device: { ...pinOnly.device, name: 'Old Tablet' } };
     const after = run(paired, { type: 'STATUS_OK', snapshot: stale, now: 11_000 });
     expect(after).toBe(paired);
+  });
+
+  it('lands a saved work switch even after Back, but only for the same session', () => {
+    const switched = { name: 'Front counter', at: '2026-12-07T07:05:00+10:00' };
+    const workSwitch = { current_work_category: { id: '2', name: 'Front counter' }, segment_started_at: switched.at, min_segment_seconds: 60 };
+    const backed = run(signedIn('working'), { type: 'SHOW_VIEW', view: 'switchWork' }, { type: 'BACK' });
+    if (backed.state.kind !== 'worker') throw new Error('expected worker');
+    expect(backed.state.view).toBe('actions');
+
+    const other = run(backed, { type: 'SWITCH_WORK_OK', token: 'someone-else', switched, workSwitch });
+    expect(other).toBe(backed);
+
+    const after = run(backed, { type: 'SWITCH_WORK_OK', token: 'ses', switched, workSwitch });
+    if (after.state.kind !== 'worker') throw new Error('expected worker');
+    expect(after.state.view).toBe('switchWork');
+    expect(after.state.switched).toEqual(switched);
+    expect(after.state.session.data.worker.work_switch).toEqual(workSwitch);
   });
 });

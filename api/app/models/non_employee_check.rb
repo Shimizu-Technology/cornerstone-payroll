@@ -43,6 +43,8 @@ class NonEmployeeCheck < ApplicationRecord
   has_many :payroll_liability_check_allocations,
            inverse_of: :non_employee_check,
            dependent: :restrict_with_error
+  has_many :check_catch_ups, dependent: :restrict_with_error
+  has_one :current_catch_up, -> { current }, class_name: "CheckCatchUp"
   has_one :non_employee_check_supersession, dependent: :restrict_with_error
   has_many :check_reconciliation_events, dependent: :restrict_with_error
   has_many :remittance_settlement_applications, dependent: :restrict_with_error
@@ -87,13 +89,39 @@ class NonEmployeeCheck < ApplicationRecord
     where.not(id: RemittanceSettlementApplication.active.joins(:settlement)
       .where(remittance_settlements: { payer: %w[client other] }).select(:non_employee_check_id))
   }
+  # An unpaid paper check with no number is a draft: it can't be printed or
+  # handed over, so it stays out of transmittals. A paid one is history (paid
+  # before numbers were required) and stays in, with a blank number, so the
+  # log keeps its amount. Electronic payments never carry a check number and
+  # stay in. Printing still needs a number either way (mark_printed!).
+  scope :without_unnumbered_drafts, -> {
+    where("non_employee_checks.payment_method <> 'check' " \
+      "OR NULLIF(BTRIM(non_employee_checks.check_number), '') IS NOT NULL " \
+      "OR non_employee_checks.paid_at IS NOT NULL")
+  }
+  scope :without_catch_ups, -> { where.not(id: CheckCatchUp.current.select(:non_employee_check_id)) }
   scope :printed, -> { where.not(printed_at: nil) }
   scope :unprinted, -> { where(printed_at: nil, voided: false) }
   scope :standalone, -> { where(pay_period_id: nil) }
   scope :by_type, ->(type) { where(check_type: type) }
 
+  def caught_up?
+    paid_at.present? && (issued_outside_app? || current_catch_up.present?)
+  end
+
   def printed?
     printed_at.present?
+  end
+
+  # The Ruby form of without_unnumbered_drafts: unpaid, paper, no number.
+  def unnumbered_draft?
+    payment_method == "check" && check_number.blank? && paid_at.blank?
+  end
+
+  # A paper check paid without a number: history, listed with a blank
+  # number. Nothing (a transmittal override included) gives it one.
+  def paid_without_number?
+    payment_method == "check" && check_number.blank? && paid_at.present?
   end
 
   def prepared?
@@ -105,6 +133,9 @@ class NonEmployeeCheck < ApplicationRecord
 
     self.class.transaction do
       lock_check_write!
+      lock!
+      raise PaymentStateError, "Historical checks cannot be prepared" if caught_up?
+
       update_columns(prepared_at: Time.current, prepared_source_updated_at: updated_at)
     end
   end
@@ -121,8 +152,11 @@ class NonEmployeeCheck < ApplicationRecord
 
   # Marks these checks printed under the check write lock and in ascending id
   # order, so bulk printing can't deadlock with a check delivery or a
-  # renumber. Returns how many.
-  def self.mark_all_printed!(checks)
+  # renumber. reviewed: id => ReviewedCheckState::Entry for every check, each
+  # checked again under its row lock. Returns how many.
+  # actor: the staff member printing, recorded on each check (as Mark
+  # Printed does), so "who printed" is known for batch and print-run prints.
+  def self.mark_all_printed!(checks, reviewed: {}, actor: nil)
     checks = checks.sort_by(&:id)
     return 0 if checks.empty?
 
@@ -131,51 +165,96 @@ class NonEmployeeCheck < ApplicationRecord
         CheckWriteLock.lock!(company_id: company_id,
           pay_period_ids: checks.select { |check| check.company_id == company_id }.map(&:pay_period_id))
       end
-      checks.each(&:mark_printed!)
+      checks.each { |check| check.mark_printed!(reviewed: reviewed[check.id], actor:, batch: true) }
       checks.size
     end
   end
 
-  def mark_printed!
+  # reviewed: the ReviewedCheckState::Entry the person saw when they chose
+  # Mark Printed. Checked first, under the lock and past the query cache, so
+  # a renumber, a cleared number or an edit that lands first is refused (409)
+  # instead of certifying a number they never reviewed. Internal callers that
+  # print what they just loaded pass nothing.
+  #
+  # actor: the staff member who printed it. Given, an audit row records who
+  # printed which check, inside the same transaction (the expanded payment
+  # shows it); without one (internal callers) nothing is recorded.
+  def mark_printed!(reviewed: nil, actor: nil, batch: false)
     self.class.transaction do
-      lock_check_write!
-      with_lock do
-        raise ArgumentError, "Cannot print a voided check" if voided?
-        raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
-        raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
+      ActiveRecord::Base.uncached do
+        lock_check_write!
+        with_lock do
+          ReviewedCheckState.verify_row!(self, reviewed) if reviewed
+          raise ArgumentError, "Historical checks cannot be printed" if caught_up?
+          raise ArgumentError, "Cannot print a voided check" if voided?
+          raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+          raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
+          raise ArgumentError, "Confirm a check number before printing this check" if check_number.blank?
 
-        update!(
-          printed_at: printed_at || Time.current,
-          print_count: print_count + 1
-        )
+          update!(
+            printed_at: printed_at || Time.current,
+            print_count: print_count + 1
+          )
+          record_printed!(actor:, batch:) if actor
+        end
       end
     end
   end
 
-  def mark_paid!(actor:, payment_date:, confirmation_number: nil, recording_remittance: false)
+  # The saved version a page reviews this check at: updated_at to the
+  # microsecond, as stored, then a short fingerprint of what can change
+  # without a save: its package preparation (written with update_columns)
+  # and the date its face shows (a pay-date correction on its pay run moves
+  # it). Any of them changing changes the version. Opaque to the page.
+  def review_version
+    return unless updated_at
+
+    "#{updated_at.utc.iso8601(6)}~#{review_fingerprint}"
+  end
+
+  # Whether version is this row's current saved version. Both sides are
+  # compared in one form: the time part as an exact instant, the
+  # fingerprint as given.
+  def review_version?(version)
+    return false unless version.is_a?(String) && updated_at
+
+    time, fingerprint = version.strip.split("~", 2)
+    Time.iso8601(time.to_s).to_r == updated_at.to_r && fingerprint == review_fingerprint
+  rescue ArgumentError
+    false
+  end
+
+  # reviewed: the ReviewedCheckState::Entry the person saw when they chose
+  # Confirm Paid. Checked first, under the lock and past the query cache, so
+  # a renumber or edit that lands first is refused (409) before anything is
+  # recorded. Internal callers (remittance recording) pass nothing.
+  def mark_paid!(actor:, payment_date:, confirmation_number: nil, recording_remittance: false, reviewed: nil)
     Company.transaction do
       lock_check_write!
-      with_lock do
-        raise PaymentStateError, "Cannot mark a voided payment as paid" if voided?
-        raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
-        next false if paid_at.present?
-        if !recording_remittance && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?
-          raise PaymentStateError, "Resolve or withdraw the recorded remittance proof for this payment in the Liability Center before marking it paid"
-        end
-        if payment_method == "check" && !printed? && (!prepared? || !CheckPackagePreparation.current_for?(self))
-          raise PaymentStateError, "Generate a current check package before marking it paid"
-        end
-        if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?
-          raise PaymentStateError, "Confirmation number is required for electronic payments"
-        end
+      ActiveRecord::Base.uncached do
+        with_lock do
+          ReviewedCheckState.verify_row!(self, reviewed) if reviewed
+          raise PaymentStateError, "Cannot mark a voided payment as paid" if voided?
+          raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+          next false if paid_at.present?
+          if !recording_remittance && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?
+            raise PaymentStateError, "Resolve or withdraw the recorded remittance proof for this payment in the Liability Center before marking it paid"
+          end
+          if payment_method == "check" && !printed? && (!prepared? || !CheckPackagePreparation.current_for?(self))
+            raise PaymentStateError, "Generate a current check package before marking it paid"
+          end
+          if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?
+            raise PaymentStateError, "Confirmation number is required for electronic payments"
+          end
 
-        update!(
-          payment_date: Date.iso8601(payment_date.to_s),
-          confirmation_number: confirmation_number.to_s.strip.presence || self.confirmation_number,
-          paid_at: Time.current,
-          paid_by: actor
-        )
-        true
+          update!(
+            payment_date: Date.iso8601(payment_date.to_s),
+            confirmation_number: confirmation_number.to_s.strip.presence || self.confirmation_number,
+            paid_at: Time.current,
+            paid_by: actor
+          )
+          true
+        end
       end
     end
   rescue Date::Error
@@ -223,6 +302,19 @@ class NonEmployeeCheck < ApplicationRecord
   end
 
 
+  def record_printed!(actor:, batch:)
+    AuditLog.record!(
+      user: actor,
+      company_id:,
+      action: NonEmployeeCheckDetails::PRINTED_ACTION,
+      record_type: "non_employee_checks",
+      record_id: id,
+      subject_name: payable_to,
+      metadata: { check_number:, print_count:, printed_at: printed_at&.iso8601, batch: }
+    )
+  end
+  private :record_printed!
+
   def issued_reservation_with_unresolved_proof?
     paid_at.nil? && payment_method == "check" && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?
   end
@@ -249,6 +341,13 @@ class NonEmployeeCheck < ApplicationRecord
 
   def effective_payment_date
     payment_date || pay_period&.pay_date || (created_at && PayrollBusinessClock.date_for(created_at)) || PayrollBusinessClock.today
+  end
+
+  # What review_version fingerprints besides updated_at.
+  def review_fingerprint
+    Digest::SHA256.hexdigest([
+      prepared_at&.utc&.iso8601(6), prepared_source_updated_at&.utc&.iso8601(6), effective_payment_date.iso8601
+    ].join("|"))[0, 16]
   end
 
   def voucher_line_items
@@ -395,7 +494,7 @@ class NonEmployeeCheck < ApplicationRecord
     if paid_at.present?
       errors.add(:payment_date, "is required for a paid payment") if payment_date.blank?
       errors.add(:paid_by, "is required for a paid payment") if paid_by.blank?
-      if payment_method == "check" && printed_at.blank? && prepared_at.blank?
+      if payment_method == "check" && printed_at.blank? && prepared_at.blank? && !issued_outside_app?
         errors.add(:base, "A generated check package is required before a check can be paid")
       end
       if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?

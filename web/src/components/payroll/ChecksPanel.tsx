@@ -19,6 +19,8 @@ import { VoidCheckModal } from './VoidCheckModal';
 import { ReprintCheckModal } from './ReprintCheckModal';
 import { InlineCheckNumberField } from '@/components/checks/InlineCheckNumberField';
 import { checkNumberValidationError } from '@/components/checks/checkNumberDrafts';
+import { CheckNumberConflictLink } from '@/components/checks/CheckNumberConflictLink';
+import { checkNumberConflictFromError, type RecordLink } from '@/components/checks/paymentSaveQuestions';
 import { NextCheckNumberAdvancePrompt } from '@/components/checks/NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from '@/components/checks/nextCheckNumberAdvance';
 import { canEditPayrollCheckNumber } from '@/components/checks/checkNumberEditability';
@@ -155,6 +157,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const saveTokenRef = useRef(0);
   useEffect(() => () => { runGenerationRef.current += 1; }, [runScope]);
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // The record a refused number belongs to, when the server named one.
+  const [checkNumberConflictLink, setCheckNumberConflictLink] = useState<RecordLink | null>(null);
 
   // Modal state
   const [reverseTarget, setReverseTarget] = useState<CheckItem | null>(null);
@@ -198,6 +202,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
 
   useEffect(() => {
     setDepositTarget(null); setDeliveryTarget(null); setVoidTarget(null); setReverseTarget(null); setReprintTarget(null);
+    setBatchIssueOpen(false);
+    listStaleAfterIssue.current = false;
     previewRequest.current++;
     setCheckPreview(null);
     setPreviewItem(null);
@@ -378,12 +384,14 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const discardCheckNumberChanges = () => {
     setCheckNumberDrafts(Object.fromEntries(checks.map((item) => [item.id, item.check_number || ''])));
     setCheckNumberSaveError(null);
+    setCheckNumberConflictLink(null);
   };
 
   const saveCheckNumberChanges = async (confirmed?: NextCheckNumberAdvance) => {
     if (readOnly || checkNumberChanges.length === 0 || Object.keys(checkNumberErrors).length > 0) return;
     setSavingCheckNumbers(true);
     setCheckNumberSaveError(null);
+    setCheckNumberConflictLink(null);
     // A save answered after the panel left this visit to the pay run belongs
     // to that visit, and every step of it is ignored.
     const generation = runGenerationRef.current;
@@ -412,7 +420,11 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       } else if (changed) {
         setPendingAdvance(null);
         setCheckNumberSaveError(changed.message);
-      } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
+      } else {
+        const conflict = checkNumberConflictFromError(err);
+        setCheckNumberSaveError(conflict?.message ?? (err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.'));
+        setCheckNumberConflictLink(conflict?.link ?? null);
+      }
       setSavingCheckNumbers(false);
       return;
     }
@@ -723,6 +735,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         />
       )}
       {checkNumberSaveError && <ActionFeedback retryKey={checkNumberSaveErrorFeedbackAttempt} tone="error" message={checkNumberSaveError} />}
+      {checkNumberSaveError && <CheckNumberConflictLink link={checkNumberConflictLink} className="mt-1" />}
 
       {/* Checks table */}
       {filteredChecks.length === 0 ? (

@@ -86,8 +86,53 @@ export interface W4Copy {
   instructions: string[];
   privacy: string[];
   jobs_worksheet: W4Worksheet;
+  /** Step 3 Credits Worksheet, first printed on the 2027 form (pages 5–6). */
+  credits_worksheet?: W4Worksheet;
   deductions_worksheet: W4Worksheet;
-  tables: { title: string; rows: { range: string; values: number[] }[] }[];
+  tables: { title: string; rows: { range: string; values: (number | null)[] }[] }[];
+}
+
+export interface W4ReferenceSection { id: string; label: string }
+
+/** Where each part of the IRS form sits, so "page N" in the official text opens the matching reference. */
+export interface W4PageLayout {
+  links: Record<string, string>;
+  instructions: W4ReferenceSection;
+  jobs: W4ReferenceSection;
+  credits?: W4ReferenceSection;
+  deductions: W4ReferenceSection;
+  tables: W4ReferenceSection;
+}
+
+const PAGE_LAYOUT_2026: W4PageLayout = {
+  links: { 'page 2': 'w4-irs-page-2', 'page 3': 'w4-irs-page-3', 'page 4': 'w4-irs-page-4', 'page 5': 'w4-irs-page-5' },
+  instructions: { id: 'w4-irs-page-2', label: 'Form W-4 instructions (page 2)' },
+  jobs: { id: 'w4-irs-page-3', label: 'Multiple Jobs Worksheet (page 3)' },
+  deductions: { id: 'w4-irs-page-4', label: 'Deductions Worksheet and privacy notice (page 4)' },
+  tables: { id: 'w4-irs-page-5', label: 'Multiple Jobs Worksheet tables (page 5)' },
+};
+
+// 2027: page 2 is blank, the instructions run pages 3–4, and the new Step 3
+// Credits Worksheet takes pages 5–6.
+const PAGE_LAYOUT_2027: W4PageLayout = {
+  links: {
+    'pages 3 and 4': 'w4-irs-page-3', 'page 3': 'w4-irs-page-3', 'page 4': 'w4-irs-page-4',
+    'pages 5 and 6': 'w4-irs-page-5', 'page 7': 'w4-irs-page-7', 'page 8': 'w4-irs-page-8',
+  },
+  instructions: { id: 'w4-irs-page-3', label: 'Form W-4 instructions (pages 3 and 4)' },
+  jobs: { id: 'w4-irs-page-4', label: 'Multiple Jobs Worksheet (page 4)' },
+  credits: { id: 'w4-irs-page-5', label: 'Credits Worksheet (pages 5 and 6)' },
+  deductions: { id: 'w4-irs-page-7', label: 'Deductions Worksheet and privacy notice (page 7)' },
+  tables: { id: 'w4-irs-page-8', label: 'Multiple Jobs Worksheet tables (page 8)' },
+};
+
+export function w4PageLayout(year: number | undefined): W4PageLayout {
+  return year !== undefined && year >= 2027 ? PAGE_LAYOUT_2027 : PAGE_LAYOUT_2026;
+}
+
+/** Step 3's title on the form: "Claim Dependent and Other Credits" through 2026, "Credits" from 2027. */
+export function w4CreditsHeading(year: number | undefined): string {
+  return year !== undefined && year >= 2027 ? 'Step 3 · Credits' : 'Step 3 · Claim dependent and other credits';
 }
 
 export class W4ApiProblem extends Error {

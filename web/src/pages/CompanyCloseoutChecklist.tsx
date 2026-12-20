@@ -57,6 +57,9 @@ function rowFrom(item: CompanyChecklistItem): Row {
   };
 }
 const baseOf = (data: CompanyChecklist) => JSON.stringify(data.items);
+const STALE_REVISION_CODE = 'stale_closeout_checklist_revision';
+const isStaleRevision = (problem: unknown) => problem instanceof ApiError && problem.status === 409
+  && Boolean(problem.data) && typeof problem.data === 'object' && (problem.data as Record<string, unknown>).code === STALE_REVISION_CODE;
 
 /** A firm item that matches the firm's values exactly is inherited again, not an override. */
 function matchesFirm(row: Row): boolean {
@@ -138,7 +141,7 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [saved, setSaved] = useState<string>();
-  // Each save remounts the editor, so a save that changed nothing still starts a fresh draft.
+  // Each save or refresh remounts the editor, so one that changed nothing still starts a fresh draft.
   const [saves, setSaves] = useState(0);
 
   useEffect(() => {
@@ -157,6 +160,14 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
     setSaved(undefined);
     setAttempt((value) => value + 1);
   }, []);
+  // After a save conflict: reload the checklist in place, so the page (and an unsaved core steps edit) stays put.
+  // The loader is keyed by client, so this only ever reloads the client it was opened for.
+  const refresh = useCallback(async () => {
+    const next = await closeoutChecklistsApi.getCompany(companyId);
+    setData(next);
+    setSaved(undefined);
+    setSaves((count) => count + 1);
+  }, [companyId]);
 
   const header = <Header title="Pay-run checklist" contextValue={data?.company_name ?? (activeCompany?.id === companyId ? activeCompany.name : undefined)} contextLabel="Client"
     description="The core steps and custom items each committed pay run gets for this client." />;
@@ -199,6 +210,7 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
         {canConfigure && <FulfillmentStepDefaultsCard key={companyId} companyId={companyId} canEdit={canEdit} />}
         {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
         <ChecklistEditor key={`${baseOf(data)}:${canEdit}:${saves}`} data={data} canEdit={canEdit} userId={user?.id ?? 0} companyId={companyId}
+          onRefresh={refresh}
           onSaved={(next) => {
             setData(next);
             setSaves((count) => count + 1);
@@ -209,8 +221,8 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
   );
 }
 
-function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
-  data: CompanyChecklist; canEdit: boolean; userId: number; companyId: number; onSaved: (data: CompanyChecklist) => void;
+function ChecklistEditor({ data, canEdit, userId, companyId, onSaved, onRefresh }: {
+  data: CompanyChecklist; canEdit: boolean; userId: number; companyId: number; onSaved: (data: CompanyChecklist) => void; onRefresh: () => Promise<void>;
 }) {
   const key = storageKey(userId, companyId);
   const base = baseOf(data);
@@ -223,6 +235,9 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
   const [restoredNotice, setRestoredNotice] = useState(Boolean(restored));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
+  // Someone else saved this client's checklist after it loaded; saving again would overwrite their change.
+  const [stale, setStale] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const savedDraft = useRef(false);
   const mounted = useRef(true);
   const captionId = useId();
@@ -232,7 +247,7 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
   const labelErrors = rows.map((row) => (row.label.trim().length < 1 || row.label.trim().length > CHECKLIST_LABEL_MAX_LENGTH
     ? `Give this item a name of 1 to ${CHECKLIST_LABEL_MAX_LENGTH} characters.` : null));
   const valid = !labelErrors.some(Boolean);
-  const editable = canEdit && !saving;
+  const editable = canEdit && !saving && !stale;
   const companyRows = rows.filter((row) => !row.firm);
   const [minOffset, maxOffset] = data.catalog.due_offset_range;
   const dueOffsets = Array.from({ length: maxOffset - minOffset + 1 }, (_, index) => minOffset + index);
@@ -279,18 +294,34 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
     setError(undefined);
   }
 
+  async function refresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setError(undefined);
+    try {
+      // A successful refresh remounts this editor with the latest checklist.
+      await onRefresh();
+    } catch (problem) {
+      if (!mounted.current) return;
+      setError(failureMessage(problem, 'load'));
+      setRefreshing(false);
+    }
+  }
+
   async function save() {
-    if (!edited || !valid || saving) return;
+    if (!edited || !valid || saving || stale) return;
     setSaving(true);
     setError(undefined);
     try {
-      const next = await closeoutChecklistsApi.updateCompany(companyId, itemsFor(rows));
+      const next = await closeoutChecklistsApi.updateCompany(companyId, itemsFor(rows), data.revision);
       if (!mounted.current) return;
       savedDraft.current = true;
       writeSessionDraft(key, null);
       onSaved(next);
     } catch (problem) {
-      if (mounted.current) setError(failureMessage(problem, 'save'));
+      if (!mounted.current) return;
+      if (isStaleRevision(problem)) setStale(true);
+      else setError(failureMessage(problem, 'save'));
     } finally {
       if (mounted.current) setSaving(false);
     }
@@ -301,7 +332,7 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
       {restoredNotice && (
         <Alert tone="info" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span>We kept your unsaved changes from before.</span>
-          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={discard}>Discard them</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={saving || stale} onClick={discard}>Discard them</Button>
         </Alert>
       )}
       <Card>
@@ -416,9 +447,15 @@ function ChecklistEditor({ data, canEdit, userId, companyId, onSaved }: {
       {canEdit && (
         <div className="space-y-3">
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button type="button" loading={saving} loadingLabel="Saving…" disabled={!edited || !valid} onClick={() => void save()}>Save checklist</Button>
-            <Button type="button" variant="outline" disabled={saving || !edited} onClick={discard}>Discard changes</Button>
+            <Button type="button" loading={saving} loadingLabel="Saving…" disabled={!edited || !valid || stale} onClick={() => void save()}>Save checklist</Button>
+            <Button type="button" variant="outline" disabled={saving || stale || !edited} onClick={discard}>Discard changes</Button>
           </div>
+          {stale && (
+            <Alert tone="warning" role="alert" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <span>Someone else changed this client’s close-out checklist after you opened it, so nothing was saved. Refresh to see the latest checklist, then make your changes again.</span>
+              <Button type="button" variant="outline" className="shrink-0" loading={refreshing} loadingLabel="Refreshing…" onClick={() => void refresh()}>Refresh checklist</Button>
+            </Alert>
+          )}
           {error && <Alert tone="error" role="alert">{error}</Alert>}
         </div>
       )}

@@ -35,6 +35,51 @@ RSpec.describe ClientPortalThreadChannel, type: :channel do
     expect(subscription).to have_received(:transmit).with("event" => "thread_updated")
   end
 
+  context "with private files in a conversation" do
+    let(:uploader) { create(:user, :with_client_assignment, company: company, organization: organization, role: :client) }
+    let(:colleague) { create(:user, :with_client_assignment, company: company, organization: organization, role: :client) }
+    let(:viewer) do
+      create(:user, :with_client_assignment, company: company, organization: organization, role: :client, client_access_level: "viewer")
+    end
+    let(:staff) { create(:user, company: company, organization: organization, role: :org_admin) }
+    let(:thread) { create(:client_portal_thread, company: company, created_by: uploader) }
+    let!(:passport) { create(:client_document, company: company, uploaded_by: uploader, category: "identity", title: "Passport scan") }
+    let!(:timesheet) { create(:client_document, company: company, uploaded_by: uploader, title: "Timesheet") }
+
+    before do
+      ClientPortalMessage.create!(client_portal_thread: thread, company: company, author: uploader, body: "Both files",
+        attach_documents: [ passport, timesheet ])
+    end
+
+    def delivered_to(recipient)
+      stub_connection(current_user: recipient, current_company: company)
+      subscribe
+      expect(subscription).to be_confirmed
+      sent = nil
+      allow(subscription).to receive(:transmit) { |payload| sent = payload }
+      broadcast = nil
+      allow(described_class).to receive(:broadcast_to) { |_company, payload| broadcast = payload }
+      described_class.broadcast_thread(thread, event: "message_created")
+      subscription.send(:transmit_if_authorized, JSON.parse(broadcast.to_json))
+      sent
+    end
+
+    it "sends each person only the files they may see" do
+      [ [ uploader, [ passport, timesheet ] ], [ staff, [ passport, timesheet ] ], [ colleague, [ timesheet ] ], [ viewer, [ timesheet ] ] ]
+        .each do |recipient, expected|
+        payload = delivered_to(recipient)
+        rows = [ payload.dig("thread", "latest_message"), *payload.dig("thread", "messages") ]
+        expect(rows.size).to eq(2)
+        rows.each do |row|
+          expect(row.fetch("documents").pluck("id")).to eq(expected.map(&:id))
+          expect(row.dig("document", "id")).to eq(expected.first.id)
+          expect(row.fetch("body")).to eq("Both files")
+        end
+        expect(payload.to_json.include?("Passport scan")).to be(expected.include?(passport))
+      end
+    end
+  end
+
   it "closes a stale socket instead of transmitting after deactivation" do
     subscribe
     allow(subscription).to receive(:stop_all_streams)

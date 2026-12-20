@@ -10,6 +10,8 @@ import { subscribeTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { ApiError } from '@/services/api';
 import { formatGuamTime } from '@/services/timekeeping-schedule';
 import {
+  formatProjectedOvertimeHours,
+  getProjectedOvertimeHours,
   staffTimekeepingTodayApi,
   supervisorTimekeepingTodayApi,
   type TimekeepingTodayApi,
@@ -242,6 +244,7 @@ export default function TimekeepingToday({
             <ul className="divide-y divide-neutral-200" aria-label="Today attention items">
               {data.attention_items.map((item) => {
                 const badge = SEVERITY_BADGE[item.severity];
+                const projectedOtHours = getProjectedOvertimeHours(item);
                 return (
                   <li
                     key={item.category}
@@ -254,6 +257,14 @@ export default function TimekeepingToday({
                         <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-neutral-800">
                           {item.count}
                         </span>
+                        {projectedOtHours !== null && projectedOtHours > 0 && (
+                          <span
+                            className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-amber-900 ring-1 ring-inset ring-amber-200"
+                            data-testid="today-projected-overtime-hours"
+                          >
+                            {formatProjectedOvertimeHours(projectedOtHours)} projected OT
+                          </span>
+                        )}
                       </div>
                       <p className="text-neutral-600">{item.summary}</p>
                     </div>
@@ -276,18 +287,28 @@ export default function TimekeepingToday({
                 Checked areas in your scope
               </h2>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {data.categories.map((cat) => (
-                  <Link
-                    key={cat.category}
-                    to={cat.review_path}
-                    className="flex items-center justify-between rounded-lg border border-neutral-200 px-3 py-2 text-sm transition-colors hover:bg-neutral-50"
-                  >
-                    <span className="font-medium text-neutral-800">{cat.title}</span>
-                    <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-neutral-700">
-                      {cat.count}
-                    </span>
-                  </Link>
-                ))}
+                {data.categories.map((cat) => {
+                  const catProjectedOtHours = getProjectedOvertimeHours(cat);
+                  return (
+                    <Link
+                      key={cat.category}
+                      to={cat.review_path}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 px-3 py-2 text-sm transition-colors hover:bg-neutral-50"
+                    >
+                      <span className="min-w-0 font-medium text-neutral-800">{cat.title}</span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {catProjectedOtHours !== null && catProjectedOtHours > 0 && (
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-amber-900 ring-1 ring-inset ring-amber-200">
+                            {formatProjectedOvertimeHours(catProjectedOtHours)} OT
+                          </span>
+                        )}
+                        <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-neutral-700">
+                          {cat.count}
+                        </span>
+                      </span>
+                    </Link>
+                  );
+                })}
               </div>
             </div>
           )}

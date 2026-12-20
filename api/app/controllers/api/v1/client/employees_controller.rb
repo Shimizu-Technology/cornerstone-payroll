@@ -5,6 +5,7 @@ module Api
     module Client
       class EmployeesController < BaseController
         include EmployeeContactLoginRejectionGuard
+        include ClientBirthDatePrivacy
         SENSITIVE_CHANGE_REQUEST_KEYS = %w[ssn ssn_encrypted contractor_ein sensitive_payload_encrypted].freeze
         CLIENT_VISIBLE_VERIFICATION_METADATA_KEYS = %w[
           readiness_status
@@ -52,7 +53,7 @@ module Api
           end
 
           render json: {
-            data: page_employees.map { |employee| contact_page_or_full(employee, contact_context, readiness: readiness_by_id[employee.id]) },
+            data: page_employees.map { |employee| contact_page_or_full(employee, contact_context, readiness: readiness_by_id[employee.id]).except(BIRTH_DATE_KEY) },
             meta: pagination_meta(employees).merge(needs_contact_details_count: needs_contact_details_count)
           }
         end
@@ -68,6 +69,11 @@ module Api
           data.merge!(minimum_wage_context(@employee))
           if can_edit_compensation_timing?
             data["compensation_effective_dates"] = ClientCompensationEffectiveDatesSerializer.new(@employee).as_json
+          end
+          if !current_user.client_viewer? && ModuleSwitch.on?(current_company, W4PaperEntryService::KEY)
+            # Clients submitting paper W-4s for review need the editions staff can accept today.
+            data["w4_digital_enabled"] = true
+            data["w4_editions"] = W4PaperEntryService.editions_payload
           end
           if client_managed
             data["current_w4_election"] = client_w4_election(@employee)
@@ -148,6 +154,9 @@ module Api
         end
 
         def update
+          blocked = W9IntakeContractors.engage_only_fields(@employee, employee_params.to_h.keys,
+            extra: ClientEmployeeUpdateService::APPROVAL_FIELDS)
+          return render json: W9IntakeContractors.engage_first_payload(blocked), status: :unprocessable_entity if blocked.any?
           return unless ensure_scheduled_lifecycle_mode_attempted!
 
           result = with_employee_audit(action: "client_employees#update") do
@@ -685,6 +694,13 @@ module Api
 
         def apply_filters(scope)
           scope = scope.intake_incomplete if params[:intake_status] == "incomplete"
+          # Pre-engagement contractors (onboarding spec v5 §3.1) are hidden unless
+          # asked for: w9_intake=include shows them too, w9_intake=only shows just them.
+          scope = case params[:w9_intake].to_s
+          when "only" then scope.w9_intake
+          when "include" then scope
+          else scope.not_w9_intake
+          end
           scope = scope.where(department_id: params[:department_id]) if params[:department_id].present?
           scope = scope.where(status: params[:status]) if params[:status].present?
           scope = scope.where(employment_type: params[:employment_type]) if params[:employment_type].present?
@@ -801,6 +817,7 @@ module Api
             except: [ :intake_exception, :ssn_encrypted, :contractor_ein, :bank_account_number_encrypted, :bank_routing_number_encrypted,
                       :ssa_address_line1, :ssa_address_line2 ]
           )
+          data.delete(BIRTH_DATE_KEY) if birth_dates_hidden?
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: false)
@@ -976,9 +993,9 @@ module Api
             employee_name: change_request.employee.full_name,
             requested_by_id: change_request.requested_by_id,
             requested_by_name: change_request.requested_by&.name,
-            proposed_changes: redact_change_request_payload(change_request.proposed_changes),
-            original_values: redact_change_request_payload(change_request.original_values),
-            direct_changes_applied: redact_change_request_payload(change_request.direct_changes_applied),
+            proposed_changes: hide_birth_dates(redact_change_request_payload(change_request.proposed_changes)),
+            original_values: hide_birth_dates(redact_change_request_payload(change_request.original_values)),
+            direct_changes_applied: hide_birth_dates(redact_change_request_payload(change_request.direct_changes_applied)),
             request_notes: change_request.request_notes,
             created_at: change_request.created_at
           }

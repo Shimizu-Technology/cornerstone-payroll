@@ -217,6 +217,45 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(await screen.findByText(/Recorded Ana Cruz's switch to Prep at 9:30 AM/)).toBeTruthy();
   });
 
+  it('records a client manager\'s work switch through the client portal route, never the staff one (AP-5)', async () => {
+    const user = userEvent.setup();
+    const withCategories: WhosWorking = {
+      ...whosWorking,
+      working: [
+        { ...whosWorking.working[0], work_category_id: '1', work_category_name: 'Kitchen',
+          allowed_work_categories: [{ id: '1', name: 'Kitchen' }, { id: '2', name: 'Prep' }] },
+      ],
+    };
+    vi.spyOn(clientTimekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(withCategories);
+    vi.spyOn(clientTimekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const staffSwitch = vi.spyOn(timekeepingScheduleApi, 'staffSwitchCategory');
+    const clientSwitch = vi.spyOn(clientTimekeepingScheduleApi, 'staffSwitchCategory').mockRejectedValueOnce(
+      new ApiError('This shift is in a locked period.', 409, undefined, { code: 'period_locked' }),
+    ).mockResolvedValue({
+      action: 'staff_assisted_switch_work_category', saved: true, employee_id: 55, actor_name: 'Mina Manager',
+      switch: { id: '9', to_work_category_name: 'Prep', switched_at: '2026-12-07T09:30:00+10:00', reason: 'Moved to prep' },
+    });
+
+    render(<TimekeepingTeam audience="client" />);
+    await user.click(await screen.findByRole('button', { name: 'Switch work' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.selectOptions(within(dialog).getByLabelText('Switched to'), '2');
+    const at = within(dialog).getByLabelText('Switched at (Guam time)') as HTMLInputElement;
+    await user.clear(at);
+    await user.type(at, '2026-12-07T09:30');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Moved to prep');
+    await user.click(within(dialog).getByRole('button', { name: 'Record switch' }));
+
+    // A locked period points a client manager to Review shifts, like the other Team actions.
+    expect(await within(dialog).findByText(/Open Review shifts to unlock the period/)).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Record switch' }));
+
+    await waitFor(() => expect(clientSwitch).toHaveBeenCalledTimes(2));
+    expect(clientSwitch.mock.calls[0][0]).toMatchObject({ employee_id: 55, shift_id: '501', work_category_id: '2' });
+    expect(staffSwitch).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Recorded Ana Cruz's switch to Prep at 9:30 AM/)).toBeTruthy();
+  });
+
   it('explains when the viewer is not in a review group', async () => {
     vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockRejectedValue(
       new ApiError('You are not assigned to any timekeeping review group for this company.', 403, undefined, { code: 'reviewer_scope_required' }),
@@ -959,5 +998,289 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       { break_type: 'paid_rest', started_at: '2026-12-08T02:00:00+10:00', ended_at: '2026-12-08T02:15:00+10:00' },
     ]);
     expect(createEntry.mock.calls[0][0].breaks?.[0]).not.toHaveProperty('fully_relieved');
+  });
+
+  it('starts a live break on a working shift with 44px+ controls, reason, and conflict key rotation', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const startBreak = vi.spyOn(timekeepingScheduleApi, 'staffStartBreak')
+      .mockRejectedValueOnce(new ApiError('This worker is already on a break.', 409, undefined, { code: 'already_on_break' }))
+      .mockResolvedValueOnce({
+        action: 'staff_assisted_break_start',
+        action_key: 'staff-brk-1',
+        saved: true,
+        employee_id: 55,
+        reason: 'Stepped away for lunch without phone',
+        actor_name: 'Rita Reviewer',
+        break: {
+          id: '701',
+          break_type: 'unpaid_meal',
+          status: 'active',
+          started_at: '2026-12-07T10:00:00+10:00',
+          ended_at: null,
+          duration_seconds: null,
+          fully_relieved: null,
+          paid: true,
+          qualifying_unpaid_meal: false,
+        },
+        shift: { id: '501', status: 'on_break', clocked_in_at: '2026-12-07T08:56:00+10:00', clocked_out_at: null, worked_seconds: null },
+      });
+
+    render(<TimekeepingTeam />);
+    const startBtn = await screen.findByRole('button', { name: 'Start break' });
+    expect(startBtn.className).toContain('min-h-11');
+    await user.click(startBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Start break for Ana Cruz')).toBeTruthy();
+    await user.selectOptions(within(dialog).getByLabelText('Break type'), 'unpaid_meal');
+    const started = within(dialog).getByLabelText('Break started (Guam time)') as HTMLInputElement;
+    await user.clear(started);
+    await user.type(started, '2026-12-07T10:00');
+    const submit = within(dialog).getByRole('button', { name: 'Start break' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await user.type(within(dialog).getByLabelText('Reason'), 'Stepped away for lunch without phone');
+    expect(submit.disabled).toBe(false);
+
+    await user.click(submit);
+    expect(await within(dialog).findByText(/already on a break/i)).toBeTruthy();
+
+    await user.click(submit);
+    await waitFor(() => expect(startBreak).toHaveBeenCalledTimes(2));
+    expect(startBreak.mock.calls[1][0]).toMatchObject({
+      employee_id: 55,
+      shift_id: '501',
+      break_type: 'unpaid_meal',
+      started_at: '2026-12-07T10:00:00+10:00',
+      reason: 'Stepped away for lunch without phone',
+    });
+    expect(startBreak.mock.calls[1][0].action_key).not.toBe(startBreak.mock.calls[0][0].action_key);
+    expect(await screen.findByText(/Started lunch break for Ana Cruz at 10:00 AM/)).toBeTruthy();
+  });
+
+  it('ends a lunch break with the revision-6 lunch relief prompt and supports client portal managers', async () => {
+    const user = userEvent.setup();
+    const withLunch: WhosWorking = {
+      ...whosWorking,
+      minimum_unpaid_meal_minutes: 30,
+      working: [
+        whosWorking.working[0],
+        {
+          ...whosWorking.working[1],
+          break_type: 'unpaid_meal',
+        },
+      ],
+    };
+    vi.spyOn(clientTimekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(withLunch);
+    vi.spyOn(clientTimekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const endBreak = vi.spyOn(clientTimekeepingScheduleApi, 'staffEndBreak').mockResolvedValue({
+      action: 'staff_assisted_break_end',
+      action_key: 'staff-end-1',
+      saved: true,
+      employee_id: 77,
+      reason: 'Returned from uninterrupted lunch',
+      actor_name: 'Clara Manager',
+      break: {
+        id: '702',
+        break_type: 'unpaid_meal',
+        status: 'completed',
+        started_at: '2026-12-07T10:00:00+10:00',
+        ended_at: '2026-12-07T10:35:00+10:00',
+        duration_seconds: 2_100,
+        fully_relieved: true,
+        paid: false,
+        qualifying_unpaid_meal: true,
+      },
+      shift: { id: '502', status: 'working', clocked_in_at: '2026-12-07T09:30:00+10:00', clocked_out_at: null, worked_seconds: null },
+    });
+
+    render(<TimekeepingTeam audience="client" />);
+    const endBtn = await screen.findByRole('button', { name: 'End break' });
+    expect(endBtn.className).toContain('min-h-11');
+    await user.click(endBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('End break for Cora Lim')).toBeTruthy();
+    const prompt = within(dialog).getByTestId('lunch-relief-prompt');
+    const checkbox = within(prompt).getByRole('checkbox', { name: /Fully relieved of all duty for the entire lunch/i }) as HTMLInputElement;
+    // Defaults to unchecked (never auto-unpaid).
+    expect(checkbox.checked).toBe(false);
+    await user.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+
+    const ended = within(dialog).getByLabelText('Break ended (Guam time)') as HTMLInputElement;
+    await user.clear(ended);
+    await user.type(ended, '2026-12-07T10:35');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Returned from uninterrupted lunch');
+    await user.click(within(dialog).getByRole('button', { name: 'End break' }));
+
+    await waitFor(() => expect(endBreak).toHaveBeenCalledTimes(1));
+    expect(endBreak.mock.calls[0][0]).toMatchObject({
+      employee_id: 77,
+      shift_id: '502',
+      ended_at: '2026-12-07T10:35:00+10:00',
+      fully_relieved: true,
+      reason: 'Returned from uninterrupted lunch',
+    });
+    expect(await screen.findByText(/Ended lunch break for Cora Lim at 10:35 AM \(unpaid meal\)/)).toBeTruthy();
+  });
+
+  it('omits the lunch relief prompt when ending a paid rest break', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const endBreak = vi.spyOn(timekeepingScheduleApi, 'staffEndBreak').mockResolvedValue({
+      action: 'staff_assisted_break_end',
+      action_key: 'staff-end-rest',
+      saved: true,
+      employee_id: 77,
+      reason: 'Returned from rest break',
+      actor_name: 'Rita Reviewer',
+      break: {
+        id: '703',
+        break_type: 'paid_rest',
+        status: 'completed',
+        started_at: '2026-12-07T10:00:00+10:00',
+        ended_at: '2026-12-07T10:15:00+10:00',
+        duration_seconds: 900,
+        fully_relieved: null,
+        paid: true,
+        qualifying_unpaid_meal: false,
+      },
+      shift: { id: '502', status: 'working', clocked_in_at: '2026-12-07T09:30:00+10:00', clocked_out_at: null, worked_seconds: null },
+    });
+
+    render(<TimekeepingTeam />);
+    await user.click(await screen.findByRole('button', { name: 'End break' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByTestId('lunch-relief-prompt')).toBeNull();
+    const ended = within(dialog).getByLabelText('Break ended (Guam time)') as HTMLInputElement;
+    await user.clear(ended);
+    await user.type(ended, '2026-12-07T10:15');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Returned from rest break');
+    await user.click(within(dialog).getByRole('button', { name: 'End break' }));
+
+    await waitFor(() => expect(endBreak).toHaveBeenCalledTimes(1));
+    expect(endBreak.mock.calls[0][0]).not.toHaveProperty('fully_relieved');
+    expect(await screen.findByText(/Ended rest break for Cora Lim at 10:15 AM \(paid\)/)).toBeTruthy();
+  });
+
+  it('hides Start break when break_types is explicitly empty while keeping End break available for an already-open break', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({
+      ...whosWorking,
+      break_types: [],
+    });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue({
+      ...activity,
+      break_types: [],
+    });
+    const endBreak = vi.spyOn(timekeepingScheduleApi, 'staffEndBreak').mockResolvedValue({
+      action: 'staff_assisted_break_end',
+      action_key: 'staff-end-empty-types',
+      saved: true,
+      employee_id: 77,
+      reason: 'Ended existing break',
+      actor_name: 'Rita Reviewer',
+      break: {
+        id: '704',
+        break_type: 'paid_rest',
+        status: 'completed',
+        started_at: '2026-12-07T10:00:00+10:00',
+        ended_at: '2026-12-07T10:12:00+10:00',
+        duration_seconds: 720,
+        fully_relieved: null,
+        paid: true,
+        qualifying_unpaid_meal: false,
+      },
+      shift: { id: '502', status: 'working', clocked_in_at: '2026-12-07T09:30:00+10:00', clocked_out_at: null, worked_seconds: null },
+    });
+
+    render(<TimekeepingTeam />);
+    const endBtn = await screen.findByRole('button', { name: 'End break' });
+    expect(screen.queryByRole('button', { name: 'Start break' })).toBeNull();
+    await user.click(endBtn);
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Ended existing break');
+    await user.click(within(dialog).getByRole('button', { name: 'End break' }));
+    await waitFor(() => expect(endBreak).toHaveBeenCalledTimes(1));
+  });
+
+  it('omits started_at and ended_at when the default live time is left untouched so seconds are never rounded down to :00', async () => {
+    const user = userEvent.setup();
+    const withLunch: WhosWorking = {
+      ...whosWorking,
+      minimum_unpaid_meal_minutes: 45,
+      working: [
+        whosWorking.working[0],
+        { ...whosWorking.working[1], break_type: 'unpaid_meal' },
+      ],
+    };
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(withLunch);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const startBreak = vi.spyOn(timekeepingScheduleApi, 'staffStartBreak').mockResolvedValue({
+      action: 'staff_assisted_break_start',
+      action_key: 'staff-live-start',
+      saved: true,
+      employee_id: 55,
+      reason: 'Live break right after clock-in',
+      actor_name: 'Rita Reviewer',
+      break: {
+        id: '705',
+        break_type: 'paid_rest',
+        status: 'active',
+        started_at: '2026-12-07T10:05:42+10:00',
+        ended_at: null,
+        duration_seconds: null,
+        fully_relieved: null,
+        paid: true,
+        qualifying_unpaid_meal: false,
+      },
+      shift: { id: '501', status: 'on_break', clocked_in_at: '2026-12-07T10:05:35+10:00', clocked_out_at: null, worked_seconds: null },
+    });
+    const endBreak = vi.spyOn(timekeepingScheduleApi, 'staffEndBreak').mockResolvedValue({
+      action: 'staff_assisted_break_end',
+      action_key: 'staff-live-end',
+      saved: true,
+      employee_id: 77,
+      reason: 'Live lunch end',
+      actor_name: 'Rita Reviewer',
+      break: {
+        id: '706',
+        break_type: 'unpaid_meal',
+        status: 'completed',
+        started_at: '2026-12-07T10:00:00+10:00',
+        ended_at: '2026-12-07T10:35:22+10:00',
+        duration_seconds: 2122,
+        fully_relieved: false,
+        paid: true,
+        qualifying_unpaid_meal: false,
+      },
+      shift: { id: '502', status: 'working', clocked_in_at: '2026-12-07T09:30:00+10:00', clocked_out_at: null, worked_seconds: null },
+    });
+
+    render(<TimekeepingTeam />);
+
+    // Start break without editing the default time input -> started_at omitted (server uses exact now)
+    await user.click(await screen.findByRole('button', { name: 'Start break' }));
+    let dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Live break right after clock-in');
+    await user.click(within(dialog).getByRole('button', { name: 'Start break' }));
+    await waitFor(() => expect(startBreak).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(startBreak.mock.calls[0][0]).not.toHaveProperty('started_at');
+
+    // End lunch without editing the default time input -> ended_at omitted, and open-lunch helper avoids promising a specific minute number
+    await user.click(await screen.findByRole('button', { name: 'End break' }));
+    dialog = await screen.findByRole('dialog');
+    const prompt = within(dialog).getByTestId('lunch-relief-prompt');
+    expect(prompt.textContent).toContain('full unpaid lunch minimum');
+    expect(prompt.textContent).not.toContain('45 min');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Live lunch end');
+    await user.click(within(dialog).getByRole('button', { name: 'End break' }));
+    await waitFor(() => expect(endBreak).toHaveBeenCalledTimes(1));
+    expect(endBreak.mock.calls[0][0]).not.toHaveProperty('ended_at');
   });
 });

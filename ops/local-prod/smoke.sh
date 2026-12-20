@@ -111,9 +111,17 @@ else
   fail "rls:status report" "unreadable or unknown phase"
 fi
 
+echo "== Demo-shape guards (owner maintenance, read-only)"
+# Structural checks run as the owner, through maint.sh's identity check.
+if guards="$("$LP_DIR/maint.sh" local_prod:synthetic:guards 2>&1)"; then
+  pass "both demo-shape triggers: table, INSERT and UPDATE, BEFORE, row level, enabled, function, body hash and grants"
+else
+  fail "demo-shape triggers" "$(grep -E '^FAIL|refus|abort' <<<"$guards" | head -3 | tr '\n' ';')"
+fi
+
 echo "== Employee app switch readiness (computed by staff web)"
 if out="$(cd "$API_DIR" && with_env staff "$staff_snapshot" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
-  pass "every readiness check passes for every employee-app employer in fixtures.lock (only mfa may be waived)"
+  pass "every readiness check passes for every employee-app employer in fixtures.lock, mfa included"
 else
   fail "readiness checks" "see below and $LOGS/smoke-readiness.err"
 fi
@@ -131,6 +139,27 @@ for line in sys.argv[1].splitlines():
             print("      ", c["key"] + ":", c["detail"])
 PY
 
+echo "== Post-start activation (activate_tenants)"
+activation_skip=""
+[[ "$(cat "$STATE/phase" 2>/dev/null)" == shadow ]] && activation_skip=shadow
+if activation="$(python3 -I - "$STATE/activation.json" "$activation_skip" <<'PY'
+import json, sys
+path, skip = sys.argv[1:3]
+data = json.load(open(path, encoding="utf-8"))
+if skip:
+    sys.exit(0 if data.get("mode") == skip and data.get("skipped") else f"{skip}, but activation.json is not a {skip} skip record")
+switches = {entry["fixture"]: entry["switches"] for entry in data.get("companies", {}).values()}
+kitchen, catering = switches.get("harbor-finch-kitchen", {}), switches.get("harbor-finch-catering", {})
+ok = data.get("passed") is True and kitchen.get("employee_portal_enabled") is True and catering.get("employee_portal_enabled") is False
+sys.exit(0 if ok else f"Kitchen {kitchen}, Catering {catering}")
+PY
+)"; then
+  if [[ "$activation_skip" == shadow ]]; then echo "SKIP  activation (RLS shadow phase: the switch needs enforced RLS; recorded as skipped)"
+  else pass "Kitchen's employee app is on and Catering's is off (activation.json)"; fi
+else
+  fail "Kitchen's employee app is on and Catering's is off" "see $STATE/activation.json"
+fi
+
 if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then
   echo "== Clerk stub mode (LOCAL_PROD_CLERK_MODE=stub)"
   if python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r.get("mode") == "stub" and r.get("clerk_requests") == [] else 1)' \
@@ -141,8 +170,8 @@ if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then
   fi
   echo "SKIP  browser sign-in (Clerk stub mode: no Clerk instance to sign in to)"
 else
-  echo "== Browser (real Clerk sign-in)"
-  clean_env node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$SECRETS" "$STATE/clerk.json" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
+  echo "== Browser (real Clerk sign-in: 424242, then TOTP from Keychain)"
+  clean_env LOCAL_PROD_CLERK_TARGET="$STATE/clerk-target.json" node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
 fi
 
 echo

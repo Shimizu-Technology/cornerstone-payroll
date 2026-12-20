@@ -13,6 +13,8 @@ import { SaveFailedScreen } from './kiosk/SaveFailedScreen';
 import { SavingScreen } from './kiosk/SavingScreen';
 import { SetupReadyScreen } from './kiosk/SetupReadyScreen';
 import { SetupScreen } from './kiosk/SetupScreen';
+import { SwitchWorkScreen } from './kiosk/SwitchWorkScreen';
+import { StoppedEarlierScreen } from './kiosk/StoppedEarlierScreen';
 import { ShortShiftScreen } from './kiosk/ShortShiftScreen';
 import type { KioskState, WorkerState } from './kiosk/state';
 import { StillHereDialog } from './kiosk/StillHereDialog';
@@ -210,6 +212,7 @@ function KioskBody({
           <StopScreen
             reason={state.reason}
             requiresManager={state.requiresManager}
+            managerLock={state.managerLock}
             until={state.until}
             interrupted={state.interrupted}
             phoneClockAllowed={config.phoneClockAllowed}
@@ -232,7 +235,14 @@ function KioskBody({
     case 'idle':
     case 'checking':
       return (
-        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name}>
+        <Frame
+          variant="company"
+          companyName={device?.company_name}
+          siteName={device?.site_name}
+          deviceName={device?.name}
+          onManager={device ? () => onSwitchOpenChange(true) : undefined}
+          managerHidden={state.kind !== 'idle' || state.entry.code !== '' || state.entry.digits !== ''}
+        >
           <IdleScreen
             state={state}
             identification={config.identification}
@@ -241,7 +251,6 @@ function KioskBody({
             serverNow={serverNow}
             timeZone={config.timezone}
             renewBy={config.renewBy}
-            deviceName={device?.name}
             banner={idleBanner(controller.banners, config.timezone)}
             focusSeq={model.screenSeq}
             onDigit={controller.digit}
@@ -250,7 +259,6 @@ function KioskBody({
             onContinue={controller.continueEntry}
             onChangeCode={controller.changeCode}
             dialogOpen={switchOpen}
-            onSwitchDevice={state.kind === 'idle' && device ? () => onSwitchOpenChange(true) : undefined}
           />
           {switchOpen && state.kind === 'idle' && device ? (
             <SwitchDeviceDialog
@@ -404,6 +412,7 @@ function WorkerViews({
           timeZone={config.timezone}
           focusSeq={focusSeq}
           onAnswer={controller.answerCheck}
+          onStoppedEarlier={state.view === 'shiftCheck' ? controller.openStoppedEarlier : undefined}
           onExit={controller.exit}
         />
       );
@@ -415,6 +424,7 @@ function WorkerViews({
           serverNow={serverNow}
           focusSeq={focusSeq}
           onAnyway={controller.clockOutAnyway}
+          onStoppedEarlier={controller.openStoppedEarlier}
           onBack={controller.back}
           onExit={controller.exit}
         />
@@ -428,6 +438,40 @@ function WorkerViews({
           focusSeq={focusSeq}
           onChoose={controller.chooseBreakType}
           onBack={controller.back}
+          onExit={controller.exit}
+        />
+      );
+      break;
+    case 'switchWork':
+      view = (
+        <SwitchWorkScreen
+          worker={state.session.data.worker}
+          serverNow={controller.serverNow}
+          timeZone={config.timezone}
+          focusSeq={focusSeq}
+          busy={controller.switchBusy}
+          notice={state.notice}
+          switched={state.switched ?? null}
+          onSwitch={controller.switchWork}
+          onBack={controller.back}
+          onDone={controller.exit}
+          onExit={controller.exit}
+        />
+      );
+      break;
+    case 'stoppedEarlier':
+      view = (
+        <StoppedEarlierScreen
+          worker={state.session.data.worker}
+          serverNow={controller.serverNow}
+          timeZone={config.timezone}
+          focusSeq={focusSeq}
+          busy={controller.stoppedEarlierBusy}
+          notice={state.notice}
+          saved={state.stoppedEarly ?? null}
+          onSave={controller.saveStoppedEarlier}
+          onBack={controller.back}
+          onDone={controller.exit}
           onExit={controller.exit}
         />
       );
@@ -463,6 +507,8 @@ function WorkerViews({
           onExit={controller.exit}
           onPayStub={state.session.data.worker.pay_stub_requests ? controller.requestPayStub : undefined}
           payStubBusy={controller.payStubBusy}
+          onSwitchWork={state.session.data.worker.work_switch ? controller.openSwitchWork : undefined}
+          onStoppedEarlier={controller.openStoppedEarlier}
           cutoffNotice={cutoffNotice}
         />
       );
@@ -475,7 +521,7 @@ function WorkerViews({
           until={state.stillHere.until}
           now={now}
           limit={state.stillHere.limit}
-          context={state.view === 'mealQuestion' ? 'meal' : 'default'}
+          context={state.view === 'mealQuestion' ? 'meal' : state.stoppedEarly ? 'stopped' : state.switched ? 'saved' : 'default'}
           onYes={controller.stillHereYes}
           onExit={controller.stillHereExit}
         />

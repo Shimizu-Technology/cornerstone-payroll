@@ -597,4 +597,62 @@ describe('TimekeepingToday', () => {
     );
     expect(await screen.findByText(/not authorized to view Today attention/)).toBeTruthy();
   });
+
+  it('displays projected overtime hours cleanly alongside the item count when complete and omits them when null or zero', async () => {
+    const withProjected = makePayload({ scope: 'supervisor' });
+    withProjected.attention_items = withProjected.attention_items.map((item) => (
+      item.category === 'pending_time_and_overtime'
+        ? {
+          ...item,
+          summary: '3 shifts awaiting approval · 1 overtime item pending (2.5h projected)',
+          details: { ...item.details, projected_overtime_hours: 2.5 },
+        }
+        : item
+    ));
+    withProjected.categories = withProjected.attention_items;
+
+    const view = render(
+      <MemoryRouter>
+        <TimekeepingToday audience="supervisor" todayApi={{ getToday: vi.fn().mockResolvedValue(withProjected), getWhosWorking: vi.fn() }} />
+      </MemoryRouter>,
+    );
+
+    const list = await screen.findByRole('list', { name: 'Today attention items' });
+    expect(within(list).getByTestId('today-projected-overtime-hours').textContent).toBe('2.5h projected OT');
+    expect(screen.getByText('2.5h OT')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\$|pay_rate|wage/i);
+
+    // Incomplete calculation (null) omits the projected OT pill without breaking the item count
+    const incomplete = makePayload({ scope: 'supervisor' });
+    incomplete.attention_items = incomplete.attention_items.map((item) => (
+      item.category === 'pending_time_and_overtime'
+        ? { ...item, details: { ...item.details, projected_overtime_hours: null } }
+        : item
+    ));
+    incomplete.categories = incomplete.attention_items;
+
+    view.rerender(
+      <MemoryRouter>
+        <TimekeepingToday audience="supervisor" todayApi={{ getToday: vi.fn().mockResolvedValue(incomplete), getWhosWorking: vi.fn() }} />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.queryByTestId('today-projected-overtime-hours')).toBeNull());
+    expect(screen.queryByText(/projected OT/)).toBeNull();
+
+    // Zero projected OT hours also omits the pill cleanly
+    const zeroProjected = makePayload({ scope: 'supervisor' });
+    zeroProjected.attention_items = zeroProjected.attention_items.map((item) => (
+      item.category === 'pending_time_and_overtime'
+        ? { ...item, details: { ...item.details, projected_overtime_hours: 0 } }
+        : item
+    ));
+    zeroProjected.categories = zeroProjected.attention_items;
+
+    view.rerender(
+      <MemoryRouter>
+        <TimekeepingToday audience="supervisor" todayApi={{ getToday: vi.fn().mockResolvedValue(zeroProjected), getWhosWorking: vi.fn() }} />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.queryByTestId('today-projected-overtime-hours')).toBeNull());
+  });
 });

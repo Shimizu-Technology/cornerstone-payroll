@@ -78,6 +78,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('EmployeeAppSettings', () => {
+  it('says where employees sign in only once the web address is live', async () => {
+    const at = (ready: boolean | null) => settings({ subdomain: { slug: 'example-grill', host: 'example-grill.shimizu-technology.com', ready } });
+    mocks.get.mockResolvedValue({ data: at(true) });
+    renderPage();
+    expect(await screen.findByText('Employees sign in at example-grill.shimizu-technology.com.')).toBeTruthy();
+
+    for (const ready of [false, null]) {
+      cleanup();
+      mocks.get.mockResolvedValue({ data: at(ready) });
+      renderPage();
+      expect(await screen.findByText("This company's web address isn't live yet.")).toBeTruthy();
+      expect(screen.queryByText(/example-grill\.shimizu-technology\.com/)).toBeNull();
+    }
+  });
+
   it('warns when Help contacts are missing and shows what employees see instead', async () => {
     renderPage();
 

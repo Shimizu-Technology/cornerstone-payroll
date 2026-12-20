@@ -106,7 +106,7 @@ function RemittanceQueueView() {
             {page.data.map(row => (
               <EstimateRow key={JSON.stringify([row.pay_period_id, row.authority])} row={row} showTypedDate
                 context={<button type="button" className="mb-1 block break-words text-left font-semibold text-primary-800 underline underline-offset-2"
-                  onClick={() => { if (switchCompany(row.company_id)) navigate('/checks-payments'); }}>{row.company_name}</button>}>
+                  onClick={() => { if (switchCompany(row.company_id)) navigate('/checks-payments?tab=taxes-owed'); }}>{row.company_name}</button>}>
                 {row.status === 'overdue' && (row.firm_date_from_draft_drt
                   ? <Badge className="bg-warning-100 text-warning-900">Draft date passed</Badge>
                   : <Badge className="bg-danger-100 text-danger-800">Confirmed overdue</Badge>)}

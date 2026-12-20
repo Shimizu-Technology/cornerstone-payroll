@@ -83,6 +83,7 @@ const PayrollItemDetail = lazyPage(() => import('@/pages/payroll-items/PayrollIt
 const Reports = lazyPage(() => import('@/pages/Reports').then((module) => ({ default: module.Reports })));
 const OverridesReport = lazyPage(() => import('@/pages/OverridesReport'));
 const ClientProfitability = lazyPage(() => import('@/pages/ClientProfitability').then((module) => ({ default: module.ClientProfitability })));
+const CheckCatchUp = lazyPage(() => import('@/pages/check-catch-up/CheckCatchUp'));
 const ChecksPayments = lazyPage(() => import('@/pages/ChecksPayments').then((module) => ({ default: module.ChecksPayments })));
 import { ClientGrant, ClientSupportView } from '@/support/ClientSupportView';
 import { StartSupportView } from '@/support/StartSupportView';
@@ -110,6 +111,7 @@ const Organizations = lazyPage(() => import('@/pages/Organizations').then((modul
 const OrganizationPackage = lazyPage(() => import('@/pages/OrganizationPackage').then((module) => ({ default: module.OrganizationPackage })));
 const AuditLogs = lazyPage(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
 const Activity = lazyPage(() => import('@/pages/Activity').then((module) => ({ default: module.Activity })));
+const SavedPayeesTemplates = lazyPage(() => import('@/pages/SavedPayeesTemplates').then((module) => ({ default: module.SavedPayeesTemplates })));
 const CheckSettingsPage = lazyPage(() => import('@/pages/CheckSettings').then((module) => ({ default: module.CheckSettingsPage })));
 const EmployeeLoans = lazyPage(() => import('@/pages/EmployeeLoans'));
 const PayrollFields = lazyPage(() => import('@/pages/PayrollFields'));
@@ -378,6 +380,18 @@ function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement
   );
 }
 
+/**
+ * Staff review W-4s and W-9s through /admin. A client manager gets the same
+ * screens through /client (onboarding slice 3); the API answers 404 while the
+ * company's form requests gate is off and 403 when the manager's setting is
+ * off, so this route shows nothing a manager isn't allowed to do.
+ */
+function FormReviewRoute({ page: Page }: { page: JSXElementConstructor<{ audience?: 'staff' | 'client' }> }) {
+  const { isClient, isClientViewer } = useAuth();
+  if (isClient) return isClientViewer ? <Navigate to="/app" replace /> : <Page audience="client" />;
+  return <StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><Page /></CapabilityRoute></StaffOnlyRoute>;
+}
+
 function W4ExemptRenewalsRoute() {
   const { isClient, isClientViewer } = useAuth();
   if (isClient) return isClientViewer ? <Navigate to="/app" replace /> : <ClientW4ExemptRenewalsPage />;
@@ -515,8 +529,8 @@ function AppRoutes() {
           <Route path="client-change-requests" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><AdminEmployeeChangeRequestsPage /></CapabilityRoute>} />
           <Route path="employees" element={<EmployeeList />} />
           <Route path="employees/contact-details" element={isClient ? <EmployeeContactDetails /> : <StaffEmployeeContactDetails />} />
-          <Route path="employees/w4-reviews/:reviewId?" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><W4ReviewsPage /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="employees/w9-reviews/:reviewId?" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><W9ReviewsPage /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="employees/w4-reviews/:reviewId?" element={<FormReviewRoute page={W4ReviewsPage} />} />
+          <Route path="employees/w9-reviews/:reviewId?" element={<FormReviewRoute page={W9ReviewsPage} />} />
           <Route path="employees/w4-exempt-renewals" element={<W4ExemptRenewalsRoute />} />
           <Route path="employees/new" element={<EmployeeForm />} />
           <Route path="employees/:id/edit" element={<EmployeeForm />} />
@@ -531,7 +545,9 @@ function AppRoutes() {
           <Route path="year-end" element={<StaffOnlyRoute><YearEndChecklist /></StaffOnlyRoute>} />
         </Route>
         <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
+        <Route path="checks-payments/catch-up" element={<CapabilityRoute capability="catch_up_checks" requireCompany><CheckCatchUp /></CapabilityRoute>} />
         <Route path="checks-payments" element={<StaffOnlyRoute><ChecksPayments /></StaffOnlyRoute>} />
+        <Route path="checks-payments/saved-payees" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations" requireCompany><SavedPayeesTemplates /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="pay-periods/:id/form-500" element={<StaffOnlyRoute><Form500Page /></StaffOnlyRoute>} />
         <Route path="payroll/run" element={<Navigate to="/pay-periods" replace />} />
         <Route path="reports" element={isClient ? <ClientReports /> : <Reports />} />
@@ -609,13 +625,20 @@ const staffClerkLocalization = {
   unstable__errors: duplicatePhoneClerkErrors,
 };
 
+
+// Staff, client and tax logins never add a sign-in phone under Profile: with
+// employee phone sign-in on in Clerk, it would become a text-code sign-in.
+// Two-step text codes are set up under Two-step verification
+// (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+const NO_PROFILE_PHONE = { elements: { profileSection__phoneNumbers: { display: 'none' } } };
+
 function AppWithClerk({ children }: { children: React.ReactNode }) {
   if (!clerkPubKey) {
     // Dev mode — no Clerk, AuthProvider handles fallback
     return <>{children}</>;
   }
   return (
-    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization}>
+    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization} appearance={NO_PROFILE_PHONE}>
       {children}
     </ClerkProvider>
   );

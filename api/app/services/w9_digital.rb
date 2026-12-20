@@ -7,6 +7,9 @@ module W9Digital
   OTP_LIFETIME = 10.minutes
   OTP_MAX_ATTEMPTS = 5
   OTP_RESEND_COOLDOWN = 1.minute
+  OTP_SENDS_PER_WINDOW = 5
+  OTP_SEND_WINDOW = 15.minutes
+  EXCHANGE_LIFETIME = 30.minutes
   SESSION_LIFETIME = 30.minutes
   PREVIEW_LIFETIME = 10.minutes
   TOKEN_PATTERN = /\A[A-Za-z0-9_-]{43}\z/
@@ -39,6 +42,9 @@ module W9Digital
     "payee_says_false" => "Contractor stated the form is inaccurate or unauthorized",
     "other" => "Other"
   }.freeze
+
+  # Set by quarantine only (W9Quarantine), never offered as an invalid reason.
+  QUARANTINE_REASON = "misdirected_recipient"
 
   def self.full_tin?(text)
     FULL_TIN_PATTERN.match?(text.to_s.unicode_normalize(:nfkc))

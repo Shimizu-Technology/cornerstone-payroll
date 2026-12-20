@@ -45,7 +45,12 @@ class GeneralTransmittal < ApplicationRecord
   end
 
   def included_items
-    items.reject(&:marked_for_destruction?).select(&:included?)
+    included = items.reject(&:marked_for_destruction?).select(&:included?)
+    checks = included.select { |item| item.source_type == "NonEmployeeCheck" }
+    return included if checks.empty?
+
+    historical = CheckCatchUp.current.where(company_id:, non_employee_check_id: checks.map(&:source_id)).pluck(:non_employee_check_id)
+    included.reject { |item| item.source_type == "NonEmployeeCheck" && historical.include?(item.source_id) }
   end
 
   def mark_generated!(actor:)

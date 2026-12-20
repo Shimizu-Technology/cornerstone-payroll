@@ -412,6 +412,66 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
     end
   end
 
+  it "runs two all-or-nothing batches over the same shifts in opposite orders without deadlock: one saves both, the other saves none" do
+    first = create_shift_fixture!
+    second = TenantScope.with_company(company.id) do
+      TimekeepingShift.create!(
+        company: company, clock_subject: first.clock_subject, module_switch: first.module_switch, status: "completed",
+        entry_source: "phone", clocked_in_at: Time.zone.parse("2026-12-06 08:00:00 +10:00").utc,
+        clocked_out_at: Time.zone.parse("2026-12-06 12:00:00 +10:00").utc, clock_in_work_date: Date.new(2026, 12, 6),
+        clock_out_work_date: Date.new(2026, 12, 6), workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam",
+        worked_seconds: 14_400, paid_break_seconds: 0, unpaid_break_seconds: 0
+      )
+    end
+    items = [ first, second ].map do |shift|
+      revision = TenantScope.with_company(company.id) do
+        Timekeeping::ShiftReview.new.shift_detail_payload(company: company, actor: reviewer_1, shift_id: shift.id).dig("shift", "source_revision")
+      end
+      { "shift_id" => shift.id.to_s, "expected_correction_revision" => revision["correction_revision"],
+        "expected_decision_number" => revision["decision_number"], "expected_revision_token" => revision["revision_token"] }
+    end
+
+    ready = Queue.new
+    barrier = Queue.new
+    threads = [ [ reviewer_1, items ], [ reviewer_2, items.reverse ] ].each_with_index.map do |(actor, ordered), index|
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ready << true
+          raise "Timed out waiting for start barrier" if barrier.pop(timeout: 10).nil?
+
+          TenantScope.with_company(company.id) do
+            result = Timekeeping::ShiftReview.new.bulk_decide!(
+              company: company, actor: actor, action_key: "atomic-order-#{index}", review_status: "approved",
+              reason: "Opposite-order batch", items: ordered
+            )
+            [ :saved, result.payload["summary"] ]
+          rescue Timekeeping::ShiftReview::ConflictError => e
+            [ :refused, e.code, e.details["saved"] ]
+          end
+        end
+      end
+    end
+
+    begin
+      wait_for_ready!(ready: ready, threads: threads, barrier: barrier, count: 2)
+      2.times { barrier << true }
+      outcomes = threads.map { |t| bounded_thread_value(t, timeout: 30) }
+    ensure
+      2.times { barrier << true }
+      threads.each { |t| t.join(2) }
+    end
+
+    expect(outcomes.map(&:first)).to contain_exactly(:saved, :refused)
+    expect(outcomes.find { |o| o.first == :saved }.last).to eq("requested" => 2, "saved" => 2, "replayed" => 0, "refused" => 0)
+    expect(outcomes.find { |o| o.first == :refused }.drop(1)).to eq([ "bulk_review_refused", 0 ])
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingReviewBatch.where(company_id: company.id).count).to eq(1)
+      decisions = TimekeepingShiftReviewDecision.where(company_id: company.id)
+      expect(decisions.pluck(:shift_id)).to contain_exactly(first.id, second.id)
+      expect(decisions.pluck(:actor_user_id).uniq.size).to eq(1)
+    end
+  end
+
   it "makes a concurrent retry of the same bulk key wait for the first request and return its finalized batch" do
     shift = create_shift_fixture!
     token = TenantScope.with_company(company.id) do
@@ -476,7 +536,7 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
         .dig("shift", "source_revision", "revision_token")
     end
     stub_const("Timekeeping::ShiftReview::BULK_LOCK_WAIT_SECONDS", 0.2)
-    key = Timekeeping::ShiftReview.bulk_action_lock_key(company.id, reviewer_1.id, "held-bulk-1")
+    key = Timekeeping::ShiftReview.bulk_action_lock_key(company.id, "held-bulk-1")
     held = Queue.new
     release = Queue.new
     holder = Thread.new do

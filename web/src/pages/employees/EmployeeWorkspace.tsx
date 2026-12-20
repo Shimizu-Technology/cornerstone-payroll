@@ -81,6 +81,7 @@ import { EmployeeRetirementElectionPanel } from '@/components/employees/Employee
 import { EmployeeRetirementYearPanel } from '@/components/employees/EmployeeRetirementYearPanel';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
+import { ContractorOnboardingSection } from '@/components/employees/ContractorOnboardingSection';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
 
 type PayHistoryReport = Awaited<ReturnType<typeof reportsApi.employeePayHistory>>['report'];
@@ -700,6 +701,10 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
       {employee.employment_type !== 'contractor' && <EmployeeRetirementElectionPanel employee={employee} onSaved={onEmployeeReload} />}
       {employee.employment_type !== 'contractor' && <EmployeeRetirementYearPanel key={`${employee.id}:${retirementYear || 'current'}`} employee={employee} initialYear={retirementYear} />}
 
+      {!w9DigitalEnabled && employee.w9_intake_pending && (
+        <ContractorOnboardingSection companyId={companyId} employeeId={employee.id} audience="staff" readOnly={readOnly}
+          onEmployeeChanged={onEmployeeReload} />
+      )}
       {employee.employment_type === 'contractor' && w9DigitalEnabled && (
         <Card>
           <CardContent className="pt-6">
@@ -709,6 +714,7 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
               audience="staff"
               readOnly={readOnly}
               defaultEmail={employee.email}
+              onEmployeeChanged={onEmployeeReload}
             />
           </CardContent>
         </Card>

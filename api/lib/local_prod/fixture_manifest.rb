@@ -15,6 +15,8 @@ module LocalProd
   # - data: application files whose values the seeds and bootstrap write;
   # - bootstrap: ops/local-prod/bootstrap.rb;
   # - terms: the Employee App Terms and Privacy Notice files bootstrap records;
+  # - fixtures: ops/local-prod/fixtures.json, the managed identities and
+  #   timekeeping fixtures bootstrap and the Clerk scripts read;
   # - code: reviewed code-only application files a synthetic seed autoloads
   #   (not hashed; the autoload trace spec keeps the list closed);
   # - employer: demo fixture keys of the employee-app employers smoke checks.
@@ -30,7 +32,7 @@ module LocalProd
     Entry = Data.define(:kind, :sha256, :path)
 
     LOCK_PATH = "ops/local-prod/fixtures.lock"
-    HASHED_KINDS = %w[seed seed-dep data bootstrap terms].freeze
+    HASHED_KINDS = %w[seed seed-dep data bootstrap terms fixtures].freeze
     KINDS = (HASHED_KINDS + %w[code employer]).freeze
     SCANNED_KINDS = %w[seed seed-dep bootstrap].freeze
     SHA256 = /\A[0-9a-f]{64}\z/

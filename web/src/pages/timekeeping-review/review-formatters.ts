@@ -7,6 +7,7 @@ import type {
   TimekeepingShiftExceptionItem,
   TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
+import { sameLocalSecond } from '@/lib/long-break-correction';
 
 export const QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60;
 
@@ -93,15 +94,32 @@ export function humanizeStatus(value: string | null | undefined): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** Kiosk shifts are stored with the phone default; the opening punch records the real channel. */
+export const WORKER_ENTRY_LABEL = 'Worker entry';
+
+/**
+ * How the shift was started. The opening punch records the real channel: kiosk shifts are stored
+ * with the phone default, and a typed-in shift came from the worker's own app or from a manager.
+ */
 export function shiftSourceLabel(shift: TimekeepingShiftReviewItem): string {
   const opening = shift.punches.find((punch) => punch.punch_type === 'clock_in');
+  if (shift.entry_source === 'manual_recovery' && opening?.entered_by === 'worker') return WORKER_ENTRY_LABEL;
   const source = shift.entry_source === 'phone' && opening?.capture_channel === 'kiosk' ? 'kiosk' : shift.entry_source;
   return ENTRY_SOURCE_LABEL[source] ?? humanizeStatus(source);
 }
 
+/** How one punch was recorded, for the drawer's punch list. */
+export function punchSourceLabel(punch: TimekeepingShiftReviewItem['punches'][number]): string {
+  if (punch.entered_by === 'worker') return WORKER_ENTRY_LABEL;
+  if (punch.entered_by === 'staff') return ENTRY_SOURCE_LABEL.manual_recovery;
+  return punch.capture_channel === 'kiosk' ? ENTRY_SOURCE_LABEL.kiosk : humanizeStatus(punch.capture_channel);
+}
+
 export function workerDisplayName(shift: TimekeepingShiftReviewItem): string {
   return shift.employee?.full_name?.trim() || `Unlinked worker (#${shift.clock_subject_id})`;
+}
+
+export function formatShiftLabel(shift: TimekeepingShiftReviewItem): string {
+  return `${workerDisplayName(shift)} · ${formatGuamWorkDate(shift.effective.clock_in_work_date)}`;
 }
 
 export function workerInitials(name: string): string {
@@ -111,8 +129,49 @@ export function workerInitials(name: string): string {
     .split(/\s+/)
     .filter(Boolean);
   if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  const last = parts[parts.length - 1];
+  // "Employee 01" and "Employee 02" must not both read "E0": a trailing number is kept whole.
+  // Characters, not UTF-16 units, so a name starting with an emoji or astral letter stays whole.
+  const firstOf = (part: string) => Array.from(part)[0] ?? '';
+  if (parts.length > 1 && /^\d+$/.test(last)) {
+    // Strip leading zeros as text: Number() would turn a long digit run into "1e+21".
+    const number = last.replace(/^0+/, '') || '0';
+    return number.length <= 2 ? `${firstOf(parts[0]).toUpperCase()}${number}` : number.slice(-3);
+  }
+  if (parts.length === 1) return Array.from(parts[0]).slice(0, 2).join('').toUpperCase();
+  return `${firstOf(parts[0])}${firstOf(last)}`.toUpperCase();
+}
+
+const AVATAR_TONES = [
+  'bg-sky-100 text-sky-800',
+  'bg-violet-100 text-violet-800',
+  'bg-emerald-100 text-emerald-800',
+  'bg-amber-100 text-amber-900',
+  'bg-rose-100 text-rose-800',
+  'bg-cyan-100 text-cyan-800',
+  'bg-indigo-100 text-indigo-800',
+  'bg-lime-100 text-lime-800',
+] as const;
+
+/** The same color for a worker every time, so two workers with the same initials still look different. */
+export function workerAvatarTone(key: string): string {
+  let hash = 0;
+  for (let index = 0; index < key.length; index += 1) {
+    hash = (hash * 31 + key.charCodeAt(index)) | 0;
+  }
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length];
+}
+
+/** "Ana Cruz, Ben Santos and Cal Reyes" or, past three names, "Ana Cruz, Ben Santos, Cal Reyes and 2 others". */
+export function stillClockedInNames(names: string[], total: number): string {
+  const unique = Array.from(new Set(names));
+  const shown = unique.slice(0, 3);
+  const others = Math.max(0, total - shown.length);
+  if (others > 0) {
+    return `${shown.join(', ')} and ${others} ${others === 1 ? 'other' : 'others'}`;
+  }
+  if (shown.length <= 1) return shown[0] ?? '';
+  return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
 }
 
 const ACTIVE_SHIFT_STATUSES = new Set<string>(['working', 'on_break']);
@@ -144,13 +203,22 @@ export function canOneClickApprove(shift: TimekeepingShiftReviewItem): boolean {
 }
 
 /**
- * Whether a shift may join a bulk review. A shift the system closed at the
- * 12-hour mark has a guessed clock-out, so it needs a reviewer's correction
- * before anyone can approve it in bulk.
+ * Whether a shift may join a bulk review (such as "Send back for a fix").
+ * A shift the system closed at the 12-hour mark has a guessed clock-out, so it
+ * needs a reviewer's correction before anyone can include it in bulk.
  */
 export function isBulkReviewEligible(shift: TimekeepingShiftReviewItem): boolean {
   const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return !shift.self_review_blocked && shift.status === 'completed' && !shift.period_lock && !uncorrectedAutoClose;
+}
+
+/**
+ * Whether a shift can be approved in bulk. Already-approved (and other
+ * non-pending) shifts are excluded because bulk Approve only accepts shifts
+ * waiting for review.
+ */
+export function isBulkApproveEligible(shift: TimekeepingShiftReviewItem): boolean {
+  return isBulkReviewEligible(shift) && shift.current_review_status === 'pending';
 }
 
 export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
@@ -198,10 +266,13 @@ export function formatBreakLabel(
   return `${humanizeStatus(type)} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;
 }
 
-function formatShortMealDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const remSecs = seconds % 60;
-  return remSecs === 0 ? `${mins}m` : `${mins}m ${remSecs}s`;
+/**
+ * Break length in whole completed minutes, the rule the worker's phone and the time clock use, so
+ * 31 min 40 sec is 31 everywhere. A break under a minute reads "< 1", never 0.
+ */
+export function wholeBreakMinutes(seconds: number): string {
+  if (seconds > 0 && seconds < 60) return '< 1';
+  return String(Math.max(0, Math.floor(seconds / 60)));
 }
 
 export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): string {
@@ -214,20 +285,19 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
       const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
       const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
       if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < minimum) {
-        return `Meal break · Paid (under ${minimum / 60} min, ${formatShortMealDuration(seconds)})`;
+        return `Meal break · Paid (under ${minimum / 60} min, ${wholeBreakMinutes(seconds)}m)`;
       }
-      const mins = Math.round(seconds / 60);
-      return mins > 0 ? `${formatBreakLabel(shiftBreak)} (${mins}m)` : formatBreakLabel(shiftBreak);
+      return seconds > 0 ? `${formatBreakLabel(shiftBreak)} (${wholeBreakMinutes(seconds)}m)` : formatBreakLabel(shiftBreak);
     });
     return labels.join(' · ');
   }
 
   const parts: string[] = [];
   if (shift.effective.unpaid_break_seconds > 0) {
-    parts.push(`${Math.round(shift.effective.unpaid_break_seconds / 60)}m unpaid meal`);
+    parts.push(`${wholeBreakMinutes(shift.effective.unpaid_break_seconds)}m unpaid meal`);
   }
   if (shift.effective.paid_break_seconds > 0) {
-    parts.push(`${Math.round(shift.effective.paid_break_seconds / 60)}m paid breaks`);
+    parts.push(`${wholeBreakMinutes(shift.effective.paid_break_seconds)}m paid breaks`);
   }
   return parts.length > 0 ? parts.join(' · ') : 'No breaks recorded';
 }
@@ -251,8 +321,8 @@ export function fromGuamLocalInput(localValue: string): string {
 }
 
 export function formatBreakMinutesInput(seconds: number): string {
-  if (seconds % 60 === 0) return String(seconds / 60);
-  return String(Number((seconds / 60).toFixed(4)));
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0';
+  return String(Math.floor(seconds / 60));
 }
 
 export function parseValidBreakMinutes(raw: string): number | null {
@@ -313,6 +383,49 @@ export function formatGuamDateTime(iso: string): string {
     minute: '2-digit',
     second: '2-digit',
   })} ChST`;
+}
+
+export interface WorkerEnteredStop {
+  statedAt: string;
+  recordedAt: string;
+  /** "2:43 PM", or "8:01 AM on Sun, Dec 6" when it was entered on another Guam day. */
+  recordedLabel: string;
+}
+
+/** The stop time the worker entered themselves ("I stopped earlier"), or null for a live clock-out. */
+export function workerEnteredStop(shift: TimekeepingShiftReviewItem): WorkerEnteredStop | null {
+  const punch = shift.punches.find((row) => row.punch_type === 'clock_out' && row.worker_entered_at);
+  if (!punch?.worker_entered_at) return null;
+  const recordedAt = punch.worker_entered_at;
+  const guamDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Pacific/Guam' });
+  const time = formatGuamClockTime(recordedAt);
+  const day = guamDay(recordedAt);
+  return {
+    statedAt: punch.occurred_at,
+    recordedAt,
+    recordedLabel: day === guamDay(punch.occurred_at) ? time : `${time} on ${formatGuamWorkDate(day)}`,
+  };
+}
+
+/** Whether the shift still ends at the time the worker entered, not at a reviewer's correction. */
+export function endsAtWorkerEnteredStop(shift: TimekeepingShiftReviewItem, stop: WorkerEnteredStop): boolean {
+  const end = shift.effective.clocked_out_at;
+  return end !== null && new Date(end).getTime() === new Date(stop.statedAt).getTime();
+}
+
+/** Whether a datetime-local value is a different time from the recorded one. */
+export function isClockInputChanged(value: string, recordedIso: string | null): boolean {
+  return !sameLocalSecond(value, toGuamLocalInput(recordedIso));
+}
+
+/**
+ * Whether a break-minutes value would submit different whole seconds from the recorded total, or from
+ * the whole minutes the form started with. An invalid value counts as changed.
+ */
+export function isBreakInputChanged(value: string, recordedSeconds: number): boolean {
+  if (parseValidBreakMinutes(value) === null) return true;
+  const seconds = breakMinutesToSeconds(value);
+  return seconds !== recordedSeconds && seconds !== breakMinutesToSeconds(formatBreakMinutesInput(recordedSeconds));
 }
 
 export function decisionReasonRequired(

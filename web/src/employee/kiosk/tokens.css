@@ -43,9 +43,17 @@
 
   height: 100vh;
   height: 100dvh;
+  /* Never taller than the window it is in. Under CSS zoom (a zoomed page, or a frame that
+     zooms the app) Chrome scales 100dvh with the zoom, so the frame ran past the bottom and
+     "Exit · Change nothing" was cut off (Dec 19 walkthrough). A percentage of the window's
+     height follows the zoom; the ancestors below pass that height down. */
+  max-height: 100%;
   display: flex;
   flex-direction: column;
+  /* clip, not just hidden: an overflow: hidden box can still be scrolled by focus() or
+     scrollIntoView, which pushed the header and "This isn't me" off the top with no way back. */
   overflow: hidden;
+  overflow: clip;
   background: var(--k-bg);
   color: var(--k-ink);
   font-family: var(--k-body);
@@ -55,6 +63,15 @@
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
+}
+
+/* The time clock fills the window and the page never scrolls under it: the document and every
+   box around .kiosk are exactly the window's height (not 100dvh, which zoom inflates). */
+html:has(.kiosk),
+html:has(.kiosk) body,
+html:has(.kiosk) body :has(.kiosk) {
+  height: 100%;
+  min-height: 0;
 }
 
 /* Tablets, landscape and portrait */
@@ -70,8 +87,18 @@
     --k-a-top: 300px; --k-q-lift: 110px;
   }
 }
+/* Landscape tablets grow the keypad's keys into the height they have, up to 112 px. Continue keeps
+   its size, because the next screen's answers are placed clear of it (4.22). A twentieth of the
+   height stays spare because a zoomed page reports more height than it has. */
 @media (min-width: 600px) and (orientation: landscape) {
-  .kiosk { --k-q-lift: 72px; }
+  .kiosk {
+    --k-q-lift: 72px;
+    --k-key-h: clamp(88px, calc((.95 * var(--k-vh) - 260px) / 5), 112px);
+  }
+}
+/* The worker's punch buttons grow too, as far as the answers of the screen before allow (4.22). */
+@media (min-width: 600px) and (orientation: landscape) and (min-height: 761px) {
+  .k-wk-actions { --k-btn-h: 96px; }
 }
 /* Portrait tablets: keys, buttons and tiles keep the section 5 size at 1180 px tall and close up
    on shorter ones (80 px at 1024, then faster: 68 px in Safari's 768×920), so the clock above the
@@ -89,12 +116,15 @@
 @media (min-width: 600px) and (max-height: 760px) {
   .kiosk {
     --k-key-h: clamp(52px, calc((var(--k-vh) - 212px) / 5), 72px); --k-key-gap: 12px;
-    --k-btn-h: var(--k-key-h); --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px;
-    --k-tile-h: var(--k-key-h); --k-fs-time: 52px; --k-fs-count: 72px;
+    --k-btn-h: clamp(52px, calc((var(--k-vh) - 212px) / 5), 72px); --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px;
+    --k-tile-h: var(--k-btn-h); --k-fs-time: 52px; --k-fs-count: 72px;
   }
 }
 @media (min-width: 600px) and (orientation: landscape) and (max-height: 760px) {
-  .kiosk { --k-q-lift: 28px; }
+  .kiosk {
+    --k-q-lift: 28px;
+    --k-key-h: max(clamp(52px, calc((var(--k-vh) - 212px) / 5), 72px), min(calc((.95 * var(--k-vh) - 230px) / 5), 88px));
+  }
 }
 /* Phones turned sideways (667×375 to 932×430, and Safari with its toolbars): two columns, with
    every height taken from what's left of the visible height. The keypad column holds 4 key rows,
@@ -157,6 +187,19 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-hdr-name > b { font-weight: 600; }
 .k-hdr-name > span { color: var(--k-ink-2); font-weight: 500; }
 .k-hdr-btn { margin-left: auto; }
+/* The manager's device control on the PIN screen: plain words in the header, away from the keypad and
+   the prompt, so a worker never reads it as part of clocking in. It stays in the left of the header:
+   This isn't me is on the right of the screen before (4.22). The negative margin keeps a full tap
+   target without making the header taller. */
+.k-btn.k-hdr-mgr { order: -1; margin: -8px 0 -8px -8px; flex: none; background: transparent; color: var(--k-ink-2); font-weight: 500; gap: 8px; padding: 6px 8px; min-width: 44px; }
+.k-btn.k-hdr-mgr:active:not(:disabled) { background: var(--k-slate-tint); }
+.k-hdr-mgr-hidden { visibility: hidden; }
+.k-hdr-mgr-label { display: none; }
+@media (min-width: 900px) and (orientation: landscape) {
+  .k-btn.k-hdr-mgr { order: 0; margin-left: 0; }
+  .k-hdr-mgr-label { display: inline; }
+  .k-hdr:has(.k-hdr-mgr) .k-hdr-name { flex: 0 1 auto; max-width: 60%; }
+}
 @media (min-width: 600px) {
   .k-hdr-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
@@ -251,14 +294,6 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-chip-code { display: inline-flex; align-items: center; gap: 12px; margin-top: 14px; font-size: var(--k-fs-meta); font-weight: 600; flex-wrap: wrap; }
 .k-msg { margin-top: 16px; width: 100%; }
 .k-renew-soon { margin: 12px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-meta); }
-.k-device-switch { margin-top: 14px; align-self: center; }
-.k-device-switch-hidden { visibility: hidden; pointer-events: none; }
-@media (min-width: 600px) and (orientation: landscape) {
-  .k-device-switch { align-self: flex-start; }
-}
-@media (max-width: 599px) {
-  .k-device-switch { margin-top: 8px; }
-}
 .k-help { margin: 4px 0 0; text-align: center; color: var(--k-ink-2); font-size: var(--k-fs-meta); min-height: 1.4em; }
 /* The Continue row keeps one fixed height whatever its label says (Checking…, Wait 10 seconds). */
 .k-continue { height: var(--k-btn-h); min-height: var(--k-btn-h); flex: none; white-space: nowrap; overflow: hidden; }
@@ -281,9 +316,8 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 
 /* PIN dots and the worker-number display */
 .k-dots { display: flex; gap: 14px; margin: 18px 0 0; min-height: 40px; align-items: center; flex-wrap: wrap; }
-.k-dot { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--k-key-border); display: grid; place-items: center; font: 700 20px/1 var(--k-display); }
-.k-dot.k-on { background: var(--k-ink); border-color: var(--k-ink); color: #fff; }
-.k-dot.k-reveal { background: var(--k-surface); border-color: var(--k-ink); color: var(--k-ink); }
+.k-dot { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--k-key-border); }
+.k-dot.k-on { background: var(--k-ink); border-color: var(--k-ink); }
 .k-dots.k-shake { animation: k-shake .3s ease-in-out; }
 @keyframes k-shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
 .k-codeval { font: 700 calc(var(--k-fs-digit) + 4px)/1.1 var(--k-display); font-variant-numeric: tabular-nums; letter-spacing: .08em; min-height: 40px; border-bottom: 3px solid var(--k-key-border); min-width: 6ch; max-width: 100%; padding-bottom: 4px; overflow-wrap: anywhere; }
@@ -298,14 +332,12 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-idle > .k-idle-top { flex-flow: row wrap; justify-content: center; align-content: flex-end; align-items: baseline; column-gap: 12px; }
   .k-idle-top > * { flex: 0 0 100%; }
   .k-idle-top > .k-clock, .k-idle-top > .k-date { flex: 0 0 auto; }
-  .k-idle-top > .k-device-switch { flex: none; }
   /* A worker message here is compact, so with it the column still fits above the keypad (which never moves, UI-07). */
   .k-has-msg .k-msg .k-panel { font-size: var(--k-fs-meta); padding: 8px 12px; }
   .k-has-msg .k-msg { margin-top: 6px; }
   .k-date { margin-top: 2px; line-height: 1.25; }
   .k-prompt { margin-top: 8px; }
   .k-dots { margin-top: 6px; min-height: 28px; }
-  .k-device-switch { margin-top: 4px; }
 }
 
 /* Keypad (5: 88 px tablet / 64 phone / 58 short phone; 16/12/10 gaps) */
@@ -850,7 +882,6 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-dot { width: 22px; height: 22px; font-size: 17px; }
   .k-chip-code { margin-top: 6px; }
   .k-msg { margin-top: 8px; }
-  .k-device-switch { margin-top: 8px; }
   .k-help { margin-top: 0; }
   /* A message outranks the sub-prompt and the date, as on phones (4.2). */
   .k-has-msg .k-prompt-sub, .k-has-renew .k-prompt-sub, .k-has-msg .k-date { display: none; }
@@ -873,9 +904,9 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-btn.k-btn-brk { min-height: 44px; }
   .k-btn-brk .k-btn-col { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
   .k-sub { line-height: 1.2; }
-  /* A third line in Lunch makes every equal-height action grow. Reserve a
+  /* A third line in Meal break makes every equal-height action grow. Reserve a
      separate column for the rule so it can wrap beside the break name. */
-  .k-btn-brk[data-kiosk-break-type="unpaid_meal"] { padding-inline: 8px; gap: 6px; }
+  .k-btn-brk[data-kiosk-break-type="unpaid_meal"], .k-btn-brk[data-kiosk-break-type="on_duty_meal"] { padding-inline: 8px; gap: 6px; }
   .k-btn-brk[data-kiosk-break-type="unpaid_meal"] .k-btn-col {
     display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center;
   }
@@ -976,4 +1007,85 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .kiosk *, .kiosk *::before, .kiosk *::after { animation: none !important; transition: none !important; }
   /* The lock's fill is hidden; the ready ring stays as a plain state change (4.22 §3). */
   .kiosk[data-guard-phase="locked"] [data-lock="fwd"]::before { display: none; }
+}
+
+/* ===== Switch work mid-shift (AP-2) ===== */
+/* The job tiles stack in band Q (one column on phones, two on tablets) and page like the clock-in
+   tiles when a worker has many jobs, so Back and Exit in band B never move. */
+[data-kiosk-screen="switchWork"] .k-answers { flex-direction: column; }
+[data-kiosk-screen="switchWork"] .k-q-title .k-ic,
+[data-kiosk-screen="switchWork"] .k-q-title svg { vertical-align: -0.12em; }
+.k-switch-tiles { flex: none; }
+.k-switch-tiles .k-tile { min-height: max(56px, var(--k-btn2-h)); }
+.k-tile-line:disabled { color: #475569; border-color: #94a3b8; background: var(--k-surface); cursor: default; }
+
+/* ===== I stopped earlier (AP-2b) ===== */
+/* The picked time is the headline value; six steppers sit in a 2-column grid in band Q
+   (earlier on the left, later on the right) with Next under them, so nothing moves as the time changes. */
+[data-kiosk-screen="stoppedEarlier"] .k-answers { flex-direction: column; }
+[data-kiosk-screen="stoppedEarlier"] .k-q-title svg { vertical-align: -0.12em; }
+.k-early-value { display: flex; flex-direction: column; margin-top: 12px; }
+.k-early-value .k-clock { font-size: calc(var(--k-fs-clock) * 0.9); }
+.k-early-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.k-btn.k-early-step { min-height: max(48px, var(--k-min-h)); padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.k-btn.k-early-step:disabled { color: #475569; border-color: #94a3b8; cursor: default; }
+.k-early-summary { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: var(--k-fs-body); }
+/* Beside the break chip on a short phone: as tall as the chip with its margin, so it adds no height. */
+.k-status-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; column-gap: 12px; row-gap: 8px; }
+.k-status-row > .k-early-open { flex: 0 0 auto; }
+/* On Clock out's own row, smaller and outlined, so it reads as that button's second choice. Sharing
+   the row keeps band A's height, so nothing under it moves and the landing map holds (4.22). It takes
+   the whole row where a sideways phone with three breaks splits band A into two columns. */
+.k-out-pair { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; min-width: 0; }
+.k-out-pair > .k-btn { width: 100%; }
+.k-out-pair > .k-early-open { padding-inline: 8px; }
+@media (max-width: 599px), (max-height: 600px) { .k-out-pair > .k-early-open > svg.k-i { display: none; } }
+@media (max-width: 599px) {
+  [data-kiosk-screen="stoppedEarlier"].k-wk-q > .k-info { min-height: 0; }
+  [data-kiosk-screen="stoppedEarlier"] .k-answers { flex-direction: column; }
+  .k-early-steps { gap: 8px; }
+  .k-early-value { margin-top: 6px; }
+  .k-early-value .k-clock { font-size: 40px; }
+}
+@media (min-width: 600px) and (orientation: landscape) and (max-height: 600px) {
+  .k-early-value .k-clock { font-size: 40px; }
+  .k-early-steps { gap: 8px; }
+  .k-btn.k-early-step { min-height: 44px; }
+}
+
+/* ===== Roomy landscape tablets (row 30): the jobs and action screens use the height =====
+   The left column has nothing to tap, so its greeting and hours grow freely. The buttons grow only
+   into space the landing map leaves empty (4.22): an action stops above the question screens' first
+   answer (Band Q), and the jobs stop above idle's Continue. */
+@media (min-width: 900px) and (orientation: landscape) and (min-height: 661px) {
+  .k-wk-actions {
+    --k-roomy-tile: max(var(--k-tile-h), min(calc((var(--k-vh) - 480px) / 3), 88px));
+    --k-roomy-act: max(var(--k-btn-h), min(calc((var(--k-vh) - 520px) / 2), 120px));
+    --k-roomy-act3: max(var(--k-btn-h), min(calc((var(--k-vh) - 540px) / 2), 120px));
+  }
+  .k-wk-actions .k-tiles { --k-tile-h: var(--k-roomy-tile); }
+  /* Six jobs or fewer have no pager, so the tiles share the height it would take. */
+  .k-wk-actions .k-tiles:last-child { --k-tile-h: calc(var(--k-roomy-tile) + 34px); }
+  .k-wk-actions .k-band-a > [data-kiosk-action="clockIn"] { min-height: calc(var(--k-btn-h) * 1.6); }
+  .k-wk-busy .k-band-a { --k-btn-h: var(--k-roomy-act); }
+  .k-wk-busy .k-band-a:has([data-kiosk-action="switchWork"]) { --k-btn-h: var(--k-roomy-act3); }
+  .k-wk-busy .k-band-a .k-break-row:not(:has(> :nth-child(3))) > .k-btn-brk,
+  .k-wk-busy .k-band-a .k-break-single > .k-btn-brk { min-height: var(--k-btn-h); }
+
+  /* A notice and the cutoff card together: closer together, so "Got it" is never cut off. */
+  .k-wk-actions > .k-info:has([data-kiosk-notice]):has([data-kiosk-cutoff]) .k-notice { margin-top: 6px; }
+  /* With a notice or the cutoff card, the left column keeps its compact size so both always fit. */
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-hi { font-size: calc(var(--k-fs-title) * 1.2); }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-detail { margin-top: 14px; font-size: var(--k-fs-btn); }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-metrics { grid-template-columns: 1fr; gap: 14px; margin-top: 24px; }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-metric { gap: 6px; padding: 16px 20px; }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-metric-lbl { font-size: var(--k-fs-body); }
+  .k-wk-actions > .k-info:not(:has(.k-notice)) .k-metric-val { font-size: calc(var(--k-fs-title) * 1.1); }
+}
+@media (min-width: 900px) and (orientation: landscape) and (min-height: 761px) {
+  .k-wk-actions {
+    --k-roomy-tile: max(var(--k-tile-h), min(calc((var(--k-vh) - 506px) / 3), 120px));
+    --k-roomy-act: max(var(--k-btn-h), min(calc((var(--k-vh) - 576px) / 2), 132px));
+    --k-roomy-act3: max(var(--k-btn-h), min(calc((var(--k-vh) - 640px) / 2), 132px));
+  }
 }

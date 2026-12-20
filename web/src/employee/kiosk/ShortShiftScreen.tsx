@@ -3,7 +3,7 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, CheckEyebrow, ExitButton, QuestionFrame } from './parts';
 import type { WorkerState } from './state';
-import { shortShiftLength, useHeadingFocus } from './view';
+import { shortShiftLength, useHeadingFocus, useStopEarlierOffered } from './view';
 
 /**
  * A clock-out under 1 hour asks first, outside the 5-second count (4.21). Nothing here is
@@ -14,6 +14,7 @@ export function ShortShiftScreen({
   serverNow,
   focusSeq,
   onAnyway,
+  onStoppedEarlier,
   onBack,
   onExit,
 }: {
@@ -21,10 +22,13 @@ export function ShortShiftScreen({
   serverNow: number | null;
   focusSeq: number;
   onAnyway: () => void;
+  /** "I stopped earlier" (AP-2b): record the real stop time instead. */
+  onStoppedEarlier?: () => void;
   onBack: () => void;
   onExit: () => void;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
+  const earlyOffered = useStopEarlierOffered(state.session.data.worker, serverNow);
   return (
     <QuestionFrame
       screen="shortCheck"
@@ -38,7 +42,7 @@ export function ShortShiftScreen({
       answers={(
         <>
           <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-answer="anyway" onClick={onAnyway}>
-            <Icon name="left" /> {t('short.anyway')}
+            <Icon name="out" /> {t('short.anyway')}
           </button>
           {/* Go back undoes the step, so it's never locked (4.22 §4). */}
           <button type="button" className="k-btn k-btn-line k-tall" data-kiosk-answer="back" onClick={onBack}>
@@ -46,7 +50,17 @@ export function ShortShiftScreen({
           </button>
         </>
       )}
-      bottom={<BottomRow right={<ExitButton onClick={onExit} />} />}
+      bottom={(
+        <BottomRow
+          // Band B's empty left half, so the answers above never move for it (4.22).
+          left={onStoppedEarlier && earlyOffered ? (
+            <button type="button" className="k-btn k-btn-exit" data-lock="fwd" data-kiosk-answer="stopped-earlier" onClick={onStoppedEarlier}>
+              <Icon name="clock" /> {t('short.stoppedEarlier')}
+            </button>
+          ) : undefined}
+          right={<ExitButton onClick={onExit} />}
+        />
+      )}
     />
   );
 }

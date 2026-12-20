@@ -90,17 +90,32 @@ RSpec.describe "Certified payroll money review round 1 (CP-1.3a)" do
     )
   end
 
-  it "GPT 4: a rule set with a daily overtime threshold blocks a day over it" do
+  # CP-1.3b: the calculation now pays a daily threshold's overtime when the
+  # day is on one certified paycheck; a day split across payrolls still blocks.
+  it "GPT 4: a rule set with a daily overtime threshold pays the day's excess, and blocks a day split across payrolls" do
     v1 = CertifiedPayrollRuleSet.find_by!(regime_key: "federal_dbra", version: 1)
     v1.update!(effective_to: Date.new(2026, 6, 1))
     CertifiedPayrollRuleSet.create!(regime_key: "federal_dbra", version: 2, effective_from: Date.new(2026, 6, 2),
       params: v1.params.merge("daily_ot_threshold_hours" => 8), source_citations: v1.source_citations, review_refs: v1.review_refs,
       approved_at: Time.current)
     certified_entries!(run, worker, admin, week([ 8 ], 9) + week(9..12, 7))
-    certified_calculate!(run, worker)
-    expect { certified_approve!(run, admin) }.to raise_error(gate_error,
-      "Joaquin Cruz worked 9.00 hours on June 8, 2026, over the 8.00-hour daily overtime threshold. " \
-      "Overtime on certified payroll isn't available yet, so this payroll can't be approved.")
+    item = certified_calculate!(run, worker)
+    # 37 hours, Monday 9: one daily overtime hour. Carpenter only, so RR = 17.48 and the premium is 0.5 x 17.48 = 8.74.
+    expect(item.certified_lines.in_line_order.map { |line| line.overtime_hours.to_s("F") }).to eq(%w[1.0 0.0 0.0 0.0 0.0])
+    expect(item.overtime_hours).to eq(1)
+    expect(item.certified_lines.sum(:ot_premium_amount)).to eq(BigDecimal("8.74"))
+    expect { certified_approve!(run, admin) }.not_to raise_error
+
+    other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes", pay_rate: 15)
+    second = weekly_run!(company, "2026-06-14", "2026-06-20", "2026-06-26")
+    certified_entries!(second, other, admin, week([ 15 ], 5))
+    certified_calculate!(second, other)
+    extra = weekly_run!(company, "2026-06-15", "2026-06-16", "2026-06-26", run_purpose: "bonus")
+    certified_entries!(extra, other, admin, week([ 15 ], 4))
+    certified_calculate!(extra, other)
+    expect { certified_approve!(second, admin) }.to raise_error(gate_error,
+      "Ana Reyes worked 9.00 hours on June 15, 2026, over the 8.00-hour daily overtime threshold. " \
+      "Overtime on certified payroll is paid only when all of the week's hours are certified hours on one payroll, so this payroll can't be approved.")
   end
 
   it "Gemini 2: F5 at correction issue counts the corrective paycheck's hours with the original's" do

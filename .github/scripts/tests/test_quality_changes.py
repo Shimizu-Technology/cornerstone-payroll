@@ -1581,7 +1581,7 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertEqual(specs_job["env"]["RSPEC_GROUPS"], "2")
         self.assertEqual(specs_job["env"]["RSPEC_WORKERS"], "3")
         pg = specs_job["services"]["postgres"]
-        self.assertEqual(pg["image"], "postgres:16")
+        self.assertEqual(pg["image"], "public.ecr.aws/docker/library/postgres:16")
         self.assertEqual(pg["env"]["POSTGRES_INITDB_ARGS"], "--nosync")
         self.assertIn("--mount type=tmpfs,destination=/var/lib/postgresql/data", pg["options"])
 
@@ -1602,6 +1602,29 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertEqual(len(restore_steps), 1)
         self.assertEqual(restore_steps[0]["with"]["key"], "${{ needs.changes.outputs.rspec_timings_key }}")
         self.assertNotIn("restore-keys", restore_steps[0]["with"])
+
+    def test_ci_service_images_avoid_docker_hub(self):
+        # Docker Hub's anonymous limits failed every backend and browser lane on Dec 16 2026.
+        # Service and job containers pull from ECR's official-image mirror or this repo's GHCR.
+        allowed = ("public.ecr.aws/docker/library/", "ghcr.io/shimizu-technology/", "mcr.microsoft.com/")
+        for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+            for job_id, job in (self._load_workflow(path).get("jobs") or {}).items():
+                images = [svc.get("image", "") for svc in (job.get("services") or {}).values()]
+                container = job.get("container")
+                if container:
+                    images.append(container if isinstance(container, str) else container.get("image", ""))
+                for image in images:
+                    self.assertTrue(image.startswith(allowed), f"{path.name} {job_id} pulls {image!r} from Docker Hub")
+
+        mirror = self._load_workflow(REPO_ROOT / ".github" / "workflows" / "ci-image-mirror.yml")
+        targets = {entry["target"] for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]}
+        for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]:
+            self.assertRegex(entry["source"], r"@sha256:[0-9a-f]{64}$", "mirror sources must be digest-pinned")
+        for job_id, job in self._load_workflow()["jobs"].items():
+            for svc in (job.get("services") or {}).values():
+                if svc["image"].startswith("ghcr.io/shimizu-technology/"):
+                    self.assertIn(svc["image"], targets, f"{job_id} uses a GHCR image ci-image-mirror.yml does not copy")
+                    self.assertIn("credentials", svc, f"{job_id} needs credentials to pull the private GHCR mirror")
 
     def test_rspec_timings_refresh_writes_the_cache_quality_restores(self):
         wf = self._load_workflow()

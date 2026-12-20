@@ -141,6 +141,16 @@ export function DevPreviewAuthProvider({ children }: { children: ReactNode }): R
       setSignedIn(false);
     },
     SignInForm: DevPreviewSignInForm,
+    // Stands in for Clerk's texted code: 424242 is right, anything else is wrong.
+    beginPhoneSignIn: async () => ({
+      verify: async (code) => {
+        if (code !== '424242') return 'wrong';
+        writeSignedIn(true);
+        setSignedIn(true);
+        return null;
+      },
+      resend: async () => null,
+    }),
     SignUpForm: DevPreviewSignUpForm,
     stepUp,
     openAccountSettings: () => setSettingsOpen(true),
