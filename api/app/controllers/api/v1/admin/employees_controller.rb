@@ -173,7 +173,10 @@ module Api
 
         # PATCH /api/v1/admin/employees/:id
         def update
-          blocked = W9IntakeContractors.engage_only_fields(@employee, employee_params.to_h.keys + params.keys)
+          # The raw nested keys too: compensation_change_params reads pay fields
+          # that employee_params leaves out.
+          blocked = W9IntakeContractors.engage_only_fields(@employee,
+            employee_params.to_h.keys + params.keys + params.require(:employee).keys)
           return render json: W9IntakeContractors.engage_first_payload(blocked), status: :unprocessable_entity if blocked.any?
 
           w4_intake = W4IntakeCoordinator.new(company: current_company, actor: current_user, attributes: employee_params.to_h)

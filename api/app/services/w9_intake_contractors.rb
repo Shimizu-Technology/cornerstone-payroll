@@ -30,7 +30,8 @@ module W9IntakeContractors
   # Engage (spec v5 §10.2). Edits to them elsewhere get a clean 422.
   ENGAGE_ONLY_FIELDS = %w[
     status employment_type salary_type pay_rate pay_frequency contractor_pay_type wage_rates termination_date
-    compensation_effective_on effective_on
+    effective_on compensation_effective_on compensation_change_reason compensation_historical_correction
+    compensation_revision compensation_acknowledged_payroll_ids compensation_wage_rate_edits
   ].freeze
   ENGAGE_FIRST = "Engage this contractor first"
 

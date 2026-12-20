@@ -106,6 +106,21 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("engage_first")
 
+      pay = {
+        compensation_wage_rate_edits: [ { label: "Regular", rate: 25, is_primary: true } ],
+        wage_rates: [ { label: "Regular", rate: 25, is_primary: true } ],
+        compensation_historical_correction: true, compensation_change_reason: "Raise",
+        compensation_effective_on: PayrollBusinessClock.today.iso8601
+      }
+      pay.each do |field, value|
+        patch "/api/v1/admin/employees/#{employee.id}", params: { employee: { phone: "671-555-0100", field => value } },
+          headers: headers(admin), as: :json
+        expect(response).to have_http_status(:unprocessable_entity), field.to_s
+        expect(response.parsed_body).to include("code" => "engage_first", "details" => { field.to_s => [ "Engage this contractor first" ] })
+      end
+      expect(in_company { employee.reload.employee_compensation_changes.count }).to eq(1)
+      expect(employee.phone).to be_nil
+
       patch "/api/v1/client/employees/#{employee.id}", params: { employee: { employment_type: "hourly" } },
         headers: headers(manager), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
