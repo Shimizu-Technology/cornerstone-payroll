@@ -18,7 +18,9 @@ This item has four parts. Only part 1 is stored in the versioned row. Parts 2–
 | Reasonably certain the person furnishing the form is the employee named | 26 CFR 31.3402(f)(5)-1(c)(2)(i) | The facilitator compares the photo on a government photo ID to the person present and the name on it to the worker record, attests to that with a fresh second factor, and is signed out of the device before the worker's single-use session opens. The worker types the SSN; a mismatch is recorded and limited. |
 | Jurat placement and wording | 31.3402(f)(5)-1(c)(2)(iv)(A) | Same Sign screen order as self-service. |
 | Signature identifies, authenticates, verifies, final entry | 31.3402(f)(5)-1(c)(2)(iv)(B) | The worker types their legal name and selects **Sign W-4**. The facilitator cannot approve that form (`EmployeeChangeRequest#reviewable_by?`). |
-| Document every access | 31.3402(f)(5)-1(c)(2)(i) | Session row: facilitator, ID type, attestation time, launch grant, device, IP, browser, sign-out proof. |
+| Document every access | 31.3402(f)(5)-1(c)(2)(i) | Session row: facilitator, ID type, attestation time, launch grant digest, IP, browser, visited steps, and the handoff lock time (written only after a server-verified Clerk sign-out). |
+| Hard copy on request, with the employer's statement | 31.3402(f)(5)-1(c)(2)(v) | Staff "Copy for tax agency" PDF with the signing record. |
+| Nobody can be required to sign electronically | 15 U.S.C. 7001(b)(2); Guam UETA, 18 GCA Ch. 91 | The worker notice and the ceremony text both offer a signed paper Form W-4. |
 
 **No IRS text addresses in-person assisted signing.** A search of Publication 15-T found no "in person" guidance. The position that a facilitator's photo-ID check plus the worker's own entry and signature makes it "reasonably certain" is our reading of (c)(2)(i), not a stated IRS rule.
 
@@ -27,7 +29,7 @@ This item has four parts. Only part 1 is stored in the versioned row. Parts 2–
 ```text
 Under penalties of perjury, I declare that this certificate, to the best of my knowledge and belief, is true, correct, and complete.
 
-To furnish this Form W-4 you must make the declaration above, and you make it by selecting Sign W-4. Your electronic signature counts the same as signing the paper form. Only you may enter your choices and sign. The person who checked your ID must not enter answers or sign for you. You can give your employer a signed paper Form W-4 instead.
+To submit this Form W-4 you must make the declaration above, and you make it by selecting Sign W-4. Your electronic signature counts the same as signing the paper form. Only you may enter your choices and sign. The person who checked your ID must not enter answers or sign for you. You can give your employer a signed paper Form W-4 instead.
 ```
 
 ## Part 2. Worker notice above the selections (code constant)

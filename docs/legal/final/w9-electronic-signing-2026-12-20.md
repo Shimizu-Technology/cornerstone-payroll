@@ -14,9 +14,10 @@ Counsel tracker item **12c**. Finalized in-house under the December 11, 2026 pol
 
 | Requirement | Source | How the text and flow meet it |
 |---|---|---|
-| Electronic system: information received is information sent; document all access; reasonably certain the person submitting is the person named on the form; same information as the paper form; hard copy on request; final entry is an electronic signature under penalties of perjury | Instructions for the Requester of Form W-9 (Rev. March 2024), "Electronic Submission of Forms W-9"; Announcement 98-27, 1998-15 I.R.B. 30 | Canonical payload hash; access events from `invite_sent` to `signed` with IP and browser; emailed 6-digit code at signing; typed legal name (and title for a business) as the final entry; agency copy with signing record. |
+| Electronic system: information received is information sent; document all access; reasonably certain the person submitting is the person named on the form; same information as the paper form; hard copy on request; final entry is an electronic signature under penalties of perjury | Instructions for the Requester of Form W-9 (Rev. March 2024), "Electronic Submission of Forms W-9"; Announcement 98-27, 1998-15 I.R.B. 30 | Canonical payload hash; emailed-invite access events from `invite_sent` to `signed` with IP and browser (the employee-portal path, `portal_step_up`, logs `signed` with IP, browser and step-up time); an emailed 6-digit code that opens a 30-minute signing session; typed legal name (and title for an entity) as the final entry; agency copy with signing record. |
 | Perjury statement immediately after the certifications and immediately before the signature | Announcement 98-27, (3)(B) | Part II text, then this notice, then typed name and **Sign Form W-9**. |
 | Electronic signature "in any form" if: the payee effects it; it authenticates and verifies; it's the final entry; the form reasonably demonstrates it was signed by the payee (name, time and date stamp, and a statement that it was electronically signed). A typed name alone isn't enough | **Announcement 2026-20**, 2026-52 I.R.B. 1381 (Dec. 21, 2026), modifying and amplifying Ann. 98-27 and 2001-91 | Met by the same flow. See the signature-block note below. |
+| Prescribed form under penalties of perjury; reasonable reliance; who may sign for a payee; retention floor | 26 CFR 31.3406(h)-3(a), (e)(2), (f)(1), (g)(1) | Rev. March 2024 Part II text verbatim; signer may be the payee or a person authorized to sign for them; records kept 4 years (longer than the 3-year floor). |
 | Keep W-9s 4 years | 26 CFR 31.6001-1(e)(2); IRS independent-contractor forms guidance | Append-only submission records. |
 
 **Effective date of Announcement 2026-20.** The advance copy on IRS.gov (`irs.gov/pub/irs-drop/a-26-20.pdf`) says it applies to Forms W-9 submitted on or after **December 7, 2026**. The Internal Revenue Bulletin text (`irs.gov/irb/2026-52_IRB`) says **December 21, 2026**. We rely on the later date. Our flow meets Announcement 98-27's stricter "electronic system" rules regardless, so the date matters only for wording. The Requester Instructions on IRS.gov had not been updated to mention it on December 20, 2026.
@@ -30,13 +31,15 @@ Counsel tracker item **12c**. Finalized in-house under the December 11, 2026 pol
 `W9CeremonyVersion#program_notice`:
 
 ```text
-When you select Sign Form W-9, you are making the Part II certification above under penalties of perjury, and your electronic signature is the final entry on this form. Only the person named on line 1, or a person authorized to sign for that business, may sign. Your electronic signature counts the same as signing the paper Form W-9 (Rev. March 2024). You do not have to sign electronically: you may give the requester a signed paper Form W-9 instead. If you weren't expecting this form, don't sign it. Choose "This wasn't meant for me".
+When you select Sign Form W-9, you are making the Part II certification above under penalties of perjury. Your electronic signature is the final entry on this form. Only the person named on line 1, or a person authorized to sign for that person or entity, may sign. Your electronic signature counts the same as signing the paper Form W-9 (Rev. March 2024). You do not have to sign online. You may give the requester a signed paper Form W-9 instead. If you were not expecting this form, do not sign it. Close this page and contact the requester.
 ```
 
 ### Changes from the draft notice
 
 1. States that the signature is the final entry and who may sign, matching Announcement 2026-20 requirements (1) and (3).
-2. Adds the misdirected-email instruction, pointing at the existing **This wasn't meant for me** control on the public W-9 page.
+2. Adds a plain warning not to sign an unexpected form. The **This wasn't meant for me** stop button sits earlier, on the email-verification step before the form opens, so this notice (shown on the Sign screen) tells signers to close the page and contact the requester.
+3. "a person authorized to sign for that person or entity" covers trusts, estates and authorized agents, per 26 CFR 31.3406(h)-3(f)(1) and Form W-9 line 3a.
+4. Short sentences and no contractions, for workers who read English as a second language.
 
 ## Mailbox-to-payee binding (finalized position)
 

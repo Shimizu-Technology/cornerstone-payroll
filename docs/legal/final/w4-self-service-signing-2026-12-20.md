@@ -27,7 +27,7 @@ Counsel tracker item **12a**. Finalized in-house under the December 11, 2026 pol
 ```text
 Under penalties of perjury, I declare that this certificate, to the best of my knowledge and belief, is true, correct, and complete.
 
-To furnish this Form W-4 you must make the declaration above, and you make it by selecting Sign W-4. Your electronic signature counts the same as signing the paper form. Only you may complete and sign this form. You can give your employer a signed paper Form W-4 instead.
+To submit this Form W-4 you must make the declaration above, and you make it by selecting Sign W-4. Your electronic signature counts the same as signing the paper form. Only you may complete and sign this form. You can give your employer a signed paper Form W-4 instead.
 ```
 
 ### Changes from the draft notice
@@ -37,6 +37,7 @@ Draft: "When you select Sign W-4, you are making the declaration above. Your ele
 1. Adds that the declaration **must** be made. The regulation requires the program to say both that it must be made and that signing makes it. The draft said only the second.
 2. Adds "Only you may complete and sign this form." A manager may send the request but may not fill it in.
 3. "a signed paper Form W-4" instead of "a paper Form W-4".
+4. "submit" instead of the IRS term "furnish", for plain language. The regulation requires saying that the declaration must be made and is made by signing, which the text still says.
 
 ## What this version does not change
 

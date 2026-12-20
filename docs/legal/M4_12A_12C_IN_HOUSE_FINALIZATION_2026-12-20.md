@@ -22,6 +22,7 @@ Each document gives the verbatim text, what changed from the draft, and the prim
 | 26 CFR 31.3402(f)(4)-1(a) | Verified. A certificate that has taken effect "continues in effect … until another withholding allowance certificate takes effect". |
 | 26 CFR 31.6001-1(e)(2) | Verified. At least 4 years after the tax is due or paid, whichever is later. |
 | Instructions for the Requester of Form W-9 (Rev. March 2024), "Electronic Submission of Forms W-9" | Verified. Five requirements, including "reasonably certain that the person accessing the system and submitting the form is the person identified". Not yet updated for Ann. 2026-20 on Dec 20, 2026. |
+| 26 CFR 31.3406(h)-3(a), (e)(2), (f)(1), (g)(1) | Verified. Prescribes Form W-9 under penalties of perjury, the reasonable-reliance conditions, who may sign for a payee (IRC 6061–6063), and a 3-year retention floor (we keep 4 years under 31.6001-1(e)(2)). |
 | Announcement 98-27, 1998-15 I.R.B. 30 | Verified. Perjury statement immediately after the certifications and before the signature. |
 | **Announcement 2026-20**, 2026-52 I.R.B. 1381 | **Exists.** Allows an electronic W-9 signature "in any form, regardless of whether the requester has established an electronic system", under four requirements. Effective date differs: the advance copy says Dec 7, 2026; the Bulletin says Dec 21, 2026. We rely on Dec 21. |
 | Publication 15-T, "Electronic Substitute to Form W-4" (2027 edition online) | Verified: exact text for Step 1(c)–4(c), no pop-ups, same five requirements. Nothing on in-person assisted signing. |
@@ -33,7 +34,7 @@ Each document gives the verbatim text, what changed from the draft, and the prim
 
 **R2. Assisted in-person W-4 (12b) carries the highest audit risk.** The facilitator is usually the employer's own manager, who already knows the worker's SSN and date of birth. No IRS text addresses in-person assisted signing. The "reasonably certain" position rests on an attestation the facilitator makes about their own check. If an auditor doubts it, the employer's only evidence that the worker signed is that attestation and the session record. Mitigation: facilitator signed out before handoff; worker types the SSN; facilitator can never approve; ID type recorded; paper offered. Recommendation: turn on assisted signing for a real client only after self-service and paper are in use there, and review the first assisted forms at Cornerstone.
 
-**R3. Misdirected W-9 PII.** A W-9 sent to the wrong address can reach a stranger, who could enter and sign someone else's TIN, or whose own TIN then sits on our records. The sender-chosen email flow (onboarding-forms spec v6) increases the chance. Mitigation: out-of-band attestation recorded on the invite; staff, manager and coworker addresses blocked; fresh emailed code; notice to an existing address on file; independent review; quarantine. Disposal of a stranger's TIN still needs counsel's procedure, and breach triage follows the WISP Addendum §10.
+**R3. Misdirected W-9 PII.** A W-9 sent to the wrong address can reach a stranger, who could enter and sign someone else's TIN, or whose own TIN then sits on our records. The sender-chosen email flow (onboarding-forms spec v6) increases the chance. Mitigation live today: invites go only to the contractor's email on file; out-of-band attestation recorded on the invite; a fresh emailed 6-digit code; the "This wasn't meant for me" stop control before the form opens; Cornerstone staff review (client managers cannot approve e-signed W-9s yet). Planned with the sender-chosen email flow and onboarding slice 2 (not yet live): blocking staff, manager and coworker addresses; notice to an existing address on file; review by someone other than the sender; quarantine. Disposal of a stranger's TIN still needs counsel's procedure, and breach triage follows the WISP Addendum §10.
 
 **R4. Ann. 2026-20 effective date.** The advance copy and the Bulletin disagree (Dec 7 vs Dec 21, 2026). Low impact: our flow meets Ann. 98-27's stricter rules.
 
@@ -50,9 +51,9 @@ Today it passes for real companies only when `ENV["W4_DRT_ANSWER_REFERENCE"]` is
 Change:
 
 1. Add `W4_AGENCY_POSITION_REFERENCE` (in-house position, e.g. `docs/legal/M4_12A_12C_IN_HOUSE_FINALIZATION_2026-12-20.md`). Add `agency_position_basis(env:)` returning `:drt_answer`, `:in_house` or `nil`. Keep `drt_answer_recorded?` meaning only a real DRT answer.
-2. `drt_check` passes on either basis. Rename the check to "Guam DRT answer or in-house position". Success detail on the in-house basis: "In-house position recorded. Guam DRT has not answered; review continues in parallel."
-3. `EmployeeAppSwitch::ServiceAttestation` (`service_attestation.rb:29, 88, 151`) signs `w4_agency_position_basis` alongside `w4_drt_answer_recorded`. `EmployeeAppSwitch::Readiness#w4_checks` (`readiness.rb:59-66`) accepts either basis from the employee API's fresh observation, so both services must carry the same variable.
-4. `ceremony_check` copy (`w4_go_live_gates.rb:98-113`): "Counsel-approved version X" becomes "Approved version X" plus the approval reference. The labels "(counsel item 12a/12b)" stay.
+2. `drt_check` passes on either basis. Rename the check to "Guam DRT answer or in-house position". Success detail on the in-house basis: "In-house position recorded. Guam DRT has not answered; review continues in parallel." Update the staff UI copy override in `web/src/pages/EmployeeAppSwitch.tsx:253-254` (`CHECK_COPY.drt_answer` hard-codes "Guam DRT answer is recorded") so it never shows that label when only an in-house position is set.
+3. `EmployeeAppSwitch::ServiceAttestation` (`service_attestation.rb:29, 88, 151`) signs `w4_agency_position_basis` alongside `w4_drt_answer_recorded`. `EmployeeAppSwitch::Readiness#w4_checks` (`readiness.rb:59-67`) accepts either basis from the employee API's fresh observation, so both services must carry the same variable, and its `detail` distinguishes `:drt_answer` from `:in_house` (never "Both APIs have a reference to the Guam DRT answer" on the in-house basis).
+4. `ceremony_check` copy (`w4_go_live_gates.rb:95-114`): "Counsel-approved version X" becomes "Approved version X" plus the approval reference. The labels "(counsel item 12a/12b)" stay. Update the W-4 gate summary in `DemoCompany::EnableFeatures#gates_left_in_place` (`enable_features.rb:1678`).
 
 Rejected: setting `W4_DRT_ANSWER_REFERENCE` to an in-house reference with no code change. It would pass today but would record that DRT answered when it didn't.
 
@@ -64,8 +65,8 @@ Change:
 
 1. Migration: add `in_house_position_at` and `in_house_position_reference` to `w9_ceremony_versions`, with a pair check constraint like `w9_ceremony_drt_check` (`schema.rb`). The append-only triggers (`integrity.sql`, `w9_ceremony_versions_append_only`) stay. The row is inserted with these set.
 2. `usable_for_company?`: `approved? && (drt_confirmed? || in_house_position?)`.
-3. `.current` keeps preferring a DRT-confirmed approved row, then any approved row. No change needed.
-4. Refusal copy: `W9InviteService.create!` (`w9_invite_service.rb:32-36`) and `EmployeeW9Actions` (`employee_w9_actions.rb:66-67`) say "approved signing wording" instead of "recorded Guam DRT confirmation". `DemoCompany::EnableFeatures` (`enable_features.rb:21`) note updated.
+3. `.current` (`w9_ceremony_version.rb:47-51`) prefers an approved row with `drt_confirmed_at`, then an approved row with `in_house_position_at`, then any approved row, then `latest_first`.
+4. Refusal copy: `W9InviteService.create!` (`w9_invite_service.rb:32-36`), `W9SigningService#usable_ceremony!` (`w9_signing_service.rb:216-218`) and the staff/client banner in `web/src/components/employees/ContractorW9Section.tsx:190-194` (shown when `employee_w9_actions.rb:67` returns `ceremony_gate_blocked`) say "approved signing wording and a recorded Guam DRT answer or in-house position" instead of requiring "recorded Guam DRT confirmation". `DemoCompany::EnableFeatures` (`enable_features.rb:21`) note updated.
 5. Optional, not gating: print "Electronically signed [date] [time] ChST" beside the name on both PDF copies (`w9_official_pdf.rb:65-68`), matching the Ann. 2026-20 example.
 
 ### 4.3 Ceremony version activation (missing tooling)
@@ -73,7 +74,7 @@ Change:
 There is no task that inserts an approved `W4CeremonyVersion` or `W9CeremonyVersion`. Only demo drafts are created by code. Add, modelled on `employee_terms:publish` (`api/lib/tasks/employee_terms.rake`):
 
 - `w4_ceremony:approve COMPANY_ID= KIND= VERSION= TEXT_FILE= APPROVAL_REFERENCE= CONFIRM=<company name>`. It prints the target database and company, refuses demo and practice-copy companies (they use drafts), checks the text against the offered edition's jurat with `W4CeremonyVersion.valid_text?`, sets `approved_at` to now, and writes an audit row.
-- `w9_ceremony:approve VERSION= TEXT_FILE= APPROVAL_REFERENCE= IN_HOUSE_POSITION_REFERENCE=` (global), with the same checks and audit.
+- `w9_ceremony:approve VERSION= TEXT_FILE= APPROVAL_REFERENCE= IN_HOUSE_POSITION_REFERENCE=` (global), with the same database-target check and audit, plus a check that `certification_text` equals `W9FormEdition.fetch(form_revision).certification_text` (`W9CeremonyVersion` has no `valid_text?` today).
 - Both read the verbatim block from the `docs/legal/final/` file, so the stored digest matches the published text.
 
 ### 4.4 What else must be true per company (already enforced, unchanged)
