@@ -52,6 +52,8 @@ const WORDING_NOTE: Record<string, string> = {
   redo_requested: ' The email says their current withholding stays the same if they don\'t complete a new one.',
   exempt_renewal: ' The email gives the renewal deadline and says that after it, withholding is as if single with no adjustments unless they renew.',
 };
+// OnboardingForms::BlankFormsPdf::MAX_PEOPLE: the most one packet holds.
+const BLANK_FORMS_MAX = 100;
 const POLL_MS = 15_000;
 const POLL_RUNNING_MS = 3_000;
 
@@ -61,6 +63,11 @@ function statusVariant(row: FormsTrackerRow): 'success' | 'warning' | 'danger' |
   if (MISSING.has(row.status)) return 'warning';
   if (row.status === 'ready_to_review' || row.status === 'exempt_renew') return 'info';
   return 'default';
+}
+
+/** A W-4 row that can go in a bulk invite now (the checkbox and the selected count agree). */
+function isSelectable(row: FormsTrackerRow): boolean {
+  return row.form === 'w4' && !row.send_block;
 }
 
 function matches(row: FormsTrackerRow, filter: Filter): boolean {
@@ -97,13 +104,17 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [dialog, setDialog] = useState<null | { kind: 'send'; row: FormsTrackerRow } | { kind: 'search'; row: FormsTrackerRow } | { kind: 'preview' }>(null);
   const seeded = useRef(false);
+  // Only the newest load may update the page: a poll that started before a
+  // setting change (or another load) can finish after it.
+  const loadSeq = useRef(0);
 
   const load = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++loadSeq.current;
     const { data } = await api.get(signal);
-    if (signal?.aborted) return;
+    if (signal?.aborted || seq !== loadSeq.current) return;
     setTracker(data);
     setLoadError(null);
     if (!seeded.current) {
@@ -135,7 +146,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
     return rows.filter((row) => matches(row, filter) && (!needle || row.name.toLowerCase().includes(needle)));
   }, [rows, filter, query]);
 
-  const selectedW4 = useMemo(() => rows.filter((row) => row.form === 'w4' && selected.has(row.employee_id)), [rows, selected]);
+  // Only people who can still be sent to: someone whose row became blocked
+  // since (a W-4 arrived for review) is unchecked and no longer counted.
+  const selectedW4 = useMemo(() => rows.filter((row) => isSelectable(row) && selected.has(row.employee_id)), [rows, selected]);
   const maxBatch = tracker?.max_batch_size ?? 50;
 
   function toggle(row: FormsTrackerRow) {
@@ -152,8 +165,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
     const list = ids.length ? ids : shown.filter((row) => row.form === form).map((row) => row.employee_id);
     if (!list.length) return;
     try {
-      const { blob, filename } = await api.blankForms(form, list.slice(0, 100));
+      const { blob, filename } = await api.blankForms(form, list.slice(0, BLANK_FORMS_MAX));
       saveBlob(blob, filename || `blank-${form}-forms.pdf`);
+      if (list.length > BLANK_FORMS_MAX) {
+        setNotice({ tone: 'warning', text: `This packet has the first ${BLANK_FORMS_MAX} of ${list.length} people, the most one packet holds. `
+          + 'Select the others and print again.' });
+      }
     } catch (error) {
       setNotice({ tone: 'error', text: error instanceof Error ? error.message : 'Could not print blank forms.' });
     }
@@ -185,7 +202,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
         {tracker && (
           <>
             {notice && (
-              <Alert tone={notice.tone === 'success' ? 'success' : 'error'} className="flex items-start justify-between gap-3">
+              <Alert tone={notice.tone} className="flex items-start justify-between gap-3">
                 <span>{notice.text}</span>
                 <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={() => setNotice(null)}>Dismiss</button>
               </Alert>
@@ -331,7 +348,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canPrintCode
   row: FormsTrackerRow; companyId: number; viewOnly: boolean; canSend: boolean; canSearch: boolean; canPrintCodes: boolean;
   selected: boolean; onToggle: () => void; onSend: () => void; onSearch: () => void;
 }): ReactElement {
-  const selectable = canSend && row.form === 'w4' && !row.send_block;
+  const selectable = canSend && isSelectable(row);
   const due = row.due_on ? ` ${formatDate(row.due_on)}` : '';
   const formLabel = row.form === 'w4' ? 'W-4' : 'W-9';
   return (
@@ -491,6 +508,8 @@ function SendOneDialog({ row, api, onClose, onDone }: {
   row: FormsTrackerRow; api: ReturnType<typeof onboardingFormsApi>; onClose: () => void; onDone: (text: string) => void;
 }): ReactElement {
   const [sending, setSending] = useState(false);
+  // While the send is pending the dialog stays: its result belongs to it.
+  const busy = sending;
   const [error, setError] = useState<string | null>(null);
   async function send() {
     setSending(true);
@@ -504,7 +523,7 @@ function SendOneDialog({ row, api, onClose, onDone }: {
     }
   }
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Send W-4 invite to {row.name}?</DialogTitle>
@@ -517,7 +536,7 @@ function SendOneDialog({ row, api, onClose, onDone }: {
           {WORDING_NOTE[row.wording ?? 'optional_update'] ?? ''}</p>
         {error && <Alert tone="error">{error}</Alert>}
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button disabled={sending} onClick={() => { void send(); }}>{sending ? 'Sending…' : 'Send invite'}</Button>
         </DialogFooter>
       </DialogContent>
@@ -530,6 +549,8 @@ function SearchDialog({ row, api, onClose, onDone }: {
 }): ReactElement {
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
+  // While the save is pending the dialog stays: its result belongs to it.
+  const busy = saving;
   const [error, setError] = useState<string | null>(null);
   const form = row.form === 'w4' ? 'W-4' : 'W-9';
   async function save() {
@@ -548,7 +569,7 @@ function SearchDialog({ row, api, onClose, onDone }: {
     }
   }
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Searched, not found: {row.name}</DialogTitle>
@@ -565,7 +586,7 @@ function SearchDialog({ row, api, onClose, onDone }: {
         <p className="text-xs text-neutral-500">Don't include a Social Security number or other taxpayer ID.</p>
         {error && <Alert tone="error">{error}</Alert>}
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button disabled={saving} onClick={() => { void save(); }}>{saving ? 'Saving…' : 'Record'}</Button>
         </DialogFooter>
       </DialogContent>

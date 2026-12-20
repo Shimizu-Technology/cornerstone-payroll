@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -168,6 +168,73 @@ describe('FormsTrackerPage', () => {
 
     expect(screen.getAllByText(/Signed, ready to review/)).toHaveLength(1);
     expect(screen.getByText(/W-4 returned, send again/)).toBeTruthy();
+  });
+
+  it('ignores a slower, older load that finishes after a newer one', async () => {
+    let finishOld: (value: { data: FormsTracker }) => void = () => {};
+    api.get
+      .mockResolvedValueOnce({ data: tracker() })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }))
+      .mockResolvedValueOnce({ data: tracker({ rows: [row({ name: 'Newer Synthetic' })] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    const refresh = vi.mocked(useLiveRefresh).mock.calls.at(-1)?.[0].onRefresh as () => Promise<void>;
+
+    const older = refresh();
+    await refresh();
+    await screen.findByText('Newer Synthetic');
+    await act(async () => {
+      finishOld({ data: tracker({ rows: [row({ name: 'Older Synthetic' })] }) });
+      await older;
+    });
+
+    expect(screen.getByText('Newer Synthetic')).toBeTruthy();
+    expect(screen.queryByText('Older Synthetic')).toBeNull();
+  });
+
+  it('stops counting someone whose row became blocked after they were selected', async () => {
+    api.get
+      .mockResolvedValueOnce({ data: tracker() })
+      .mockResolvedValueOnce({ data: tracker({ rows: [row({ send_block: 'Signed, ready to review', default_selected: false })] }) });
+    renderPage();
+    expect(await screen.findByText('1 selected for a W-4 invite')).toBeTruthy();
+
+    const refresh = vi.mocked(useLiveRefresh).mock.calls.at(-1)?.[0].onRefresh as () => Promise<void>;
+    await refresh();
+    expect(await screen.findByText('0 selected for a W-4 invite')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Review and send W-4 invites/ }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('says when a blank-form packet holds only the first 100 people', async () => {
+    const contractors = Array.from({ length: 101 }, (_, index) => row({ employee_id: 100 + index, name: `Contractor ${index}`,
+      form: 'w9', status: 'missing_no_tin', default_selected: false, send_block: 'W-9 requests are sent from the employee page' }));
+    api.get.mockResolvedValue({ data: tracker({ rows: contractors, permissions: { view_only: false, can_send: true,
+      can_record_search: true, can_change_setting: true, can_print_codes: true, staff: true } }) });
+    api.blankForms.mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'blank.pdf' });
+    URL.createObjectURL = vi.fn(() => 'blob:synthetic');
+    URL.revokeObjectURL = vi.fn();
+    renderPage();
+    await screen.findByText('Contractor 0');
+
+    await userEvent.click(screen.getByRole('button', { name: /Print blank W-9s/ }));
+    await waitFor(() => expect(api.blankForms).toHaveBeenCalled());
+    expect(api.blankForms.mock.calls[0][1]).toHaveLength(100);
+    expect(await screen.findByText(/first 100 of 101 people/)).toBeTruthy();
+  });
+
+  it('keeps a single-send dialog open until its send finishes', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    api.sendW4Invite.mockImplementation(() => new Promise(() => {}));
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Send W-4 invite' })[0]);
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send invite' }));
+    await userEvent.keyboard('{Escape}');
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true);
   });
 
   it('warns when a cancelled batch left an invite it could not revoke', async () => {
