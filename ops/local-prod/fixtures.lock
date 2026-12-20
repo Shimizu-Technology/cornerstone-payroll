@@ -112,6 +112,7 @@ code - api/app/models/employee_w4_signature.rb
 code - api/app/models/employee_wage_rate.rb
 code - api/app/models/employee_wage_rate_version.rb
 code - api/app/models/employee_withholding_letter.rb
+code - api/app/models/employee_work_profile.rb
 code - api/app/models/employee_ytd_total.rb
 code - api/app/models/filing_status_config.rb
 code - api/app/models/finance_book.rb
@@ -150,11 +151,13 @@ code - api/app/models/payroll_item_fica_basis_proof.rb
 code - api/app/models/payroll_item_field_entry.rb
 code - api/app/models/payroll_item_legacy_disposition.rb
 code - api/app/models/payroll_item_loan_schedule_line.rb
+code - api/app/models/payroll_late_correction_disposition.rb
 code - api/app/models/payroll_liability_entry.rb
 code - api/app/models/payroll_liability_posting.rb
 code - api/app/models/payroll_parallel_run_review.rb
 code - api/app/models/payroll_reminder_config.rb
 code - api/app/models/payroll_review_package.rb
+code - api/app/models/payroll_source_seal.rb
 code - api/app/models/payroll_standing_change.rb
 code - api/app/models/payroll_submission_period.rb
 code - api/app/models/payroll_time_allocation.rb
@@ -196,6 +199,7 @@ code - api/app/models/timekeeping_schedule.rb
 code - api/app/models/timekeeping_scheduled_shift.rb
 code - api/app/models/timekeeping_shift.rb
 code - api/app/models/timekeeping_shift_attendance.rb
+code - api/app/models/timekeeping_shift_correction.rb
 code - api/app/models/timekeeping_site.rb
 code - api/app/models/timekeeping_work_category.rb
 code - api/app/models/timekeeping_work_category_switch.rb
