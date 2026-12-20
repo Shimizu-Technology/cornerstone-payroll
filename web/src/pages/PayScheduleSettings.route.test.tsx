@@ -50,6 +50,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
   }),
 }));
 
+vi.mock('@/lib/useStepUpPost', () => ({ useStepUpPut: () => vi.fn() }));
 vi.mock('@/services/api', () => ({
   payScheduleSettingsApi: {
     get: mocks.get,

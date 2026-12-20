@@ -265,6 +265,20 @@ RSpec.describe "Phone clock general availability for a real company", type: :req
       expect(shift.reload.status).not_to eq("working")
     end
 
+    it "refuses a worker's first clock-in while payroll committed before anyone clocked has no time seal" do
+      # Scenario A: the switch went on with no payroll; a run was then committed
+      # before any worker had a clock subject, so it carries no seal.
+      create(:pay_period, company: company, status: "committed", committed_at: Time.current,
+        start_date: Date.new(2026, 11, 22), end_date: Date.new(2026, 12, 5), pay_date: Date.new(2026, 12, 11))
+
+      post "/api/v1/employee/clock/in", params: { action_key: "ga-guard-in" }.to_json, headers: phone_headers
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "earlier_payroll_unsealed", "error" => Timekeeping::GoLiveGuard::WORKER_MESSAGE)
+      expect(response.body).not_to match(/Dec 11|2026-12-11|regular payroll|committed|pay run/i)
+      expect(TimekeepingClockSubject.where(company_id: company.id)).to be_empty
+      expect(TimekeepingShift.where(company_id: company.id)).to be_empty
+    end
+
     it "lets the worker use the shared site kiosk, breaks included" do
       TenantScope.with_company(company.id) do
         assignments = Timekeeping::Assignments.new

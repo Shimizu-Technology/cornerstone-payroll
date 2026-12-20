@@ -197,6 +197,7 @@ class StaffRolePolicy
     # Timekeeping::LockAuthority and shift review access decide in the controller.
     "api/v1/admin/timekeeping_cutoffs" => :staff_workspace,
     "api/v1/admin/timekeeping_lock_grants" => :manage_time_tracking_lock,
+    "api/v1/admin/timekeeping_cutoff_modes" => :manage_time_tracking_lock,
     "api/v1/admin/timekeeping_location_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_clock_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,

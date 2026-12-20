@@ -202,6 +202,8 @@ export interface AssignAllPinsResponse {
   created_count?: number;
   /** PIN only workers left without a PIN because the company is at the limit. */
   skipped_for_limit_count?: number;
+  /** Workers new to time tracking left without a PIN because earlier payroll can't start time tracking yet. */
+  skipped_for_unsealed_payroll_count?: number;
 }
 
 export type KioskUnsavedActionKind = 'clock_in' | 'clock_out' | 'break_start' | 'break_end' | 'break_end_clock_out';

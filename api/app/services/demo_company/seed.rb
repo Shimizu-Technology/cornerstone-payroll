@@ -17,6 +17,12 @@ module DemoCompany
   # to demo companies, creates no logins, sends no email and leaves every
   # employee-app switch off. Inside an enforced organization each demo
   # employer gets the demo plan (Entitlements) before anything is seeded.
+  #
+  # Every Kitchen and Catering worker gets a timekeeping clock subject before
+  # the first native period is approved, so approval and commit record the
+  # time seal (PayrollSourceFreshness). Clock records made later, by a
+  # timekeeping walkthrough, then leave the committed runs releasable instead
+  # of putting their payments on the "unsealed" hold.
   class Seed
     class Refused < StandardError; end
 
@@ -61,6 +67,10 @@ module DemoCompany
       departments: [ "Retail", "Operations", "Office" ]
     }.freeze
 
+    # Saved explicitly, so both break paths stay testable on the demo
+    # employers whatever the default offering becomes.
+    DEMO_BREAK_TYPES = %w[paid_rest unpaid_meal].freeze
+
     REVIEW_NOTE = "Verified against the retained QuickBooks employee setup and the client's hiring records."
     # Fixed 64-bit base for the per-organization seed lock, distinct from the
     # other DedicatedAdvisoryLock bases.
@@ -90,6 +100,7 @@ module DemoCompany
           seed_quickbooks_history!(kitchen)
           Timekeeping::KioskSettings.ensure_demo_pin_only!(kitchen)
         end
+        companies.each { |company| company_scope(company) { ensure_demo_break_types!(company) } }
         companies.each { |company| company_scope(company) { seed_native_payroll!(company) } }
         if @include_lifecycle_showcase
           market = system_scope { ensure_company!(LIFECYCLE_COMPANY) }
@@ -352,6 +363,7 @@ module DemoCompany
           ensure_deduction!(company, employee, person)
           [ person, employee ]
         end
+        ensure_clock_subjects!(company, employees.values)
 
         Roster.native_periods.each do |period_spec|
           apply_status_changes!(employees, period_spec)
@@ -365,6 +377,48 @@ module DemoCompany
           end
           run_and_commit!(period, employees, period_spec) ? @periods_committed += 1 : @periods_skipped += 1
         end
+      end
+    end
+
+    # Clock subjects for every seeded worker, before any period is approved,
+    # so approval and commit seal the (empty) native time evidence. Never
+    # added beside data from an older seed that would then fail or be held:
+    # a run committed without a commit seal (its payments would go on hold),
+    # or a run approved without a staff approval seal at that approval (its
+    # commit would refuse as unsealed). Such a company keeps no subjects, so
+    # its runs stay outside the time checks, as before.
+    def ensure_clock_subjects!(company, employees)
+      have = TimekeepingClockSubject.where(company_id: company.id, employee_id: employees.map(&:id)).pluck(:employee_id).to_set
+      missing = employees.reject { |employee| have.include?(employee.id) }
+      return if missing.empty? || unsealed_runs?(company)
+
+      missing.each do |employee|
+        TimekeepingClockSubject.create_or_find_by!(company_id: company.id, employee_id: employee.id) do |subject|
+          subject.subject_kind = "employee"
+        end
+      end
+    end
+
+    def unsealed_runs?(company)
+      seals = PayrollSourceSeal.where(company_id: company.id)
+      committed = PayPeriod.where(company_id: company.id, status: "committed")
+        .where.not(id: seals.where(stage: "commit").select(:pay_period_id))
+      approved = PayPeriod.where(company_id: company.id, status: "approved")
+        .where.not(id: seals.where(stage: "staff_approval").where("payroll_source_seals.sealed_at = pay_periods.approved_at")
+          .select(:pay_period_id))
+      committed.exists? || approved.exists?
+    end
+
+    # Kitchen and Catering keep both the paid rest break and the unpaid meal.
+    # A choice an operator saved in the app is left alone.
+    def ensure_demo_break_types!(company)
+      demo!(company)
+      ApplicationRecord.transaction do
+        Timekeeping::KioskLockout.acquire!(company.id)
+        setting = Timekeeping::KioskSettings.lock!(company)
+        next if setting.updated_by_user_id.present? || setting.break_types == DEMO_BREAK_TYPES
+
+        setting.update!(break_types: DEMO_BREAK_TYPES)
       end
     end
 

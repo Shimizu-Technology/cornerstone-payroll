@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261220170000_add_break_types_and_meal_relief_question")
+require Rails.root.join("db/migrate/20261221000000_add_break_types_and_meal_relief_question")
 
 RSpec.describe AddBreakTypesAndMealReliefQuestion do
   let(:tables) { %w[timekeeping_break_types timekeeping_breaks timekeeping_shift_exceptions timekeeping_policy_settings] }

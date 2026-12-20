@@ -989,7 +989,7 @@ module Timekeeping
           }
         end
 
-        created_slips, skipped_count = issue_pins_for_workers_without_credentials!(locked_company, plan, actor: actor, now: now)
+        created_slips, skipped_count, skipped_unsealed = issue_pins_for_workers_without_credentials!(locked_company, plan, actor: actor, now: now)
         slips += created_slips
 
         AuditLog.record!(
@@ -1007,11 +1007,13 @@ module Timekeeping
             valid_count: valid_count,
             created_count: created_slips.size,
             skipped_for_limit_count: skipped_count,
+            skipped_for_unsealed_payroll_count: skipped_unsealed,
             credential_ids: slips.map { |slip| slip[:credential_id].to_i }
           }
         )
 
-        { pins: slips, assigned_count: slips.size, created_count: created_slips.size, skipped_for_limit_count: skipped_count }
+        { pins: slips, assigned_count: slips.size, created_count: created_slips.size, skipped_for_limit_count: skipped_count,
+          skipped_for_unsealed_payroll_count: skipped_unsealed }
       end
     end
 
@@ -3335,6 +3337,8 @@ module Timekeeping
     def attach_cutoff_notice!(payload, company, employee)
       notice = Timekeeping::Cutoff.worker_notice(company: company, employee: employee)
       payload["cutoff_notice"] = notice if notice
+      waiting = Timekeeping::Cutoff.worker_waiting_for_approval(company: company, employee: employee)
+      payload["waiting_for_approval"] = waiting if waiting
     rescue StandardError => error
       Rails.logger.error("[Kiosk] cutoff notice unavailable company=#{company.id} error=#{error.class}")
     end
@@ -4292,6 +4296,7 @@ module Timekeeping
       )
       return subject if subject || !create_if_missing
 
+      Timekeeping::GoLiveGuard.refuse_new_subject!(locked_company, error_class: ConflictError)
       now = Time.current
       TimekeepingClockSubject.connection.exec_insert(
         <<~SQL.squish,
@@ -5260,10 +5265,15 @@ module Timekeeping
     # Credentials for the plan's eligible workers who have none, each with a
     # generated PIN. Runs inside assign_all_worker_pins!'s company and settings
     # locks. In PIN only the active count may not pass the limit, so workers
-    # past it are counted and left for the manager to handle.
+    # past it are counted and left for the manager to handle. A worker with no
+    # clock subject yet is skipped and counted while earlier payroll has no
+    # time seal (Timekeeping::GoLiveGuard), so the rest of the batch still
+    # commits.
     def issue_pins_for_workers_without_credentials!(locked_company, plan, actor:, now:)
       room = plan[:room]
       skipped = 0
+      skipped_unsealed = 0
+      blocked = nil
 
       slips = plan[:new_worker_ids].filter_map do |employee_id|
         if room && room <= 0
@@ -5275,7 +5285,16 @@ module Timekeeping
         employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: employee_id)
         next unless employee_eligible_for_kiosk?(employee, Time.current)
 
-        subject = lock_clock_subject!(locked_company, employee, create_if_missing: true)
+        subject = lock_clock_subject!(locked_company, employee, create_if_missing: false)
+        unless subject
+          blocked = Timekeeping::GoLiveGuard.blocker(locked_company).present? if blocked.nil?
+          if blocked
+            skipped_unsealed += 1
+            next
+          end
+
+          subject = lock_clock_subject!(locked_company, employee, create_if_missing: true)
+        end
         next if TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id).lock("FOR UPDATE").exists?
 
         worker_code = next_worker_code(locked_company)
@@ -5298,7 +5317,7 @@ module Timekeeping
         }
       end
 
-      [ slips, skipped ]
+      [ slips, skipped, skipped_unsealed ]
     end
 
     # Compact read-only facts for the Workers roster: how the worker is paid,

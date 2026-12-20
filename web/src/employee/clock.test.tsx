@@ -2197,6 +2197,13 @@ describe('employee phone clock UI', () => {
           period: { start_date: '2026-12-01', end_date: '2026-12-15' },
           acknowledged: false,
         },
+        waiting_for_approval: {
+          count: 2,
+          cutoff_at: '2026-12-17T17:00:00+10:00',
+          cutoff_passed: false,
+          time_zone: 'Pacific/Guam',
+          period: { start_date: '2026-12-01', end_date: '2026-12-15' },
+        },
       }),
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -2204,6 +2211,7 @@ describe('employee phone clock UI', () => {
     render(<EmployeeApp />);
     const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
     expect(await within(clockCard).findByText(/Time cutoff for Dec 1–15 is Thu, Dec 17/)).toBeTruthy();
+    expect(within(clockCard).getByText('2 shifts waiting for approval.')).toBeTruthy();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/employee/clock/cutoff_notice'))).toBe(true);
   });
 

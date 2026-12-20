@@ -871,6 +871,10 @@ module ModuleSwitch
       if key == PHONE_CLOCK_KEY && (blocker = phone_clock_single_clock_blocker(company))
         raise Invalid, blocker
       end
+      # Earlier payroll without a time seal would go on a payment hold.
+      if key == PHONE_CLOCK_KEY && (blocker = Timekeeping::GoLiveGuard.blocker(company))
+        raise Invalid, blocker
+      end
       if key == CUTOFF_CONTROLS_KEY && (blocker = cutoff_controls_activation_blocker(company))
         raise Invalid, blocker
       end

@@ -85,6 +85,11 @@ module ExternalWorkforceHistory
 
         activation = CompanyModuleSwitch.open.where(company_id: company.id, key: Gate::SWITCH_KEY).lock("FOR SHARE").first
         raise ModuleSwitch::Off, "Phone clock is switched off for this company." unless activation
+        # Conversion creates clock subjects, which would put earlier payroll
+        # without a time seal on a payment hold (Timekeeping::GoLiveGuard).
+        if (blocker = Timekeeping::GoLiveGuard.blocker(company))
+          raise Error.new("earlier_payroll_unsealed", blocker, status: :conflict)
+        end
 
         run = begin_run!(company, actor, snapshot, locked, first: first)
         ctx = Context.new(company: company, actor: actor, activation: activation, run: run, snapshot: snapshot, shared: @shared)

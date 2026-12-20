@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCutoffNotice } from './api';
+import { parseCutoffNotice, parseWaitingForApproval } from './api';
 import { cutoffNoticeTitle } from './cutoffNoticeText';
 
 const RAW = {
@@ -13,9 +13,18 @@ describe('phone cutoff notice (#879)', () => {
       noticeId: '143.0.1797490800', stage: '24h', cutoffAt: '2026-12-17T17:00:00+10:00', timeZone: 'Pacific/Guam',
       period: { startDate: '2026-12-01', endDate: '2026-12-15' }, acknowledged: false,
     });
+    expect(parseCutoffNotice({ ...RAW, stage: '48h' })).toMatchObject({ stage: '48h' });
     expect(parseCutoffNotice(null)).toBeNull();
     expect(parseCutoffNotice({ ...RAW, stage: 'none' })).toBeNull();
     expect(parseCutoffNotice({ ...RAW, period: null })).toBeNull();
+  });
+
+  it('parses the waiting count and refuses anything malformed', () => {
+    const raw = { count: 2, cutoff_at: RAW.cutoff_at, cutoff_passed: false, time_zone: RAW.time_zone, period: RAW.period };
+    expect(parseWaitingForApproval(raw)).toEqual({
+      count: 2, cutoffAt: RAW.cutoff_at, cutoffPassed: false, timeZone: 'Pacific/Guam', period: { startDate: '2026-12-01', endDate: '2026-12-15' },
+    });
+    for (const bad of [null, { ...raw, count: '2' }, { ...raw, count: -1 }, { ...raw, period: null }]) expect(parseWaitingForApproval(bad)).toBeNull();
   });
 
   it('words each stage in the cutoff time zone', () => {

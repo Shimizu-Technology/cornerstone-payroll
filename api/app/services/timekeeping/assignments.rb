@@ -879,6 +879,7 @@ module Timekeeping
       subject = TimekeepingClockSubject.where(company_id: company.id, employee_id: employee.id).lock("FOR UPDATE").first
       return subject if subject
 
+      Timekeeping::GoLiveGuard.refuse_new_subject!(company, error_class: ConflictError)
       begin
         TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee")
       rescue ActiveRecord::RecordNotUnique

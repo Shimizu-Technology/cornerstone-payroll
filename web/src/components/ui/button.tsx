@@ -41,31 +41,27 @@ Button.displayName = 'Button';
 
 export type ButtonLinkProps = Omit<LinkProps, 'className'> & ButtonShape & {
   className?: string;
-  /** Shown dimmed, skipped by Tab, and neither a click nor Enter navigates. */
+  /** Shown dimmed, with no address to open and no place in the Tab order. `aria-disabled` does the same. */
   disabled?: boolean;
 };
 
+/** What a disabled ButtonLink leaves out: the router's own props (not valid on a plain <a>) and anything that acts or takes focus. */
+const NAVIGATION_PROPS: ReadonlySet<string> = new Set([
+  'to', 'replace', 'state', 'reloadDocument', 'preventScrollReset', 'relative', 'viewTransition', 'discover', 'prefetch',
+  'defaultShouldRevalidate', 'mask', 'onClick', 'tabIndex',
+] satisfies (keyof LinkProps)[]);
+
 /** A router link that looks exactly like a Button of the same variant and size. */
 const ButtonLink = forwardRef<HTMLAnchorElement, ButtonLinkProps>(
-  ({ className, variant = 'primary', size = 'md', wrap = false, disabled = false, onClick, tabIndex, ...props }, ref) => {
+  ({ className, variant = 'primary', size = 'md', wrap = false, disabled = false, 'aria-disabled': ariaDisabled, ...props }, ref) => {
     const groupSize = useContext(ActionGroupSizeContext);
-    return (
-      <Link
-        ref={ref}
-        className={buttonClassName({ variant, size: groupSize ?? size, wrap }, className)}
-        aria-disabled={disabled || undefined}
-        tabIndex={disabled ? -1 : tabIndex}
-        onClick={(event) => {
-          // Enter on a link fires click too, so this stops both.
-          if (disabled) {
-            event.preventDefault();
-            return;
-          }
-          onClick?.(event);
-        }}
-        {...props}
-      />
-    );
+    const classes = buttonClassName({ variant, size: groupSize ?? size, wrap }, className);
+    if (disabled || ariaDisabled === true || ariaDisabled === 'true') {
+      // No href, so a click, Enter, middle-click or "open in new tab" has nowhere to go.
+      const anchorProps = Object.fromEntries(Object.entries(props).filter(([name]) => !NAVIGATION_PROPS.has(name)));
+      return <a ref={ref} role="link" {...anchorProps} aria-disabled="true" className={classes} />;
+    }
+    return <Link ref={ref} className={classes} {...props} />;
   }
 );
 

@@ -122,6 +122,10 @@ RSpec.describe StaffRolePolicy do
         expect(described_class.capability_for(controller_path: "api/v1/admin/timekeeping_lock_grants", action_name: action))
           .to eq(:manage_time_tracking_lock)
       end
+      %w[show update].each do |action|
+        expect(described_class.capability_for(controller_path: "api/v1/admin/timekeeping_cutoff_modes", action_name: action))
+          .to eq(:manage_time_tracking_lock)
+      end
       expect(described_class.capability_for(controller_path: "api/v1/admin/aire_payroll_calendars", action_name: "change_cutoff"))
         .to eq(:manage_time_tracking_lock)
     end

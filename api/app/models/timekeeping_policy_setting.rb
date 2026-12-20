@@ -41,6 +41,10 @@ class TimekeepingPolicySetting < ApplicationRecord
     "meal_relief_question" => false
   }.freeze
   SETTING_FIELDS = DEFAULTS.keys.freeze
+  # Not in SETTING_FIELDS on purpose: only Timekeeping::CutoffMode changes it,
+  # for organization admins with a fresh step-up.
+  TIME_CUTOFF_OFF = "off"
+  TIME_CUTOFF_MODES = [ TIME_CUTOFF_OFF, "remind", "lock" ].freeze
   WORDING_NOTE_MAX = 500
 
   belongs_to :company
@@ -48,6 +52,7 @@ class TimekeepingPolicySetting < ApplicationRecord
   belongs_to :kiosk_wording_approved_by_user, class_name: "User", optional: true
 
   validates :long_break_pay_policy, inclusion: { in: LONG_BREAK_PAY_POLICIES }
+  validates :time_cutoff_mode, inclusion: { in: TIME_CUTOFF_MODES }
   validates :meal_pay_reporting_mode, inclusion: { in: MEAL_PAY_REPORTING_MODES }
   validates :meal_relief_question, inclusion: { in: [ true, false ] }
   BOUNDS.each do |field, range|

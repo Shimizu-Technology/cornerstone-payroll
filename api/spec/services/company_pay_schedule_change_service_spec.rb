@@ -271,4 +271,39 @@ RSpec.describe CompanyPayScheduleChangeService do
       }.to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /start of a draft pay period/)
     end
   end
+
+  describe "the time-tracking lock rule while the company uses the time cutoff (W-D)" do
+    def change!(as:, verified: false, **attributes)
+      described_class.call!(company: company, actor: as, effective_on: Date.new(2026, 8, 9), cutoff_rule_verified: verified,
+        schedule_attributes: schedule_attributes.merge(attributes), workweek_attributes: workweek_attributes)
+    end
+
+    let(:org_admin) { create(:user, company: company, organization: company.organization, role: "org_admin") }
+
+    it "lets only organization admins change the rule, its days or its time, and leaves the rest to the usual access" do
+      set_time_cutoff_mode!(company, "remind")
+      current = company.company_pay_schedules.find_by!(ends_on: nil)
+      keep = described_class::TIME_CUTOFF_RULE_FIELDS.index_with { |field| current[field] }
+
+      { time_tracking_cutoff_rule: "after_previous_regular_payday", time_tracking_cutoff_days: current.time_tracking_cutoff_days - 1,
+        payroll_cutoff_at_minutes: current.payroll_cutoff_at_minutes - 60 }.each do |field, value|
+        expect { change!(as: actor, **keep, field => value) }.to raise_error(described_class::CutoffRuleForbidden, /organization admin/), field.to_s
+      end
+      expect(company.company_pay_schedules.count).to eq(1)
+
+      expect(change!(as: actor, **keep).first).to be_persisted
+    end
+
+    it "leaves it to anyone with schedule access while the cutoff is off" do
+      days = company.company_pay_schedules.find_by!(ends_on: nil).time_tracking_cutoff_days - 1
+      expect(change!(as: actor, time_tracking_cutoff_days: days).first.time_tracking_cutoff_days).to eq(days)
+    end
+
+    it "lets an organization admin change it while the cutoff is on, only after a fresh sign-in check" do
+      set_time_cutoff_mode!(company, "lock")
+      days = company.company_pay_schedules.find_by!(ends_on: nil).time_tracking_cutoff_days - 1
+      expect { change!(as: org_admin, time_tracking_cutoff_days: days) }.to raise_error(described_class::CutoffRuleUnverified)
+      expect(change!(as: org_admin, verified: true, time_tracking_cutoff_days: days).first.time_tracking_cutoff_days).to eq(days)
+    end
+  end
 end

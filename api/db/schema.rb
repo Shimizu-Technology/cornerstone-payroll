@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_170000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_21_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -9581,9 +9581,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170000) do
     t.index ["employee_id"], name: "idx_tk_cutoff_acks_employee", where: "(employee_id IS NOT NULL)"
     t.index ["user_id"], name: "idx_tk_cutoff_acks_user", where: "(user_id IS NOT NULL)"
     t.check_constraint "notice_version >= 0", name: "tk_cutoff_acks_notice_version_check"
-    t.check_constraint "stage::text = ANY (ARRAY['24h'::character varying, '4h'::character varying, 'locked'::character varying]::text[])", name: "tk_cutoff_acks_stage_check"
-    t.check_constraint "surface::text = ANY (ARRAY['staff'::character varying, 'supervisor'::character varying, 'kiosk'::character varying, 'phone'::character varying]::text[])", name: "tk_cutoff_acks_surface_check"
-    t.check_constraint "user_id IS NOT NULL AND employee_id IS NULL AND (surface::text = ANY (ARRAY['staff'::character varying, 'supervisor'::character varying]::text[])) OR employee_id IS NOT NULL AND user_id IS NULL AND (surface::text = ANY (ARRAY['kiosk'::character varying, 'phone'::character varying]::text[]))", name: "tk_cutoff_acks_actor_check"
+    t.check_constraint "stage::text = ANY (ARRAY['48h'::character varying, '24h'::character varying, '4h'::character varying, 'locked'::character varying]::text[])", name: "tk_cutoff_acks_stage_check"
+    t.check_constraint "surface::text = ANY (ARRAY['staff'::character varying, 'supervisor'::character varying, 'client'::character varying, 'kiosk'::character varying, 'phone'::character varying]::text[])", name: "tk_cutoff_acks_surface_check"
+    t.check_constraint "user_id IS NOT NULL AND employee_id IS NULL AND (surface::text = ANY (ARRAY['staff'::character varying, 'supervisor'::character varying, 'client'::character varying]::text[])) OR employee_id IS NOT NULL AND user_id IS NULL AND (surface::text = ANY (ARRAY['kiosk'::character varying, 'phone'::character varying]::text[]))", name: "tk_cutoff_acks_actor_check"
   end
 
   create_table "timekeeping_cutoff_events", force: :cascade do |t|
@@ -9627,12 +9627,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170000) do
     t.string "last_error_class"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "reminder_kind", default: "day", null: false
     t.index ["company_id", "pay_period_id", "cutoff_at", "days_before", "recipient_user_id"], name: "idx_tk_cutoff_reminders_once", unique: true
     t.index ["recipient_user_id"], name: "idx_tk_cutoff_reminders_recipient"
     t.index ["status", "created_at"], name: "idx_tk_cutoff_reminders_status"
     t.check_constraint "(status::text = ANY (ARRAY['sent'::character varying, 'captured'::character varying]::text[])) = (sent_at IS NOT NULL)", name: "tk_cutoff_reminders_sent_check"
     t.check_constraint "attempts >= 0", name: "tk_cutoff_reminders_attempts_check"
-    t.check_constraint "days_before = ANY (ARRAY[1, 2])", name: "tk_cutoff_reminders_days_check"
+    t.check_constraint "reminder_kind::text = 'day'::text AND (days_before = ANY (ARRAY[1, 2])) OR reminder_kind::text = 'four_hour'::text AND days_before = 0", name: "tk_cutoff_reminders_days_check"
     t.check_constraint "notice_version >= 0", name: "tk_cutoff_reminders_notice_version_check"
     t.check_constraint "pending_shift_count > 0", name: "tk_cutoff_reminders_count_check"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'captured'::character varying, 'refused'::character varying, 'skipped'::character varying, 'failed'::character varying]::text[])", name: "tk_cutoff_reminders_status_check"
@@ -10472,6 +10473,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170000) do
     t.datetime "updated_at", null: false
     t.integer "rest_break_minutes", default: 15, null: false
     t.integer "minimum_unpaid_meal_minutes", default: 30, null: false
+    t.string "time_cutoff_mode", default: "off", null: false
     t.boolean "meal_relief_question", default: false, null: false
     t.index ["company_id"], name: "idx_tk_policy_settings_company", unique: true
     t.index ["kiosk_wording_approved_by_user_id"], name: "idx_tk_policy_settings_wording_approver", where: "(kiosk_wording_approved_by_user_id IS NOT NULL)"
@@ -10487,6 +10489,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_170000) do
     t.check_constraint "rest_break_minutes >= 1 AND rest_break_minutes <= 60 AND rest_break_minutes <= long_rest_threshold_minutes", name: "tk_policy_rest_length_check"
     t.check_constraint "stale_shift_hours >= 13 AND stale_shift_hours <= 24", name: "tk_policy_settings_stale_shift_check"
     t.check_constraint "stale_shift_post_schedule_hours >= 1 AND stale_shift_post_schedule_hours <= 8", name: "tk_policy_settings_post_schedule_check"
+    t.check_constraint "time_cutoff_mode::text = ANY (ARRAY['off'::character varying, 'remind'::character varying, 'lock'::character varying]::text[])", name: "tk_policy_settings_cutoff_mode_check"
     t.check_constraint "unscheduled_long_shift_hours >= 8 AND unscheduled_long_shift_hours <= 23 AND unscheduled_long_shift_hours < stale_shift_hours", name: "tk_policy_settings_unscheduled_long_shift_check"
     t.check_constraint "version >= 1", name: "tk_policy_settings_version_check"
   end

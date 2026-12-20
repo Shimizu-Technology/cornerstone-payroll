@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
-# One approver reminder for one cutoff and reminder day (p3.06, #879). The
-# unique index on (company, pay period, cutoff time, days before, recipient)
+# One approver reminder for one cutoff and reminder day (p3.06, #879), or the
+# last one four hours before it (W-D; days_before 0). The unique index on (company, pay period, cutoff time, days before, recipient)
 # keeps a retried job from sending it twice.
 class TimekeepingCutoffReminderDelivery < ApplicationRecord
   STATUSES = %w[pending sent captured refused skipped failed].freeze
+  DAY = "day"
+  FOUR_HOUR = "four_hour"
+  DAYS_BEFORE = { DAY => [ 1, 2 ], FOUR_HOUR => [ 0 ] }.freeze
   DELIVERED = %w[sent captured].freeze
   MAX_ATTEMPTS = 3
   # A send in flight is a pending row with attempts > 0 (the claim bumps
@@ -18,7 +21,8 @@ class TimekeepingCutoffReminderDelivery < ApplicationRecord
   belongs_to :recipient_user, class_name: "User"
 
   validates :status, inclusion: { in: STATUSES }
-  validates :days_before, inclusion: { in: [ 1, 2 ] }
+  validates :reminder_kind, inclusion: { in: DAYS_BEFORE.keys }
+  validates :days_before, inclusion: { in: ->(row) { DAYS_BEFORE.fetch(row.reminder_kind, []) } }
   validates :cutoff_at, presence: true
   validates :pending_shift_count, numericality: { only_integer: true, greater_than: 0 }
 

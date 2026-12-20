@@ -477,6 +477,27 @@ RSpec.describe "Staff module switches", type: :request do
       expect(module_status).to include("activation_blocker" => nil)
     end
 
+    it "shows and enforces the earlier-payroll blocker while a committed run has no time seal, and clears it once sealed" do
+      approve!
+      period = create(:pay_period, company: company, status: "committed", committed_at: Time.current,
+        start_date: Date.new(2026, 10, 25), end_date: Date.new(2026, 11, 7), pay_date: Date.new(2026, 11, 13))
+      blocker = Timekeeping::GoLiveGuard.blocker(company)
+      expect(blocker).to include("regular payroll paid Nov 13, 2026 (committed)")
+
+      get path, headers: token_headers
+      expect(module_status).to include("on" => false, "activation_blocker" => blocker)
+      expect { toggle_module(request_headers: token_headers(fva: [ 0, 0 ], two_factor_enabled: true), on: true, expected_id: nil, checks: checks) }
+        .not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(blocker)
+
+      PayrollSourceSeal.create!(company_id: company.id, pay_period_id: period.id, stage: "commit", payable_revision_digest: "a" * 64,
+        source_digest: "a" * 64, spanning_started_on: period.start_date, spanning_ended_on: period.end_date,
+        material_ended_on: period.end_date, sealed_at: Time.current, evidence: {})
+      get path, headers: token_headers
+      expect(module_status).to include("activation_blocker" => nil)
+    end
+
     it "asks for the readiness results, then a fresh second factor, and records the checks when it turns on" do
       approve!
 

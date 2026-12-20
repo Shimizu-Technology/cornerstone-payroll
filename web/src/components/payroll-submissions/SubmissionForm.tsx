@@ -209,7 +209,8 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
         }
       }
     }
-    setFocusRequest(null);
+    // Clear only the request just handled: a Remove clicked before this ran has already queued a newer one.
+    setFocusRequest(latest => latest === focusRequest ? null : latest);
   }, [focusRequest]);
   // Validation that stops a send: the message shows by its field, the toast says nothing was sent.
   const block = (problems: Record<string, string[]>): void => {

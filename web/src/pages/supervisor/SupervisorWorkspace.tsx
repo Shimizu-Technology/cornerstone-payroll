@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react';
-import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
+import { Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch } from 'react-router';
 import { KioskLockedBanner, KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { LocationRulesSummary } from '@/components/timekeeping/LocationRulesSummary';
 import { RolesAccessGuidePanel } from '@/components/timekeeping/RolesAccessGuidePanel';
@@ -131,6 +131,25 @@ function SupervisorHome({ todayOpen }: { todayOpen: boolean }): ReactElement {
 }
 
 /**
+ * The banners above every page except Today, which lists these requests itself. Only real pages sit
+ * inside this layout, so a path that just redirects (`/`, `/supervisor`, an unknown link) never
+ * mounts a banner or asks for its data.
+ */
+function SupervisorBannerLayout({ companyId, statementsOpen }: { companyId: number; statementsOpen: boolean }): ReactElement {
+  const onKioskPins = useMatch(KIOSK_PINS_PATH) !== null;
+  const onPayStubs = useMatch(PAY_STUBS_PATH) !== null;
+  return (
+    <>
+      {!onKioskPins && <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />}
+      {statementsOpen && !onPayStubs && (
+        <StatementRequestsBanner key={`stubs-${companyId}`} statementsApi={supervisorStatementsApi} to={PAY_STUBS_PATH} />
+      )}
+      <Outlet />
+    </>
+  );
+}
+
+/**
  * The company-scoped time supervisor workspace (#874): team time review,
  * team leave requests (#878), team hours exports and activity history (#883),
  * time clock PIN help for their review groups (#877), pay stub links to the
@@ -140,7 +159,6 @@ function SupervisorHome({ todayOpen }: { todayOpen: boolean }): ReactElement {
 export default function SupervisorWorkspace(): ReactElement {
   const { user } = useAuth();
   const leave = useSignOutToLogin();
-  const { pathname } = useLocation();
   const [context, setContext] = useState<SupervisorContext | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [companyId, setCompanyId] = useState<number | null>(null);
@@ -176,8 +194,6 @@ export default function SupervisorWorkspace(): ReactElement {
   // demo companies, or real companies opted into cutoff controls.
   const leaveOpen = company?.leave_requests_available === true;
   const todayOpen = company?.today_available === true;
-  // Today lists these requests itself, and `/supervisor` only passes through on its way to a page.
-  const bannersHidden = pathname === '/supervisor' || (todayOpen && pathname === TODAY_PATH);
   // Pay stub links can be off for a company; then nothing asks for pay stub requests (no refused call).
   const statementsOpen = company?.statements_available === true;
   const statementsHidden = company?.statements_available === false;
@@ -245,12 +261,6 @@ export default function SupervisorWorkspace(): ReactElement {
           {context && context.companies.length === 0 && (
             <Alert tone="info">No company has team time review switched on for you yet. Your firm administrator turns it on.</Alert>
           )}
-          {context && companyId !== null && pathname !== KIOSK_PINS_PATH && !bannersHidden && (
-            <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
-          )}
-          {context && companyId !== null && statementsOpen && pathname !== PAY_STUBS_PATH && !bannersHidden && (
-            <StatementRequestsBanner key={`stubs-${companyId}`} statementsApi={supervisorStatementsApi} to={PAY_STUBS_PATH} />
-          )}
           {context && companyId !== null && (
             <Routes>
               {todayOpen && (
@@ -260,36 +270,38 @@ export default function SupervisorWorkspace(): ReactElement {
                 />
               )}
               <Route path="/supervisor" element={<SupervisorHome todayOpen={todayOpen} />} />
-              <Route
-                path={REVIEW_PATH}
-                element={
-                  <TimekeepingShiftReview
-                    key={companyId}
-                    audience="supervisor"
-                    reviewsApi={supervisorTimekeepingReviewsApi}
-                    todayPath={todayOpen ? TODAY_PATH : undefined}
-                  />
-                }
-              />
-              {leaveOpen && (
+              <Route element={<SupervisorBannerLayout companyId={companyId} statementsOpen={statementsOpen} />}>
                 <Route
-                  path="/supervisor/leave"
-                  element={<TimekeepingLeave key={companyId} audience="supervisor" leaveApi={supervisorTimekeepingLeaveApi} />}
+                  path={REVIEW_PATH}
+                  element={
+                    <TimekeepingShiftReview
+                      key={companyId}
+                      audience="supervisor"
+                      reviewsApi={supervisorTimekeepingReviewsApi}
+                      todayPath={todayOpen ? TODAY_PATH : undefined}
+                    />
+                  }
                 />
-              )}
-              <Route
-                path="/supervisor/hours"
-                element={<TimekeepingWorkforceExports key={companyId} audience="supervisor" exportsApi={supervisorWorkforceExportsApi} />}
-              />
-              <Route
-                path="/supervisor/activity"
-                element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
-              />
-              <Route path={KIOSK_PINS_PATH} element={<SupervisorKioskPins key={companyId} />} />
-              {/* Where pay stub links are off the page has nothing to load, so the route falls through to the redirect. */}
-              {!statementsHidden && <Route path={PAY_STUBS_PATH} element={<SupervisorPayStubs key={companyId} />} />}
-              <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
-              <Route path="/supervisor/location-rules" element={<SupervisorLocationRules key={companyId} />} />
+                {leaveOpen && (
+                  <Route
+                    path="/supervisor/leave"
+                    element={<TimekeepingLeave key={companyId} audience="supervisor" leaveApi={supervisorTimekeepingLeaveApi} />}
+                  />
+                )}
+                <Route
+                  path="/supervisor/hours"
+                  element={<TimekeepingWorkforceExports key={companyId} audience="supervisor" exportsApi={supervisorWorkforceExportsApi} />}
+                />
+                <Route
+                  path="/supervisor/activity"
+                  element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
+                />
+                <Route path={KIOSK_PINS_PATH} element={<SupervisorKioskPins key={companyId} />} />
+                {/* Where pay stub links are off the page has nothing to load, so the route falls through to the redirect. */}
+                {!statementsHidden && <Route path={PAY_STUBS_PATH} element={<SupervisorPayStubs key={companyId} />} />}
+                <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
+                <Route path="/supervisor/location-rules" element={<SupervisorLocationRules key={companyId} />} />
+              </Route>
               <Route path="*" element={<Navigate to="/supervisor" replace />} />
             </Routes>
           )}

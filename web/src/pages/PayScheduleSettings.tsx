@@ -34,6 +34,7 @@ import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapabili
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
+import { useStepUpPut } from '@/lib/useStepUpPost';
 
 const WEEKDAYS = SCHEDULE_WEEKDAYS;
 const HISTORY_REFETCH_DEBOUNCE_MS = 250;
@@ -233,6 +234,8 @@ export function PayScheduleSettings() {
   const { activeCompany, activeCompanyId, loading: companyLoading } = useCompany();
   const companyReady = !authLoading && !companyLoading && activeCompany != null && activeCompanyId != null && activeCompany.id === activeCompanyId;
   const [scopeCompanyId] = useState(activeCompanyId);
+  // Changing the time-tracking lock rule while the time cutoff is on asks for a fresh sign-in check.
+  const putWithStepUp = useStepUpPut();
   const hasConfigurationAccess = useSelectedCompanyCapability('manage_client_configuration', scopeCompanyId);
   const canConfigure = companyReady && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
   const isReadOnlySummaryOnly = companyReady && !hasConfigurationAccess;
@@ -723,7 +726,7 @@ export function PayScheduleSettings() {
           timezone: 'Pacific/Guam',
           notes: form.notes.trim(),
         },
-      });
+      }, putWithStepUp);
       if (requestGen !== settingsRequestGenRef.current) return;
       const nextForm = buildForm(data);
       fetchedHistoryCutoffRef.current = defaultHistoryCutoff(data);
@@ -896,7 +899,7 @@ export function PayScheduleSettings() {
           timezone: 'Pacific/Guam',
           notes: form.notes,
         },
-      });
+      }, putWithStepUp);
       if (requestGen !== settingsRequestGenRef.current) return;
       const nextForm = buildForm(data);
       fetchedHistoryCutoffRef.current = defaultHistoryCutoff(data);

@@ -480,7 +480,10 @@ it('renders upload slots, labels, accept filters, and required checks from a cus
 
   fireEvent.click(screen.getByRole('button', { name: 'Download Excel template (.xlsx)' }));
   await waitFor(() => expect(mocks.downloadTemplate).toHaveBeenCalledWith('9', 'xlsx'));
-  fireEvent.click(screen.getByRole('button', { name: 'Download CSV template (.csv)' }));
+  // Both template buttons stay disabled until the first download finishes; a click before then does nothing.
+  const csvButton = screen.getByRole('button', { name: 'Download CSV template (.csv)' });
+  await waitFor(() => expect(csvButton).toHaveProperty('disabled', false));
+  fireEvent.click(csvButton);
   await waitFor(() => expect(mocks.downloadTemplate).toHaveBeenCalledWith('9', 'csv'));
 
   fireEvent.click(screen.getByLabelText('No changes this period'));
@@ -721,6 +724,32 @@ it('withdraws the blocking toast on Remove and clears the whole-set limit when a
   fireEvent.click(screen.getByRole('button', { name: 'Remove revel.pdf' }));
   expect(screen.queryByText('Choose no more than 10 files at a time.')).toBeNull();
   expect(screen.queryByText(/Your files were not sent/)).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Revel hours report (PDF)')));
+});
+
+it('keeps focus on the removed file\'s input when Remove is clicked before the failed send has moved focus', async () => {
+  mocks.submit.mockRejectedValueOnce({ message: 'Too many', data: { details: { files: ['Choose no more than 10 files at a time.'] } } });
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  uploadPdf();
+  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  const remove = screen.getByRole('button', { name: 'Remove revel.pdf' });
+  const revelInput = screen.getByLabelText('Revel hours report (PDF)');
+  // Observers run right after React commits the message and before its effects, so this click
+  // always lands while the form's own focus move is still pending.
+  const focusedAtClick = new Promise<Element | null>(resolve => {
+    const observer = new MutationObserver(() => {
+      if (!screen.queryByText('Choose no more than 10 files at a time.')) return;
+      observer.disconnect();
+      resolve(document.activeElement);
+      remove.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  send();
+  expect(await focusedAtClick).not.toBe(screen.getByLabelText('Other files'));
+  // Removing the file remounts its input.
+  await waitFor(() => expect(screen.getByLabelText('Revel hours report (PDF)')).not.toBe(revelInput));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Revel hours report (PDF)')));
 });
 

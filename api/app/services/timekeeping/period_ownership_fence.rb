@@ -73,7 +73,7 @@ module Timekeeping
     # with the phone clock and cutoff controls on. Guards do not use it: an
     # existing fence keeps fencing even if a switch is later turned off.
     def enabled?(company)
-      dark_open_company?(company) && Timekeeping::Cutoff.enabled?(company)
+      dark_open_company?(company) && Timekeeping::Cutoff.controls_enabled?(company)
     end
 
     # The one way past ModuleSwitch's single-clock rule: a company whose

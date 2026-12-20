@@ -46,8 +46,9 @@ production:
     queue: default
     schedule: "45 3 * * * Pacific/Guam"
 
-  # Native timekeeping cutoff approver reminders (p3.06). Demo companies with
-  # timekeeping.cutoff_controls on only; each reminder is sent once.
+  # Native timekeeping cutoff approver reminders (p3.06, W-D): two days, one day
+  # and four hours before. Only companies with the phone clock on and a time
+  # cutoff mode other than off; each reminder is sent once.
   send_timekeeping_cutoff_reminders:
     class: SendTimekeepingCutoffRemindersJob
     queue: default

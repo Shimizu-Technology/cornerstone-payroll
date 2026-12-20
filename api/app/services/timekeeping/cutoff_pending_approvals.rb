@@ -37,6 +37,9 @@ module Timekeeping
         LIMIT 1
       ) latest_corr ON TRUE
     SQL
+    EFFECTIVE_FIRST_DATE = "COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
+    EFFECTIVE_LAST_DATE = "COALESCE(latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
+                          "latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
 
     # Every completed shift in the period that still needs approval. The period
     # is read by effective (corrected) work date and a decision counts only
@@ -45,12 +48,7 @@ module Timekeeping
     # makes Monday's approval stale without touching Monday's corrections.
     def pending_shifts(pay_period, now: Time.current)
       company_id = pay_period.company_id
-      shifts = period_shifts(pay_period)
-      return [] if shifts.empty?
-
-      ActiveRecord::Associations::Preloader.new(records: shifts, associations: %i[corrections review_decisions work_choice_record]).call
-      needing, decided = shifts.partition { |shift| needs_approval?(latest_decision(shift), latest_revision(shift)) }
-      pending = (needing + stale_decisions(pay_period.company, decided, now)).sort_by(&:id)
+      pending = needing_approval(pay_period.company, period_shifts(pay_period).to_a, now: now)
       return [] if pending.empty?
 
       subject_ids = pending.map(&:clock_subject_id).uniq
@@ -66,13 +64,78 @@ module Timekeeping
       end
     end
 
+    # How far a shift's clock-in can sit from its work dates: time zones and
+    # overnight shifts. Shifts a correction moved are found through the
+    # correction instead.
+    CLOCK_IN_BUFFER = 2.days
+    # A corrected shift's workweek can start up to a week before its first
+    # work date, and an overnight shift starts a day before the range it
+    # reaches into.
+    MOVED_WORKWEEK_LOOKBACK = 8.days
+
+    # One worker's own finished shifts that still need approval and fall in
+    # any of the given periods by effective work date, as [first_date,
+    # last_date] pairs, for their phone and the kiosk. Reads only that worker's
+    # shifts in this company, and only near the periods' own dates (clock-in
+    # time, or the corrected workweek for a moved shift), so a gap between an
+    # old open period and today is never read.
+    def pending_dates_for_employee(company, employee:, periods:, now: Time.current)
+      ranges = date_ranges(periods)
+      return [] if ranges.empty?
+
+      subject_ids = TimekeepingClockSubject.where(company_id: company.id, employee_id: employee.id).pluck(:id)
+      return [] if subject_ids.empty?
+
+      moved_ids = TimekeepingShiftCorrection.where(company_id: company.id, clock_subject_id: subject_ids)
+        .where(any_range("timekeeping_shift_corrections.corrected_workweek_started_on", ranges) { |range| [ range.begin - MOVED_WORKWEEK_LOOKBACK, range.end ] })
+        .distinct.pluck(:shift_id)
+      mine = TimekeepingShift.where(company_id: company.id, status: "completed", clock_subject_id: subject_ids)
+      clocked_in = any_range("timekeeping_shifts.clocked_in_at", ranges) do |range|
+        [ Timekeeping::PolicyEvaluator.guam_day_bounds(range.begin - CLOCK_IN_BUFFER).first,
+          Timekeeping::PolicyEvaluator.guam_day_bounds(range.end + CLOCK_IN_BUFFER).last ]
+      end
+      overlaps = ranges.map do |range|
+        ActiveRecord::Base.sanitize_sql_array([ "(#{EFFECTIVE_LAST_DATE} >= ? AND #{EFFECTIVE_FIRST_DATE} <= ?)", range.begin, range.end ])
+      end.join(" OR ")
+      shifts = mine.where(clocked_in).or(mine.where(id: moved_ids))
+        .joins(LATEST_CORRECTION_JOIN).where(overlaps)
+        .select("timekeeping_shifts.*", "#{EFFECTIVE_FIRST_DATE} AS effective_first_date",
+          "#{EFFECTIVE_LAST_DATE} AS effective_last_date")
+        .order(:id).to_a
+      needing_approval(company, shifts, now: now).map { |shift| [ shift.effective_first_date, shift.effective_last_date ] }
+    end
+
+    # The periods' dates as few ranges as possible: touching or overlapping
+    # periods merge.
+    def date_ranges(periods)
+      periods.map { |period| period.start_date..period.end_date }.sort_by(&:begin).each_with_object([]) do |range, merged|
+        if merged.any? && range.begin <= merged.last.end + 1
+          merged[-1] = merged.last.begin..[ merged.last.end, range.end ].max
+        else
+          merged << range
+        end
+      end
+    end
+
+    # "column BETWEEN a AND b OR ...", one term per range, bounds from the block.
+    def any_range(column, ranges)
+      ranges.map { |range| ActiveRecord::Base.sanitize_sql_array([ "(#{column} BETWEEN ? AND ?)", *yield(range) ]) }.join(" OR ")
+    end
+
+    def needing_approval(company, shifts, now:)
+      return [] if shifts.empty?
+
+      ActiveRecord::Associations::Preloader.new(records: shifts, associations: %i[corrections review_decisions work_choice_record]).call
+      needing, decided = shifts.partition { |shift| needs_approval?(latest_decision(shift), latest_revision(shift)) }
+      (needing + stale_decisions(company, decided, now)).sort_by(&:id)
+    end
+
     def period_shifts(pay_period)
       TimekeepingShift.where(company_id: pay_period.company_id, status: "completed")
         .joins(LATEST_CORRECTION_JOIN)
-        .where("COALESCE(latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
-               "latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) >= ?", pay_period.start_date)
-        .where("COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) <= ?", pay_period.end_date)
-        .order(:id).to_a
+        .where("#{EFFECTIVE_LAST_DATE} >= ?", pay_period.start_date)
+        .where("#{EFFECTIVE_FIRST_DATE} <= ?", pay_period.end_date)
+        .order(:id)
     end
 
     def latest_decision(shift)

@@ -4,6 +4,8 @@ module Api
   module V1
     module Admin
       class PayScheduleSettingsController < BaseController
+        include RecentVerification
+
         def show
           render json: current_payload(preview_effective_on: parsed_preview_effective_on)
         rescue Date::Error, ArgumentError, TypeError => e
@@ -18,12 +20,18 @@ module Api
             schedule_attributes: schedule_params,
             workweek_attributes: workweek_params,
             payday_non_business_day_rule: payday_non_business_day_rule_param,
-            operating_profile_lock_version: parsed_operating_profile_lock_version
+            operating_profile_lock_version: parsed_operating_profile_lock_version,
+            cutoff_rule_verified: !impersonated_session? && MfaPolicy.recently_step_up_verified?(@clerk_token_payload, user: current_user)
           )
 
           render json: schedule ? payload(schedule, workweek) : current_payload
         rescue KeyError, Date::Error, ArgumentError, TypeError => e
           render json: { error: "Invalid effective date: #{e.message}" }, status: :unprocessable_entity
+        rescue CompanyPayScheduleChangeService::CutoffRuleForbidden => e
+          render json: { code: "cutoff_rule_forbidden", error: e.message }, status: :forbidden
+        rescue CompanyPayScheduleChangeService::CutoffRuleUnverified
+          # Only this part of the schedule needs a step-up, so it's asked for here, with nothing saved.
+          require_direct_recent_verification!(impersonation_error: "Exit Sign in as before changing the time-tracking lock rule.")
         rescue CompanyPayScheduleChangeService::ChangeError, ClientOperatingProfiles::UpdateService::Invalid => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ClientOperatingProfiles::UpdateService::Forbidden => e

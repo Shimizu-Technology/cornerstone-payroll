@@ -146,6 +146,21 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
   end
 
   describe "worker requests" do
+    it "refuses a worker's first leave request with a short message, never the company's payroll list, while earlier payroll is unsealed" do
+      # The guard exempts demo companies; this one stands in for a real company here.
+      allow(Timekeeping::GoLiveGuard).to receive(:applies_to?).and_call_original
+      allow(Timekeeping::GoLiveGuard).to receive(:applies_to?).with(have_attributes(id: company.id)).and_return(true)
+      create(:pay_period, company: company, status: "committed", committed_at: Time.current, run_purpose: "regular",
+        start_date: Date.new(2026, 11, 8), end_date: Date.new(2026, 11, 21), pay_date: Date.new(2026, 11, 27))
+
+      body = request_leave(worker_a, link_a, { leave_type: "vacation", start_date: "2026-12-14", end_date: "2026-12-14" })
+      expect(response).to have_http_status(:conflict), response.body
+      expect(body["code"]).to eq("earlier_payroll_unsealed")
+      expect(body["error"]).to eq(Timekeeping::GoLiveGuard::WORKER_MESSAGE)
+      expect(response.body).not_to match(/Nov 27|2026-11-27|regular payroll|committed|pay run/i)
+      expect(TenantScope.with_company(company.id) { TimekeepingClockSubject.where(employee_id: employee_a.id) }).to be_empty
+    end
+
     it "accepts every leave type, requires a description for Other, supports part days and refuses overlaps" do
       %w[vacation sick personal unpaid bereavement].each_with_index do |type, index|
         day = (Date.new(2026, 12, 14) + (index * 2)).iso8601

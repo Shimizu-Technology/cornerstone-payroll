@@ -230,7 +230,7 @@ export default function TimekeepingToday({
       <Card data-testid="today-attention">
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle>Needs your attention</CardTitle>
+            <CardTitle as="h2">Needs your attention</CardTitle>
             <Badge variant={needsAttention.length > 0 ? 'warning' : 'success'}>
               {needsAttention.length === 0
                 ? 'All clear'

@@ -4,12 +4,13 @@ module Timekeeping
   # Native timekeeping cutoff (p3.06, #879): which pay period's cutoff is
   # active, when it is, which notice stage workers and managers see, and who
   # has acknowledged it. Everything here is dark unless the company is an
-  # active, operating demo or real company (not a practice copy) with both
-  # timekeeping.phone_clock and timekeeping.cutoff_controls on. Nothing here
-  # writes to a pay period or touches clocking.
+  # active, operating demo or real company (not a practice copy) with
+  # timekeeping.phone_clock on and a time cutoff mode other than off
+  # (Timekeeping::CutoffMode). Nothing here writes to a pay period or touches
+  # clocking.
   #
   # A notice is one pay period, notice version and cutoff time. Its stage is
-  # 24h, 4h or locked (for NOTICE_RETENTION after the cutoff passes). An
+  # 48h, 24h, 4h or locked (for NOTICE_RETENTION after the cutoff passes). An
   # acknowledgment matches one notice and stage, so a moved cutoff or the next
   # stage asks again. Payloads carry dates and counts only: no pay rates,
   # wages or worker names.
@@ -18,8 +19,15 @@ module Timekeeping
     PARENT_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     DEFAULT_TIME_ZONE = "Pacific/Guam"
     NOTICE_RETENTION = 3.days
-    STAGE_WINDOWS = { "4h" => 4.hours, "24h" => 24.hours }.freeze
+    # How far back an open period still counts toward a worker's waiting
+    # time. Older ones stay in shift review's pending queue, which has no date limit.
+    OVERDUE_LOOKBACK = 1.year
+    STAGE_WINDOWS = { "4h" => 4.hours, "24h" => 24.hours, "48h" => 48.hours }.freeze
     CANDIDATE_LIMIT = 6
+    # Runs whose time can no longer change: paid, or archived payroll history.
+    # Runs still open for time: listed, not excluded, so the status index can
+    # seek them past a long history of committed and archived runs.
+    OPEN_STATUSES = %w[draft calculated approved].freeze
     NOTICE_ID_FORMAT = /\A([1-9]\d{0,18})\.(\d{1,9})\.(\d{1,12})\z/
 
     class Error < StandardError
@@ -49,8 +57,17 @@ module Timekeeping
     module_function
 
     # Dark gate: a demo, or an active real company running live payroll, not
-    # a practice copy, in an active organization, with both switches open.
+    # a practice copy, in an active organization, with the phone clock on and a
+    # time cutoff mode other than off.
     def enabled?(company)
+      company.is_a?(Company) && usable_company?(company) &&
+        ModuleSwitch.on?(company, PARENT_KEY) && CutoffMode.on?(company)
+    end
+
+    # Phone clock and the timekeeping.cutoff_controls switch, whatever the
+    # cutoff mode: the gate for period ownership, handoff rehearsals and
+    # carried cutoff history, which are separate from notices and reminders.
+    def controls_enabled?(company)
       company.is_a?(Company) && usable_company?(company) &&
         ModuleSwitch.on?(company, PARENT_KEY) && ModuleSwitch.on?(company, SWITCH_KEY)
     end
@@ -61,13 +78,29 @@ module Timekeeping
       company.demo? || (company.active? && company.operating?)
     end
 
+    # enabled?, held for a write: the locks below, then the company's policy
+    # settings row (FOR SHARE), so turning the mode off waits for this to finish.
+    def with_enabled_company(company)
+      with_open_switches(company, [ PARENT_KEY ]) do |locked_company|
+        mode = TimekeepingPolicySetting.where(company_id: locked_company.id).lock("FOR SHARE").pick(:time_cutoff_mode)
+        raise ModuleSwitch::Off, "The time cutoff is off" if mode.nil? || mode == CutoffMode::OFF
+
+        yield locked_company
+      end
+    end
+
+    # controls_enabled?, held for a write.
+    def with_controls_enabled_company(company, company_lock: "FOR SHARE", &)
+      with_open_switches(company, [ PARENT_KEY, SWITCH_KEY ], company_lock: company_lock, &)
+    end
+
     # Locks Organization (FOR SHARE) -> Company (FOR SHARE by default;
-    # company_lock: raises it, e.g. FOR NO KEY UPDATE) -> the open
-    # phone clock and cutoff switches (FOR SHARE), the same order
-    # ModuleSwitch#transition uses, so a switch-off waits for this to finish.
+    # company_lock: raises it, e.g. FOR NO KEY UPDATE) -> the open switches in
+    # keys (FOR SHARE), the same order ModuleSwitch#transition uses, so a
+    # switch-off waits for this to finish.
     # Company FOR SHARE (not FOR KEY SHARE) also makes a status or operating
     # change to the company wait, as the phone clock's own writes do.
-    def with_enabled_company(company, company_lock: "FOR SHARE")
+    def with_open_switches(company, keys, company_lock: "FOR SHARE")
       TimekeepingCutoff.transaction do
         locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock(company_lock).find(company.id)
@@ -77,7 +110,7 @@ module Timekeeping
 
         locked_company.association(:organization).target = locked_org
 
-        ModuleSwitch.with_open_family!(locked_company, parent_key: PARENT_KEY, required_keys: [ PARENT_KEY, SWITCH_KEY ]) do
+        ModuleSwitch.with_open_family!(locked_company, parent_key: PARENT_KEY, required_keys: keys) do
           yield locked_company
         end
       end
@@ -144,13 +177,26 @@ module Timekeeping
       )
     end
 
-    # Regular, uncommitted runs whose cutoff hasn't been passed for longer
+    # Regular, open runs (OPEN_STATUSES) whose cutoff hasn't been passed for longer
     # than the notice retention. The earliest one is the active cutoff.
     def candidate_periods(company, now:)
       floor = PayrollBusinessClock.date_for(now) - (NOTICE_RETENTION.in_days.ceil + 1)
       PayPeriod.where(company_id: company.id).portal_submission_runs
-        .where.not(status: "committed").where.not(pay_date: nil).where(pay_date: floor..)
-        .order(:end_date, :id).limit(CANDIDATE_LIMIT).to_a
+        .where(status: OPEN_STATUSES).where.not(pay_date: nil).where(pay_date: floor..)
+        .includes(:company_pay_schedule).order(:end_date, :id).limit(CANDIDATE_LIMIT).to_a
+    end
+
+    # Every open regular period that ended within OVERDUE_LOOKBACK: the
+    # current ones earliest first, then those past candidate_periods' payday
+    # floor, newest first. For work still waiting, not for notices.
+    def open_periods(company, now: Time.current)
+      current = candidate_periods(company, now: now)
+      today = PayrollBusinessClock.date_for(now)
+      overdue = PayPeriod.where(company_id: company.id).portal_submission_runs
+        .where(status: OPEN_STATUSES).where.not(pay_date: nil).where.not(id: current.map(&:id))
+        .where(pay_date: ..today).where(end_date: (today - OVERDUE_LOOKBACK)..)
+        .includes(:company_pay_schedule).order(end_date: :desc, id: :desc).to_a
+      [ current, overdue ]
     end
 
     def active(company, now: Time.current)
@@ -217,13 +263,58 @@ module Timekeeping
     # The notice for a worker (kiosk or phone), or nil when the feature is off
     # or there is nothing to show. Read only.
     def worker_notice(company:, employee:, now: Time.current)
-      return unless employee && enabled?(company)
+      return unless own_worker?(company, employee) && enabled?(company)
 
       resolved = active(company, now: now)
       return unless resolved
 
       notice_stage = stage(resolved, now)
       notice_json(resolved, now: now, acknowledged: acknowledged?(resolved, notice_stage, employee: employee))
+    end
+
+    # How many of this worker's own finished shifts in one open pay period
+    # still need a manager's approval: the first open period with any waiting,
+    # else the active one with 0. Separate from the notice, which only shows
+    # from 48 hours before the cutoff until NOTICE_RETENTION after it. nil when
+    # the cutoff is off or no pay period is open. Read only; counts and dates,
+    # never hours or pay.
+    def worker_waiting_for_approval(company:, employee:, now: Time.current)
+      return unless own_worker?(company, employee) && enabled?(company)
+
+      current, overdue = open_periods(company, now: now)
+      periods = current + overdue
+      return if periods.empty?
+
+      # One read of this worker's waiting shifts in the open periods' own
+      # dates, then counted per period by effective work date.
+      pending = CutoffPendingApprovals.pending_dates_for_employee(company, employee: employee, periods: periods, now: now)
+      counts = periods.to_h do |period|
+        [ period, pending.count { |first, last| last >= period.start_date && first <= period.end_date } ]
+      end
+      # Cutoff rows only for the periods that can be shown: the current ones and any with shifts waiting.
+      usable = current + overdue.select { |period| counts[period].positive? }
+      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: usable.map(&:id)).index_by(&:pay_period_id)
+      loaded = usable.to_set(&:id)
+      # Any other period is read on its own, and only while looking for one to show.
+      resolved_for = Hash.new { |cache, period| cache[period] = resolve(period, row: loaded.include?(period.id) ? rows[period.id] : :load) }
+      resolved = usable.lazy.select { |period| counts[period].positive? }.filter_map { |period| resolved_for[period] }.first
+      resolved ||= current.lazy.filter_map { |period| resolved_for[period] }.find { |candidate| candidate.cutoff_at > now - NOTICE_RETENTION }
+      resolved ||= periods.lazy.filter_map { |period| resolved_for[period] }.first
+      return unless resolved
+
+      count = counts[resolved.pay_period]
+      {
+        count: count,
+        cutoff_at: format_time(resolved.cutoff_at, resolved.time_zone),
+        cutoff_passed: state(resolved, now) == "locked",
+        time_zone: resolved.time_zone,
+        period: period_json(resolved.pay_period, include_id: false)
+      }
+    end
+
+    # A worker's notices come only from their own company.
+    def own_worker?(company, employee)
+      employee.present? && company.present? && employee.company_id == company.id
     end
 
     # Records an acknowledgment of the current notice and stage. Idempotent:
