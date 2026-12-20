@@ -145,8 +145,9 @@ module OnboardingForms
         # commit: a stop after it leaves the sweep to finish.
         owed = locked.sends.where(status: %w[queued sent failed], channel: %w[invite resend])
           .where.not(employee_account_link_id: nil).where.not(invite_generation: nil).order(:id).pluck(:id)
+        # reason_code cleared: an earlier "unconfirmed" no longer describes the row.
         OnboardingFormSend.where(id: owed).update_all(status: "revoke_pending", revoke_due_at: now, revoke_attempts: 0,
-          message: "Closing this invite after the batch was cancelled", updated_at: now)
+          reason_code: nil, message: "Closing this invite after the batch was cancelled", updated_at: now)
         AuditLog.record!(
           user: actor, organization_id: company.organization_id, company_id: company.id,
           action: "onboarding_form#batch_cancelled", record_type: "OnboardingFormBatch", record_id: locked.id,

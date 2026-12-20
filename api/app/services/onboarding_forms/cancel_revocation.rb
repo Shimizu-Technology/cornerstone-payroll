@@ -107,7 +107,7 @@ module OnboardingForms
       elsif send.sent_at then "sent"
       else "failed"
       end
-      send.update!(status: status, revoke_due_at: nil, message: SETTLED_MESSAGES.fetch(outcome))
+      send.update!(status: status, revoke_due_at: nil, reason_code: nil, message: SETTLED_MESSAGES.fetch(outcome))
     end
     private_class_method :settle!
 

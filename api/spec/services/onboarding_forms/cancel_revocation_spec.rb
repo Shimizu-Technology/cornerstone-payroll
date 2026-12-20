@@ -264,6 +264,28 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(send.reload.revoke_attempts).to eq(1)
   end
 
+  it "drops a stale unconfirmed reason once the cancel takes the send, so a late result keeps the settled message" do
+    batch = start_batch
+    send = batch.sends.first
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_raise(ProcessStopped)
+    expect { send_invite(send) }.to raise_error(ProcessStopped)
+    # A recovered run settled it as unconfirmed while the batch kept going.
+    OnboardingForms::Batch.settle_queued_send!(send, status: "failed", message: OnboardingForms::Batch::UNCONFIRMED,
+      reason_code: "unconfirmed")
+    link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
+    EmployeeAccountLink.where(id: link.id).update_all("invite_generation = invite_generation + 1")
+
+    cancel_and_stop(batch)
+    expect(send.reload).to have_attributes(status: "revoke_pending", reason_code: nil)
+    sweep
+    expect(send.reload).to have_attributes(status: "failed", reason_code: nil, message: a_string_including("newer invite"))
+
+    # The first run's email result arrives late: the settled message stays.
+    invite = OnboardingForms::W4Invite.new(employee: employee, actor: manager, batch_send: send)
+    send.update!(invite.send(:late_result, "sent"))
+    expect(send.reload).to have_attributes(status: "sent", message: a_string_including("newer invite"))
+  end
+
   it "gives an app user's email one provider key per send" do
     make_app_user!
     send = start_batch.sends.first
