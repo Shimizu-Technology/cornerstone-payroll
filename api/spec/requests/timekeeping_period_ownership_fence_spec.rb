@@ -752,6 +752,8 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
     end
 
     describe "cutoff control" do
+      before { set_time_cutoff_mode!(company, "remind") }
+
       def change!(period)
         post "/api/v1/admin/timekeeping_cutoff/changes",
           params: { pay_period_id: period.id, lock_action: "lock_now", reason: "Holiday week", request_id: SecureRandom.uuid, expected_notice_version: 0 }.to_json,
