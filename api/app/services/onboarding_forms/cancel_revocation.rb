@@ -31,9 +31,18 @@ module OnboardingForms
 
     # actor: the person who cancelled, on the first try; the sweep passes
     # none and acts as the system for that same cancel. Returns :revoked,
-    # :superseded, :signed_up, :ended, :not_owed, :busy, :retrying or :gave_up.
-    def attempt!(send_id, actor: nil, request: nil)
+    # :superseded, :signed_up, :ended, :not_owed, :not_due, :busy, :retrying or
+    # :gave_up.
+    # sweep: true rechecks, under the send's lock, that the try is due, so a
+    # stale list never skips the backoff.
+    def attempt!(send_id, actor: nil, request: nil, sweep: false)
       outcome = nil
+      owed = lambda do |send|
+        locked = send.lock!
+        next :not_owed unless locked.status == "revoke_pending"
+
+        sweep && locked.revoke_due_at > Time.current ? :not_due : :owed
+      end
       # requires_new: a failure rolls back only this try, even inside a caller's transaction.
       ApplicationRecord.transaction(requires_new: true) do
         next outcome = :busy unless claim(send_id)
@@ -43,13 +52,20 @@ module OnboardingForms
 
         link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id)
           .find_by(id: send.employee_account_link_id)
+        skipped = nil
         outcome = if link
           Batch.revoke_open_invite!(link, actor, request, generation: send.invite_generation,
-            audit_actor: (AuditActor.system_job(SWEEP_ACTOR) unless actor)) { send.lock!.status == "revoke_pending" }
+            audit_actor: (AuditActor.system_job(SWEEP_ACTOR) unless actor)) do
+            state = owed.call(send)
+            skipped = state unless state == :owed
+            skipped.nil?
+          end
         else
-          send.lock!.status == "revoke_pending" ? :ended : :not_owed
+          state = owed.call(send)
+          state == :owed ? :ended : state
         end
-        settle!(send, outcome) unless outcome == :not_owed
+        outcome = skipped if skipped
+        settle!(send, outcome) unless outcome.in?(%i[not_owed not_due])
       end
       outcome
     rescue EmployeeLinks::Error, EmployeeLinks::Forbidden, ActiveRecord::ActiveRecordError => error
@@ -62,7 +78,7 @@ module OnboardingForms
 
     def retry_due!(limit: 100)
       due_send_ids(limit: limit).count do |send_id|
-        attempt!(send_id).in?(%i[revoked superseded signed_up ended])
+        attempt!(send_id, sweep: true).in?(%i[revoked superseded signed_up ended])
       end
     end
 

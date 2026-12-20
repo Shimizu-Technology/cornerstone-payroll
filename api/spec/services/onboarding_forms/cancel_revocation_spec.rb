@@ -212,6 +212,26 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(line).to eq("Batch cancelled. A newer invite stays open.")
   end
 
+  it "makes the sweep wait out the backoff even when its list is stale" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Error, "Synthetic lock trouble")
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+    expect(send.reload).to have_attributes(status: "revoke_pending", revoke_attempts: 1)
+    expect(send.revoke_due_at).to be > Time.current
+
+    allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_call_original
+    # A list read before the backoff was recorded still names this send.
+    allow(described_class).to receive(:due_send_ids).and_return([ send.id ])
+    described_class.retry_due!
+    expect(described_class.attempt!(send.id, sweep: true)).to eq(:not_due)
+    expect(send.reload).to have_attributes(status: "revoke_pending", revoke_attempts: 1)
+
+    # A direct try (the cancel's own) isn't held to the backoff.
+    expect(described_class.attempt!(send.id)).to eq(:revoked)
+  end
+
   it "gives an app user's email one provider key per send" do
     make_app_user!
     send = start_batch.sends.first
