@@ -59,9 +59,14 @@ module EmployeeLinks
     # form_request: an OnboardingForms::W4Request when the invite also asks
     # for a W-4 (onboarding spec v6 §2.3). It changes the email's wording and
     # opens the W-4 after sign-up; it never changes who the invite can reach.
+    # on_issued: called with the saved link inside the issuing transaction,
+    # before any email, so a caller can record the link (and its
+    # invite_generation) in the same commit. Raising from it rolls the invite
+    # back.
     def initialize(employee:, actor:, delivery:, confirm_same_person_email: false, request: nil, explain_demo_refusal: false,
-      form_request: nil)
+      form_request: nil, on_issued: nil)
       @form_request = form_request
+      @on_issued = on_issued
       @employee = employee
       @actor = actor
       @delivery = delivery.to_s
@@ -98,6 +103,7 @@ module EmployeeLinks
         credentials = Credentials.issue(link, delivery: @delivery, email: @employee.email, issued_by_staff: EmployeeLinks.staff_management_allowed?(@actor, company))
         link.claim_user = claim_user
         link.save!
+        @on_issued&.call(link)
 
         path = EmployeeLinks.invite_path(claim_user)
         EmployeeLinks.audit!(link, "invited", user: @actor, request: @request,

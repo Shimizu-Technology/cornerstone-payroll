@@ -397,6 +397,8 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       send = batch.sends.first
       OnboardingForms::W4Invite.call(employee: send.employee, actor: manager, batch_send: send, ignore_open_request: false)
       allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Forbidden, "Employee app access management required")
+      # One try, so the cancel gives up at once (the sweep's retries have their own spec).
+      stub_const("OnboardingForms::CancelRevocation::MAX_ATTEMPTS", 1)
 
       post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
       expect(response).to have_http_status(:ok)

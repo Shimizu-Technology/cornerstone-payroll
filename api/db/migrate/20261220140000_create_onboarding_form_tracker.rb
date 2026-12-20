@@ -101,6 +101,10 @@ class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
       # The link's invite_generation this send issued: a cancel revokes only
       # that generation, never a later resend's.
       t.integer :invite_generation
+      # A cancel's revoke that the sweep still owes (status revoke_pending):
+      # when it's next due, and how many tries failed so far.
+      t.integer :revoke_attempts, null: false, default: 0
+      t.datetime :revoke_due_at
       t.bigint :sent_by_id, null: false
       t.datetime :sent_at
       t.timestamps
@@ -112,16 +116,22 @@ class CreateOnboardingFormTracker < ActiveRecord::Migration[8.1]
         name: :idx_onboarding_form_sends_batch_person
       t.index :employee_account_link_id, where: "employee_account_link_id IS NOT NULL", name: :idx_onboarding_form_sends_link
       t.index :sent_by_id, name: :idx_onboarding_form_sends_sent_by
+      t.index :revoke_due_at, where: "status = 'revoke_pending'", name: :idx_onboarding_form_sends_revoke_due
 
       t.check_constraint "form_kind IN ('w4', 'w9')", name: :onboarding_form_sends_kind_check
       t.check_constraint "channel IS NULL OR channel IN ('invite', 'resend', 'app_request')", name: :onboarding_form_sends_channel_check
       t.check_constraint "wording IN ('please_complete', 'optional_update', 'redo_requested', 'exempt_renewal', 'w9_required')", name: :onboarding_form_sends_wording_check
-      t.check_constraint "status IN ('queued', 'sent', 'failed', 'skipped', 'cancelled', 'revoked', 'revoke_failed')", name: :onboarding_form_sends_status_check
+      t.check_constraint "status IN ('queued', 'sent', 'failed', 'skipped', 'cancelled', 'revoke_pending', 'revoked', 'revoke_failed')", name: :onboarding_form_sends_status_check
       t.check_constraint "message IS NULL OR char_length(message) <= 500", name: :onboarding_form_sends_message_check
       t.check_constraint "staff_message IS NULL OR char_length(staff_message) <= 500", name: :onboarding_form_sends_staff_message_check
       t.check_constraint "invite_generation IS NULL OR invite_generation > 0", name: :onboarding_form_sends_invite_generation_check
       t.check_constraint "reason_code IS NULL OR reason_code ~ '^[a-z_]{1,50}$'", name: :onboarding_form_sends_reason_code_check
-      t.check_constraint "(status IN ('sent', 'revoked', 'revoke_failed')) = (sent_at IS NOT NULL)", name: :onboarding_form_sends_sent_at_check
+      # A sent row has a send time and a queued, cancelled or skipped one has
+      # none. A revoke can also close an invite whose email never confirmed.
+      t.check_constraint "(status <> 'sent' OR sent_at IS NOT NULL) AND (status NOT IN ('queued', 'cancelled', 'skipped') OR sent_at IS NULL)",
+        name: :onboarding_form_sends_sent_at_check
+      t.check_constraint "revoke_attempts >= 0", name: :onboarding_form_sends_revoke_attempts_check
+      t.check_constraint "(status = 'revoke_pending') = (revoke_due_at IS NOT NULL)", name: :onboarding_form_sends_revoke_due_check
     end
 
     create_table SEARCHES do |t|

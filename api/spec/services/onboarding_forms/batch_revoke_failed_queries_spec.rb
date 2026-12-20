@@ -26,6 +26,8 @@ RSpec.describe "Reading failed revokes", type: :service do
     end
     perform_enqueued_jobs
     allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Forbidden, "Synthetic revoke refusal")
+    # One try, so each send gives up at once.
+    stub_const("OnboardingForms::CancelRevocation::MAX_ATTEMPTS", 1)
     batch.update_columns(status: "running", finished_at: nil)
     TenantScope.with_company(company.id) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
     expect(batch.sends.where(status: "revoke_failed").count).to eq(count)

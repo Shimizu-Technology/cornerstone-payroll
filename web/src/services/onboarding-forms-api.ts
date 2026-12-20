@@ -35,7 +35,9 @@ export interface FormsBatch {
   started_at: string;
   finished_at: string | null;
   started_by: string;
-  counts: { selected: number; excluded: number; sent: number; queued: number; skipped: number; failed: number; cancelled: number; revoked: number; revoke_failed: number };
+  counts: { selected: number; excluded: number; sent: number; queued: number; skipped: number; failed: number; cancelled: number; revoked: number;
+    // revoke_pending: invites a cancel is still closing (retried on its own).
+    revoke_pending?: number; revoke_failed: number };
   excluded: Array<{ employee_id: number; name: string; reason: string }>;
   results: Array<{ employee_id: number; name: string; status: string; email_status?: string; message?: string }>;
 }

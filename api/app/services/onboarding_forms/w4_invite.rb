@@ -12,6 +12,9 @@ module OnboardingForms
   # view-only support session. Approval of what comes back stays staff-only.
   class W4Invite
     class Refused < StandardError; end
+    # This send already issued its link, or a cancel took it: issuing again
+    # would email a second invite. The issuing transaction rolls back.
+    class AlreadyTaken < StandardError; end
 
     Result = Data.define(:send_record, :email_status)
     # A single invite to the same person again waits this long.
@@ -50,6 +53,8 @@ module OnboardingForms
       link = EmployeeAppRollout.new(company).latest_access(@employee)
       channel, result = deliver(link, form_request)
       record!(channel: channel, wording: row.wording, link: result[:link], email_status: result[:email_status])
+    rescue AlreadyTaken
+      Result.new(send_record: (@batch_send || @reserved).reload, email_status: nil)
     rescue EmployeeLinks::SignUpAccepted => error
       message = EmployeeLinks::AppUrl.client_message_for(error.message, @actor)
       record_failure!(row&.wording, message, status: "failed", reason_code: "sign_up_accepted")
@@ -115,13 +120,27 @@ module OnboardingForms
         return [ "app_request", { link: link, email_status: status.to_s } ]
       end
       if link&.invited?
-        result = EmployeeLinks::Resend.call(link: link, actor: @actor, delivery: "email", request: @request, form_request: form_request)
+        result = EmployeeLinks::Resend.call(link: link, actor: @actor, delivery: "email", request: @request, form_request: form_request,
+          on_issued: ->(issued) { record_issue!(issued, "resend") })
         return [ "resend", { link: result.link, email_status: result.email_status.to_s } ]
       end
 
       result = EmployeeLinks::Invite.call(employee: @employee, actor: @actor, delivery: "email", request: @request,
-        form_request: form_request)
+        form_request: form_request, on_issued: ->(issued) { record_issue!(issued, "invite") })
       [ "invite", { link: result.link, email_status: result.email_status.to_s } ]
+    end
+
+    # Inside the invite's own transaction, before the email: the send names the
+    # link and the generation it issued, so a cancel (or the sweep) can close
+    # it even if this process stops before the email or before record!. Only
+    # a queued send that hasn't issued yet may issue; anything else (a cancel
+    # committed first, or a recovered run of the same send) raises
+    # AlreadyTaken, which rolls the invite back.
+    def record_issue!(link, channel)
+      send_row = OnboardingFormSend.where(company_id: @employee.company_id).lock.find((@batch_send || @reserved).id)
+      raise AlreadyTaken unless send_row.status == "queued" && send_row.employee_account_link_id.nil?
+
+      send_row.update!(channel: channel, employee_account_link_id: link.id, invite_generation: link.invite_generation)
     end
 
     def record!(channel:, wording:, link:, email_status:)
@@ -132,20 +151,23 @@ module OnboardingForms
         invite_generation: (link&.invite_generation if %w[invite resend].include?(channel)), sent_at: (Time.current if status == "sent"),
         message: ({ "skipped" => "email is off", "failed" => "email failed" }[status])
       }
-      cancelled = false
-      revoke_actor = @actor
       send_record = ApplicationRecord.transaction do
         record = if @batch_send
           # The sender may have cancelled the batch while this invite was going
           # out (cancel! doesn't wait for the job). Lock in cancel!'s order,
           # batch then send, and read what it committed.
-          batch = OnboardingFormBatch.where(company_id: @employee.company_id).lock.find(@batch_send.onboarding_form_batch_id)
+          OnboardingFormBatch.where(company_id: @employee.company_id).lock.find(@batch_send.onboarding_form_batch_id)
           @batch_send.lock!
-          cancelled = batch.cancelled? || @batch_send.status != "queued"
-          # The person who cancelled revokes, not the starter (who may have
-          # lost access since), and the audit names them.
-          revoke_actor = batch.cancelled_by || @actor if cancelled
-          @batch_send.update!(attributes.merge(cancelled ? { message: "Batch cancelled while this invite was going out" } : {}))
+          if @batch_send.status == "queued"
+            @batch_send.update!(attributes)
+          else
+            # The cancel took this send while its email went out. An issued
+            # link is already owed a revoke (revoke_pending, recorded by
+            # record_issue! before the email); an app-user email can't be
+            # unsent, and the row says so.
+            @batch_send.update!(email_status: email_status,
+              message: (@batch_send.message if @batch_send.status != "cancelled") || "Batch cancelled while this email was going out")
+          end
           @batch_send
         else
           @reserved.lock!
@@ -161,11 +183,6 @@ module OnboardingForms
           ip_address: @request&.remote_ip, user_agent: @request&.user_agent, request_id: @request&.request_id
         )
         record
-      end
-      # A link that went out after the cancel is revoked now, like the ones
-      # cancel! revoked. An app-user email can't be unsent; its row says so.
-      if cancelled && status == "sent" && %w[invite resend].include?(channel)
-        Batch.revoke_link!(send_record, revoke_actor, @request)
       end
       Result.new(send_record: send_record.reload, email_status: email_status)
     end

@@ -24,7 +24,7 @@ RSpec.describe "Cancelling a W-4 batch while an invite is going out", :postgres_
     enable_employee_app!(company)
   end
 
-  it "revokes the link that went out after the cancel and records it as revoked" do
+  it "revokes the link that was going out when the cancel came, without waiting for its email" do
     batch, = TenantScope.with_company(company.id) do
       OnboardingForms::Batch.start!(company: company, actor: manager, employee_ids: [ employee.id ], request_key: SecureRandom.uuid)
     end
@@ -44,13 +44,17 @@ RSpec.describe "Cancelling a W-4 batch while an invite is going out", :postgres_
     # The sender cancels on another connection while the email is going out.
     TenantScope.with_company(company.id) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
     expect(batch.reload).to be_cancelled
-    expect(batch.sends.first.status).to eq("cancelled")
+    # The send named its link before the email, so the cancel closed it at once.
+    send = batch.sends.first.reload
+    expect(send.status).to eq("revoked")
+    expect(EmployeeAccountLink.find(send.employee_account_link_id)).to be_revoked
 
     release << true
     Timeout.timeout(20) { job.join }
 
-    send = batch.sends.first.reload
+    send.reload
     expect(send.status).to eq("revoked")
+    expect(send.email_status).to eq("sent")
     expect(send.message).to eq("Invite revoked when the batch was cancelled")
     expect(EmployeeAccountLink.find(send.employee_account_link_id)).to be_revoked
     expect(batch.reload).to be_cancelled

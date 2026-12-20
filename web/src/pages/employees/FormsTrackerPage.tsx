@@ -455,6 +455,7 @@ function BatchCard({ batch, canCancel, api, onChanged, onError }: {
   const { counts } = batch;
   const problems = batch.results.filter((result) => ['failed', 'skipped'].includes(result.status));
   const stillOpen = batch.results.filter((result) => result.status === 'revoke_failed');
+  const closing = batch.results.filter((result) => result.status === 'revoke_pending');
   async function cancel() {
     setCancelling(true);
     try {
@@ -481,6 +482,12 @@ function BatchCard({ batch, canCancel, api, onChanged, onError }: {
           {counts.skipped + counts.failed ? `, ${counts.skipped + counts.failed} not sent` : ''}
           {counts.revoked ? `, ${counts.revoked} revoked` : ''}. {counts.excluded} left out. Started by {batch.started_by}.
         </p>
+        {closing.length > 0 && (
+          <Alert tone="warning">
+            Closing {closing.length === 1 ? '1 invite' : `${closing.length} invites`} after the cancel:{' '}
+            {closing.map((row) => row.name).join(', ')}. This retries on its own until {closing.length === 1 ? "it's" : "they're"} closed.
+          </Alert>
+        )}
         {stillOpen.length > 0 && (
           <Alert tone="warning">
             {stillOpen.length === 1 ? '1 invite' : `${stillOpen.length} invites`} couldn't be revoked after the cancel and may

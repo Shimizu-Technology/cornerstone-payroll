@@ -250,6 +250,20 @@ describe('FormsTrackerPage', () => {
     expect(screen.getByText(/Revoke it from the employee page/)).toBeTruthy();
   });
 
+  it('says which invites a cancel is still closing', async () => {
+    const batch = { id: 9, status: 'cancelled' as const, started_at: '2026-12-20T00:00:00Z', finished_at: '2026-12-20T00:05:00Z',
+      started_by: 'Cornerstone',
+      counts: { selected: 1, excluded: 0, sent: 1, queued: 0, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_pending: 1, revoke_failed: 0 },
+      excluded: [], results: [{ employee_id: 1, name: 'Avery Synthetic', status: 'revoke_pending' }] };
+    api.get.mockResolvedValue({ data: tracker({ batch }) });
+    renderPage();
+    await screen.findAllByText(/Avery Synthetic/);
+
+    expect(screen.getByText(/Closing 1 invite after the cancel/)).toBeTruthy();
+    expect(screen.getByText(/retries on its own until it's closed/)).toBeTruthy();
+    expect(screen.queryByText(/couldn't be revoked/)).toBeNull();
+  });
+
   it('shows no batch or write controls when the server says view only (Sign in as)', async () => {
     const batch = { id: 9, status: 'running' as const, started_at: '2026-12-20T00:00:00Z', finished_at: null, started_by: 'Cornerstone',
       counts: { selected: 1, excluded: 0, sent: 0, queued: 1, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_failed: 0 }, excluded: [], results: [] };

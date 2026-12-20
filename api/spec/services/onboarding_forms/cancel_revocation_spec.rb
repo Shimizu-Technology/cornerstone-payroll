@@ -1,0 +1,218 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# A cancelled batch's invites close even when the process stops at the wrong
+# moment: each send names its link before the email goes out, the cancel
+# records what it owes in its own commit, and the sweep retries what's left.
+RSpec.describe OnboardingForms::CancelRevocation do
+  include EmployeeLinkHelpers
+  include ActiveJob::TestHelper
+  include ActiveSupport::Testing::TimeHelpers
+
+  # Not a StandardError: the process stopping, which no rescue in the send path catches.
+  class ProcessStopped < Exception; end # rubocop:disable Lint/InheritException
+
+  let(:company) { create(:company, name: "Cancel Sweep Synthetic Co") }
+  let(:manager) { create(:user, company: company, role: :admin) }
+  let(:employee) { create(:employee, company: company, first_name: "Sweep", last_name: "Synthetic", email: "sweep.synthetic@example.test") }
+
+  before do
+    enable_employee_app!(company)
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
+  end
+
+  def start_batch
+    batch, = as_staff_in(company) do
+      OnboardingForms::Batch.start!(company: company, actor: manager, employee_ids: [ employee.id ], request_key: SecureRandom.uuid)
+    end
+    batch
+  end
+
+  def send_invite(send)
+    as_staff_in(company) do
+      OnboardingForms::W4Invite.call(employee: employee, actor: manager, batch_send: send, ignore_open_request: false)
+    end
+  end
+
+  # The cancel commits, then the process stops before any revoke runs.
+  def cancel_and_stop(batch)
+    allow(described_class).to receive(:attempt!).and_return(:busy)
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+    allow(described_class).to receive(:attempt!).and_call_original
+  end
+
+  def sweep(at: 1.second.from_now)
+    travel_to(at) { OnboardingFormCancelRevocationJob.perform_now }
+  end
+
+  it "closes an invite the cancel recorded but never revoked, once the sweep runs" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
+
+    cancel_and_stop(batch)
+    expect(send.reload).to have_attributes(status: "revoke_pending", revoke_attempts: 0)
+    expect(send.revoke_due_at).to be_present
+    expect(link.reload).to be_invited
+
+    sweep
+    expect(send.reload).to have_attributes(status: "revoked", revoke_due_at: nil,
+      message: "Invite revoked when the batch was cancelled")
+    expect(link.reload).to be_revoked
+    audit = AuditLog.where(company_id: company.id, action: "employee_links#revoked", record_id: link.id).order(:id).last
+    expect(audit).to be_present
+    expect(audit.user_id).to be_nil
+  end
+
+  it "records the link on the send before the email, so a cancel after a crash still closes it" do
+    batch = start_batch
+    send = batch.sends.first
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_raise(ProcessStopped)
+
+    expect { send_invite(send) }.to raise_error(ProcessStopped)
+    send.reload
+    link = EmployeeAccountLink.find(send.employee_account_link_id)
+    expect(send).to have_attributes(status: "queued", channel: "invite", invite_generation: link.invite_generation)
+    expect(link).to be_invited
+
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+    expect(send.reload.status).to eq("revoked")
+    expect(link.reload).to be_revoked
+  end
+
+  it "never sends a second invite when a stopped batch runs again" do
+    batch = start_batch
+    send = batch.sends.first
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_raise(ProcessStopped)
+    expect { send_invite(send) }.to raise_error(ProcessStopped)
+    generation = send.reload.invite_generation
+
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
+    expect(EmployeeLinks::Resend).not_to receive(:call)
+    expect(EmployeeLinks::Invite).not_to receive(:call)
+    perform_enqueued_jobs { OnboardingFormBatchJob.perform_now(company.id, batch.id) }
+
+    expect(send.reload).to have_attributes(status: "failed", reason_code: "unconfirmed",
+      message: OnboardingForms::Batch::UNCONFIRMED)
+    expect(EmployeeAccountLink.find(send.employee_account_link_id).invite_generation).to eq(generation)
+    expect(batch.reload.status).to eq("finished")
+  end
+
+  it "issues nothing for a send the cancel took first" do
+    batch = start_batch
+    send = batch.sends.first
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+    expect(send.reload.status).to eq("cancelled")
+
+    expect { send_invite(send) }.not_to change(EmployeeAccountLink, :count)
+    expect(EmployeeLinks::InviteEmail).not_to have_received(:deliver)
+    expect(send.reload).to have_attributes(status: "cancelled", employee_account_link_id: nil)
+  end
+
+  it "leaves a newer generation of the link open" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
+    cancel_and_stop(batch)
+    as_staff_in(company) { EmployeeLinks::Resend.call(link: link.reload, actor: manager) }
+
+    sweep
+    expect(link.reload).to be_invited
+    expect(send.reload).to have_attributes(status: "sent", revoke_due_at: nil, message: a_string_including("newer invite"))
+  end
+
+  it "leaves an activated link and its login alone" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
+    cancel_and_stop(batch)
+    login = create(:user, role: :portal_employee, company: company)
+    EmployeeAccountLink.where(id: link.id).update_all(status: "active", user_id: login.id, activated_at: Time.current)
+
+    sweep
+    expect(link.reload).to be_active
+    expect(login.reload).to be_active
+    expect(send.reload).to have_attributes(status: "sent", message: a_string_including("Already signed up"))
+  end
+
+  it "revokes once, however many times it runs" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    cancel_and_stop(batch)
+    allow(EmployeeLinks::Close).to receive(:revoke!).and_call_original
+
+    sweep
+    sweep
+    expect(described_class.attempt!(send.id)).to eq(:not_owed)
+    expect(EmployeeLinks::Close).to have_received(:revoke!).once
+    expect(send.reload.status).to eq("revoked")
+  end
+
+  it "retries with a growing wait, then gives up, says so on the row and reports it" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Error, "Synthetic lock trouble")
+    allow(Rails.error).to receive(:report)
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+
+    send.reload
+    expect(send).to have_attributes(status: "revoke_pending", revoke_attempts: 1)
+    first_wait = send.revoke_due_at - send.updated_at
+    expect(first_wait).to be_within(5).of(described_class::RETRY_AFTER)
+
+    sweep(at: send.revoke_due_at - 1.second)
+    expect(send.reload.revoke_attempts).to eq(1)
+
+    sweep(at: send.revoke_due_at + 1.second)
+    send.reload
+    expect(send.revoke_attempts).to eq(2)
+    expect(send.revoke_due_at - send.updated_at).to be > first_wait
+
+    (described_class::MAX_ATTEMPTS - 2).times { sweep(at: send.reload.revoke_due_at + 1.second) }
+    expect(send.reload).to have_attributes(status: "revoke_failed", revoke_due_at: nil, reason_code: "revoke_failed",
+      revoke_attempts: described_class::MAX_ATTEMPTS, message: described_class::FAILED_MESSAGE)
+    expect(Rails.error).to have_received(:report)
+      .with(an_instance_of(described_class::GaveUp), hash_including(handled: true, severity: :error)).once
+    expect(AuditLog.where(action: "onboarding_form#revoke_failed", record_id: send.id).count).to eq(1)
+
+    # Given up: the sweep leaves it for a person.
+    sweep(at: 1.week.from_now)
+    expect(send.reload.revoke_attempts).to eq(described_class::MAX_ATTEMPTS)
+  end
+
+  it "shows a pending revoke on the batch and the tracker until it closes" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    cancel_and_stop(batch)
+
+    payload = OnboardingForms::Batch.payload(batch.reload, for_staff: true)
+    expect(payload[:counts]).to include(revoke_pending: 1, revoked: 0)
+    expect(payload[:results].first).to include(status: "revoke_pending")
+    line = as_staff_in(company) { OnboardingForms::Tracker.new(company).row_for(employee.id, form: "w4").request_line }
+    expect(line).to start_with("Batch cancelled. Closing this invite")
+
+    sweep
+    expect(OnboardingForms::Batch.payload(batch.reload, for_staff: true)[:counts]).to include(revoke_pending: 0, revoked: 1)
+  end
+
+  it "keeps people and addresses out of the job's arguments and logs" do
+    expect(OnboardingFormCancelRevocationJob.log_arguments).to be(false)
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Error, "sweep.synthetic@example.test")
+    logged = []
+    allow(Rails.logger).to receive(:warn) { |message| logged << message }
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+
+    expect(logged.join).to include("send #{send.id}")
+    expect(logged.join).not_to include("sweep.synthetic", "Sweep Synthetic")
+  end
+end

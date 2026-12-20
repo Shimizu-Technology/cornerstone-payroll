@@ -10,9 +10,11 @@ class OnboardingFormSend < ApplicationRecord
   # w9_required is for MVP-2's W-9 sends; MVP-1 only sends W-4s.
   WORDINGS = %w[please_complete optional_update redo_requested exempt_renewal w9_required].freeze
   FORM_KINDS = %w[w4 w9].freeze
-  # revoke_failed: the batch was cancelled but this invite's link couldn't be
-  # revoked, so it may still be open. The tracker and the batch show it.
-  STATUSES = %w[queued sent failed skipped cancelled revoked revoke_failed].freeze
+  # revoke_pending: the batch was cancelled and this invite's link still has
+  # to be closed; OnboardingForms::CancelRevocation retries it. revoke_failed:
+  # it gave up, so the invite may still be open. The tracker and the batch
+  # show both.
+  STATUSES = %w[queued sent failed skipped cancelled revoke_pending revoked revoke_failed].freeze
 
   belongs_to :company
   belongs_to :employee
@@ -29,6 +31,7 @@ class OnboardingFormSend < ApplicationRecord
   validate :same_company_records
 
   scope :latest_first, -> { order(created_at: :desc, id: :desc) }
+  scope :revoke_pending, -> { where(status: "revoke_pending") }
 
   private
 

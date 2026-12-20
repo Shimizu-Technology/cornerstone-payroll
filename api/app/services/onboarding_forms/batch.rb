@@ -12,7 +12,8 @@ module OnboardingForms
   #   and at most DAILY_CAP people a day per company.
   # - A repeated request key returns the batch it started.
   # - Sent by OnboardingFormBatchJob, never inline.
-  # - Cancel stops unsent rows and revokes the invite links already sent.
+  # - Cancel stops unsent rows and revokes the invite links already issued,
+  #   retried by CancelRevocation until each is closed or it gives up.
   #
   # Approval of what comes back stays staff-only, whoever sent the batch.
   module Batch
@@ -27,6 +28,9 @@ module OnboardingForms
     NUDGE_AFTER = 2.minutes
     ALREADY_RUNNING = "Invites are already going out for this company. Wait for them to finish, then try again."
     CANCEL_REVOKE_REASON = "Bulk W-4 invite cancelled by the sender"
+    # A send whose link was issued but whose run stopped before recording the
+    # email: it isn't sent again, so nobody gets a second invite.
+    UNCONFIRMED = "The invite link was made, but its email wasn't confirmed. Resend it from the employee page if they didn't get it."
 
     module_function
 
@@ -119,24 +123,33 @@ module OnboardingForms
       Guard.prevent_impersonated_writes!
       company = batch.company
       EmployeeLinks.require_invitation_management!(actor, company)
-      revoke = []
+      owed = []
       with_company_lock(company) do
         locked = OnboardingFormBatch.where(company_id: company.id).lock.find(batch.id)
         raise Refused, "This batch already finished. Cancel single requests from the tracker." unless locked.running?
 
         now = Time.current
         locked.update!(status: "cancelled", cancelled_at: now, cancelled_by: actor, finished_at: now)
-        locked.sends.where(status: "queued").update_all(status: "cancelled", message: "Batch cancelled", updated_at: now)
-        revoke = locked.sends.where(status: "sent", channel: %w[invite resend]).where.not(employee_account_link_id: nil).to_a
+        # Locked, so an invite mid-issue (W4Invite#record_issue!) finishes
+        # first and is read with its link, or sees this cancel and rolls back.
+        queued = locked.sends.where(status: "queued").order(:id).lock.to_a
+        OnboardingFormSend.where(id: queued.reject(&:employee_account_link_id).map(&:id))
+          .update_all(status: "cancelled", message: "Batch cancelled", updated_at: now)
+        # Every link this batch issued is owed a revoke, recorded in this
+        # commit: a stop after it leaves the sweep to finish.
+        owed = locked.sends.where(status: %w[queued sent failed], channel: %w[invite resend])
+          .where.not(employee_account_link_id: nil).where.not(invite_generation: nil).order(:id).pluck(:id)
+        OnboardingFormSend.where(id: owed).update_all(status: "revoke_pending", revoke_due_at: now, revoke_attempts: 0,
+          message: "Closing this invite after the batch was cancelled", updated_at: now)
         AuditLog.record!(
           user: actor, organization_id: company.organization_id, company_id: company.id,
           action: "onboarding_form#batch_cancelled", record_type: "OnboardingFormBatch", record_id: locked.id,
           subject_name: company.name, event_category: "compliance",
-          metadata: { revoking: revoke.size },
+          metadata: { revoking: owed.size },
           ip_address: request&.remote_ip, user_agent: request&.user_agent, request_id: request&.request_id
         )
       end
-      revoke.each { |send| revoke_link!(send, actor, request) }
+      owed.each { |send_id| CancelRevocation.attempt!(send_id, actor: actor, request: request) }
       batch.reload
     end
 
@@ -146,6 +159,13 @@ module OnboardingForms
 
       batch.sends.where(status: "queued").order(:id).each do |send|
         break unless OnboardingFormBatch.where(id: batch.id, company_id: batch.company_id, status: "running").exists?
+
+        # An earlier run issued this link and stopped before recording the
+        # email (a recovered batch): don't send a second invite.
+        if send.employee_account_link_id
+          settle_queued_send!(send, status: "failed", message: UNCONFIRMED, reason_code: "unconfirmed")
+          next
+        end
 
         begin
           # A fresh read for each person (W4Invite builds its own tracker, in
@@ -188,6 +208,8 @@ module OnboardingForms
         next unless batch.running?
 
         now = Time.current
+        batch.sends.where(status: "queued").where.not(employee_account_link_id: nil)
+          .update_all(status: "failed", message: UNCONFIRMED, reason_code: "unconfirmed", updated_at: now)
         batch.sends.where(status: "queued").update_all(status: "failed", message: "Stopped before sending", updated_at: now)
         batch.update!(status: "finished", finished_at: now)
         AuditLog.record!(
@@ -226,17 +248,18 @@ module OnboardingForms
       sends ||= batch.sends.to_a
       links ||= revoke_failed_links(sends)
       by = sends.map(&:status).tally
-      stuck = sends.select { |send| send.status == "revoke_failed" }.map { |send| live_status(send, links: links) }.tally
+      stuck = sends.select { |send| REVOKE_OWED.include?(send.status) }.map { |send| live_status(send, links: links) }.tally
       { selected: batch.selected_count, excluded: batch.excluded_count,
-        sent: by["sent"].to_i + by["revoked"].to_i + by["revoke_failed"].to_i,
+        sent: by["sent"].to_i + by["revoked"].to_i + by["revoke_failed"].to_i + by["revoke_pending"].to_i,
         queued: by["queued"].to_i, skipped: by["skipped"].to_i, failed: by["failed"].to_i,
         cancelled: by["cancelled"].to_i, revoked: by["revoked"].to_i + stuck["revoked"].to_i,
-        revoke_failed: stuck["revoke_failed"].to_i }
+        revoke_pending: stuck["revoke_pending"].to_i, revoke_failed: stuck["revoke_failed"].to_i }
     end
 
-    # A send whose revoke failed is read from its link as it is now: once
-    # someone revokes the link (or it ends, or the worker signs up), the
-    # warning is over. Read-time, so nothing writes on a read.
+    # A send still owed a revoke (pending or given up) is read from its link
+    # as it is now: once someone revokes the link (or it ends, or the worker
+    # signs up), the warning is over. Read-time, so nothing writes on a read.
+    REVOKE_OWED = %w[revoke_pending revoke_failed].freeze
     RESOLVED_MESSAGES = {
       "revoked" => "Invite closed after the batch was cancelled",
       "sent" => "Signed up after the batch was cancelled. Their app login stays."
@@ -245,19 +268,19 @@ module OnboardingForms
     # links: revoke_failed_links of the sends being read, so a page of them
     # costs one query, not one each.
     def live_status(send, links: nil)
-      return send.status unless send.status == "revoke_failed"
+      return send.status unless REVOKE_OWED.include?(send.status)
 
       links ||= revoke_failed_links([ send ])
       link = links[send.employee_account_link_id]
       link = nil unless link && link.company_id == send.company_id && link.employee_id == send.employee_id
-      return "revoke_failed" if link&.invited?
+      return send.status if link&.invited?
 
       link&.active? || link&.former? ? "sent" : "revoked"
     end
 
-    # The company's links behind these sends' failed revokes, by id, in one query.
+    # The company's links behind these sends' owed revokes, by id, in one query.
     def revoke_failed_links(sends)
-      wanted = sends.select { |send| send.status == "revoke_failed" && send.employee_account_link_id }
+      wanted = sends.select { |send| REVOKE_OWED.include?(send.status) && send.employee_account_link_id }
       return {} if wanted.empty?
 
       wanted.group_by(&:company_id).flat_map do |company_id, rows|
@@ -353,51 +376,25 @@ module OnboardingForms
     # end an active link, and possibly the login). generation: the
     # invite_generation this send issued; a later resend rotated the link to a
     # new one, which this cancel must not end. :revoked, :superseded,
-    # :signed_up or :ended.
-    def revoke_open_invite!(link, actor, request, generation: nil)
-      EmployeeLinks.require_access_management!(actor, link.company)
+    # :signed_up or :ended; :not_owed when the block (run after the link's
+    # locks, for the caller's own row) returns false. No actor: the sweep,
+    # acting for a cancel already authorized, audited as audit_actor.
+    def revoke_open_invite!(link, actor, request, generation: nil, audit_actor: nil)
+      raise ArgumentError, "an actor or an audit_actor is required" unless actor || audit_actor
+
+      EmployeeLinks.require_access_management!(actor, link.company) if actor
       ApplicationRecord.transaction do
         unless EmployeeLinks::Close.lock_link_and_login!(link)
           raise EmployeeLinks::Error, "This employee's app access changed while it was being ended. Try again."
         end
+        next :not_owed if block_given? && !yield
         next(link.active? || link.former? ? :signed_up : :ended) unless link.invited?
         next :superseded if generation && link.invite_generation != generation
 
-        EmployeeLinks::Close.revoke!(link, reason: CANCEL_REVOKE_REASON, actor: actor, request: request)
+        EmployeeLinks::Close.revoke!(link, reason: CANCEL_REVOKE_REASON, actor: actor, audit_actor: audit_actor, request: request)
         Current.domain_audit_recorded = true
         :revoked
       end
-    end
-
-    # Marks the send revoked only when an open invite was actually revoked.
-    # A link already used to sign up, or already ended, stays as it is, and
-    # the send says so.
-    def revoke_link!(send, actor, request)
-      link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id).find_by(id: send.employee_account_link_id)
-      case link && revoke_open_invite!(link, actor, request, generation: send.invite_generation)
-      when :revoked
-        send.update!(status: "revoked", message: "Invite revoked when the batch was cancelled")
-      when :superseded
-        send.update!(message: "A newer invite replaced this one before the cancel, so the newer one stays open.")
-      when :signed_up
-        send.update!(message: "Already signed up when the batch was cancelled. Their app login stays.")
-      else
-        send.update!(message: "The invite link had already ended when the batch was cancelled.")
-      end
-    rescue EmployeeLinks::Error, EmployeeLinks::Forbidden => error
-      # Never silent: the invite may still be open, and the tracker and the
-      # batch say so until someone revokes it from the employee page.
-      Rails.logger.warn("[OnboardingForms::Batch] revoke failed for send #{send.id}: #{error.class}")
-      send.update!(status: "revoke_failed", reason_code: "revoke_failed",
-        message: "Couldn't revoke this invite. Revoke it from the employee page.",
-        staff_message: "Couldn't revoke this invite: #{error.message}".truncate(500))
-      AuditLog.record!(
-        user: actor, organization_id: send.company.organization_id, company_id: send.company_id,
-        action: "onboarding_form#revoke_failed", record_type: "OnboardingFormSend", record_id: send.id,
-        subject_name: send.employee.display_name, event_category: "compliance",
-        metadata: { batch_id: send.onboarding_form_batch_id, error: error.class.name },
-        ip_address: request&.remote_ip, user_agent: request&.user_agent, request_id: request&.request_id
-      )
     end
   end
 end
