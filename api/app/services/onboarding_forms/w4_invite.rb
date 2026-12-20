@@ -116,7 +116,12 @@ module OnboardingForms
     # [channel, { link:, email_status: }]
     def deliver(link, form_request)
       if link&.active?
-        status = W4RequestEmail.deliver(employee: @employee, link: link, form_request: form_request)
+        # Recorded and committed before the email, like an invite: a run that
+        # stops after the email can't send it again (Batch.process! settles
+        # it as unconfirmed). The provider key is stable per send as well.
+        ApplicationRecord.transaction { record_issue!(link, "app_request") }
+        status = W4RequestEmail.deliver(employee: @employee, link: link, form_request: form_request,
+          idempotency_key: "onboarding-form-send-#{(@batch_send || @reserved).id}")
         return [ "app_request", { link: link, email_status: status.to_s } ]
       end
       if link&.invited?
@@ -130,17 +135,20 @@ module OnboardingForms
       [ "invite", { link: result.link, email_status: result.email_status.to_s } ]
     end
 
-    # Inside the invite's own transaction, before the email: the send names the
-    # link and the generation it issued, so a cancel (or the sweep) can close
-    # it even if this process stops before the email or before record!. Only
-    # a queued send that hasn't issued yet may issue; anything else (a cancel
-    # committed first, or a recovered run of the same send) raises
-    # AlreadyTaken, which rolls the invite back.
+    # Before any email, committed: the send names its link (and, for an invite
+    # or resend, the generation it issued, inside the invite's own
+    # transaction), so a cancel or the sweep can close it, and a recovered run
+    # knows an email may have gone, even if this process stops before the
+    # email or before record!. Only a queued send with nothing recorded may go
+    # ahead; anything else (a cancel committed first, or a recovered run of the
+    # same send) raises AlreadyTaken, which rolls the invite back and sends
+    # nothing.
     def record_issue!(link, channel)
       send_row = OnboardingFormSend.where(company_id: @employee.company_id).lock.find((@batch_send || @reserved).id)
       raise AlreadyTaken unless send_row.status == "queued" && send_row.employee_account_link_id.nil?
 
-      send_row.update!(channel: channel, employee_account_link_id: link.id, invite_generation: link.invite_generation)
+      send_row.update!(channel: channel, employee_account_link_id: link.id,
+        invite_generation: (link.invite_generation if %w[invite resend].include?(channel)))
     end
 
     def record!(channel:, wording:, link:, email_status:)

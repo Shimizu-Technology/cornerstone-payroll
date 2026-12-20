@@ -28,9 +28,10 @@ module OnboardingForms
     NUDGE_AFTER = 2.minutes
     ALREADY_RUNNING = "Invites are already going out for this company. Wait for them to finish, then try again."
     CANCEL_REVOKE_REASON = "Bulk W-4 invite cancelled by the sender"
-    # A send whose link was issued but whose run stopped before recording the
-    # email: it isn't sent again, so nobody gets a second invite.
-    UNCONFIRMED = "The invite link was made, but its email wasn't confirmed. Resend it from the employee page if they didn't get it."
+    # A send that recorded its email attempt (an invite's link, or an app
+    # request) but whose run stopped before recording the result: it isn't
+    # sent again, so nobody gets a second email.
+    UNCONFIRMED = "This email may have gone out, but it wasn't confirmed. If they didn't get it, send it again."
 
     module_function
 
@@ -160,8 +161,8 @@ module OnboardingForms
       batch.sends.where(status: "queued").order(:id).each do |send|
         break unless OnboardingFormBatch.where(id: batch.id, company_id: batch.company_id, status: "running").exists?
 
-        # An earlier run issued this link and stopped before recording the
-        # email (a recovered batch): don't send a second invite.
+        # An earlier run recorded this send's email attempt and stopped before
+        # its result (a recovered batch): don't send a second email.
         if send.employee_account_link_id
           settle_queued_send!(send, status: "failed", message: UNCONFIRMED, reason_code: "unconfirmed")
           next

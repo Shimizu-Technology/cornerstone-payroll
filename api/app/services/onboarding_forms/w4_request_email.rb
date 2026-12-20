@@ -11,8 +11,9 @@ module OnboardingForms
     CHANNEL = "employee_w4_request"
     W4_PATH = "/taxes/withholding/form"
 
-    # Returns :sent, :captured, :skipped or :failed.
-    def deliver(employee:, link:, form_request:)
+    # Returns :sent, :captured, :skipped or :failed. idempotency_key: one per
+    # send, so the provider drops a repeat of the same send.
+    def deliver(employee:, link:, form_request:, idempotency_key: nil)
       return :skipped unless PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
 
       company = employee.company
@@ -26,7 +27,7 @@ module OnboardingForms
 
         response = DemoOutbound.scoped(company, channel: CHANNEL) do
           PortalNotifications::Transport.deliver(message(EmployeeEmails::Brand.for(company), form_request, url).payload(to: to),
-            idempotency_key: "employee-w4-request-#{link.id}-#{Time.current.to_i / 60}")
+            idempotency_key: idempotency_key || "employee-w4-request-#{link.id}-#{Time.current.to_i / 60}")
         end
         next :skipped if response["suppressed"]
 

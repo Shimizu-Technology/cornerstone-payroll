@@ -100,6 +100,57 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(batch.reload.status).to eq("finished")
   end
 
+  # Someone who already uses the app gets an email that opens the W-4, not an invite.
+  def make_app_user!
+    link = invite!(employee, actor: manager).link
+    login = create(:user, role: :portal_employee, company: company)
+    EmployeeAccountLink.where(id: link.id).update_all(status: "active", user_id: login.id, activated_at: Time.current)
+    link.reload
+  end
+
+  it "never emails an app user twice when a batch stops after their email and runs again" do
+    link = make_app_user!
+    batch = start_batch
+    send = batch.sends.first
+    emails = 0
+    allow(OnboardingForms::W4RequestEmail).to receive(:deliver) do
+      emails += 1
+      raise ProcessStopped # the email went; the process stopped before recording it
+    end
+
+    expect { send_invite(send) }.to raise_error(ProcessStopped)
+    expect(send.reload).to have_attributes(status: "queued", channel: "app_request", employee_account_link_id: link.id,
+      invite_generation: nil)
+
+    perform_enqueued_jobs { OnboardingFormBatchJob.perform_now(company.id, batch.id) }
+    expect(emails).to eq(1)
+    expect(send.reload).to have_attributes(status: "failed", reason_code: "unconfirmed", message: OnboardingForms::Batch::UNCONFIRMED)
+    expect(batch.reload.status).to eq("finished")
+  end
+
+  it "gives an app user's email one provider key per send" do
+    make_app_user!
+    send = start_batch.sends.first
+    allow(OnboardingForms::W4RequestEmail).to receive(:deliver).and_return(:sent)
+
+    send_invite(send)
+    expect(OnboardingForms::W4RequestEmail).to have_received(:deliver)
+      .with(hash_including(idempotency_key: "onboarding-form-send-#{send.id}")).once
+    expect(send.reload).to have_attributes(status: "sent", channel: "app_request")
+  end
+
+  it "sends an app user nothing when the cancel took the send first" do
+    make_app_user!
+    batch = start_batch
+    send = batch.sends.first
+    allow(OnboardingForms::W4RequestEmail).to receive(:deliver).and_return(:sent)
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+
+    send_invite(send)
+    expect(OnboardingForms::W4RequestEmail).not_to have_received(:deliver)
+    expect(send.reload).to have_attributes(status: "cancelled", employee_account_link_id: nil)
+  end
+
   it "issues nothing for a send the cancel took first" do
     batch = start_batch
     send = batch.sends.first
