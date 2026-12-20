@@ -13,6 +13,7 @@ describe('phone cutoff notice (#879)', () => {
       noticeId: '143.0.1797490800', stage: '24h', cutoffAt: '2026-12-17T17:00:00+10:00', timeZone: 'Pacific/Guam',
       period: { startDate: '2026-12-01', endDate: '2026-12-15' }, acknowledged: false,
     });
+    expect(parseCutoffNotice({ ...RAW, stage: '48h' })).toMatchObject({ stage: '48h' });
     expect(parseCutoffNotice(null)).toBeNull();
     expect(parseCutoffNotice({ ...RAW, stage: 'none' })).toBeNull();
     expect(parseCutoffNotice({ ...RAW, period: null })).toBeNull();

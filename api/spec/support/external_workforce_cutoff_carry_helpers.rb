@@ -124,6 +124,7 @@ RSpec.shared_context "cutoff carry fixture" do
       create(:company_pay_schedule, company: company, confirmed_by: org_admin, time_tracking_cutoff_days: 3)
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Cutoff::PARENT_KEY, actor: org_admin, expected_id: nil)
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: nil)
+      set_time_cutoff_mode!(company, "remind")
       CompanyAssignment.create!(user: manager, company: company, granted_by: org_admin)
     end
   end

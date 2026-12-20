@@ -751,7 +751,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     timeOnlySummaryFile(grantId: string, period: string, format: WorkSummaryFormat): Promise<Blob> {
       return summaryFile(summaryPath(`/employee/time_only/summary/${format}`, period), format, { timeOnlyGrantId: grantId });
     },
-    /** #879: null while the employer's cutoff notices are off or nothing is due yet. */
+    /** #879: null while the employer's time cutoff is off or nothing is due yet. */
     async cutoffNotice(linkId: string, signal?: AbortSignal): Promise<PhoneCutoffNotice | null> {
       const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice', { linkId, signal });
       return parseCutoffNotice(data?.cutoff_notice);
@@ -1201,7 +1201,7 @@ export function chooseLink(links: EmployeeLink[], today: string, tenantSlug: str
 /** The employer's active timekeeping cutoff notice (#879). Dates only. */
 export interface PhoneCutoffNotice {
   noticeId: string;
-  stage: '24h' | '4h' | 'locked';
+  stage: '48h' | '24h' | '4h' | 'locked';
   cutoffAt: string;
   timeZone: string;
   period: { startDate: string; endDate: string };
@@ -1213,7 +1213,7 @@ export function parseCutoffNotice(raw: unknown): PhoneCutoffNotice | null {
   const value = raw as Record<string, unknown>;
   const period = value.period && typeof value.period === 'object' ? value.period as Record<string, unknown> : null;
   if (typeof value.notice_id !== 'string' || typeof value.cutoff_at !== 'string' || typeof value.time_zone !== 'string') return null;
-  if (value.stage !== '24h' && value.stage !== '4h' && value.stage !== 'locked') return null;
+  if (value.stage !== '48h' && value.stage !== '24h' && value.stage !== '4h' && value.stage !== 'locked') return null;
   if (!period || typeof period.start_date !== 'string' || typeof period.end_date !== 'string') return null;
   return {
     noticeId: value.notice_id,

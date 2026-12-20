@@ -27,7 +27,7 @@ module Timekeeping
     module_function
 
     def enabled?(company)
-      eligible_demo?(company) && Timekeeping::Cutoff.enabled?(company)
+      eligible_demo?(company) && Timekeeping::Cutoff.controls_enabled?(company)
     end
 
     def eligible_demo?(company)

@@ -19,16 +19,18 @@ module Timekeeping
       {
         enabled: true,
         can_manage: can_manage,
-        cutoff: cutoff_json(resolved, viewer: viewer, company: company, can_manage: can_manage, now: now),
+        cutoff: cutoff_json(resolved, viewer: viewer, company: company, can_manage: can_manage, now: now, audience: audience),
         notice: Cutoff.notice_json(resolved, now: now, acknowledged: Cutoff.acknowledged?(resolved, notice_stage, user: viewer))
       }
     end
 
-    def cutoff_json(resolved, viewer:, company:, can_manage:, now:)
+    def cutoff_json(resolved, viewer:, company:, can_manage:, now:, audience: :staff)
       zone = resolved.time_zone
       own_employee_ids = CutoffPendingApprovals.self_employee_ids(company_id: company.id, user_ids: [ viewer.id ])[viewer.id]
       counts = CutoffPendingApprovals.by_review_group(resolved.pay_period, exclude_employee_ids: own_employee_ids, now: now)
-      scope_ids = can_manage ? nil : Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: viewer)
+      # Client managers review every shift in their company.
+      whole_company = can_manage || audience == :client
+      scope_ids = whole_company ? nil : Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: viewer)
       json = {
         period: Cutoff.period_json(resolved.pay_period).merge(pay_date: resolved.pay_period.pay_date.iso8601),
         cutoff_at: Cutoff.format_time(resolved.cutoff_at, zone),
@@ -39,7 +41,7 @@ module Timekeeping
         notice_version: resolved.notice_version,
         time_zone: zone,
         pending_approval_count: CutoffPendingApprovals.count_for(counts, review_group_ids: scope_ids),
-        pending_approval_scope: can_manage ? "company" : "review_groups"
+        pending_approval_scope: whole_company ? "company" : "review_groups"
       }
       return json unless can_manage
 

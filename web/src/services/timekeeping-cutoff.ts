@@ -2,7 +2,7 @@ import type { SendPost } from '@/lib/useStepUpPost';
 import api from '@/services/api';
 
 /** p3.06 (#879): the active native timekeeping cutoff for staff and time supervisors. */
-export type CutoffStage = '24h' | '4h' | 'locked';
+export type CutoffStage = '48h' | '24h' | '4h' | 'locked';
 export type CutoffAction = 'lock_now' | 'change' | 'reset';
 
 export interface CutoffNotice {

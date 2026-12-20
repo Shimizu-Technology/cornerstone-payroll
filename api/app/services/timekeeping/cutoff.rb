@@ -4,12 +4,13 @@ module Timekeeping
   # Native timekeeping cutoff (p3.06, #879): which pay period's cutoff is
   # active, when it is, which notice stage workers and managers see, and who
   # has acknowledged it. Everything here is dark unless the company is an
-  # active, operating demo or real company (not a practice copy) with both
-  # timekeeping.phone_clock and timekeeping.cutoff_controls on. Nothing here
-  # writes to a pay period or touches clocking.
+  # active, operating demo or real company (not a practice copy) with
+  # timekeeping.phone_clock on and a time cutoff mode other than off
+  # (Timekeeping::CutoffMode). Nothing here writes to a pay period or touches
+  # clocking.
   #
   # A notice is one pay period, notice version and cutoff time. Its stage is
-  # 24h, 4h or locked (for NOTICE_RETENTION after the cutoff passes). An
+  # 48h, 24h, 4h or locked (for NOTICE_RETENTION after the cutoff passes). An
   # acknowledgment matches one notice and stage, so a moved cutoff or the next
   # stage asks again. Payloads carry dates and counts only: no pay rates,
   # wages or worker names.
@@ -18,7 +19,7 @@ module Timekeeping
     PARENT_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     DEFAULT_TIME_ZONE = "Pacific/Guam"
     NOTICE_RETENTION = 3.days
-    STAGE_WINDOWS = { "4h" => 4.hours, "24h" => 24.hours }.freeze
+    STAGE_WINDOWS = { "4h" => 4.hours, "24h" => 24.hours, "48h" => 48.hours }.freeze
     CANDIDATE_LIMIT = 6
     NOTICE_ID_FORMAT = /\A([1-9]\d{0,18})\.(\d{1,9})\.(\d{1,12})\z/
 
@@ -49,8 +50,17 @@ module Timekeeping
     module_function
 
     # Dark gate: a demo, or an active real company running live payroll, not
-    # a practice copy, in an active organization, with both switches open.
+    # a practice copy, in an active organization, with the phone clock on and a
+    # time cutoff mode other than off.
     def enabled?(company)
+      company.is_a?(Company) && usable_company?(company) &&
+        ModuleSwitch.on?(company, PARENT_KEY) && CutoffMode.on?(company)
+    end
+
+    # Phone clock and the timekeeping.cutoff_controls switch, whatever the
+    # cutoff mode: the gate for period ownership, handoff rehearsals and
+    # carried cutoff history, which are separate from notices and reminders.
+    def controls_enabled?(company)
       company.is_a?(Company) && usable_company?(company) &&
         ModuleSwitch.on?(company, PARENT_KEY) && ModuleSwitch.on?(company, SWITCH_KEY)
     end
@@ -61,13 +71,29 @@ module Timekeeping
       company.demo? || (company.active? && company.operating?)
     end
 
+    # enabled?, held for a write: the locks below, then the company's policy
+    # settings row (FOR SHARE), so turning the mode off waits for this to finish.
+    def with_enabled_company(company)
+      with_open_switches(company, [ PARENT_KEY ]) do |locked_company|
+        mode = TimekeepingPolicySetting.where(company_id: locked_company.id).lock("FOR SHARE").pick(:time_cutoff_mode)
+        raise ModuleSwitch::Off, "The time cutoff is off" if mode.nil? || mode == CutoffMode::OFF
+
+        yield locked_company
+      end
+    end
+
+    # controls_enabled?, held for a write.
+    def with_controls_enabled_company(company, company_lock: "FOR SHARE", &)
+      with_open_switches(company, [ PARENT_KEY, SWITCH_KEY ], company_lock: company_lock, &)
+    end
+
     # Locks Organization (FOR SHARE) -> Company (FOR SHARE by default;
-    # company_lock: raises it, e.g. FOR NO KEY UPDATE) -> the open
-    # phone clock and cutoff switches (FOR SHARE), the same order
-    # ModuleSwitch#transition uses, so a switch-off waits for this to finish.
+    # company_lock: raises it, e.g. FOR NO KEY UPDATE) -> the open switches in
+    # keys (FOR SHARE), the same order ModuleSwitch#transition uses, so a
+    # switch-off waits for this to finish.
     # Company FOR SHARE (not FOR KEY SHARE) also makes a status or operating
     # change to the company wait, as the phone clock's own writes do.
-    def with_enabled_company(company, company_lock: "FOR SHARE")
+    def with_open_switches(company, keys, company_lock: "FOR SHARE")
       TimekeepingCutoff.transaction do
         locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock(company_lock).find(company.id)
@@ -77,7 +103,7 @@ module Timekeeping
 
         locked_company.association(:organization).target = locked_org
 
-        ModuleSwitch.with_open_family!(locked_company, parent_key: PARENT_KEY, required_keys: [ PARENT_KEY, SWITCH_KEY ]) do
+        ModuleSwitch.with_open_family!(locked_company, parent_key: PARENT_KEY, required_keys: keys) do
           yield locked_company
         end
       end
@@ -224,6 +250,25 @@ module Timekeeping
 
       notice_stage = stage(resolved, now)
       notice_json(resolved, now: now, acknowledged: acknowledged?(resolved, notice_stage, employee: employee))
+    end
+
+    # How many of this worker's own finished shifts in the active cutoff's pay
+    # period still need a manager's approval, whatever the notice stage (a
+    # notice only shows from 48 hours out). nil when the cutoff is off or no
+    # pay period is open. Read only; counts and dates, never hours or pay.
+    def worker_waiting_for_approval(company:, employee:, now: Time.current)
+      return unless employee && enabled?(company)
+
+      resolved = active(company, now: now)
+      return unless resolved
+
+      {
+        count: CutoffPendingApprovals.count_for_employee(resolved.pay_period, employee: employee, now: now),
+        cutoff_at: format_time(resolved.cutoff_at, resolved.time_zone),
+        cutoff_passed: state(resolved, now) == "locked",
+        time_zone: resolved.time_zone,
+        period: period_json(resolved.pay_period, include_id: false)
+      }
     end
 
     # Records an acknowledgment of the current notice and stage. Idempotent:

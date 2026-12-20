@@ -3,8 +3,8 @@
 require "rails_helper"
 
 # p3.06 (#879): native cutoff controls, cross-device notice acknowledgments
-# and approver reminders, all dark unless a demo company turns on
-# timekeeping.cutoff_controls.
+# and approver reminders, all dark unless the phone clock is on and the time
+# cutoff mode is not off.
 RSpec.describe "Timekeeping cutoff", type: :model do
   include ActiveSupport::Testing::TimeHelpers
 
@@ -54,6 +54,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: nil)
       CompanyAssignment.create!(user: supervisor, company: company, granted_by: org_admin)
     end
+    set_time_cutoff_mode!(company, "remind")
     pay_period
   end
 
@@ -114,7 +115,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
   end
 
   describe "dark gate" do
-    it "stays off for live companies, new companies and demo companies without the switch" do
+    it "stays off for live companies, new companies and demo companies without a cutoff mode" do
       expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
       expect(Timekeeping::Cutoff.enabled?(live_company)).to be(false)
       # Real companies opt in per company; without both switches they stay off.
@@ -135,13 +136,31 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       end
     end
 
-    it "sends no reminder and shows no notice once the switch is off" do
-      group = review_group_with(supervisor)
-      completed_shift!(employee, group)
+    it "follows the cutoff mode, not the cutoff_controls switch, which keeps its own gate" do
       scoped do
         switch = CompanyModuleSwitch.open.find_by(company_id: company.id, key: Timekeeping::Cutoff::SWITCH_KEY)
         ModuleSwitch.turn_off!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: switch.id, reason: "Pause")
       end
+      expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
+      expect(Timekeeping::Cutoff.controls_enabled?(company)).to be(false)
+      expect { scoped { Timekeeping::Cutoff.with_enabled_company(company) { |locked| locked } } }.not_to raise_error
+      expect { scoped { Timekeeping::Cutoff.with_controls_enabled_company(company) { |locked| locked } } }.to raise_error(ModuleSwitch::Off)
+      expect(Timekeeping::CutoffApprovalReminders.company_ids).to eq([ company.id ])
+
+      set_time_cutoff_mode!(company, "lock")
+      expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
+      expect(Timekeeping::CutoffApprovalReminders.company_ids).to eq([ company.id ])
+
+      set_time_cutoff_mode!(company, "off")
+      expect(Timekeeping::Cutoff.enabled?(company)).to be(false)
+      expect(Timekeeping::CutoffApprovalReminders.company_ids).to eq([])
+      expect { scoped { Timekeeping::Cutoff.with_enabled_company(company) { |locked| locked } } }.to raise_error(ModuleSwitch::Off)
+    end
+
+    it "sends no reminder and shows no notice once the mode is off" do
+      group = review_group_with(supervisor)
+      completed_shift!(employee, group)
+      set_time_cutoff_mode!(company, "off")
       allow(Resend::Emails).to receive(:send)
 
       expect(Timekeeping::CutoffApprovalReminders.call_due).to eq([])
@@ -152,7 +171,8 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(TimekeepingCutoffReminderDelivery.count).to eq(0)
     end
 
-    it "never reads a live company whose phone clock is off, even if a cutoff row were written for it directly" do
+    it "never reads a live company whose phone clock is off, whatever its cutoff mode and switch rows say" do
+      set_time_cutoff_mode!(live_company, "remind")
       TenantScope.with_company(live_company.id) do
         CompanyModuleSwitch.create!(company: live_company, key: Timekeeping::Cutoff::SWITCH_KEY, turned_on_at: Time.current,
           turned_on_by: org_admin)
@@ -305,8 +325,10 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
     def worker_notice(worker = employee) = scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: worker) }
 
-    it "shows no notice until the last day, then 24h, 4h and locked stages" do
+    it "shows no notice until two days out, then 48h, 24h, 4h and locked stages" do
       expect(worker_notice).to be_nil
+      travel_to(guam.local(2026, 12, 15, 17, 0)) { expect(worker_notice).to include(stage: "48h", acknowledged: false) }
+      travel_to(guam.local(2026, 12, 16, 16, 59)) { expect(worker_notice).to include(stage: "48h") }
       travel_to(kiosk_time) { expect(worker_notice).to include(stage: "24h", acknowledged: false) }
       travel_to(guam.local(2026, 12, 17, 14, 0)) { expect(worker_notice).to include(stage: "4h") }
       travel_to(guam.local(2026, 12, 17, 18, 0)) { expect(worker_notice).to include(stage: "locked") }
@@ -358,12 +380,33 @@ RSpec.describe "Timekeeping cutoff", type: :model do
     it "refuses an acknowledgment while the feature is off" do
       travel_to(kiosk_time) do
         notice = worker_notice
-        scoped do
-          switch = CompanyModuleSwitch.open.find_by(company_id: company.id, key: Timekeeping::Cutoff::SWITCH_KEY)
-          ModuleSwitch.turn_off!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: switch.id, reason: "Pause")
-        end
+        set_time_cutoff_mode!(company, "off")
         expect { ack!(notice, surface: "kiosk", worker: employee) }.to raise_error(ModuleSwitch::Off)
       end
+    end
+  end
+
+  describe "a worker's own shifts waiting for approval" do
+    def waiting(worker = employee) = scoped { Timekeeping::Cutoff.worker_waiting_for_approval(company: company, employee: worker) }
+
+    it "counts only their own finished shifts in the period, at any time before or after the notice starts" do
+      group = review_group_with(supervisor)
+      approved = completed_shift!(employee, group)
+      completed_shift!(employee, group, work_date: Date.new(2026, 12, 11))
+      completed_shift!(employee, group, work_date: Date.new(2026, 11, 30))
+      completed_shift!(other_employee, group)
+
+      expect(scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: employee) }).to be_nil
+      expect(waiting).to eq(count: 2, cutoff_at: "2026-12-17T17:00:00+10:00", cutoff_passed: false, time_zone: "Pacific/Guam",
+        period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+      expect(waiting(other_employee)).to include(count: 1)
+
+      approve!(approved, group)
+      expect(waiting).to include(count: 1)
+      travel_to(guam.local(2026, 12, 17, 18, 0)) { expect(waiting).to include(count: 1, cutoff_passed: true) }
+
+      set_time_cutoff_mode!(company, "off")
+      expect(waiting).to be_nil
     end
   end
 
@@ -392,7 +435,9 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(sent.size).to eq(1)
       expect(sent.first[:to]).to eq([ supervisor.email ])
       expect(sent.first[:subject]).to include("Cutoff Demo Kitchen", "Thursday, Dec 17 at 5:00 PM", "1 shift")
-      expect(sent.first[:html]).to include("/supervisor", "before the time cutoff on")
+      expect(sent.first[:html]).to include("before the time cutoff on")
+      # /supervisor opens on Today; the email goes straight to the shifts waiting.
+      expect(sent.first[:html]).to include(%(href="https://payroll.example.test/supervisor/shifts?status=pending"))
       expect(sent.first[:html]).not_to include("locks")
       expect(sent.first.to_s).not_to match(/\$|rate|wage|gross|hours/i)
       expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) })
@@ -409,6 +454,25 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
       travel_to(guam.local(2026, 12, 17, 9, 0)) { run! }
       expect(sent.size).to eq(2)
+    end
+
+    it "reminds once more four hours before, whatever the hour, and never two kinds at once" do
+      # Moved to 11 AM on Dec 16: four hours before is 7 AM, earlier than the daily send hour.
+      control!("change", at: guam.local(2026, 12, 16, 11, 0))
+      travel_to(guam.local(2026, 12, 16, 6, 59)) { run! }
+      expect(sent).to be_empty
+      travel_to(guam.local(2026, 12, 16, 7, 0)) { 2.times { run! } }
+      travel_to(guam.local(2026, 12, 16, 10, 30)) { run! }
+      expect(sent.size).to eq(1)
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(reminder_kind: "four_hour", days_before: 0, status: "sent")
+      travel_to(guam.local(2026, 12, 16, 11, 0)) { run! }
+      expect(sent.size).to eq(1)
+    end
+
+    it "sends only the four-hour reminder when the day-before one is due in the same window" do
+      control!("change", at: guam.local(2026, 12, 16, 1, 0))
+      travel_to(guam.local(2026, 12, 15, 22, 0)) { run! }
+      expect(scoped { TimekeepingCutoffReminderDelivery.pluck(:reminder_kind, :days_before) }).to eq([ [ "four_hour", 0 ] ])
     end
 
     it "holds the once-only rule in the database too" do
@@ -680,6 +744,15 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       travel_to(Time.current + TimekeepingCutoffReminderDelivery::LEASE + 1.minute) { run! }
       expect(scoped { delivery.reload }).to have_attributes(status: "sent", attempts: 2)
       expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) }).twice
+    end
+
+    it "links a staff approver to the company's shift review" do
+      staff_group = review_group_with(org_admin)
+      completed_shift!(other_employee, staff_group)
+      run!
+      to_staff = sent.find { |payload| payload[:to] == [ org_admin.email ] }
+      expect(to_staff[:html]).to include(%(href="https://payroll.example.test/companies/#{company.id}/timekeeping-review"))
+      expect(to_staff[:html]).not_to include("/supervisor")
     end
 
     it "never asks an approver to approve their own shifts" do

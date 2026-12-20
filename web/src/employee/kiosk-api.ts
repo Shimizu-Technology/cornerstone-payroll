@@ -231,11 +231,23 @@ export interface KioskCommitGrant {
 /** The active cutoff notice (#879). Dates only; acknowledged holds across kiosks and the phone. */
 export interface KioskCutoffNotice {
   notice_id: string;
-  stage: '24h' | '4h' | 'locked';
+  stage: '48h' | '24h' | '4h' | 'locked';
   cutoff_at: string;
   time_zone: string;
   period: { start_date: string; end_date: string };
   acknowledged: boolean;
+}
+
+/**
+ * The worker's own finished shifts in this pay period that still need a manager's approval (W-D).
+ * Sent at sign-in at any time, not only while a cutoff notice shows. Counts and dates only.
+ */
+export interface KioskWaitingForApproval {
+  count: number;
+  cutoff_at: string;
+  cutoff_passed: boolean;
+  time_zone: string;
+  period: { start_date: string; end_date: string };
 }
 
 export interface KioskSessionResponse {
@@ -255,8 +267,10 @@ export interface KioskSessionResponse {
   session_max_expires_at?: string;
   /** React memory only, like the session token (8.10, PR B4b). */
   commit_grant?: KioskCommitGrant;
-  /** Only while the company's cutoff switch is on (#879). */
+  /** Only while the company's time cutoff is on and a notice is due (#879). */
   cutoff_notice?: KioskCutoffNotice;
+  /** Only while the company's time cutoff is on and a pay period is open. */
+  waiting_for_approval?: KioskWaitingForApproval;
 }
 
 export interface KioskNextSession {

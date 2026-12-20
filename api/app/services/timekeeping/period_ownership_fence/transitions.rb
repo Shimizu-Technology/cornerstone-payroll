@@ -5,7 +5,7 @@ module Timekeeping
     # The admin side of the two-sided handshake (p3.16, #889):
     # begin_activation / complete_activation and begin_rollback /
     # complete_rollback. Every step runs under the Organization -> Company ->
-    # switch lock chain (Timekeeping::Cutoff.with_enabled_company) and then the
+    # switch lock chain (Timekeeping::Cutoff.with_controls_enabled_company) and then the
     # fence row FOR UPDATE, so it waits for in-flight native and external
     # writes and every writer that starts later sees the new state.
     #
@@ -229,9 +229,9 @@ module Timekeeping
 
       def with_transition_locks(name, request_id, &block)
         gate = UNSWITCHED_STEPS[name]
-        return with_unswitched_company(gate, name, request_id, &block) if gate && !Timekeeping::Cutoff.enabled?(@company)
+        return with_unswitched_company(gate, name, request_id, &block) if gate && !Timekeeping::Cutoff.controls_enabled?(@company)
 
-        Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
+        Timekeeping::Cutoff.with_controls_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
           raise ModuleSwitch::Off, "This module is off" unless PeriodOwnershipFence.dark_open_company?(locked_company)
 
           yield locked_company

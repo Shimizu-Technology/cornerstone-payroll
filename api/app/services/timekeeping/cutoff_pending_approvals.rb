@@ -45,12 +45,7 @@ module Timekeeping
     # makes Monday's approval stale without touching Monday's corrections.
     def pending_shifts(pay_period, now: Time.current)
       company_id = pay_period.company_id
-      shifts = period_shifts(pay_period)
-      return [] if shifts.empty?
-
-      ActiveRecord::Associations::Preloader.new(records: shifts, associations: %i[corrections review_decisions work_choice_record]).call
-      needing, decided = shifts.partition { |shift| needs_approval?(latest_decision(shift), latest_revision(shift)) }
-      pending = (needing + stale_decisions(pay_period.company, decided, now)).sort_by(&:id)
+      pending = needing_approval(pay_period, period_shifts(pay_period).to_a, now: now)
       return [] if pending.empty?
 
       subject_ids = pending.map(&:clock_subject_id).uniq
@@ -66,13 +61,28 @@ module Timekeeping
       end
     end
 
+    # One worker's own shifts that still need approval, for their phone and the
+    # kiosk. Reads only that worker's shifts.
+    def count_for_employee(pay_period, employee:, now: Time.current)
+      subject_ids = TimekeepingClockSubject.where(company_id: pay_period.company_id, employee_id: employee.id).select(:id)
+      needing_approval(pay_period, period_shifts(pay_period).where(clock_subject_id: subject_ids).to_a, now: now).size
+    end
+
+    def needing_approval(pay_period, shifts, now:)
+      return [] if shifts.empty?
+
+      ActiveRecord::Associations::Preloader.new(records: shifts, associations: %i[corrections review_decisions work_choice_record]).call
+      needing, decided = shifts.partition { |shift| needs_approval?(latest_decision(shift), latest_revision(shift)) }
+      (needing + stale_decisions(pay_period.company, decided, now)).sort_by(&:id)
+    end
+
     def period_shifts(pay_period)
       TimekeepingShift.where(company_id: pay_period.company_id, status: "completed")
         .joins(LATEST_CORRECTION_JOIN)
         .where("COALESCE(latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
                "latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) >= ?", pay_period.start_date)
         .where("COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) <= ?", pay_period.end_date)
-        .order(:id).to_a
+        .order(:id)
     end
 
     def latest_decision(shift)

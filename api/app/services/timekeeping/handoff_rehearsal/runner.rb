@@ -7,7 +7,7 @@ module Timekeeping
     # drill (p3.17, #890).
     #
     # Every write runs under the Organization -> Company (FOR NO KEY UPDATE) ->
-    # switch lock chain (`Timekeeping::Cutoff.with_enabled_company`) with
+    # switch lock chain (`Timekeeping::Cutoff.with_controls_enabled_company`) with
     # in-lock capability revalidation (`authorize.call(locked_company)`).
     #
     # Rehearsal drills (`run_end_to_end_rehearsal!`) execute inside a nested
@@ -218,7 +218,7 @@ module Timekeeping
       def with_locked_demo
         raise ModuleSwitch::Off unless HandoffRehearsal.eligible_demo?(@company)
 
-        Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
+        Timekeeping::Cutoff.with_controls_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
           raise ModuleSwitch::Off unless HandoffRehearsal.eligible_demo?(locked_company)
 
           yield locked_company

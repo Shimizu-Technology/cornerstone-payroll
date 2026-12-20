@@ -21,6 +21,7 @@ import {
 } from '@/services/timekeeping-cutoff';
 
 const STAGE_LABEL: Record<CutoffNotice['stage'], string> = {
+  '48h': 'Cutoff is coming up — less than 2 days left',
   '24h': 'Cutoff is coming up — less than a day left',
   '4h': 'Cutoff is coming up — less than 4 hours left',
   locked: 'Cutoff passed — payroll review in progress',

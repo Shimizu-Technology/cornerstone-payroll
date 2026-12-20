@@ -4,7 +4,7 @@ module Api
   module V1
     module EmployeePortal
       # The active cutoff notice on the phone clock (p3.06, #879). Same gate as
-      # the phone clock, plus the cutoff switch. Keyed to the employee, so an
+      # the phone clock, plus a time cutoff mode other than off. Keyed to the employee, so an
       # acknowledgment on a kiosk already counts here and the other way round.
       class CutoffNoticesController < BaseController
         include RecentVerification
@@ -17,7 +17,11 @@ module Api
         rescue_from ModuleSwitch::Off, with: :render_cutoff_off
 
         def show
-          render json: { cutoff_notice: Timekeeping::Cutoff.worker_notice(company: company, employee: @employee_link.employee) }
+          employee = @employee_link.employee
+          render json: {
+            cutoff_notice: Timekeeping::Cutoff.worker_notice(company: company, employee: employee),
+            waiting_for_approval: Timekeeping::Cutoff.worker_waiting_for_approval(company: company, employee: employee)
+          }
         end
 
         def acknowledge

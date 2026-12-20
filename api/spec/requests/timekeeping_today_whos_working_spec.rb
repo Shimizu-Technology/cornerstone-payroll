@@ -137,6 +137,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
     TenantScope.with_company(company.id) do
       @phone_switch = ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: nil)
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: nil)
+      set_time_cutoff_mode!(company, "remind")
       create(:company_pay_schedule, company: company, confirmed_by: org_admin, time_tracking_cutoff_days: 3, payroll_cutoff_at_minutes: 12 * 60)
       CompanyWorkweek.create!(
         company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",

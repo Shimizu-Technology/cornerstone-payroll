@@ -6,7 +6,7 @@ module Api
       # Carry AIRE cutoff history and acknowledgments into native timekeeping
       # (p3.15, #888): a dry-run preview, the carry itself and the run history.
       # Firm admins only (never a time supervisor, an employee, View as or
-      # Sign in as), and dark unless Timekeeping::Cutoff.enabled? (a demo company,
+      # Sign in as), and dark unless Timekeeping::Cutoff.controls_enabled? (a demo company,
       # or an opted-in real company, with the phone clock and cutoff controls on).
       class ExternalWorkforceCutoffCarriesController < BaseController
         include RecentVerification
@@ -66,7 +66,7 @@ module Api
         end
 
         def require_module_enabled!
-          render_module_switched_off unless current_company && Timekeeping::Cutoff.enabled?(current_company)
+          render_module_switched_off unless current_company && Timekeeping::Cutoff.controls_enabled?(current_company)
         end
 
         # Support view sessions and Clerk "act" sessions are someone else's

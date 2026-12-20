@@ -480,6 +480,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       TenantScope.with_company(demo_company.id) do
         ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil)
         ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::Cutoff::SWITCH_KEY, actor: staff, expected_id: nil)
+        set_time_cutoff_mode!(demo_company, "remind")
         create(:company_pay_schedule, company: demo_company, confirmed_by: staff, time_tracking_cutoff_days: 1, payroll_cutoff_at_minutes: 1439)
         create(:pay_period, company: demo_company, start_date: guam_today - 15, end_date: guam_today - 1, pay_date: guam_today + 1)
       end
@@ -2172,12 +2173,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect(TimekeepingLeaveRequest.where(company_id: alpha.id)).to be_empty
     end
 
-    it "opens leave requests for a live company once cutoff notices are on, and never for another live company" do
+    it "opens leave requests for a live company once cutoff controls are on, and never for another live company" do
       go_live!(alpha)
       TenantScope.with_company(alpha.id) do
         ModuleSwitch.turn_on!(alpha, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: staff, expected_id: nil)
       end
       expect(Timekeeping::LeaveRequests.available?(alpha)).to be(true)
+      # Notices follow the time cutoff mode, not this switch.
+      expect(Timekeeping::Cutoff.enabled?(alpha)).to be(false)
+      set_time_cutoff_mode!(alpha, "remind")
       expect(Timekeeping::Cutoff.enabled?(alpha)).to be(true)
 
       get "/api/v1/employee/leave_requests", headers: link_headers(link_a)
