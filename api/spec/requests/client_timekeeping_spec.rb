@@ -320,7 +320,8 @@ RSpec.describe "Client portal Time workspace", type: :request do
   it "shows who's working from the manager's own company only, and refuses a viewer and another company" do
     other = create_live_demo_company(organization: organization, name: "Other Kitchen", fixture_key: "other-kitchen")
     TenantScope.with_company(other.id) do
-      ModuleSwitch.turn_on_for_demo!(other, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+      # A fresh admin: the shared one already remembered its companies from before this one existed.
+      ModuleSwitch.turn_on_for_demo!(other, Timekeeping::PhoneClock::SWITCH_KEY, actor: User.find(admin.id), expected_id: nil)
     end
     stranger = create(:user, organization: organization, company: other, role: :client, client_access_level: "manager",
       email: "stranger@client-time.example", clerk_id: "user_time_stranger")
