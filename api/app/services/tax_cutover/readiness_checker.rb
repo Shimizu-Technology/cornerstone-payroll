@@ -252,6 +252,7 @@ module TaxCutover
       blocking << "company_not_live" unless @company.active? && @company.operating?
       blocking << "kiosk_wording_not_approved" if !@company.demo? && !Timekeeping::PolicySettings.for(@company).kiosk_wording_approved?
       blocking << "single_clock_conflict" if ModuleSwitch.phone_clock_single_clock_blocker(@company)
+      blocking << "earlier_payroll_unsealed" if Timekeeping::GoLiveGuard.blocker(@company)
       record("phone_clock", blocking.empty?, on: on, ready: blocking.empty?, blocking_checks: blocking)
     end
 
