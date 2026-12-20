@@ -667,17 +667,21 @@ export function PeriodLocksPanel({
   suggestedPeriod,
   onChanged,
   onDialogOpenChange,
+  onUnavailable,
 }: {
   audience?: 'staff' | 'client';
   /** The cutoff's pay period, which the lock form starts with once its last day is over. */
   suggestedPeriod?: { start_date: string; end_date: string } | null;
   onChanged: () => void;
   onDialogOpenChange?: (open: boolean) => void;
+  /** Called when this person may not see the locks, or time tracking is off. Pass a stable function. */
+  onUnavailable?: () => void;
 }) {
   const locks = audience === 'client' ? clientTimekeepingPeriodLocksApi : timekeepingPeriodLocksApi;
   const postWithStepUp = useStepUpPost();
   const [workspace, setWorkspace] = useState<TimekeepingPeriodLocksWorkspace | null>(null);
   const [hidden, setHidden] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [saved, setSaved] = useState('');
   const [startsOn, setStartsOn] = useState('');
@@ -698,11 +702,17 @@ export function PeriodLocksPanel({
     const seq = ++loadSeqRef.current;
     try {
       const next = await locks.list();
-      if (seq === loadSeqRef.current) setWorkspace(next && Array.isArray(next.locks) ? next : null);
+      if (seq !== loadSeqRef.current) return;
+      setWorkspace(next && Array.isArray(next.locks) ? next : null);
+      setLoadFailed(false);
     } catch (err) {
-      if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) setHidden(true);
+      if (seq !== loadSeqRef.current) return;
+      if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+        setHidden(true);
+        onUnavailable?.();
+      } else setLoadFailed(true);
     }
-  }, [locks]);
+  }, [locks, onUnavailable]);
 
   useEffect(() => {
     void load();
@@ -714,7 +724,18 @@ export function PeriodLocksPanel({
     onDialogOpenChange?.(unlockTarget !== null);
   }, [onDialogOpenChange, unlockTarget]);
 
-  if (hidden || !workspace) return null;
+  if (hidden) return null;
+  // Nothing to show yet: say so, rather than leave out that dates may be locked.
+  if (!workspace) {
+    return loadFailed ? (
+      <div data-time-lock-part="locks">
+        <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span>Locked dates couldn’t be loaded.</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>Try again</Button>
+        </Alert>
+      </div>
+    ) : null;
+  }
 
   const all = workspace.locks ?? [];
   const active = all.filter((lock) => lock.status === 'locked');

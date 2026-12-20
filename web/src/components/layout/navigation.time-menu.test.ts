@@ -84,6 +84,21 @@ describe('Time & shifts for staff', () => {
     expect(allIds(optedIn, { canManageClientConfiguration: false })).not.toContain('timekeeping-clock-rules');
   });
 
+  it('offers Time lock to staff given the right who cannot open Review shifts, for that client only (W-D)', () => {
+    const client = { id: 9, demo: false, active: true, timekeeping_used: true, phone_clock_on: true, can_lock_time: true };
+    const ids = (company: NavigationCompany, overrides: Partial<NavigationContext> = {}) =>
+      getVisibleNavigationGroups({ ...staffContext(company), isAdmin: false, isAccountant: true, canManageClientConfiguration: false, canManageClientAdministration: false, hasCapability: () => false, ...overrides })
+        .flatMap(({ entries }) => entries.map((entry) => entry.id));
+    expect(ids(client)).toContain('timekeeping-lock');
+    expect(ids(client)).not.toContain('timekeeping-review');
+    expect(ids({ ...client, can_lock_time: false })).not.toContain('timekeeping-lock');
+    expect(ids({ ...client, can_lock_time: undefined })).not.toContain('timekeeping-lock');
+    expect(ids(client, { activeCompanyId: 10 })).not.toContain('timekeeping-lock');
+    expect(ids(client, { isClient: true })).not.toContain('timekeeping-lock');
+    // Review shifts already has the same controls.
+    expect(ids(client, { canManageClientConfiguration: true })).not.toContain('timekeeping-lock');
+  });
+
   it('offers Workforce history to a real client the server marks open, staff only, with the capability', () => {
     const allIds = (company: NavigationCompany, overrides: Partial<NavigationContext> = {}) =>
       getVisibleNavigationGroups({ ...staffContext(company), ...overrides }).flatMap(({ entries }) => entries.map((entry) => entry.id));

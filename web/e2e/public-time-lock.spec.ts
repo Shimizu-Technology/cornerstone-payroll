@@ -67,6 +67,17 @@ async function capture(target: Locator, name: string, width: number): Promise<vo
   await target.screenshot({ path: `${EVIDENCE_DIR}/${width}-${name}.png` });
 }
 
+/** Every button in the card is a full tap target on a phone. */
+async function expectTapTargets(target: Locator, width: number): Promise<void> {
+  if (width >= 640) return;
+  const buttons = await target.getByRole('button').all();
+  expect(buttons.length).toBeGreaterThan(0);
+  for (const button of buttons) {
+    const box = await button.boundingBox();
+    expect(Math.round(box?.height ?? 0), await button.innerText()).toBeGreaterThanOrEqual(44);
+  }
+}
+
 async function expectNoSideScroll(page: Page): Promise<void> {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 }
@@ -82,13 +93,22 @@ for (const viewport of VIEWPORTS) {
       await expect(card.getByRole('heading', { name: 'Time cutoff' })).toBeVisible();
       await expect(card.getByText('Nov 16 – 30, 2026')).toBeVisible();
       await expectNoSideScroll(page);
+      for (const name of ['Acknowledge', 'End cutoff now', 'Move cutoff', 'Reset to schedule', 'Lock dates']) await expect(card.getByRole('button', { name })).toBeVisible();
+      await expectTapTargets(card, viewport.width);
       await capture(card, 'staff-card', viewport.width);
+
+      await card.getByRole('button', { name: 'Move cutoff' }).click();
+      const form = card.getByRole('form', { name: 'Move cutoff' });
+      for (const name of ['Save', 'Cancel']) await expect(form.getByRole('button', { name })).toBeVisible();
+      await expectTapTargets(form, viewport.width);
+      await form.getByRole('button', { name: 'Cancel' }).click();
 
       await card.getByRole('button', { name: 'Lock dates' }).click();
       await expect(card.getByLabel('Lock from')).toHaveValue('2026-12-01');
       await expect(card.getByLabel('Lock through')).toHaveValue('2026-12-15');
       await card.getByText('History (1)').click();
       await expect(card.getByText(/Unlocked by Demo Lead on Nov 20, 2026/)).toBeVisible();
+      await expectTapTargets(card, viewport.width);
       await expectNoSideScroll(page);
       await capture(card, 'staff-lock-form', viewport.width);
     });
@@ -105,6 +125,55 @@ for (const viewport of VIEWPORTS) {
         }
         await expectNoSideScroll(page);
         await capture(card, allowed ? 'client-allowed' : 'client-view-only', viewport.width);
+      });
+    }
+
+    for (const granted of [true, false]) {
+      test(`an accountant ${granted ? 'given the right opens Time lock from the menu and locks dates' : 'without the right has no Time lock page'}`, async ({ page }) => {
+        await mockReview(page);
+        await page.route('**/api/v1/auth/me', (route) => route.fulfill(json({
+          user: {
+            id: 5, email: 'accountant@example.test', name: 'Demo Accountant', role: 'accountant', organization_id: 1, organization_name: 'Example Firm', company_id: 1,
+            company_name: 'Demo Bakery Co', home_company_id: 1, assigned_company_ids: [1], capabilities: ['payroll_operations'], company_capabilities: { 1: [] },
+          },
+        })));
+        await page.route(/\/api\/v1\/companies(\?|$)/, (route) => route.fulfill(json({
+          companies: [{ id: 1, name: 'Demo Bakery Co', active: true, pay_frequency: 'biweekly', active_employees: 2, total_employees: 3, payroll_environment: 'live',
+            client_capabilities: [], timekeeping_used: true, phone_clock_on: true, can_lock_time: granted }],
+          current_company_id: 1, can_switch_company: false, can_manage_clients: false,
+        })));
+        const reviewCalls: string[] = [];
+        page.on('request', (request) => { if (request.url().includes('/timekeeping_reviews')) reviewCalls.push(request.url()); });
+        let locked: unknown = null;
+        await page.route('**/api/v1/admin/timekeeping_period_locks', async (route) => {
+          if (route.request().method() !== 'POST') return route.fulfill(json(locks(true)));
+          locked = route.request().postDataJSON();
+          return route.fulfill(json({ lock: { ...locks(true).locks[0], id: '16', starts_on: '2026-12-01', ends_on: '2026-12-15' } }, 201));
+        });
+
+        if (!granted) {
+          await page.goto('/companies/1/timekeeping-lock');
+          await expect(page).toHaveURL(/\/app$/);
+          await expect(page.getByTestId('time-lock-panel')).toHaveCount(0);
+          return;
+        }
+        await page.goto('/companies/1/pay-runs');
+        if (viewport.width < 1024) await page.getByRole('button', { name: /open (navigation|menu|sidebar)/i }).first().click();
+        const link = page.getByRole('link', { name: 'Time lock', exact: true });
+        if (!(await link.isVisible())) await page.getByRole('button', { name: /^Time & shifts/ }).click();
+        await link.click();
+        await expect(page.getByRole('heading', { level: 1, name: 'Time lock' })).toBeVisible();
+        const card = page.getByRole('region', { name: 'Time lock', exact: true });
+        await expect(card.getByRole('heading', { name: 'Time cutoff' })).toBeVisible();
+        await expectTapTargets(card, viewport.width);
+        await expectNoSideScroll(page);
+        await capture(page.locator('main'), 'accountant-page', viewport.width);
+        await card.getByRole('button', { name: 'Lock dates' }).click();
+        await card.getByLabel('Lock reason').fill('Pay run checked');
+        await card.getByRole('button', { name: 'Lock these dates' }).click();
+        await expect(card.getByText('Dec 1 – 15, 2026 is locked.')).toBeVisible();
+        expect(locked).toMatchObject({ starts_on: '2026-12-01', ends_on: '2026-12-15', reason: 'Pay run checked' });
+        expect(reviewCalls).toEqual([]);
       });
     }
 

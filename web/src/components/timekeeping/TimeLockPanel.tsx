@@ -14,6 +14,8 @@ interface TimeLockPanelProps {
   refreshToken?: number;
   onLocksChanged: () => void;
   onDialogOpenChange?: (open: boolean) => void;
+  /** Called when this person may not see locked dates, or time tracking is off. Pass a stable function. */
+  onLocksUnavailable?: () => void;
 }
 
 /**
@@ -21,7 +23,7 @@ interface TimeLockPanelProps {
  * Each part hides itself when it doesn't apply, and the card shows only while a part does.
  */
 export function TimeLockPanel({
-  audience, cutoffApi, cutoffEnabled, showLocks, refreshToken, onLocksChanged, onDialogOpenChange,
+  audience, cutoffApi, cutoffEnabled, showLocks, refreshToken, onLocksChanged, onDialogOpenChange, onLocksUnavailable,
 }: TimeLockPanelProps): ReactElement {
   const [period, setPeriod] = useState<{ start_date: string; end_date: string } | null>(null);
   return (
@@ -39,7 +41,7 @@ export function TimeLockPanel({
           <TimekeepingCutoffPanel cutoffApi={cutoffApi} enabled={cutoffEnabled} refreshToken={refreshToken} onPeriodChange={setPeriod} />
         )}
         {showLocks && audience !== 'supervisor' && (
-          <PeriodLocksPanel audience={audience} suggestedPeriod={period} onChanged={onLocksChanged} onDialogOpenChange={onDialogOpenChange} />
+          <PeriodLocksPanel audience={audience} suggestedPeriod={period} onChanged={onLocksChanged} onDialogOpenChange={onDialogOpenChange} onUnavailable={onLocksUnavailable} />
         )}
       </CardContent>
     </Card>

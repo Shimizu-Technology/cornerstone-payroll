@@ -9,6 +9,8 @@ import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompany
 import { TimeLockSettings } from '@/components/timekeeping/TimeLockSettings';
 import { CompanyModules } from './CompanyModules';
 import { useCompany } from '@/contexts/CompanyContext';
+import { isTestWorkspaceCompany } from '@/lib/company-write-access';
+import { supportToken } from '@/support/grant';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
@@ -429,7 +431,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const auth = useOptionalAuth();
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
-  const { refreshCompanies } = useCompany();
+  const { refreshCompanies, activeCompany } = useCompany();
   const baseline = draftFor(profile);
   const [draft, setDraft] = useState(() => draftFor(data));
   const [workbookOvertimeEdits, setWorkbookOvertimeEdits] = useState<Settings>({});
@@ -524,7 +526,9 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const layeredByKey = new Map((fieldLayered?.settings ?? []).map((setting) => [setting.key, setting]));
   const canAdopt = Boolean(layered?.settings.length) && layered!.settings.every((setting) => profile.editable_keys.includes(setting.key));
   const showModules = auth?.hasCapability('payroll_operations') === true;
-  const showTimeLock = auth?.hasCapability('manage_time_tracking_lock') === true;
+  // The server refuses these settings in a support view and on a practice copy.
+  const practiceCopy = activeCompany?.id === companyId && isTestWorkspaceCompany(activeCompany) && activeCompany?.demo !== true;
+  const showTimeLock = auth?.hasCapability('manage_time_tracking_lock') === true && !supportToken && !practiceCopy;
   const jumpLinks = [
     ...(layered ? [{ id: 'profile-firm-defaults', label: 'Firm defaults' }] : []),
     ...(profile.hours_sources ? [{ id: 'profile-hours-sources', label: 'Hours sources' }] : []),

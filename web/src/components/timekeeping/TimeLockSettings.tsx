@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Plus, UserMinus } from 'lucide-react';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
-import { ConfirmDialog, TaxDialog } from '@/components/tax/TaxFormParts';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { formatDate } from '@/lib/display-date';
@@ -211,6 +211,23 @@ function LockPeopleSection(): ReactElement {
     }
   }
 
+  function addPerson(event: FormEvent) {
+    event.preventDefault();
+    if (!userId || !reason.trim()) return;
+    const person = candidates.find((item) => item.id === userId);
+    void change(
+      () => timeLockSettingsApi.grant({ user_id: userId, reason: reason.trim(), ...(expiresOn ? { expires_on: expiresOn } : {}) }, post),
+      `${person?.name ?? 'They'} can now lock time for this client.`,
+    );
+  }
+
+  function removePerson(event: FormEvent) {
+    event.preventDefault();
+    if (dialog?.kind !== 'remove' || !reason.trim()) return;
+    const { grant } = dialog;
+    void change(() => timeLockSettingsApi.revoke(grant.id, reason.trim(), post), `${grant.user.name} can no longer lock time for this client.`);
+  }
+
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -262,63 +279,48 @@ function LockPeopleSection(): ReactElement {
         </details>
       )}
 
-      <TaxDialog
-        open={dialog?.kind === 'add'}
-        onOpenChange={(next) => { if (!next) setDialog(null); }}
-        busy={busy}
-        title="Let someone lock time"
-        description="For this client only. You’ll be asked to confirm it’s you before it saves."
-        footer={<>
-          <Button type="button" variant="ghost" disabled={busy} onClick={() => setDialog(null)}>Cancel</Button>
-          <Button
-            type="button"
-            loading={busy}
-            disabled={!userId || !reason.trim()}
-            onClick={() => {
-              const person = candidates.find((item) => item.id === userId);
-              void change(
-                () => timeLockSettingsApi.grant({ user_id: userId, reason: reason.trim(), ...(expiresOn ? { expires_on: expiresOn } : {}) }, post),
-                `${person?.name ?? 'They'} can now lock time for this client.`,
-              );
-            }}
-          >
-            Add person
-          </Button>
-        </>}
-      >
-        <div className="space-y-4">
-          {failure && <Alert tone="error">{failure}</Alert>}
-          {candidates.length === 0 ? (
-            <Alert tone="info">Nobody else can be added. Assign a staff member or a client manager to this client first.</Alert>
-          ) : (<>
-            <Select label="Person" value={userId} onChange={(event) => setUserId(event.target.value)}>
-              <option value="">Choose a person</option>
-              {candidates.map((person) => <option key={person.id} value={person.id}>{person.name} ({KIND_LABEL[person.kind]})</option>)}
-            </Select>
-            <Input label="Reason" required value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} />
-            <Input type="date" label="Last day (optional)" min={guamToday} value={expiresOn} helperText="Leave blank to keep it until you remove them." onChange={(event) => setExpiresOn(event.target.value)} />
-          </>)}
-        </div>
-      </TaxDialog>
+      <Dialog open={dialog?.kind === 'add'} onOpenChange={(next) => { if (!next && !busy) setDialog(null); }} dismissOnEscape={!busy}>
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Let someone lock time</DialogTitle>
+            <DialogDescription>For this client only. You’ll be asked to confirm it’s you before it saves.</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={addPerson}>
+            {failure && <Alert tone="error">{failure}</Alert>}
+            {candidates.length === 0 ? (
+              <Alert tone="info">Nobody else can be added. Assign a staff member or a client manager to this client first.</Alert>
+            ) : (<>
+              <Select label="Person" value={userId} disabled={busy} onChange={(event) => setUserId(event.target.value)}>
+                <option value="">Choose a person</option>
+                {candidates.map((person) => <option key={person.id} value={person.id}>{person.name} ({KIND_LABEL[person.kind]})</option>)}
+              </Select>
+              <Input label="Reason" required value={reason} maxLength={500} disabled={busy} onChange={(event) => setReason(event.target.value)} />
+              <Input type="date" label="Last day (optional)" min={guamToday} value={expiresOn} disabled={busy} helperText="Leave blank to keep it until you remove them." onChange={(event) => setExpiresOn(event.target.value)} />
+            </>)}
+            <DialogFooter>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => setDialog(null)}>Cancel</Button>
+              <Button type="submit" loading={busy} disabled={!userId || !reason.trim()}>Add person</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
-      <ConfirmDialog
-        open={dialog?.kind === 'remove'}
-        title={dialog?.kind === 'remove' ? `Stop ${dialog.grant.user.name} from locking time?` : 'Remove this person?'}
-        description="They can no longer lock or unlock this client’s time or move its cutoff. Dates they locked stay locked."
-        confirmLabel="Remove"
-        danger
-        busy={busy}
-        error={failure || undefined}
-        onCancel={() => setDialog(null)}
-        onConfirm={() => {
-          if (dialog?.kind !== 'remove') return;
-          const { grant } = dialog;
-          if (!reason.trim()) { setFailure('Say why you are removing this.'); return; }
-          void change(() => timeLockSettingsApi.revoke(grant.id, reason.trim(), post), `${grant.user.name} can no longer lock time for this client.`);
-        }}
-      >
-        <Input label="Reason" required value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} />
-      </ConfirmDialog>
+      <Dialog open={dialog?.kind === 'remove'} onOpenChange={(next) => { if (!next && !busy) setDialog(null); }} dismissOnEscape={!busy}>
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{dialog?.kind === 'remove' ? `Stop ${dialog.grant.user.name} from locking time?` : 'Remove this person?'}</DialogTitle>
+            <DialogDescription>They can no longer lock or unlock this client’s time or move its cutoff. Dates they locked stay locked.</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={removePerson}>
+            {failure && <Alert tone="error">{failure}</Alert>}
+            <Input label="Reason" required value={reason} maxLength={500} disabled={busy} onChange={(event) => setReason(event.target.value)} />
+            <DialogFooter>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => setDialog(null)}>Cancel</Button>
+              <Button type="submit" variant="danger" loading={busy} disabled={!reason.trim()}>Remove</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

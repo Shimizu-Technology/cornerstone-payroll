@@ -5194,6 +5194,8 @@ export interface CompanyListItem {
   timekeeping_used?: boolean;
   /** Staff only: the phone clock is switched on for this client right now. */
   phone_clock_on?: boolean;
+  /** Staff only: this person was given time-lock rights for this client. False for organization admins, who need no grant. */
+  can_lock_time?: boolean;
   /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
   cutoff_controls_on?: boolean;
   /** Staff only: clock rules, hours alerts and review batches are on for a real client (timekeeping.clock_rules). */

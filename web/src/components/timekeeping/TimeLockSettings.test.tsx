@@ -79,8 +79,7 @@ describe('TimeLockSettings (W-D)', () => {
     expect(await screen.findByText('Not working now')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Remove Demo Manager' }));
     const dialog = await screen.findByRole('dialog', { name: 'Stop Demo Manager from locking time?' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-    expect(await within(dialog).findByText('Say why you are removing this.')).toBeTruthy();
+    expect((within(dialog).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(true);
     expect(api.revoke).not.toHaveBeenCalled();
     fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: 'Left the role' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));

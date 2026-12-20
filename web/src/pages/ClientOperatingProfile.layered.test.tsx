@@ -22,6 +22,15 @@ vi.mock('@/contexts/AuthContext', () => {
   return { useAuth: auth, useOptionalAuth: auth };
 });
 
+const workspace = vi.hoisted(() => ({ supportToken: null as string | null, company: null as Record<string, unknown> | null }));
+vi.mock('@/support/grant', async (original) => ({
+  ...await original<typeof import('@/support/grant')>(),
+  get supportToken() { return workspace.supportToken; },
+}));
+vi.mock('@/contexts/CompanyContext', async (original) => ({
+  ...await original<typeof import('@/contexts/CompanyContext')>(),
+  useCompany: () => ({ refreshCompanies: vi.fn(), activeCompany: workspace.company, activeCompanyId: workspace.company?.id ?? null }),
+}));
 vi.mock('@/components/timekeeping/TimeLockSettings', () => ({ TimeLockSettings: () => <p>Time lock settings</p> }));
 
 const entry = { what: 'What it does.', example: 'Example', effect: 'Effect', requires: [] as string[] };
@@ -82,12 +91,34 @@ beforeEach(() => {
   vi.resetAllMocks();
   actor.orgAdmin = true;
   actor.clientConfiguration = true;
+  workspace.supportToken = null;
+  workspace.company = null;
   vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture());
 });
 afterEach(cleanup);
 
 // Typing-heavy journeys; leave room on a busy CI runner.
 describe('Operating profile layered settings', { timeout: 15_000 }, () => {
+  it('leaves out Time lock settings in a support view and on a practice copy, where the server refuses them', async () => {
+    const shown = async () => {
+      open();
+      await screen.findByRole('navigation', { name: 'Sections on this page' });
+      const found = screen.queryByText('Time lock settings') !== null;
+      expect(screen.queryByRole('link', { name: 'Time lock' }) !== null).toBe(found);
+      cleanup();
+      return found;
+    };
+    workspace.company = { id: 34, test_workspace: false };
+    expect(await shown()).toBe(true);
+    workspace.company = { id: 34, test_workspace: true, demo: true };
+    expect(await shown()).toBe(true);
+    workspace.company = { id: 34, test_workspace: true };
+    expect(await shown()).toBe(false);
+    workspace.company = { id: 34, test_workspace: false };
+    workspace.supportToken = 'x'.repeat(43);
+    expect(await shown()).toBe(false);
+  });
+
   it('links each section from the top of the page, in page order', async () => {
     open();
     const nav = within(await screen.findByRole('navigation', { name: 'Sections on this page' }));

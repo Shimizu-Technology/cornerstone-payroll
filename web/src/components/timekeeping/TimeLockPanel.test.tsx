@@ -99,6 +99,15 @@ describe('TimeLockPanel (W-D)', () => {
     expect(timekeepingPeriodLocksApi.unlock).toHaveBeenCalledWith('15', expect.objectContaining({ reason: 'Late correction' }), expect.any(Function));
   });
 
+  it('says when locked dates could not be loaded, and loads them on a retry', async () => {
+    vi.mocked(timekeepingPeriodLocksApi.list).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(locks({ locks: [lock()] }));
+    render(<TimeLockPanel audience="staff" showLocks onLocksChanged={vi.fn()} />);
+    expect(await screen.findByText('Locked dates couldn’t be loaded.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Nov 16 – 30, 2026')).toBeTruthy();
+    expect(screen.queryByText('Locked dates couldn’t be loaded.')).toBeNull();
+  });
+
   it('a client manager without permission sees what is locked but no controls', async () => {
     vi.mocked(clientTimekeepingPeriodLocksApi.list).mockResolvedValue(locks({ can_lock: false, can_unlock: false, can_correct_locked_time: false, locks: [lock()] }));
     render(<TimeLockPanel audience="client" cutoffApi={cutoffApi()} cutoffEnabled showLocks onLocksChanged={vi.fn()} />);
