@@ -167,7 +167,11 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
     try {
       const response = await cutoffApi.acknowledge(notice);
       if (!mounted() || !enabledRef.current) return;
-      setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
+      // A refresh may have brought a newer notice meanwhile: keep it rather than this older answer.
+      setWorkspace((current) => (
+        current && current.notice?.notice_id === notice.notice_id && current.notice?.stage === notice.stage
+          ? { ...current, notice: response.notice } : current
+      ));
       restartLoad();
     } catch (err) {
       if (!mounted() || !enabledRef.current) return;

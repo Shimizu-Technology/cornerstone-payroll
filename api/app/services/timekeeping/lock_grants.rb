@@ -11,6 +11,7 @@ module Timekeeping
   # seen by every later one.
   class LockGrants
     CANDIDATE_LIMIT = 200
+    # Revoked grants listed as history. Unrevoked grants are always listed.
     LIST_LIMIT = 100
     EXPIRED_REASON = "Expired, replaced by a new grant"
     ROLE_CHANGED_REASON = "Role changed, replaced by a new grant"
@@ -32,8 +33,12 @@ module Timekeeping
 
     def workspace_payload
       authorize!(@actor, @company)
-      grants = TimekeepingLockGrant.where(company_id: @company.id).includes(:user, :granted_by_user, :revoked_by_user)
-        .order(Arel.sql("revoked_at IS NOT NULL"), granted_at: :desc, id: :desc).limit(LIST_LIMIT).to_a
+      rows = TimekeepingLockGrant.where(company_id: @company.id).includes(:user, :granted_by_user, :revoked_by_user)
+      # Every unrevoked grant (at most one per person), the ones still in effect
+      # first, so a live grant is never cut off by history; then recent history.
+      now = Time.current
+      open = rows.unrevoked.order(granted_at: :desc, id: :desc).to_a.sort_by.with_index { |grant, index| [ grant.expired?(now) ? 1 : 0, index ] }
+      grants = open + rows.where.not(revoked_at: nil).order(revoked_at: :desc, id: :desc).limit(LIST_LIMIT).to_a
       { grants: grants.map { |grant| serialize(grant) }, candidates: candidates(grants) }
     end
 

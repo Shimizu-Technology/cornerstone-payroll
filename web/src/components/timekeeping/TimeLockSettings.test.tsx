@@ -47,12 +47,19 @@ describe('TimeLockSettings (W-D)', () => {
     render(<TimeLockSettings />);
     fireEvent.click(await screen.findByRole('radio', { name: /^Lock/ }));
     fireEvent.change(screen.getByLabelText(/Reason for the change/), { target: { value: 'Stricter' } });
-    api.mode.mockResolvedValue(settings({ version: 5 }));
+    let reloaded: (value: TimeCutoffModeSettings) => void = () => {};
+    api.mode.mockReturnValue(new Promise((resolve) => { reloaded = resolve; }));
     fireEvent.click(screen.getByRole('button', { name: 'Save time cutoff' }));
     expect(await screen.findByText('These settings changed. Refresh and try again.')).toBeTruthy();
     await waitFor(() => expect(api.mode).toHaveBeenCalledTimes(2));
+    // Save waits for the reload, so it can't send the old version again.
+    const save = screen.getByRole('button', { name: 'Save time cutoff' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    reloaded(settings({ version: 5 }));
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(api.changeMode).toHaveBeenCalledTimes(1);
     api.changeMode.mockResolvedValue(settings({ mode: 'lock', version: 6 }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save time cutoff' }));
+    fireEvent.click(save);
     await waitFor(() => expect(api.changeMode).toHaveBeenLastCalledWith(expect.objectContaining({ expected_version: 5 }), expect.any(Function)));
   });
 

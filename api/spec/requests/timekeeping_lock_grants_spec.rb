@@ -330,6 +330,17 @@ RSpec.describe "Time-lock authority and grants", type: :request do
       expect(response).to have_http_status(:conflict)
     end
 
+    it "always lists every unrevoked grant, live ones first, however much history there is" do
+      stub_const("Timekeeping::LockGrants::LIST_LIMIT", 1)
+      expired = grant_to(admin, granted_at: 1.hour.ago, expires_at: 1.minute.ago)
+      live = grant_to(accountant, granted_at: 2.days.ago)
+      2.times { |index| grant_to(client_manager, granted_at: (index + 1).hours.ago, revoked_at: index.minutes.ago, revoked_by_user: org_admin, revocation_reason: "Done") }
+
+      grants = call(:get, "timekeeping_lock_grants", as: org_admin)["grants"]
+      expect(grants.map { |row| [ row["id"], row["status"] ] })
+        .to eq([ [ live.id.to_s, "active" ], [ expired.id.to_s, "expired" ], [ grants.last["id"], "revoked" ] ])
+    end
+
     it "replaces an expired grant, keeping the old one as history" do
       old = grant_to(accountant, granted_at: 2.days.ago, expires_at: 1.day.ago)
       call(:post, "timekeeping_lock_grants", { user_id: accountant.id, reason: "Another month" }, as: org_admin)

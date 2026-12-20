@@ -73,6 +73,7 @@ function CutoffModeSection(): ReactElement {
   const [choice, setChoice] = useState<TimeCutoffMode | null>(null);
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
+  const [reloading, setReloading] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
   const headingId = useId();
@@ -80,8 +81,8 @@ function CutoffModeSection(): ReactElement {
   useEffect(() => {
     let stale = false;
     timeLockSettingsApi.mode().then(
-      (next) => { if (!stale) { setSettings(next); setLoadFailed(false); } },
-      () => { if (!stale) setLoadFailed(true); },
+      (next) => { if (!stale) { setSettings(next); setLoadFailed(false); setReloading(false); } },
+      () => { if (!stale) { setLoadFailed(true); setReloading(false); } },
     );
     return () => { stale = true; };
   }, [attempt]);
@@ -91,7 +92,7 @@ function CutoffModeSection(): ReactElement {
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!settings || !selected || !changed || !reason.trim()) return;
+    if (!settings || !selected || !changed || !reason.trim() || reloading) return;
     setSaving(true);
     setError('');
     try {
@@ -102,8 +103,11 @@ function CutoffModeSection(): ReactElement {
       setSaved(`The time cutoff is set to ${MODE_LABEL[next.mode]}.`);
     } catch (problem) {
       setError(message(problem, 'The time cutoff couldn’t be changed. Try again.'));
-      // Someone else changed it first: reload so the next save starts from theirs.
-      if (problem instanceof ApiError && problem.status === 409) setAttempt((value) => value + 1);
+      // Someone else changed it first: reload so the next save starts from theirs, and wait for it before saving again.
+      if (problem instanceof ApiError && problem.status === 409) {
+        setReloading(true);
+        setAttempt((value) => value + 1);
+      }
     } finally {
       setSaving(false);
     }
@@ -141,7 +145,7 @@ function CutoffModeSection(): ReactElement {
             <div className="space-y-3">
               <Input label="Reason for the change" required value={reason} maxLength={500} disabled={saving} onChange={(event) => setReason(event.target.value)} />
               <div className="flex flex-wrap gap-2">
-                <Button type="submit" loading={saving} loadingLabel="Saving" disabled={!reason.trim()}>Save time cutoff</Button>
+                <Button type="submit" loading={saving} loadingLabel="Saving" disabled={reloading || !reason.trim()}>Save time cutoff</Button>
                 <Button type="button" variant="ghost" disabled={saving} onClick={() => { setChoice(null); setReason(''); setError(''); }}>Cancel</Button>
               </div>
             </div>

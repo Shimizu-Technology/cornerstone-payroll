@@ -81,10 +81,10 @@ describe('TimeLockPanel (W-D)', () => {
   });
 
   it('unlocks with a reason and keeps past locks under History', async () => {
-    vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValue(locks({ locks: [
-      lock(),
-      lock({ id: '9', starts_on: '2026-11-01', ends_on: '2026-11-15', status: 'unlocked', unlock_reason: 'Missed punch', unlocked_at: '2026-11-20T09:00:00+10:00', unlocked_by: 'Demo Lead' }),
-    ] }));
+    const history = lock({ id: '9', starts_on: '2026-11-01', ends_on: '2026-11-15', status: 'unlocked', unlock_reason: 'Missed punch', unlocked_at: '2026-11-20T09:00:00+10:00', unlocked_by: 'Demo Lead' });
+    vi.mocked(timekeepingPeriodLocksApi.list)
+      .mockResolvedValueOnce(locks({ locks: [lock(), history] }))
+      .mockResolvedValue(locks({ locks: [lock({ status: 'unlocked', unlock_reason: 'Late correction', unlocked_by: 'Demo Admin' }), history] }));
     vi.mocked(timekeepingPeriodLocksApi.unlock).mockResolvedValue({ lock: lock({ status: 'unlocked' }) });
     render(<TimeLockPanel audience="staff" showLocks onLocksChanged={vi.fn()} />);
 
@@ -97,6 +97,54 @@ describe('TimeLockPanel (W-D)', () => {
     fireEvent.click(confirm);
     expect(await screen.findByText('Nov 16 – 30, 2026 is open for changes again.')).toBeTruthy();
     expect(timekeepingPeriodLocksApi.unlock).toHaveBeenCalledWith('15', expect.objectContaining({ reason: 'Late correction' }), expect.any(Function));
+  });
+
+  it('says when a retried lock comes back already unlocked, instead of calling the dates locked', async () => {
+    const unlocked = lock({ id: '21', starts_on: '2026-12-01', ends_on: '2026-12-15', status: 'unlocked', unlocked_by: 'Demo Lead', unlock_reason: 'Late punch' });
+    vi.mocked(timekeepingPeriodLocksApi.lock).mockResolvedValue({ lock: unlocked });
+    vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValueOnce(locks()).mockResolvedValue(locks({ locks: [unlocked] }));
+    render(<TimeLockPanel audience="staff" cutoffApi={cutoffApi()} cutoffEnabled showLocks onLocksChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock dates' }));
+    fireEvent.change(screen.getByLabelText('Lock from'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByLabelText('Lock through'), { target: { value: '2026-12-15' } });
+    fireEvent.change(screen.getByLabelText('Lock reason'), { target: { value: 'Checked' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lock these dates' }));
+
+    expect(await screen.findByText('Dec 1 – 15, 2026 was locked, but someone has unlocked it since.')).toBeTruthy();
+    expect(screen.queryByText('Dec 1 – 15, 2026 is locked.')).toBeNull();
+    expect(timekeepingPeriodLocksApi.lock).toHaveBeenCalledTimes(1);
+  });
+
+  it('says another lock still covers the dates after an unlock, when one does', async () => {
+    const successor = lock({ id: '22', starts_on: '2026-11-20', ends_on: '2026-11-30' });
+    vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValueOnce(locks({ locks: [lock()] }))
+      .mockResolvedValue(locks({ locks: [successor, lock({ status: 'unlocked', unlock_reason: 'Fix', unlocked_by: 'Demo Admin' })] }));
+    vi.mocked(timekeepingPeriodLocksApi.unlock).mockResolvedValue({ lock: lock({ status: 'unlocked' }) });
+    render(<TimeLockPanel audience="staff" showLocks onLocksChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Unlock Nov 16 – 30, 2026' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Unlock Nov 16 – 30, 2026' });
+    fireEvent.change(within(dialog).getByLabelText('Unlock reason'), { target: { value: 'Fix' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Unlock' }));
+    expect(await screen.findByText('The lock on Nov 16 – 30, 2026 was removed, but another lock now covers some of these dates.')).toBeTruthy();
+  });
+
+  it('keeps the list and offers a retry when the reload after a lock fails', async () => {
+    vi.mocked(timekeepingPeriodLocksApi.lock).mockResolvedValue({ lock: lock({ id: '30', starts_on: '2026-12-01', ends_on: '2026-12-15' }) });
+    vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValueOnce(locks({ locks: [lock()] })).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(locks({ locks: [lock(), lock({ id: '30', starts_on: '2026-12-01', ends_on: '2026-12-15' })] }));
+    render(<TimeLockPanel audience="staff" cutoffApi={cutoffApi()} cutoffEnabled showLocks onLocksChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock dates' }));
+    fireEvent.change(screen.getByLabelText('Lock from'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByLabelText('Lock through'), { target: { value: '2026-12-15' } });
+    fireEvent.change(screen.getByLabelText('Lock reason'), { target: { value: 'Checked' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lock these dates' }));
+
+    expect(await screen.findByText('Locked dates couldn’t be refreshed, so this list may be out of date.')).toBeTruthy();
+    expect(screen.getByText('Dec 1 – 15, 2026 is locked.')).toBeTruthy();
+    expect(screen.getByText('Nov 16 – 30, 2026')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Dec 1 – 15, 2026')).toBeTruthy();
+    expect(screen.queryByText(/couldn’t be refreshed/)).toBeNull();
   });
 
   it('says when locked dates could not be loaded, and loads them on a retry', async () => {

@@ -698,19 +698,23 @@ export function PeriodLocksPanel({
   const guamToday = useGuamToday();
   const loadSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
+  // Resolves to the list just loaded, or null when it failed or a newer load replaced it.
+  const load = useCallback(async (): Promise<TimekeepingPeriodLocksWorkspace | null> => {
     const seq = ++loadSeqRef.current;
     try {
       const next = await locks.list();
-      if (seq !== loadSeqRef.current) return;
-      setWorkspace(next && Array.isArray(next.locks) ? next : null);
+      if (seq !== loadSeqRef.current) return null;
+      const usable = next && Array.isArray(next.locks) ? next : null;
+      setWorkspace(usable);
       setLoadFailed(false);
+      return usable;
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current) return null;
       if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
         setHidden(true);
         onUnavailable?.();
       } else setLoadFailed(true);
+      return null;
     }
   }, [locks, onUnavailable]);
 
@@ -725,17 +729,14 @@ export function PeriodLocksPanel({
   }, [onDialogOpenChange, unlockTarget]);
 
   if (hidden) return null;
-  // Nothing to show yet: say so, rather than leave out that dates may be locked.
-  if (!workspace) {
-    return loadFailed ? (
-      <div data-time-lock-part="locks">
-        <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>Locked dates couldn’t be loaded.</span>
-          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>Try again</Button>
-        </Alert>
-      </div>
-    ) : null;
-  }
+  // A failed load says so, beside any list already shown, rather than leave out that dates may be locked.
+  const loadFailure = loadFailed ? (
+    <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <span>{workspace ? 'Locked dates couldn’t be refreshed, so this list may be out of date.' : 'Locked dates couldn’t be loaded.'}</span>
+      <Button type="button" variant="outline" size="sm" onClick={() => void load()}>Try again</Button>
+    </Alert>
+  ) : null;
+  if (!workspace) return loadFailure ? <div data-time-lock-part="locks">{loadFailure}</div> : null;
 
   const all = workspace.locks ?? [];
   const active = all.filter((lock) => lock.status === 'locked');
@@ -759,11 +760,14 @@ export function PeriodLocksPanel({
     setSaving(true);
     setError('');
     try {
-      await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() }, postWithStepUp);
+      const { lock } = await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() }, postWithStepUp);
       lockKeyRef.current = generateReviewActionKey('lock');
       setFormOpen(false);
-      setSaved(`${formatDateRange(startsOn, endsOn)} is locked.`);
-      await load();
+      const range = formatDateRange(startsOn, endsOn);
+      // A retried lock returns the lock as it is now, which someone may have unlocked since.
+      const fresh = await load();
+      const stillLocked = lock?.status === 'locked' && !fresh?.locks.some((row) => row.id === lock.id && row.status !== 'locked');
+      setSaved(stillLocked ? `${range} is locked.` : `${range} was locked, but someone has unlocked it since.`);
       onChanged();
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) lockKeyRef.current = generateReviewActionKey('lock');
@@ -779,10 +783,16 @@ export function PeriodLocksPanel({
     setSaving(true);
     setUnlockError('');
     try {
-      await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() }, postWithStepUp);
-      setSaved(`${formatDateRange(unlockTarget.starts_on, unlockTarget.ends_on)} is open for changes again.`);
+      const target = unlockTarget;
+      await locks.unlock(target.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() }, postWithStepUp);
       setUnlockTarget(null);
-      await load();
+      const range = formatDateRange(target.starts_on, target.ends_on);
+      // The unlock removes this lock only: say the dates are open only when no other lock covers them.
+      const fresh = await load();
+      const relocked = fresh?.locks.some((row) => row.status === 'locked' && row.starts_on <= target.ends_on && row.ends_on >= target.starts_on);
+      setSaved(fresh === null ? `The lock on ${range} was removed.`
+        : relocked ? `The lock on ${range} was removed, but another lock now covers some of these dates.`
+          : `${range} is open for changes again.`);
       onChanged();
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) unlockKeyRef.current = generateReviewActionKey('unlock');
@@ -807,6 +817,7 @@ export function PeriodLocksPanel({
           <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={openForm}>Lock dates</Button>
         )}
       </div>
+      {loadFailure}
       {saved && <Alert tone="success" role="status">{saved}</Alert>}
       {workspace.can_lock && formOpen && (
         <form aria-label="Lock dates" className="grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-neutral-200 p-3 sm:grid-cols-4" onSubmit={(event) => void lockPeriod(event)}>
