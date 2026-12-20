@@ -4,6 +4,7 @@ import { Download } from 'lucide-react';
 import { useHideAmounts, useReadySession } from './contexts';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
+import { DeliveryNotice } from './deliveryNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { formatMoney, longDate, pdfDownloadLabel } from './format';
 import { Card, Chip, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
@@ -171,7 +172,10 @@ function W4HistoryCards(): ReactElement {
 export function WithholdingScreen(): ReactElement {
   const { state } = useReadySession();
   if (!state.info.features.withholding) return <Navigate to="/taxes" replace />;
-  return <Page title="Withholding (W-4)" before={<EmpButtonLink to="/taxes" variant="quiet" onClick={focusHeadingOnNextScreen}>Back to Tax forms</EmpButtonLink>}>
+  return <Page title="Withholding (W-4)" before={<>
+    <EmpButtonLink to="/taxes" variant="quiet" onClick={focusHeadingOnNextScreen}>Back to Tax forms</EmpButtonLink>
+    <DeliveryNotice />
+  </>}>
     <p className="emp-lead">{state.link.companyName}</p>
     <div className="emp-cards-grid"><W4HistoryCards /></div>
   </Page>;

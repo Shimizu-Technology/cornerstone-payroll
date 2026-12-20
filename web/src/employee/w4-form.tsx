@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
-import { Navigate } from 'react-router';
+import { Navigate, useLocation } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
 import { useEmployeeAuth, useReadySession } from './contexts';
+import { DeliveryNotice } from './deliveryNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { longDate } from './format';
 import { Card, EmpButton, EmpButtonLink, Field, FormMessage, Page, SkeletonRows } from './ui';
@@ -276,7 +277,11 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   const index = W4_STEPS.indexOf(screen as W4Step);
   const heading = screen === 'credits' ? w4CreditsHeading(edition?.year) : headings[screen];
   const referenceStep = screen === 'filing' || screen === 'jobs' || screen === 'credits' || screen === 'adjustments' || screen === 'exempt' ? screen : null;
-  const before = <EmpButtonLink to={WITHHOLDING_PATH} variant="quiet" onClick={focusHeadingOnNextScreen}>Back to Withholding</EmpButtonLink>;
+  // A W-4 invite's sign-up lands here, with the go-paperless confirmation.
+  const before = <>
+    <EmpButtonLink to={WITHHOLDING_PATH} variant="quiet" onClick={focusHeadingOnNextScreen}>Back to Withholding</EmpButtonLink>
+    <DeliveryNotice />
+  </>;
 
   if (!edition) return <Page title="Online W-4 unavailable" before={before}>
     <p>You can give your employer a paper Form W-4.</p>
@@ -393,6 +398,8 @@ function LoadW4Draft(): ReactElement {
 
 export function W4FormScreen(): ReactElement {
   const { state, readOnly } = useReadySession();
-  if (!state.info.features.w4Drafts || readOnly) return <Navigate to={WITHHOLDING_PATH} replace />;
+  const location = useLocation();
+  // Keep the go-paperless confirmation when online signing isn't open here.
+  if (!state.info.features.w4Drafts || readOnly) return <Navigate to={WITHHOLDING_PATH} replace state={location.state} />;
   return <LoadW4Draft key={state.link.id} />;
 }

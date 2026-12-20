@@ -14,14 +14,13 @@ import { EmployeeApiError } from './api';
 import type { DeliveryConsentItem, DeliveryConsentsState, DeliveryConsentKind } from './contracts';
 import { useEmployeeAuth, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
+import { DeliveryNotice } from './deliveryNotice';
 import { afterSignUpPath } from './signupState';
 import {
   deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, upcomingW2GuYear, type DeliveryCardKind,
 } from './paperlessState';
 import { Card, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
-
-type HomeState = { deliveryNotice?: string } | null;
 
 function useDeliveryConsents() {
   return useEmployeeData<DeliveryConsentsState>(
@@ -288,12 +287,10 @@ function PaperlessQuestion(): ReactElement {
 
 /** The confirmation from the step, and the cards that ask until there's an answer. */
 export function DeliveryHomeCards({ now }: { now?: Date } = {}): ReactElement | null {
-  const location = useLocation();
   const canAsk = useCanAsk();
-  const notice = (location.state as HomeState)?.deliveryNotice;
   return (
     <>
-      {typeof notice === 'string' && <FormMessage tone="good">{notice}</FormMessage>}
+      <DeliveryNotice />
       {canAsk && <DeliveryAskCards now={now} />}
     </>
   );
