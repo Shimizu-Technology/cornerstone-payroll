@@ -811,9 +811,12 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-today` : '/timekeeping-today',
-    // Demo companies, and real ones with cutoff notices on; the phone clock alone isn't enough (#881).
+    // Wherever the phone clock is on now. Mirrors Timekeeping::TodayAttention.available?, which needs no cutoff notices.
     visible: (ctx) =>
-      hasPhase3TimePages(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+      usesTimekeeping(ctx) &&
+      (ctx.activeCompany?.demo === true || ctx.activeCompany?.active === true) &&
+      ctx.activeCompany?.phone_clock_on === true &&
+      ctx.canManageClientConfiguration,
     icon: Sun,
     keywords: ['timekeeping', 'today', 'attention', 'whos working', "who's working", 'live', 'open clocks'],
   },

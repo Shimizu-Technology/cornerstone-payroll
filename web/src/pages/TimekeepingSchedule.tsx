@@ -23,7 +23,6 @@ import {
   type SchedulePreset,
 } from '@/services/timekeeping-schedule';
 
-const SMALL_BUTTON = 'min-h-11 sm:min-h-9';
 const SELECT_CLASS = 'min-h-11 w-full rounded border px-3 py-2 text-base sm:text-sm';
 
 function errorCode(err: unknown): string | null {
@@ -377,7 +376,7 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
                   type="button"
                   variant="outline"
                   size="sm"
-                  className={SMALL_BUTTON}
+                 
                   disabled={saving}
                   onClick={() => {
                     setSuggestError('');
@@ -412,7 +411,7 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
                       <Button
                         variant="outline"
                         size="sm"
-                        className={SMALL_BUTTON}
+                       
                         disabled={saving}
                         aria-label={`Edit ${preset.name}`}
                         onClick={() => startEditPreset(preset)}
@@ -422,7 +421,7 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
                       <Button
                         variant="outline"
                         size="sm"
-                        className={SMALL_BUTTON}
+                       
                         disabled={saving}
                         aria-label={`Archive ${preset.name}`}
                         onClick={() => {
@@ -541,13 +540,13 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
               Week of {formatBoardDay(board.week_start)} – {formatBoardDay(board.week_end)}
             </CardTitle>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(board.previous_week_start)}>Previous week</Button>
-              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(undefined)}>This week</Button>
-              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(board.next_week_start)}>Next week</Button>
+              <Button variant="outline" size="sm" onClick={() => setWeekStart(board.previous_week_start)}>Previous week</Button>
+              <Button variant="outline" size="sm" onClick={() => setWeekStart(undefined)}>This week</Button>
+              <Button variant="outline" size="sm" onClick={() => setWeekStart(board.next_week_start)}>Next week</Button>
               <Button
                 variant="outline"
                 size="sm"
-                className={SMALL_BUTTON}
+               
                 disabled={allShifts.length === 0 || saving}
                 onClick={() => {
                   rememberOpener();
@@ -562,7 +561,7 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
               <Button
                 variant="outline"
                 size="sm"
-                className={SMALL_BUTTON}
+               
                 disabled={allShifts.length === 0 || saving}
                 onClick={() => {
                   rememberOpener();

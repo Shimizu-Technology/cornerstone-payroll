@@ -25,7 +25,7 @@ RSpec.describe "Tax-year verification" do
     expect(copy.reload.verification_status).to eq("draft")
     expect(copy.verified_by).to be_nil
     expect(AnnualTaxConfig.current(2027)).to be_nil
-    expect { calculator(2027) }.to raise_error(ArgumentError, /2027 withholding can't be verified yet/)
+    expect { calculator(2027) }.to raise_error(ArgumentError, /2027 tax tables have not been verified/)
   end
 
   it "fails closed for a missing year" do
@@ -94,14 +94,16 @@ RSpec.describe "Tax-year verification" do
 
   it "cannot use a future legacy tax table to bypass a missing annual year" do
     create(:tax_table, tax_year: 2027)
-    expect { AnnualTaxConfig.require_verified!(2027) }.to raise_error(ArgumentError, /2027 withholding can't be verified yet/)
+    create(:tax_table, tax_year: 2028)
+    expect { AnnualTaxConfig.require_verified!(2027) }.to raise_error(ArgumentError, /2027 tax tables have not been verified/)
+    expect { AnnualTaxConfig.require_verified!(2028) }.to raise_error(ArgumentError, /2028 withholding can't be verified yet/)
   end
 
   it "surfaces upcoming verification failures in production readiness" do
     travel_to(Time.zone.local(2026, 11, 2)) do
       report = ProductionReadiness.new.run(live: false)
       check = report.failures.find { |failure| failure.name == "2027 payroll tax tables are verified" }
-      expect(check.detail).to include("2027 withholding can't be verified yet")
+      expect(check.detail).to include("2027 tax tables have not been verified")
     end
   end
 
@@ -182,24 +184,73 @@ RSpec.describe "Tax-year verification" do
     AnnualTaxConfig.create_from_previous(2027, source_year: 2026)
     period = create(:pay_period, start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 14), pay_date: Date.new(2027, 1, 15))
     %w[approved committed].each do |status|
-      expect { period.update!(status: status) }.to raise_error(ActiveRecord::RecordInvalid, /2027 withholding can't be verified yet/)
+      expect { period.update!(status: status) }.to raise_error(ActiveRecord::RecordInvalid, /2027 tax tables have not been verified/)
       expect(period.reload.status).to eq("draft")
     end
   end
 
-  it "blocks calculation, approval and commit even when 2027 was manually marked verified" do
-    config = complete_config(2027)
-    config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
-    period = create(:pay_period, :calculated, start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 14), pay_date: Date.new(2027, 1, 15))
-    item = build(:payroll_item, employee: create(:employee, company: period.company), pay_period: period)
+  { 2027 => /2027 tax tables have not been verified/, 2028 => /2028 withholding can't be verified yet/ }.each do |year, hold|
+    it "blocks calculation, approval and commit even when #{year} was manually marked verified" do
+      config = complete_config(year)
+      config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
+      period = create(:pay_period, :calculated, start_date: Date.new(year, 1, 1), end_date: Date.new(year, 1, 14), pay_date: Date.new(year, 1, 15))
+      item = build(:payroll_item, employee: create(:employee, company: period.company), pay_period: period)
 
-    expect { PayrollCalculator.for(item.employee, item) }.to raise_error(ArgumentError, /2027 withholding can't be verified yet/)
-    %w[approved committed].each do |status|
-      expect { period.update!(status: status) }.to raise_error(ActiveRecord::RecordInvalid, /2027 withholding can't be verified yet/)
-      expect(period.reload.status).to eq("calculated")
+      expect { PayrollCalculator.for(item.employee, item) }.to raise_error(ArgumentError, hold)
+      %w[approved committed].each do |status|
+        expect { period.update!(status: status) }.to raise_error(ActiveRecord::RecordInvalid, hold)
+        expect(period.reload.status).to eq("calculated")
+      end
+      readiness = TaxYearReadiness.new(today: Date.new(year - 1, 11, 30)).as_json
+      expect(readiness[:verified_years]).not_to include(year)
+      expect(readiness[:warnings]).to include(tax_year: year, message: AnnualTaxConfig.unverified_message(year))
     end
-    readiness = TaxYearReadiness.new(today: Date.new(2026, 11, 30)).as_json
-    expect(readiness[:verified_years]).not_to include(2027)
-    expect(readiness[:warnings]).to include(tax_year: 2027, message: AnnualTaxConfig.unverified_message(2027))
+  end
+
+  # The 2027 supported-year switch may merge before the final IRS tables are
+  # verified. Each pre-verification state must still refuse live payroll.
+  describe "2027 supported-year switch without a verified final config" do
+    let(:source_pdf) { "%PDF-1.7\nSynthetic IRS publication evidence for activation tests only\n" }
+
+    def import_final_draft
+      manifest = JSON.parse(Rails.root.join("spec/fixtures/worksheet_1a/projected_2027.json").read).merge("source" => {
+        "status" => "final", "tax_year" => 2027, "revision" => "Synthetic 2027 test publication", "url" => Worksheet1a.archived_url(2027),
+        "sha256" => Digest::SHA256.hexdigest(source_pdf), "pages" => [ 10, 12 ]
+      })
+      importer = Worksheet1aImport.new(manifest.to_json, source_pdf: source_pdf)
+      importer.apply!(approved_manifest_sha256: importer.dry_run.fetch(:manifest_sha256), imported_by: create(:user, role: "accountant").id)
+    end
+
+    {
+      "no 2027 config" => -> { },
+      "the FICA-only seed" => -> { load Rails.root.join("db/seeds/tax_config_2027_draft.rb") },
+      "an imported final Worksheet 1A draft awaiting review" => -> { import_final_draft },
+      "a final Worksheet 1A import marked verified without a reviewer" => lambda {
+        import_final_draft.update_columns(verification_status: "verified")
+      },
+      "a verified final import whose rules were changed afterwards" => lambda {
+        config = import_final_draft
+        config.verify!(actor: create(:user, role: "admin"), source_note: "Synthetic reviewer decision", reviewed_digest: config.review_digest)
+        config.config_for("single").update_columns(standard_deduction: 1)
+      }
+    }.each do |state, setup|
+      it "refuses 2027 calculation, approval and commit with #{state}" do
+        instance_exec(&setup)
+        period = create(:pay_period, :calculated, start_date: Date.new(2026, 12, 14), end_date: Date.new(2026, 12, 27), pay_date: Date.new(2027, 1, 1))
+        item = build(:payroll_item, employee: create(:employee, company: period.company), pay_period: period)
+
+        expect(AnnualTaxConfig.supported_withholding_year?(2027)).to be(true)
+        expect(AnnualTaxConfig.verified_for_year?(2027)).to be(false)
+        expect(AnnualTaxConfig.current(2027)).to be_nil
+        expect { AnnualTaxConfig.require_verified!(2027) }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError, /2027 tax tables have not been verified/)
+        expect { calculator(2027) }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError, /2027 tax tables have not been verified/)
+        expect { PayrollCalculator.for(item.employee, item) }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError)
+        %w[approved committed].each do |status|
+          expect { period.update!(status: status) }.to raise_error(ActiveRecord::RecordInvalid, /2027 tax tables have not been verified/)
+          expect(period.reload.status).to eq("calculated")
+        end
+        expect(TaxYearReadiness.new(today: Date.new(2026, 12, 6)).as_json[:verified_years]).not_to include(2027)
+      end
+    end
   end
 end

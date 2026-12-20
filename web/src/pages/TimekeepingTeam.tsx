@@ -34,7 +34,6 @@ const REFRESH_MS = 30_000;
 
 const NOT_CLOCKED_IN_LABELS = { starting: 'Starting now', late: 'Late, not clocked in', missed: 'Missed', upcoming: 'Upcoming' } as const;
 const REFUSAL_LABELS = { clock_in_too_early: 'Too early', scheduled_shift_ended: 'After shift', schedule_required: 'No shift scheduled' } as const;
-const SMALL_BUTTON = 'min-h-11 sm:min-h-9';
 
 // What the reviewer needs to know about a refused clock-in. The stored
 // message is addressed to the worker ("Ask your manager…"), so it is not shown.
@@ -762,7 +761,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle>Who&apos;s working</CardTitle>
-            <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => void load(weekStart, true)}>Refresh</Button>
+            <Button variant="outline" size="sm" onClick={() => void load(weekStart, true)}>Refresh</Button>
           </div>
           {/* Not a live region: it changes every 30 seconds. */}
           <p className="text-sm text-neutral-600">
@@ -826,7 +825,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                       <Button
                         variant="outline"
                         size="sm"
-                        className={SMALL_BUTTON}
+                       
                         onClick={() => openSwitch({
                           employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, currentName: row.work_category_name,
                           categories: (row.allowed_work_categories ?? []).filter((category) => category.id !== row.work_category_id),
@@ -838,7 +837,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     <Button
                       variant="outline"
                       size="sm"
-                      className={SMALL_BUTTON}
+                     
                       onClick={() => openPunch({ kind: 'out', employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at })}
                     >
                       Clock out
@@ -877,15 +876,15 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                 <Button
                   variant="outline"
                   size="sm"
-                  className={SMALL_BUTTON}
+                 
                   onClick={() => openRecord({ employeeId: null, name: '', refusal: null })}
                 >
                   Record work
                 </Button>
               )}
-              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(activity.previous_week_start)}>Previous week</Button>
-              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(undefined)}>This week</Button>
-              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(activity.next_week_start)}>Next week</Button>
+              <Button variant="outline" size="sm" onClick={() => setWeekStart(activity.previous_week_start)}>Previous week</Button>
+              <Button variant="outline" size="sm" onClick={() => setWeekStart(undefined)}>This week</Button>
+              <Button variant="outline" size="sm" onClick={() => setWeekStart(activity.next_week_start)}>Next week</Button>
             </div>
           </div>
           <p className="text-sm text-neutral-600">
@@ -902,11 +901,11 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     <span>{name}</span>
                     <div className="flex flex-wrap gap-2">
                       {!liveIds.has(employeeId) && (
-                        <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openPunch({ kind: 'in', employeeId, name })}>
+                        <Button variant="outline" size="sm" onClick={() => openPunch({ kind: 'in', employeeId, name })}>
                           Clock in
                         </Button>
                       )}
-                      <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openRecord({ employeeId, name, refusal: null })}>
+                      <Button variant="outline" size="sm" onClick={() => openRecord({ employeeId, name, refusal: null })}>
                         Record work
                       </Button>
                     </div>
@@ -950,11 +949,11 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                       <td className="py-2 pr-3 text-right">
                         <span className="inline-flex gap-2">
                           {row.currently === 'off' && !liveIds.has(row.employee_id) && (
-                            <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openPunch({ kind: 'in', employeeId: row.employee_id, name: row.full_name })}>
+                            <Button variant="outline" size="sm" onClick={() => openPunch({ kind: 'in', employeeId: row.employee_id, name: row.full_name })}>
                               Clock in
                             </Button>
                           )}
-                          <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openRecord({ employeeId: row.employee_id, name: row.full_name, refusal: null })}>
+                          <Button variant="outline" size="sm" onClick={() => openRecord({ employeeId: row.employee_id, name: row.full_name, refusal: null })}>
                             Record work
                           </Button>
                         </span>
@@ -997,7 +996,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     <Button
                       variant="outline"
                       size="sm"
-                      className={SMALL_BUTTON}
+                     
                       onClick={() => openRecord({ employeeId: refusal.employee_id, name: refusal.full_name ?? 'Worker', refusal })}
                     >
                       Record work
@@ -1099,7 +1098,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-[44px] sm:min-h-9"
                   onClick={() => {
                     setRecordError('');
                     setRecordSiteId('');
@@ -1196,7 +1194,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-[44px] sm:min-h-9"
                   disabled={recordSaving || offeredBreakTypes.length === 0 || recordBreaks.length >= MAX_RECORD_BREAKS}
                   onClick={addRecordBreak}
                 >

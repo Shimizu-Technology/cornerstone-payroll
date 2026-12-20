@@ -72,3 +72,22 @@
   --color-danger-900: #7f1d1d;
   --color-danger-950: #450a0a;
 }
+
+/*
+ * Size tokens shared by both apps, so buttons, fields and cards keep the same
+ * heights, padding and corners everywhere. Plain custom properties (not @theme),
+ * prefixed --ui- so they never shadow Tailwind's own --radius-* or --spacing-*.
+ *   Control heights: 36 compact staff control, 44 touch minimum, 52 main phone action.
+ *   Card padding: 16 on phones, 24 from tablet width.
+ */
+:root {
+  --ui-control-sm: 36px;
+  --ui-control-md: 44px;
+  --ui-control-lg: 52px;
+  --ui-card-pad-sm: 16px;
+  --ui-card-pad-lg: 24px;
+  --ui-radius-sm: 10px;
+  --ui-radius-md: 12px;
+  --ui-radius-lg: 16px;
+  --ui-radius-pill: 999px;
+}

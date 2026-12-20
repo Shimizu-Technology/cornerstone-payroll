@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SupervisorWorkspace from '@/pages/supervisor/SupervisorWorkspace';
 import api from '@/services/api';
@@ -13,7 +13,10 @@ const signOut = vi.fn();
 const authUser = vi.hoisted(() => ({ value: { name: 'Sam Supervisor', employee_app_url: null as string | null } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: authUser.value, signOut }) }));
 vi.mock('@/pages/TimekeepingShiftReview', () => ({
-  default: ({ audience }: { audience: string }) => <p>Review page for {audience}</p>,
+  default: function ReviewPage({ audience }: { audience: string }) {
+    const { search } = useLocation();
+    return <p data-search={search}>Review page for {audience}</p>;
+  },
 }));
 vi.mock('@/pages/TimekeepingLeave', () => ({
   default: ({ audience, leaveApi }: { audience: string; leaveApi: unknown }) => (
@@ -115,7 +118,7 @@ describe('SupervisorWorkspace', () => {
     expect(api.getActiveCompanyId()).toBeNull();
   });
 
-  it('hides Leave requests and Today, and sends their paths back to review, for a real company with only the phone clock on', async () => {
+  it('hides Leave requests and Today, and sends their paths back to review, where the server offers neither', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
       companies: [{ id: 21, name: 'Real Kitchen', demo: false, leave_requests_available: false, today_available: false }],
@@ -133,6 +136,25 @@ describe('SupervisorWorkspace', () => {
     expect(await screen.findByText('Review page for supervisor')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Today' })).toBeNull();
     expect(screen.queryByText(/Today page for/)).toBeNull();
+  });
+
+  it('lands on Today, keeps Review shifts one tap away, and sends a filtered review link straight to review', async () => {
+    // A real company with only the phone clock on: Today is open, the Phase 3 pages are not.
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 21, name: 'Real Kitchen', demo: false, leave_requests_available: false, today_available: true, statements_available: false }],
+      employee_app_url: null,
+    });
+    renderAt('/supervisor');
+    expect(await screen.findByText('Today page for supervisor via supervisor API')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Leave requests' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('href')).toBe('/supervisor/shifts');
+    fireEvent.click(screen.getByRole('link', { name: 'Review shifts' }));
+    expect(await screen.findByText('Review page for supervisor')).toBeTruthy();
+
+    cleanup();
+    renderAt('/supervisor?status=pending');
+    expect((await screen.findByText('Review page for supervisor')).getAttribute('data-search')).toBe('?status=pending');
   });
 
   it('opens Today, team hours, and activity through the supervisor API (#881, #883)', async () => {
@@ -317,7 +339,7 @@ describe('SupervisorWorkspace', () => {
     expect(screen.getByText(/you never see the stub or the pay on it/)).toBeTruthy();
   });
 
-  it('does not duplicate locked-PIN or pay-stub banners on the supervisor Today page', async () => {
+  it.each(['/supervisor/today', '/supervisor'])('does not duplicate or load locked-PIN or pay-stub banners on the way to Today (%s)', async (path) => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
       companies: [{ id: 14, name: 'Demo Bakery Co', demo: true, today_available: true, statements_available: true }],
@@ -337,10 +359,12 @@ describe('SupervisorWorkspace', () => {
       workers: [{ employee_id: '7', full_name: 'Kai Reyes', email_on_file: true, open_request_id: '31' }],
     });
 
-    renderAt('/supervisor/today');
+    renderAt(path);
     expect(await screen.findByText('Today page for supervisor via supervisor API')).toBeTruthy();
     expect(screen.queryByText('Kai Reyes is locked out of the time clock.')).toBeNull();
     expect(screen.queryByText('1 worker asked for a pay stub at the time clock.')).toBeNull();
+    expect(supervisorKioskPinHelpApi.getHelp).not.toHaveBeenCalled();
+    expect(supervisorStatementsApi.getHelp).not.toHaveBeenCalled();
   });
   it('never asks for pay stub requests while pay stub links are off, so Review shifts opens without a refused call', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({

@@ -221,6 +221,20 @@ export const WORKERS = {
     work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
     stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
   },
+  // The same worker 20 s after the last switch: the confirmation's first-minute wait.
+  twoJobsWait: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    allowed_work_categories: CATEGORIES.slice(0, 2),
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T08:59:40+10:00', min_segment_seconds: 60 },
+  },
+  // Three jobs, so two others to pick from: Switch work keeps the job list.
+  threeJobs: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    allowed_work_categories: CATEGORIES.slice(0, 3),
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+  },
   justClockedIn: {
     status: 'working',
     active_shift: shift('2026-12-07T08:59:40+10:00'),

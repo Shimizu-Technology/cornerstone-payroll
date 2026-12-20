@@ -365,7 +365,7 @@ export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone 
               ? `${label} is back in Waiting.`
               : (result.results[0]?.message ?? `${label} kept its newer review, so nothing was undone.`)}
           </p>
-          <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" onClick={onDismiss}>Dismiss</Button>
+          <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>Dismiss</Button>
         </div>
       ) : (
         <>
@@ -379,11 +379,11 @@ export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone 
             {!confirming && (
               <div className="flex shrink-0 gap-2">
                 {remainingMs > 0 && (
-                  <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setConfirming(true)}>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setConfirming(true)}>
                     Undo
                   </Button>
                 )}
-                <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" onClick={onDismiss}>Dismiss</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>Dismiss</Button>
               </div>
             )}
           </div>
@@ -398,10 +398,10 @@ export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone 
                 onChange={(event) => setReason(event.target.value)}
               />
               <div className="flex shrink-0 gap-2">
-                <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={saving || !reason.trim()}>
+                <Button type="submit" size="sm" disabled={saving || !reason.trim()}>
                   {saving ? 'Undoing…' : 'Confirm undo'}
                 </Button>
-                <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => setConfirming(false)}>
+                <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setConfirming(false)}>
                   Cancel
                 </Button>
               </div>
@@ -539,7 +539,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, shiftLab
           type="button"
           variant="ghost"
           size="sm"
-          className="min-h-11 shrink-0 sm:min-h-9"
+          className="shrink-0"
           aria-expanded={expanded}
           aria-controls="recent-approvals-list"
           onClick={() => setExpanded((value) => !value)}
@@ -584,7 +584,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, shiftLab
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="min-h-11 shrink-0 sm:min-h-9"
+                    className="shrink-0"
                     onClick={() => openUndo(batch)}
                   >
                     {batch.requested_count === 1 ? 'Undo' : 'Undo batch'}
@@ -771,7 +771,7 @@ export function PeriodLocksPanel({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="min-h-11 shrink-0 sm:min-h-9"
+                    className="shrink-0"
                     onClick={() => {
                       unlockKeyRef.current = generateReviewActionKey('unlock');
                       setUnlockReason('');
