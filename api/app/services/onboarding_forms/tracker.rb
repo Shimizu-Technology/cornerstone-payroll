@@ -121,7 +121,7 @@ module OnboardingForms
       never = W4_MISSING.include?(status) && status != "missing_exempt_expired" && !w4_ever_received?(employee)
       send = last_send(employee)
       block = w4_send_block(employee, status)
-      open_since = open_request_on(send)
+      open_since = open_request_on(employee, send)
       wording = if W4_MISSING.include?(status) then "please_complete"
       elsif status == "exempt_renew" then "exempt_renewal"
       elsif redo_needed then "redo_requested"
@@ -207,12 +207,23 @@ module OnboardingForms
 
     # The Guam date of an open W-4 request (queued, or sent in the last
     # OPEN_REQUEST_FOR), or nil. Bulk skips these; a single send replaces one.
-    def open_request_on(send)
+    # A request the worker has answered is closed, by the same rule as
+    # w4_request_line: a W-4 signed in the app (awaiting review or not), or
+    # paper received since it went out.
+    def open_request_on(employee, send)
       return unless send
       return PayrollBusinessClock.today if send.status == "queued"
       return unless send.status == "sent" && send.sent_at && send.sent_at > OPEN_REQUEST_FOR.ago
+      return if w4_request_answered?(employee, send.sent_at)
 
       send.sent_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).to_date
+    end
+
+    def w4_request_answered?(employee, sent_at)
+      return true if pending_w4_review_ids.include?(employee.id)
+
+      paper = latest_w4_upload_at(employee)
+      (paper && paper >= sent_at) || signed_in_app_since?(employee, sent_at)
     end
 
     def w4_request_line(employee, send)

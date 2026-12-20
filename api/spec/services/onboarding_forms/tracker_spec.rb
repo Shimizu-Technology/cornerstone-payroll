@@ -252,13 +252,16 @@ RSpec.describe OnboardingForms::Tracker do
       expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: false, wording: "optional_update")
     end
 
-    it "closes the request line once the worker signs in the app after the request" do
+    it "closes the request line and the open request once the worker signs in the app after the request" do
       send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
         wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
       expect(row(employee).request_line).to start_with("Sent")
+      expect(row(employee).open_request).to be_present
       # An app-signed election needs a full signing ceremony; the row only asks whether one exists since the send.
       allow_any_instance_of(described_class).to receive(:signed_in_app_since?).with(employee, send.sent_at).and_return(true)
       expect(row(employee).request_line).to be_nil
+      # Answered, so a bulk send doesn't skip them as already asked and the row is selectable again.
+      expect(row(employee).open_request).to be_nil
       expect(send.reload.status).to eq("sent")
     end
 
