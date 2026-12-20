@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { afterSignUpPath, arrivedAt, currentInviteToken, forgetInviteToken, rateLimitedText, takeInviteToken } from './signupState';
+import { abandonSignUp, afterSignUpPath, arrivedAt, currentInviteToken, forgetInviteToken, rateLimitedText, takeInviteToken } from './signupState';
 
 const TOKEN = 'a'.repeat(40);
 
@@ -87,6 +87,17 @@ describe('afterSignUpPath (W-4 invite deep link)', () => {
     expect(afterSignUpPath()).toBe('/taxes/withholding/form');
     arrivedAt('/taxes/withholding/form');
     expect(afterSignUpPath()).toBe('/');
+  });
+
+  it('forgets the W-4 destination when sign-up is abandoned, but keeps it when a finished claim drops only the token', () => {
+    window.history.replaceState(null, '', `/activate#token=${TOKEN}&next=w4`);
+    takeInviteToken(window.location);
+    forgetInviteToken();
+    expect(afterSignUpPath()).toBe('/taxes/withholding/form');
+
+    abandonSignUp();
+    expect(afterSignUpPath()).toBe('/');
+    expect(currentInviteToken()).toBeNull();
   });
 
   it('ignores an unknown next page and clears an earlier one for a plain invite', () => {

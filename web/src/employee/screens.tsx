@@ -5,7 +5,7 @@ import { useBrand, useEmployeeAuth } from './contexts';
 import { useDocumentTitle } from './hooks';
 import { PhoneSignInForm } from './phoneSignIn';
 import { clearSigningOut } from './routing';
-import { forgetInviteToken, signInReturn } from './signupState';
+import { abandonSignUp, signInReturn } from './signupState';
 import { usePhoneOffered } from './usePhoneOffered';
 import { BrandMark, DemoPill, EmpButton, EmpButtonLink } from './ui';
 
@@ -30,7 +30,7 @@ export function WelcomeScreen(): ReactElement {
   useEffect(() => {
     clearSigningOut();
     // Back to Welcome leaves any sign-up behind.
-    forgetInviteToken();
+    abandonSignUp();
   }, []);
   return (
     <main className="emp-auth">
@@ -72,7 +72,7 @@ export function SignInScreen(): ReactElement {
   return (
     <main className="emp-auth emp-auth-top">
       <div className="emp-auth-bar">
-        <Link to="/" className="emp-back" onClick={forgetInviteToken}>
+        <Link to="/" className="emp-back" onClick={abandonSignUp}>
           <ChevronLeft aria-hidden="true" className="size-[26px]" />
           Back
         </Link>

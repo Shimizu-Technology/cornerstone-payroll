@@ -25,7 +25,7 @@ import { CantSignIn } from './help';
 import { useDocumentTitle, useSignOut } from './hooks';
 import { PhoneSignInForm } from './phoneSignIn';
 import { PAPERLESS_PATH } from './paperlessState';
-import { birthDate, currentInviteToken, forgetInviteToken, normalizeCode, rateLimitedText, signInPhone, takeInviteToken } from './signupState';
+import { abandonSignUp, birthDate, currentInviteToken, forgetInviteToken, normalizeCode, rateLimitedText, signInPhone, takeInviteToken } from './signupState';
 import { BrandMark, EmpButton, Field, FormMessage } from './ui';
 import { usePhoneOffered } from './usePhoneOffered';
 
@@ -267,7 +267,7 @@ function AuthFrame({ back, onBack, children }: { back?: string; onBack?: () => v
             Back
           </button>
         ) : (
-          <Link to={back ?? '/'} className="emp-back" onClick={forgetInviteToken}>
+          <Link to={back ?? '/'} className="emp-back" onClick={abandonSignUp}>
             <ChevronLeft aria-hidden="true" className="size-[26px]" />
             Back
           </Link>
@@ -519,7 +519,7 @@ export function ActivateScreen(): ReactElement {
               ? "Next you'll sign in with this number and your password, then enter the code we text you."
               : "Next you'll choose a password, or use Google or an emailed code. Then you'll set up two-step sign-in with a text message code or an authenticator app."}
           </p>
-          <Link to="/" className="emp-btn emp-btn-quiet emp-btn-block" onClick={forgetInviteToken}>Cancel setup</Link>
+          <Link to="/" className="emp-btn emp-btn-quiet emp-btn-block" onClick={abandonSignUp}>Cancel setup</Link>
         </form>
       </AuthFrame>
     );

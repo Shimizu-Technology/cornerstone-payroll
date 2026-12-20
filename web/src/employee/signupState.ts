@@ -82,6 +82,20 @@ export function currentInviteToken(): string | null {
   return inviteToken;
 }
 
+/**
+ * Leaves sign-up behind (Back to Welcome, Cancel setup, sign-out): the token
+ * and the page it was going to open. A finished activation or claim uses
+ * forgetInviteToken alone, so its final redirect still opens that page.
+ */
+export function abandonSignUp(): void {
+  forgetInviteToken();
+  try {
+    storage()?.removeItem(AFTER_SIGN_UP_KEY);
+  } catch {
+    // Nothing stored.
+  }
+}
+
 export function forgetInviteToken(): void {
   inviteToken = null;
   try {

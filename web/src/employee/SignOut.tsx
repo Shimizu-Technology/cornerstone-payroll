@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState, type ReactElement, type ReactNode } fro
 import { CircleAlert } from 'lucide-react';
 import { SignOutContext, useEmployeeAuth, type SignOutDestination, type SignOutValue } from './contexts';
 import { clearSigningOut, markSigningOut } from './routing';
-import { forgetInviteToken } from './signupState';
+import { abandonSignUp } from './signupState';
 import { forgetWorkLineDrafts } from './workLineDrafts';
 import { EmpButton } from './ui';
 import { resetAnalytics } from '@/lib/analytics';
@@ -22,7 +22,7 @@ export function SignOutProvider({ children }: { children: ReactNode }): ReactEle
     setFailedDestination(null);
     if (redirectTo === '/') {
       markSigningOut();
-      forgetInviteToken();
+      abandonSignUp();
     }
     resetAnalytics();
     clearPendingSentryReports();
