@@ -390,6 +390,11 @@ module OnboardingForms
 
       EmployeeLinks.require_access_management!(actor, link.company) if actor
       ApplicationRecord.transaction do
+        # Step 0 of EmployeeLinks's lock order: the company before the login
+        # and the link. Close.revoke!'s audit row takes it anyway (its foreign
+        # key), and a path holding the company FOR UPDATE then locking the link
+        # (an email change, retire, the demo stop) would deadlock with us.
+        EmployeeLinks.lock_company!(link.company_id)
         unless EmployeeLinks::Close.lock_link_and_login!(link)
           raise EmployeeLinks::Error, "This employee's app access changed while it was being ended. Try again."
         end
