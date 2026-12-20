@@ -20,4 +20,12 @@ RSpec.describe OnboardingForms::W4Request do
     expect(text).to include("complete a new Form W-4 claiming exempt by then")
     expect(text).not_to match(/20\d\d Form W-4/)
   end
+
+  it "tells an exempt worker what 31.3402(f)(4)-1(b) does after the deadline, never that withholding stays the same" do
+    renewal = request(exempt_deadline: Date.new(2027, 2, 16))
+    text = renewal.paragraphs("Example Bakery").join(" ")
+    expect(text).to include("ends after February 16, 2027")
+    expect(text).to include("must withhold federal income tax as if you were single (or married filing separately)")
+    expect([ text, renewal.preheader ].join(" ")).not_to include("stays the same")
+  end
 end

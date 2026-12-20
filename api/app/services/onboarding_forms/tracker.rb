@@ -146,9 +146,9 @@ module OnboardingForms
         deadline = W4FormEdition.exempt_renewal_deadline_for(election.exempt_tax_year)
         return [ "exempt_renew", deadline ] if deadline >= today
 
-        # Past the deadline the exemption has ended, even before (or, for a
-        # year with no recorded edition, without) W4ExemptLapseService
-        # recording the lapse.
+        # Past the deadline the exemption has ended (26 CFR
+        # 31.3402(f)(4)-1(b)(1)), even before (or, for a year with no
+        # recorded edition, without) W4ExemptLapseService recording the lapse.
         return [ "missing_exempt_expired", nil ]
       end
 

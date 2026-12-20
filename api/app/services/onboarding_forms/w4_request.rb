@@ -11,9 +11,15 @@ module OnboardingForms
   #   31.3402(f)(4)-1(a) their certificate stays in effect until a new one
   #   does, so their current withholding continues if they don't.
   # - exempt_renewal: the employee's W-4 claims exempt, and that claim ends
-  #   after the renewal deadline. Without a new W-4 the employer must withhold
-  #   as if single (or married filing separately) with no other entries
-  #   (26 CFR 31.3402(f)(4)-2(c)). "Stays the same" would be wrong here.
+  #   after the renewal deadline. 26 CFR 31.3402(f)(4)-1(b)(1) (as amended by
+  #   T.D. 9924, 85 FR 63031) ends an exempt certificate after February 15 of
+  #   the year after the one it was made for; (a) keeps a certificate in effect
+  #   only "except as provided in paragraph (b)". Without a new one, (b) has
+  #   the employer withhold as if single with the allowance the IRS prescribes
+  #   (today's W-4 instructions and Pub. 15-T: single or married filing
+  #   separately, no other entries). "Stays the same" would be wrong here.
+  #   The regulation names no weekend roll; the form editions' later dates
+  #   (W4FormEdition) are used as published.
   #
   # None of these changes withholding.
   W4Request = Data.define(:wording, :form_year, :online_open, :exempt_deadline) do
