@@ -310,6 +310,22 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(EmployeeAccountLink.where(employee: people.second)).to be_empty
     end
 
+    it "doesn't call a send revoked when its person had already signed up" do
+      people = workers(1)
+      start_batch(manager, people.map(&:id))
+      batch = OnboardingFormBatch.find(data["id"])
+      send = batch.sends.first
+      OnboardingForms::W4Invite.call(employee: send.employee, actor: manager, batch_send: send, ignore_open_request: false)
+      allow_any_instance_of(EmployeeAccountLink).to receive(:invited?).and_return(false)
+      allow_any_instance_of(EmployeeAccountLink).to receive(:active?).and_return(true)
+      expect(EmployeeLinks::Revoke).not_to receive(:call)
+
+      post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(send.reload).to have_attributes(status: "sent",
+        message: "Already signed up when the batch was cancelled. Their app login stays.")
+    end
+
     it "shows a client 'Cornerstone' for a batch staff started" do
       start_batch(staff, workers(1).map(&:id))
       get base(manager), headers: headers(manager)

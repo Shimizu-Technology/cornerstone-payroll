@@ -251,12 +251,19 @@ module OnboardingForms
       end
     end
 
+    # Marks the send revoked only when an open invite was actually revoked.
+    # A link already used to sign up, or already ended, stays as it is, and
+    # the send says so.
     def revoke_link!(send, actor, request)
       link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id).find_by(id: send.employee_account_link_id)
       if link&.invited?
         EmployeeLinks::Revoke.call(link: link, actor: actor, reason: CANCEL_REVOKE_REASON, request: request)
+        send.update!(status: "revoked", message: "Invite revoked when the batch was cancelled")
+      elsif link&.active?
+        send.update!(message: "Already signed up when the batch was cancelled. Their app login stays.")
+      else
+        send.update!(message: "The invite link had already ended when the batch was cancelled.")
       end
-      send.update!(status: "revoked", message: "Invite revoked when the batch was cancelled")
     rescue EmployeeLinks::Error, EmployeeLinks::Forbidden => error
       send.update!(message: "Couldn't revoke: #{error.message}".truncate(500))
     end
