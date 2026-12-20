@@ -3478,3 +3478,6 @@ DROP TRIGGER IF EXISTS employee_form_searches_append_only ON employee_form_searc
 CREATE TRIGGER employee_form_searches_append_only
 BEFORE UPDATE OR DELETE ON employee_form_searches
 FOR EACH ROW EXECUTE FUNCTION prevent_employee_form_search_mutation();
+DROP TRIGGER IF EXISTS employee_form_searches_no_truncate ON employee_form_searches;
+CREATE TRIGGER employee_form_searches_no_truncate BEFORE TRUNCATE ON employee_form_searches
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_employee_form_search_mutation();

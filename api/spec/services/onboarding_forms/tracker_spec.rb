@@ -98,6 +98,17 @@ RSpec.describe OnboardingForms::Tracker do
       expect do
         OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "SSN 123-45-6789 not found")
       end.to raise_error(OnboardingForms::PaperSearch::Refused, /taxpayer ID/)
+      [ "EIN 12-3456789 on the folder", "Passport number X1234567 in the file", "123 45 6789" ].each do |reason|
+        expect(EmployeeFormSearch.new(company: company, employee: employee, recorded_by: staff, form_kind: "w4",
+          outcome: "not_found", reason: reason, recorded_at: Time.current)).not_to be_valid
+      end
+      expect(EmployeeFormSearch.new(company: company, employee: employee, recorded_by: staff, form_kind: "w4",
+        outcome: "not_found", reason: "Checked cabinet 3 and the 2019 binder", recorded_at: Time.current)).to be_valid
+    end
+
+    it "refuses to truncate the search records" do
+      expect { ActiveRecord::Base.connection.execute("TRUNCATE employee_form_searches") }
+        .to raise_error(ActiveRecord::StatementInvalid, /append-only/)
     end
 
     it "shows a tax agency lock-in as Set by tax agency and blocks sending" do

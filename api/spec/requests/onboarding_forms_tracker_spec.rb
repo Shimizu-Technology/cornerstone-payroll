@@ -108,6 +108,24 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
     end
   end
 
+  describe "staff capabilities" do
+    it "needs client configuration access for every admin tracker write" do
+      %w[preview start_batch cancel_batch w4_invite paper_search update_settings].each do |action|
+        expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/onboarding_forms", action_name: action))
+          .to eq(:manage_client_configuration)
+      end
+      expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/onboarding_forms", action_name: "show")).to be_nil
+
+      accountant = create(:user, company: company, role: :accountant, clerk_id: "user_forms_accountant")
+      employee = create(:employee, company: company, email: "accountant.case@example.test")
+      get base(accountant), headers: headers(accountant)
+      expect(response).to have_http_status(:ok)
+      post "#{base(accountant)}/employees/#{employee.id}/w4_invite", headers: headers(accountant), as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(OnboardingFormSend.count).to eq(0)
+    end
+  end
+
   describe "viewing" do
     it "shows a client viewer names, form, status and due date only, and refuses every send (acceptance 11)" do
       employee = create(:employee, company: company, email: "viewer.case@example.test")

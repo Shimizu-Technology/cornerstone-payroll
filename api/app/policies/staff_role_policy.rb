@@ -507,6 +507,13 @@ class StaffRolePolicy
     "api/v1/admin/employee_app_rollouts#change" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#bulk_invite" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#bulk_resend" => :manage_client_configuration,
+    # Forms tracker writes email workers or change what the tracker asks for.
+    "api/v1/admin/onboarding_forms#preview" => :manage_client_configuration,
+    "api/v1/admin/onboarding_forms#start_batch" => :manage_client_configuration,
+    "api/v1/admin/onboarding_forms#cancel_batch" => :manage_client_configuration,
+    "api/v1/admin/onboarding_forms#w4_invite" => :manage_client_configuration,
+    "api/v1/admin/onboarding_forms#paper_search" => :manage_client_configuration,
+    "api/v1/admin/onboarding_forms#update_settings" => :manage_client_configuration,
     "api/v1/admin/employee_intake_settings#update" => :manage_client_administration,
     "api/v1/admin/reports#update_federal_deposit_schedule_determination" => :manage_filing_review,
     "api/v1/admin/reports#confirm_federal_deposit_schedule_determination" => :manage_client_administration,

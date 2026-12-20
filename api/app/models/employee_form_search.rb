@@ -8,8 +8,8 @@
 class EmployeeFormSearch < ApplicationRecord
   FORM_KINDS = %w[w4 w9].freeze
   MAX_REASON_LENGTH = 500
-  # Reasons are free text; keep taxpayer IDs out of them.
-  IDENTIFIER_PATTERN = /\b\d{3}-?\d{2}-?\d{4}\b|\b\d{2}-?\d{7}\b/
+  # Reasons are free text; keep SSNs, EINs and document numbers out of them
+  # (HrTaskEvidence's scan, plus the hyphenated EIN shape W-4 entries refuse).
 
   belongs_to :company
   belongs_to :employee
@@ -29,7 +29,12 @@ class EmployeeFormSearch < ApplicationRecord
   private
 
   def reason_has_no_identifiers
-    errors.add(:reason, "can't include a Social Security number or other taxpayer ID") if reason.to_s.match?(IDENTIFIER_PATTERN)
+    HrTaskEvidence.reject_identifiers!(reason)
+    if W4EmployeeEntries::EIN_PATTERN.match?(HrTaskEvidence.normalize_for_scan(reason).to_s)
+      errors.add(:reason, "can't include a Social Security number or other taxpayer ID")
+    end
+  rescue HrTaskWriter::Invalid
+    errors.add(:reason, "can't include a Social Security number or other taxpayer ID")
   end
 
   def same_company
