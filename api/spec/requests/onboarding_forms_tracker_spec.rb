@@ -254,6 +254,9 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(throttle.limit).to eq(30)
       expect(key.call("POST", "/api/v1/client/forms_tracker/#{company.id}/employees/12/w4_invite")).to be_present
       expect(key.call("POST", "/api/v1/admin/forms_tracker/#{company.id}/batches")).to be_present
+      # A format suffix routes to the same action and is throttled too.
+      expect(key.call("POST", "/api/v1/admin/forms_tracker/#{company.id}/batches.json")).to be_present
+      expect(key.call("POST", "/api/v1/client/forms_tracker/#{company.id}/employees/12/w4_invite.JSON")).to be_present
       expect(key.call("GET", "/api/v1/admin/forms_tracker/#{company.id}")).to be_nil
       expect(key.call("POST", "/api/v1/admin/forms_tracker/#{company.id}/preview")).to be_nil
     end
