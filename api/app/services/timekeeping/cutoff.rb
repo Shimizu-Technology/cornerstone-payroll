@@ -19,6 +19,9 @@ module Timekeeping
     PARENT_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     DEFAULT_TIME_ZONE = "Pacific/Guam"
     NOTICE_RETENTION = 3.days
+    # How far back an open period still counts toward a worker's waiting
+    # time. Older ones stay in shift review's pending queue, which has no date limit.
+    OVERDUE_LOOKBACK = 1.year
     STAGE_WINDOWS = { "4h" => 4.hours, "24h" => 24.hours, "48h" => 48.hours }.freeze
     CANDIDATE_LIMIT = 6
     # Runs whose time can no longer change: paid, or archived payroll history.
@@ -183,14 +186,15 @@ module Timekeeping
         .includes(:company_pay_schedule).order(:end_date, :id).limit(CANDIDATE_LIMIT).to_a
     end
 
-    # Every open regular period, however long ago its cutoff passed: the
+    # Every open regular period that ended within OVERDUE_LOOKBACK: the
     # current ones earliest first, then those past candidate_periods' payday
     # floor, newest first. For work still waiting, not for notices.
     def open_periods(company, now: Time.current)
       current = candidate_periods(company, now: now)
+      today = PayrollBusinessClock.date_for(now)
       overdue = PayPeriod.where(company_id: company.id).portal_submission_runs
         .where(status: OPEN_STATUSES).where.not(pay_date: nil).where.not(id: current.map(&:id))
-        .where(pay_date: ..PayrollBusinessClock.date_for(now))
+        .where(pay_date: ..today).where(end_date: (today - OVERDUE_LOOKBACK)..)
         .includes(:company_pay_schedule).order(end_date: :desc, id: :desc).to_a
       [ current, overdue ]
     end
@@ -281,11 +285,9 @@ module Timekeeping
       periods = current + overdue
       return if periods.empty?
 
-      # One bounded read of this worker's waiting shifts across every open
-      # period, then counted per period by effective work date.
-      pending = CutoffPendingApprovals.pending_dates_for_employee(
-        company, employee: employee, from: periods.map(&:start_date).min, to: periods.map(&:end_date).max, now: now
-      )
+      # One read of this worker's waiting shifts in the open periods' own
+      # dates, then counted per period by effective work date.
+      pending = CutoffPendingApprovals.pending_dates_for_employee(company, employee: employee, periods: periods, now: now)
       counts = periods.to_h do |period|
         [ period, pending.count { |first, last| last >= period.start_date && first <= period.end_date } ]
       end
