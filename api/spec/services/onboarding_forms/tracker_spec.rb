@@ -134,6 +134,22 @@ RSpec.describe OnboardingForms::Tracker do
       expect(text).not_to include("stays the same")
     end
 
+    it "reads an exempt claim for a year with no recorded edition as expired once its deadline passed" do
+      elect!(employee, source: "paper", signed_on: Date.new(2024, 1, 5), received_on: Date.new(2024, 1, 5),
+        effective_on: Date.new(2024, 1, 5), withholding_exempt: true, exempt_tax_year: 2024)
+      expect(W4FormEdition.for(2024)).to be_nil
+      expect(row(employee)).to have_attributes(status: "missing_exempt_expired", wording: "please_complete", due_on: nil)
+    end
+
+    it "computes the exempt deadline the way each recorded edition states it" do
+      W4FormEdition::EDITIONS.each_value do |edition|
+        expect(W4FormEdition.computed_exempt_renewal_deadline(edition.year)).to eq(edition.exempt_renewal_deadline)
+      end
+      # Feb 15, 2026 is a Sunday and Feb 16 is Washington's Birthday.
+      expect(W4FormEdition.exempt_renewal_deadline_for(2025)).to eq(Date.new(2026, 2, 17))
+      expect(W4FormEdition.exempt_renewal_deadline_for(2023)).to eq(Date.new(2024, 2, 15))
+    end
+
     it "reads an exempt claim past its deadline as Missing — exempt expired before the lapse job runs" do
       elect!(employee, source: "paper", signed_on: Date.new(2026, 1, 5), received_on: Date.new(2026, 1, 5),
         effective_on: Date.new(2026, 1, 5), withholding_exempt: true, exempt_tax_year: 2026)
