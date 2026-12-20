@@ -84,10 +84,14 @@ module W9IntakeContractors
     }
   end
 
-  # Applied, with a taxpayer ID on the profile. "Applied For" has no TIN yet.
+  # The current W-9 decision is a complete W-9, still on file, with a taxpayer
+  # ID on the profile. "Applied For" has no TIN yet, and one applied after a
+  # complete W-9 replaces it, even though the older TIN stays on the profile.
   def applied_w9?(employee)
-    EmployeeW9ReviewRequest.where(company_id: employee.company_id, employee_id: employee.id, status: "applied").exists? &&
-      employee.form_1099_tin.present?
+    return false unless employee.w9_on_file? && employee.form_1099_tin.present?
+
+    EmployeeW9ReviewRequest.where(company_id: employee.company_id, employee_id: employee.id,
+      status: %w[applied applied_for_pending_tin]).order(:reviewed_at, :id).last&.status == "applied"
   end
 
   def serialize(employee)

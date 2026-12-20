@@ -314,6 +314,30 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
       expect(unverified_at_commit(engaged)).to be_empty
     end
 
+    it "needs the taxpayer ID and reason again once a later Applied For W-9 replaced the complete one" do
+      employee = slice2_intake!(company, admin, first_name: "Jordan", last_name: "Synthetic", email: "jordan@example.test")
+      engage = lambda do |attrs = {}|
+        W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee, attrs: slice2_engage_attrs(attrs))
+      end
+      in_company do
+        create_approved_w9_ceremony!
+        [ synthetic_w9_entries, synthetic_w9_entries("tin_type" => "applied_for", "tin" => nil) ].each do |entries|
+          review = slice2_sign_via_invite!(company, employee, admin, entries: entries).review_request
+          W9ReviewDecision.new(review_request: review, actor: admin).apply!
+        end
+        employee.reload
+        expect(employee.form_1099_tin).to be_present
+        expect(W9IntakeContractors.onboarding_state(employee, actor: admin).dig(:w9_intake, :w9_applied)).to be(false)
+        expect { engage.call }.to raise_error(W9IntakeContractors::Error) { |error| expect(error.code).to eq("w9_required") }
+        expect(employee.reload.w9_intake_pending).to be(true)
+
+        engage.call(tin: W9SpecHelpers::SYNTHETIC_SSN, tin_type: "ssn", override_reason: "Paper W-9 held at the office",
+          address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910")
+        expect(AuditLog.where(action: "w9_intake#engaged", record_id: employee.id).sole.metadata)
+          .to include("w9_applied" => false, "tin_entered_without_w9" => true)
+      end
+    end
+
     it "keeps the applied W-9's address, TIN and type when an older screen still sends override fields" do
       employee = slice2_intake!(company, admin, first_name: "Jordan", last_name: "Synthetic", email: "jordan@example.test")
       in_company do
