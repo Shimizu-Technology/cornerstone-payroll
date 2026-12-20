@@ -316,9 +316,8 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 
 /* PIN dots and the worker-number display */
 .k-dots { display: flex; gap: 14px; margin: 18px 0 0; min-height: 40px; align-items: center; flex-wrap: wrap; }
-.k-dot { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--k-key-border); display: grid; place-items: center; font: 700 20px/1 var(--k-display); }
-.k-dot.k-on { background: var(--k-ink); border-color: var(--k-ink); color: #fff; }
-.k-dot.k-reveal { background: var(--k-surface); border-color: var(--k-ink); color: var(--k-ink); }
+.k-dot { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--k-key-border); }
+.k-dot.k-on { background: var(--k-ink); border-color: var(--k-ink); }
 .k-dots.k-shake { animation: k-shake .3s ease-in-out; }
 @keyframes k-shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
 .k-codeval { font: 700 calc(var(--k-fs-digit) + 4px)/1.1 var(--k-display); font-variant-numeric: tabular-nums; letter-spacing: .08em; min-height: 40px; border-bottom: 3px solid var(--k-key-border); min-width: 6ch; max-width: 100%; padding-bottom: 4px; overflow-wrap: anywhere; }

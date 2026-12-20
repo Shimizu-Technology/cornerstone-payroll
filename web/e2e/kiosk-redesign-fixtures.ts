@@ -694,7 +694,7 @@ export async function screenSnapshot(page: Page) {
       heading: main?.querySelector('h1')?.textContent ?? null,
       kind: main?.getAttribute('data-kind') ?? null,
       page: document.querySelector('.k-pg')?.textContent ?? null,
-      digits: document.querySelectorAll('[data-dot="on"], [data-dot="reveal"]').length,
+      digits: document.querySelectorAll('[data-dot="on"]').length,
       stillHere: document.querySelectorAll('[data-kiosk-still-here]').length,
     };
   });
@@ -750,7 +750,8 @@ export async function enterPin(page: Page, options: { taps?: boolean; pin?: stri
   await advance(page, 1_100);
   if (!options.taps) {
     await page.keyboard.type(pin);
-    await expect(page.locator('[data-dot="on"], [data-dot="reveal"]')).toHaveCount(pin.length);
+    await expect(page.locator('[data-dot="on"]')).toHaveCount(pin.length);
+    await expect(page.locator('[data-dot="reveal"]')).toHaveCount(0);
     return;
   }
   for (const digit of pin) {
