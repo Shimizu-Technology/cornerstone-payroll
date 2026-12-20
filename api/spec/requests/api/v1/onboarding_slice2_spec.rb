@@ -237,9 +237,12 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
 
         get "/api/v1/admin/w9_reviews", params: { status: "quarantined" }, headers: headers(admin)
         expect(response).to have_http_status(:unprocessable_entity)
-        get "/api/v1/admin/w9_reviews", params: { status: "quarantined", reason: "Incident 12 follow-up" }, headers: headers(accountant)
+        post "/api/v1/admin/w9_reviews/incidents?reason=Incident+12", headers: headers(admin), as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        incident = { reason: "Incident 12 follow-up" }
+        post "/api/v1/admin/w9_reviews/incidents", params: incident, headers: headers(accountant), as: :json
         expect(response).to have_http_status(:forbidden)
-        get "/api/v1/admin/w9_reviews", params: { status: "quarantined", reason: "Incident 12 follow-up" }, headers: headers(admin)
+        post "/api/v1/admin/w9_reviews/incidents", params: incident, headers: headers(admin), as: :json
         expect(response).to have_http_status(:ok)
         expect(response.parsed_body["data"].map { |row| row["id"] }).to eq([ review.id ])
         expect(AuditLog.where(action: "employee_w9#incident_access").sole.metadata).to include("reason" => "Incident 12 follow-up")
@@ -267,6 +270,30 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
         expect { in_company { W9EvidenceCopy.new(review_request: review, actor: admin).agency! } }
           .to raise_error(W9EvidenceCopy::AccessDenied)
         expect(AuditLog.where(action: %w[employee_w9#masked_copy employee_w9#agency_copy])).to be_empty
+      end
+
+      it "gives incident access only in the person's own session, with current access, before reading any row" do
+        review = signed_review_for(contractor, admin)
+        in_company { W9Quarantine.quarantine!(review: review, actor: admin) }
+        open_incident = ->(actor) { W9Quarantine.open_incident!(actor: actor, company: company, reason: "Incident 12 follow-up") }
+        release = -> { W9Quarantine.release!(review: review, actor: admin, reason: "Owner confirmed the address") }
+
+        in_company do
+          allow(Current).to receive(:impersonated_session?).and_return(true)
+          expect(EmployeeW9ReviewRequest).not_to receive(:quarantined)
+          expect { open_incident.call(admin) }.to raise_error(W9Quarantine::Denied)
+          expect { release.call }.to raise_error(W9Quarantine::Denied)
+          allow(Current).to receive(:impersonated_session?).and_return(false)
+
+          outsider = create(:user, role: :org_admin, company: create(:company), clerk_id: "clerk_s2_outsider")
+          expect { open_incident.call(outsider) }.to raise_error(W9Quarantine::Denied)
+          expect { W9Quarantine.open_incident!(actor: admin, company: company, reason: " ") }.to raise_error(W9Quarantine::Invalid)
+
+          # The caller's copy of the user still says org_admin.
+          User.where(id: admin.id).update_all(role: "accountant")
+          expect { release.call }.to raise_error(W9Quarantine::Denied)
+          expect(review.reload.status).to eq("quarantined")
+        end
       end
 
       it "emails the organization's admins without names or taxpayer IDs" do

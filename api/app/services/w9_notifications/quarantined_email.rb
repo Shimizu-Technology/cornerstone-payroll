@@ -2,9 +2,9 @@
 
 module W9Notifications
   # Tells the incident owner that a Form W-9 reached the wrong person and was
-  # quarantined (onboarding spec v5 §8.4). The owner defaults to the
-  # organization's admins. The email names the company and the date only: no
-  # worker name, no taxpayer ID, nothing from the form.
+  # quarantined (onboarding spec v5 §8.4). The owner is every active admin of
+  # the company's organization; that isn't configurable yet. The email names
+  # the company only: no worker name, no taxpayer ID, nothing from the form.
   module QuarantinedEmail
     CHANNEL = "w9_quarantined"
 

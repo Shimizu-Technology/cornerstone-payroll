@@ -10,8 +10,8 @@
 # Afterwards the W-9 is closed to everyone: Apply, the masked and agency
 # copies, the staff and client review screens, the company W-9 tab, the
 # signed-scan download and the employee app. The only way back in is staff
-# incident access: manage_client_configuration, an explicit incident filter
-# and a reason, audited. Only they can undo a mistaken quarantine.
+# incident access (open_incident!): manage_client_configuration, their own
+# session and a reason, audited. Only they can undo a mistaken quarantine.
 #
 # Lock order: a client manager's organization FOR SHARE
 # (OnboardingFormAccess.lock_company!), company FOR UPDATE, employee FOR
@@ -62,21 +62,33 @@ module W9Quarantine
   end
 
   # Staff incident access: whether this actor may see a quarantined review.
+  # Only in their own session: never View As or Sign in as. Reads fresh.
   def incident_access?(actor, company)
-    actor.is_a?(User) && actor.staff_member? && Current.view_as_grant.nil? &&
-      StaffRolePolicy.allowed?(actor, INCIDENT_CAPABILITY, company: company)
+    return false unless actor.is_a?(User) && actor.staff_member?
+    return false if Current.view_as_grant || Current.impersonated_session?
+
+    ActiveRecord::Base.uncached do
+      CompanyFeatures.without_cache do
+        actor.payroll_access_allowed? && actor.can_access_company?(company.id) &&
+          StaffRolePolicy.allowed?(actor, INCIDENT_CAPABILITY, company: company)
+      end
+    end
   end
 
-  # Records the incident read with its reason. Raises unless allowed.
-  def record_incident_access!(actor:, company:, reason:, review_ids:)
+  # The company's quarantined reviews, for an incident. Access and the reason
+  # are checked before any row is read, and the read is audited.
+  def open_incident!(actor:, company:, reason:)
     raise Denied, "Client configuration access is required for W-9 incident review." unless incident_access?(actor, company)
 
     clean = clean_reason!(reason)
+    reviews = EmployeeW9ReviewRequest.quarantined.where(company_id: company.id)
+      .includes(:company, :employee, :reviewed_by, submission: :employee_account_link).recent_first.to_a
     AuditLog.record!(
       user: actor, company_id: company.id, organization_id: company.organization_id,
-      action: "employee_w9#incident_access", record_type: "EmployeeW9ReviewRequest", record_id: review_ids.first,
-      event_category: "compliance", metadata: { reason: clean, review_ids: review_ids }
+      action: "employee_w9#incident_access", record_type: "EmployeeW9ReviewRequest", record_id: reviews.first&.id,
+      event_category: "compliance", metadata: { reason: clean, review_ids: reviews.map(&:id) }
     )
+    reviews
   end
 
   # Undo a mistaken quarantine: the review is pending again. Staff with
@@ -87,7 +99,7 @@ module W9Quarantine
 
     EmployeeW9ReviewRequest.transaction do
       company = Company.lock.find(review.company_id)
-      actor = revalidate.call if revalidate
+      actor = revalidate ? revalidate.call : User.uncached { User.find(actor.id) }
       raise Denied, "Client configuration access is required to undo a quarantine." unless incident_access?(actor, company)
 
       employee = Employee.where(company_id: company.id).lock.find(review.employee_id)

@@ -1111,6 +1111,7 @@ Rails.application.routes.draw do
           end
         end
         resources :w9_reviews, only: %i[index show] do
+          post :incidents, on: :collection
           member do
             post :apply
             post :invalid

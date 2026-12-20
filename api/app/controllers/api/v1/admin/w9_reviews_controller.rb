@@ -7,7 +7,7 @@ module Api
         before_action :private_response!
         before_action :require_digital_w9!
         before_action -> { require_capability!(:payroll_operations) }
-        before_action :set_review, except: %i[index release_quarantine]
+        before_action :set_review, except: %i[index incidents release_quarantine]
 
         rescue_from ModuleSwitch::Off do |error|
           render json: { error: error.message, code: "module_switched_off" }, status: :not_found
@@ -56,11 +56,13 @@ module Api
 
         # Quarantined W-9s (onboarding spec v5 §8.4) are left out of every list
         # and lookup here. Staff with client configuration access open them
-        # only through the incident filter, status=quarantined with a reason,
-        # which is audited.
+        # only through #incidents, with a reason, which is audited.
         def index
           status_filter = params[:status].to_s.strip
-          return incident_index if status_filter == EmployeeW9ReviewRequest::QUARANTINED
+          if status_filter == EmployeeW9ReviewRequest::QUARANTINED
+            return render json: { error: "Open quarantined W-9s as an incident, with a reason.", code: "incident_required" },
+              status: :unprocessable_entity
+          end
 
           scope = reviews
           scope = case status_filter
@@ -72,6 +74,15 @@ module Api
           rows = scope.recent_first.map { |review| W9ReviewDetails.new(review, actor: current_user).summary }
           skip_default_audit_log!
           render json: { data: rows }
+        end
+
+        # POST, so the reason stays out of URLs and access logs; a reason in
+        # the query string counts as missing.
+        def incidents
+          reason = request.request_parameters["reason"]
+          rows = W9Quarantine.open_incident!(actor: current_user, company: current_company, reason: reason)
+          skip_default_audit_log!
+          render json: { data: rows.map { |review| W9ReviewDetails.new(review, actor: current_user).summary.merge(quarantined_summary(review)) } }
         end
 
         def show
@@ -146,14 +157,6 @@ module Api
 
         def reviews
           all_reviews.not_quarantined
-        end
-
-        def incident_index
-          scope = all_reviews.quarantined.recent_first.to_a
-          W9Quarantine.record_incident_access!(actor: current_user, company: current_company, reason: params[:reason],
-            review_ids: scope.map(&:id))
-          skip_default_audit_log!
-          render json: { data: scope.map { |review| W9ReviewDetails.new(review, actor: current_user).summary.merge(quarantined_summary(review)) } }
         end
 
         def quarantined_summary(review)
