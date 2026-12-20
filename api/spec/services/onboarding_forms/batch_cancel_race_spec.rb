@@ -95,4 +95,45 @@ RSpec.describe "Cancelling a W-4 batch while an invite is going out", :postgres_
     release&.<<(true)
     job&.join(5)
   end
+
+  it "never overwrites a cancel that commits while the job records a refused send" do
+    batch, = TenantScope.with_company(company.id) do
+      OnboardingForms::Batch.start!(company: company, actor: manager, employee_ids: [ employee.id ], request_key: SecureRandom.uuid)
+    end
+    send = batch.sends.first
+    allow(OnboardingForms::W4Invite).to receive(:call).and_raise(EmployeeLinks::Forbidden, "Synthetic refusal")
+    holding = Queue.new
+    release = Queue.new
+
+    # The cancel has written but not committed when the job records its refusal.
+    canceller = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        TenantScope.with_company(company.id) do
+          ApplicationRecord.transaction do
+            now = Time.current
+            OnboardingFormBatch.where(company_id: company.id).lock.find(batch.id)
+              .update!(status: "cancelled", cancelled_at: now, cancelled_by: manager, finished_at: now)
+            OnboardingFormSend.where(id: send.id).update_all(status: "cancelled", message: "Batch cancelled", updated_at: now)
+            holding << true
+            release.pop
+          end
+        end
+      end
+    end
+    Timeout.timeout(20) { holding.pop }
+
+    job = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection { OnboardingFormBatchJob.perform_now(company.id, batch.id) }
+    end
+    sleep 1 # the job reaches its write and waits on the cancel's locks
+    release << true
+    Timeout.timeout(20) { canceller.join }
+    Timeout.timeout(20) { job.join }
+
+    expect(send.reload).to have_attributes(status: "cancelled", message: "Batch cancelled")
+  ensure
+    release&.<<(true)
+    canceller&.join(5)
+    job&.join(5)
+  end
 end

@@ -146,15 +146,27 @@ module OnboardingForms
           W4Invite.call(employee: send.employee, actor: batch.started_by, batch_send: send, ignore_open_request: false,
             tracker: tracker)
         rescue W4Invite::Refused, EmployeeLinks::Forbidden => error
-          send.reload
-          send.update!(status: "skipped", message: error.message.truncate(500)) if send.status == "queued"
+          settle_queued_send!(send, status: "skipped", message: error.message)
         rescue StandardError => error
           Rails.logger.error("[OnboardingForms::Batch] send #{send.id} failed: #{error.class}")
-          send.reload
-          send.update!(status: "failed", message: "Couldn't send this invite. Check the employee's app status.") if send.status == "queued"
+          settle_queued_send!(send, status: "failed", message: "Couldn't send this invite. Check the employee's app status.")
         end
       end
       finish!(batch) if batch.reload.running? && !batch.sends.where(status: "queued").exists?
+    end
+
+    # Records how a send ended, only while it is still queued: a cancel (or
+    # a result) committed meanwhile stays. Locks in cancel!'s order, batch
+    # then send. True when it wrote.
+    def settle_queued_send!(send, status:, message:, **attributes)
+      ApplicationRecord.transaction do
+        OnboardingFormBatch.where(company_id: send.company_id).lock.find(send.onboarding_form_batch_id)
+        send.reload.lock!
+        next false unless send.status == "queued"
+
+        send.update!(status: status, message: message.to_s.truncate(500), **attributes)
+        true
+      end
     end
 
     def finish!(batch)

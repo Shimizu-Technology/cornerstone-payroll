@@ -143,15 +143,7 @@ module OnboardingForms
     def record_failure!(wording, message, status:)
       return unless @batch_send
 
-      # Only a send that is still queued: a cancel (or a finished send)
-      # committed meanwhile keeps its status. Locked in cancel!'s order.
-      ApplicationRecord.transaction do
-        OnboardingFormBatch.where(company_id: @employee.company_id).lock.find(@batch_send.onboarding_form_batch_id)
-        @batch_send.lock!
-        next unless @batch_send.status == "queued"
-
-        @batch_send.update!(status: status, message: message.to_s.truncate(500), wording: wording || @batch_send.wording)
-      end
+      Batch.settle_queued_send!(@batch_send, status: status, message: message, wording: wording || @batch_send.wording)
     end
   end
 end
