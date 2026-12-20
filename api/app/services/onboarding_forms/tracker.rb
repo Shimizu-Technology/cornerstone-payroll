@@ -228,14 +228,14 @@ module OnboardingForms
     end
 
     def w4_request_answered?(employee, sent_at)
-      paper = latest_w4_upload_at(employee)
+      paper = w4_paper_received_at(employee)
       (paper && paper >= sent_at) || signed_in_app_since?(employee, sent_at)
     end
 
     def w4_request_line(employee, send)
       return PENDING_REVIEW if pending_w4_review_ids.include?(employee.id)
 
-      paper = latest_w4_upload_at(employee)
+      paper = w4_paper_received_at(employee)
       return "Paper received" if send&.sent_at && paper && paper >= send.sent_at
       return unless send
       # Signed in the app since the request: it's done, nothing is open.
@@ -481,6 +481,13 @@ module OnboardingForms
 
     def scanned_request_ids(employee)
       (w4_uploads[employee.id] || []).filter_map { |row| row[2] }.to_set
+    end
+
+    # When paper last came back: a scan uploaded, or a paper W-4 staff keyed
+    # in (W4PaperEntryService can record one without a scan).
+    def w4_paper_received_at(employee)
+      keyed = employee.employee_w4_elections.select { |election| election.source == "paper" }.map(&:created_at).max
+      [ latest_w4_upload_at(employee), keyed ].compact.max
     end
 
     def latest_w4_upload_at(employee)

@@ -322,6 +322,16 @@ RSpec.describe OnboardingForms::Tracker do
       end
     end
 
+    it "closes the request when staff key in a paper W-4 without a scan" do
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee).open_request).to be_present
+
+      elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
+        effective_on: Date.new(2026, 12, 20))
+      expect(row(employee)).to have_attributes(request_line: "Paper received", open_request: nil)
+    end
+
     it "says a returned W-4 plainly and lets a bulk send ask again" do
       OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
         wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
