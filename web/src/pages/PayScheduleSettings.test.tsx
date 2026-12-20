@@ -25,7 +25,8 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompany: mocks.activeCompany && { ...mocks.activeCompany, client_capabilities: mocks.capabilities }, activeCompanyId: mocks.activeCompanyId, loading: mocks.companyLoading,
 }) }));
-vi.mock('@/services/api', () => ({ payScheduleSettingsApi: { get: mocks.get, update: mocks.update, paydayCalendar: mocks.paydayCalendar } }));
+vi.mock('@/lib/useStepUpPost', () => ({ useStepUpPut: () => vi.fn() }));
+vi.mock('@/services/api', () => ({ payScheduleSettingsApi: { get: mocks.get, update: (data: ScheduleUpdate) => mocks.update(data), paydayCalendar: mocks.paydayCalendar } }));
 
 function company(overrides: Partial<CompanyListItem> = {}): CompanyListItem {
   return {

@@ -751,10 +751,10 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     timeOnlySummaryFile(grantId: string, period: string, format: WorkSummaryFormat): Promise<Blob> {
       return summaryFile(summaryPath(`/employee/time_only/summary/${format}`, period), format, { timeOnlyGrantId: grantId });
     },
-    /** #879: null while the employer's time cutoff is off or nothing is due yet. */
-    async cutoffNotice(linkId: string, signal?: AbortSignal): Promise<PhoneCutoffNotice | null> {
-      const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice', { linkId, signal });
-      return parseCutoffNotice(data?.cutoff_notice);
+    /** #879: the notice is null until one is due; the waiting count is null without an open pay period. */
+    async cutoffNotice(linkId: string, signal?: AbortSignal): Promise<PhoneCutoffState> {
+      const data = await request<{ cutoff_notice?: unknown; waiting_for_approval?: unknown }>('/employee/clock/cutoff_notice', { linkId, signal });
+      return { notice: parseCutoffNotice(data?.cutoff_notice), waitingForApproval: parseWaitingForApproval(data?.waiting_for_approval) };
     },
     async acknowledgeCutoffNotice(linkId: string, notice: Pick<PhoneCutoffNotice, 'noticeId' | 'stage'>): Promise<PhoneCutoffNotice | null> {
       const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice/acknowledge', {
@@ -1206,6 +1206,36 @@ export interface PhoneCutoffNotice {
   timeZone: string;
   period: { startDate: string; endDate: string };
   acknowledged: boolean;
+}
+
+/** The worker's own finished shifts in the open pay period that nobody has approved yet (W-D). */
+export interface PhoneWaitingForApproval {
+  count: number;
+  cutoffAt: string;
+  cutoffPassed: boolean;
+  timeZone: string;
+  period: { startDate: string; endDate: string };
+}
+
+export interface PhoneCutoffState {
+  notice: PhoneCutoffNotice | null;
+  waitingForApproval: PhoneWaitingForApproval | null;
+}
+
+export function parseWaitingForApproval(raw: unknown): PhoneWaitingForApproval | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const period = value.period && typeof value.period === 'object' ? value.period as Record<string, unknown> : null;
+  if (typeof value.count !== 'number' || !Number.isInteger(value.count) || value.count < 0) return null;
+  if (typeof value.cutoff_at !== 'string' || typeof value.time_zone !== 'string') return null;
+  if (!period || typeof period.start_date !== 'string' || typeof period.end_date !== 'string') return null;
+  return {
+    count: value.count,
+    cutoffAt: value.cutoff_at,
+    cutoffPassed: value.cutoff_passed === true,
+    timeZone: value.time_zone,
+    period: { startDate: period.start_date, endDate: period.end_date },
+  };
 }
 
 export function parseCutoffNotice(raw: unknown): PhoneCutoffNotice | null {

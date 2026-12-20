@@ -8,19 +8,15 @@ import { supportToken } from '@/support/grant';
 
 export const STEP_UP_CANCELLED_MESSAGE = 'Sign-in check cancelled. Nothing was changed.';
 
-/** Sends a POST for the selected company. Throws ApiError, as `api.post` does. */
+/** Sends a change for the selected company. Throws ApiError, as `api.post` does. */
 export type SendPost = <T>(endpoint: string, body: unknown) => Promise<T>;
 
-/**
- * `api.post` for changes that need a fresh sign-in check. When the server asks
- * for one, Clerk confirms it's the person and the same request is sent again.
- */
-export function useStepUpPost(): SendPost {
+function useStepUpSend(method: 'POST' | 'PUT'): SendPost {
   const send = useOptionalStepUpRequest(useCallback((token: string, endpoint: string, body: unknown, companyId: number | null) => {
     // A support view is read only, and this raw request skips the app's request wrapper.
     if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
     return trackedFetch(`${getApiBaseUrl()}${endpoint}`, {
-      method: 'POST',
+      method,
       cache: 'no-store',
       redirect: 'error',
       headers: {
@@ -30,7 +26,7 @@ export function useStepUpPost(): SendPost {
       },
       body: JSON.stringify(body),
     });
-  }, []));
+  }, [method]));
 
   return useCallback(async <T,>(endpoint: string, body: unknown): Promise<T> => {
     // The company is fixed here, so a retry after the prompt can't land on another one.
@@ -51,4 +47,17 @@ export function useStepUpPost(): SendPost {
     }
     throw error;
   }, [send]);
+}
+
+/**
+ * `api.post` for changes that need a fresh sign-in check. When the server asks
+ * for one, Clerk confirms it's the person and the same request is sent again.
+ */
+export function useStepUpPost(): SendPost {
+  return useStepUpSend('POST');
+}
+
+/** The same for `api.put`. */
+export function useStepUpPut(): SendPost {
+  return useStepUpSend('PUT');
 }

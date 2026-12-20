@@ -171,4 +171,51 @@ RSpec.describe "Time cutoff mode and the client cutoff", type: :request do
       expect(stored_mode).to eq("remind")
     end
   end
+
+  describe "the pay schedule's lock rule" do
+    def save_schedule(as:, days:, **header_options)
+      call(:put, "pay_schedule_settings", { pay_schedule_settings: {
+        effective_on: "2026-12-20",
+        pay_schedule: { frequency: "biweekly", period_rule: "biweekly", period_start_weekday: 0, period_anchor_date: "2026-12-20",
+                        pay_date_rule: "days_after_period_end", pay_date_offset_days: 5, payroll_cutoff_days_before: 7,
+                        time_tracking_cutoff_rule: current_schedule.time_tracking_cutoff_rule, time_tracking_cutoff_days: days,
+                        payroll_cutoff_at_minutes: current_schedule.payroll_cutoff_at_minutes, timezone: "Pacific/Guam", notes: "Confirmed" },
+        workweek: { starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", notes: "Confirmed" }
+      } }, as: as, **header_options)
+    end
+
+    def current_schedule
+      TenantScope.with_company(company.id) { CompanyPaySchedule.find_by!(company_id: company.id, ends_on: nil) }
+    end
+
+    it "needs an organization admin's own fresh sign-in check while the cutoff is on" do
+      set_time_cutoff_mode!(company, "remind")
+      [ staff(:admin), staff(:manager) ].each do |user|
+        expect(save_schedule(as: user, days: 2)["code"]).to eq("cutoff_rule_forbidden"), user.role
+        expect(response).to have_http_status(:forbidden)
+      end
+
+      body = save_schedule(as: org_admin, days: 2, fva: [ 30, 30 ])
+      expect(response).to have_http_status(:forbidden)
+      expect(body.dig("clerk_error", "reason")).to eq("reverification-error")
+      expect(save_schedule(as: org_admin, days: 2, act: { "sub" => "user_support" })["error"]).to match(/Exit Sign in as/)
+      expect(response).to have_http_status(:forbidden)
+      expect(current_schedule.time_tracking_cutoff_days).to eq(3)
+
+      save_schedule(as: org_admin, days: 2)
+      expect(response).to have_http_status(:ok), response.body
+      expect(current_schedule.time_tracking_cutoff_days).to eq(2)
+    end
+
+    it "asks for nothing extra when the lock rule stays the same or the cutoff is off" do
+      save_schedule(as: staff(:admin), days: 2, fva: [ 30, 30 ])
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "lets other staff save the rest of the schedule while the cutoff is on" do
+      set_time_cutoff_mode!(company, "lock")
+      save_schedule(as: staff(:admin), days: 3, fva: [ 30, 30 ])
+      expect(response).to have_http_status(:ok), response.body
+    end
+  end
 end

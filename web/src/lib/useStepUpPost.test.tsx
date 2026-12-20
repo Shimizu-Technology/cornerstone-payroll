@@ -3,7 +3,7 @@ import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { STEP_UP_INCOMPLETE_MESSAGE } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
-import { STEP_UP_CANCELLED_MESSAGE, useStepUpPost } from './useStepUpPost';
+import { STEP_UP_CANCELLED_MESSAGE, useStepUpPost, useStepUpPut } from './useStepUpPost';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), cancelled: false }));
 vi.mock('@/lib/tracked-fetch', async (original) => ({ ...(await original<object>()), trackedFetch: mocks.fetch }));
@@ -21,6 +21,13 @@ describe('useStepUpPost', () => {
     const [url, init] = mocks.fetch.mock.calls[0];
     expect(url).toMatch(/\/admin\/timekeeping_period_locks$/);
     expect(init).toMatchObject({ method: 'POST', body: JSON.stringify({ reason: 'Checked' }) });
+  });
+
+  it('puts JSON the same way', async () => {
+    mocks.fetch.mockResolvedValue(reply(200, { ok: true }));
+    const { result } = renderHook(() => useStepUpPut());
+    await expect(result.current('/admin/pay_schedule_settings', { days: 2 })).resolves.toEqual({ ok: true });
+    expect(mocks.fetch.mock.calls[0][1]).toMatchObject({ method: 'PUT', body: JSON.stringify({ days: 2 }) });
   });
 
   it('throws the server message with its status and body, so callers can read the code', async () => {

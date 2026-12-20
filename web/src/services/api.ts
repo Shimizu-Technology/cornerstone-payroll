@@ -144,6 +144,7 @@ import { SUPPORT_HEADER, supportToken } from '@/support/grant';
 import { currentReadGeneration, invalidateReads, isReadRequest, trackedFetch, writeInFlight } from '@/lib/tracked-fetch';
 import type { AuthEntitlements } from './platform-entitlements';
 import type { W4EditionOption } from './w4-paper-entry';
+import type { SendPost } from '@/lib/useStepUpPost';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
@@ -5762,6 +5763,7 @@ export const payScheduleSettingsApi = {
       params?.effective_on ? { effective_on: params.effective_on } : undefined,
       options,
     ),
+  /** Changing the time-tracking lock rule can need a fresh sign-in check: send it with `useStepUpPut`. */
   update: (data: {
     effective_on: string;
     workweek_only?: true;
@@ -5769,7 +5771,7 @@ export const payScheduleSettingsApi = {
     operating_profile_lock_version?: number;
     pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'semimonthly_weekday' | 'semimonthly_first_ordinal' | 'semimonthly_second_ordinal' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on' | 'client_files_due_days_before_payday' | 'client_approval_due_days_before_payday'>;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
-  }) => api.put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
+  }, put: SendPost) => put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
   paydayProposal: (startDate: string, endDate: string) =>
     api.get<{ payday_decision: PaydayDecision | null; pay_count?: { year: number; count: number; expected_count: number | null; flags: PaydayCountFlag[] } | null }>(
       '/admin/pay_schedule_settings/payday_proposal', { start_date: startDate, end_date: endDate }
