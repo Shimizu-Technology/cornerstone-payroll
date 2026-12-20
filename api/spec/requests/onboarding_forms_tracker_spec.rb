@@ -176,7 +176,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
     end
 
     it "lets a client manager see the full tracker with counts for their company" do
-      missing = create(:employee, company: company, email: "maria.cruz@example.test")
+      missing = create(:employee, company: company, email: "missing.synthetic@example.test")
       imported = create(:employee, company: company, email: "imported@example.test")
       elect!(imported, source: "legacy_profile")
       no_email = create(:employee, company: company, email: nil)

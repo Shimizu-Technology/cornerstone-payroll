@@ -19,7 +19,7 @@ const rows = [
     masked_email: 'b••••@example.test', wording: 'redo_requested', redo_needed: true, default_selected: true },
   { ...base, employee_id: 3, name: 'Casey Synthetic', status: 'missing', status_label: 'Missing', has_email: false, masked_email: null,
     no_email: true, never_received: true, send_block: 'Add email first' },
-  { ...base, employee_id: 4, name: 'Devon Synthetic', status: 'signed_electronically', status_label: 'Signed electronically', next_action: 'Ask for a new 2027 W-4',
+  { ...base, employee_id: 4, name: 'Devon Synthetic', status: 'signed_in_app', status_label: 'Signed in the app', next_action: 'Ask for a new 2027 W-4',
     masked_email: 'd••••@example.test', wording: 'redo_requested', redo_needed: true, default_selected: true,
     request_line: 'Sent Dec 18 · Signed up, W-4 not started', open_request_on: '2026-12-18' },
   { ...base, employee_id: 5, name: 'Emery Synthetic Contractor', form: 'w9', status: 'missing_no_tin', status_label: 'Missing — no TIN',
@@ -35,9 +35,10 @@ async function mockApi(page: Page) {
     let body: unknown = { data: [] };
     if (path.endsWith('/auth/me')) {
       body = { user: { id: 9, role: 'client', client_access_level: 'manager', name: 'Restaurant Owner', company_id: companyId,
-        organization_id: 1, assigned_company_ids: [companyId], capabilities: [] } };
+        organization_id: 1, organization_name: 'Synthetic Payroll Partners', assigned_company_ids: [companyId], capabilities: [] } };
     } else if (path.endsWith('/companies')) {
-      body = { companies: [{ id: companyId, name: 'Harbor Synthetic Co', active: true, payroll_environment: 'live' }],
+      body = { companies: [{ id: companyId, name: 'Harbor Synthetic Co', active: true, payroll_environment: 'live', organization_id: 1,
+        organization_name: 'Synthetic Payroll Partners' }],
         current_company_id: companyId, can_switch_company: false };
     } else if (path.endsWith(`/forms_tracker/${companyId}/preview`)) {
       const ids = (request.postDataJSON() as { employee_ids: number[] }).employee_ids;
