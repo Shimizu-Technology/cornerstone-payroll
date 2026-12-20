@@ -206,7 +206,6 @@ export default function TimekeepingToday({
           type="button"
           variant="outline"
           size="sm"
-          className="min-h-11 sm:min-h-9"
           disabled={refreshing}
           onClick={() => void load(true)}
         >

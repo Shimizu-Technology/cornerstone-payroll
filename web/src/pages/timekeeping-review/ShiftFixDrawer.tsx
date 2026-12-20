@@ -1325,13 +1325,11 @@ export function ShiftFixDrawer({
                 loading={saving}
                 loadingLabel="Saving…"
                 disabled={isDecisionSubmitDisabled}
-                variant={decisionStatus === 'denied' ? 'danger' : 'primary'}
-                className={
-                  decisionStatus === 'approved'
-                    ? 'bg-success-600 text-white hover:bg-success-700'
-                    : decisionStatus === 'needs_correction'
-                      ? 'bg-warning-600 text-white hover:bg-warning-700'
-                      : undefined
+                variant={
+                  decisionStatus === 'denied' ? 'danger'
+                    : decisionStatus === 'approved' ? 'success'
+                      : decisionStatus === 'needs_correction' ? 'warning'
+                        : 'primary'
                 }
               >
                 {submitLabel}

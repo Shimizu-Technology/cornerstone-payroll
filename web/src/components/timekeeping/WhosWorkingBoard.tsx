@@ -46,7 +46,6 @@ export function WhosWorkingBoard({ data, refreshing = false, onRefresh, id = 'wh
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 sm:min-h-9"
               disabled={refreshing}
               onClick={onRefresh}
             >

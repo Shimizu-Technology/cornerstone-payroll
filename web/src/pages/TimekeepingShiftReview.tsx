@@ -1903,7 +1903,7 @@ function TimekeepingShiftReviewContent({
                 <Button
                   type="button"
                   size="sm"
-                  className="min-h-11 bg-success-600 text-white hover:bg-success-700 sm:min-h-9"
+                  variant="success"
                   disabled={selectedBulkApproveItems.length === 0 || selectedBulkApproveItems.length > BULK_REVIEW_LIMIT}
                   title={
                     selectedBulkItems.length > 0 && selectedBulkApproveItems.length === 0
@@ -1918,7 +1918,6 @@ function TimekeepingShiftReviewContent({
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="min-h-11 sm:min-h-9"
                   disabled={selectedBulkItems.length === 0 || selectedBulkItems.length > BULK_REVIEW_LIMIT}
                   onClick={() => setBulkStatus('needs_correction')}
                 >
@@ -1929,7 +1928,6 @@ function TimekeepingShiftReviewContent({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="min-h-11 sm:min-h-9"
                     onClick={() => setSelectedIds(new Set())}
                   >
                     Clear
@@ -1956,7 +1954,6 @@ function TimekeepingShiftReviewContent({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="min-h-11 sm:min-h-8"
                     onClick={() => setUncheckedAfterRefusal(new Map())}
                   >
                     Dismiss
@@ -2192,7 +2189,7 @@ function TimekeepingShiftReviewContent({
                                   loadingLabel="Approving…"
                                   disabled={isApproving}
                                   aria-label={`Approve ${name}'s shift`}
-                                  className="min-h-11 bg-success-600 text-white hover:bg-success-700 sm:min-h-9"
+                                  variant="success"
                                   onClick={() => void handleQuickApprove(shift)}
                                 >
                                   <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -2201,14 +2198,9 @@ function TimekeepingShiftReviewContent({
                               )}
                               <Button
                                 type="button"
-                                variant={needsAttn && !canQuickApprove ? 'primary' : 'outline'}
+                                variant={needsAttn && !canQuickApprove ? 'warning' : 'outline'}
                                 size="sm"
                                 aria-label={drawerActionAriaLabel}
-                                className={
-                                  needsAttn && !canQuickApprove
-                                    ? 'min-h-11 bg-warning-600 text-white hover:bg-warning-700 sm:min-h-9'
-                                    : 'min-h-11 sm:min-h-9'
-                                }
                                 onClick={() => void openShiftDrawer(shift.id)}
                               >
                                 <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />

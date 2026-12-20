@@ -1333,9 +1333,8 @@ export function Organizations() {
                                       </Button>
                                     )}
                                     <Button
-                                      size="sm"
+                                      size="icon"
                                       variant="ghost"
-                                      className="h-8 w-8 p-0"
                                       onClick={() => handleStartEditAdmin(organization, admin)}
                                       disabled={busy || isProtected || isSavingAdminEdit}
                                       title="Edit admin"
@@ -1344,9 +1343,8 @@ export function Organizations() {
                                       <Pencil className="h-4 w-4" />
                                     </Button>
                                     <Button
-                                      size="sm"
+                                      size="icon"
                                       variant="ghost"
-                                      className="h-8 w-8 p-0"
                                       onClick={() => handleToggleAdminActive(organization, admin)}
                                       disabled={busy || isProtected || (admin.active !== false && lastActive)}
                                       title={admin.active !== false && lastActive ? 'Add another active admin before deactivating the last one.' : (admin.active === false ? 'Activate admin' : 'Deactivate admin')}
@@ -1355,9 +1353,9 @@ export function Organizations() {
                                       {admin.active === false ? <UserCheck className="h-4 w-4" /> : <UserX className="h-4 w-4" />}
                                     </Button>
                                     <Button
-                                      size="sm"
+                                      size="icon"
                                       variant="ghost"
-                                      className="h-8 w-8 p-0 text-danger-600 hover:text-danger-700"
+                                      className="text-danger-600 hover:text-danger-700"
                                       onClick={() => handleRemoveAdmin(organization, admin)}
                                       disabled={busy || isProtected || lastActive}
                                       title={lastActive ? 'Add another active admin before removing the last one.' : 'Remove admin'}

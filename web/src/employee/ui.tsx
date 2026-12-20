@@ -9,6 +9,8 @@ import { useDocumentTitle } from './hooks';
 import type { LoadErrorKind } from './useEmployeeData';
 
 type Variant = 'primary' | 'secondary' | 'quiet' | 'danger';
+/** md: the 52px main action. sm: a 44px secondary action, never below the touch minimum. */
+export type EmpButtonSize = 'md' | 'sm';
 
 const variants: Record<Variant, string> = {
   primary: 'emp-btn-primary',
@@ -17,28 +19,40 @@ const variants: Record<Variant, string> = {
   danger: 'emp-btn-danger',
 };
 
-interface EmpButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+interface EmpButtonShape {
   variant?: Variant;
+  size?: EmpButtonSize;
+  /**
+   * A label with a detail line under it: the text wraps and sits left beside its icon,
+   * with 12px of padding top and bottom and rounded-rectangle corners instead of a pill.
+   */
+  detail?: boolean;
   block?: boolean;
+}
+
+/** The classes every employee-app button and button link shares. */
+function empButtonClass({ variant = 'primary', size = 'md', detail, block }: EmpButtonShape, className?: string): string {
+  return cn('emp-btn', variants[variant], size === 'sm' && 'emp-btn-sm', detail && 'emp-btn-detail', block && 'emp-btn-block', className);
+}
+
+interface EmpButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>, EmpButtonShape {
   ref?: Ref<HTMLButtonElement>;
 }
 
-export function EmpButton({ variant = 'primary', block, className, type = 'button', ...props }: EmpButtonProps): ReactElement {
-  return <button type={type} className={cn('emp-btn', variants[variant], block && 'emp-btn-block', className)} {...props} />;
+export function EmpButton({ variant, size, detail, block, className, type = 'button', ...props }: EmpButtonProps): ReactElement {
+  return <button type={type} className={empButtonClass({ variant, size, detail, block }, className)} {...props} />;
 }
 
-interface EmpButtonLinkProps {
+interface EmpButtonLinkProps extends EmpButtonShape {
   to: string;
-  variant?: Variant;
-  block?: boolean;
   className?: string;
   state?: unknown;
   onClick?: () => void;
   children: ReactNode;
 }
 
-export function EmpButtonLink({ to, variant = 'primary', block, className, state, onClick, children }: EmpButtonLinkProps): ReactElement {
-  return <Link to={to} state={state} onClick={onClick} className={cn('emp-btn', variants[variant], block && 'emp-btn-block', className)}>{children}</Link>;
+export function EmpButtonLink({ to, variant, size, detail, block, className, state, onClick, children }: EmpButtonLinkProps): ReactElement {
+  return <Link to={to} state={state} onClick={onClick} className={empButtonClass({ variant, size, detail, block }, className)}>{children}</Link>;
 }
 
 /** The client's logo, or a monogram in the brand color when there's no logo or it fails to load. */
@@ -164,7 +178,7 @@ export function LoadProblem({ kind, onRetry, what = 'this' }: { kind: LoadErrorK
   return (
     <div className="flex flex-col items-start gap-2" role="alert">
       <p className="text-neutral-700">{message}</p>
-      <EmpButton variant="secondary" className="emp-btn-small" onClick={onRetry}>Try again</EmpButton>
+      <EmpButton variant="secondary" size="sm" onClick={onRetry}>Try again</EmpButton>
     </div>
   );
 }

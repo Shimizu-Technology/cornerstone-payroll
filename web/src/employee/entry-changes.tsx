@@ -111,11 +111,11 @@ function WithdrawForm({ shiftId, onDone, onCancel }: { shiftId: string; onDone: 
       </label>
       {error && <FormMessage tone="bad">{error}</FormMessage>}
       <div className="flex flex-wrap gap-2">
-        <EmpButton type="submit" variant="danger" className="min-h-[44px]" disabled={submitting}>
+        <EmpButton type="submit" variant="danger" disabled={submitting}>
           <Undo2 aria-hidden="true" className="size-4" />
           {submitting ? 'Withdrawing…' : 'Withdraw entry'}
         </EmpButton>
-        <EmpButton variant="quiet" className="min-h-[44px]" onClick={onCancel} disabled={submitting}>Keep it</EmpButton>
+        <EmpButton variant="quiet" onClick={onCancel} disabled={submitting}>Keep it</EmpButton>
       </div>
     </form>
   );
@@ -231,11 +231,11 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
       </label>
       {error && <FormMessage tone="bad">{error}</FormMessage>}
       <div className="flex flex-wrap gap-2">
-        <EmpButton type="submit" className="min-h-[44px]" disabled={submitting}>
+        <EmpButton type="submit" disabled={submitting}>
           <PencilLine aria-hidden="true" className="size-4" />
           {submitting ? 'Sending…' : 'Send request'}
         </EmpButton>
-        <EmpButton variant="quiet" className="min-h-[44px]" onClick={onCancel} disabled={submitting}>Cancel</EmpButton>
+        <EmpButton variant="quiet" onClick={onCancel} disabled={submitting}>Cancel</EmpButton>
       </div>
     </form>
   );
@@ -292,14 +292,14 @@ export function ShiftEntryChangeControls({
                 Need another change?
               </button>
             ) : (
-              <EmpButton ref={changeButtonRef} variant="secondary" className="min-h-[44px]" onClick={() => setOpen('change')}>
+              <EmpButton ref={changeButtonRef} variant="secondary" onClick={() => setOpen('change')}>
                 <PencilLine aria-hidden="true" className="size-4" />
                 Request change
               </EmpButton>
             )
           )}
           {info.canWithdraw && (
-            <EmpButton ref={withdrawButtonRef} variant="quiet" className="min-h-[44px]" onClick={() => setOpen('withdraw')}>
+            <EmpButton ref={withdrawButtonRef} variant="quiet" onClick={() => setOpen('withdraw')}>
               <Undo2 aria-hidden="true" className="size-4" />
               Withdraw
             </EmpButton>

@@ -1,49 +1,21 @@
-import { forwardRef, type ButtonHTMLAttributes } from 'react';
+import { forwardRef, useContext, type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode } from 'react';
+import { Link, type LinkProps } from 'react-router';
 import { LoaderCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { ActionGroupSizeContext, buttonClassName, type ButtonShape, type ButtonSize } from './button-styles';
 
-type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
-type ButtonAlias = 'default' | 'destructive';
-const aliases: Record<ButtonAlias, ButtonVariant> = { default: 'primary', destructive: 'danger' };
-
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: ButtonVariant | ButtonAlias;
-  size?: 'sm' | 'md' | 'lg';
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>, ButtonShape {
   loading?: boolean;
   loadingLabel?: string;
-  /** Let a long label wrap onto more lines instead of staying on one. */
-  wrap?: boolean;
 }
 
 const Button = forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = 'primary', size = 'md', disabled, loading = false, loadingLabel, wrap = false, children, ...props }, ref) => {
-    const baseStyles =
-      'inline-flex items-center justify-center rounded-full font-semibold tracking-[-0.01em] transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 disabled:opacity-60 disabled:pointer-events-none active:scale-[0.97] motion-reduce:active:scale-100';
-
-    const variants = {
-      primary:
-        'bg-primary-700 text-white hover:bg-primary-800',
-      secondary:
-        'border border-neutral-200 bg-white text-neutral-800 hover:border-neutral-300 hover:bg-neutral-50',
-      outline:
-        'border border-neutral-300 bg-white/80 text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-800',
-      ghost:
-        'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950',
-      danger: 'bg-danger-600 text-white hover:bg-danger-700',
-    };
-
-    const sizes = {
-      sm: 'min-h-9 px-3.5 py-1.5 text-xs sm:min-h-0',
-      // 40px from `sm` for every variant (a bordered button would otherwise be 42px) and 44px on
-      // touch at every width, matching CONTROL_HEIGHT so a button beside an input lines up.
-      md: 'min-h-11 px-4 py-2 text-sm sm:min-h-10 sm:pointer-coarse:min-h-11',
-      lg: 'min-h-12 px-6 py-3 text-base sm:min-h-0',
-    };
-
+    const groupSize = useContext(ActionGroupSizeContext);
     return (
       <button
         ref={ref}
-        className={cn(baseStyles, wrap ? 'whitespace-normal' : 'whitespace-nowrap', variants[variant === 'default' || variant === 'destructive' ? aliases[variant] : variant], sizes[size], className)}
+        className={buttonClassName({ variant, size: groupSize ?? size, wrap }, className)}
         disabled={disabled || loading}
         aria-busy={loading || undefined}
         {...props}
@@ -67,4 +39,71 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
 
 Button.displayName = 'Button';
 
-export { Button };
+export type ButtonLinkProps = Omit<LinkProps, 'className'> & ButtonShape & {
+  className?: string;
+  /** Shown dimmed, skipped by Tab, and neither a click nor Enter navigates. */
+  disabled?: boolean;
+};
+
+/** A router link that looks exactly like a Button of the same variant and size. */
+const ButtonLink = forwardRef<HTMLAnchorElement, ButtonLinkProps>(
+  ({ className, variant = 'primary', size = 'md', wrap = false, disabled = false, onClick, tabIndex, ...props }, ref) => {
+    const groupSize = useContext(ActionGroupSizeContext);
+    return (
+      <Link
+        ref={ref}
+        className={buttonClassName({ variant, size: groupSize ?? size, wrap }, className)}
+        aria-disabled={disabled || undefined}
+        tabIndex={disabled ? -1 : tabIndex}
+        onClick={(event) => {
+          // Enter on a link fires click too, so this stops both.
+          if (disabled) {
+            event.preventDefault();
+            return;
+          }
+          onClick?.(event);
+        }}
+        {...props}
+      />
+    );
+  }
+);
+
+ButtonLink.displayName = 'ButtonLink';
+
+export interface ActionGroupProps extends HTMLAttributes<HTMLDivElement> {
+  /** Every Button and ButtonLink inside takes this size, so a row never mixes heights. */
+  size?: ButtonSize;
+  /** Give every button the same width (they wrap onto a new row, still equal, when space runs out). */
+  equal?: boolean;
+  /** Line the buttons up at the end of the row instead of the start. */
+  align?: 'start' | 'end';
+  children: ReactNode;
+}
+
+/**
+ * A row of actions with one size and one 8px gap. Buttons stretch to the tallest in the row, so a
+ * label that wraps never leaves its neighbours shorter. Give it an aria-label to name the group.
+ */
+function ActionGroup({ size = 'sm', equal = false, align = 'start', className, children, ...props }: ActionGroupProps) {
+  return (
+    <ActionGroupSizeContext.Provider value={size}>
+      <div
+        role="group"
+        data-action-group=""
+        className={cn(
+          equal
+            ? 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] items-stretch gap-2'
+            : cn('flex flex-wrap items-stretch gap-2', align === 'end' && 'justify-end'),
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </div>
+    </ActionGroupSizeContext.Provider>
+  );
+}
+
+export { Button, ButtonLink, ActionGroup };
+export type { ButtonSize, ButtonVariant } from './button-styles';

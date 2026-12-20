@@ -155,10 +155,10 @@ function ChangeRequestRow({
 
       {canDecide && mode === null && (
         <div className="flex flex-wrap gap-2">
-          <Button ref={approveButtonRef} type="button" size="sm" className="min-h-11 sm:min-h-9" disabled={!request.source_revision} onClick={() => open('approve')}>
+          <Button ref={approveButtonRef} type="button" size="sm" disabled={!request.source_revision} onClick={() => open('approve')}>
             Approve change
           </Button>
-          <Button ref={rejectButtonRef} type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => open('reject')}>Reject</Button>
+          <Button ref={rejectButtonRef} type="button" size="sm" variant="outline" onClick={() => open('reject')}>Reject</Button>
         </div>
       )}
 
@@ -182,10 +182,10 @@ function ChangeRequestRow({
           </p>
           {error && <Alert tone="error">{error}</Alert>}
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={saving}>
+            <Button type="submit" size="sm" disabled={saving}>
               {saving ? 'Saving…' : mode === 'approve' ? 'Apply change' : 'Reject change'}
             </Button>
-            <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" disabled={saving} onClick={cancel}>
+            <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={cancel}>
               Cancel
             </Button>
           </div>
