@@ -91,16 +91,24 @@ module W9Quarantine
     reviews
   end
 
+  def authorize_release!(actor, company)
+    return if incident_access?(actor, company)
+
+    raise Denied, "Client configuration access is required to undo a quarantine."
+  end
+
   # Undo a mistaken quarantine: the review is pending again. Staff with
-  # incident access only, with a reason.
+  # incident access only, with a reason. Access is checked before the reason
+  # and again, with a fresh actor, under the lock.
   def release!(review:, actor:, reason:, &revalidate)
     Current.prevent_view_as_side_effects!
+    authorize_release!(actor, review.company)
     clean = clean_reason!(reason)
 
     EmployeeW9ReviewRequest.transaction do
       company = Company.lock.find(review.company_id)
       actor = revalidate ? revalidate.call : User.uncached { User.find(actor.id) }
-      raise Denied, "Client configuration access is required to undo a quarantine." unless incident_access?(actor, company)
+      authorize_release!(actor, company)
 
       employee = Employee.where(company_id: company.id).lock.find(review.employee_id)
       locked = EmployeeW9ReviewRequest.where(company_id: company.id).lock.find(review.id)

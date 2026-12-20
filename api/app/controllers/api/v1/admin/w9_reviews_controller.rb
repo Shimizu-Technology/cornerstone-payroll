@@ -96,7 +96,10 @@ module Api
           render json: { data: quarantined_summary(@review.reload) }
         end
 
+        # Access first, so the answer never tells someone without it whether
+        # this W-9 is quarantined.
         def release_quarantine
+          W9Quarantine.authorize_release!(current_user, current_company)
           review = all_reviews.quarantined.find_by(id: params[:id])
           return render json: { error: "W-9 review not found" }, status: :not_found unless review
 

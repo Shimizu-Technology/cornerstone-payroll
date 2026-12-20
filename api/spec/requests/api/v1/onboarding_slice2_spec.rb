@@ -361,6 +361,37 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
         end
       end
 
+      it "refuses to undo a quarantine, without saying whether there is one, to anyone lacking incident access" do
+        quarantined = signed_review_for(contractor, admin)
+        in_company { W9Quarantine.quarantine!(review: quarantined, actor: admin) }
+        answers = lambda do |actor|
+          [ quarantined.id, 0 ].product([ "", "Owner confirmed the address" ]).map do |id, reason|
+            post "/api/v1/admin/w9_reviews/#{id}/release_quarantine", params: { reason: reason }, headers: headers(actor), as: :json
+            [ response.status, response.parsed_body["error"] ]
+          end
+        end
+        denied = [ 403, "Client configuration access is required to undo a quarantine." ]
+
+        expect(answers.call(accountant)).to all(eq(denied))
+        allow(Current).to receive(:impersonated_session?).and_return(true)
+        expect(answers.call(admin)).to all(eq(denied))
+        allow(Current).to receive(:impersonated_session?).and_return(false)
+        expect(answers.call(admin).map(&:first)).to eq([ 422, 200, 404, 404 ])
+      end
+
+      it "checks incident access before the reason when undoing a quarantine" do
+        review = signed_review_for(contractor, admin)
+        in_company do
+          W9Quarantine.quarantine!(review: review, actor: admin)
+          expect { W9Quarantine.release!(review: review, actor: accountant, reason: "") }.to raise_error(W9Quarantine::Denied)
+          allow(Current).to receive(:impersonated_session?).and_return(true)
+          expect { W9Quarantine.release!(review: review, actor: admin, reason: "") }.to raise_error(W9Quarantine::Denied)
+          allow(Current).to receive(:impersonated_session?).and_return(false)
+          expect { W9Quarantine.release!(review: review, actor: admin, reason: "") }.to raise_error(W9Quarantine::Invalid)
+          expect(review.reload.status).to eq("quarantined")
+        end
+      end
+
       it "answers 404 w9_quarantined when a W-9 is quarantined while someone is deciding it" do
         review = signed_review_for(contractor, admin)
         %i[apply! reject!].each do |decision|
