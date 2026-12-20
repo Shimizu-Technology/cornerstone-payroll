@@ -5,7 +5,7 @@ require "timeout"
 
 # The last place under the daily cap goes to one single send, even when two
 # are sent at once: each reserves its row under the company lock first.
-RSpec.describe "Single W-4 invites at the daily cap", :postgres_concurrency, :detached_check_corrections do
+RSpec.describe "Single W-4 invites at the daily cap", :postgres_concurrency, :detached_check_corrections, employee_terms_fixture: false do
   include EmployeeLinkHelpers
 
   self.use_transactional_tests = false

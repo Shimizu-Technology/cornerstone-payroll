@@ -6,7 +6,7 @@ require "timeout"
 # Cancel doesn't wait for the batch job (its lock is per company, the job's
 # per batch). An invite already going out when the sender cancels must not
 # overwrite the cancel or leave a live link: two real connections.
-RSpec.describe "Cancelling a W-4 batch while an invite is going out", :postgres_concurrency, :detached_check_corrections do
+RSpec.describe "Cancelling a W-4 batch while an invite is going out", :postgres_concurrency, :detached_check_corrections, employee_terms_fixture: false do
   include EmployeeLinkHelpers
 
   self.use_transactional_tests = false

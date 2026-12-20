@@ -4,7 +4,7 @@ require "rails_helper"
 
 # Two first changes to a company's setting at once: the second finds the
 # first's row instead of failing on the unique company index.
-RSpec.describe OnboardingForms::Settings, :postgres_concurrency, :detached_check_corrections do
+RSpec.describe OnboardingForms::Settings, :postgres_concurrency, :detached_check_corrections, employee_terms_fixture: false do
   include EmployeeLinkHelpers
 
   self.use_transactional_tests = false
