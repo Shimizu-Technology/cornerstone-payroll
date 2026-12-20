@@ -28,6 +28,9 @@ module Timekeeping
   # client approval is recorded).
   module GoLiveGuard
     CODE = "earlier_payroll_unsealed"
+    # What a worker sees on their own surfaces (phone clock, leave requests,
+    # work lines): never the company's payroll list.
+    WORKER_MESSAGE = "Time tracking isn't ready for you yet. Please ask your manager."
     LISTED_RUNS = 5
     PURPOSE_LABELS = {
       "regular" => "regular payroll", "off_cycle_tips" => "off-cycle tips payroll", "bonus" => "bonus payroll",
@@ -72,10 +75,13 @@ module Timekeeping
 
     # Call right before inserting a new clock subject (never when one already
     # exists), under the caller's company lock. Raises the caller's own
-    # conflict error, so each surface answers 409 with the plain message.
-    def refuse_new_subject!(company, error_class:)
+    # conflict error, so each surface answers 409: staff and managers get the
+    # list of runs, a worker (audience: :worker) only WORKER_MESSAGE.
+    def refuse_new_subject!(company, error_class:, audience: :staff)
       message = blocker(company)
-      raise error_class.new(CODE, message) if message
+      return unless message
+
+      raise error_class.new(CODE, audience == :worker ? WORKER_MESSAGE : message)
     end
 
     def describe(run)

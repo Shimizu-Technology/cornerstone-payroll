@@ -54,7 +54,13 @@ RSpec.describe Timekeeping::GoLiveGuard, "before a new clock subject" do
         expect { create_subject(real, employee, path) }.to raise_error(error_class) { |error|
           expect(error.code).to eq(described_class::CODE)
           expect(error.status).to eq(:conflict)
-          expect(error.message).to start_with("Time tracking can't start for this company yet.")
+          if path == "phone clock"
+            # The worker's own surface: no payroll list, pay dates or run types.
+            expect(error.message).to eq(described_class::WORKER_MESSAGE)
+          else
+            expect(error.message).to start_with("Time tracking can't start for this company yet.")
+              .and include("regular payroll paid Nov 13, 2026 (committed)")
+          end
         }
         expect(subjects(real)).to eq(0)
       end
@@ -68,6 +74,35 @@ RSpec.describe Timekeeping::GoLiveGuard, "before a new clock subject" do
         demo_employee = create(:employee, company: demo)
         unsealed_run!(demo)
         expect(create_subject(demo, demo_employee, path)).to have_attributes(company_id: demo.id, employee_id: demo_employee.id)
+      end
+    end
+  end
+  describe "bulk Give PINs" do
+    let(:admin) { create(:user, role: :org_admin, organization: organization, company: demo) }
+
+    it "skips and counts workers new to time tracking, and still commits the PINs for workers who already have a subject" do
+      enrolled = create(:employee, company: demo, first_name: "Ana", last_name: "Cruz")
+      newcomer = create(:employee, company: demo, first_name: "Ben", last_name: "Santos")
+      TenantScope.with_company(demo.id) do
+        ModuleSwitch.turn_on_for_demo!(demo, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+        TimekeepingClockSubject.create!(company: demo, employee: enrolled, subject_kind: "employee")
+      end
+      # A demo company stands in for a real one with unsealed earlier payroll.
+      allow(described_class).to receive(:applies_to?).and_call_original
+      allow(described_class).to receive(:applies_to?).with(have_attributes(id: demo.id)).and_return(true)
+      unsealed_run!(demo)
+
+      result = TenantScope.with_company(demo.id) do
+        Timekeeping::Kiosk.new.assign_all_worker_pins!(company: demo, authorize: ->(_locked) { admin })
+      end
+
+      expect(result).to include(created_count: 1, skipped_for_unsealed_payroll_count: 1)
+      expect(result[:pins].map { |slip| slip[:employee_id] }).to eq([ enrolled.id.to_s ])
+      TenantScope.with_company(demo.id) do
+        expect(TimekeepingKioskWorkerCredential.where(company_id: demo.id).pluck(:employee_id)).to eq([ enrolled.id ])
+        expect(TimekeepingClockSubject.where(company_id: demo.id, employee_id: newcomer.id)).to be_empty
+        audit = AuditLog.where(company_id: demo.id, action: "timekeeping_kiosk#worker_pins_assigned").sole
+        expect(audit.metadata).to include("created_count" => 1, "skipped_for_unsealed_payroll_count" => 1)
       end
     end
   end

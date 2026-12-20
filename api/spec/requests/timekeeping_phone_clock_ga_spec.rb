@@ -272,7 +272,8 @@ RSpec.describe "Phone clock general availability for a real company", type: :req
 
       post "/api/v1/employee/clock/in", params: { action_key: "ga-guard-in" }.to_json, headers: phone_headers
       expect(response).to have_http_status(:conflict), response.body
-      expect(response.parsed_body.to_s).to include("Time tracking can't start for this company yet.")
+      expect(response.parsed_body).to include("code" => "earlier_payroll_unsealed", "error" => Timekeeping::GoLiveGuard::WORKER_MESSAGE)
+      expect(response.body).not_to match(/Dec 11|2026-12-11|regular payroll|committed|pay run/i)
       expect(TimekeepingClockSubject.where(company_id: company.id)).to be_empty
       expect(TimekeepingShift.where(company_id: company.id)).to be_empty
     end
