@@ -268,7 +268,8 @@ module OnboardingForms
     REVOKE_OWED = %w[revoke_pending revoke_failed].freeze
     RESOLVED_MESSAGES = {
       "revoked" => "Invite closed after the batch was cancelled",
-      "sent" => "Signed up after the batch was cancelled. Their app login stays."
+      "sent" => "Signed up after the batch was cancelled. Their app login stays.",
+      "superseded" => "A newer invite replaced this one before the cancel, so the newer one stays open."
     }.freeze
 
     # links: revoke_failed_links of the sends being read, so a page of them
@@ -279,7 +280,13 @@ module OnboardingForms
       links ||= revoke_failed_links([ send ])
       link = links[send.employee_account_link_id]
       link = nil unless link && link.company_id == send.company_id && link.employee_id == send.employee_id
-      return send.status if link&.invited?
+      if link&.invited?
+        # A newer resend rotated the link: this send's invite is closed, and
+        # the newer one stays open, not this cancel's to close.
+        return send.status if send.invite_generation.nil? || link.invite_generation == send.invite_generation
+
+        return "superseded"
+      end
 
       link&.active? || link&.former? ? "sent" : "revoked"
     end

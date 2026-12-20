@@ -192,6 +192,26 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(send.sent_at).to be_present
   end
 
+  it "reads a failed revoke as superseded once a newer invite rotated the link" do
+    batch = start_batch
+    send = batch.sends.first
+    send_invite(send)
+    link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
+    allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Error, "Synthetic lock trouble")
+    stub_const("OnboardingForms::CancelRevocation::MAX_ATTEMPTS", 1)
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+    expect(OnboardingForms::Batch.live_status(send.reload)).to eq("revoke_failed")
+
+    as_staff_in(company) { EmployeeLinks::Resend.call(link: link.reload, actor: manager) }
+    expect(link.reload).to be_invited
+    expect(OnboardingForms::Batch.live_status(send.reload)).to eq("superseded")
+    payload = OnboardingForms::Batch.payload(batch.reload, for_staff: true)
+    expect(payload[:counts]).to include(revoke_failed: 0)
+    expect(payload[:results].first).to include(status: "superseded", message: a_string_including("newer invite"))
+    line = as_staff_in(company) { OnboardingForms::Tracker.new(company).row_for(employee.id, form: "w4").request_line }
+    expect(line).to eq("Batch cancelled. A newer invite stays open.")
+  end
+
   it "gives an app user's email one provider key per send" do
     make_app_user!
     send = start_batch.sends.first
