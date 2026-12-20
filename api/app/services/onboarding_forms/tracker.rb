@@ -324,14 +324,20 @@ module OnboardingForms
       EmployeeContactValidator.contact_details_status(employee, context: @contact_context)
     end
 
-    # Logins that aren't employee app logins: staff and client users.
+    # Logins that aren't employee app logins: staff and client users of this
+    # company's organization, and platform super admins. Never another
+    # organization's users: the tracker would tell a client that an address
+    # belongs to someone elsewhere (the same rule as
+    # EmployeeContactValidator#staff_can_confirm_login_email?).
     def staff_or_manager_emails
       @staff_or_manager_emails ||= begin
         emails = employees.filter_map { |employee| EmployeeLinks.normalized_email(employee.email).presence }.uniq
         if emails.empty?
           Set.new
         else
-          User.where(EmployeeContactValidator.normalized_email_node(User.arel_table[:email]).in(emails))
+          users = User.arel_table
+          User.where(EmployeeContactValidator.normalized_email_node(users[:email]).in(emails))
+            .where(users[:organization_id].eq(company.organization_id).or(users[:role].eq(User.roles.fetch("super_admin"))))
             .where.not(role: "portal_employee").pluck(:email).to_set { |email| EmployeeLinks.normalized_email(email) }
         end
       end

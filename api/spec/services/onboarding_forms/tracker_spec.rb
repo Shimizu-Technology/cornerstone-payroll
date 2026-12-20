@@ -161,6 +161,17 @@ RSpec.describe OnboardingForms::Tracker do
       employee.update_columns(email: "boss@example.test")
       expect(row(employee).send_block).to eq("Address belongs to a staff member or manager")
     end
+
+    it "never reveals that an address belongs to a user in another organization" do
+      other = create(:company, name: "Other Synthetic Org Co")
+      create(:user, company: other, organization: other.organization, role: :client, email: "elsewhere@example.test")
+      employee.update_columns(email: "elsewhere@example.test")
+      expect(row(employee).send_block).to be_nil
+
+      create(:user, company: other, organization: other.organization, role: :super_admin, email: "platform@example.test")
+      employee.update_columns(email: "platform@example.test")
+      expect(row(employee).send_block).to eq("Address belongs to a staff member or manager")
+    end
   end
 
   describe "W-9 statuses" do
