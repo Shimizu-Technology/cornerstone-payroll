@@ -169,12 +169,10 @@ module OnboardingForms
           if @batch_send.status == "queued"
             @batch_send.update!(attributes)
           else
-            # The cancel took this send while its email went out. An issued
-            # link is already owed a revoke (revoke_pending, recorded by
-            # record_issue! before the email); an app-user email can't be
-            # unsent, and the row says so.
-            @batch_send.update!(email_status: email_status,
-              message: (@batch_send.message if @batch_send.status != "cancelled") || "Batch cancelled while this email was going out")
+            # The cancel already settled this send while its email went out:
+            # its status, reason and message stay, and only the email's
+            # result is added.
+            @batch_send.update!(email_status: email_status)
           end
           @batch_send
         else

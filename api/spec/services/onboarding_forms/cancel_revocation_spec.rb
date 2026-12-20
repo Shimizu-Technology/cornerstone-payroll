@@ -146,6 +146,22 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(row.open_request).to be_nil
   end
 
+  it "keeps a cancel's settled app-user row when the email's late result arrives" do
+    link = make_app_user!
+    batch = start_batch
+    send = batch.sends.first
+    allow(OnboardingForms::W4RequestEmail).to receive(:deliver) do
+      # The cancel commits while this email is going out.
+      as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+      :sent
+    end
+
+    send_invite(send)
+    expect(send.reload).to have_attributes(status: "cancelled", reason_code: "unconfirmed", email_status: "sent",
+      message: OnboardingForms::Batch::CANCELLED_UNCONFIRMED, sent_at: nil)
+    expect(link.reload).to be_active
+  end
+
   it "gives an app user's email one provider key per send" do
     make_app_user!
     send = start_batch.sends.first
