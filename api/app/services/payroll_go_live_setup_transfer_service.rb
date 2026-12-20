@@ -128,6 +128,9 @@ class PayrollGoLiveSetupTransferService
   def self.copy_schedule!(review, actor)
     source_schedule = CompanyPaySchedule.for_date(review.source_company_id, review.effective_on)
     source_workweek = CompanyWorkweek.for_date(review.source_company_id, review.effective_on)
+    # The company's own time cutoff rule stays; the predecessor's is never copied.
+    current = review.company.company_pay_schedules.find_by(ends_on: nil)
+    cutoff_rule = current ? current.attributes.symbolize_keys.slice(*CompanyPayScheduleChangeService::TIME_CUTOFF_RULE_FIELDS) : {}
     CompanyPayScheduleChangeService.call!(
       company: review.company,
       actor: actor,
@@ -136,7 +139,7 @@ class PayrollGoLiveSetupTransferService
         :frequency, :period_rule, :period_start_weekday, :period_anchor_date,
         :semimonthly_weekday, :semimonthly_first_ordinal, :semimonthly_second_ordinal,
         :pay_date_rule, :pay_date_offset_days, :timezone
-      ).merge(notes: "Confirmed from reviewed predecessor client #{review.source_company.name}"),
+      ).merge(cutoff_rule, notes: "Confirmed from reviewed predecessor client #{review.source_company.name}"),
       workweek_attributes: source_workweek.attributes.symbolize_keys.slice(
         :starts_on_weekday, :starts_at_minutes, :timezone
       ).merge(notes: "Confirmed from reviewed predecessor client #{review.source_company.name}")

@@ -1337,7 +1337,7 @@ export interface PhoneClockState {
   breakTypes?: ClockBreakType[];
   status: ClockStatusKind;
   canClock: boolean;
-  /** True only while timekeeping.cutoff_controls is enabled for this company; false/omitted skips GET /employee/clock/cutoff_notice. */
+  /** True only while this company's time cutoff is on (its mode is not off); false/omitted skips GET /employee/clock/cutoff_notice. */
   cutoffControlsEnabled?: boolean;
   timezone: string;
   serverNow: string;

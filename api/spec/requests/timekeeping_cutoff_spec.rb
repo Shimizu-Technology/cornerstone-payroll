@@ -67,6 +67,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       CompanyAssignment.create!(user: supervisor, company: company, granted_by: org_admin)
       CompanyAssignment.create!(user: manager, company: company, granted_by: org_admin)
     end
+    set_time_cutoff_mode!(company, "remind")
     TenantScope.with_company(dark_demo.id) do
       ModuleSwitch.turn_on_for_demo!(dark_demo, Timekeeping::Cutoff::PARENT_KEY, actor: org_admin, expected_id: nil)
     end
@@ -258,7 +259,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       expect(response).to have_http_status(:ok)
     end
 
-    it "is dark for demo companies without the switch and for real companies" do
+    it "is dark for demo companies without a cutoff mode and for real companies" do
       post "/api/v1/admin/timekeeping_assignments/review_groups",
         params: { name: "Main Team", code: "MAIN" }.to_json, headers: staff_headers(org_admin)
       expect(response).to have_http_status(:created), response.body
@@ -313,6 +314,9 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       notice = response.parsed_body.fetch("cutoff_notice")
       expect(notice).to include("stage" => "24h", "acknowledged" => false, "cutoff_at" => "2026-12-17T17:00:00+10:00")
       expect(notice.keys).to contain_exactly("notice_id", "stage", "cutoff_at", "time_zone", "period", "acknowledged")
+      waiting = { "count" => 0, "cutoff_at" => "2026-12-17T17:00:00+10:00", "cutoff_passed" => false, "time_zone" => "Pacific/Guam",
+        "period" => { "start_date" => "2026-12-01", "end_date" => "2026-12-15" } }
+      expect(response.parsed_body["waiting_for_approval"]).to eq(waiting)
 
       # Unacknowledged: the worker still clocks in.
       kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "cutoff-kiosk-in" }, session_token: session_token)
@@ -330,6 +334,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       get "/api/v1/employee/clock/cutoff_notice", headers: phone_headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["cutoff_notice"]).to include("notice_id" => notice["notice_id"], "acknowledged" => true)
+      expect(response.parsed_body["waiting_for_approval"]).to eq(waiting)
       expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
 
       # A moved cutoff is a new notice: the phone asks again, the stale kiosk acknowledgment is refused.
@@ -386,15 +391,13 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       expect(response).to have_http_status(:unauthorized)
     end
 
-    it "adds nothing to the kiosk or phone while the cutoff switch is off" do
-      TenantScope.with_company(company.id) do
-        switch = CompanyModuleSwitch.open.find_by(company_id: company.id, key: Timekeeping::Cutoff::SWITCH_KEY)
-        ModuleSwitch.turn_off!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: switch.id, reason: "Pause")
-      end
+    it "adds nothing to the kiosk or phone while the cutoff mode is off" do
+      set_time_cutoff_mode!(company, "off")
       device_token = kiosk_ready!
       kiosk_post("/api/v1/kiosk/sessions", device_token, @kiosk_sign_in)
       expect(response).to have_http_status(:created), response.body
       expect(response.parsed_body).not_to have_key("cutoff_notice")
+      expect(response.parsed_body).not_to have_key("waiting_for_approval")
 
       get "/api/v1/employee/clock/cutoff_notice", headers: phone_headers
       expect(response).to have_http_status(:not_found)

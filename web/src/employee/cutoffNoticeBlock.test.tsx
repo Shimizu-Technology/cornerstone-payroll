@@ -3,7 +3,7 @@
 // acknowledge shows the current notice instead of leaving a stale button.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EmployeeApiError, type PhoneCutoffNotice } from './api';
+import { EmployeeApiError, type PhoneCutoffNotice, type PhoneCutoffState, type PhoneWaitingForApproval } from './api';
 import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 
 const session = vi.hoisted(() => ({
@@ -15,6 +15,18 @@ function notice(over: Partial<PhoneCutoffNotice> = {}): PhoneCutoffNotice {
   return {
     noticeId: '143.0.1797490800', stage: '24h', cutoffAt: '2026-12-17T17:00:00+10:00', timeZone: 'Pacific/Guam',
     period: { startDate: '2026-12-01', endDate: '2026-12-15' }, acknowledged: false, ...over,
+  };
+}
+
+/** What GET /employee/clock/cutoff_notice answers. */
+function state(over: Partial<PhoneCutoffNotice> | null = {}, waitingForApproval: PhoneWaitingForApproval | null = null): PhoneCutoffState {
+  return { notice: over && notice(over), waitingForApproval };
+}
+
+function waiting(over: Partial<PhoneWaitingForApproval> = {}): PhoneWaitingForApproval {
+  return {
+    count: 2, cutoffAt: '2026-12-17T17:00:00+10:00', cutoffPassed: false, timeZone: 'Pacific/Guam',
+    period: { startDate: '2026-12-01', endDate: '2026-12-15' }, ...over,
   };
 }
 
@@ -35,8 +47,8 @@ afterEach(() => cleanup());
 describe('PhoneCutoffNoticeBlock (#879)', () => {
   it('shows the current notice after a 409 on acknowledge instead of swallowing it', async () => {
     const cutoffNotice = vi.fn()
-      .mockResolvedValueOnce(notice())
-      .mockResolvedValueOnce(notice({ noticeId: '143.1.1797577200', stage: '4h' }));
+      .mockResolvedValueOnce(state())
+      .mockResolvedValueOnce(state({ noticeId: '143.1.1797577200', stage: '4h' }));
     const acknowledgeCutoffNotice = vi.fn().mockRejectedValue(new EmployeeApiError('conflict', 409));
     setSession({ cutoffNotice, acknowledgeCutoffNotice });
     render(<PhoneCutoffNoticeBlock available />);
@@ -52,7 +64,7 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
 
   it('clears the notice at once when the link changes or the phone clock turns off', async () => {
     const cutoffNotice = vi.fn()
-      .mockResolvedValueOnce(notice())
+      .mockResolvedValueOnce(state())
       .mockReturnValueOnce(new Promise(() => undefined));
     const api = { cutoffNotice, acknowledgeCutoffNotice: vi.fn() };
     setSession(api);
@@ -65,7 +77,7 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
     expect(screen.queryByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeNull();
     expect(cutoffNotice).toHaveBeenLastCalledWith('link-2', expect.any(AbortSignal));
 
-    setSession({ cutoffNotice: vi.fn().mockResolvedValue(notice()), acknowledgeCutoffNotice: vi.fn() });
+    setSession({ cutoffNotice: vi.fn().mockResolvedValue(state()), acknowledgeCutoffNotice: vi.fn() });
     rerender(<PhoneCutoffNoticeBlock available />);
     await settle();
     expect(screen.getByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeTruthy();
@@ -75,7 +87,7 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
   });
 
   it('skips fetching and clears any notice when cutoff controls are off', async () => {
-    const cutoffNotice = vi.fn().mockResolvedValue(notice());
+    const cutoffNotice = vi.fn().mockResolvedValue(state());
     const api = { cutoffNotice, acknowledgeCutoffNotice: vi.fn() };
     setSession(api);
     const { rerender } = render(<PhoneCutoffNoticeBlock available={false} />);
@@ -95,23 +107,23 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
   });
 
   it('ignores a late answer for a link that is no longer showing', async () => {
-    let resolveFirst: (value: PhoneCutoffNotice) => void = () => undefined;
+    let resolveFirst: (value: PhoneCutoffState) => void = () => undefined;
     const cutoffNotice = vi.fn()
-      .mockReturnValueOnce(new Promise<PhoneCutoffNotice>((resolve) => { resolveFirst = resolve; }))
-      .mockResolvedValueOnce(null);
+      .mockReturnValueOnce(new Promise<PhoneCutoffState>((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(state(null));
     const api = { cutoffNotice, acknowledgeCutoffNotice: vi.fn() };
     setSession(api);
     const { rerender } = render(<PhoneCutoffNoticeBlock available />);
     setSession(api, { linkId: 'link-2' });
     rerender(<PhoneCutoffNoticeBlock available />);
     await settle();
-    await act(async () => { resolveFirst(notice()); await Promise.resolve(); });
+    await act(async () => { resolveFirst(state()); await Promise.resolve(); });
     expect(screen.queryByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeNull();
   });
 
   it('reassures workers they can still punch after the cutoff passes and marks acknowledgment clearly', async () => {
     const passed = notice({ stage: 'locked' });
-    const cutoffNotice = vi.fn().mockResolvedValue(passed);
+    const cutoffNotice = vi.fn().mockResolvedValue({ notice: passed, waitingForApproval: null });
     const acknowledgeCutoffNotice = vi.fn().mockResolvedValue({ ...passed, acknowledged: true });
     setSession({ cutoffNotice, acknowledgeCutoffNotice });
     render(<PhoneCutoffNoticeBlock available />);
@@ -122,5 +134,83 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
     await settle();
     expect(screen.getByText('Marked as read.')).toBeTruthy();
+  });
+
+  it('says how many of their shifts wait for approval, with a notice or on its own', async () => {
+    const cutoffNotice = vi.fn().mockResolvedValue(state({}, waiting()));
+    const acknowledgeCutoffNotice = vi.fn().mockResolvedValue(notice({ acknowledged: true }));
+    setSession({ cutoffNotice, acknowledgeCutoffNotice });
+    const view = render(<PhoneCutoffNoticeBlock available />);
+    await settle();
+    expect(screen.getByText('2 shifts waiting for approval.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    await settle();
+    expect(screen.getByText('Marked as read.')).toBeTruthy();
+    expect(screen.getByText('2 shifts waiting for approval.')).toBeTruthy();
+    view.unmount();
+
+    setSession({ cutoffNotice: vi.fn().mockResolvedValue(state(null, waiting({ count: 1 }))), acknowledgeCutoffNotice });
+    render(<PhoneCutoffNoticeBlock available />);
+    await settle();
+    expect(screen.getByText('1 shift waiting for approval.')).toBeTruthy();
+    expect(screen.getByText('Your manager reviews your time for Dec 1–15. Time cutoff is Thu, Dec 17, 5:00 PM.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Got it' })).toBeNull();
+  });
+
+  it('shows nothing when no shift waits, and recounts in place after a clock-out', async () => {
+    const cutoffNotice = vi.fn()
+      .mockResolvedValueOnce(state(null, waiting({ count: 0 })))
+      .mockResolvedValueOnce(state(null, waiting({ count: 1, cutoffPassed: true })));
+    setSession({ cutoffNotice, acknowledgeCutoffNotice: vi.fn() });
+    const { container, rerender } = render(<PhoneCutoffNoticeBlock available refreshKey="clocked_in" />);
+    await settle();
+    expect(container.firstChild).toBeNull();
+    rerender(<PhoneCutoffNoticeBlock available refreshKey="clocked_out" />);
+    await settle();
+    expect(screen.getByText('1 shift waiting for approval.')).toBeTruthy();
+    expect(screen.getByText('Time cutoff for Dec 1–15 has passed. Your manager can still review them.')).toBeTruthy();
+    expect(cutoffNotice).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a newer count when a slow acknowledgement finishes after a recount', async () => {
+    let finish: (value: PhoneCutoffNotice) => void = () => undefined;
+    const cutoffNotice = vi.fn()
+      .mockResolvedValueOnce(state({}, waiting({ count: 0 })))
+      .mockResolvedValueOnce(state({}, waiting({ count: 1 })));
+    setSession({ cutoffNotice, acknowledgeCutoffNotice: vi.fn(() => new Promise<PhoneCutoffNotice>((resolve) => { finish = resolve; })) });
+    const { rerender } = render(<PhoneCutoffNoticeBlock available refreshKey="a" />);
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    rerender(<PhoneCutoffNoticeBlock available refreshKey="b" />);
+    await settle();
+    expect(screen.getByText('1 shift waiting for approval.')).toBeTruthy();
+    await act(async () => { finish(notice({ acknowledged: true })); await Promise.resolve(); });
+    expect(screen.getByText('Marked as read.')).toBeTruthy();
+    expect(screen.getByText('1 shift waiting for approval.')).toBeTruthy();
+  });
+
+  it('does not mark a newer notice as read when an older acknowledgement finishes', async () => {
+    let finish: (value: PhoneCutoffNotice) => void = () => undefined;
+    const cutoffNotice = vi.fn().mockResolvedValueOnce(state()).mockResolvedValueOnce(state({ noticeId: '143.1.1797577200' }));
+    setSession({ cutoffNotice, acknowledgeCutoffNotice: vi.fn(() => new Promise<PhoneCutoffNotice>((resolve) => { finish = resolve; })) });
+    const { rerender } = render(<PhoneCutoffNoticeBlock available refreshKey="a" />);
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    rerender(<PhoneCutoffNoticeBlock available refreshKey="b" />);
+    await settle();
+    await act(async () => { finish(notice({ acknowledged: true })); await Promise.resolve(); });
+    expect(screen.queryByText('Marked as read.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Got it' })).toBeTruthy();
+  });
+
+  it.each([
+    ['2026-11-16', '2026-11-30', 'Nov 16–30'],
+    ['2026-12-01', '2026-12-07', 'Dec 1–7'],
+  ])('says which pay period the waiting shifts are in when it is not the one in the notice (%s to %s)', async (startDate, endDate, label) => {
+    const earlier = waiting({ count: 1, cutoffPassed: true, period: { startDate, endDate } });
+    setSession({ cutoffNotice: vi.fn().mockResolvedValue(state({}, earlier)), acknowledgeCutoffNotice: vi.fn() });
+    render(<PhoneCutoffNoticeBlock available />);
+    await settle();
+    expect(screen.getByText(`Time cutoff for ${label} has passed. Your manager can still review them.`)).toBeTruthy();
   });
 });

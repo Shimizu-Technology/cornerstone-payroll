@@ -4,8 +4,8 @@
 # at one stage (p3.06, #879). The notice is the pay period, notice version and
 # cutoff time together, so a moved cutoff or a later stage needs a new one.
 class TimekeepingCutoffAcknowledgement < ApplicationRecord
-  STAGES = %w[24h 4h locked].freeze
-  STAFF_SURFACES = %w[staff supervisor].freeze
+  STAGES = %w[48h 24h 4h locked].freeze
+  STAFF_SURFACES = %w[staff supervisor client].freeze
   WORKER_SURFACES = %w[kiosk phone].freeze
 
   belongs_to :company

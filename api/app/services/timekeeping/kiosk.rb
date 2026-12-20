@@ -3247,6 +3247,8 @@ module Timekeeping
     def attach_cutoff_notice!(payload, company, employee)
       notice = Timekeeping::Cutoff.worker_notice(company: company, employee: employee)
       payload["cutoff_notice"] = notice if notice
+      waiting = Timekeeping::Cutoff.worker_waiting_for_approval(company: company, employee: employee)
+      payload["waiting_for_approval"] = waiting if waiting
     rescue StandardError => error
       Rails.logger.error("[Kiosk] cutoff notice unavailable company=#{company.id} error=#{error.class}")
     end

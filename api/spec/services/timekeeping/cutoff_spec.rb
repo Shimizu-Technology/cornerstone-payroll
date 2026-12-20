@@ -3,8 +3,8 @@
 require "rails_helper"
 
 # p3.06 (#879): native cutoff controls, cross-device notice acknowledgments
-# and approver reminders, all dark unless a demo company turns on
-# timekeeping.cutoff_controls.
+# and approver reminders, all dark unless the phone clock is on and the time
+# cutoff mode is not off.
 RSpec.describe "Timekeeping cutoff", type: :model do
   include ActiveSupport::Testing::TimeHelpers
 
@@ -54,6 +54,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: nil)
       CompanyAssignment.create!(user: supervisor, company: company, granted_by: org_admin)
     end
+    set_time_cutoff_mode!(company, "remind")
     pay_period
   end
 
@@ -99,6 +100,27 @@ RSpec.describe "Timekeeping cutoff", type: :model do
     end
   end
 
+  # Moves a shift to another work date the way a reviewer's correction does.
+  # overnight: from 10 PM on `to` until 6 AM the next day.
+  def move_shift!(shift, group, to:, revision: 1, overnight: false)
+    scoped do
+      in_at = guam.local(to.year, to.month, to.day, overnight ? 22 : 9).utc
+      out_date = overnight ? to + 1 : to
+      previous = TimekeepingShiftCorrection.where(shift: shift).order(:revision_number).last
+      TimekeepingShiftCorrection.create!(
+        company: company, clock_subject: shift.clock_subject, employee: shift.clock_subject.employee, shift: shift,
+        module_switch: phone_activation, review_group: group, actor_user: supervisor, revision_number: revision,
+        supersedes_correction: previous,
+        corrected_clocked_in_at: in_at, corrected_clocked_out_at: in_at + 8.hours,
+        corrected_clock_in_work_date: to, corrected_clock_out_work_date: out_date,
+        corrected_workweek_started_on: to.beginning_of_week(:sunday), timezone: "Pacific/Guam",
+        corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 28_800,
+        reason: "Worked a different day", action_key: "cutoff-move-#{shift.id}-#{revision}", request_fingerprint: SecureRandom.hex(32),
+        recorded_at: Time.current
+      )
+    end
+  end
+
   # Approves the way a reviewer does: the decision records the evidence it covered.
   def approve!(shift, group)
     scoped do
@@ -114,7 +136,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
   end
 
   describe "dark gate" do
-    it "stays off for live companies, new companies and demo companies without the switch" do
+    it "stays off for live companies, new companies and demo companies without a cutoff mode" do
       expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
       expect(Timekeeping::Cutoff.enabled?(live_company)).to be(false)
       # Real companies opt in per company; without both switches they stay off.
@@ -135,13 +157,31 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       end
     end
 
-    it "sends no reminder and shows no notice once the switch is off" do
-      group = review_group_with(supervisor)
-      completed_shift!(employee, group)
+    it "follows the cutoff mode, not the cutoff_controls switch, which keeps its own gate" do
       scoped do
         switch = CompanyModuleSwitch.open.find_by(company_id: company.id, key: Timekeeping::Cutoff::SWITCH_KEY)
         ModuleSwitch.turn_off!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: switch.id, reason: "Pause")
       end
+      expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
+      expect(Timekeeping::Cutoff.controls_enabled?(company)).to be(false)
+      expect { scoped { Timekeeping::Cutoff.with_enabled_company(company) { |locked| locked } } }.not_to raise_error
+      expect { scoped { Timekeeping::Cutoff.with_controls_enabled_company(company) { |locked| locked } } }.to raise_error(ModuleSwitch::Off)
+      expect(Timekeeping::CutoffApprovalReminders.company_ids).to eq([ company.id ])
+
+      set_time_cutoff_mode!(company, "lock")
+      expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
+      expect(Timekeeping::CutoffApprovalReminders.company_ids).to eq([ company.id ])
+
+      set_time_cutoff_mode!(company, "off")
+      expect(Timekeeping::Cutoff.enabled?(company)).to be(false)
+      expect(Timekeeping::CutoffApprovalReminders.company_ids).to eq([])
+      expect { scoped { Timekeeping::Cutoff.with_enabled_company(company) { |locked| locked } } }.to raise_error(ModuleSwitch::Off)
+    end
+
+    it "sends no reminder and shows no notice once the mode is off" do
+      group = review_group_with(supervisor)
+      completed_shift!(employee, group)
+      set_time_cutoff_mode!(company, "off")
       allow(Resend::Emails).to receive(:send)
 
       expect(Timekeeping::CutoffApprovalReminders.call_due).to eq([])
@@ -152,7 +192,8 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(TimekeepingCutoffReminderDelivery.count).to eq(0)
     end
 
-    it "never reads a live company whose phone clock is off, even if a cutoff row were written for it directly" do
+    it "never reads a live company whose phone clock is off, whatever its cutoff mode and switch rows say" do
+      set_time_cutoff_mode!(live_company, "remind")
       TenantScope.with_company(live_company.id) do
         CompanyModuleSwitch.create!(company: live_company, key: Timekeeping::Cutoff::SWITCH_KEY, turned_on_at: Time.current,
           turned_on_by: org_admin)
@@ -305,8 +346,10 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
     def worker_notice(worker = employee) = scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: worker) }
 
-    it "shows no notice until the last day, then 24h, 4h and locked stages" do
+    it "shows no notice until two days out, then 48h, 24h, 4h and locked stages" do
       expect(worker_notice).to be_nil
+      travel_to(guam.local(2026, 12, 15, 17, 0)) { expect(worker_notice).to include(stage: "48h", acknowledged: false) }
+      travel_to(guam.local(2026, 12, 16, 16, 59)) { expect(worker_notice).to include(stage: "48h") }
       travel_to(kiosk_time) { expect(worker_notice).to include(stage: "24h", acknowledged: false) }
       travel_to(guam.local(2026, 12, 17, 14, 0)) { expect(worker_notice).to include(stage: "4h") }
       travel_to(guam.local(2026, 12, 17, 18, 0)) { expect(worker_notice).to include(stage: "locked") }
@@ -358,12 +401,227 @@ RSpec.describe "Timekeeping cutoff", type: :model do
     it "refuses an acknowledgment while the feature is off" do
       travel_to(kiosk_time) do
         notice = worker_notice
-        scoped do
-          switch = CompanyModuleSwitch.open.find_by(company_id: company.id, key: Timekeeping::Cutoff::SWITCH_KEY)
-          ModuleSwitch.turn_off!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: switch.id, reason: "Pause")
-        end
+        set_time_cutoff_mode!(company, "off")
         expect { ack!(notice, surface: "kiosk", worker: employee) }.to raise_error(ModuleSwitch::Off)
       end
+    end
+  end
+
+  describe "a worker's own shifts waiting for approval" do
+    def waiting(worker = employee) = scoped { Timekeeping::Cutoff.worker_waiting_for_approval(company: company, employee: worker) }
+
+    it "counts only their own finished shifts in the period, at any time before or after the notice starts" do
+      group = review_group_with(supervisor)
+      approved = completed_shift!(employee, group)
+      completed_shift!(employee, group, work_date: Date.new(2026, 12, 11))
+      completed_shift!(employee, group, work_date: Date.new(2026, 11, 30))
+      completed_shift!(other_employee, group)
+
+      expect(scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: employee) }).to be_nil
+      expect(waiting).to eq(count: 2, cutoff_at: "2026-12-17T17:00:00+10:00", cutoff_passed: false, time_zone: "Pacific/Guam",
+        period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+      expect(waiting(other_employee)).to include(count: 1)
+
+      approve!(approved, group)
+      expect(waiting).to include(count: 1)
+      travel_to(guam.local(2026, 12, 17, 18, 0)) { expect(waiting).to include(count: 1, cutoff_passed: true) }
+
+      set_time_cutoff_mode!(company, "off")
+      expect(waiting).to be_nil
+    end
+
+    it "keeps counting an open period after its notice ends, and stops once it is committed" do
+      completed_shift!(employee, review_group_with(supervisor))
+      [ guam.local(2026, 12, 20, 18), guam.local(2026, 12, 28, 9), guam.local(2027, 1, 20, 9) ].each do |time|
+        travel_to(time) do
+          expect(active).to be_nil
+          expect(scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: employee) }).to be_nil
+          expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+          expect(waiting(other_employee)).to include(count: 0)
+        end
+      end
+      scoped { pay_period.update_columns(status: "committed") }
+      travel_to(guam.local(2026, 12, 20, 18)) { expect(waiting).to be_nil }
+    end
+
+    it "never counts archived payroll history or committed runs, and is nil when nothing else is open" do
+      group = review_group_with(supervisor)
+      completed_shift!(employee, group, work_date: Date.new(2026, 11, 20))
+      completed_shift!(employee, group)
+      archived = scoped { create(:pay_period, company: company, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30), pay_date: Date.new(2026, 12, 5)) }
+      travel_to(guam.local(2026, 12, 6, 9)) { expect(waiting).to include(period: include(start_date: "2026-11-16")) }
+
+      scoped do
+        batch = create(:historical_import_batch, company: company)
+        archived.update_columns(status: "retired_history", retired_to_historical_import_batch_id: batch.id)
+      end
+      travel_to(guam.local(2026, 12, 16, 9)) { expect(waiting).to include(count: 1, period: include(start_date: "2026-12-01")) }
+
+      scoped { pay_period.update_columns(status: "committed") }
+      # Shortly after payday and long after: neither selector brings a closed run back.
+      [ guam.local(2026, 12, 6, 9), guam.local(2026, 12, 16, 9), guam.local(2027, 1, 20, 9) ].each do |time|
+        travel_to(time) do
+          expect(waiting).to be_nil
+          expect(active).to be_nil
+          expect(scoped { Timekeeping::Cutoff.open_periods(company) }).to all(be_empty)
+        end
+      end
+    end
+
+    it "finds an old overdue period behind more than six newer ones with nothing waiting" do
+      group = review_group_with(supervisor)
+      completed_shift!(employee, group)
+      scoped do
+        8.times do |index|
+          start = Date.new(2026, 12, 16) + (index * 7)
+          create(:pay_period, company: company, start_date: start, end_date: start + 6, pay_date: start + 11)
+        end
+      end
+      approve!(completed_shift!(employee, group, work_date: Date.new(2026, 12, 18)), group)
+      travel_to(guam.local(2027, 3, 15, 9)) do
+        expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+        expect(waiting(other_employee)).to include(count: 0)
+      end
+    end
+
+    it "reads the pay schedules of open periods in one query" do
+      scoped do
+        schedule = CompanyPaySchedule.find_by!(company_id: company.id)
+        create(:pay_period, company: company, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
+        PayPeriod.where(company_id: company.id).update_all(company_pay_schedule_id: schedule.id)
+      end
+      queries = 0
+      count = ->(*, payload) { queries += 1 if payload[:sql].match?(/FROM "company_pay_schedules"/) }
+      ActiveSupport::Notifications.subscribed(count, "sql.active_record") { expect(waiting).to include(count: 0) }
+      expect(queries).to eq(1)
+    end
+
+    it "counts the first open period with shifts waiting, so an approved one never hides a later one" do
+      group = review_group_with(supervisor)
+      first = completed_shift!(employee, group)
+      scoped { create(:pay_period, company: company, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5)) }
+      completed_shift!(employee, group, work_date: Date.new(2026, 12, 18))
+      travel_to(guam.local(2026, 12, 21, 9)) do
+        expect(waiting).to include(count: 1, period: include(start_date: "2026-12-01"))
+        approve!(first, group)
+        expect(waiting).to include(count: 1, cutoff_passed: false, period: include(start_date: "2026-12-16"))
+      end
+    end
+    it "is nil for a worker from another company, without reading their shifts" do
+      foreign = TenantScope.as_system(reason: "Fixture") { create(:employee, company: live_company, department: nil) }
+      completed_shift!(employee, review_group_with(supervisor))
+      shift_reads = 0
+      count = ->(*, payload) { shift_reads += 1 if payload[:sql].match?(/FROM "timekeeping_(shifts|clock_subjects)"/) }
+      ActiveSupport::Notifications.subscribed(count, "sql.active_record") do
+        expect(waiting(foreign)).to be_nil
+        travel_to(guam.local(2026, 12, 16, 9)) { expect(scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: foreign) }).to be_nil }
+      end
+      expect(shift_reads).to eq(0)
+      travel_to(guam.local(2026, 12, 16, 9)) { expect(scoped { Timekeeping::Cutoff.worker_notice(company: company, employee: employee) }).to be_present }
+    end
+
+    it "counts a shift a correction moved into an overdue period, however long ago it was clocked" do
+      group = review_group_with(supervisor)
+      scoped { create(:pay_period, company: company, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30), pay_date: Date.new(2026, 12, 5)) }
+      moved = completed_shift!(employee, group, work_date: Date.new(2026, 9, 1))
+      expect(waiting).to include(count: 0, period: include(start_date: "2026-12-01"))
+
+      move_shift!(moved, group, to: Date.new(2026, 11, 20))
+      expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-11-16", end_date: "2026-11-30" })
+
+      move_shift!(moved, group, to: Date.new(2026, 12, 3), revision: 2)
+      expect(waiting).to include(count: 1, cutoff_passed: false, period: { start_date: "2026-12-01", end_date: "2026-12-15" })
+    end
+
+    it "counts an overnight shift a correction moved to start the night before a period that begins on Sunday" do
+      group = review_group_with(supervisor)
+      sunday = Date.new(2026, 11, 15)
+      expect(sunday).to be_sunday
+      scoped { create(:pay_period, company: company, start_date: sunday, end_date: Date.new(2026, 11, 28), pay_date: Date.new(2026, 12, 3)) }
+      moved = completed_shift!(employee, group, work_date: Date.new(2026, 9, 1))
+      move_shift!(moved, group, to: sunday - 1, overnight: true)
+      # Its workweek starts a full week before the period does.
+      expect(scoped { moved.corrections.last.corrected_workweek_started_on }).to eq(sunday - 7)
+
+      expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-11-15", end_date: "2026-11-28" })
+    end
+
+    it "stops counting a shift a correction moved out of every open period, from the first revision or a later one" do
+      group = review_group_with(supervisor)
+      out_now = completed_shift!(employee, group)
+      later = completed_shift!(employee, group, work_date: Date.new(2026, 12, 11))
+      expect(waiting).to include(count: 2, period: include(start_date: "2026-12-01"))
+
+      move_shift!(out_now, group, to: Date.new(2026, 9, 1))
+      expect(waiting).to include(count: 1)
+
+      move_shift!(later, group, to: Date.new(2026, 12, 12))
+      expect(waiting).to include(count: 1)
+      move_shift!(later, group, to: Date.new(2026, 9, 2), revision: 2)
+      expect(waiting).to include(count: 0, period: include(start_date: "2026-12-01"))
+    end
+
+    it "reads only shifts near open periods, past an old draft and a long committed gap" do
+      group = review_group_with(supervisor)
+      scoped do
+        create(:pay_period, company: company, start_date: Date.new(2025, 6, 1), end_date: Date.new(2025, 6, 14), pay_date: Date.new(2025, 6, 19))
+        create(:pay_period, company: company, start_date: Date.new(2026, 1, 4), end_date: Date.new(2026, 1, 17), pay_date: Date.new(2026, 1, 22))
+        12.times do |index|
+          start = Date.new(2026, 2, 1) + (index * 21)
+          create(:pay_period, company: company, start_date: start, end_date: start + 13, pay_date: start + 18).update_columns(status: "committed")
+        end
+      end
+      completed_shift!(employee, group, work_date: Date.new(2025, 6, 10))
+      completed_shift!(employee, group, work_date: Date.new(2026, 1, 10))
+      24.times { |index| completed_shift!(employee, group, work_date: Date.new(2026, 2, 3) + (index * 12)) }
+
+      rows = 0
+      count = ->(*, payload) { rows += payload[:record_count] if payload[:class_name] == "TimekeepingShift" }
+      ActiveSupport::Notifications.subscribed(count, "instantiation.active_record") do
+        # The draft from June 2025 is past the lookback; shift review still lists its shift as waiting.
+        expect(waiting).to include(count: 1, cutoff_passed: true, period: { start_date: "2026-01-04", end_date: "2026-01-17" })
+      end
+      # Only the January shift: never the 24 in committed periods or the one before the lookback.
+      expect(rows).to eq(1)
+    end
+
+    it "reads the same number of queries however many closed runs and worked overdue periods there are" do
+      group = review_group_with(supervisor)
+      scoped { pay_period.update_columns(status: "committed") }
+      add_runs = lambda do |weeks, status|
+        scoped do
+          weeks.each do |week|
+            start = Date.new(2027, 1, 3) + (week * 7)
+            period = create(:pay_period, company: company, start_date: start, end_date: start + 6, pay_date: start + 11)
+            if status == "committed"
+              period.update_columns(status: "committed")
+            else
+              completed_shift!(employee, group, work_date: start + 2)
+            end
+          end
+        end
+      end
+      reads = lambda do
+        queries = 0
+        count = ->(*, payload) { queries += 1 unless payload[:name] == "SCHEMA" || payload[:sql].match?(/\A\s*(BEGIN|COMMIT|SAVEPOINT|RELEASE|ROLLBACK|SET|RESET|SELECT set_config)/i) }
+        result = nil
+        travel_to(guam.local(2027, 9, 1, 9)) do
+          ActiveSupport::Notifications.subscribed(count, "sql.active_record") { result = waiting }
+        end
+        [ result, queries ]
+      end
+
+      expect(reads.call.first).to be_nil
+      add_runs.call(0..1, "committed")
+      add_runs.call(2..3, "open")
+      small, small_queries = reads.call
+      expect(small).to include(count: 1, cutoff_passed: true, period: include(start_date: "2027-01-24"))
+
+      add_runs.call(4..19, "committed")
+      add_runs.call(20..24, "open")
+      large, large_queries = reads.call
+      expect(large).to include(count: 1, cutoff_passed: true, period: include(start_date: "2027-06-20"))
+      expect(large_queries).to eq(small_queries)
     end
   end
 
@@ -392,7 +650,9 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(sent.size).to eq(1)
       expect(sent.first[:to]).to eq([ supervisor.email ])
       expect(sent.first[:subject]).to include("Cutoff Demo Kitchen", "Thursday, Dec 17 at 5:00 PM", "1 shift")
-      expect(sent.first[:html]).to include("/supervisor", "before the time cutoff on")
+      expect(sent.first[:html]).to include("before the time cutoff on")
+      # /supervisor opens on Today; the email goes straight to the shifts waiting.
+      expect(sent.first[:html]).to include(%(href="https://payroll.example.test/supervisor/shifts?status=pending"))
       expect(sent.first[:html]).not_to include("locks")
       expect(sent.first.to_s).not_to match(/\$|rate|wage|gross|hours/i)
       expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) })
@@ -409,6 +669,38 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
       travel_to(guam.local(2026, 12, 17, 9, 0)) { run! }
       expect(sent.size).to eq(2)
+    end
+
+    it "reminds once more four hours before, whatever the hour, and never two kinds at once" do
+      # Moved to 11 AM on Dec 16: four hours before is 7 AM, earlier than the daily send hour.
+      control!("change", at: guam.local(2026, 12, 16, 11, 0))
+      travel_to(guam.local(2026, 12, 16, 6, 59)) { run! }
+      expect(sent).to be_empty
+      travel_to(guam.local(2026, 12, 16, 7, 0)) { 2.times { run! } }
+      travel_to(guam.local(2026, 12, 16, 10, 30)) { run! }
+      expect(sent.size).to eq(1)
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(reminder_kind: "four_hour", days_before: 0, status: "sent")
+      travel_to(guam.local(2026, 12, 16, 11, 0)) { run! }
+      expect(sent.size).to eq(1)
+    end
+
+    it "sends only the four-hour reminder when the day-before one is due in the same window" do
+      control!("change", at: guam.local(2026, 12, 16, 1, 0))
+      travel_to(guam.local(2026, 12, 15, 22, 0)) { run! }
+      expect(scoped { TimekeepingCutoffReminderDelivery.pluck(:reminder_kind, :days_before) }).to eq([ [ "four_hour", 0 ] ])
+    end
+
+    it "skips a day reminder still unsent when the four-hour one takes over, and sends one email" do
+      control!("change", at: guam.local(2026, 12, 16, 1, 0))
+      allow(StagingMailTransport).to receive(:available?).and_return(false)
+      # Still retried while the four-hour window is ahead.
+      travel_to(guam.local(2026, 12, 15, 20, 30)) { 2.times { run! } }
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(reminder_kind: "day", status: "pending")
+
+      allow(StagingMailTransport).to receive(:available?).and_call_original
+      travel_to(guam.local(2026, 12, 15, 21, 0)) { 2.times { run! } }
+      expect(scoped { TimekeepingCutoffReminderDelivery.order(:id).pluck(:reminder_kind, :status) }).to eq([ %w[day skipped], %w[four_hour sent] ])
+      expect(sent.size).to eq(1)
     end
 
     it "holds the once-only rule in the database too" do
@@ -680,6 +972,15 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       travel_to(Time.current + TimekeepingCutoffReminderDelivery::LEASE + 1.minute) { run! }
       expect(scoped { delivery.reload }).to have_attributes(status: "sent", attempts: 2)
       expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) }).twice
+    end
+
+    it "links a staff approver to the company's shift review" do
+      staff_group = review_group_with(org_admin)
+      completed_shift!(other_employee, staff_group)
+      run!
+      to_staff = sent.find { |payload| payload[:to] == [ org_admin.email ] }
+      expect(to_staff[:html]).to include(%(href="https://payroll.example.test/companies/#{company.id}/timekeeping-review"))
+      expect(to_staff[:html]).not_to include("/supervisor")
     end
 
     it "never asks an approver to approve their own shifts" do

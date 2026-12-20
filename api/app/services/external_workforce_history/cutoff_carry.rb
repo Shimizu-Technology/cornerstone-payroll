@@ -88,9 +88,9 @@ module ExternalWorkforceHistory
 
     def perform(execute:)
       raise Error.new("module_switched_off", "Cutoff controls are switched off for this company.", status: :not_found) unless
-        Timekeeping::Cutoff.enabled?(@company)
+        Timekeeping::Cutoff.controls_enabled?(@company)
 
-      Timekeeping::Cutoff.with_enabled_company(@company) do |locked_company|
+      Timekeeping::Cutoff.with_controls_enabled_company(@company) do |locked_company|
         @company = locked_company
         @actor = @authorize.call(locked_company)
         ActiveRecord::Base.connection.execute(

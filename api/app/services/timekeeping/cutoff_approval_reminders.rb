@@ -5,10 +5,12 @@ require "cgi"
 module Timekeeping
   # Emails each configured approver (an active review-group reviewer who can
   # still review the company) two days and one day before the effective
-  # cutoff, local calendar days, from SEND_FROM_HOUR, while shifts in their
-  # groups still need approval (p3.06, #879).
+  # cutoff, local calendar days, from SEND_FROM_HOUR, and once more in the last
+  # four hours whatever the time of day (W-D), while shifts in their groups
+  # still need approval (p3.06, #879).
   #
-  # Exactly once per (pay period, cutoff time, days before, recipient): the
+  # Exactly once per (pay period, cutoff time, days before, recipient), where
+  # the four-hour reminder has days before 0: the
   # claim is an INSERT ... ON CONFLICT DO NOTHING against a unique index, so a
   # retried or overlapping job claims nothing new. Delivery then leases each
   # claimed row in a short transaction (FOR UPDATE SKIP LOCKED), calls the
@@ -17,30 +19,32 @@ module Timekeeping
   # so a send that succeeded before its status was saved is deduplicated by the
   # provider on retry, and an email that changed between attempts never reuses
   # a key it was not sent under. A moved cutoff is a new cutoff time and gets its own reminders; a
-  # row for the old time is skipped, never sent. An approver is never asked to
+  # row for the old time is skipped, never sent. A day reminder still unsent
+  # when the last four hours begin is skipped too: the four-hour reminder
+  # replaces it, so one run never sends both. An approver is never asked to
   # approve their own shifts.
   #
-  # Only companies where Cutoff.enabled? holds are ever read: demos, and real
-  # companies that turned on the cutoff switch. Every send goes through
+  # Only companies where Cutoff.enabled? holds are ever read: phone clock on and
+  # a time cutoff mode other than off. Every send goes through
   # DemoOutbound, so a demo's mail reaches only allow-listed addresses.
   # The email carries the period, the deadline and a shift count: no pay
   # rates, wages, hours or worker names.
   class CutoffApprovalReminders
     DAYS_BEFORE = [ 2, 1 ].freeze
     SEND_FROM_HOUR = 8
+    LAST_CALL = 4.hours
     # The status one run reports when periods differ, most progress first.
     STATUS_ORDER = %w[claimed no_recipients nothing_pending not_due].freeze
     IDEMPOTENCY_PREFIX = "tk-cutoff-reminder-v1-"
 
-    # Cutoff.enabled? for every company with an open cutoff row, in a fixed
+    # Cutoff.enabled? for every company with a cutoff mode on, in a fixed
     # number of queries rather than two per company.
     def self.company_ids
       TenantScope.as_system(reason: "Discover companies with timekeeping cutoff reminders on") do
         companies = Company.includes(:organization)
-          .where(id: CompanyModuleSwitch.open.where(key: Cutoff::SWITCH_KEY).select(:company_id)).to_a
+          .where(id: TimekeepingPolicySetting.where.not(time_cutoff_mode: CutoffMode::OFF).select(:company_id)).to_a
           .select { |company| Cutoff.usable_company?(company) }
-        open_ids = ModuleSwitch.enabled_company_ids(companies, Cutoff::PARENT_KEY).to_set &
-          ModuleSwitch.enabled_company_ids(companies, Cutoff::SWITCH_KEY).to_set
+        open_ids = ModuleSwitch.enabled_company_ids(companies, Cutoff::PARENT_KEY).to_set
         companies.map(&:id).select { |id| open_ids.include?(id) }
       end
     end
@@ -87,8 +91,8 @@ module Timekeeping
     end
 
     def claim_period!(company, resolved)
-      days = days_before(resolved)
-      return { status: "not_due", count: 0 } unless due?(resolved, days)
+      kind, days = due_reminder(resolved)
+      return { status: "not_due", count: 0 } unless kind
 
       shifts = CutoffPendingApprovals.pending_shifts(resolved.pay_period, now: @now)
       return { status: "nothing_pending", count: 0 } if shifts.empty?
@@ -96,7 +100,7 @@ module Timekeeping
       rows = recipient_counts(company, shifts).map do |user_id, count|
         {
           company_id: company.id, pay_period_id: resolved.pay_period.id, recipient_user_id: user_id,
-          cutoff_at: resolved.cutoff_at, days_before: days, notice_version: resolved.notice_version,
+          cutoff_at: resolved.cutoff_at, reminder_kind: kind, days_before: days, notice_version: resolved.notice_version,
           pending_shift_count: count, status: "pending", attempts: 0, created_at: @now, updated_at: @now
         }
       end
@@ -119,8 +123,16 @@ module Timekeeping
       (resolved.cutoff_at.in_time_zone(zone).to_date - @now.in_time_zone(zone).to_date).to_i
     end
 
-    def due?(resolved, days)
-      DAYS_BEFORE.include?(days) && resolved.cutoff_at > @now && @now.in_time_zone(resolved.time_zone).hour >= SEND_FROM_HOUR
+    # The one reminder due now as [kind, days before], or nil. In the last four
+    # hours only the last call is due, so nobody gets two emails at once.
+    def due_reminder(resolved)
+      return unless resolved.cutoff_at > @now
+      return [ TimekeepingCutoffReminderDelivery::FOUR_HOUR, 0 ] if resolved.cutoff_at - @now <= LAST_CALL
+
+      days = days_before(resolved)
+      return unless DAYS_BEFORE.include?(days) && @now.in_time_zone(resolved.time_zone).hour >= SEND_FROM_HOUR
+
+      [ TimekeepingCutoffReminderDelivery::DAY, days ]
     end
 
     # { user_id => pending shifts across that approver's groups, never their own }
@@ -198,7 +210,7 @@ module Timekeeping
     # Returns the leased delivery, the delivery marked "skipped" when it should
     # never be sent, or nil to leave it for a later run. A reminder is skipped
     # for good only when it can never be right: its cutoff was moved or has
-    # passed, its recipient can no longer review, they are no longer a reviewer
+    # passed, the four-hour reminder has replaced it, its recipient can no longer review, they are no longer a reviewer
     # of a group with shifts waiting, or everything in their groups is already
     # approved. Anything that may clear up before the cutoff (the switch
     # momentarily off, no mail transport, no sender address) leaves the row
@@ -218,6 +230,10 @@ module Timekeeping
           next unless delivery && delivery.cutoff_at > @now
           next unless Cutoff.enabled?(locked_company)
 
+          if superseded?(delivery)
+            delivery.update!(status: "skipped")
+            next delivery
+          end
           unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user) && waiting&.count.to_i.positive?
             delivery.update!(status: "skipped")
             next delivery
@@ -232,6 +248,11 @@ module Timekeeping
       end
     rescue ModuleSwitch::Off
       nil
+    end
+
+    # A day reminder in the last four hours, when only the last call is due.
+    def superseded?(delivery)
+      delivery.reminder_kind == TimekeepingCutoffReminderDelivery::DAY && delivery.cutoff_at - @now <= LAST_CALL
     end
 
     # The delivery's own pay period still has this cutoff time. Whatever notice
@@ -314,7 +335,7 @@ module Timekeeping
 
     def review_link(user)
       base = ENV.fetch("FRONTEND_URL") { ENV.fetch("ALLOWED_ORIGINS", "http://localhost:5173").split(",").first.strip }.chomp("/")
-      user.time_supervisor? ? "#{base}/supervisor" : "#{base}/companies/#{@company.id}/timekeeping-review"
+      user.time_supervisor? ? "#{base}/supervisor/shifts?status=pending" : "#{base}/companies/#{@company.id}/timekeeping-review"
     end
 
     def html(delivery, user)

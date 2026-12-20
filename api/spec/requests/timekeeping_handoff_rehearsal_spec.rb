@@ -133,7 +133,7 @@ RSpec.describe "Timekeeping handoff rehearsals API", type: :request do
         ModuleSwitch.turn_on!(real_company, ModuleSwitch::PHONE_CLOCK_KEY, actor: org_admin, expected_id: nil,
           checks: checks, session_claims: claims)
         ModuleSwitch.turn_on!(real_company, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: org_admin, expected_id: nil)
-        expect(Timekeeping::Cutoff.enabled?(real_company)).to be(true)
+        expect(Timekeeping::Cutoff.controls_enabled?(real_company)).to be(true)
       end
 
       headers = staff_headers(org_admin, target: real_company)

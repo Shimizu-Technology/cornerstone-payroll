@@ -175,7 +175,7 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       approve_wording!
       turn_on
 
-      expect(Timekeeping::Cutoff.enabled?(company)).to be(false)
+      expect(Timekeeping::Cutoff.controls_enabled?(company)).to be(false)
       expect(Timekeeping::LeaveRequests.available?(company)).to be(false)
       expect(ExternalWorkforceHistory::Gate.enabled?(company)).to be(false)
       expect(WorkerStatements.available?(company)).to be(false)
@@ -183,7 +183,7 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
 
       cutoff = described_class.turn_on!(company, described_class::CUTOFF_CONTROLS_KEY, actor: actor, expected_id: nil)
       expect(cutoff).to be_persisted
-      expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
+      expect(Timekeeping::Cutoff.controls_enabled?(company)).to be(true)
       expect(Timekeeping::LeaveRequests.available?(company)).to be(true)
       expect(ExternalWorkforceHistory::Gate.enabled?(company)).to be(true)
 
@@ -191,7 +191,7 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       phone = CompanyModuleSwitch.open.find_by!(company: company, key: key)
       described_class.turn_off!(company, key, actor: actor, expected_id: phone.id, reason: "Pause the rollout")
       expect(described_class.on?(company, described_class::CUTOFF_CONTROLS_KEY)).to be(false)
-      expect(Timekeeping::Cutoff.enabled?(company)).to be(false)
+      expect(Timekeeping::Cutoff.controls_enabled?(company)).to be(false)
       expect(Timekeeping::LeaveRequests.available?(company)).to be(false)
     end
 

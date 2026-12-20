@@ -2133,7 +2133,7 @@ export function ClockHomeCard(): ReactElement | null {
   return (
     <Card title="Time clock">
       <ClockActionControls clock={clock} showHistoryLink />
-      <PhoneCutoffNoticeBlock available={cutoffAvailable} />
+      <PhoneCutoffNoticeBlock available={cutoffAvailable} refreshKey={clock.state.status === 'ready' ? clock.state.data : undefined} />
     </Card>
   );
 }
@@ -3684,7 +3684,7 @@ export function ClockScreen(): ReactElement {
     <Page title="Time clock" before={back}>
       <Card title="Current status">
         <ClockActionControls clock={clock} showHistoryLink={false} onRecoverLocation={recoverLocation} onStoppedEarlier={recordEarlierStop} />
-        <PhoneCutoffNoticeBlock available={cutoffAvailable} />
+        <PhoneCutoffNoticeBlock available={cutoffAvailable} refreshKey={clock.state.status === 'ready' ? clock.state.data : undefined} />
       </Card>
 
       {canEdit && (clock.pendingRecord || clock.recordRetryError) && (

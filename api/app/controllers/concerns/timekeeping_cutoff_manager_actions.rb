@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # The active timekeeping cutoff for managers (p3.06, #879), shared by the
-# staff controller and the company-scoped supervisor controller. Dark unless
+# staff, client and company-scoped supervisor controllers. Dark unless
 # Timekeeping::Cutoff.enabled? for the company; acknowledging never touches
 # clocking.
 module TimekeepingCutoffManagerActions
@@ -19,7 +19,7 @@ module TimekeepingCutoffManagerActions
   end
 
   def show
-    render json: Timekeeping::CutoffManagerView.payload(company: current_company, viewer: current_user)
+    render json: cutoff_payload
   end
 
   def acknowledge
@@ -36,14 +36,19 @@ module TimekeepingCutoffManagerActions
 
   private
 
+  def cutoff_payload
+    Timekeeping::CutoffManagerView.payload(company: current_company, viewer: current_user, audience: timekeeping_audience)
+  end
+
   def require_cutoff_enabled!
     render_cutoff_off unless current_company && Timekeeping::Cutoff.enabled?(current_company)
   end
 
   def require_cutoff_viewer!
     return if Timekeeping::ShiftReview.can_review_company?(
-      user: current_user, company: current_company, request_method: request.method, action_name: action_name
-    ) || Timekeeping::LockAuthority.allowed?(user: current_user, company: current_company)
+      user: current_user, company: current_company, request_method: request.method, action_name: action_name,
+      audience: timekeeping_audience
+    ) || Timekeeping::LockAuthority.allowed?(user: current_user, company: current_company, audience: timekeeping_audience)
 
     render json: { code: "cutoff_forbidden", error: "You can't view this company's timekeeping cutoff." }, status: :forbidden
   end

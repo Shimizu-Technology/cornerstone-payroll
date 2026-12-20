@@ -1,4 +1,4 @@
-import type { PhoneCutoffNotice } from './api';
+import type { PhoneCutoffNotice, PhoneWaitingForApproval } from './api';
 
 /** "Thu, Dec 17, 5:00 PM" in the cutoff's own time zone (#879). */
 export function cutoffWhen(iso: string, timeZone: string): string {
@@ -22,4 +22,17 @@ export function cutoffNoticeTitle(notice: PhoneCutoffNotice): string {
   if (notice.stage === 'locked') return `Time cutoff for ${period} has passed.`;
   const when = cutoffWhen(notice.cutoffAt, notice.timeZone);
   return notice.stage === '4h' ? `Time cutoff for ${period} is soon, ${when}.` : `Time cutoff for ${period} is ${when}.`;
+}
+
+/** "2 shifts waiting for approval." */
+export function waitingForApprovalText(waiting: Pick<PhoneWaitingForApproval, 'count'>): string {
+  return `${waiting.count} ${waiting.count === 1 ? 'shift' : 'shifts'} waiting for approval.`;
+}
+
+/** When the count stands alone: what it covers and when the cutoff is. */
+export function waitingForApprovalDetail(waiting: PhoneWaitingForApproval): string {
+  const period = cutoffPeriodLabel(waiting.period.startDate, waiting.period.endDate);
+  return waiting.cutoffPassed
+    ? `Time cutoff for ${period} has passed. Your manager can still review them.`
+    : `Your manager reviews your time for ${period}. Time cutoff is ${cutoffWhen(waiting.cutoffAt, waiting.timeZone)}.`;
 }

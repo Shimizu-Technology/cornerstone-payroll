@@ -97,6 +97,7 @@ RSpec.describe "Timekeeping Phase 3 rollout for real companies", type: :request 
     it "keeps cutoff, leave, worker statements, workforce history and Payroll time pay dark" do
       enable_stubs!(clock_only)
       expect(Timekeeping::RealCompanyRollout.opted_in?(clock_only)).to be(false)
+      expect(Timekeeping::Cutoff.controls_enabled?(clock_only)).to be(false)
       expect(Timekeeping::Cutoff.enabled?(clock_only)).to be(false)
       expect(Timekeeping::LeaveRequests.available?(clock_only)).to be(false)
       expect(WorkerStatements.available?(clock_only)).to be(false)
@@ -129,7 +130,9 @@ RSpec.describe "Timekeeping Phase 3 rollout for real companies", type: :request 
     it "opens cutoff, leave requests, the roles guide and worker statements" do
       enable_stubs!(opted_in)
       expect(Timekeeping::RealCompanyRollout.opted_in?(opted_in)).to be(true)
-      expect(Timekeeping::Cutoff.enabled?(opted_in)).to be(true)
+      expect(Timekeeping::Cutoff.controls_enabled?(opted_in)).to be(true)
+      # Cutoff notices follow the time cutoff mode (W-D), not this switch.
+      expect(Timekeeping::Cutoff.enabled?(opted_in)).to be(false)
       expect(Timekeeping::LeaveRequests.available?(opted_in)).to be(true)
       expect(WorkerStatements.available?(opted_in)).to be(true)
       expect(WorkerStatements.company_usable?(opted_in.organization, opted_in)).to be(true)

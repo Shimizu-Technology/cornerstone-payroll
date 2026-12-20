@@ -2,12 +2,21 @@
 
 class CompanyPayScheduleChangeService
   class ChangeError < StandardError; end
+  # The rule that sets the time cutoff (W-D), while the company uses it: 403s.
+  class CutoffRuleForbidden < ChangeError; end
+  class CutoffRuleUnverified < ChangeError; end
 
   FIRM_DEADLINE_OFFSET_KEYS = %i[client_files_due_days_before_payday client_approval_due_days_before_payday].freeze
   FIRM_OPS_OFF_ERROR = "Turn on Run deadlines & cycle reminders for this company before changing Files due or Approve by."
 
+  TIME_CUTOFF_RULE_FIELDS = %i[time_tracking_cutoff_rule time_tracking_cutoff_days payroll_cutoff_at_minutes].freeze
+  TIME_CUTOFF_RULE_ERROR = "Only organization admins can change the time-tracking lock rule while this company uses the time cutoff. Keep its current rule, days and time, or ask an organization admin."
+  TIME_CUTOFF_RULE_STEP_UP_ERROR = "Confirm it's you on the Pay schedule page before changing the time-tracking lock rule."
+
+  # cutoff_rule_verified: the caller's own sign-in was freshly checked (and is
+  # not an impersonated session). Only a cutoff rule change needs it.
   def self.call!(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:,
-    payday_non_business_day_rule: nil, operating_profile_lock_version: nil)
+    payday_non_business_day_rule: nil, operating_profile_lock_version: nil, cutoff_rule_verified: false)
     new(
       company: company,
       actor: actor,
@@ -15,12 +24,13 @@ class CompanyPayScheduleChangeService
       schedule_attributes: schedule_attributes,
       workweek_attributes: workweek_attributes,
       payday_non_business_day_rule: payday_non_business_day_rule,
-      operating_profile_lock_version: operating_profile_lock_version
+      operating_profile_lock_version: operating_profile_lock_version,
+      cutoff_rule_verified: cutoff_rule_verified
     ).call!
   end
 
   def initialize(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:,
-    payday_non_business_day_rule: nil, operating_profile_lock_version: nil)
+    payday_non_business_day_rule: nil, operating_profile_lock_version: nil, cutoff_rule_verified: false)
     @company = company
     @actor = actor
     @effective_on = effective_on
@@ -28,6 +38,7 @@ class CompanyPayScheduleChangeService
     @workweek_attributes = workweek_attributes
     @payday_non_business_day_rule = payday_non_business_day_rule.presence&.to_s
     @operating_profile_lock_version = operating_profile_lock_version
+    @cutoff_rule_verified = cutoff_rule_verified
   end
 
   def call!
@@ -51,6 +62,7 @@ class CompanyPayScheduleChangeService
 
       current_schedule = @company.company_pay_schedules.find_by(ends_on: nil)
       current_workweek = @company.company_workweeks.find_by(ends_on: nil)
+      require_time_cutoff_rule_access!(current_schedule)
       workweek_attrs = resolved_workweek_attributes(current_workweek)
       requested_workweek = CompanyWorkweek.new(workweek_attrs)
       validate_no_queued_configuration!(current_schedule, current_workweek)
@@ -110,6 +122,21 @@ class CompanyPayScheduleChangeService
   end
 
   private
+
+  # While the company uses the time cutoff, the rule that sets it is an
+  # organization admin's, after a fresh sign-in check (W-D). Without a schedule
+  # yet, the defaults are what the page shows as current. The Company row is locked here, so a mode change
+  # in flight is seen or waits. Other schedule changes keep their own access.
+  def require_time_cutoff_rule_access!(current_schedule)
+    requested = CompanyPaySchedule.new(@schedule_attributes.slice(*TIME_CUTOFF_RULE_FIELDS))
+    current = current_schedule || CompanyPaySchedule.new
+    unchanged = TIME_CUTOFF_RULE_FIELDS.all? { |field| requested[field] == current[field] }
+    return if unchanged || !Timekeeping::CutoffMode.on?(@company)
+    unless Timekeeping::LockAuthority.can_administer?(user: @actor, company: @company)
+      raise CutoffRuleForbidden, TIME_CUTOFF_RULE_ERROR
+    end
+    raise CutoffRuleUnverified, TIME_CUTOFF_RULE_STEP_UP_ERROR unless @cutoff_rule_verified
+  end
 
   def update_payday_non_business_day_rule!(schedule)
     return if @payday_non_business_day_rule.blank?
