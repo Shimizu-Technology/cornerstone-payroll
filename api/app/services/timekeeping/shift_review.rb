@@ -1473,12 +1473,13 @@ module Timekeeping
         worked_ids = worked_ids_carried_forward ? self.class.worked_meal_break_ids_from(latest_correction) : requested_worked_ids
         validate_worked_meal_break_ids!(worked_ids, breaks: breaks, meal_intervals: meal_intervals, in_at: in_at, out_at: out_at)
         # A lunch marked worked leaves the unpaid total; its time is worked.
-        recorded_qualifying_unpaid = breaks.select do |brk|
+        recorded_unpaid_meals = breaks.select do |brk|
           brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? &&
             brk.started_at && brk.ended_at &&
-            brk.started_at >= in_at && brk.ended_at <= out_at &&
-            !worked_ids.include?(brk.id)
-        end.sum { |b| b.duration_seconds.to_i }
+            brk.started_at >= in_at && brk.ended_at <= out_at
+        end
+        recorded_qualifying_unpaid = recorded_unpaid_meals.reject { |brk| worked_ids.include?(brk.id) }
+          .sum { |b| b.duration_seconds.to_i }
         worked_ids_changed = !worked_ids_carried_forward &&
           worked_ids != self.class.worked_meal_break_ids_from(latest_correction)
         meal_interval_seconds = meal_intervals.sum(&:duration_seconds)
@@ -1519,6 +1520,13 @@ module Timekeeping
         # the named meals that still count, unless the reviewer sent one.
         if meal_intervals.empty? && parsed_unpaid.nil? && (worked_ids_changed || (worked_ids.any? && meal_intervals_cleared))
           resolved_unpaid = recorded_qualifying_unpaid
+          if lunch_mode
+            resolved_unpaid = lunch_paid_unpaid_seconds!(
+              prior_unpaid: latest_correction&.corrected_unpaid_break_seconds || shift.unpaid_break_seconds,
+              prior_reconstructed: recorded_unpaid_meals.reject { |brk| prior_worked.include?(brk.id) }.sum { |b| b.duration_seconds.to_i },
+              reconstructed: recorded_qualifying_unpaid
+            )
+          end
         end
 
         if (resolved_paid + resolved_unpaid) > elapsed_seconds
@@ -1933,6 +1941,28 @@ module Timekeeping
     private
 
     # Returns the rounded elapsed seconds of a valid corrected interval.
+    # The unpaid total after marking one lunch paid. When the shift's unpaid
+    # total is still the recorded unpaid meals, only the selected lunch
+    # leaves it. A prior correction that already lowered the total is kept
+    # when it is at or below the new total (the lunch was already paid in
+    # effect), so marking a lunch paid never lowers worked time. Any other
+    # aggregate can't be mapped to individual lunches: it is refused, and
+    # the reviewer sets the break totals in a regular correction.
+    def lunch_paid_unpaid_seconds!(prior_unpaid:, prior_reconstructed:, reconstructed:)
+      return reconstructed if prior_unpaid == prior_reconstructed
+      return prior_unpaid if prior_unpaid <= reconstructed
+
+      raise ValidationError.new(
+        "lunch_paid_ambiguous_unpaid_total",
+        "An earlier correction changed this shift's unpaid break total, so this lunch can't be marked paid on its own. " \
+          "Correct the shift's break totals instead.",
+        details: {
+          "current_unpaid_break_seconds" => prior_unpaid,
+          "recorded_unpaid_meal_seconds" => prior_reconstructed
+        }
+      )
+    end
+
     def validate_correction_interval!(in_at, out_at)
       if out_at <= in_at
         raise ValidationError.new("invalid_shift_interval", "Corrected clock-out must be after corrected clock-in.")

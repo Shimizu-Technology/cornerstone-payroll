@@ -158,6 +158,34 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
     in_company { TimekeepingShiftReviewDecision.where(shift_id: shift_id).count }
   end
 
+  # A phone shift with two 30-minute lunches; returns [shift_id, [first_break_id, second_break_id]].
+  def shift_with_two_lunches!(day: "2026-12-07")
+    expect(clock("in", "#{day} 08:00")).to have_http_status(:created), response.body
+    shift_id = response.parsed_body.dig("shift", "id")
+    lunches = [ %w[11:00 11:30], %w[14:00 14:30] ].map do |start, finish|
+      expect(clock("breaks/start", "#{day} #{start}", break_type: "unpaid_meal")).to have_http_status(:created), response.body
+      break_id = response.parsed_body.dig("break", "id")
+      expect(clock("breaks/end", "#{day} #{finish}")).to have_http_status(:ok), response.body
+      break_id
+    end
+    expect(clock("out", "#{day} 17:00")).to have_http_status(:ok), response.body
+    [ shift_id, lunches ]
+  end
+
+  def correct!(shift_id, in_at:, out_at:, unpaid:, local: "2026-12-08 09:00")
+    source = review_state(shift_id, local: local)["source_revision"]
+    at(local) do
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+        params: { action_key: "fix-#{SecureRandom.hex(4)}", corrected_clocked_in_at: guam.parse(in_at).iso8601,
+          corrected_clocked_out_at: guam.parse(out_at).iso8601, corrected_paid_break_seconds: 0,
+          corrected_unpaid_break_seconds: unpaid, reason: "Break totals checked",
+          expected_correction_revision: source["correction_revision"], expected_decision_number: source["decision_number"],
+          expected_revision_token: source["revision_token"] }.to_json,
+        headers: staff_headers(reviewer)
+      expect(response).to have_http_status(:created), response.body
+    end
+  end
+
   describe "the no-question default" do
     it "shows lunch only with the question off, and saves a lunch over the minimum unpaid by company policy" do
       at("2026-12-07 07:30") { get "/api/v1/employee/clock", headers: worker_headers }
@@ -348,6 +376,54 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
         expect(break_row(lunch).attributes).to eq(before_break)
         expect(decisions_count(shift)).to eq(0)
       end
+
+      it "counts the corrected dates for the '#{code}' guard, so a shift corrected into a closed day can't be reopened" do
+        shift, lunch = shift_with_lunch!
+        correct!(shift, in_at: "2026-12-07 08:00", out_at: "2026-12-08 02:00", unpaid: 45 * 60)
+        approve!(shift)
+        next_day = Date.new(2026, 12, 8)
+        case code
+        when "period_locked"
+          allow(Timekeeping::PeriodLocks).to receive(:covering_lock) { |to:, **| to >= next_day ? Object.new : nil }
+        when "native_time_not_active"
+          allow(Timekeeping::PeriodOwnershipFence).to receive(:native_block) do |work_dates:, **|
+            next unless work_dates.include?(next_day)
+
+            Timekeeping::PeriodOwnershipFence::Block.new(code: "native_time_not_active", message: "Handled elsewhere", state: "legacy",
+              activation_generation: 1, native_effective_on: Date.new(2027, 1, 1))
+          end
+        when "entry_in_saved_export"
+          allow(Timekeeping::HoursReport::ExportGuard).to receive(:covering) { |work_dates:, **| work_dates.include?(next_day) ? [ Object.new ] : [] }
+        when "payroll_applied"
+          allow(Timekeeping::WorkedDuringMeal).to receive(:payroll_applied?) { |_company, dates| dates.include?(next_day) }
+        end
+
+        expect(report!(lunch, local: "2026-12-08 09:30")).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq(code)
+        expect(in_company { TimekeepingShiftException.where(exception_type: "meal_interruption_report") }).to be_empty
+        expect(review_state(shift)["current_review_status"]).to eq("approved")
+      end
+    end
+
+    it "refuses a report for a lunch a manager already marked paid, and leaves it off the reportable list" do
+      shift, lunch = shift_with_lunch!
+      expect(mark_paid!(shift, lunch)).to have_http_status(:created), response.body
+      approve!(shift)
+
+      expect(report!(lunch, local: "2026-12-08 10:00")).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("lunch_already_paid")
+      expect(in_company { TimekeepingShiftException.where(exception_type: "meal_interruption_report") }).to be_empty
+      expect(review_state(shift)["current_review_status"]).to eq("approved")
+      at("2026-12-08 10:00") { get "/api/v1/employee/clock", headers: worker_headers }
+      expect(response.parsed_body["reportable_lunches"]).to eq([])
+    end
+
+    it "still replays a report recorded before the manager marked the lunch paid" do
+      shift, lunch = shift_with_lunch!
+      expect(report!(lunch, key: "before-paid")).to have_http_status(:created)
+      expect(mark_paid!(shift, lunch)).to have_http_status(:created), response.body
+      expect(report!(lunch, key: "before-paid", local: "2026-12-08 10:00")).to have_http_status(:ok), response.body
+      expect(in_company { TimekeepingShiftException.where(exception_type: "meal_interruption_report").count }).to eq(1)
     end
   end
 
@@ -421,6 +497,41 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
       status, code = refusals.first
       expect(status).to be_in([ 403, 404 ])
       expect(code).not_to be_in(%w[shift_not_found shift_not_completed lunch_already_paid])
+    end
+
+    it "with two unpaid lunches, pays only the selected one" do
+      shift, (first, second) = shift_with_two_lunches!
+      before = review_state(shift).dig("effective", "worked_seconds")
+      expect(mark_paid!(shift, first)).to have_http_status(:created), response.body
+      effective = review_state(shift)["effective"]
+      expect(effective["worked_seconds"]).to eq(before + 30 * 60)
+      expect(effective["unpaid_break_seconds"]).to eq(30 * 60)
+      expect(mark_paid!(shift, second, local: "2026-12-08 09:40")).to have_http_status(:created), response.body
+      expect(review_state(shift).dig("effective", "worked_seconds")).to eq(before + 60 * 60)
+    end
+
+    it "keeps a prior correction that already removed the unpaid time, never lowering worked time" do
+      shift, (first, _second) = shift_with_two_lunches!
+      correct!(shift, in_at: "2026-12-07 08:00", out_at: "2026-12-07 17:00", unpaid: 0)
+      before = review_state(shift).dig("effective", "worked_seconds")
+      expect(before).to eq(9 * 3600)
+
+      expect(mark_paid!(shift, first)).to have_http_status(:created), response.body
+      effective = review_state(shift)["effective"]
+      expect(effective["worked_seconds"]).to eq(9 * 3600)
+      expect(effective["unpaid_break_seconds"]).to eq(0)
+      expect(effective["worked_meal_break_ids"]).to eq([ first.to_s ])
+    end
+
+    it "refuses, writing nothing, when a prior aggregate correction can't be mapped to the lunches" do
+      shift, (first, _second) = shift_with_two_lunches!
+      correct!(shift, in_at: "2026-12-07 08:00", out_at: "2026-12-07 17:00", unpaid: 45 * 60)
+      corrections = in_company { TimekeepingShiftCorrection.where(shift_id: shift).count }
+
+      expect(mark_paid!(shift, first)).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("lunch_paid_ambiguous_unpaid_total")
+      expect(in_company { TimekeepingShiftCorrection.where(shift_id: shift).count }).to eq(corrections)
+      expect(review_state(shift).dig("effective", "unpaid_break_seconds")).to eq(45 * 60)
     end
 
     it "marks a lunch that crosses midnight paid" do

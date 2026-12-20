@@ -716,6 +716,9 @@ module Timekeeping
       end
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+        # Canonical order: the policy row (FOR UPDATE) before the kiosk
+        # lockout and settings, as PolicySettings and BreakTypes take them.
+        policy_row = TimekeepingPolicySetting.where(company_id: locked_company.id).lock("FOR UPDATE").first if break_types
         KioskLockout.acquire!(locked_company.id)
         setting = KioskSettings.lock!(locked_company)
         mode = identification_mode || setting.identification_mode
@@ -734,9 +737,17 @@ module Timekeeping
           updated_by_user: actor
         )
         # A company with its own break types keeps them in step (W-B).
+        # Changing them advances the shared policy version, so a break-list
+        # editor loaded before this save gets a 409 instead of archiving a
+        # break added here.
         if break_types
           begin
-            BreakTypes.sync_kinds!(company: locked_company, kinds: break_types, actor: actor, policy: PolicySettings.for(locked_company))
+            policy = policy_row ? PolicySettings.value_of(policy_row) : PolicySettings.default
+            if BreakTypes.sync_kinds!(company: locked_company, kinds: break_types, actor: actor, policy: policy)
+              policy_row ||= TimekeepingPolicySetting.new(company: locked_company)
+              policy_row.assign_attributes("updated_by_user" => actor, "version" => (policy_row.version || 1) + 1)
+              PolicySettings.save_row!(policy_row)
+            end
           rescue BreakTypes::Error => error
             raise ValidationError.new(error.code, error.message, details: error.details)
           end

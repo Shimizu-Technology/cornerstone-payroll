@@ -411,6 +411,8 @@ const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
     shift_id: string;
     action_key: string;
     break_type: StaffAssistedBreakType;
+    /** The chosen company break type (W-B); omitted for a built-in break. */
+    company_break_type_id?: string;
     started_at?: string;
     reason: string;
     notes?: string;

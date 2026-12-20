@@ -62,7 +62,16 @@ module Timekeeping
         .find_by("metadata ->> 'break_id' = ?", brk.id.to_s)
       return Outcome.new(exception: already, replayed: true) if already
 
-      refuse_out_of_reach!(company: company, subject: subject, shift: shift, brk: brk, error_class: error_class)
+      # The effective correction, read under the shift lock: a lunch a
+      # manager already marked paid has nothing left to report, and the
+      # corrected dates count for every guard below.
+      latest_correction = shift.corrections.where(company_id: company.id).latest_first.first
+      if ShiftReview.worked_meal_break_ids_from(latest_correction).include?(brk.id)
+        raise error_class.new("lunch_already_paid", "A manager already marked this lunch paid, so there's nothing to report.")
+      end
+
+      refuse_out_of_reach!(company: company, subject: subject, shift: shift, brk: brk, error_class: error_class,
+        correction: latest_correction)
 
       exception = ReviewExceptions.record!(
         company_id: company.id,
@@ -105,8 +114,9 @@ module Timekeeping
       nil
     end
 
-    def refuse_out_of_reach!(company:, subject:, shift:, brk:, error_class:)
-      dates = [ shift.clock_in_work_date, shift.clock_out_work_date, brk.start_work_date, brk.end_work_date ].compact.uniq
+    def refuse_out_of_reach!(company:, subject:, shift:, brk:, error_class:, correction: nil)
+      dates = [ shift.clock_in_work_date, shift.clock_out_work_date, brk.start_work_date, brk.end_work_date,
+                correction&.corrected_clock_in_work_date, correction&.corrected_clock_out_work_date ].compact.uniq
       if PeriodLocks.covering_lock(company_id: company.id, from: dates.min, to: dates.max)
         raise error_class.new("period_locked", "This time is already locked for payroll. Ask your manager to mark the lunch paid.")
       end
@@ -157,15 +167,19 @@ module Timekeeping
     end
 
     # The lunches a worker may still report, newest first: completed unpaid
-    # meals of these shifts with no report yet.
+    # meals of these shifts with no report yet, leaving out any lunch the
+    # shift's latest correction already marked paid.
     def reportable_breaks(company_id:, shifts:)
       shift_ids = shifts.map(&:id)
       return [] if shift_ids.empty?
 
       reported = TimekeepingShiftException.where(company_id: company_id, shift_id: shift_ids, exception_type: TYPE)
         .pluck(Arel.sql("metadata ->> 'break_id'")).to_set
+      corrected_paid = TimekeepingShiftCorrection.where(company_id: company_id, shift_id: shift_ids).latest_first
+        .group_by(&:shift_id).values.flat_map { |corrections| ShiftReview.worked_meal_break_ids_from(corrections.first) }.to_set
       TimekeepingBreak.where(company_id: company_id, shift_id: shift_ids, break_type: "unpaid_meal", status: "completed", paid: false)
-        .order(started_at: :desc, id: :desc).reject { |brk| reported.include?(brk.id.to_s) }
+        .order(started_at: :desc, id: :desc)
+        .reject { |brk| reported.include?(brk.id.to_s) || corrected_paid.include?(brk.id) }
     end
 
     def serialize(exception)

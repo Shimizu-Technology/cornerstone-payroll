@@ -193,6 +193,42 @@ RSpec.describe "Kiosk renewal", type: :request do
     in_company { expect(TimekeepingKioskSetting.find_by(company_id: company.id)&.break_types).not_to eq(%w[paid_rest unpaid_meal]) }
   end
 
+  it "advances the shared policy version when it changes custom break types, so a stale break editor gets a 409" do
+    in_company do
+      Timekeeping::BreakTypes.save!(company: company, expected_version: 1, authorize: auth,
+        break_types: [ { name: "Coffee", kind: "paid_rest", expected_minutes: 10, minimum_unpaid_minutes: nil } ])
+    end
+    expect(update_settings!(break_types: %w[paid_rest unpaid_meal])).to have_http_status(:ok), response.body
+    in_company do
+      expect(TimekeepingPolicySetting.find_by!(company_id: company.id).version).to eq(3)
+      expect(TimekeepingBreakType.where(company_id: company.id).active.pluck(:name)).to contain_exactly("Coffee", "Lunch")
+      expect {
+        Timekeeping::BreakTypes.save!(company: company, expected_version: 2, authorize: auth,
+          break_types: [ { name: "Coffee", kind: "paid_rest", expected_minutes: 10, minimum_unpaid_minutes: nil } ])
+      }.to raise_error(Timekeeping::PolicySettings::Error) { |error| expect(error.code).to eq("policy_settings_conflict") }
+      expect(TimekeepingBreakType.where(company_id: company.id).active.pluck(:name)).to contain_exactly("Coffee", "Lunch")
+    end
+
+    # A kiosk save that leaves the custom types as they are keeps the version.
+    expect(update_settings!(break_types: %w[paid_rest unpaid_meal])).to have_http_status(:ok), response.body
+    in_company { expect(TimekeepingPolicySetting.find_by!(company_id: company.id).version).to eq(3) }
+  end
+
+  it "refuses a kiosk break list that would offer an 11th active type" do
+    in_company do
+      Timekeeping::BreakTypes.save!(company: company, expected_version: 1, authorize: auth,
+        break_types: (1..10).map { |n| { name: "Rest #{n}", kind: "paid_rest", expected_minutes: 10, minimum_unpaid_minutes: nil } })
+    end
+    update_settings!(break_types: %w[paid_rest unpaid_meal])
+    expect(response).to have_http_status(:unprocessable_entity), response.body
+    expect(response.parsed_body["code"]).to eq("invalid_break_types")
+    in_company do
+      expect(TimekeepingBreakType.where(company_id: company.id).active.count).to eq(10)
+      expect(TimekeepingKioskSetting.find_by(company_id: company.id).break_types).to eq(%w[paid_rest])
+      expect(TimekeepingPolicySetting.find_by!(company_id: company.id).version).to eq(2)
+    end
+  end
+
   describe "POST renew" do
     it "extends 30d/90d/180d setups up to the 1-year token-rotation ceiling, clears reminders, audits, and refuses past 1 year" do
       expect(device_row.expires_at).to eq(paired_at + 90.days)

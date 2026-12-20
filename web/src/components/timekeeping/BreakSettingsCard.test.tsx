@@ -169,4 +169,53 @@ describe('Break settings', () => {
     expect(within(form).getByText('Each break needs its own name.')).toBeTruthy();
     expect(within(form).getByText('Save break types').closest('button')!.disabled).toBe(true);
   });
+
+  const customDinner: BreakPolicy = {
+    ...lunchOnly,
+    custom_break_types: true,
+    break_options: [
+      { ...builtInLunch, id: '12', company_break_type_id: '12', name: 'Lunch' },
+      { ...builtInLunch, id: '14', company_break_type_id: '14', built_in_key: null, name: 'Dinner', expected_minutes: 60, minimum_unpaid_minutes: 45 },
+    ],
+  };
+
+  it('quotes each custom unpaid break’s own minimum in both question modes', () => {
+    render(<BreakSettingsCard audience="staff" value={customDinner} save={vi.fn()} reload={vi.fn()} />);
+    expect(screen.getByText(/A lunch of at least the break’s configured minimum \(Lunch: 30 min, Dinner: 45 min\) counts as unpaid/)).toBeTruthy();
+    expect(screen.queryByText(/A lunch of at least 30 minutes/)).toBeNull();
+    fireEvent.click(screen.getByLabelText(/^Ask “I did no work” after lunch/));
+    expect(screen.getByText(/lasting at least the break’s configured minimum \(Lunch: 30 min, Dinner: 45 min\)/)).toBeTruthy();
+  });
+
+  it('locks every editor control while a save is pending and while the editor is disabled', async () => {
+    let finish: () => void = () => {};
+    const saveBreakTypes = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<BreakSettingsCard audience="staff" value={customDinner} save={vi.fn()} saveBreakTypes={saveBreakTypes} reload={vi.fn()} />);
+    fireEvent.click(screen.getByText('Edit break types'));
+    const form = screen.getByRole('form', { name: 'Your own break types' });
+    const controls = () => [
+      ...within(form).getAllByLabelText('Name'),
+      ...within(form).getAllByLabelText('Length (min)'),
+      ...within(form).getAllByLabelText('Unpaid minimum (min)'),
+      within(form).getByText('Add a break').closest('button')!,
+      within(form).getByText('Archive Dinner').closest('button')!,
+      within(form).getByText('Cancel').closest('button')!,
+    ];
+    for (const control of controls()) expect(control.matches(':disabled')).toBe(false);
+
+    // The settings form above has unsaved edits: the editor is disabled and can't save.
+    const relief = screen.getByLabelText(/^Ask “I did no work” after lunch/);
+    fireEvent.click(relief);
+    for (const control of controls()) expect(control.matches(':disabled')).toBe(true);
+    fireEvent.submit(form);
+    expect(saveBreakTypes).not.toHaveBeenCalled();
+    fireEvent.click(relief);
+
+    fireEvent.change(within(form).getAllByLabelText('Length (min)')[1], { target: { value: '50' } });
+    fireEvent.click(within(form).getByText('Save break types').closest('button')!);
+    expect(saveBreakTypes).toHaveBeenCalledTimes(1);
+    for (const control of controls()) expect(control.matches(':disabled')).toBe(true);
+    finish();
+    expect(await screen.findByText('Break types saved.')).toBeTruthy();
+  });
 });

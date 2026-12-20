@@ -207,22 +207,29 @@ module Timekeeping
 
     # The legacy break_types list (kiosk settings, policy break_types) for a
     # company with its own types: archive the kinds removed, add a built-in
-    # type for a kind added. Called inside the caller's locked transaction.
+    # type for a kind added. Called inside the caller's locked transaction,
+    # with the policy values being saved (a new Lunch takes the minimum sent
+    # in the same request). Refuses, before writing, a list that would leave
+    # more than MAX_ACTIVE types active. Returns whether any type changed.
     def sync_kinds!(company:, kinds:, actor:, policy:)
       rows = TimekeepingBreakType.where(company_id: company.id).lock("FOR UPDATE").to_a
-      return if rows.empty?
+      return false if rows.empty?
+
+      removed = rows.select { |row| row.active? && !kinds.include?(row.kind) }
+      active = rows.select(&:active?) - removed
+      added_kinds = kinds - active.map(&:kind)
+      if active.size + added_kinds.size > TimekeepingBreakType::MAX_ACTIVE
+        raise Error.new("invalid_break_types",
+          "Offer at most #{TimekeepingBreakType::MAX_ACTIVE} breaks. Archive a break in the break list first.")
+      end
 
       now = Time.current
-      rows.select(&:active?).each do |row|
-        next if kinds.include?(row.kind)
-
+      removed.each do |row|
         row.update!(status: "archived", archived_at: now, archived_by_user: actor, updated_by_user: actor)
       end
-      active = rows.select(&:active?)
-      active_kinds = active.map(&:kind)
       taken = active.map { |row| row.name.strip.downcase }
       next_order = ((active.map(&:sort_order).max || -1) + 1).clamp(0, 1000)
-      (kinds - active_kinds).each do |kind|
+      added_kinds.each do |kind|
         option = built_in_options([ kind ], policy).first
         name = available_name(option.name, taken)
         taken << name.downcase
@@ -233,6 +240,7 @@ module Timekeeping
         ))
         next_order = (next_order + 1).clamp(0, 1000)
       end
+      removed.any? || added_kinds.any?
     end
 
     # The built-in name, or "Lunch 2", "Lunch 3"... when an active type of

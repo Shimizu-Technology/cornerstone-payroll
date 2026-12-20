@@ -1035,7 +1035,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Start break for Ana Cruz')).toBeTruthy();
-    await user.selectOptions(within(dialog).getByLabelText('Break type'), 'unpaid_meal');
+    await user.selectOptions(within(dialog).getByLabelText('Break type'), 'built_in:unpaid_meal');
     const started = within(dialog).getByLabelText('Break started (Guam time)') as HTMLInputElement;
     await user.clear(started);
     await user.type(started, '2026-12-07T10:00');
@@ -1208,7 +1208,10 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByTestId('lunch-relief-prompt')).toBeNull();
-    expect(within(dialog).getByTestId('lunch-policy-note')).toBeTruthy();
+    const note = within(dialog).getByTestId('lunch-policy-note').textContent ?? '';
+    // No pay result promised from the company minimum alone (W-B).
+    expect(note).toContain('configured unpaid minimum');
+    expect(note).toContain('A long lunch stays paid until a manager reviews it.');
     const ended = within(dialog).getByLabelText('Break ended (Guam time)') as HTMLInputElement;
     await user.clear(ended);
     await user.type(ended, '2026-12-07T10:45');
@@ -1335,5 +1338,75 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     await user.click(within(dialog).getByRole('button', { name: 'End break' }));
     await waitFor(() => expect(endBreak).toHaveBeenCalledTimes(1));
     expect(endBreak.mock.calls[0][0]).not.toHaveProperty('ended_at');
+  });
+
+  function mockStaffStart() {
+    return vi.spyOn(timekeepingScheduleApi, 'staffStartBreak').mockResolvedValue({
+      action: 'staff_assisted_break_start',
+      action_key: 'staff-start-option',
+      saved: true,
+      employee_id: 55,
+      reason: 'Dinner',
+      actor_name: 'Rita Reviewer',
+      break: {
+        id: '707',
+        break_type: 'unpaid_meal',
+        status: 'active',
+        started_at: '2026-12-07T10:05:42+10:00',
+        ended_at: null,
+        duration_seconds: null,
+        fully_relieved: null,
+        paid: false,
+        qualifying_unpaid_meal: false,
+      },
+      shift: { id: '501', status: 'on_break', clocked_in_at: '2026-12-07T10:05:35+10:00', clocked_out_at: null, worked_seconds: null },
+    });
+  }
+
+  it('offers each configured break and sends the chosen company break type when a manager starts a break', async () => {
+    const user = userEvent.setup();
+    const breakOptions: WhosWorking['break_options'] = [
+      { id: '21', company_break_type_id: '21', built_in_key: 'unpaid_meal', name: 'Lunch', kind: 'unpaid_meal', paid: false, expected_minutes: 30, minimum_unpaid_minutes: 30 },
+      { id: '22', company_break_type_id: '22', built_in_key: null, name: 'Dinner', kind: 'unpaid_meal', paid: false, expected_minutes: 60, minimum_unpaid_minutes: 45 },
+      { id: '23', company_break_type_id: '23', built_in_key: null, name: 'Coffee', kind: 'paid_rest', paid: true, expected_minutes: 10, minimum_unpaid_minutes: null },
+    ];
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, break_types: ['paid_rest', 'unpaid_meal'], break_options: breakOptions });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const startBreak = mockStaffStart();
+
+    render(<TimekeepingTeam />);
+    await user.click(await screen.findByRole('button', { name: 'Start break' }));
+    const dialog = await screen.findByRole('dialog');
+    const select = within(dialog).getByLabelText('Break type') as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      'Lunch (30 min, unpaid after 30 min)',
+      'Dinner (60 min, unpaid after 45 min)',
+      'Coffee (10 min, paid)',
+    ]);
+    expect(select.value).toBe('23');
+    await user.selectOptions(select, '22');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Dinner');
+    await user.click(within(dialog).getByRole('button', { name: 'Start break' }));
+    await waitFor(() => expect(startBreak).toHaveBeenCalledTimes(1));
+    expect(startBreak.mock.calls[0][0]).toMatchObject({ break_type: 'unpaid_meal', company_break_type_id: '22' });
+  });
+
+  it('falls back to built-in kinds without a company break type when break_options is absent', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue({ ...whosWorking, break_types: ['paid_rest', 'unpaid_meal'], break_options: undefined });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue({ ...activity, break_options: undefined });
+    const startBreak = mockStaffStart();
+
+    render(<TimekeepingTeam />);
+    await user.click(await screen.findByRole('button', { name: 'Start break' }));
+    const dialog = await screen.findByRole('dialog');
+    const select = within(dialog).getByLabelText('Break type') as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.value)).toEqual(['built_in:paid_rest', 'built_in:unpaid_meal']);
+    await user.selectOptions(select, 'built_in:unpaid_meal');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Lunch');
+    await user.click(within(dialog).getByRole('button', { name: 'Start break' }));
+    await waitFor(() => expect(startBreak).toHaveBeenCalledTimes(1));
+    expect(startBreak.mock.calls[0][0]).toMatchObject({ break_type: 'unpaid_meal' });
+    expect(startBreak.mock.calls[0][0]).not.toHaveProperty('company_break_type_id');
   });
 });

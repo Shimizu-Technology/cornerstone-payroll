@@ -166,6 +166,38 @@ RSpec.describe Timekeeping::BreakTypes do
     end
   end
 
+  it "refuses a legacy list that would leave more than ten active types, writing nothing" do
+    save((1..10).map { |n| { name: "Rest #{n}", kind: "paid_rest", expected_minutes: 10, minimum_unpaid_minutes: nil } }, 1)
+    in_company do
+      expect {
+        Timekeeping::PolicySettings.update_break_settings!(company: company, attributes: { break_types: %w[paid_rest unpaid_meal] },
+          expected_version: 2, authorize: authorize)
+      }.to raise_error(Timekeeping::PolicySettings::Error) { |error| expect(error.code).to eq("invalid_break_types") }
+      expect(TimekeepingBreakType.where(company_id: company.id).active.count).to eq(10)
+      expect(Timekeeping::PolicySettings.for(company).version).to eq(2)
+    end
+    # Renaming one of the ten still saves.
+    save((1..10).map { |n| { id: row_id("Rest #{n}"), name: n == 1 ? "Coffee" : "Rest #{n}", kind: "paid_rest", expected_minutes: 10,
+                             minimum_unpaid_minutes: nil } }, 2)
+  end
+
+  def row_id(name)
+    in_company { TimekeepingBreakType.where(company_id: company.id).active.find_by!(name: name).id.to_s }
+  end
+
+  it "builds a newly offered Lunch from the minimum saved in the same request, leaving custom lengths alone" do
+    save([ { name: "Coffee", kind: "paid_rest", expected_minutes: 12, minimum_unpaid_minutes: nil } ], 1)
+    in_company do
+      Timekeeping::PolicySettings.update_break_settings!(company: company,
+        attributes: { minimum_unpaid_meal_minutes: 45, break_types: %w[paid_rest unpaid_meal] },
+        expected_version: 2, authorize: authorize)
+      lunch = TimekeepingBreakType.where(company_id: company.id).active.find_by!(kind: "unpaid_meal")
+      expect(lunch).to have_attributes(name: "Lunch", minimum_unpaid_minutes: 45, expected_minutes: 45)
+      expect(TimekeepingBreakType.where(company_id: company.id).active.find_by!(name: "Coffee").expected_minutes).to eq(12)
+      expect(Timekeeping::PolicySettings.for(company)).to have_attributes(minimum_unpaid_meal_minutes: 45, version: 3)
+    end
+  end
+
   describe "meal_relief_question on the client break settings" do
     it "lets a client manager turn the question on and off, versioned and audited" do
       result = in_company do

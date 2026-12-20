@@ -120,6 +120,13 @@ export function BreakSettingsCard({ audience, value, disabled, save, saveBreakTy
 
   const shownMinimum = validMeal ? +meal : value.minimum_unpaid_meal_minutes;
   const offered = value.break_options ?? [];
+  // Company break types carry their own minimum; the legacy one applies only to built-ins.
+  const unpaidOffered = offered.filter((option) => option.kind === 'unpaid_meal');
+  const minimumPhrase = custom
+    ? `the break’s configured minimum${unpaidOffered.length > 0
+      ? ` (${unpaidOffered.map((option) => `${option.name}: ${option.minimum_unpaid_minutes ?? 30} min`).join(', ')})`
+      : ''}`
+    : `${shownMinimum} minutes`;
 
   return (
     <div className="space-y-4 rounded-xl border border-neutral-200 p-4">
@@ -194,9 +201,9 @@ export function BreakSettingsCard({ audience, value, disabled, save, saveBreakTy
           <p>Any unpaid break needs a minimum of at least 30 minutes (29 CFR 785.19). A break ended before its minimum is paid automatically.</p>
           {askRelief ? (
             <p>Lunch is unpaid only if the worker confirms they were completely off duty and did no work for the entire break,
-              lasting at least {shownMinimum} minutes. Shorter lunches, any work, or no answer mean the whole break is paid.</p>
+              lasting at least {minimumPhrase}. Shorter lunches, any work, or no answer mean the whole break is paid.</p>
           ) : (
-            <p>A lunch of at least {shownMinimum} minutes counts as unpaid with no question asked. If a worker says they worked during lunch, it goes to their manager to mark paid.</p>
+            <p>A lunch of at least {minimumPhrase} counts as unpaid with no question asked. If a worker says they worked during lunch, it goes to their manager to mark paid.</p>
           )}
           <p>A rest break over {value.long_rest_threshold_minutes} minutes or a meal over {value.long_meal_threshold_minutes} minutes counts as a long break. It stays paid until a manager reviews it.</p>
         </div>
@@ -280,7 +287,8 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
   const problems = rows.map((row) => rowProblem(row, value));
   const names = rows.map((row) => row.name.trim().toLowerCase());
   const duplicate = names.some((name, index) => name && names.indexOf(name) !== index);
-  const canSave = editing && !saving && rows.length > 0 && rows.length <= 10 && problems.every((problem) => !problem) && !duplicate;
+  const locked = saving || disabled === true;
+  const canSave = editing && !locked && rows.length > 0 && rows.length <= 10 && problems.every((problem) => !problem) && !duplicate;
 
   function start() {
     setRows(toRows(value.break_options ?? []));
@@ -302,7 +310,7 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!canSave) return;
+    if (!canSave || disabled) return;
     setSaving(true);
     setError('');
     try {
@@ -342,64 +350,68 @@ function BreakTypesEditor({ value, disabled, editing, setEditing, save, reload }
   return (
     <form aria-labelledby={id} onSubmit={submit} className="space-y-3 border-t border-neutral-200 pt-4">
       <h4 id={id} className="text-sm font-semibold text-neutral-900">Your own break types</h4>
-      <ul className="space-y-3">
-        {rows.map((row, index) => {
-          const rowId = `${id}-${row.key}`;
-          const problem = problems[index];
-          return (
-            <li key={row.key} className="space-y-2 rounded-lg border border-neutral-200 p-3">
-              <div className="grid items-end gap-3 sm:grid-cols-[1.8fr_1.9fr_1fr_1fr]">
-                <div>
-                  <label htmlFor={rowId + '-name'} className="text-sm font-medium">Name</label>
-                  <Input id={rowId + '-name'} value={row.name} maxLength={80} onChange={(event) => update(index, { name: event.target.value })} />
-                </div>
-                <div>
-                  <label htmlFor={rowId + '-kind'} className="text-sm font-medium">Paid or unpaid</label>
-                  <select id={rowId + '-kind'} value={row.kind} disabled={row.persisted}
-                    className="block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm sm:min-h-10"
-                    onChange={(event) => {
-                      const kind = event.target.value as BreakType;
-                      // A built-in keeps its kind, so a changed kind makes this the company's own break.
-                      update(index, {
-                        kind, built_in_key: null, minimum: kind === 'unpaid_meal' ? (row.minimum || '30') : '',
-                        expected: kind === 'unpaid_meal' && +row.expected < 30 ? '30' : row.expected,
-                      });
-                    }}>
-                    {(Object.keys(KIND_LABELS) as BreakType[]).map((kind) => <option key={kind} value={kind}>{KIND_LABELS[kind]}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor={rowId + '-expected'} className="text-sm font-medium">Length (min)</label>
-                  <Input id={rowId + '-expected'} type="number" inputMode="numeric" min={1} max={180} value={row.expected}
-                    onChange={(event) => update(index, { expected: event.target.value })} />
-                </div>
-                {row.kind === 'unpaid_meal' ? (
+      {/* Nothing changes while a save is pending or the editor is disabled. */}
+      <fieldset disabled={locked} className="space-y-3">
+        <legend className="sr-only">Break types</legend>
+        <ul className="space-y-3">
+          {rows.map((row, index) => {
+            const rowId = `${id}-${row.key}`;
+            const problem = problems[index];
+            return (
+              <li key={row.key} className="space-y-2 rounded-lg border border-neutral-200 p-3">
+                <div className="grid items-end gap-3 sm:grid-cols-[1.8fr_1.9fr_1fr_1fr]">
                   <div>
-                    <label htmlFor={rowId + '-minimum'} className="text-sm font-medium">Unpaid minimum (min)</label>
-                    <Input id={rowId + '-minimum'} type="number" inputMode="numeric" min={30} max={value.long_meal_threshold_minutes} value={row.minimum}
-                      onChange={(event) => update(index, { minimum: event.target.value })} />
+                    <label htmlFor={rowId + '-name'} className="text-sm font-medium">Name</label>
+                    <Input id={rowId + '-name'} value={row.name} maxLength={80} onChange={(event) => update(index, { name: event.target.value })} />
                   </div>
-                ) : <p className="self-end pb-2 text-xs text-neutral-600">Always paid</p>}
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className={problem ? 'text-xs text-danger-700' : 'text-xs text-neutral-600'} role={problem ? 'alert' : undefined}>
-                  {problem || (row.persisted ? 'Paid or unpaid can’t change once saved; archive it and add a new break instead.' : '')}
-                </p>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setRows((current) => current.filter((_, at) => at !== index))}>
-                  {row.persisted ? 'Archive' : 'Remove'} {row.name.trim() || 'break'}
-                </Button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-      {duplicate && <p role="alert" className="text-sm text-danger-700">Each break needs its own name.</p>}
-      {rows.length === 0 && <p role="alert" className="text-sm text-danger-700">Offer at least one break.</p>}
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" onClick={add} disabled={rows.length >= 10}>Add a break</Button>
-        <Button type="submit" disabled={!canSave} loading={saving}>Save break types</Button>
-        <Button type="button" variant="ghost" onClick={() => { setEditing(false); setError(''); }}>Cancel</Button>
-      </div>
+                  <div>
+                    <label htmlFor={rowId + '-kind'} className="text-sm font-medium">Paid or unpaid</label>
+                    <select id={rowId + '-kind'} value={row.kind} disabled={row.persisted}
+                      className="block min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm sm:min-h-10"
+                      onChange={(event) => {
+                        const kind = event.target.value as BreakType;
+                        // A built-in keeps its kind, so a changed kind makes this the company's own break.
+                        update(index, {
+                          kind, built_in_key: null, minimum: kind === 'unpaid_meal' ? (row.minimum || '30') : '',
+                          expected: kind === 'unpaid_meal' && +row.expected < 30 ? '30' : row.expected,
+                        });
+                      }}>
+                      {(Object.keys(KIND_LABELS) as BreakType[]).map((kind) => <option key={kind} value={kind}>{KIND_LABELS[kind]}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor={rowId + '-expected'} className="text-sm font-medium">Length (min)</label>
+                    <Input id={rowId + '-expected'} type="number" inputMode="numeric" min={1} max={180} value={row.expected}
+                      onChange={(event) => update(index, { expected: event.target.value })} />
+                  </div>
+                  {row.kind === 'unpaid_meal' ? (
+                    <div>
+                      <label htmlFor={rowId + '-minimum'} className="text-sm font-medium">Unpaid minimum (min)</label>
+                      <Input id={rowId + '-minimum'} type="number" inputMode="numeric" min={30} max={value.long_meal_threshold_minutes} value={row.minimum}
+                        onChange={(event) => update(index, { minimum: event.target.value })} />
+                    </div>
+                  ) : <p className="self-end pb-2 text-xs text-neutral-600">Always paid</p>}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className={problem ? 'text-xs text-danger-700' : 'text-xs text-neutral-600'} role={problem ? 'alert' : undefined}>
+                    {problem || (row.persisted ? 'Paid or unpaid can’t change once saved; archive it and add a new break instead.' : '')}
+                  </p>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setRows((current) => current.filter((_, at) => at !== index))}>
+                    {row.persisted ? 'Archive' : 'Remove'} {row.name.trim() || 'break'}
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {duplicate && <p role="alert" className="text-sm text-danger-700">Each break needs its own name.</p>}
+        {rows.length === 0 && <p role="alert" className="text-sm text-danger-700">Offer at least one break.</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={add} disabled={rows.length >= 10}>Add a break</Button>
+          <Button type="submit" disabled={!canSave} loading={saving}>Save break types</Button>
+          <Button type="button" variant="ghost" onClick={() => { setEditing(false); setError(''); }}>Cancel</Button>
+        </div>
+      </fieldset>
       {error && <div role="alert" className="text-sm text-danger-700">{error} <Button type="button" variant="outline" onClick={reload}>Reload settings</Button></div>}
     </form>
   );

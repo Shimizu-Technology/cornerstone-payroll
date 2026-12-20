@@ -184,13 +184,13 @@ module Timekeeping
         next payload(row ? value_of(row) : default, company: locked_company) if changed.empty?
 
         row ||= TimekeepingPolicySetting.new(company: locked_company)
-        if changed.key?("break_types")
-          KioskSettings.lock!(locked_company).update!(break_types: types, updated_by_user: acting)
-          BreakTypes.sync_kinds!(company: locked_company, kinds: types, actor: acting,
-            policy: row ? value_of(row) : default)
-        end
         row.assign_attributes(changed.except("break_types").merge("updated_by_user" => acting, "version" => expected + 1))
         save_row!(row)
+        if changed.key?("break_types")
+          KioskSettings.lock!(locked_company).update!(break_types: types, updated_by_user: acting)
+          # A newly offered break takes the values this request just saved.
+          BreakTypes.sync_kinds!(company: locked_company, kinds: types, actor: acting, policy: value_of(row))
+        end
 
         AuditLog.record!(
           user: acting,
