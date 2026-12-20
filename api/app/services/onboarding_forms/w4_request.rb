@@ -44,6 +44,15 @@ module OnboardingForms
       form_year ? "#{form_year} Form W-4" : "Form W-4"
     end
 
+    # The form an exempt worker renews on: the edition for the year the
+    # deadline falls in (a claim for 2026 ends Feb 2027 and is renewed on the
+    # 2027 form), never the year offered today, which in December is still
+    # the old one. No year when that edition isn't registered yet.
+    def renewal_form_name
+      year = exempt_deadline&.year
+      year && W4FormEdition.for(year) ? "#{year} Form W-4" : "Form W-4"
+    end
+
     def deadline_text
       exempt_deadline&.strftime("%B %-d, %Y") || "the renewal deadline"
     end
@@ -75,7 +84,7 @@ module OnboardingForms
           "If you don't complete a new one, your current withholding stays the same." ]
       when "exempt_renewal"
         [ "Your Form W-4 claiming exemption from federal income tax withholding ends after #{deadline_text}. " \
-          "To stay exempt, complete a new #{form_name} claiming exempt by then.",
+          "To stay exempt, complete a new #{renewal_form_name} claiming exempt by then.",
           "If you don't, starting after #{deadline_text} #{employer} must withhold federal income tax as if you were " \
           "single (or married filing separately) with no other adjustments, until you give a new Form W-4." ]
       else
