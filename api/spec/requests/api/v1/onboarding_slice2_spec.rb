@@ -250,6 +250,25 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
         expect(review.reload.status).to eq("pending")
       end
 
+      it "sends and audits no copy of a W-9 quarantined while the copy was being prepared" do
+        review = signed_review_for(contractor, admin)
+        quarantine = -> { in_company { W9Quarantine.quarantine!(review: review, actor: admin) } }
+
+        allow_any_instance_of(R2StorageService).to receive(:download_with_limit).and_wrap_original do |original, *args, **options|
+          original.call(*args, **options).tap { quarantine.call }
+        end
+        expect { in_company { W9EvidenceCopy.new(review_request: review, actor: admin).masked! } }
+          .to raise_error(W9EvidenceCopy::AccessDenied)
+
+        in_company { W9Quarantine.release!(review: review, actor: admin, reason: "Owner confirmed the address") }
+        allow_any_instance_of(W9OfficialPdf).to receive(:generate).and_wrap_original do |original, *args|
+          original.call(*args).tap { quarantine.call }
+        end
+        expect { in_company { W9EvidenceCopy.new(review_request: review, actor: admin).agency! } }
+          .to raise_error(W9EvidenceCopy::AccessDenied)
+        expect(AuditLog.where(action: %w[employee_w9#masked_copy employee_w9#agency_copy])).to be_empty
+      end
+
       it "emails the organization's admins without names or taxpayer IDs" do
         review = signed_review_for(contractor, admin)
         deliveries = []
