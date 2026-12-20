@@ -166,7 +166,8 @@ module OnboardingFormTrackerActions
       online_w4_open: OnboardingForms::W4Request.online_open?(current_company),
       w4_form_year: OnboardingForms::W4Request.offered_year,
       max_batch_size: OnboardingForms::Batch::MAX_SIZE,
-      daily_remaining: OnboardingForms::Batch.daily_remaining(current_company),
+      # Viewers can't send, so they don't get the company's sending volume.
+      daily_remaining: (OnboardingForms::Batch.daily_remaining(current_company) unless viewer?),
       permissions: {
         view_only: viewer? || impersonated?,
         can_send: can_send?,
@@ -175,7 +176,7 @@ module OnboardingFormTrackerActions
         can_print_codes: !impersonated? && EmployeeLinks.staff_management_allowed?(current_user, current_company),
         staff: staff?
       }
-    }
+    }.tap { |payload| payload.delete(:daily_remaining) if viewer? }
   end
 
   # Viewers get names, the form, its status and due date (spec v6 §3.5).

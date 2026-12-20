@@ -137,6 +137,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(row.keys).to contain_exactly("employee_id", "name", "form", "status", "status_label", "due_on")
       expect(row).to include("status" => "on_file_elsewhere")
       expect(data["permissions"]).to include("view_only" => true, "can_send" => false)
+      expect(data).not_to have_key("daily_remaining")
 
       post "#{base(viewer)}/employees/#{employee.id}/w4_invite", headers: headers(viewer), as: :json
       expect(response).to have_http_status(:forbidden)

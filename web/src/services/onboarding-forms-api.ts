@@ -53,7 +53,7 @@ export interface FormsTracker {
   online_w4_open: boolean;
   w4_form_year: number | null;
   max_batch_size: number;
-  daily_remaining: number;
+  daily_remaining?: number; // Not sent to viewers.
   permissions: { view_only: boolean; can_send: boolean; can_record_search: boolean; can_change_setting: boolean; can_print_codes: boolean; staff: boolean };
 }
 
