@@ -1095,7 +1095,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-[44px] sm:min-h-9"
                   onClick={() => {
                     setRecordError('');
                     setRecordSiteId('');
@@ -1192,7 +1191,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-[44px] sm:min-h-9"
                   disabled={recordSaving || offeredBreakTypes.length === 0 || recordBreaks.length >= MAX_RECORD_BREAKS}
                   onClick={addRecordBreak}
                 >

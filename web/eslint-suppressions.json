@@ -1,0 +1,37 @@
+{
+  "src/pages/TimekeepingActivityHistory.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 2
+    }
+  },
+  "src/pages/TimekeepingAssignments.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 5
+    }
+  },
+  "src/pages/TimekeepingLocationRules.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 2
+    }
+  },
+  "src/pages/TimekeepingShiftReview.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 2
+    }
+  },
+  "src/pages/TimekeepingStaffTimeHistory.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 4
+    }
+  },
+  "src/pages/TimekeepingTeam.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 12
+    }
+  },
+  "src/pages/TimekeepingWorkforceExports.tsx": {
+    "cornerstone-ui/no-adhoc-button-classes": {
+      "count": 2
+    }
+  }
+}
