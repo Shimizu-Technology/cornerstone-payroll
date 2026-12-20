@@ -46,6 +46,6 @@ RSpec.describe AddInHousePositionToW9CeremonyVersions, :ddl do
   end
 
   it "adds no table" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(323)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(328) # 323 on main; the forms tracker (MVP-1) adds 4 and W-D's lock grants 1
   end
 end

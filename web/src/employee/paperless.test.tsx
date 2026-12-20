@@ -231,6 +231,28 @@ describe('"Go paperless?" step', () => {
     expect(posts(fetchMock)).toEqual([{ path: '/employee/delivery_consents/keep_paper', body: { kind: 'pay_statements' } }]);
   });
 
+  it('shows the saved answer where a W-4 invite lands, not only on Home', async () => {
+    openAt('/go-paperless');
+    sessionStorage.setItem('employee-after-sign-up', 'w4');
+    const base = session();
+    const fetchMock = respond({
+      ...base,
+      '/employee/context': () => Response.json({
+        first_name: 'Jordan', status: 'active',
+        features: { stubs: false, tax_forms: true, withholding: true, profile_requests: false, delivery_consent: true },
+      }),
+      'GET /employee/delivery_consents': () => Response.json(consents({ pay: 'not_answered' })),
+      'POST /employee/delivery_consents/keep_paper': () => Response.json(consents({ pay: 'keep_paper' })),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Keep paper' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Withholding (W-4)' })).toBeTruthy();
+    expect(screen.getByText("Saved. You'll keep getting paper pay stubs.").closest('[role="status"]')).not.toBeNull();
+  });
+
   it('Decide later saves nothing and opens Home, where the card keeps asking', async () => {
     openAt('/go-paperless');
     const fetchMock = respond({ ...session(), 'GET /employee/delivery_consents': () => Response.json(consents()) });

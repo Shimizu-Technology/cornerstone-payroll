@@ -97,6 +97,16 @@ for (const size of SIZES) {
       expect(errors).toEqual([]);
     });
 
+    test('Switch work confirmation with one other job: header and Exit on screen, no scroll', async ({ page }) => {
+      const errors = collectErrors(page);
+      await openKiosk(page, { worker: 'twoJobsEarly' });
+      await signIn(page);
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      await page.locator('[data-kiosk-switch-confirm]').waitFor();
+      await expectFits(page, size, 'switch work confirmation');
+      expect(errors).toEqual([]);
+    });
+
     test('Switch work and I stopped earlier screens: header and Exit on screen, no scroll', async ({ page }) => {
       const errors = collectErrors(page);
       await openKiosk(page, { worker: 'switchEarly' });

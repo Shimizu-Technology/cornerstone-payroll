@@ -243,6 +243,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/admin/invoice_send_schedules_controller.rb` | `system` via admin finance scope. |
 | `api/v1/admin/invoices_controller.rb` | `system` via admin finance scope. |
 | `api/v1/admin/non_employee_checks_controller.rb` | `company` via base scope. |
+| `api/v1/admin/onboarding_forms_controller.rb` | `company` via base scope. Forms tracker reads, bulk W-4 invite batches, one-person W-4 invites, paper-search records, the redo-all setting and blank-form PDFs. |
 | `api/v1/admin/organizations_controller.rb` | `system` for organization administration and audit. |
 | `api/v1/admin/pay_component_tax_rules_controller.rb` | `company` via base scope. |
 | `api/v1/admin/pay_period_excluded_employees_controller.rb` | `company` via base scope. |
@@ -300,6 +301,7 @@ Paths in this table are relative to `api/app/controllers/`. The base callbacks c
 | `api/v1/client/employees_controller.rb` | `company` via base scope. |
 | `api/v1/client/employee_signed_form_uploads_controller.rb` | `company` via base scope. Enforces `hr.signed_form_uploads`, `hr.w4_digital`, `hr.w4_summary`, and `hr.checklists.client_view` for W-4 scans; client viewers see W-4 metadata only and are refused raw download; all client users (managers and viewers) are refused Form I-9 scan access (`403`) until per-user client I-9 manager designation exists. |
 | `api/v1/client/imported_pay_periods_controller.rb` | `company` via base scope. |
+| `api/v1/client/onboarding_forms_controller.rb` | `company` via base scope. Same forms tracker actions for client managers; viewers get a reduced read-only row list and every write is refused. |
 | `api/v1/client/pay_periods_controller.rb` | `company` via base scope. |
 | `api/v1/client/pay_stubs_controller.rb` | `company` via base scope. |
 | `api/v1/client/payroll_submission_periods_controller.rb` | `company` via base scope. |
@@ -363,6 +365,7 @@ Paths are relative to `api/app/jobs/`. The scope covers Active Job deserializati
 | `invoice_recurrence_dispatch_job.rb` | `system` to read Firm Operations entitlements (`organization_entitlements`); skips organizations enforced without `org.firm_ops`. |
 | `invoice_send_dispatch_job.rb` | `system` to read Firm Operations entitlements (`organization_entitlements`); skips organizations enforced without `org.firm_ops`. |
 | `invoice_send_job.rb` | `system` to read Firm Operations entitlements (`organization_entitlements`); skips organizations enforced without `org.firm_ops`. |
+| `onboarding_form_batch_job.rb` | `company` (first argument is the company ID). Sends one bulk W-4 invite batch under a per-company advisory lock. |
 | `seed_w4_hire_task_job.rb` | `company` from the source company and pinned Digital W-4 activation. |
 | `remind_w4_exempt_renewals_job.rb` | `system` to discover open Digital W-4 activations, then `company` for candidates and notification writes. |
 | `delete_expired_w4_drafts_job.rb` | `system` for the expiry cutoff. |
@@ -532,6 +535,15 @@ The migration stages the company policy and mirrors the existing enforcement pha
 | `employee_w9_submissions` | `company`. Append-only contractor e-signed and paper-upload Form W-9 evidence. A same-worker foreign key references the immutable TIN version in `employee_tax_id_history`. Submissions contain the masked payload and requester text. |
 | `employee_w9_review_requests` | `company`. Staff and client manager review queue (`Admin::W9ReviewsController`, `Client::W9ReviewsController`), apply, invalidation, and 60-day `"Applied For"` follow-up tracking run in the active company context. `system`: `SendW9TinReplacedNoticeJob` (`rls_mode :system`) sends the contractor's notice after an Apply that replaced a taxpayer ID, and, as the recurring sweep, finds notices still owed from `employee_w9#applied` audit rows. It locks one review by ID (`FOR UPDATE SKIP LOCKED` in the sweep), reads that review's audit rows filtered by its `company_id`, and writes one outcome audit row for that company. It reads no TIN. `SendW9QuarantinedNoticeJob` (`rls_mode :system`) emails the organization's admins after a quarantine and, as the recurring sweep, finds quarantined reviews still owed a notice. It reads one review by ID and its outcome audit rows, writes one outcome audit row for that company, and reads nothing from the form. |
 | `onboarding_form_requests` | `company`. One row per W-9 (later W-4) request, written inside the company → employee lock by `OnboardingFormRequests` (from `W9InviteService.create!`, `W9Routes.close_others!`, the cancel service, Close intake and **Request a W-9 first**) and read by the staff and client form-request endpoints (`Admin::W9IntakeContractorsController`, `Client::W9IntakeContractorsController`) in the active company context. Same-company composite keys to the worker, the W-9 link and the app link. Holds no contact details or taxpayer IDs. |
+
+### Onboarding forms tracker (MVP-1)
+
+| Table | Callers and scope |
+| --- | --- |
+| `onboarding_form_settings` | `company`. One row per company holding the "ask everyone for a new form" date. Staff and client managers change it through `OnboardingForms::Settings`; the tracker reads it. |
+| `onboarding_form_batches` | `company`. Bulk W-4 invite batches (1 to 50 people, one running per company). Created by `OnboardingForms::Batch.start!` after a direct second factor; processed by `OnboardingFormBatchJob` in the batch's company. |
+| `onboarding_form_sends` | `company`. One row per W-4 request sent or queued (bulk or one person), with channel, wording and status. Composite foreign keys keep the employee, batch and account link in the same company. |
+| `employee_form_searches` | `company`. Append-only "searched, not found" records for a missing paper W-4 or W-9 (trigger `employee_form_searches_append_only`). Written by `OnboardingForms::PaperSearch`; read by the tracker. No taxpayer IDs. |
 
 ### Withholding letters and follow-up (W4-5)
 

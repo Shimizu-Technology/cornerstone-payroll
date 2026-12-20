@@ -124,6 +124,24 @@ class W4FormEdition
     EDITIONS[year.to_i]
   end
 
+  # When an exempt claim for a tax year ends: the recorded edition's deadline,
+  # or for a year with no recorded edition (2020–2025 forms), February 15 of
+  # the next year moved past a weekend or Washington's Birthday (the third
+  # Monday of February, the only federal holiday that can land on Feb 15–21).
+  # The spec checks this rule gives each recorded edition's own deadline.
+  def self.exempt_renewal_deadline_for(year)
+    year = year.to_i
+    self.for(year)&.exempt_renewal_deadline || computed_exempt_renewal_deadline(year)
+  end
+
+  def self.computed_exempt_renewal_deadline(year)
+    february = Date.new(year + 1, 2, 1)
+    washingtons_birthday = february + ((1 - february.wday) % 7) + 14
+    date = Date.new(year + 1, 2, 15)
+    date += 1 while date.saturday? || date.sunday? || date == washingtons_birthday
+    date
+  end
+
   def self.fetch(year)
     self.for(year) || raise(KeyError, "No final Form W-4 edition is recorded for #{year}")
   end

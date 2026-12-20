@@ -69,8 +69,24 @@ RSpec.describe "Tax Configs Admin API", type: :request do
           params: { source_note: "Reviewed standard schedules", reviewed_digest: config.review_digest }
       }.not_to change { config.audit_logs.count }
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to include("2027 withholding can't be verified yet", "Contact Shimizu Technology")
+      expect(response.parsed_body.fetch("error")).to include("final Worksheet 1A manifest before verification")
       expect(config.reload).not_to be_verified
+    end
+
+    it "returns the unsupported-year error and leaves a reviewed 2028 draft unverified" do
+      later = create(:annual_tax_config, tax_year: 2028, verification_status: "draft")
+      FilingStatusConfig::FILING_STATUSES.each do |status|
+        filing = create(:filing_status_config, annual_tax_config: later, filing_status: status)
+        create(:tax_bracket, filing_status_config: filing, bracket_order: 1, max_income: nil)
+      end
+
+      expect {
+        post "/api/v1/admin/tax_configs/#{later.id}/verify",
+          params: { source_note: "Reviewed standard schedules", reviewed_digest: later.reload.review_digest }
+      }.not_to change { later.audit_logs.count }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("2028 withholding can't be verified yet", "Contact Shimizu Technology")
+      expect(later.reload).not_to be_verified
     end
 
     it "does not accept verification through the ordinary update endpoint" do
@@ -84,8 +100,16 @@ RSpec.describe "Tax Configs Admin API", type: :request do
       get "/api/v1/admin/tax_configs/#{config.id}"
       expect(response.parsed_body.dig("previous_year", "id")).to eq(previous.id)
       expect(response.parsed_body.dig("tax_config", "verification_status")).to eq("draft")
-      expect(response.parsed_body.dig("tax_config", "verification_hold_message")).to eq(AnnualTaxConfig.unverified_message(2027))
+      expect(response.parsed_body.dig("tax_config", "verification_hold_message")).to be_nil
       expect(response.parsed_body.dig("previous_year", "verification_hold_message")).to be_nil
+    end
+
+    it "returns the unsupported-year hold message for 2028" do
+      later = create(:annual_tax_config, tax_year: 2028, verification_status: "draft")
+      get "/api/v1/admin/tax_configs/#{later.id}"
+      expect(response.parsed_body.dig("tax_config", "verification_status")).to eq("draft")
+      expect(response.parsed_body.dig("tax_config", "verification_hold_message")).to eq(AnnualTaxConfig.unverified_message(2028))
+      expect(response.parsed_body.dig("tax_config", "verification_hold_message")).to include("2028 withholding can't be verified yet")
     end
   end
 

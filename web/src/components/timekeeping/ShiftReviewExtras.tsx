@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { formatGuamInstant, readableSummary } from '@/lib/guam-instant';
+import { useStepUpPost } from '@/lib/useStepUpPost';
 import { ApiError } from '@/services/api';
 import {
   timekeepingPeriodLocksApi,
@@ -365,7 +366,7 @@ export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone 
               ? `${label} is back in Waiting.`
               : (result.results[0]?.message ?? `${label} kept its newer review, so nothing was undone.`)}
           </p>
-          <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" onClick={onDismiss}>Dismiss</Button>
+          <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>Dismiss</Button>
         </div>
       ) : (
         <>
@@ -379,11 +380,11 @@ export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone 
             {!confirming && (
               <div className="flex shrink-0 gap-2">
                 {remainingMs > 0 && (
-                  <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setConfirming(true)}>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setConfirming(true)}>
                     Undo
                   </Button>
                 )}
-                <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" onClick={onDismiss}>Dismiss</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>Dismiss</Button>
               </div>
             )}
           </div>
@@ -398,10 +399,10 @@ export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone 
                 onChange={(event) => setReason(event.target.value)}
               />
               <div className="flex shrink-0 gap-2">
-                <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={saving || !reason.trim()}>
+                <Button type="submit" size="sm" disabled={saving || !reason.trim()}>
                   {saving ? 'Undoing…' : 'Confirm undo'}
                 </Button>
-                <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => setConfirming(false)}>
+                <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setConfirming(false)}>
                   Cancel
                 </Button>
               </div>
@@ -539,7 +540,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, shiftLab
           type="button"
           variant="ghost"
           size="sm"
-          className="min-h-11 shrink-0 sm:min-h-9"
+          className="shrink-0"
           aria-expanded={expanded}
           aria-controls="recent-approvals-list"
           onClick={() => setExpanded((value) => !value)}
@@ -584,7 +585,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, shiftLab
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="min-h-11 shrink-0 sm:min-h-9"
+                    className="shrink-0"
                     onClick={() => openUndo(batch)}
                   >
                     {batch.requested_count === 1 ? 'Undo' : 'Undo batch'}
@@ -668,6 +669,7 @@ export function PeriodLocksPanel({
   onDialogOpenChange?: (open: boolean) => void;
 }) {
   const locks = audience === 'client' ? clientTimekeepingPeriodLocksApi : timekeepingPeriodLocksApi;
+  const postWithStepUp = useStepUpPost();
   const [workspace, setWorkspace] = useState<TimekeepingPeriodLocksWorkspace | null>(null);
   const [hidden, setHidden] = useState(false);
   const [startsOn, setStartsOn] = useState('');
@@ -711,7 +713,7 @@ export function PeriodLocksPanel({
     setSaving(true);
     setError('');
     try {
-      await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() });
+      await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() }, postWithStepUp);
       lockKeyRef.current = generateReviewActionKey('lock');
       setStartsOn('');
       setEndsOn('');
@@ -732,7 +734,7 @@ export function PeriodLocksPanel({
     setSaving(true);
     setUnlockError('');
     try {
-      await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() });
+      await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() }, postWithStepUp);
       setUnlockTarget(null);
       await load();
       onChanged();
@@ -750,9 +752,9 @@ export function PeriodLocksPanel({
       <CardHeader>
         <CardTitle>Locked periods</CardTitle>
         <p className="text-sm text-neutral-600">
-          Lock past dates once shifts are checked so routine edits stop. {audience === 'client'
+          Lock past dates once shifts are checked so routine edits stop. {workspace.can_unlock
             ? 'Give a reason to unlock a period or correct a locked shift. Both changes are recorded.'
-            : 'Only an organization admin can unlock a period or record an audited override inside it.'}
+            : 'Only people allowed to lock time for this company can unlock a period or correct a locked shift.'}
         </p>
       </CardHeader>
       <CardContent className="min-w-0 space-y-3">
@@ -771,7 +773,7 @@ export function PeriodLocksPanel({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="min-h-11 shrink-0 sm:min-h-9"
+                    className="shrink-0"
                     onClick={() => {
                       unlockKeyRef.current = generateReviewActionKey('unlock');
                       setUnlockReason('');

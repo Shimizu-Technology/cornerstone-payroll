@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { useStepUpPost } from '@/lib/useStepUpPost';
 import { ApiError } from '@/services/api';
 import {
   formatCutoffPeriod,
@@ -47,6 +48,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
   /** Changes after a saved review decision, edit or undo: reloads the card in place. */
   refreshToken?: number;
 }) {
+  const postWithStepUp = useStepUpPost();
   const isEnabled = enabled !== false;
   const flagKnown = enabled === true;
   const [workspace, setWorkspace] = useState<CutoffWorkspace | null>(null);
@@ -208,7 +210,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
         reason: reason.trim(),
         request_id: requestId.current,
         expected_notice_version: cutoff.notice_version,
-      });
+      }, postWithStepUp);
       if (!mounted() || !enabledRef.current) return;
       requestId.current = null;
       setWorkspace(next);

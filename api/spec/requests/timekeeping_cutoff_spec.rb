@@ -190,7 +190,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
 
     it "answers who may change the cutoff before it reads the payload" do
       expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/timekeeping_cutoffs", action_name: "change"))
-        .to eq(:manage_time_tracking_lock)
+        .to eq(:staff_workspace)
       bad = { pay_period_id: "x", lock_action: "bogus", reason: "", request_id: "nope", expected_notice_version: "later" }.to_json
 
       [ manager, supervisor ].each do |user|
@@ -200,6 +200,29 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       post "/api/v1/admin/timekeeping_cutoff/changes", params: bad, headers: staff_headers(org_admin)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(TenantScope.with_company(company.id) { TimekeepingCutoffEvent.count }).to eq(0)
+    end
+
+    it "lets a staff member with a time-lock grant move one cutoff, and asks everyone for a fresh sign-in check (W-D)" do
+      accountant = create(:user, role: :accountant, organization: organization, company: company, clerk_id: "user_cutoff_accountant")
+      CompanyAssignment.create!(user: accountant, company: company, granted_by: org_admin)
+      get "/api/v1/admin/timekeeping_cutoff", headers: staff_headers(accountant)
+      expect(response).to have_http_status(:forbidden)
+      change!(accountant, "change", at: guam.local(2026, 12, 18, 9, 0))
+      expect(response.parsed_body["code"]).to eq("cutoff_forbidden")
+
+      grant = TenantScope.with_company(company.id) { create(:timekeeping_lock_grant, company: company, user: accountant, granted_by_user: org_admin) }
+      get "/api/v1/admin/timekeeping_cutoff", headers: staff_headers(accountant)
+      expect(response.parsed_body).to include("can_manage" => true)
+      stale = bearer(accountant.clerk_id, fva: [ 30, 30 ]).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+      post "/api/v1/admin/timekeeping_cutoff/changes", params: { pay_period_id: pay_period.id }.to_json, headers: stale
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "reason")).to eq("reverification-error")
+
+      change!(accountant, "change", at: guam.local(2026, 12, 18, 9, 0))
+      expect(response).to have_http_status(:created), response.body
+      TenantScope.with_company(company.id) do
+        expect(AuditLog.where(action: "timekeeping_cutoff#change").last.metadata["authority"]).to eq("source" => "grant", "grant_id" => grant.id)
+      end
     end
 
     it "refuses a View as or Sign in as session on every change and acknowledgment, and still lets it read" do

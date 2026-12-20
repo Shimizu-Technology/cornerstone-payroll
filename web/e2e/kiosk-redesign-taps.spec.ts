@@ -75,13 +75,15 @@ async function proceed(page: Page, _state: MockState, t: Transition): Promise<vo
     await expect(page.locator('[data-dot="reveal"]')).toHaveCount(0);
     return;
   }
-  const before = await currentScreen(page);
+  // The heading too: a switch saves on the screen it was confirmed on.
+  const where = async () => `${await currentScreen(page)} "${await page.locator('main h1').first().textContent()}"`;
+  const before = await where();
   const target = page.locator('main [data-lock="fwd"]:not([data-kiosk-page]):not(:disabled)').first();
   await target.scrollIntoViewIfNeeded();
   const box = await target.boundingBox();
   if (!box) throw new Error(`${t.id}: no forward control on ${before}`);
   await tapAt(page, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-  await expect.poll(() => currentScreen(page), { message: `${t.id}: a forward tap on ${before} works after the lock` }).not.toBe(before);
+  await expect.poll(where, { message: `${t.id}: a forward tap on ${before} works after the lock` }).not.toBe(before);
 }
 
 for (const vp of LANDING_VIEWPORTS) {

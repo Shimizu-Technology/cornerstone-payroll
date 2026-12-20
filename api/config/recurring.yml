@@ -97,6 +97,13 @@ production:
     queue: default
     schedule: every 15 minutes
 
+  # Closes invite links a cancelled bulk W-4 batch still owes, retrying with
+  # backoff until each closes or gives up (OnboardingForms::CancelRevocation).
+  retry_onboarding_form_cancel_revocations:
+    class: OnboardingFormCancelRevocationJob
+    queue: default
+    schedule: every 5 minutes
+
   # Sends withdrawal confirmations for electronic-delivery consents that are
   # still pending or due a retry.
   retry_delivery_consent_withdrawal_confirmations:

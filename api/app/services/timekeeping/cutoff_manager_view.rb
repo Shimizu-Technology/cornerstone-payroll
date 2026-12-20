@@ -10,9 +10,9 @@ module Timekeeping
 
     module_function
 
-    def payload(company:, viewer:, now: Time.current)
+    def payload(company:, viewer:, now: Time.current, audience: :staff)
       resolved = Cutoff.active(company, now: now)
-      can_manage = CutoffControl.can_manage?(user: viewer, company: company)
+      can_manage = CutoffControl.can_manage?(user: viewer, company: company, audience: audience)
       return { enabled: true, can_manage: can_manage, cutoff: nil, notice: nil } unless resolved
 
       notice_stage = Cutoff.stage(resolved, now)

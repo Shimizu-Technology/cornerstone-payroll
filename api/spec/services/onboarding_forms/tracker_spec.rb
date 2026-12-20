@@ -1,0 +1,431 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe OnboardingForms::Tracker do
+  include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:company) { create(:company, name: "Example Bakery") }
+  let(:staff) { create(:user, company: company, role: :admin) }
+  let(:today) { Date.new(2026, 12, 21) }
+
+  def elect!(employee, source:, signed_on: nil, effective_on: Date.new(2026, 1, 1), **attributes)
+    EmployeeW4Election.create!(
+      EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(
+        company: company, employee: employee, effective_on: effective_on, w4_signed_on: signed_on, source: source,
+        reason: "Synthetic tracker fixture", **attributes
+      )
+    )
+  end
+
+  def scan!(employee, election: nil, request: nil, at: Time.current)
+    bytes = "%PDF-1.4 synthetic scan #{SecureRandom.hex(4)}"
+    EmployeeSignedFormUpload.create!(
+      company: company, employee: employee, uploaded_by: staff, form_kind: "w4", employee_w4_election: election,
+      employee_change_request: request, received_on: at.to_date, form_year: 2026,
+      linked_to_legacy_source: election ? election.source.in?(EmployeeSignedFormUpload::LEGACY_PAPER_W4_SOURCES) : false,
+      legibility_confirmed_at: at, original_filename: "w4.pdf", content_type: "application/pdf", byte_size: bytes.bytesize,
+      sha256: Digest::SHA256.hexdigest(bytes),
+      storage_key: "signed_forms/company_#{company.id}/w4/2026/12/#{SecureRandom.uuid}.pdf", scan_status: "not_scanned",
+      created_at: at
+    )
+  end
+
+  def row(employee, form: "w4", staff: false)
+    described_class.new(company, today: today, staff: staff).row_for(employee.id, form: form)
+  end
+
+  let(:employee) { create(:employee, company: company, email: "worker@example.test") }
+
+  before { enable_employee_app!(company) }
+
+  describe "W-4 statuses" do
+    it "reads an imported QuickBooks election as On file elsewhere, not Missing (acceptance 1)" do
+      elect!(employee, source: "quickbooks_history")
+      expect(row(employee)).to have_attributes(status: "on_file_elsewhere",
+        status_label: "On file elsewhere — find or upload the paper", never_received: false, wording: "optional_update")
+    end
+
+    it "reads default withholding and no election as Missing, and flags No W-4 ever received" do
+      expect(row(employee)).to have_attributes(status: "missing", never_received: true, wording: "please_complete",
+        default_selected: true)
+
+      elect!(employee, source: "default_withholding")
+      expect(row(employee)).to have_attributes(status: "missing", never_received: true)
+    end
+
+    it "reads a bulk-import election with no signed date or scan as On file elsewhere (acceptance 2)" do
+      elect!(employee, source: "employee_creation")
+      expect(row(employee).status).to eq("on_file_elsewhere")
+    end
+
+    it "reads a keyed staff entry with a signed date and no scan as Keyed in, scan missing (acceptance 2)" do
+      elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
+      expect(row(employee)).to have_attributes(status: "keyed_scan_missing", never_received: false)
+    end
+
+    it "moves On file elsewhere to Missing — no paper found and leaves the election alone (acceptance 3)" do
+      election = elect!(employee, source: "legacy_profile")
+      search = OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4",
+        reason: "Checked the office binder and the prior processor's box")
+
+      result = row(employee)
+      expect(result).to have_attributes(status: "missing_no_paper_found", wording: "please_complete", never_received: true)
+      expect(result.search).to eq(search)
+      expect(employee.reload.w4_election_on(today)).to eq(election)
+      expect(EmployeeW4Election.where(employee: employee).count).to eq(1)
+      expect(AuditLog.where(company: company, action: "onboarding_form#paper_not_found").count).to eq(1)
+    end
+
+    it "refuses a search mark for a form that isn't on file elsewhere" do
+      expect do
+        OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "Looked")
+      end.to raise_error(OnboardingForms::PaperSearch::Refused)
+    end
+
+    it "keeps search marks append-only" do
+      elect!(employee, source: "legacy_profile")
+      search = OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "Looked")
+      expect { search.update!(reason: "changed") }.to raise_error(ActiveRecord::ReadOnlyRecord)
+      expect do
+        EmployeeFormSearch.where(id: search.id).update_all(reason: "changed")
+      end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+    end
+
+    it "keeps taxpayer IDs out of a search reason" do
+      elect!(employee, source: "legacy_profile")
+      expect do
+        OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "SSN 123-45-6789 not found")
+      end.to raise_error(OnboardingForms::PaperSearch::Refused, /taxpayer ID/)
+      [ "EIN 12-3456789 on the folder", "Passport number X1234567 in the file", "123 45 6789" ].each do |reason|
+        expect(EmployeeFormSearch.new(company: company, employee: employee, recorded_by: staff, form_kind: "w4",
+          outcome: "not_found", reason: reason, recorded_at: Time.current)).not_to be_valid
+      end
+      expect(EmployeeFormSearch.new(company: company, employee: employee, recorded_by: staff, form_kind: "w4",
+        outcome: "not_found", reason: "Checked cabinet 3 and the 2019 binder", recorded_at: Time.current)).to be_valid
+    end
+
+    it "refuses to truncate the search records" do
+      expect { ActiveRecord::Base.connection.execute("TRUNCATE employee_form_searches") }
+        .to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+    end
+
+    it "shows a tax agency lock-in as Set by tax agency and blocks sending" do
+      election = elect!(employee, source: "quickbooks_history")
+      allow_any_instance_of(Employee).to receive(:w4_election_on).and_return(election)
+      allow(election).to receive(:source).and_return("agency_lock_in")
+      expect(row(employee)).to have_attributes(status: "set_by_agency", send_block: "Set by a tax agency letter")
+    end
+
+    it "asks an exempt employee to renew by the deadline, in words that say the exemption ends" do
+      elect!(employee, source: "paper", signed_on: Date.new(2026, 1, 5), received_on: Date.new(2026, 1, 5),
+        effective_on: Date.new(2026, 1, 5), withholding_exempt: true, exempt_tax_year: 2026)
+      result = row(employee)
+      expect(result).to have_attributes(status: "exempt_renew", due_on: Date.new(2027, 2, 16), wording: "exempt_renewal",
+        default_selected: true)
+
+      request = OnboardingForms::W4Request.new(wording: "exempt_renewal", form_year: 2027, online_open: false,
+        exempt_deadline: result.due_on)
+      text = request.paragraphs("Example Bakery").join(" ")
+      expect(request.subject).to eq("Renew your exempt Form W-4 by February 16, 2027")
+      expect(text).to include("ends after February 16, 2027")
+      expect(text).to include("as if you were single (or married filing separately) with no other adjustments")
+      expect(text).not_to include("stays the same")
+    end
+
+    it "reads an exempt claim for a year with no recorded edition as expired once its deadline passed" do
+      elect!(employee, source: "paper", signed_on: Date.new(2024, 1, 5), received_on: Date.new(2024, 1, 5),
+        effective_on: Date.new(2024, 1, 5), withholding_exempt: true, exempt_tax_year: 2024)
+      expect(W4FormEdition.for(2024)).to be_nil
+      expect(row(employee)).to have_attributes(status: "missing_exempt_expired", wording: "please_complete", due_on: nil)
+    end
+
+    it "computes the exempt deadline the way each recorded edition states it" do
+      W4FormEdition::EDITIONS.each_value do |edition|
+        expect(W4FormEdition.computed_exempt_renewal_deadline(edition.year)).to eq(edition.exempt_renewal_deadline)
+      end
+      # Feb 15, 2026 is a Sunday and Feb 16 is Washington's Birthday.
+      expect(W4FormEdition.exempt_renewal_deadline_for(2025)).to eq(Date.new(2026, 2, 17))
+      expect(W4FormEdition.exempt_renewal_deadline_for(2023)).to eq(Date.new(2024, 2, 15))
+    end
+
+    it "reads an exempt claim past its deadline as Missing — exempt expired before the lapse job runs" do
+      elect!(employee, source: "paper", signed_on: Date.new(2026, 1, 5), received_on: Date.new(2026, 1, 5),
+        effective_on: Date.new(2026, 1, 5), withholding_exempt: true, exempt_tax_year: 2026)
+      result = described_class.new(company, today: Date.new(2027, 2, 17)).row_for(employee.id)
+      expect(result).to have_attributes(status: "missing_exempt_expired", wording: "please_complete", never_received: false)
+    end
+
+    it "reads an expired exempt claim as Missing — exempt expired, not never received" do
+      elect!(employee, source: "system_exempt_lapse")
+      expect(row(employee)).to have_attributes(status: "missing_exempt_expired", never_received: false)
+    end
+  end
+
+  describe "ask everyone for a new form" do
+    it "preselects workers with an election in effect and uses the redo wording" do
+      elect!(employee, source: "quickbooks_history")
+      expect(row(employee)).to have_attributes(default_selected: false, redo_needed: false, wording: "optional_update")
+
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      expect(row(employee)).to have_attributes(default_selected: true, redo_needed: true, wording: "redo_requested")
+      expect(AuditLog.where(company: company, action: "onboarding_form#redo_all_on").count).to eq(1)
+    end
+
+    it "keeps the please-complete wording for someone with no W-4" do
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      expect(row(employee)).to have_attributes(wording: "please_complete", redo_needed: true)
+    end
+  end
+
+  describe "the no-email pile and send blocks" do
+    it "puts a worker with no email and no app login in the pile and excludes them from sending" do
+      employee.update_columns(email: nil)
+      expect(row(employee)).to have_attributes(no_email_pile: true, send_block: "Add email first", default_selected: false)
+    end
+
+    it "says why nobody can be sent an invite while the employee app is off" do
+      CompanyFeatures.reset_cache! if CompanyFeatures.respond_to?(:reset_cache!)
+      allow_any_instance_of(EmployeeAccountLink).to receive(:portal_enabled?).and_return(false)
+      expect(row(employee).send_block).to eq("The employee app isn't turned on for this company")
+    end
+
+    it "blocks an address shared with another worker" do
+      create(:employee, company: company, email: "WORKER@example.test ")
+      expect(row(employee).send_block).to eq("Address shared with another worker")
+    end
+
+    it "blocks an address that belongs to a manager's login, saying whose only to staff" do
+      manager = create(:user, company: company, role: :client, email: "boss@example.test")
+      CompanyAssignment.create!(user: manager, company: company)
+      employee.update_columns(email: "boss@example.test")
+      expect(row(employee).send_block).to eq(EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR)
+      expect(row(employee).send_block).not_to match(/staff|manager/i)
+      expect(row(employee, staff: true).send_block).to eq("Address belongs to a staff member or manager")
+    end
+
+    it "checks a client's view only against logins tied to this company" do
+      sibling = create(:company, name: "Sibling Synthetic Co", organization: company.organization)
+      create(:user, company: sibling, organization: company.organization, role: :client, email: "sibling@example.test")
+      employee.update_columns(email: "sibling@example.test")
+      expect(row(employee).send_block).to be_nil
+      expect(row(employee, staff: true).send_block).to eq("Address belongs to a staff member or manager")
+
+      expired = create(:user, company: sibling, organization: company.organization, role: :client, email: "lapsed@example.test")
+      CompanyAssignment.create!(user: expired, company: company, expires_at: 1.day.ago)
+      employee.update_columns(email: "lapsed@example.test")
+      expect(row(employee).send_block).to be_nil
+    end
+
+    it "never reveals a super admin's or another organization's login to a client" do
+      other = create(:company, name: "Other Synthetic Org Co")
+      create(:user, company: other, organization: other.organization, role: :client, email: "elsewhere@example.test")
+      employee.update_columns(email: "elsewhere@example.test")
+      expect(row(employee).send_block).to be_nil
+      expect(row(employee, staff: true).send_block).to be_nil
+
+      create(:user, company: other, organization: other.organization, role: :super_admin, email: "platform@example.test")
+      employee.update_columns(email: "platform@example.test")
+      expect(row(employee).send_block).to be_nil
+      expect(row(employee, staff: true).send_block).to eq("Address belongs to a staff member or manager")
+    end
+  end
+
+  describe "reading a whole company" do
+    def queries_on(table)
+      statements = []
+      callback = lambda do |*, payload|
+        next if payload[:name] == "SCHEMA" || !payload[:sql].include?(%("#{table}"))
+
+        binds = payload[:type_casted_binds]
+        statements << [ payload[:sql], *(binds.respond_to?(:call) ? binds.call : binds) ].join(" | ")
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.new(company, today: today).rows.each { |item| item.send_block && item.search }
+      end
+      statements
+    end
+
+    def worker_with_search!(index)
+      worker = create(:employee, company: company, email: "reader.#{index}@example.test")
+      elect!(worker, source: "legacy_profile")
+      OnboardingForms::PaperSearch.record!(employee: worker, actor: staff, form_kind: "w4", reason: "Looked in the cabinet")
+    end
+
+    it "checks bounces and loads who searched in one query each, however many rows" do
+      worker_with_search!(0)
+      bounce_checks = -> { queries_on("employee_w9_invites").count { |sql| sql.include?("delivery_status") } }
+      small = [ bounce_checks.call, queries_on("users").size ]
+      4.times { |index| worker_with_search!(index + 1) }
+      expect([ bounce_checks.call, queries_on("users").size ]).to eq(small)
+      expect(small.first).to eq(1)
+    end
+
+    it "never loads a quarantined (wrong-person) W-9 review" do
+      create(:employee, :contractor, company: company)
+      review_sql = queries_on("employee_w9_review_requests")
+      expect(review_sql.size).to eq(1)
+      expect(review_sql.first).to include('"status" IN', "pending", "applied_for_pending_tin")
+      expect(review_sql.first).not_to include("NOT", "quarantined")
+    end
+  end
+
+  describe "status accuracy" do
+    it "counts a staff-keyed form scanned after Ask everyone was turned on as the new form" do
+      election = elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      expect(row(employee)).to have_attributes(redo_needed: true, wording: "redo_requested")
+
+      scan!(employee, election: election, at: 1.minute.from_now)
+      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: false, wording: "optional_update",
+        default_selected: false)
+    end
+
+    it "uses the redo wording only for people who still need a new form" do
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      travel_to(1.minute.from_now) do
+        elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
+          effective_on: Date.new(2026, 12, 20))
+      end
+      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: false, wording: "optional_update")
+    end
+
+    it "closes the request line and the open request once the worker signs in the app after the request" do
+      send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee).request_line).to start_with("Sent")
+      expect(row(employee).open_request).to be_present
+      # An app-signed election needs a full signing ceremony; the row only asks whether one exists since the send.
+      allow_any_instance_of(described_class).to receive(:signed_in_app_since?).with(employee, send.sent_at).and_return(true)
+      expect(row(employee).request_line).to be_nil
+      # Answered, so a bulk send doesn't skip them as already asked and the row is selectable again.
+      expect(row(employee).open_request).to be_nil
+      expect(send.reload.status).to eq("sent")
+    end
+
+    it "keeps a worker whose signed W-4 awaits review out of selection and bulk sends" do
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee)).to have_attributes(status: "missing", default_selected: false)
+      expect(row(employee).open_request).to be_present
+
+      # Signed in the app, waiting for staff review: still answered, never re-emailed.
+      allow_any_instance_of(described_class).to receive(:pending_w4_review_ids).and_return(Set[employee.id])
+      expect(row(employee)).to have_attributes(send_block: "Signed, ready to review", default_selected: false,
+        request_line: "Signed, ready to review")
+      travel_to(8.days.from_now) do
+        expect(row(employee)).to have_attributes(open_request: nil, default_selected: false)
+        plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
+        expect(plan[:recipients]).to be_empty
+        expect(plan[:excluded].map(&:reason)).to eq([ "Signed, ready to review" ])
+      end
+    end
+
+    it "closes the request when staff key in a paper W-4 without a scan" do
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee).open_request).to be_present
+
+      elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
+        effective_on: Date.new(2026, 12, 20))
+      expect(row(employee)).to have_attributes(request_line: "Paper received", open_request: nil)
+    end
+
+    it "says a returned W-4 plainly and lets a bulk send ask again" do
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee).open_request).to be_present
+
+      create(:employee_change_request, company: company, employee: employee, requested_by: staff)
+        .update_columns(request_kind: "w4", status: EmployeeChangeRequest.statuses.fetch("rejected"), reviewed_at: 1.day.ago,
+          reviewed_by_id: staff.id)
+      expect(row(employee)).to have_attributes(request_line: "W-4 returned, send again", open_request: nil,
+        send_block: nil, default_selected: true)
+      plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
+      expect(plan[:recipients].map(&:employee_id)).to eq([ employee.id ])
+    end
+
+    it "refuses Searched, not found where it wouldn't change the status" do
+      elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
+      expect(row(employee).status).to eq("keyed_scan_missing")
+      expect do
+        OnboardingForms::PaperSearch.record!(employee: employee, actor: staff, form_kind: "w4", reason: "Looked in the binder")
+      end.to raise_error(OnboardingForms::PaperSearch::Refused)
+
+      contractor = create(:employee, :contractor, company: company, email: "ticked@example.test", w9_on_file: true)
+      expect(row(contractor, form: "w9").status).to eq("marked_on_file")
+      expect do
+        OnboardingForms::PaperSearch.record!(employee: contractor, actor: staff, form_kind: "w9", reason: "Looked in the binder")
+      end.to raise_error(OnboardingForms::PaperSearch::Refused)
+    end
+
+    it "reads a business contractor's W-9 as out of date when the payee name or TIN type changed" do
+      contractor = create(:employee, :contractor, company: company, email: "biz@example.test")
+      allow(contractor).to receive_messages(business_contractor?: true, business_name: "Harbor Synthetic LLC",
+        form_1099_tin: { type: "EIN", digits: "123456789" })
+      tracker = described_class.new(company, today: today)
+      submission = ->(tin_type:, line1:, line2: nil) do
+        Struct.new(:tin_last4, :tin_type, :payload).new("6789", tin_type, { "line1_name" => line1, "line2_business_name" => line2 })
+      end
+
+      expect(tracker.send(:w9_out_of_date?, contractor, submission.call(tin_type: "ein", line1: "Harbor Synthetic LLC"))).to be(false)
+      expect(tracker.send(:w9_out_of_date?, contractor,
+        submission.call(tin_type: "ein", line1: "Owner Synthetic", line2: "Harbor Synthetic LLC"))).to be(false)
+      expect(tracker.send(:w9_out_of_date?, contractor, submission.call(tin_type: "ein", line1: "Old Synthetic Co"))).to be(true)
+      expect(tracker.send(:w9_out_of_date?, contractor, submission.call(tin_type: "ssn", line1: "Harbor Synthetic LLC"))).to be(true)
+    end
+  end
+
+  describe "W-9 statuses" do
+    it "reads a W-9 as out of date when the TIN changed but kept its last four" do
+      allow(Rails.application.credentials).to receive(:[]).and_call_original
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return("synthetic-test-key")
+      contractor = create(:employee, :contractor, company: company, email: "tin.change@example.test")
+      allow(contractor).to receive(:form_1099_tin).and_return({ type: "SSN", digits: "123456789" })
+      submission = Struct.new(:tin_last4, :tin_type, :payload, :tin_fingerprint, :tin_fingerprint_key_version)
+      tracker = described_class.new(company, today: today)
+      same = submission.new("6789", "ssn", {}, W9TinFingerprint.compute("123456789"), 1)
+      changed = submission.new("6789", "ssn", {}, W9TinFingerprint.compute("987656789"), 1)
+      legacy = submission.new("6789", "ssn", {}, nil, nil)
+
+      expect(tracker.send(:w9_out_of_date?, contractor, same)).to be(false)
+      expect(tracker.send(:w9_out_of_date?, contractor, changed)).to be(true)
+      expect(tracker.send(:w9_out_of_date?, contractor, legacy)).to be(false)
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+      expect(tracker.send(:w9_out_of_date?, contractor, changed)).to be(false)
+    end
+
+    it "reads an approved paper W-9 as on file, though a paper upload stores no TIN fields" do
+      contractor = create(:employee, :contractor, company: company, email: "paper.w9@example.test")
+      allow(contractor).to receive(:form_1099_tin).and_return({ type: "SSN", digits: "123456789" })
+      paper = Struct.new(:tin_last4, :tin_type, :payload, :paper_upload?).new(nil, nil, { "upload" => true }, true)
+      review = Struct.new(:status, :submission).new("applied", paper)
+      status, = described_class.new(company, today: today).send(:w9_status, contractor, nil, review)
+      expect(status).to eq("paper_w9_on_file")
+    end
+
+    let(:contractor) { create(:employee, :contractor, company: company, email: "contractor@example.test") }
+
+    it "reads a contractor with a TIN and no W-9 as Missing — TIN on file" do
+      expect(row(contractor, form: "w9")).to have_attributes(status: "missing_tin_on_file", never_received: false)
+    end
+
+    it "reads a contractor with no TIN as Missing — no TIN" do
+      contractor.update_columns(ssn_encrypted: nil)
+      expect(row(contractor, form: "w9").status).to eq("missing_no_tin")
+    end
+
+    it "reads the legacy W-9 on file tick as Marked on file, scan missing" do
+      contractor.update_columns(w9_on_file: true)
+      expect(row(contractor, form: "w9").status).to eq("marked_on_file")
+    end
+
+    it "lists only active W-2 employees for the W-4 and contractors for the W-9" do
+      contractor
+      employee
+      rows = described_class.new(company, today: today).rows
+      expect(rows.map { |item| [ item.employee.id, item.form ] }).to contain_exactly([ employee.id, "w4" ], [ contractor.id, "w9" ])
+    end
+  end
+end

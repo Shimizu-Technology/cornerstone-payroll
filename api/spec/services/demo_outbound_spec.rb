@@ -36,6 +36,13 @@ RSpec.describe DemoOutbound, :portal_notifications do
     end
   end
 
+  it "stops the forms tracker's W-4 request email for a demo whose employee app is off" do
+    expect(DemoOutbound::EMPLOYEE_CHANNELS).to include(OnboardingForms::W4RequestEmail::CHANNEL)
+    expect(described_class.permit?(company: demo, email: allowed, channel: OnboardingForms::W4RequestEmail::CHANNEL)).to be(false)
+    log = AuditLog.where(action: "outbound#recipient_refused", company_id: demo.id).order(:id).last
+    expect(log.metadata).to include("channel" => "employee_w4_request", "reason" => "employee_app_off")
+  end
+
   describe "the allow-list" do
     it "reads normalized, exact addresses from private configuration and keeps plus aliases distinct" do
       expect(described_class.allowlist).to contain_exactly(allowed, "reviewer+employee@demo-mail.example")

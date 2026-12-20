@@ -1,0 +1,311 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FormsTracker, FormsTrackerRow } from '@/services/onboarding-forms-api';
+
+const auth = vi.hoisted(() => ({ isClient: true, viewOnly: false }));
+const api = vi.hoisted(() => ({
+  get: vi.fn(),
+  preview: vi.fn(),
+  batch: vi.fn(),
+  cancelBatch: vi.fn(),
+  sendW4Invite: vi.fn(),
+  recordSearch: vi.fn(),
+  updateSetting: vi.fn(),
+  blankForms: vi.fn(),
+}));
+const stepUp = vi.hoisted(() => ({ send: vi.fn() }));
+
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClient: auth.isClient, user: { id: 1 } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({ activeCompanyId: 7, activeCompany: { id: 7, name: 'Harbor Synthetic Co' } }),
+}));
+vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => auth.viewOnly }));
+vi.mock('@/hooks/useLiveRefresh', () => ({ useLiveRefresh: vi.fn() }));
+vi.mock('@/lib/useStepUpRequest', () => ({
+  useStepUpRequest: () => stepUp.send,
+  stepUpErrorMessage: (_body: unknown, fallback: string) => fallback,
+}));
+vi.mock('@/lib/useOptionalStepUpRequest', () => ({ useOptionalStepUpRequest: () => stepUp.send }));
+vi.mock('@/services/onboarding-forms-api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/onboarding-forms-api')>()),
+  onboardingFormsApi: () => api,
+}));
+
+const { FormsTrackerPage } = await import('./FormsTrackerPage');
+const { useLiveRefresh } = await import('@/hooks/useLiveRefresh');
+
+function row(overrides: Partial<FormsTrackerRow>): FormsTrackerRow {
+  return {
+    employee_id: 1, name: 'Avery Synthetic', form: 'w4', status: 'missing', status_label: 'Missing', due_on: null,
+    next_action: 'Send W-4 invite, print a code, sign in person, or upload paper', request_line: null, has_email: true,
+    masked_email: 'a••••@example.test', app_state: 'not_invited', no_email: false, never_received: true, redo_needed: false,
+    send_block: null, open_request_on: null, default_selected: true, wording: 'please_complete', search: null,
+    ...overrides,
+  };
+}
+
+function tracker(overrides: Partial<FormsTracker> = {}): FormsTracker {
+  const rows = [
+    row({}),
+    row({ employee_id: 2, name: 'Blake Synthetic', status: 'on_file_elsewhere', status_label: 'On file elsewhere — find or upload the paper',
+      never_received: false, default_selected: false, wording: 'optional_update' }),
+    row({ employee_id: 3, name: 'Casey Synthetic', has_email: false, masked_email: null, no_email: true, send_block: 'Add email first',
+      default_selected: false }),
+    row({ employee_id: 4, name: 'Drew Synthetic Contractor', form: 'w9', status: 'missing_no_tin', status_label: 'Missing — no TIN',
+      never_received: false, default_selected: false, wording: null, send_block: 'W-9 requests are sent from the employee page' }),
+  ];
+  return {
+    company_id: 7, rows,
+    counts: { w4: 3, w9: 1, missing: 3, no_email: 1, never_received: 2, redo_needed: 0, open_request: 0, by_status: {} },
+    setting: { redo_all: false, redo_all_since: null }, batch: null, app_enabled: true, online_w4_open: false, w4_form_year: 2027,
+    max_batch_size: 50, daily_remaining: 200,
+    permissions: { view_only: false, can_send: true, can_record_search: true, can_change_setting: true, can_print_codes: false, staff: false },
+    ...overrides,
+  };
+}
+
+function renderPage() {
+  return render(<MemoryRouter><FormsTrackerPage /></MemoryRouter>);
+}
+
+describe('FormsTrackerPage', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    auth.isClient = true;
+    auth.viewOnly = false;
+  });
+  afterEach(cleanup);
+
+  it('shows statuses, keeps the filters on one scrolling line, and preselects the Missing W-4s', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    renderPage();
+
+    expect(await screen.findByText('Avery Synthetic')).toBeTruthy();
+    expect(screen.getByText('On file elsewhere — find or upload the paper')).toBeTruthy();
+    const chips = screen.getByTestId('forms-filter-chips');
+    expect(chips.className).toContain('flex-nowrap');
+    expect(chips.className).toContain('overflow-x-auto');
+    expect(within(chips).getByRole('tab', { name: /No W-4 ever received\s*2/ })).toBeTruthy();
+    expect(screen.getByText(/No W-4 ever received: 2/)).toBeTruthy();
+    expect(screen.getByText('1 selected for a W-4 invite')).toBeTruthy();
+    expect((screen.getByLabelText('Select Casey Synthetic for a W-4 invite') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText(/Online W-4 signing isn't on for this company yet/)).toBeTruthy();
+    expect(vi.mocked(useLiveRefresh)).toHaveBeenCalledWith(expect.objectContaining({ intervalMs: 15_000 }));
+  });
+
+  it('filters to the no-email pile', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    await userEvent.click(screen.getByRole('tab', { name: /No email/ }));
+    expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
+    expect(screen.getByText('Casey Synthetic')).toBeTruthy();
+    expect(screen.getByText('Add email first')).toBeTruthy();
+  });
+
+  it('previews a bulk send with exclusions and starts it with a step-up request', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    api.preview.mockResolvedValue({ data: {
+      recipients: [{ employee_id: 1, name: 'Avery Synthetic', masked_email: 'a••••@example.test', wording: 'please_complete', status_label: 'Missing' }],
+      excluded: [{ employee_id: 3, name: 'Casey Synthetic', reason: 'Add email first' }],
+      max_size: 50, daily_remaining: 200, online_open: false,
+    } });
+    stepUp.send.mockResolvedValue(new Response(JSON.stringify({ data: { id: 9 } }), { status: 202 }));
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    await userEvent.click(screen.getByRole('button', { name: /Review and send W-4 invites/ }));
+    expect(await screen.findByText('Will be sent (1)')).toBeTruthy();
+    expect(screen.getByText('Left out (1)')).toBeTruthy();
+    expect(api.preview).toHaveBeenCalledWith([1]);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Send 1 invites' }));
+    await waitFor(() => expect(stepUp.send).toHaveBeenCalledWith(expect.objectContaining({ employee_ids: [1] })));
+    expect(await screen.findByText(/Sending 1 W-4 invites/)).toBeTruthy();
+  });
+
+  it('records Searched, not found with a reason', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    api.recordSearch.mockResolvedValue({ data: {} });
+    renderPage();
+    await screen.findByText('Blake Synthetic');
+
+    const blake = screen.getAllByTestId('forms-row').find((item) => item.textContent?.includes('Blake Synthetic'));
+    await userEvent.click(within(blake as HTMLElement).getByRole('button', { name: 'Searched, not found' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Record' }));
+    expect(screen.getByText('Say where you looked.')).toBeTruthy();
+    await userEvent.type(screen.getByLabelText('Where did you look?'), 'Office files and the prior processor box');
+    await userEvent.click(screen.getByRole('button', { name: 'Record' }));
+    await waitFor(() => expect(api.recordSearch).toHaveBeenCalledWith(2, 'w4', 'Office files and the prior processor box'));
+  });
+
+  it('shows a client viewer a read-only list with no actions', async () => {
+    auth.viewOnly = true;
+    const readOnly = tracker({ permissions: { view_only: true, can_send: false, can_record_search: false, can_change_setting: false,
+      can_print_codes: false, staff: false } });
+    readOnly.rows = readOnly.rows.map(({ employee_id, name, form, status, status_label, due_on }) => ({ employee_id, name, form, status, status_label, due_on }));
+    api.get.mockResolvedValue({ data: readOnly });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Send W-4 invite/ })).toBeNull();
+    expect(screen.queryByText(/Ask everyone for a new form/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Print blank/ })).toBeNull();
+  });
+
+  it('says "Signed, ready to review" once, and shows a returned W-4 in plain words', async () => {
+    api.get.mockResolvedValue({ data: tracker({ rows: [
+      row({ send_block: 'Signed, ready to review', request_line: 'Signed, ready to review', default_selected: false }),
+      row({ employee_id: 2, name: 'Blake Synthetic', request_line: 'W-4 returned, send again' }),
+    ] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    expect(screen.getAllByText(/Signed, ready to review/)).toHaveLength(1);
+    expect(screen.getByText(/W-4 returned, send again/)).toBeTruthy();
+  });
+
+  it('ignores a slower, older load that finishes after a newer one', async () => {
+    let finishOld: (value: { data: FormsTracker }) => void = () => {};
+    api.get
+      .mockResolvedValueOnce({ data: tracker() })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }))
+      .mockResolvedValueOnce({ data: tracker({ rows: [row({ name: 'Newer Synthetic' })] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    const refresh = vi.mocked(useLiveRefresh).mock.calls.at(-1)?.[0].onRefresh as () => Promise<void>;
+
+    const older = refresh();
+    await refresh();
+    await screen.findByText('Newer Synthetic');
+    await act(async () => {
+      finishOld({ data: tracker({ rows: [row({ name: 'Older Synthetic' })] }) });
+      await older;
+    });
+
+    expect(screen.getByText('Newer Synthetic')).toBeTruthy();
+    expect(screen.queryByText('Older Synthetic')).toBeNull();
+  });
+
+  it('stops counting someone whose row became blocked after they were selected', async () => {
+    api.get
+      .mockResolvedValueOnce({ data: tracker() })
+      .mockResolvedValueOnce({ data: tracker({ rows: [row({ send_block: 'Signed, ready to review', default_selected: false })] }) });
+    renderPage();
+    expect(await screen.findByText('1 selected for a W-4 invite')).toBeTruthy();
+
+    const refresh = vi.mocked(useLiveRefresh).mock.calls.at(-1)?.[0].onRefresh as () => Promise<void>;
+    await refresh();
+    expect(await screen.findByText('0 selected for a W-4 invite')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Review and send W-4 invites/ }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('says when a blank-form packet holds only the first 100 people', async () => {
+    const contractors = Array.from({ length: 101 }, (_, index) => row({ employee_id: 100 + index, name: `Contractor ${index}`,
+      form: 'w9', status: 'missing_no_tin', default_selected: false, send_block: 'W-9 requests are sent from the employee page' }));
+    api.get.mockResolvedValue({ data: tracker({ rows: contractors, permissions: { view_only: false, can_send: true,
+      can_record_search: true, can_change_setting: true, can_print_codes: true, staff: true } }) });
+    api.blankForms.mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'blank.pdf' });
+    URL.createObjectURL = vi.fn(() => 'blob:synthetic');
+    URL.revokeObjectURL = vi.fn();
+    renderPage();
+    await screen.findByText('Contractor 0');
+
+    await userEvent.click(screen.getByRole('button', { name: /Print blank W-9s/ }));
+    await waitFor(() => expect(api.blankForms).toHaveBeenCalled());
+    expect(api.blankForms.mock.calls[0][1]).toHaveLength(100);
+    expect(await screen.findByText(/first 100 of 101 people.*filter or name search to print the rest/)).toBeTruthy();
+  });
+
+  it('keeps a single-send dialog open until its send finishes', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    api.sendW4Invite.mockImplementation(() => new Promise(() => {}));
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Send W-4 invite' })[0]);
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send invite' }));
+    await userEvent.keyboard('{Escape}');
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('warns when a cancelled batch left an invite it could not revoke', async () => {
+    const batch = { id: 9, status: 'cancelled' as const, started_at: '2026-12-20T00:00:00Z', finished_at: '2026-12-20T00:05:00Z',
+      started_by: 'Cornerstone',
+      counts: { selected: 1, excluded: 0, sent: 1, queued: 0, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_failed: 1 },
+      excluded: [], results: [{ employee_id: 1, name: 'Avery Synthetic', status: 'revoke_failed' }] };
+    api.get.mockResolvedValue({ data: tracker({ batch }) });
+    renderPage();
+    await screen.findAllByText(/Avery Synthetic/);
+
+    expect(screen.getByText(/1 invite couldn't be revoked after the cancel/)).toBeTruthy();
+    expect(screen.getByText(/Revoke it from the employee page/)).toBeTruthy();
+  });
+
+  it('says which invites a cancel is still closing', async () => {
+    const batch = { id: 9, status: 'cancelled' as const, started_at: '2026-12-20T00:00:00Z', finished_at: '2026-12-20T00:05:00Z',
+      started_by: 'Cornerstone',
+      counts: { selected: 1, excluded: 0, sent: 1, queued: 0, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_pending: 1, revoke_failed: 0 },
+      excluded: [], results: [{ employee_id: 1, name: 'Avery Synthetic', status: 'revoke_pending' }] };
+    api.get.mockResolvedValue({ data: tracker({ batch }) });
+    renderPage();
+    await screen.findAllByText(/Avery Synthetic/);
+
+    expect(screen.getByText(/Closing 1 invite after the cancel/)).toBeTruthy();
+    expect(screen.getByText(/retries on its own until it's closed/)).toBeTruthy();
+    expect(screen.queryByText(/couldn't be revoked/)).toBeNull();
+  });
+
+  it('shows no batch or write controls when the server says view only (Sign in as)', async () => {
+    const batch = { id: 9, status: 'running' as const, started_at: '2026-12-20T00:00:00Z', finished_at: null, started_by: 'Cornerstone',
+      counts: { selected: 1, excluded: 0, sent: 0, queued: 1, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_failed: 0 }, excluded: [], results: [] };
+    api.get.mockResolvedValue({ data: tracker({ batch, permissions: { view_only: true, can_send: false, can_record_search: false,
+      can_change_setting: false, can_print_codes: false, staff: true } }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    expect(screen.queryByRole('button', { name: /Cancel/ })).toBeNull();
+    expect(screen.queryByText(/Sending W-4 invites/)).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText(/Ask everyone for a new form/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Print blank/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Review and send/ })).toBeNull();
+  });
+
+  it('lets a manager ask a done worker for a new form when Ask everyone is on', async () => {
+    const data = tracker({ setting: { redo_all: true, redo_all_since: '2026-12-20T00:00:00Z' } });
+    data.rows = [row({ employee_id: 9, name: 'Devon Synthetic', status: 'signed_in_app', status_label: 'Signed in the app',
+      never_received: false, redo_needed: true, wording: 'redo_requested', default_selected: true })];
+    api.get.mockResolvedValue({ data });
+    renderPage();
+    await screen.findByText('Devon Synthetic');
+
+    expect(screen.getByRole('button', { name: 'Send W-4 invite' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
+  });
+
+  it('turns on asking everyone for a new form', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    api.updateSetting.mockResolvedValue({ data: { redo_all: true, redo_all_since: '2026-12-21T00:00:00Z' } });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    expect(screen.getByText(/If they don't complete one, their current withholding stays the same/)).toBeTruthy();
+    // After the change, the rows suggest Blake too, and the selection follows.
+    const after = tracker({ setting: { redo_all: true, redo_all_since: '2026-12-21T00:00:00Z' } });
+    after.rows = after.rows.map((item) => (item.employee_id === 2 ? { ...item, redo_needed: true, default_selected: true } : item));
+    api.get.mockResolvedValue({ data: after });
+    expect(screen.getByText('1 selected for a W-4 invite')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(api.updateSetting).toHaveBeenCalledWith(true));
+    expect(await screen.findByText('2 selected for a W-4 invite')).toBeTruthy();
+  });
+});

@@ -317,6 +317,35 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(call_time(:get, "team/activity").fetch("recordable_workers")).to include(include("employee_id" => worker.id))
   end
 
+  it "shows who's working from the manager's own company only, and refuses a viewer and another company" do
+    other = create_live_demo_company(organization: organization, name: "Other Kitchen", fixture_key: "other-kitchen")
+    TenantScope.with_company(other.id) do
+      # A fresh admin: the shared one already remembered its companies from before this one existed.
+      ModuleSwitch.turn_on_for_demo!(other, Timekeeping::PhoneClock::SWITCH_KEY, actor: User.find(admin.id), expected_id: nil)
+    end
+    stranger = create(:user, organization: organization, company: other, role: :client, client_access_level: "manager",
+      email: "stranger@client-time.example", clerk_id: "user_time_stranger")
+    CompanyAssignment.create!(user: stranger, company: other)
+    call_time(:post, "team/staff_assisted_clock_ins",
+      { employee_id: worker.id, reason: "Phone unavailable", action_key: "in-now", clocked_in_at: "2026-12-07T09:00:00+10:00" }, status: 201)
+
+    mine = call_time(:get, "team/whos_working")
+    expect(mine["company_id"]).to eq(company.id)
+    expect(mine["working"].pluck("full_name")).to eq([ worker.full_name ])
+    expect(mine["summary"]).to include("working_count" => 1, "on_break_count" => 0)
+    expect(response.body).not_to match(/pay_rate|pay_type/)
+
+    # The other company's manager sees their own, empty, board and can't ask for this one.
+    theirs = call_time(:get, "team/whos_working", headers: headers_for(stranger, target: other))
+    expect(theirs).to include("company_id" => other.id, "working" => [])
+    get "/api/v1/client/timekeeping_team/whos_working", headers: headers_for(stranger, target: company)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.body).not_to include(worker.full_name)
+
+    get "/api/v1/client/timekeeping_team/whos_working", headers: headers_for(viewer)
+    expect(response).to have_http_status(:forbidden)
+  end
+
   # AP-1: a client manager sees hours alerts and category switches wherever
   # clock rules are open, like staff reviewers. The clock rules page and the
   # client staff-assisted category switch stay staff-only.
@@ -398,7 +427,8 @@ RSpec.describe "Client portal Time workspace", type: :request do
     end
   end
 
-  it "reviews unassigned shifts, requires a reason for locked edits and audits the override" do
+  it "reviews unassigned shifts, requires a reason for locked edits and audits the override (with a time-lock grant)" do
+    create(:timekeeping_lock_grant, company: company, user: manager, granted_by_user: admin)
     id = recorded_shift
     expect(call_time(:get, "reviews").fetch("shifts").sole).to include("id" => id, "review_group" => nil)
     decision = revision(id).merge(action_key: "approve-first", review_status: "approved")

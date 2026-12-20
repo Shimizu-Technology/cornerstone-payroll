@@ -1,3 +1,4 @@
+import type { SendPost } from '@/lib/useStepUpPost';
 import api from '@/services/api';
 
 /** p3.06 (#879): the active native timekeeping cutoff for staff and time supervisors. */
@@ -61,6 +62,7 @@ export function createTimekeepingCutoffApi(base: CutoffBase) {
         notice_id: notice.notice_id,
         stage: notice.stage,
       }),
+    /** Needs a fresh sign-in check: send it with `useStepUpPost`. */
     change: (payload: {
       pay_period_id: number;
       lock_action: CutoffAction;
@@ -68,7 +70,7 @@ export function createTimekeepingCutoffApi(base: CutoffBase) {
       reason: string;
       request_id: string;
       expected_notice_version: number;
-    }) => api.post<CutoffWorkspace>(`${base}/timekeeping_cutoff/changes`, payload),
+    }, post: SendPost) => post<CutoffWorkspace>(`${base}/timekeeping_cutoff/changes`, payload),
   };
 }
 

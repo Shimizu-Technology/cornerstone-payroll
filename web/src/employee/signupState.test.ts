@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { arrivedAt, currentInviteToken, forgetInviteToken, rateLimitedText, takeInviteToken } from './signupState';
+import { abandonSignUp, afterSignUpPath, arrivedAt, currentInviteToken, forgetInviteToken, rateLimitedText, takeInviteToken } from './signupState';
 
 const TOKEN = 'a'.repeat(40);
 
@@ -67,5 +67,47 @@ describe('arrivedAt', () => {
     sessionStorage.setItem('employee-sign-in-return', '/claim');
     arrivedAt('/');
     expect(sessionStorage.getItem('employee-sign-in-return')).toBe('/claim');
+  });
+});
+
+describe('afterSignUpPath (W-4 invite deep link)', () => {
+  afterEach(() => {
+    forgetInviteToken();
+    sessionStorage.clear();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('opens the W-4 after sign-up when the invite says next=w4, and stops once the W-4 opens', () => {
+    window.history.replaceState(null, '', `/activate#token=${TOKEN}&next=w4`);
+    takeInviteToken(window.location);
+    expect(window.location.hash).toBe('');
+    expect(currentInviteToken()).toBe(TOKEN);
+    expect(afterSignUpPath()).toBe('/taxes/withholding/form');
+    arrivedAt('/');
+    expect(afterSignUpPath()).toBe('/taxes/withholding/form');
+    arrivedAt('/taxes/withholding/form');
+    expect(afterSignUpPath()).toBe('/');
+  });
+
+  it('forgets the W-4 destination when sign-up is abandoned, but keeps it when a finished claim drops only the token', () => {
+    window.history.replaceState(null, '', `/activate#token=${TOKEN}&next=w4`);
+    takeInviteToken(window.location);
+    forgetInviteToken();
+    expect(afterSignUpPath()).toBe('/taxes/withholding/form');
+
+    abandonSignUp();
+    expect(afterSignUpPath()).toBe('/');
+    expect(currentInviteToken()).toBeNull();
+  });
+
+  it('ignores an unknown next page and clears an earlier one for a plain invite', () => {
+    window.history.replaceState(null, '', `/activate#token=${TOKEN}&next=%2F%2Fevil.example`);
+    takeInviteToken(window.location);
+    expect(afterSignUpPath()).toBe('/');
+
+    sessionStorage.setItem('employee-after-sign-up', 'w4');
+    window.history.replaceState(null, '', `/activate#token=${TOKEN}`);
+    takeInviteToken(window.location);
+    expect(afterSignUpPath()).toBe('/');
   });
 });

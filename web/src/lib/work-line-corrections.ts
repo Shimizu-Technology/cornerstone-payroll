@@ -20,7 +20,7 @@ export function isPeriodLocked(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && (error.data as { code?: string } | undefined)?.code === 'period_locked';
 }
 
-export const LOCKED_HELP = 'An organization admin can unlock the period in Shift review, then you can correct this.';
+export const LOCKED_HELP = 'Someone allowed to lock time for this company can unlock the period in Shift review, then you can correct this.';
 
 /** The server refused because the screen's version was behind: the rules or the work changed after it loaded. */
 export function isConflict(error: unknown): boolean {

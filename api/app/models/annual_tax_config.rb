@@ -108,8 +108,10 @@ class AnnualTaxConfig < ApplicationRecord
   end
 
   # Enable a later year here only after its final rules and release are approved.
+  # A supported year still calculates only from a verified, final Worksheet 1A
+  # config (`usable_withholding?`), so this switch alone never enables payroll.
   def self.supported_withholding_year?(year)
-    year.to_i <= 2026
+    year.to_i <= 2027
   end
 
   def self.unverified_message(year)
@@ -233,8 +235,11 @@ class AnnualTaxConfig < ApplicationRecord
       Worksheet1a.digest(dataset) == withholding_source["dataset_sha256"]
   end
 
+  # The supported-year check repeats `.verified_for_year?`'s guard so a row
+  # forced to "verified" for an unsupported year still can't run payroll.
   def usable_withholding?
-    verified? && (!worksheet_1a_year? || (verified_at.present? && verified_by.present? && final_worksheet_1a?))
+    self.class.supported_withholding_year?(tax_year) && verified? &&
+      (!worksheet_1a_year? || (verified_at.present? && verified_by.present? && final_worksheet_1a?))
   end
 
   def invalidate_changed_rules

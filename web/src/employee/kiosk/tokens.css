@@ -1012,9 +1012,22 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 /* ===== Switch work mid-shift (AP-2) ===== */
 /* The job tiles stack in band Q (one column on phones, two on tablets) and page like the clock-in
    tiles when a worker has many jobs, so Back and Exit in band B never move. */
-[data-kiosk-screen="switchWork"] .k-answers { flex-direction: column; }
+[data-kiosk-screen="switchWork"] .k-answers:has(> .k-switch-tiles) { flex-direction: column; }
 [data-kiosk-screen="switchWork"] .k-q-title .k-ic,
 [data-kiosk-screen="switchWork"] .k-q-title svg { vertical-align: -0.12em; }
+/* One other job: Switch and Cancel share one row at every size, where the actions screen has nothing
+   to tap: under "Switch to Prep" on tablets and sideways phones, above Clock out on upright phones (4.22). */
+[data-kiosk-screen="switchWork"] .k-answers:has(> [data-kiosk-answer]) { flex-direction: row; }
+[data-kiosk-screen="switchWork"] .k-answers > .k-btn { flex: 1 1 0; min-width: 0; }
+@media (max-width: 599px) {
+  [data-kiosk-screen="switchWork"].k-wk-q:has([data-kiosk-switch-confirm]) > .k-info { min-height: calc(var(--k-q-top) * .4); }
+}
+@media (max-width: 599px) and (max-height: 740px) {
+  [data-kiosk-screen="switchWork"] .k-answers > .k-btn > svg.k-i { display: none; }
+}
+@media (min-width: 600px) and (orientation: landscape) and (max-height: 600px) {
+  [data-kiosk-screen="switchWork"].k-wk-q:has([data-kiosk-switch-confirm]) .k-row-b { margin-top: 0; }
+}
 .k-switch-tiles { flex: none; }
 .k-switch-tiles .k-tile { min-height: max(56px, var(--k-btn2-h)); }
 .k-tile-line:disabled { color: #475569; border-color: #94a3b8; background: var(--k-surface); cursor: default; }
