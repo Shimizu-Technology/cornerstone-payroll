@@ -232,6 +232,45 @@ RSpec.describe OnboardingForms::Tracker do
     end
   end
 
+  describe "reading a whole company" do
+    def queries_on(table)
+      statements = []
+      callback = lambda do |*, payload|
+        next if payload[:name] == "SCHEMA" || !payload[:sql].include?(%("#{table}"))
+
+        binds = payload[:type_casted_binds]
+        statements << [ payload[:sql], *(binds.respond_to?(:call) ? binds.call : binds) ].join(" | ")
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        described_class.new(company, today: today).rows.each { |item| item.send_block && item.search }
+      end
+      statements
+    end
+
+    def worker_with_search!(index)
+      worker = create(:employee, company: company, email: "reader.#{index}@example.test")
+      elect!(worker, source: "legacy_profile")
+      OnboardingForms::PaperSearch.record!(employee: worker, actor: staff, form_kind: "w4", reason: "Looked in the cabinet")
+    end
+
+    it "checks bounces and loads who searched in one query each, however many rows" do
+      worker_with_search!(0)
+      bounce_checks = -> { queries_on("employee_w9_invites").count { |sql| sql.include?("delivery_status") } }
+      small = [ bounce_checks.call, queries_on("users").size ]
+      4.times { |index| worker_with_search!(index + 1) }
+      expect([ bounce_checks.call, queries_on("users").size ]).to eq(small)
+      expect(small.first).to eq(1)
+    end
+
+    it "never loads a quarantined (wrong-person) W-9 review" do
+      create(:employee, :contractor, company: company)
+      review_sql = queries_on("employee_w9_review_requests")
+      expect(review_sql.size).to eq(1)
+      expect(review_sql.first).to include('"status" IN', "pending", "applied_for_pending_tin")
+      expect(review_sql.first).not_to include("NOT", "quarantined")
+    end
+  end
+
   describe "status accuracy" do
     it "counts a staff-keyed form scanned after Ask everyone was turned on as the new form" do
       election = elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))

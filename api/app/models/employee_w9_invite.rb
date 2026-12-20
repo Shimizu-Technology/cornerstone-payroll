@@ -37,16 +37,29 @@ class EmployeeW9Invite < ApplicationRecord
   scope :recent_first, -> { order(created_at: :desc, id: :desc) }
   scope :active_pending, -> { where(status: "pending").where("expires_at > ?", Time.current) }
 
+  # A final bounce or complaint (not a soft bounce): that address gets no more mail.
+  scope :blocking_delivery, lambda {
+    where(delivery_status: FINAL_DELIVERY_STATUSES)
+      .where("delivery_status <> 'bounced' OR bounce_type IS NULL OR LOWER(BTRIM(bounce_type)) NOT IN (?)", SOFT_BOUNCES)
+  }
+
   def self.blocking_delivery_for(company_id:, employee_id:, email:)
     normalized = EmployeeLinks.normalized_email(email)
     return nil if normalized.blank?
 
     where(company_id: company_id, employee_id: employee_id)
       .where("LOWER(BTRIM(recipient_email)) = ?", normalized)
-      .where(delivery_status: FINAL_DELIVERY_STATUSES)
-      .where("delivery_status <> 'bounced' OR bounce_type IS NULL OR LOWER(BTRIM(bounce_type)) NOT IN (?)", SOFT_BOUNCES)
+      .blocking_delivery
       .recent_first
       .first
+  end
+
+  # The addresses blocking_delivery_for would refuse, for many employees in
+  # one query: { employee_id => Set of normalized addresses }.
+  def self.blocked_addresses_by_employee(company_id:, employee_ids:)
+    where(company_id: company_id, employee_id: employee_ids).blocking_delivery
+      .pluck(:employee_id, Arel.sql("LOWER(BTRIM(recipient_email))"))
+      .each_with_object(Hash.new { |hash, key| hash[key] = Set.new }) { |(id, email), by| by[id] << email }
   end
 
   def self.digest_token(raw_token)

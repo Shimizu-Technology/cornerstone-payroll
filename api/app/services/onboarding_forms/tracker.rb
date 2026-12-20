@@ -368,7 +368,7 @@ module OnboardingForms
       if staff_or_manager_emails.include?(EmployeeLinks.normalized_email(employee.email))
         return @staff ? STAFF_LOGIN_BLOCK : EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR
       end
-      return "Email bounced or was marked spam" if EmployeeW9Invite.blocking_delivery_for(company_id: company.id, employee_id: employee.id, email: employee.email)
+      return "Email bounced or was marked spam" if blocked_addresses[employee.id].include?(EmployeeLinks.normalized_email(employee.email))
 
       nil
     end
@@ -431,7 +431,8 @@ module OnboardingForms
     end
 
     def searches
-      @searches ||= EmployeeFormSearch.where(company_id: company.id).order(:recorded_at, :id).each_with_object({}) do |search, by|
+      @searches ||= EmployeeFormSearch.where(company_id: company.id).includes(:recorded_by).order(:recorded_at, :id)
+        .each_with_object({}) do |search, by|
         (by[search.employee_id] ||= {})[search.form_kind] = search
       end
     end
@@ -474,8 +475,15 @@ module OnboardingForms
         .where(request_kind: "w4").distinct.pluck(:employee_id).to_set
     end
 
+    # Same rule as EmployeeW9Invite.blocking_delivery_for, for every row in one query.
+    def blocked_addresses
+      @blocked_addresses ||= EmployeeW9Invite.blocked_addresses_by_employee(company_id: company.id, employee_ids: employees.map(&:id))
+    end
+
+    # Only the reviews the status reads: never quarantined (wrong person) or
+    # rejected ones, nor their submissions.
     def w9_reviews
-      @w9_reviews ||= EmployeeW9ReviewRequest.where(company_id: company.id).where.not(status: %w[superseded rejected])
+      @w9_reviews ||= EmployeeW9ReviewRequest.where(company_id: company.id, status: %w[pending applied applied_for_pending_tin])
         .includes(:submission).order(:id).group_by(&:employee_id)
     end
 
