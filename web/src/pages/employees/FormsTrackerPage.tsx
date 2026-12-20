@@ -169,7 +169,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
       saveBlob(blob, filename || `blank-${form}-forms.pdf`);
       if (list.length > BLANK_FORMS_MAX) {
         setNotice({ tone: 'warning', text: `This packet has the first ${BLANK_FORMS_MAX} of ${list.length} people, the most one packet holds. `
-          + 'Select the others and print again.' });
+          + 'Narrow the list with a filter or name search to print the rest.' });
       }
     } catch (error) {
       setNotice({ tone: 'error', text: error instanceof Error ? error.message : 'Could not print blank forms.' });

@@ -219,7 +219,7 @@ describe('FormsTrackerPage', () => {
     await userEvent.click(screen.getByRole('button', { name: /Print blank W-9s/ }));
     await waitFor(() => expect(api.blankForms).toHaveBeenCalled());
     expect(api.blankForms.mock.calls[0][1]).toHaveLength(100);
-    expect(await screen.findByText(/first 100 of 101 people/)).toBeTruthy();
+    expect(await screen.findByText(/first 100 of 101 people.*filter or name search to print the rest/)).toBeTruthy();
   });
 
   it('keeps a single-send dialog open until its send finishes', async () => {
