@@ -153,6 +153,7 @@ module Api
           summary[:clock_rules_on] = @time_menu_company_ids[:clock_rules_on].include?(company.id)
           summary[:final_pay_rehearsal_on] = @time_menu_company_ids[:final_pay_rehearsal_on].include?(company.id)
           summary[:external_workforce_history_enabled] = external_workforce_history_enabled?(company)
+          summary[:can_lock_time] = @time_menu_company_ids[:time_lock].include?(company.id)
           summary[:timekeeping_practice_company] = @time_menu_company_ids[:practice].include?(company.id)
           summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
         end
@@ -312,9 +313,11 @@ module Api
         return nil if current_user.client? || Current.view_as_grant
 
         key = Timekeeping::PhoneClock::SWITCH_KEY
+        phone_clock_on = ModuleSwitch.enabled_company_ids(companies, key).to_set
         {
           timekeeping: ModuleSwitch.ever_activated_company_ids(companies, key).to_set,
-          phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
+          phone_clock_on: phone_clock_on,
+          time_lock: time_lock_company_ids(companies.select { |company| phone_clock_on.include?(company.id) }),
           cutoff_controls_on: ModuleSwitch.enabled_company_ids(companies, Timekeeping::RealCompanyRollout::SWITCH_KEY).to_set,
           clock_rules_on: ModuleSwitch.enabled_company_ids(companies, ModuleSwitch::CLOCK_RULES_KEY).to_set,
           final_pay_rehearsal_on: ModuleSwitch.enabled_company_ids(companies, ModuleSwitch::FINAL_PAY_REHEARSAL_KEY).to_set,
@@ -323,6 +326,19 @@ module Api
           practice: practice_company_ids(companies),
           aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set
         }
+      end
+
+      # Display hint only: where this person was given time-lock rights, so the
+      # menu can offer them the Time lock page. Organization admins need no
+      # grant and reach the same controls on Review shifts. Only companies with
+      # a live grant are checked one by one, so the index adds one query for
+      # everyone else. Each endpoint asks LockAuthority itself.
+      def time_lock_company_ids(companies)
+        return Set.new if companies.empty? || Timekeeping::LockAuthority::ALWAYS_ALLOWED_ROLES.include?(current_user.role)
+
+        granted = TimekeepingLockGrant.active.where(user_id: current_user.id, company_id: companies.map(&:id), grantee_kind: "staff").pluck(:company_id)
+        companies.select { |company| granted.include?(company.id) && Timekeeping::LockAuthority.allowed?(user: current_user, company: company) }
+          .to_set(&:id)
       end
 
       # Display hint only: ExternalWorkforceHistory::Gate.enabled? answered

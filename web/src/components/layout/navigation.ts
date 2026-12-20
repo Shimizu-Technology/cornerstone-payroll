@@ -57,6 +57,7 @@ import {
   ListTodo,
   ListTree,
   Mail,
+  LockKeyhole,
   MailCheck,
   MapPin,
   Megaphone,
@@ -163,6 +164,8 @@ export interface NavigationCompany {
   timekeeping_used?: boolean;
   /** Staff only: the phone clock is switched on for this client right now. */
   phone_clock_on?: boolean;
+  /** Staff only: this person was given time-lock rights for this client. False for organization admins, who need no grant. */
+  can_lock_time?: boolean;
   /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
   cutoff_controls_on?: boolean;
   /** Staff only: clock rules, hours alerts and review batches are on for a real client (timekeeping.clock_rules). */
@@ -833,6 +836,20 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     icon: Clock,
     keywords: ['timekeeping', 'shift review', 'corrections', 'punches', 'missed punch', 'clock in', 'timecard'],
     matchesTab: (tab) => tab !== 'report',
+  },
+  {
+    id: 'timekeeping-lock',
+    label: 'Time lock',
+    description: "Lock or unlock this client's dates and move a pay period's cutoff.",
+    group: 'time',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-lock` : '/timekeeping-lock'),
+    // For staff given time-lock rights only (W-D). Anyone who can open Review shifts has the same controls there.
+    visible: (ctx) =>
+      usesTimekeeping(ctx) && ctx.activeCompany?.id === ctx.activeCompanyId && ctx.activeCompany?.can_lock_time === true &&
+      !ctx.canManageClientConfiguration,
+    icon: LockKeyhole,
+    keywords: ['timekeeping', 'time lock', 'lock dates', 'unlock', 'cutoff', 'locked period'],
   },
   {
     id: 'timekeeping-schedule',

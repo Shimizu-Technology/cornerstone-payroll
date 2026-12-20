@@ -78,6 +78,63 @@ RSpec.describe "Time-lock authority and grants", type: :request do
     TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: action).order(:id).last }
   end
 
+  # The staff Time lock page: the company list says who gets it, and everything
+  # on it answers without shift review access.
+  describe "the Time lock page for staff given a grant" do
+    def company_flag(user, target: company)
+      get "/api/v1/companies", headers: headers_for(user)
+      expect(response).to have_http_status(:ok), response.body
+      response.parsed_body.fetch("companies").find { |row| row["id"] == target.id }&.fetch("can_lock_time", :absent)
+    end
+
+    it "lets an accountant with a grant load the cutoff and locks, and lock time, with no shift review access" do
+      grant_to(accountant)
+
+      expect(company_flag(accountant)).to be(true)
+      call(:get, "timekeeping_reviews", as: accountant)
+      expect(response).to have_http_status(:forbidden)
+      body = call(:get, "timekeeping_period_locks", as: accountant)
+      expect(response).to have_http_status(:ok), response.body
+      expect(body).to include("can_lock" => true, "can_unlock" => true)
+      lock_as(accountant)
+      expect(response).to have_http_status(:created), response.body
+      unlock_as(accountant, response.parsed_body.dig("lock", "id"))
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "keeps an accountant without a live grant out" do
+      expect(company_flag(accountant)).to be(false)
+      call(:get, "timekeeping_period_locks", as: accountant)
+      expect_refused
+      lock_as(accountant)
+      expect_refused("period_lock_unauthorized")
+
+      grant_to(accountant, granted_at: 3.days.ago, expires_at: 1.day.ago)
+      expect(company_flag(accountant)).to be(false)
+    end
+
+    it "flags only the granted client, only while its phone clock is on, and never a client login" do
+      CompanyAssignment.create!(user: accountant, company: other_company)
+      grant_to(accountant)
+      grant_to(client_manager, grantee_kind: "client")
+
+      expect(company_flag(accountant, target: other_company)).to be(false)
+      expect(company_flag(client_manager)).to eq(:absent)
+      # Organization admins need no grant and use Review shifts.
+      expect(company_flag(org_admin)).to be(false)
+
+      allow(ModuleSwitch).to receive(:enabled_company_ids).and_call_original
+      allow(ModuleSwitch).to receive(:enabled_company_ids).with(anything, Timekeeping::PhoneClock::SWITCH_KEY).and_return([])
+      expect(company_flag(accountant)).to be(false)
+    end
+
+    it "drops the flag when the person is no longer assigned to the client's work" do
+      grant_to(accountant)
+      allow(Timekeeping::LockAuthority).to receive(:allowed?).and_return(false)
+      expect(company_flag(accountant)).to be(false)
+    end
+  end
+
   describe "locking and unlocking" do
     it "always allows an organization admin and records that the right came from the role" do
       id = lock_as(org_admin).dig("lock", "id")
@@ -271,6 +328,17 @@ RSpec.describe "Time-lock authority and grants", type: :request do
       expect(audit("timekeeping_lock_grant#revoked").metadata).to include("reason" => "Moved teams")
       call(:post, "timekeeping_lock_grants/#{grant['id']}/revoke", { reason: "Again" }, as: org_admin)
       expect(response).to have_http_status(:conflict)
+    end
+
+    it "always lists every unrevoked grant, live ones first, however much history there is" do
+      stub_const("Timekeeping::LockGrants::LIST_LIMIT", 1)
+      expired = grant_to(admin, granted_at: 1.hour.ago, expires_at: 1.minute.ago)
+      live = grant_to(accountant, granted_at: 2.days.ago)
+      2.times { |index| grant_to(client_manager, granted_at: (index + 1).hours.ago, revoked_at: index.minutes.ago, revoked_by_user: org_admin, revocation_reason: "Done") }
+
+      grants = call(:get, "timekeeping_lock_grants", as: org_admin)["grants"]
+      expect(grants.map { |row| [ row["id"], row["status"] ] })
+        .to eq([ [ live.id.to_s, "active" ], [ expired.id.to_s, "expired" ], [ grants.last["id"], "revoked" ] ])
     end
 
     it "replaces an expired grant, keeping the old one as history" do

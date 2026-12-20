@@ -65,6 +65,23 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     expect(api.acknowledge).toHaveBeenCalledWith(expect.objectContaining({ notice_id: '143.0.1797490800', stage: '24h' }));
   });
 
+  it('keeps a newer notice that a refresh brought while an acknowledgment was on its way', async () => {
+    const api = apiWith(workspace());
+    let answer: (value: { notice: NonNullable<CutoffWorkspace['notice']> }) => void = () => {};
+    api.acknowledge.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const view = render(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge' }));
+
+    const newer = workspace({ notice: { ...workspace().notice!, notice_id: '143.1.1797508800', stage: '4h' } });
+    api.get.mockResolvedValue(newer);
+    view.rerender(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={1} />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await act(async () => { answer({ notice: { ...workspace().notice!, acknowledged: true } }); });
+
+    expect(screen.queryByText('Acknowledged on all your devices')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Acknowledge' })).toBeTruthy();
+  });
+
   it('moves the cutoff with the cutoff time zone offset, a reason and the notice version it was based on', async () => {
     const api = apiWith(workspace());
     const moved = workspace({ notice: null });
@@ -82,7 +99,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     expect(api.change).toHaveBeenCalledWith(expect.objectContaining({
       pay_period_id: 143, lock_action: 'change', cutoff_at: '2026-12-18T09:00:00+10:00', reason: 'Holiday week', expected_notice_version: 0,
     }), expect.any(Function));
-    expect(screen.getByText('Moved by an admin')).toBeTruthy();
+    expect(screen.getByText('Moved')).toBeTruthy();
   });
 
   it('hides controls from managers, skips fetching while the switch is off, and shows a real 404 error when on', async () => {
@@ -204,7 +221,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     base.cutoff = { ...base.cutoff!, history: [item, item] };
     render(<TimekeepingCutoffPanel cutoffApi={apiWith(base)} />);
     expect((await screen.findAllByText('Move cutoff: Fri, Dec 18, 9:00 AM, changed Wed, Dec 16, 10:00 AM.')).length).toBe(2);
-    expect(screen.queryByText(/an admin|undefined/)).toBeNull();
+    expect(screen.queryByText(/someone|an admin|undefined/)).toBeNull();
   });
 
   it('refreshes after a 409 acknowledgment and never updates after unmount', async () => {

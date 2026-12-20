@@ -1,7 +1,7 @@
 import type { SendPost } from '@/lib/useStepUpPost';
 import api from '@/services/api';
 
-/** p3.06 (#879): the active native timekeeping cutoff for staff and time supervisors. */
+/** p3.06 (#879): the active native timekeeping cutoff for staff, client managers and time supervisors. */
 export type CutoffStage = '48h' | '24h' | '4h' | 'locked';
 export type CutoffAction = 'lock_now' | 'change' | 'reset';
 
@@ -53,7 +53,7 @@ export interface CutoffWorkspace {
   notice: CutoffNotice | null;
 }
 
-export type CutoffBase = '/admin' | '/supervisor';
+export type CutoffBase = '/admin' | '/client' | '/supervisor';
 
 export function createTimekeepingCutoffApi(base: CutoffBase) {
   return {
@@ -77,6 +77,7 @@ export function createTimekeepingCutoffApi(base: CutoffBase) {
 
 export type TimekeepingCutoffApi = ReturnType<typeof createTimekeepingCutoffApi>;
 export const staffCutoffApi = createTimekeepingCutoffApi('/admin');
+export const clientCutoffApi = createTimekeepingCutoffApi('/client');
 export const supervisorCutoffApi = createTimekeepingCutoffApi('/supervisor');
 
 export function newCutoffRequestId(): string {
