@@ -232,6 +232,23 @@ RSpec.describe OnboardingForms::CancelRevocation do
     expect(described_class.attempt!(send.id)).to eq(:revoked)
   end
 
+  it "keeps the tracker readable when an unconfirmed invite's link is activated after the revoke gave up" do
+    batch = start_batch
+    send = batch.sends.first
+    allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_raise(ProcessStopped)
+    expect { send_invite(send) }.to raise_error(ProcessStopped)
+    link = EmployeeAccountLink.find(send.reload.employee_account_link_id)
+    allow(OnboardingForms::Batch).to receive(:revoke_open_invite!).and_raise(EmployeeLinks::Error, "Synthetic lock trouble")
+    stub_const("OnboardingForms::CancelRevocation::MAX_ATTEMPTS", 1)
+    as_staff_in(company) { OnboardingForms::Batch.cancel!(batch: batch, actor: manager) }
+    expect(send.reload).to have_attributes(status: "revoke_failed", sent_at: nil)
+
+    login = create(:user, role: :portal_employee, company: company)
+    EmployeeAccountLink.where(id: link.id).update_all(status: "active", user_id: login.id, activated_at: 1.minute.from_now)
+    lines = as_staff_in(company) { OnboardingForms::Tracker.new(company).rows.to_h { |row| [ row.employee.id, row.request_line ] } }
+    expect(lines[employee.id]).to eq("Signed up, W-4 not started")
+  end
+
   it "gives an app user's email one provider key per send" do
     make_app_user!
     send = start_batch.sends.first

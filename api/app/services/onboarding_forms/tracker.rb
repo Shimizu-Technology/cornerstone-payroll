@@ -255,7 +255,8 @@ module OnboardingForms
       when "revoke_failed" then "Batch cancelled, but this invite couldn't be revoked. Revoke it from the employee page."
       else
         link = links[employee.id]
-        if link&.active? && link.activated_at && link.activated_at >= send.sent_at
+        # date, not sent_at: a send whose email never confirmed has none.
+        if link&.active? && link.activated_at && link.activated_at >= date
           "Signed up, W-4 not started"
         else
           "Sent #{day}#{send.email_status == 'sent' ? '' : " · #{send.email_status}" if send.email_status}"
