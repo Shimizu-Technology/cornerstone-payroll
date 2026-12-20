@@ -71,7 +71,8 @@ async function proceed(page: Page, _state: MockState, t: Transition): Promise<vo
   await settle(page);
   if (t.to === 'idle') {
     await page.keyboard.type('24');
-    await expect(page.locator('[data-dot="on"], [data-dot="reveal"]')).toHaveCount(2);
+    await expect(page.locator('[data-dot="on"]')).toHaveCount(2);
+    await expect(page.locator('[data-dot="reveal"]')).toHaveCount(0);
     return;
   }
   const before = await currentScreen(page);
