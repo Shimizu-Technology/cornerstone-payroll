@@ -327,8 +327,10 @@ describe('Saved payees & templates', () => {
     memo.setSelectionRange(5, 5);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
     expect(memo.value).toBe('Water {Month} bill');
-    await waitFor(() => expect(document.activeElement).toBe(memo));
-    expect(memo.selectionStart).toBe('Water {Month}'.length);
+    // The field never lost focus, so wait for the cursor itself: the page puts it back on the next animation frame.
+    await waitFor(() => expect(memo.selectionStart).toBe('Water {Month}'.length));
+    expect(memo.selectionEnd).toBe('Water {Month}'.length);
+    expect(document.activeElement).toBe(memo);
 
     // Where the cursor was when the field lost focus (a keyboard user tabbing to the chip).
     memo.setSelectionRange(0, 0);
