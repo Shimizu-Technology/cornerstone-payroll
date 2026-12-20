@@ -366,7 +366,8 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canPrintCode
             {row.search && <p className="text-neutral-600">Searched, not found {formatDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
             {row.next_action && <p className="text-neutral-600">{row.next_action}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
-            {row.form === 'w4' && row.send_block && <p className="text-amber-800">{row.send_block}</p>}
+            {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
+            {row.form === 'w4' && row.send_block && row.send_block !== row.request_line && <p className="text-amber-800">{row.send_block}</p>}
           </div>
         )}
         {!viewOnly && (

@@ -40,6 +40,7 @@ module OnboardingForms
     # The W-9 TIN types that match the profile's 1099 TIN type (an ITIN files as an SSN).
     STAFF_LOGIN_BLOCK = "Address belongs to a staff member or manager"
     PENDING_REVIEW = "Signed, ready to review"
+    RETURNED = "W-4 returned, send again"
     W9_TIN_TYPES = { "SSN" => %w[ssn itin], "EIN" => %w[ein] }.freeze
     NEXT_ACTIONS = {
       "keyed_scan_missing" => "Upload the scan",
@@ -220,6 +221,8 @@ module OnboardingForms
       return PayrollBusinessClock.today if send.status == "queued"
       return unless send.status == "sent" && send.sent_at && send.sent_at > OPEN_REQUEST_FOR.ago
       return if w4_request_answered?(employee, send.sent_at)
+      # Staff returned what they signed: the request is over, ask again.
+      return if w4_returned_since?(employee, send.sent_at)
 
       send.sent_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).to_date
     end
@@ -237,6 +240,7 @@ module OnboardingForms
       return unless send
       # Signed in the app since the request: it's done, nothing is open.
       return if send.sent_at && signed_in_app_since?(employee, send.sent_at)
+      return RETURNED if send.sent_at && w4_returned_since?(employee, send.sent_at)
 
       date = send.sent_at || send.created_at
       day = date.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
@@ -255,6 +259,17 @@ module OnboardingForms
           "Sent #{day}#{send.email_status == 'sent' ? '' : " · #{send.email_status}" if send.email_status}"
         end
       end
+    end
+
+    # A W-4 review staff rejected after this time (the signed form went back).
+    def w4_returned_since?(employee, time)
+      rejected_at = w4_rejected_at[employee.id]
+      rejected_at.present? && rejected_at >= time
+    end
+
+    def w4_rejected_at
+      @w4_rejected_at ||= EmployeeChangeRequest.for_company(company.id).rejected.where(request_kind: "w4")
+        .group(:employee_id).maximum(:reviewed_at)
     end
 
     def signed_in_app_since?(employee, time)

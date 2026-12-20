@@ -158,6 +158,18 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByRole('button', { name: /Print blank/ })).toBeNull();
   });
 
+  it('says "Signed, ready to review" once, and shows a returned W-4 in plain words', async () => {
+    api.get.mockResolvedValue({ data: tracker({ rows: [
+      row({ send_block: 'Signed, ready to review', request_line: 'Signed, ready to review', default_selected: false }),
+      row({ employee_id: 2, name: 'Blake Synthetic', request_line: 'W-4 returned, send again' }),
+    ] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    expect(screen.getAllByText(/Signed, ready to review/)).toHaveLength(1);
+    expect(screen.getByText(/W-4 returned, send again/)).toBeTruthy();
+  });
+
   it('warns when a cancelled batch left an invite it could not revoke', async () => {
     const batch = { id: 9, status: 'cancelled' as const, started_at: '2026-12-20T00:00:00Z', finished_at: '2026-12-20T00:05:00Z',
       started_by: 'Cornerstone',

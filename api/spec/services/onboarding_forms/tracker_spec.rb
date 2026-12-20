@@ -283,6 +283,20 @@ RSpec.describe OnboardingForms::Tracker do
       end
     end
 
+    it "says a returned W-4 plainly and lets a bulk send ask again" do
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee).open_request).to be_present
+
+      create(:employee_change_request, company: company, employee: employee, requested_by: staff)
+        .update_columns(request_kind: "w4", status: EmployeeChangeRequest.statuses.fetch("rejected"), reviewed_at: 1.day.ago,
+          reviewed_by_id: staff.id)
+      expect(row(employee)).to have_attributes(request_line: "W-4 returned, send again", open_request: nil,
+        send_block: nil, default_selected: true)
+      plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
+      expect(plan[:recipients].map(&:employee_id)).to eq([ employee.id ])
+    end
+
     it "refuses Searched, not found where it wouldn't change the status" do
       elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
       expect(row(employee).status).to eq("keyed_scan_missing")
