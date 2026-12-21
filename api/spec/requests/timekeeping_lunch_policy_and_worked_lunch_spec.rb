@@ -307,6 +307,10 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
       expect(clock("breaks/start", "2026-12-07 12:00", company_break_type_id: type.id.to_s)).to have_http_status(:created)
       expect(response.parsed_body["break"]).to include("break_type" => "unpaid_meal", "break_type_label" => "Dinner",
         "company_break_type_id" => type.id.to_s, "minimum_unpaid_meal_seconds" => 2700)
+      # Today's Who's working names the break the way the worker's phone does (WG-Fix-2).
+      at("2026-12-07 12:05") { get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(reviewer) }
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["working"].sole).to include("break_type" => "unpaid_meal", "break_type_label" => "Dinner")
       expect(clock("breaks/end", "2026-12-07 12:40")).to have_http_status(:ok)
       expect(response.parsed_body["break"]).to include("paid" => true)
     end

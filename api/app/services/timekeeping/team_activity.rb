@@ -543,6 +543,8 @@ module Timekeeping
         "on_break_since" => active_break&.started_at&.in_time_zone(shift.timezone)&.iso8601,
         "break_elapsed_seconds" => break_elapsed_seconds,
         "break_type" => active_break&.break_type,
+        # The company's name for the break (W-B1), so Today says what the worker's phone says.
+        "break_type_label" => active_break&.break_type_label.presence,
         **work_category_fields(shift, categories_by_subject, switches_open),
         "site_name" => shift.work_choice_record&.site_name_snapshot,
         "stale" => stale_flag,

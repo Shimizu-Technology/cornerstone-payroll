@@ -52,6 +52,7 @@ import {
   needsReapproval,
   reviewStatusLabel,
   punchSourceLabel,
+  shiftExceptionBadgeLabels,
   shiftSourceLabel,
   shiftStatusBadge,
   shiftStatusLabel,
@@ -89,6 +90,8 @@ interface ShiftFixDrawerProps {
   open: boolean;
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
+  /** Runs once the drawer has closed and handed focus back. */
+  onAfterClose?: () => void;
   audience: 'staff' | 'supervisor' | 'client';
   canAttest: boolean;
   shift: TimekeepingShiftReviewItem | null;
@@ -392,6 +395,7 @@ export function ShiftFixDrawer({
   open,
   onClose,
   returnFocusRef,
+  onAfterClose,
   audience,
   canAttest,
   shift,
@@ -526,6 +530,7 @@ export function ShiftFixDrawer({
       open={open}
       dismissOnEscape={!saving}
       returnFocusRef={returnFocusRef}
+      onAfterClose={onAfterClose}
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !saving) onClose();
       }}
@@ -606,7 +611,7 @@ export function ShiftFixDrawer({
             <>
               {/* Status & flag strip */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2" data-testid="shift-flag-badges">
                   <Badge variant={shiftStatusBadge(shift)}>
                     {shiftStatusLabel(shift)}
                   </Badge>
@@ -627,9 +632,9 @@ export function ShiftFixDrawer({
                       {OT_STATUS_LABEL[shift.compensable_time.overtime_authorization_status]}
                     </Badge>
                   )}
-                  {shift.exceptions.map((exc) => (
-                    <Badge key={exc.id} variant="warning">
-                      {exceptionTypeLabel(exc.exception_type)}
+                  {shiftExceptionBadgeLabels(shift).map((label) => (
+                    <Badge key={label} variant="warning">
+                      {label}
                     </Badge>
                   ))}
                 </div>

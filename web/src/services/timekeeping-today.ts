@@ -1,4 +1,5 @@
 import api from './api';
+import { breakDisplayName } from '@/lib/timekeeping-break-names';
 import type { AttendanceSummary } from './timekeeping-schedule';
 
 export type TodayAttentionCategoryKey =
@@ -34,6 +35,8 @@ export interface WhosWorkingShiftRow {
   on_break_since: string | null;
   break_elapsed_seconds: number | null;
   break_type: string | null;
+  /** The company's name for the break, when it has one (W-B1). */
+  break_type_label?: string | null;
   work_category_id: string | null;
   work_category_name: string | null;
   site_name: string | null;
@@ -136,17 +139,12 @@ export function formatProjectedOvertimeHours(hours: number): string {
   return `${normalized}h`;
 }
 
-export function formatBreakLabel(breakType: string | null): string {
-  switch (breakType) {
-    case 'unpaid_meal':
-      return 'Meal break';
-    case 'on_duty_meal':
-      return 'On-duty meal';
-    case 'paid_rest':
-      return 'Rest break';
-    default:
-      return 'Break';
-  }
+/**
+ * A break's name on Today: the company's configured name when there is one, else the built-in word
+ * the worker's Phone and Kiosk use (WG-Fix-2).
+ */
+export function formatBreakLabel(breakType: string | null, configuredName?: string | null): string {
+  return breakDisplayName(breakType, configuredName, 'Break');
 }
 
 export function formatStaleReason(reason: string | null): string {
