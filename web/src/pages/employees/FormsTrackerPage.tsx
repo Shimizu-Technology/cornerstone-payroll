@@ -67,6 +67,11 @@ function statusVariant(row: FormsTrackerRow): 'success' | 'warning' | 'danger' |
   return 'default';
 }
 
+/** A current form is on file and no newer request is still waiting on the worker. */
+function isDone(row: FormsTrackerRow): boolean {
+  return DONE.has(row.status) && !row.awaiting_worker;
+}
+
 /** A signed W-4 or W-9 is waiting for review: open it, there's no paper to find. */
 function awaitingReview(row: FormsTrackerRow): boolean {
   return Boolean(row.review_id);
@@ -89,8 +94,9 @@ function matches(row: FormsTrackerRow, filter: Filter): boolean {
     case 'no_email': return Boolean(row.no_email);
     // Only requests still waiting on the worker: the request line also keeps
     // finished ones (Paper received, Signed, ready to review, Request cancelled).
-    case 'open': return Boolean(row.awaiting_worker) && !DONE.has(row.status);
-    case 'done': return DONE.has(row.status);
+    // An open optional or redo request outranks an earlier form on file.
+    case 'open': return Boolean(row.awaiting_worker);
+    case 'done': return isDone(row);
     default: return true;
   }
 }
@@ -199,7 +205,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
     { value: 'redo', label: 'Needs new form', count: tracker.counts.redo_needed, hide: !tracker.setting.redo_all || viewOnly },
     { value: 'no_email', label: 'No email', count: tracker.counts.no_email, hide: viewOnly },
     { value: 'open', label: 'Open request', count: rows.filter((row) => matches(row, 'open')).length, hide: viewOnly },
-    { value: 'done', label: 'Done', count: rows.filter((row) => DONE.has(row.status)).length },
+    { value: 'done', label: 'Done', count: rows.filter(isDone).length },
   ] : [];
 
   return (

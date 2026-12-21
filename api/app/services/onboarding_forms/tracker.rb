@@ -35,8 +35,7 @@ module OnboardingForms
       "missing_no_tin" => "Missing — no TIN"
     }.freeze
     W4_MISSING = %w[missing missing_no_paper_found missing_exempt_expired].freeze
-    # A current form is on file: the row is done, never also an open request.
-    W4_DONE = %w[signed_in_app paper_on_file].freeze
+    # A current W-9 is on file: the row is done, never also an open request.
     W9_DONE = %w[signed_electronically paper_w9_on_file].freeze
     # W-9 invite deliveries that reached (or are on their way to) the contractor.
     W9_DELIVERED = %w[sent captured delivered delayed].freeze
@@ -144,7 +143,10 @@ module OnboardingForms
         redo_needed: redo_needed, search: search, send_block: block,
         default_selected: block.nil? && open_since.nil? && (W4_MISSING.include?(status) || status == "exempt_renew" || redo_needed),
         wording: wording, last_send: send, open_request: open_since,
-        awaiting_worker: open_since.present? && review_id.nil? && !W4_DONE.include?(status), review_id: review_id
+        # An unanswered request is open even when an earlier W-4 is on file
+        # (an optional update or a redo request); the tracker then doesn't
+        # count the row as done. #1502's employee Home prompt agrees.
+        awaiting_worker: open_since.present? && review_id.nil?, review_id: review_id
       )
     end
 

@@ -313,7 +313,7 @@ describe('FormsTrackerPage', () => {
     expect(await screen.findByText('2 selected for a W-4 invite')).toBeTruthy();
   });
 
-  it('counts only requests still waiting on the worker, never a done row', async () => {
+  it('counts only requests still waiting on the worker, and never a row as both open and done', async () => {
     api.get.mockResolvedValue({ data: tracker({ rows: [
       row({ request_line: 'Sent Dec 18', open_request_on: '2026-12-18', awaiting_worker: true, default_selected: false }),
       row({ employee_id: 2, name: 'Blake Synthetic', status: 'paper_on_file', status_label: 'Paper on file', never_received: false,
@@ -321,19 +321,23 @@ describe('FormsTrackerPage', () => {
       row({ employee_id: 3, name: 'Casey Synthetic', request_line: 'Request cancelled', awaiting_worker: false }),
       row({ employee_id: 5, name: 'Emery Synthetic', request_line: 'Signed, ready to review', send_block: 'Signed, ready to review',
         open_request_on: '2026-12-18', awaiting_worker: false, review_id: 41, default_selected: false }),
-      // A stale or inconsistent payload: a done row is still never open.
+      // An earlier W-4 is on file, but a newer optional request is still open: open, not done.
       row({ employee_id: 6, name: 'Finley Synthetic', status: 'signed_in_app', status_label: 'Signed in the app', never_received: false,
-        request_line: 'Sent Dec 18', open_request_on: '2026-12-18', awaiting_worker: true, default_selected: false }),
+        wording: 'optional_update', request_line: 'Sent Dec 18', open_request_on: '2026-12-18', awaiting_worker: true, default_selected: false }),
     ] }) });
     renderPage();
     await screen.findByText('Avery Synthetic');
 
     const chips = screen.getByTestId('forms-filter-chips');
-    expect(within(chips).getByRole('tab', { name: /Open request\s*1/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Done\s*2/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Open request\s*2/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Done\s*1/ })).toBeTruthy();
     await userEvent.click(within(chips).getByRole('tab', { name: /Open request/ }));
+    expect(screen.getAllByTestId('forms-row').map((item) => item.textContent)).toEqual([
+      expect.stringContaining('Avery Synthetic'), expect.stringContaining('Finley Synthetic'),
+    ]);
+    await userEvent.click(within(chips).getByRole('tab', { name: /Done/ }));
     expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
-    expect(screen.getByText('Avery Synthetic')).toBeTruthy();
+    expect(screen.getByText('Blake Synthetic')).toBeTruthy();
   });
 
   it('opens a signed W-4 or W-9 in its review screen instead of asking for paper', async () => {
@@ -405,17 +409,17 @@ describe('FormsTrackerPage', () => {
     expect(screen.getByRole('link', { name: 'Finley Synthetic' })).toBeTruthy();
   });
 
-  it('keeps a done W-4 with a fresh redo invite out of Open request, under Needs new form and Done', async () => {
+  it('counts an unanswered redo request as open, not done, though an earlier W-4 is on file', async () => {
     api.get.mockResolvedValue({ data: tracker({ setting: { redo_all: true, redo_all_since: '2026-12-01' }, rows: [
       row({ status: 'paper_on_file', status_label: 'Paper on file', never_received: false, redo_needed: true, wording: 'redo_requested',
-        request_line: 'Sent Dec 20', open_request_on: '2026-12-20', awaiting_worker: false, default_selected: false }),
+        request_line: 'Sent Dec 20', open_request_on: '2026-12-20', awaiting_worker: true, default_selected: false }),
     ] }) });
     renderPage();
     await screen.findByText('Avery Synthetic');
     const chips = screen.getByTestId('forms-filter-chips');
-    expect(within(chips).getByRole('tab', { name: /Open request\s*0/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Needs new form\s*/ })).toBeTruthy();
-    expect(within(chips).getByRole('tab', { name: /Done\s*1/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Open request\s*1/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Needs new form/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Done\s*0/ })).toBeTruthy();
     expect(screen.getByText('New form requested')).toBeTruthy();
   });
 });

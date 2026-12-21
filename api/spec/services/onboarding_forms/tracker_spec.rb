@@ -347,10 +347,10 @@ RSpec.describe OnboardingForms::Tracker do
       expect(row(employee).request_line).to eq("Request cancelled")
       expect(row(employee).awaiting_worker).to be(false)
 
-      # A done row is never also an open request, even with a fresh send out.
+      # An earlier app-signed W-4 doesn't close a newer unanswered request.
       send.update_columns(status: "sent", sent_at: sent_at)
       allow_any_instance_of(described_class).to receive(:w4_status).and_return([ "signed_in_app", nil ])
-      expect(row(employee)).to have_attributes(status: "signed_in_app", awaiting_worker: false)
+      expect(row(employee)).to have_attributes(status: "signed_in_app", awaiting_worker: true)
     end
 
     it "says a returned W-4 plainly and lets a bulk send ask again" do
@@ -508,16 +508,32 @@ RSpec.describe OnboardingForms::Tracker do
       expect(row(employee)).to have_attributes(review_id: nil, awaiting_worker: false, request_line: "W-4 returned, send again")
     end
 
-    it "keeps a done W-4 out of Open request even with a fresh redo invite, under Needs new form instead" do
+    def earlier_paper_w4!
       travel_to(2.days.ago) do
         elect!(employee, source: "paper", signed_on: Date.new(2026, 1, 2), received_on: Date.new(2026, 1, 2),
           effective_on: Date.new(2026, 1, 2))
       end
+    end
+
+    # Decision (Dec 21, with #1502's employee Home prompt): an active,
+    # unanswered optional or redo request is open even when an earlier W-4 is
+    # on file. The tracker then doesn't count the row as done.
+    it "counts an unanswered redo request as open though an earlier paper W-4 is on file" do
+      earlier_paper_w4!
       OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
       w4_send!(sent_at: 1.hour.ago, wording: "redo_requested")
-      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: true, awaiting_worker: false,
+      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: true, awaiting_worker: true,
         request_line: start_with("Sent"))
-      expect(row(employee).open_request).to be_present
+    end
+
+    it "counts an unanswered optional update as open though an earlier paper W-4 is on file, until it's answered" do
+      earlier_paper_w4!
+      w4_send!(sent_at: 1.hour.ago, wording: "optional_update")
+      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: false, awaiting_worker: true)
+
+      # A new paper W-4 answers it.
+      elect!(employee, source: "paper", signed_on: Date.current, received_on: Date.current, effective_on: Date.current)
+      expect(row(employee)).to have_attributes(status: "paper_on_file", awaiting_worker: false, request_line: "Paper received")
     end
   end
 
