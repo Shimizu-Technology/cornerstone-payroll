@@ -409,6 +409,34 @@ describe('FormsTrackerPage', () => {
     expect(screen.getByRole('link', { name: 'Finley Synthetic' })).toBeTruthy();
   });
 
+  it('counts a fresh W-9 link as open, not done, though a W-9 is on file, and done once answered', async () => {
+    const w9 = { form: 'w9' as const, never_received: false, wording: null, default_selected: false,
+      send_block: 'W-9 requests are sent from the employee page' };
+    const rows = (awaiting: boolean) => [
+      row({ ...w9, employee_id: 4, name: 'Drew Synthetic Contractor', status: 'paper_w9_on_file', status_label: 'Paper W-9 on file',
+        request_line: awaiting ? 'W-9 link sent Dec 20' : null, awaiting_worker: awaiting }),
+      row({ ...w9, employee_id: 5, name: 'Emery Synthetic Contractor', status: 'signed_electronically', status_label: 'Signed electronically' }),
+    ];
+    api.get.mockResolvedValue({ data: tracker({ rows: rows(true) }) });
+    const { unmount } = renderPage();
+    await screen.findByText('Drew Synthetic Contractor');
+    let chips = screen.getByTestId('forms-filter-chips');
+    expect(within(chips).getByRole('tab', { name: /Open request\s*1/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Done\s*1/ })).toBeTruthy();
+    await userEvent.click(within(chips).getByRole('tab', { name: /Done/ }));
+    expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
+    expect(screen.getByText('Emery Synthetic Contractor')).toBeTruthy();
+    unmount();
+
+    // A new W-9 answered the link: no longer open, done again.
+    api.get.mockResolvedValue({ data: tracker({ rows: rows(false) }) });
+    renderPage();
+    await screen.findByText('Drew Synthetic Contractor');
+    chips = screen.getByTestId('forms-filter-chips');
+    expect(within(chips).getByRole('tab', { name: /Open request\s*0/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Done\s*2/ })).toBeTruthy();
+  });
+
   it('counts an unanswered redo request as open, not done, though an earlier W-4 is on file', async () => {
     api.get.mockResolvedValue({ data: tracker({ setting: { redo_all: true, redo_all_since: '2026-12-01' }, rows: [
       row({ status: 'paper_on_file', status_label: 'Paper on file', never_received: false, redo_needed: true, wording: 'redo_requested',

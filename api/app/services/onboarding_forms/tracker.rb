@@ -35,8 +35,6 @@ module OnboardingForms
       "missing_no_tin" => "Missing — no TIN"
     }.freeze
     W4_MISSING = %w[missing missing_no_paper_found missing_exempt_expired].freeze
-    # A current W-9 is on file: the row is done, never also an open request.
-    W9_DONE = %w[signed_electronically paper_w9_on_file].freeze
     # W-9 invite deliveries that reached (or are on their way to) the contractor.
     W9_DELIVERED = %w[sent captured delivered delayed].freeze
     W9_MISSING = %w[missing_tin_on_file missing_no_tin out_of_date].freeze
@@ -306,7 +304,7 @@ module OnboardingForms
         redo_needed: redo_needed, search: search,
         # W-9 sending stays on the employee page until MVP-2.
         send_block: "W-9 requests are sent from the employee page", default_selected: false, wording: nil, last_send: nil,
-        open_request: nil, awaiting_worker: w9_awaiting_worker?(employee, pending, status), review_id: pending&.id
+        open_request: nil, awaiting_worker: w9_awaiting_worker?(employee, pending, review), review_id: pending&.id
       )
     end
 
@@ -360,14 +358,20 @@ module OnboardingForms
     end
 
     # A W-9 link reached the contractor and they haven't answered it: nothing
-    # signed is waiting for review, no W-9 is on file, and the email is known
-    # to have gone out. Failed, skipped, bounced, complained or not yet
-    # recorded deliveries wait on staff, not on the contractor.
-    def w9_awaiting_worker?(employee, pending, status)
-      return false if pending || W9_DONE.include?(status)
+    # signed is waiting for review and the email is known to have gone out.
+    # Failed, skipped, bounced, complained or not yet recorded deliveries wait
+    # on staff, not on the contractor. As for the W-4, a link sent to someone
+    # with an earlier W-9 on file (a redo) is open until it's answered; the
+    # tracker then doesn't count the row as done. Signing completes the link
+    # and a paper upload revokes it (W9Routes.close_others!); a W-9 applied
+    # since the link went out also answers it.
+    def w9_awaiting_worker?(employee, pending, review)
+      return false if pending
 
       invite = open_w9_invites[employee.id]
-      invite.present? && W9_DELIVERED.include?(invite.delivery_status)
+      return false unless invite && W9_DELIVERED.include?(invite.delivery_status)
+
+      !(review&.status == "applied" && review.submission.created_at >= invite.created_at)
     end
 
     def w9_request_line(employee, pending)

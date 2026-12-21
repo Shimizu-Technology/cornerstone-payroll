@@ -415,11 +415,12 @@ RSpec.describe OnboardingForms::Tracker do
         end
     end
 
-    def paper_w9_review!
+    def paper_w9_review!(scan: "first")
       stub_w9_fingerprint_key!
       enable_w9_digital!(company, staff)
       enable_signed_form_uploads!(company, staff)
-      W9PaperUploadService.new(company: company, employee: contractor, actor: staff, file: synthetic_pdf_upload,
+      file = synthetic_pdf_upload(content: "%PDF-1.4\n% synthetic #{scan} scan\ntrailer\n<<>>\n%%EOF\n")
+      W9PaperUploadService.new(company: company, employee: contractor, actor: staff, file: file,
         received_on: Date.current, legibility_confirmed: true).call!.review_request
     end
 
@@ -506,6 +507,44 @@ RSpec.describe OnboardingForms::Tracker do
       request.update_columns(status: EmployeeChangeRequest.statuses.fetch("rejected"), reviewed_at: Time.current,
         reviewed_by_id: staff.id)
       expect(row(employee)).to have_attributes(review_id: nil, awaiting_worker: false, request_line: "W-4 returned, send again")
+    end
+
+    # The same decision for the W-9 (Dec 21, AIRE redoes every W-9): a fresh,
+    # delivered link to a contractor with a W-9 on file is open, not done.
+    def applied_paper_w9!
+      paper_w9_review!.tap { |review| review.update_columns(status: "applied") }
+    end
+
+    it "counts a fresh W-9 link as open though a W-9 is on file" do
+      travel_to(2.days.ago) { applied_paper_w9! }
+      expect(row(contractor, form: "w9")).to have_attributes(status: "paper_w9_on_file", awaiting_worker: false)
+
+      invite = invite!(delivery_status: "delivered")
+      expect(row(contractor, form: "w9")).to have_attributes(status: "paper_w9_on_file", awaiting_worker: true,
+        request_line: start_with("W-9 link sent"), review_id: nil)
+
+      # Its email failed: staff's to fix, not open.
+      invite.update_columns(delivery_status: "failed")
+      expect(row(contractor, form: "w9").awaiting_worker).to be(false)
+    end
+
+    it "closes a fresh W-9 link once a new W-9 answers it" do
+      travel_to(2.days.ago) { applied_paper_w9! }
+      invite = travel_to(1.day.ago) { invite!(delivery_status: "delivered") }
+      expect(row(contractor, form: "w9").awaiting_worker).to be(true)
+
+      # A new paper W-9 revokes the link and waits for review.
+      review = paper_w9_review!(scan: "second")
+      expect(invite.reload).to have_attributes(status: "revoked", revoke_reason: "paper_received")
+      expect(row(contractor, form: "w9")).to have_attributes(status: "ready_to_review", review_id: review.id, awaiting_worker: false)
+
+      # Applied: on file and done.
+      review.update_columns(status: "applied")
+      expect(row(contractor, form: "w9")).to have_attributes(status: "paper_w9_on_file", review_id: nil, awaiting_worker: false)
+
+      # Even if the older link were still pending, a W-9 applied after it went out answers it.
+      invite.update_columns(status: "pending", revoke_reason: nil)
+      expect(row(contractor, form: "w9")).to have_attributes(request_line: start_with("W-9 link sent"), awaiting_worker: false)
     end
 
     def earlier_paper_w4!
