@@ -205,7 +205,11 @@ describe('UnifiedCheckPrintDialog', () => {
     async (version, suffix) => {
       apiMocks.printRuns.mockResolvedValue({ check_print_runs: [{ ...generatedRun, printer_profile_lock_version: version }] });
       renderDialog();
-      const snapshot = await screen.findByText('Printer snapshot');
+      const verified = await screen.findByText('Saved package verified');
+      expect(verified.closest('[role="status"]')?.textContent).toBe(
+        `Saved package verified · #42 · Payroll Room Printer${suffix}`
+      );
+      const snapshot = screen.getByText('Printer snapshot');
       expect(snapshot.nextElementSibling?.textContent).toBe(`Payroll Room Printer${suffix}`);
       expect(screen.getByText(/^Package snapshot/).textContent).toBe(
         `Package snapshot${suffix.replace('version', 'profile version')}. Later profile edits do not change this PDF.`
@@ -1923,13 +1927,14 @@ describe('UnifiedCheckPrintDialog', () => {
       expect(link.getAttribute('href')).toBe(`/check-settings?return_to=${encodeURIComponent('/companies/7/pay-runs/9?tab=checks')}`);
     });
 
-    it('labels a saved printer note as a note in the printer chooser', async () => {
+    it('shows the first printer version and labels the saved note in the printer chooser', async () => {
       const user = userEvent.setup();
-      apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [{ ...printerProfile, description: 'Load paper face down' }], selections: [], active_printer_profile_id: 8 });
+      apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [{ ...printerProfile, lock_version: 0, description: 'Load paper face down' }], selections: [], active_printer_profile_id: 8 });
       renderDialog();
 
       await user.click(await screen.findByRole('button', { name: 'Change printer' }));
       const manager = await screen.findByRole('dialog', { name: 'Choose a printer' });
+      expect(within(manager).getByText(/ · Version 1$/)).toBeTruthy();
       expect(within(manager).getByText('Load paper face down', { exact: false }).textContent).toBe('Note: Load paper face down');
       expect(within(manager).getByText(/Printers lined up for bottom-of-page check paper/)).toBeTruthy();
     });

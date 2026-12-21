@@ -75,7 +75,7 @@ export function PrinterProfileManagerDialog({
                 <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-slate-950">{profile.name}</p>
-                    <p className="mt-1 text-xs text-slate-500">X {Number(profile.check_offset_x).toFixed(3)} in · Y {Number(profile.check_offset_y).toFixed(3)} in · Version {profile.lock_version}</p>
+                    <p className="mt-1 text-xs text-slate-500">X {Number(profile.check_offset_x).toFixed(3)} in · Y {Number(profile.check_offset_y).toFixed(3)} in · Version {profile.lock_version + 1}</p>
                   </div>
                   <Button
                     size="sm"

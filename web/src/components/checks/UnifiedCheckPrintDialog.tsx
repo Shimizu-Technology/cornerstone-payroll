@@ -1099,7 +1099,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
   const printerVersion = run?.printer_profile_lock_version == null ? null : run.printer_profile_lock_version + 1;
   const printerSnapshot = run && `${run.printer_profile_name || 'Legacy calibration'}${printerVersion ? ` · version ${printerVersion}` : ''}`;
-  const canPrint = Boolean(run && previewUrl && artifactVerified && ['prepared', 'confirmed'].includes(run.confirmation_state));
+  const printableState = run?.confirmation_state === 'prepared' || run?.confirmation_state === 'confirmed';
+  const canPrint = Boolean(printableState && previewUrl && artifactVerified);
 
   const print = (): void => {
     if (!canPrint || !previewUrl) return;
@@ -1402,16 +1403,16 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             </div>
           )}
 
-          <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:space-x-0 sm:px-6 sm:py-4">
+          <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:space-x-0! sm:px-6 sm:py-4">
             {generationActive && <p className="mr-auto self-center text-xs text-neutral-500">Safe to close — generation will continue in the background.</p>}
             {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="mr-auto self-center text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
             {!run && !generationActive && !generateHeld && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : printerName ? <>Printer: <strong>{printerName}</strong></> : <span className="font-medium text-amber-800">Choose a printer first</span>}</p>}
             <Button variant="outline" onClick={requestClose}>Close</Button>
             {!run && !generationActive && <span className="flex flex-col sm:inline-flex" title={generateHeld ? releaseHoldWords : undefined}><Button loading={startingGeneration} loadingLabel="Starting generation…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)} aria-describedby={generateHeld ? 'check-print-hold-footer check-print-hold-reason' : undefined}>{replacementMode ? 'Generate replacement package' : 'Generate and save package'}</Button></span>}
             {generationActive && <Button loading loadingLabel="Generating package…">Generating package…</Button>}
-            {run && run.confirmation_state !== 'outdated' && <Button variant="outline" onClick={() => void prepareNewPackage(false)} disabled={packageBusy} className="gap-2"><Plus className="h-4 w-4" />Create another package</Button>}
+            {run && run.confirmation_state !== 'outdated' && <Button variant={run.confirmation_state === 'legacy' ? 'primary' : 'outline'} onClick={() => void prepareNewPackage(false)} disabled={packageBusy} className="gap-2"><Plus className="h-4 w-4" />Create another package</Button>}
             {run?.confirmation_state === 'outdated' && <Button onClick={() => void prepareNewPackage(true)} disabled={packageBusy}>Generate replacement package</Button>}
-            {run && <Button onClick={print} disabled={!canPrint}>Open saved PDF to print</Button>}
+            {run && <Button variant={printableState ? 'primary' : 'outline'} onClick={print} disabled={!canPrint}>Open saved PDF to print</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
