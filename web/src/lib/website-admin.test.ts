@@ -12,6 +12,9 @@ const release = (overrides: Partial<WebsiteRelease>): WebsiteRelease => ({
 
 describe('website admin helpers', () => {
   it('requires a matching public analytics identifier and provider', () => {
+    const domain = ('a'.repeat(63) + '.').repeat(3) + 'b'.repeat(61);
+    expect(analyticsProblem({ analytics_provider: 'plausible', analytics_id: domain })).toBeUndefined();
+    expect(analyticsProblem({ analytics_provider: 'plausible', analytics_id: domain + 'b' })).toBeTruthy();
     expect(analyticsProblem({})).toBeUndefined();
     expect(analyticsProblem({ analytics_id: 'example.com' })).toBeTruthy();
     for (const [provider, valid, invalid] of [
@@ -23,6 +26,11 @@ describe('website admin helpers', () => {
       expect(analyticsProblem({ analytics_provider: provider, analytics_id: valid })).toBeUndefined();
       expect(analyticsProblem({ analytics_provider: provider, analytics_id: invalid })).toBeTruthy();
     }
+  });
+
+  it('suggests a brand color for the selected layout', () => {
+    expect(primaryColorFeedback('invalid', 'employer_business', 'training_and_tours').text).toContain('#0f2942');
+    expect(primaryColorFeedback('invalid', 'accounting_tax_firm', 'training_and_tours').text).toContain('#1d3a5f');
   });
 
   it('ignores blank topic lines before validating and saving', () => {

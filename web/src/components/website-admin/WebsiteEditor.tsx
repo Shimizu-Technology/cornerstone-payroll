@@ -13,12 +13,12 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
 import { cleanSections, httpsUrlProblem, sectionProblems } from '@/lib/website-sections';
 import {
-  analyticsProblem, compact, editorStateFrom, MAX_PAGES_PER_SITE, slugProblem, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_COLOR_DEFAULTS, TEMPLATE_LABELS,
+  ANALYTICS_ID_LIMIT, analyticsProblem, compact, editorStateFrom, MAX_PAGES_PER_SITE, slugProblem, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_LABELS,
   usableDraft, websiteDraftKey, websiteDraftStamp, websiteErrorMessage, type WebsiteDraft, type WebsiteEditorPage, type WebsiteEditorState,
 } from '@/lib/website-admin';
 import { ApiError } from '@/services/api';
 import { websiteAdminApi, type WebsiteAdminPage, type WebsiteAdminSite, type WebsiteScope } from '@/services/website-admin';
-import { contrastRatio } from '@/website/site-data';
+import { contrastRatio, SCHEMA_TYPES, websitePalette } from '@/website/site-data';
 import type { WebsiteBranding, WebsitePageKey, WebsiteSeoMetadata, WebsiteTemplateKey } from '@/website/types';
 import { MediaPicker } from './WebsiteMediaLibrary';
 import { SectionListEditor } from './SectionEditor';
@@ -148,7 +148,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   const setSettings = (patch: typeof settings) => setState(current => ({ ...current, notification_settings: { ...current.notification_settings, ...patch } }));
   const primary = state.branding.primary_color ?? '';
   const accent = state.branding.accent_color ?? '';
-  const colorFeedback = primary ? primaryColorFeedback(primary, state.template_key) : null;
+  const colorFeedback = primary ? primaryColorFeedback(primary, state.template_key, state.branding.layout_style) : null;
   const accentProblem = accent && (!isHexColor(accent) || contrastRatio(accent, '#ffffff') < 3)
     ? 'This accent is too faint on white (3:1 needed), so the site uses the template’s accent instead.'
     : null;
@@ -156,7 +156,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   const seo = state.seo_metadata;
   const analyticsError = analyticsProblem(seo);
   const faviconError = httpsUrlProblem(seo.favicon_url) ?? (/[?#]|r2\.cloudflarestorage\.com|\.r2\.dev|\/api\/v1\//i.test(seo.favicon_url ?? '') ? 'Enter a public HTTPS image address without a query or fragment.' : undefined);
-  const defaults = state.branding.layout_style === 'training_and_tours' ? { primary: '#0f2942', accent: '#c2410c' } : TEMPLATE_COLOR_DEFAULTS[state.template_key];
+  const defaults = websitePalette(state.template_key, state.branding.layout_style);
 
   const save = () => runSingle(async () => {
     setFailure(undefined);
@@ -168,8 +168,8 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     if (emails.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) || new Set(emails.map(email => email.trim().toLowerCase())).size !== emails.length) {
       found.push('Enter a different valid address for each alert recipient.');
     }
-    if (primary && !isHexColor(primary)) found.unshift('Brand color: enter a color like #1d3a5f, or leave it empty.');
-    if (accent && !isHexColor(accent)) found.unshift('Accent color: enter a color like #a16207, or leave it empty.');
+    if (primary && !isHexColor(primary)) found.unshift(`Brand color: enter a color like ${defaults.primary}, or leave it empty.`);
+    if (accent && !isHexColor(accent)) found.unshift(`Accent color: enter a color like ${defaults.accent}, or leave it empty.`);
     if (httpsUrlProblem(state.branding.logo_url)) found.unshift(`Logo web address: ${httpsUrlProblem(state.branding.logo_url)}`);
     if (httpsUrlProblem(state.seo_metadata.og_image_url)) found.unshift(`Picture for shared links: ${httpsUrlProblem(state.seo_metadata.og_image_url)}`);
     state.pages.forEach((item) => { if (!item.title.trim()) found.push(`${pageLabel(item)}: enter a page title.`); });
@@ -347,18 +347,17 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               <Textarea id={`${ids}-description`} rows={2} maxLength={500} value={state.seo_metadata.default_description ?? ''} disabled={locked} onChange={(event) => setSeo({ default_description: event.target.value })} />
             </div>
             <MediaPicker label="Favicon from library" disabled={locked} value={seo.favicon_media_asset_id} onChange={id => setSeo({ favicon_media_asset_id: id })} />
-            <Input label="Favicon URL (optional)" helperText="Shown on browser tabs when no library icon is selected." disabled={locked} value={seo.favicon_url ?? ''}
+            <Input label="Favicon URL (optional)" maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} helperText="Shown on browser tabs when no library icon is selected." disabled={locked} value={seo.favicon_url ?? ''}
               error={faviconError} onChange={event => setSeo({ favicon_url: event.target.value })} />
             <Select label="Schema type" disabled={locked} value={seo.schema_type ?? ''} onChange={event => setSeo({ schema_type: event.target.value })}
-              options={[['', state.template_key === 'employer_business' ? 'Automatic (local business)' : 'Automatic (accounting service)'],
-                ['LocalBusiness', 'Local business'], ['Organization', 'Organization'], ['EducationalOrganization', 'Educational organization'],
-                ['SportsActivityLocation', 'Sports activity location'], ['TouristAttraction', 'Tourist attraction'], ['AccountingService', 'Accounting service']].map(([value, label]) => ({ value, label }))} />
+              options={[{ value: '', label: state.template_key === 'employer_business' ? 'Automatic (local business)' : 'Automatic (accounting service)' },
+                ...Object.entries(SCHEMA_TYPES).map(([value, label]) => ({ value, label }))]} />
             <Select label="Twitter card" disabled={locked} value={seo.twitter_card ?? ''} onChange={event => setSeo({ twitter_card: event.target.value as WebsiteSeoMetadata['twitter_card'] })}
               options={[{ value: '', label: 'Automatic' }, { value: 'summary', label: 'Summary' }, { value: 'summary_large_image', label: 'Summary with large image' }]} />
             <Select label="Analytics provider" disabled={locked} value={seo.analytics_provider ?? ''}
               onChange={event => setSeo({ analytics_provider: event.target.value as WebsiteSeoMetadata['analytics_provider'], analytics_id: undefined })}
               options={[{ value: '', label: 'Off' }, { value: 'plausible', label: 'Plausible' }, { value: 'cloudflare_web_analytics', label: 'Cloudflare Web Analytics' }, { value: 'ga4', label: 'Google Analytics 4' }]} />
-            {seo.analytics_provider && <Input label="Analytics ID" helperText="Only published pages send visits to this provider." disabled={locked} autoCapitalize="none" spellCheck={false}
+            {seo.analytics_provider && <Input label="Analytics ID" maxLength={ANALYTICS_ID_LIMIT[seo.analytics_provider]} helperText="Only published pages send visits to this provider." disabled={locked} autoCapitalize="none" spellCheck={false}
               value={seo.analytics_id ?? ''} error={analyticsError} onChange={event => setSeo({ analytics_id: event.target.value })} />}
             <MediaPicker label="Sharing photo from library" disabled={locked} value={state.seo_metadata.og_image_media_asset_id} onChange={(id) => setSeo({ og_image_media_asset_id: id })} />
             <Input label="Picture for shared links (optional, https://)" value={state.seo_metadata.og_image_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setSeo({ og_image_url: event.target.value })} />

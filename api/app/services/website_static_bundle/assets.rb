@@ -11,10 +11,13 @@ class WebsiteStaticBundle
 
     GA4 = <<~JS.freeze
       (function () {
+        var script = document.currentScript;
+        var id = script && script.dataset.gaId;
+        if (!id || !/^G-[A-Z0-9]{6,14}$/.test(id)) return;
         window.dataLayer = window.dataLayer || [];
         function gtag() { window.dataLayer.push(arguments); }
         gtag('js', new Date());
-        gtag('config', document.currentScript.dataset.gaId, {
+        gtag('config', id, {
           allow_google_signals: false, allow_ad_personalization_signals: false,
           page_location: location.origin + location.pathname
         });
@@ -36,7 +39,7 @@ class WebsiteStaticBundle
       .card,.team article,.gallery figure{overflow:hidden;border-radius:1rem;box-shadow:0 10px 30px #0f294215}
       .card{padding:1.5rem;border-top:0}
       .card .photo{max-width:none;width:calc(100% + 3rem);margin:-1.5rem -1.5rem 1.25rem;border-radius:0}
-      .card strong{display:inline-block;padding:.25rem .75rem;border-radius:2rem;background:#f1f5f9;color:var(--ink)}
+      .card strong{display:inline-block;padding:.25rem .75rem;border-radius:2rem;background:#f1f5f9;color:var(--text)}
       .card h3{font-size:1.35rem}
       .team{grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))}
       .team article{border-top:4px solid var(--accent)}

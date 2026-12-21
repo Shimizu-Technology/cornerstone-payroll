@@ -2,10 +2,17 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 // Regenerate with UPDATE_WEBSITE_PARITY=1 bundle exec rspec spec/services/website_training_parity_spec.rb in api.
-const files: Record<string, string> = JSON.parse(readFileSync('e2e/fixtures/website-training.json', 'utf8'));
+const fixture = (process.env.TOUR_PHOTOS ?? 'e2e/fixtures') + '/website-training.json';
+const files: Record<string, string> = JSON.parse(readFileSync(fixture, 'utf8'));
 const root = '/website-preview/employer_business';
 const data = files['/index.html'].match(/id="tenant-site-data">(.*?)<\/script>/)![1];
 const csp = files['/_headers'].match(/Content-Security-Policy: (.*)/)![1];
+
+test('GA4 loader ignores missing scripts and malformed measurement IDs', async ({ page }) => {
+  await page.evaluate(files['/assets/analytics.js']);
+  await page.addScriptTag({ content: 'document.currentScript.dataset.gaId = "G-invalid";' + files['/assets/analytics.js'] });
+  expect(await page.evaluate(() => 'dataLayer' in window)).toBe(false);
+});
 
 for (const width of [390, 1280]) {
   test('training preview matches the release at ' + width, async ({ page }) => {
@@ -18,22 +25,18 @@ for (const width of [390, 1280]) {
       return route.abort();
     });
     await page.route('https://player.vimeo.com/**', route => route.abort());
-    await page.route('https://images.unsplash.com/**', route => {
-      const dir = process.env.TOUR_PHOTOS;
-      const id = new URL(route.request().url()).pathname.slice(7);
-      return dir ? route.fulfill({ path: dir + '/' + id + '.jpg' }) : route.fulfill({
-        contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="100%" height="100%" fill="white"/></svg>',
-      });
-    });
     await page.route('https://example.com/**', route => {
       const path = new URL(route.request().url()).pathname;
-      if (path.startsWith('/assets/media/')) return route.fulfill({ contentType: 'image/png', body: Buffer.from(files[path], 'base64') });
       if (path.endsWith('.js')) return route.fulfill({ contentType: 'application/javascript', body: files[path] });
       if (path.endsWith('.css')) return route.fulfill({ contentType: 'text/css', body: files[path] });
       if (!path.endsWith('/')) return route.abort();
       const body = files[path + 'index.html'];
       expect(body).not.toMatch(/r2\.cloudflarestorage|X-Amz-|\/api\/v1\/(?!public\/website_forms)/);
       return route.fulfill({ contentType: 'text/html', headers: { 'Content-Security-Policy': csp }, body });
+    });
+    await page.route('**/assets/media/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({ contentType: path.endsWith('.jpg') ? 'image/jpeg' : 'image/png', body: Buffer.from(files[path], 'base64') });
     });
     await page.route('**/website-preview/employer_business**', async route => {
       const response = await route.fetch();
@@ -48,6 +51,10 @@ for (const width of [390, 1280]) {
       await expect(page.locator('meta[property="og:site_name"]')).toHaveAttribute('content', 'Harbor Finch Expeditions');
       await expect(page.locator('script[type="application/ld+json"]')).toHaveCount(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.locator('main img').evaluateAll(images => Promise.all(images.map(img => { img.loading = 'eager'; return img.decode(); })));
+      for (const pill of await page.locator('main .tour-details, main .card strong').all()) {
+        await expect(pill).toHaveCSS('color', 'rgb(15, 23, 42)');
+      }
       return page.locator('main').evaluate((main, prefix) => ({
         schema: JSON.parse(document.querySelector('script[type="application/ld+json"]')!.textContent!),
         icon: document.querySelector('link[rel="icon"][href^="/assets/media/"]')?.getAttribute('href'),
@@ -68,6 +75,10 @@ for (const width of [390, 1280]) {
       await page.goto('https://example.com/' + (slug ? slug + '/' : ''));
       expect(await content()).toEqual(preview);
       expect(analytics).toHaveLength(1);
+      if (!slug) {
+        expect(preview.media).toHaveLength(7);
+        for (const src of preview.media) expect(src).toMatch(/^\/assets\/media\/[0-9a-f]{64}\.(png|jpg)$/);
+      }
       if (slug === 'field-notes') expect(preview.media[0]).toMatch(/^\/assets\/media\/[0-9a-f]{64}\.png$/);
       if (slug === 'contact') await expect(page.locator('main select[name="topic"]')).toBeVisible();
       const icon = await page.locator('link[rel="icon"]').getAttribute('href');
@@ -76,7 +87,6 @@ for (const width of [390, 1280]) {
       const json = JSON.parse(await page.locator('script[type="application/ld+json"]').innerText());
       expect(json.name).toBe('Harbor Finch Expeditions');
       if (process.env.TOUR_EVIDENCE && label !== 'notes') {
-        await page.locator('img').evaluateAll(images => Promise.all(images.map(img => { img.loading = 'eager'; return img.decode(); })));
         await page.screenshot({ path: process.env.TOUR_EVIDENCE + '/' + label + '-' + width + '.png', fullPage: true });
       }
     }

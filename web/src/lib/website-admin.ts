@@ -8,7 +8,7 @@ import type {
   WebsiteAdminPage, WebsiteAdminSite, WebsiteDnsStatus, WebsiteRelease, WebsiteSslStatus, WebsiteSubmissionStatus,
 } from '@/services/website-admin';
 import { CORE_PAGE_KEYS } from '@/website/types';
-import { contrastRatio, siteColors } from '@/website/site-data';
+import { contrastRatio, siteColors, websitePalette } from '@/website/site-data';
 import type {
   WebsiteBranding, WebsiteFormKind, WebsitePageKey, WebsiteSeoMetadata, WebsiteSiteData, WebsiteTemplateKey,
 } from '@/website/types';
@@ -35,10 +35,13 @@ export const TEMPLATE_LABELS: Record<WebsiteTemplateKey, string> = {
 
 export const PRESETS = { ...TEMPLATE_LABELS, training_and_tours: 'Training & tours (image-led)' };
 
+export const ANALYTICS_ID_LIMIT = { plausible: 253, ga4: 16, cloudflare_web_analytics: 32 };
+
 export function analyticsProblem({ analytics_provider: provider, analytics_id: id }: WebsiteSeoMetadata) {
   if (!provider?.trim() && !id?.trim()) return;
   switch (provider) {
     case 'plausible':
+      if (id && id.length > ANALYTICS_ID_LIMIT.plausible) return 'Enter a domain of 253 characters or fewer.';
       if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id ?? '')) return 'Enter a lowercase domain such as example.com.';
       break;
     case 'ga4':
@@ -283,16 +286,11 @@ export function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Each template's own colors (PublicWebsite's defaults), shown as the color fields' examples. */
-export const TEMPLATE_COLOR_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
-  accounting_tax_firm: { primary: '#1d3a5f', accent: '#a16207' },
-  employer_business: { primary: '#7c2d12', accent: '#0f766e' },
-};
-
 /** How readable the brand color is on buttons, and what the site does about it. */
-export function primaryColorFeedback(color: string, template: WebsiteTemplateKey): { tone: 'ok' | 'warn'; text: string } {
-  if (!isHexColor(color)) return { tone: 'warn', text: `Enter a color like ${TEMPLATE_COLOR_DEFAULTS[template].primary}. Until then the template’s own color is used.` };
-  const colors = siteColors(color, undefined, TEMPLATE_COLOR_DEFAULTS[template]);
+export function primaryColorFeedback(color: string, template: WebsiteTemplateKey, layout?: WebsiteBranding['layout_style']): { tone: 'ok' | 'warn'; text: string } {
+  const defaults = websitePalette(template, layout);
+  if (!isHexColor(color)) return { tone: 'warn', text: `Enter a color like ${defaults.primary}. Until then the template’s own color is used.` };
+  const colors = siteColors(color, undefined, defaults);
   const white = contrastRatio(color, '#ffffff');
   if (colors.primary !== color.toLowerCase()) {
     return { tone: 'warn', text: `Text can’t be read clearly on this color (${white.toFixed(1)}:1), so the site uses the template’s color instead. Choose a darker or lighter color.` };

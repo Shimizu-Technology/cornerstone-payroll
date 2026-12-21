@@ -313,28 +313,21 @@ module WebsitePageSchema
     end
 
     def training_pages
-      photos = %w[1551632811-561732d1e306 1470770841072-f978cf4d019e 1464822759023-fed622ff2c3b].map do |photo|
-        "https://images.unsplash.com/photo-#{photo}?w=1400&q=85"
-      end
       programs = [
         [ "Trail skills", "Learn to read a map and choose a safe route with a guide.", "$85", "3 hours", "Workshop" ],
         [ "Lakeside walk", "Follow the shoreline to a quiet spot for a picnic.", "$55", "2 hours", "Guided tour" ],
         [ "Alpine ascent", "Climb above the tree line for a view of the entire valley.", "$145", "Full day", "Small group" ]
-      ].map.with_index do |(title, description, price, duration, badge), index|
-        { title: title, description: description, price: price, duration: duration, badge: badge, image_url: photos[index],
-          image_alt: title, cta_label: "Ask about dates", cta_url: "/contact" }
-      end
-      gallery = [ "On the trail", "At the water’s edge", "Above the valley" ].map.with_index do |caption, index|
-        { image_url: photos[index], alt: caption, caption: caption }
+      ].map do |title, description, price, duration, badge|
+        { title: title, description: description, price: price, duration: duration, badge: badge,
+          cta_label: "Ask about dates", cta_url: "/contact" }
       end
       [
         [ "home", "Home", "/", [
           { type: "hero", eyebrow: "Field courses & guided tours", heading: "Find your footing in the mountains",
             subheading: "Build trail skills and explore the valley with a local guide.",
-            image_url: photos.last, image_alt: "Snow on the peaks", cta_label: "Explore programs", cta_url: "/services",
+            cta_label: "Explore programs", cta_url: "/services",
             secondary_cta_label: "Plan a trip", secondary_cta_url: "/contact" },
-          { type: "service_cards", heading: "Featured programs", items: programs },
-          { type: "photo_gallery", heading: "From the trail", items: gallery.rotate }
+          { type: "service_cards", heading: "Featured programs", items: programs }
         ] ],
         [ "services", "Programs", "services", [ { type: "service_cards", heading: "Choose your outing", items: programs } ] ],
         [ "about", "Team", "about", [ { type: "team_roster", heading: "Your guides", items: [

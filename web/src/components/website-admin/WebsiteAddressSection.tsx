@@ -93,14 +93,12 @@ export function WebsiteAddressSection({ scope, site, baseDomain, building, readO
           {!site && (
             <>
               <p className="text-sm text-neutral-700">Choose a template and a web address name to create your website. You can change both until you first publish.</p>
-              <div className="[&_[role=radiogroup]]:flex-wrap">
-                <Segmented<keyof typeof PRESETS>
-                  label="Template"
-                  value={template}
-                  onChange={setTemplate}
-                  options={(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((key) => ({ value: key, label: PRESETS[key] }))}
-                />
-              </div>
+              <Segmented<keyof typeof PRESETS>
+                label="Template"
+                value={template}
+                onChange={setTemplate}
+                options={(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((key) => ({ value: key, label: PRESETS[key] }))}
+              />
             </>
           )}
           <div className="space-y-1.5">

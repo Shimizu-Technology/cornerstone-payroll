@@ -4,7 +4,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ArrowRight, CheckCircle2, ChevronDown, Clock, ExternalLink, FileText, Mail, MapPin, Phone } from 'lucide-react';
 import { InquiryForm } from './InquiryForm';
-import { safeApplicationLink, safeEmailHref, safeLink, safePhoneHref, type SiteColors } from './site-data';
+import { isTrainingLayout, safeApplicationLink, safeEmailHref, safeLink, safePhoneHref, type SiteColors } from './site-data';
 import type { WebsiteBranding, WebsiteSection, WebsiteTemplateKey } from './types';
 
 export interface SectionContext {
@@ -64,8 +64,10 @@ function Photo({ item, hero = false }: { item: {
 function Hero({ section, ctx }: { section: Extract<WebsiteSection, { type: 'hero' }>; ctx: SectionContext }): ReactElement {
   const taxFirm = ctx.template === 'accounting_tax_firm';
   const visual = Boolean(section.media_asset_id || section.image_url);
-  const split = taxFirm || visual;
-  const primary = { backgroundColor: ctx.colors.onPrimary, color: ctx.colors.primary };
+  const tours = isTrainingLayout(ctx.template, ctx.branding.layout_style);
+  const split = taxFirm || visual || tours;
+  const primary = tours ? { backgroundColor: '#ffffff', color: ctx.colors.ink }
+    : { backgroundColor: ctx.colors.onPrimary, color: ctx.colors.primary };
   const officeFacts = [ctx.branding.business_hours, ctx.branding.contact_phone, ctx.branding.address].filter((fact): fact is string => Boolean(fact));
   const facts = taxFirm && officeFacts.length > 0 && (
     <ul className={`grid min-w-0 gap-3 rounded-2xl border p-6 text-base ${visual ? 'mt-8' : ''}`} style={{ borderColor: 'currentColor' }}>
@@ -108,6 +110,7 @@ function cardDetails(...fields: (string | undefined)[]): string {
 }
 
 function ItemGrid({ section, ctx, jobs }: { jobs?: boolean; section: Extract<WebsiteSection, { type: 'feature_list' | 'service_cards' }>; ctx: SectionContext }): ReactElement {
+  const tours = isTrainingLayout(ctx.template, ctx.branding.layout_style);
   const cards = section.type === 'service_cards';
   return (
     <section className={`px-4 py-14 sm:px-6 ${cards ? 'bg-slate-50' : ''}`}>
@@ -125,7 +128,7 @@ function ItemGrid({ section, ctx, jobs }: { jobs?: boolean; section: Extract<Web
                 <span className="min-w-0">{item.title}</span>
               </h3>
               {cards && (item.price?.trim() || item.duration?.trim()) && (
-                <p className="tour-details mt-2 font-semibold" style={{ color: ctx.colors.ink }}>{cardDetails(item.price, item.duration)}</p>
+                <p className="tour-details mt-2 font-semibold" style={tours ? undefined : { color: ctx.colors.ink }}>{cardDetails(item.price, item.duration)}</p>
               )}
               {item.description && <p className="mt-2 text-slate-700">{item.description}</p>}
               {cards && item.cta_label && (
@@ -275,14 +278,15 @@ export function FormSection({ ctx, formKind, heading, intro, submitLabel, topics
 }
 
 export function Section({ section, ctx }: { section: WebsiteSection; ctx: SectionContext }): ReactElement | null {
+  const tours = isTrainingLayout(ctx.template, ctx.branding.layout_style);
   switch (section.type) {
     case 'team_roster': return <section className="mx-auto max-w-6xl px-4 py-12">
       <SectionHeading heading={section.heading} intro={section.intro} />
       <div className="tour-team mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {section.items.map((member, i) => <article key={i} className="min-w-0 overflow-hidden rounded-2xl border border-slate-300 bg-white text-slate-900 [overflow-wrap:anywhere] [&_img]:aspect-[4/3] [&_img]:rounded-none [&_img]:object-cover [&_img]:object-top"
           style={{ boxShadow: member.featured ? '0 0 0 2px ' + ctx.colors.primary : undefined,
-            borderTop: ctx.branding.layout_style === 'training_and_tours' ? '4px solid ' + ctx.colors.accent : undefined }}>
-          {ctx.branding.layout_style === 'training_and_tours' && !member.media_asset_id && !member.image_url
+            borderTop: tours ? '4px solid ' + ctx.colors.accent : undefined }}>
+          {tours && !member.media_asset_id && !member.image_url
             ? <span aria-hidden="true" className="ml-5 mt-5 grid size-16 place-items-center rounded-full text-3xl font-bold" style={{ background: ctx.colors.primary, color: ctx.colors.onPrimary }}>{Array.from(member.name.trim())[0]}</span>
             : <Photo item={member} />}
           <div className="space-y-1 p-5">

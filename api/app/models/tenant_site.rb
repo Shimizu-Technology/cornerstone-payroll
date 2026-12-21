@@ -17,7 +17,10 @@ class TenantSite < ApplicationRecord
   def self.analytics_valid?(provider, id)
     return true if [ provider, id ].all? { |item| item.nil? || (item.is_a?(String) && item.blank?) }
 
-    id.is_a?(String) && ANALYTICS[provider]&.match?(id)
+    return false unless id.is_a?(String)
+    return false if provider == "plausible" && id.length > WebsiteHostRegistry::MAX_HOSTNAME_LENGTH
+
+    ANALYTICS[provider]&.match?(id)
   end
 
   def self.favicon_url?(url)

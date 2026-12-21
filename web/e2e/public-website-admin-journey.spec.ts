@@ -320,7 +320,10 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
     test('training preset creates an employer site', async ({ page }) => {
       const seen = await mockApi(page, newWorld());
       await page.goto('/settings/website');
-      await page.getByRole('radio', { name: 'Training & tours (image-led)' }).click();
+      const presets = page.getByRole('radiogroup', { name: 'Template' });
+      await expect(presets).toHaveAttribute('data-scroll-row');
+      await expect(presets).toHaveCSS('flex-wrap', 'nowrap');
+      await presets.getByRole('radio', { name: 'Training & tours (image-led)' }).click();
       await page.getByLabel('Web address name').fill('seabird');
       await expectNoSidewaysScroll(page);
       await page.getByRole('button', { name: 'Create website' }).click();
@@ -333,10 +336,12 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const seen = await mockApi(page, newWorld({ site, pages: [seedPages()[0]] }));
       await page.goto('/settings/website?tab=content');
       await page.getByLabel('Layout', { exact: true }).selectOption('training_and_tours');
+      await expect(page.getByLabel('Favicon URL (optional)')).toHaveAttribute('maxlength', '500');
       await page.getByLabel('Favicon URL (optional)').fill('https://example.com/icon.png');
       await page.getByLabel('Schema type').selectOption('EducationalOrganization');
       await page.getByLabel('Analytics provider').selectOption('plausible');
       const id = page.getByLabel('Analytics ID', { exact: true });
+      await expect(id).toHaveAttribute('maxlength', '253');
       await id.fill('https://example.com');
       await expect(id).toHaveAttribute('aria-invalid', 'true');
       await id.fill('example.com');

@@ -1,4 +1,23 @@
-import type { WebsitePage, WebsiteSiteData, WebsiteTemplateKey } from './types';
+import type { WebsiteBranding, WebsitePage, WebsiteSiteData, WebsiteTemplateKey } from './types';
+
+export const SCHEMA_TYPES = {
+  LocalBusiness: 'Local business', Organization: 'Organization', EducationalOrganization: 'Educational organization',
+  SportsActivityLocation: 'Sports activity location', TouristAttraction: 'Tourist attraction', AccountingService: 'Accounting service',
+};
+
+const PALETTES = {
+  accounting_tax_firm: { primary: '#1d3a5f', accent: '#a16207' },
+  employer_business: { primary: '#7c2d12', accent: '#0f766e' },
+  training_and_tours: { primary: '#0f2942', accent: '#c2410c' },
+};
+
+export function isTrainingLayout(template: WebsiteTemplateKey, layout?: WebsiteBranding['layout_style']) {
+  return template === 'employer_business' && layout === 'training_and_tours';
+}
+
+export function websitePalette(template: WebsiteTemplateKey, layout?: WebsiteBranding['layout_style']) {
+  return isTrainingLayout(template, layout) ? PALETTES.training_and_tours : PALETTES[template];
+}
 
 export const TEMPLATE_KEYS: readonly WebsiteTemplateKey[] = ['accounting_tax_firm', 'employer_business'];
 export const BUSINESS_INQUIRY_PATH = 'intake/business';

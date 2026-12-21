@@ -124,7 +124,10 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
       expect(response.parsed_body["pages"].pluck("title")).to contain_exactly("Home", "Team", "Programs", "Contact")
       put base_path, headers: headers, as: :json, params: { site: { template_key: "accounting_tax_firm" } }
       expect(response).to have_http_status(:unprocessable_content)
-      [ { analytics_id: "example.com" }, { analytics_provider: "ga4" }, { analytics_provider: "custom", analytics_id: "example.com" },
+      domain = ("a" * 63 + ".") * 3 + "b" * 61
+      put base_path, headers: headers, as: :json, params: { site: { seo_metadata: { analytics_provider: "plausible", analytics_id: domain } } }
+      expect(response).to have_http_status(:ok)
+      [ { analytics_provider: "plausible", analytics_id: domain + "b" }, { analytics_id: "example.com" }, { analytics_provider: "ga4" }, { analytics_provider: "custom", analytics_id: "example.com" },
         { analytics_provider: "ga4", analytics_id: "G-abc123" }, { analytics_provider: "plausible", analytics_id: "Example.com" },
         { analytics_provider: "cloudflare_web_analytics", analytics_id: "A" * 32 }, { schema_type: "Other" },
         { twitter_card: "custom" }, { favicon_media_asset_id: "1" }, { favicon_url: "http://example.com/icon" } ].each do |seo|

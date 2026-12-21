@@ -9,13 +9,8 @@ import { FallbackContact } from './InquiryForm';
 import { PersonalTaxIntake } from './PersonalTaxIntake';
 import { FormSection, Section, type SectionContext } from './sections';
 import './training.css';
-import { BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, navigationPages } from './site-data';
-import type { WebsiteSiteData, WebsiteTemplateKey } from './types';
-
-const TEMPLATE_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
-  accounting_tax_firm: { primary: '#1d3a5f', accent: '#a16207' },
-  employer_business: { primary: '#7c2d12', accent: '#0f766e' },
-};
+import { isTrainingLayout, SCHEMA_TYPES, websitePalette, BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, navigationPages } from './site-data';
+import type { WebsiteSiteData } from './types';
 
 function useDocumentMeta(title: string, description: string | undefined, robotsIndex: boolean | undefined, enabled: boolean): void {
   useEffect(() => {
@@ -47,7 +42,9 @@ function useSharingMeta(data: WebsiteSiteData, title: string, description: strin
     if (!enabled || !origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) return;
     const { branding, seo_metadata: seo, template_key, site_host_label } = data.site;
     const name = branding.display_name?.trim() || site_host_label;
-    const summary = description || branding.tagline || name;
+    const summary = description?.trim() ? description : branding.tagline?.trim() ? branding.tagline : name;
+    const schemaType = seo.schema_type && Object.hasOwn(SCHEMA_TYPES, seo.schema_type)
+      ? seo.schema_type : template_key === 'accounting_tax_firm' ? 'AccountingService' : 'LocalBusiness';
     const photo = (id?: number) => data.media?.find(item => item.id === id)?.src;
     const absolute = (id?: number, fallback?: string) => {
       const src = photo(id);
@@ -79,11 +76,11 @@ function useSharingMeta(data: WebsiteSiteData, title: string, description: strin
     const schema = document.createElement('script');
     schema.type = 'application/ld+json';
     schema.textContent = JSON.stringify({
-      '@context': 'https://schema.org', '@type': seo.schema_type || (template_key === 'accounting_tax_firm' ? 'AccountingService' : 'LocalBusiness'),
+      '@context': 'https://schema.org', '@type': schemaType,
       name, url: origin + '/', description: summary, image, logo: absolute(branding.logo_media_asset_id, branding.logo_url),
       telephone: branding.contact_phone, email: branding.contact_email, address: branding.address,
       openingHours: branding.business_hours, sameAs: sameAs?.length ? sameAs : undefined,
-    });
+    }, (_, value) => typeof value === 'string' && !value.trim() ? undefined : value);
     nodes.push(schema);
     const previous = Array.from(document.head.querySelectorAll(
       'meta[property^="og:"],meta[property^="twitter:"],meta[name^="twitter:"],link[rel="icon"],script[type="application/ld+json"]',
@@ -133,8 +130,8 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   const logo = useWebsiteMedia(site.branding.logo_media_asset_id)?.src;
   const branding = site.branding;
   const siteName = branding.display_name?.trim() || site.site_host_label;
-  const tours = site.template_key === 'employer_business' && branding.layout_style === 'training_and_tours';
-  const colors = siteColors(branding.primary_color, branding.accent_color, tours ? { primary: '#0f2942', accent: '#c2410c' } : TEMPLATE_DEFAULTS[site.template_key]);
+  const tours = isTrainingLayout(site.template_key, branding.layout_style);
+  const colors = siteColors(branding.primary_color, branding.accent_color, websitePalette(site.template_key, branding.layout_style));
   const subPath = pathname.startsWith(basePath) ? pathname.slice(basePath.length) : pathname;
   const normalizedSubPath = subPath.replace(/^\/+|\/+$/g, '').toLowerCase();
   const taxFirm = site.template_key === 'accounting_tax_firm';
