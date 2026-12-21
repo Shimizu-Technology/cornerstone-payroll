@@ -188,6 +188,13 @@ function moveShiftInSummary(
   };
 }
 
+/** Which list a reload asks for: the filters, sort and page. */
+function reviewQueryKey(
+  group: string, status: string, exceptionsOnly: boolean, flag: string, sort: string, cursor: string | undefined,
+): string {
+  return [group, status, exceptionsOnly ? '1' : '0', flag, sort, cursor ?? ''].join('|');
+}
+
 export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
   const inRouter = useInRouterContext();
   if (inRouter) {
@@ -414,6 +421,26 @@ function TimekeepingShiftReviewContent({
   const savingRef = useRef(false);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const drawerReturnFocusRef = useRef<HTMLElement | null>(null);
+  // The filters and page of the list on screen. A reload of that same list (Refresh, after a save)
+  // keeps the rows mounted, so the page keeps its height and scroll position and the shift the
+  // reviewer opened keeps its button; only a different filter or page shows "Loading shifts…".
+  const [shownQueryKey, setShownQueryKey] = useState<string | null>(null);
+  // After Save & approve: once the drawer has closed and the list has reloaded, focus that fell to
+  // the page (the shift left the list) goes to the heading without scrolling (WG-Fix-2).
+  const focusAfterSaveRef = useRef<{ dialogClosed: boolean; reloaded: boolean } | null>(null);
+  const [focusSettleTick, setFocusSettleTick] = useState(0);
+  const settleFocusAfterSave = useCallback(() => {
+    const pending = focusAfterSaveRef.current;
+    if (!pending || !pending.dialogClosed || !pending.reloaded) return;
+    focusAfterSaveRef.current = null;
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.isConnected) {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+  }, []);
+  useEffect(() => {
+    if (focusSettleTick > 0) settleFocusAfterSave();
+  }, [focusSettleTick, settleFocusAfterSave]);
   const drawerDraftRef = useRef<{
     open: boolean;
     dirty: boolean;
@@ -505,12 +532,14 @@ function TimekeepingShiftReviewContent({
     const silent = Boolean(opts?.silent);
     const reqSeq = ++workspaceSeqRef.current;
     const selectionAtStart = selectionSeqRef.current;
+    const requestedQueryKey = reviewQueryKey(groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor);
     if (!silent) {
       setLoading(true);
       setError('');
       setSwitchedOff(false);
       setUnauthorizedMessage('');
       setUnauthorizedCode(null);
+      setTimeLockUnavailable(false);
     }
     try {
       const data = await reviewsApi.getWorkspace({
@@ -525,6 +554,7 @@ function TimekeepingShiftReviewContent({
       if (silent && (drawerDraftRef.current.open || savingRef.current || approvingIdsRef.current.size > 0)) return;
       const shifts = Array.isArray(data?.shifts) ? data.shifts : [];
       setWorkspace(data);
+      setShownQueryKey(requestedQueryKey);
       // The batch panel follows every accepted refresh (Refresh button, 30 s poll, filters); its own
       // sequence check drops an older reply.
       setBatchesRefreshToken((token) => token + 1);
@@ -722,6 +752,7 @@ function TimekeepingShiftReviewContent({
     if (selectedShiftIdRef.current !== shiftId) setSelectedShift(null);
     selectedShiftIdRef.current = shiftId;
     drawerReturnFocusRef.current = null;
+    focusAfterSaveRef.current = null;
     setRequestedShiftId(shiftId);
     setDrawerOpen(true);
     setDetailLoading(true);
@@ -1151,8 +1182,15 @@ function TimekeepingShiftReviewContent({
       // Focus goes back to the shift that was opened, where the reviewer is in the queue, so the page
       // doesn't jump to the top (WG-Fix-2). The toast still announces the save.
       drawerReturnFocusRef.current = null;
+      focusAfterSaveRef.current = { dialogClosed: false, reloaded: false };
       closeDrawer(true);
-      await loadWorkspaceRef.current({ preserveSelection: false });
+      try {
+        await loadWorkspaceRef.current({ preserveSelection: false });
+      } finally {
+        if (focusAfterSaveRef.current) focusAfterSaveRef.current.reloaded = true;
+        // Runs after React commits the reloaded rows, so a removed row has already dropped its focus.
+        setFocusSettleTick((tick) => tick + 1);
+      }
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
@@ -1465,6 +1503,7 @@ function TimekeepingShiftReviewContent({
   // Requests go to the active company, so a list still showing the last company never says whether
   // the new one uses cutoffs.
   const activeCompanyId = getActiveCompanyId();
+  const currentQueryKey = reviewQueryKey(groupFilter, statusFilter, exceptionsOnly, flagFilter, sortOrder, pageCursor);
   const cutoffCompanyMatches = workspace !== null
     && (activeCompanyId === null || workspace.company_id === activeCompanyId);
 
@@ -2042,8 +2081,8 @@ function TimekeepingShiftReviewContent({
           />
 
           {/* Shift Queue List */}
-          <section aria-label="Shifts list" className="space-y-3">
-            {loading ? (
+          <section aria-label="Shifts list" aria-busy={loading || undefined} className="space-y-3">
+            {loading && shownQueryKey !== currentQueryKey ? (
               <Card>
                 <CardContent className="py-8 text-center text-sm text-neutral-500">
                   <p role="status">Loading shifts…</p>
@@ -2311,7 +2350,12 @@ function TimekeepingShiftReviewContent({
         onClose={closeDrawer}
         returnFocusRef={drawerReturnFocusRef}
         onAfterClose={() => {
-          // The shift left the list (approved under a Waiting filter): focus the heading without scrolling.
+          if (focusAfterSaveRef.current) {
+            focusAfterSaveRef.current.dialogClosed = true;
+            settleFocusAfterSave();
+            return;
+          }
+          // Nothing to return to (the opener is gone): focus the heading without scrolling.
           if (!document.activeElement || document.activeElement === document.body) {
             headingRef.current?.focus({ preventScroll: true });
           }

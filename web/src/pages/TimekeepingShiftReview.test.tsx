@@ -1150,9 +1150,12 @@ describe('TimekeepingShiftReview', () => {
       current_review_status: 'approved',
       source_revision: { ...initial.source_revision, decision_number: 1, revision_token: 's101:c0:d1' },
     });
+    // The reload after the save answers in 200 ms, longer than the drawer's 120 ms exit, as on a real network.
     vi.mocked(timekeepingReviewsApi.getWorkspace)
       .mockResolvedValueOnce(buildWorkspace([other, initial]))
-      .mockResolvedValue(buildWorkspace(staysListed ? [other, approved] : [other]));
+      .mockImplementation(() => new Promise((resolve) => {
+        setTimeout(() => resolve(buildWorkspace(staysListed ? [other, approved] : [other])), 200);
+      }));
     vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValueOnce({ shift: initial });
     vi.mocked(timekeepingReviewsApi.createDecision).mockResolvedValueOnce({
       action: 'decide_shift',
@@ -1173,6 +1176,11 @@ describe('TimekeepingShiftReview', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save & approve' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(2));
+    // While the reload is out, the rows stay mounted: no "Loading shifts…" swap that would drop the
+    // page's height (and scroll position) and detach the shift's button.
+    expect(screen.queryByText('Loading shifts…')).toBeNull();
+    expect(opener.isConnected).toBe(true);
+    if (!staysListed) await waitFor(() => expect(screen.queryByText('Ana Cruz')).toBeNull());
 
     const heading = screen.getByRole('heading', { level: 1, name: 'Review shifts' });
     // The heading at the top never takes focus in a way that scrolls the page there.

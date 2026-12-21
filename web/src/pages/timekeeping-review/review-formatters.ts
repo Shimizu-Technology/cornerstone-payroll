@@ -8,6 +8,7 @@ import type {
   TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
 import { sameLocalSecond } from '@/lib/long-break-correction';
+import { breakDisplayName, BUILT_IN_BREAK_NAMES } from '@/lib/timekeeping-break-names';
 
 export const QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60;
 
@@ -55,19 +56,11 @@ export const ENTRY_SOURCE_LABEL: Record<string, string> = {
 };
 
 /** The built-in break names the worker's Phone and Kiosk use (WG-Fix-2), so reviewers read the same words. */
-export const BREAK_TYPE_WORDS: Record<string, string> = {
-  unpaid_meal: 'Lunch',
-  meal: 'Lunch',
-  on_duty_meal: 'On-duty meal',
-  paid_rest: 'Short break',
-  rest: 'Short break',
-};
+export const BREAK_TYPE_WORDS = BUILT_IN_BREAK_NAMES;
 
 /** A break's name: the company's configured name when it has one, else the built-in word. */
 export function breakName(shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'break_type_label'>): string {
-  const configured = shiftBreak.break_type_label?.trim();
-  if (configured) return configured;
-  return BREAK_TYPE_WORDS[shiftBreak.break_type] ?? humanizeStatus(shiftBreak.break_type);
+  return breakDisplayName(shiftBreak.break_type, shiftBreak.break_type_label, humanizeStatus(shiftBreak.break_type));
 }
 
 export function reviewStatusLabel(status: string): string {

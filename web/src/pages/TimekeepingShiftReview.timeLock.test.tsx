@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import api, { ApiError } from '@/services/api';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
@@ -47,8 +47,19 @@ const lockRow = (status: 'locked' | 'unlocked'): TimekeepingPeriodLock => ({
 });
 const locksList = (locks: TimekeepingPeriodLock[]) => ({ timezone: 'Pacific/Guam', can_lock: true, can_unlock: true, can_correct_locked_time: true, locks });
 
+function TabLinks() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate('/companies/7/timekeeping-review?tab=report')}>To report</button>
+      <button type="button" onClick={() => navigate('/companies/7/timekeeping-review')}>To review</button>
+    </>
+  );
+}
+
 const renderAt = (path: string) => render(
   <MemoryRouter initialEntries={[path]}>
+    <TabLinks />
     <Routes>
       <Route path="/companies/:companyId/timekeeping-lock" element={<TimekeepingTimeLock />} />
       <Route path="/companies/:companyId/timekeeping-review" element={<TimekeepingShiftReview />} />
@@ -131,5 +142,17 @@ describe('Review shifts for someone outside every review group (WG-Fix-2)', () =
     await waitFor(() => expect(screen.queryByText(/You can still lock its time below/)).toBeNull());
     expect(await screen.findByText(NOT_IN_GROUP)).toBeTruthy();
     expect(screen.queryByTestId('time-lock-panel')).toBeNull();
+  });
+
+  it('offers the card again on the next load after the server once said no (tab switch)', async () => {
+    vi.mocked(timekeepingPeriodLocksApi.list).mockRejectedValueOnce(new ApiError('Forbidden', 403));
+    renderAt('/companies/7/timekeeping-review');
+    await waitFor(() => expect(screen.queryByTestId('time-lock-panel')).toBeNull());
+    expect(await screen.findByText(NOT_IN_GROUP)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'To report' }));
+    fireEvent.click(screen.getByRole('button', { name: 'To review' }));
+    expect(await screen.findByTestId('time-lock-panel')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Lock dates' })).toBeTruthy();
   });
 });

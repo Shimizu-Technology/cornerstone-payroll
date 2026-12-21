@@ -1,4 +1,5 @@
 import api from './api';
+import { breakDisplayName } from '@/lib/timekeeping-break-names';
 import type { AttendanceSummary } from './timekeeping-schedule';
 
 export type TodayAttentionCategoryKey =
@@ -143,18 +144,7 @@ export function formatProjectedOvertimeHours(hours: number): string {
  * the worker's Phone and Kiosk use (WG-Fix-2).
  */
 export function formatBreakLabel(breakType: string | null, configuredName?: string | null): string {
-  const configured = configuredName?.trim();
-  if (configured) return configured;
-  switch (breakType) {
-    case 'unpaid_meal':
-      return 'Lunch';
-    case 'on_duty_meal':
-      return 'On-duty meal';
-    case 'paid_rest':
-      return 'Short break';
-    default:
-      return 'Break';
-  }
+  return breakDisplayName(breakType, configuredName, 'Break');
 }
 
 export function formatStaleReason(reason: string | null): string {

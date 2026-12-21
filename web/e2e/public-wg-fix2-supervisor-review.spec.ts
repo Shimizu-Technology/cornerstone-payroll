@@ -194,60 +194,78 @@ for (const viewport of VIEWPORTS) {
       await capture(page, '05-drawer-badge-cleared', viewport.width);
     });
 
-    test('Save & approve keeps the reviewer\'s place in a long queue', async ({ page }) => {
-      const queue = Array.from({ length: 14 }, (_, index) => {
-        const id = String(201 + index);
-        return {
-          ...cleanWaitingShift,
-          id,
-          clock_subject_id: `6${id}`,
-          employee: { id: 300 + index, full_name: `Employee ${String(index + 1).padStart(2, '0')}`, status: 'active' as const },
-          source_revision: { ...cleanWaitingShift.source_revision, shift_id: id, revision_token: `s${id}:c0:d0` },
-        };
-      });
-      let current = queue;
-      await mockPhoneLayoutApi(page);
-      await page.route('**/api/v1/admin/timekeeping_reviews/batches', (route) => route.fulfill(json({ batches: [] })));
-      await page.route((url) => url.pathname.endsWith('/api/v1/admin/timekeeping_reviews'), (route) => route.fulfill(json(workspace(current))));
-      await page.route(/\/api\/v1\/admin\/timekeeping_reviews\/shifts\/2\d\d$/, (route) => {
-        const id = new URL(route.request().url()).pathname.split('/').pop();
-        return route.fulfill(json({ shift: { ...current.find((s) => s.id === id), history: [] }, can_correct_locked_time: true }));
-      });
-      await page.route(/\/api\/v1\/admin\/timekeeping_reviews\/shifts\/2\d\d\/decisions$/, (route) => {
-        const id = new URL(route.request().url()).pathname.split('/')[6];
-        const base = current.find((s) => s.id === id)!;
-        const updated = {
-          ...base, current_review_status: 'approved' as const,
-          source_revision: { ...base.source_revision, decision_number: 1, revision_token: `s${id}:c0:d1` },
-        };
-        current = current.map((s) => (s.id === id ? updated : s));
-        return route.fulfill(json({
-          action: 'decide_shift',
-          decision: {
-            id: `9${id}`, shift_id: id, decision_number: 1, supersedes_decision_id: null, shift_correction_id: null, target_source_revision: 0,
-            review_group_id: 3, actor_user_id: 3, actor_name: 'Demo Owner', review_status: 'approved', overtime_authorization_status: 'not_applicable',
-            compensable_worked_seconds: 28800, reason: null, decided_at: '2026-12-05T19:00:00+10:00', metadata: {},
-          },
-          shift: updated,
-        }, 201));
-      });
+    for (const filter of ['all', 'waiting'] as const) {
+      test(`Save & approve keeps the reviewer's place in a long queue (${filter}, slow reload)`, async ({ page }) => {
+        const queue = Array.from({ length: 14 }, (_, index) => {
+          const id = String(201 + index);
+          return {
+            ...cleanWaitingShift,
+            id,
+            clock_subject_id: `6${id}`,
+            employee: { id: 300 + index, full_name: `Employee ${String(index + 1).padStart(2, '0')}`, status: 'active' as const },
+            source_revision: { ...cleanWaitingShift.source_revision, shift_id: id, revision_token: `s${id}:c0:d0` },
+          };
+        });
+        let current: TimekeepingShiftReviewItem[] = queue;
+        let decided = false;
+        await mockPhoneLayoutApi(page);
+        await page.route('**/api/v1/admin/timekeeping_reviews/batches', (route) => route.fulfill(json({ batches: [] })));
+        await page.route((url) => url.pathname.endsWith('/api/v1/admin/timekeeping_reviews'), async (route) => {
+          const status = new URL(route.request().url()).searchParams.get('status');
+          const listed = status === 'pending' ? current.filter((s) => s.current_review_status === 'pending') : current;
+          // The reload after the save takes 200 ms, longer than the drawer's 120 ms exit.
+          if (decided) await new Promise((resolve) => setTimeout(resolve, 200));
+          await route.fulfill(json(workspace(listed)));
+        });
+        await page.route(/\/api\/v1\/admin\/timekeeping_reviews\/shifts\/2\d\d$/, (route) => {
+          const id = new URL(route.request().url()).pathname.split('/').pop();
+          return route.fulfill(json({ shift: { ...current.find((s) => s.id === id), history: [] }, can_correct_locked_time: true }));
+        });
+        await page.route(/\/api\/v1\/admin\/timekeeping_reviews\/shifts\/2\d\d\/decisions$/, (route) => {
+          const id = new URL(route.request().url()).pathname.split('/')[6];
+          const base = current.find((s) => s.id === id)!;
+          const updated = {
+            ...base, current_review_status: 'approved' as const,
+            source_revision: { ...base.source_revision, decision_number: 1, revision_token: `s${id}:c0:d1` },
+          };
+          current = current.map((s) => (s.id === id ? updated : s));
+          decided = true;
+          return route.fulfill(json({
+            action: 'decide_shift',
+            decision: {
+              id: `9${id}`, shift_id: id, decision_number: 1, supersedes_decision_id: null, shift_correction_id: null, target_source_revision: 0,
+              review_group_id: 3, actor_user_id: 3, actor_name: 'Demo Owner', review_status: 'approved', overtime_authorization_status: 'not_applicable',
+              compensable_worked_seconds: 28800, reason: null, decided_at: '2026-12-05T19:00:00+10:00', metadata: {},
+            },
+            shift: updated,
+          }, 201));
+        });
 
-      await page.goto('/companies/1/timekeeping-review');
-      const target = page.getByRole('button', { name: "Fix Employee 11's shift" });
-      await target.scrollIntoViewIfNeeded();
-      const scrollTop = () => page.evaluate(() => Math.max(window.scrollY, document.querySelector('main')?.scrollTop ?? 0));
-      const before = await scrollTop();
-      expect(before).toBeGreaterThan(200);
-      await target.focus();
-      await target.click();
-      const dialog = page.getByRole('dialog');
-      await dialog.getByRole('button', { name: 'Save & approve' }).click();
-      await expect(dialog).toHaveCount(0);
-      await expect(page.getByText(/Approved Employee 11's shift/)).toBeVisible();
-      await page.waitForTimeout(400);
-      const after = await scrollTop();
-      expect(Math.abs(after - before)).toBeLessThan(120);
-    });
+        await page.goto(filter === 'waiting' ? '/companies/1/timekeeping-review?status=pending' : '/companies/1/timekeeping-review');
+        const target = page.getByRole('button', { name: "Fix Employee 11's shift" });
+        await target.scrollIntoViewIfNeeded();
+        const scrollTop = () => page.evaluate(() => Math.max(window.scrollY, document.querySelector('main')?.scrollTop ?? 0));
+        const before = await scrollTop();
+        expect(before).toBeGreaterThan(200);
+        await target.focus();
+        await target.click();
+        const dialog = page.getByRole('dialog');
+        await dialog.getByRole('button', { name: 'Save & approve' }).click();
+        await expect(dialog).toHaveCount(0);
+        // Mid-reload: the rows stay mounted, so the page keeps its height.
+        await expect(page.getByText('Loading shifts…')).toHaveCount(0);
+        expect(Math.abs((await scrollTop()) - before)).toBeLessThan(120);
+        await expect(page.getByText(/Approved Employee 11's shift/)).toBeVisible();
+        if (filter === 'waiting') {
+          await expect(page.getByRole('button', { name: "Fix Employee 11's shift" })).toHaveCount(0);
+          await expect(page.getByRole('heading', { level: 1, name: 'Review shifts' })).toBeFocused();
+        } else {
+          await page.waitForTimeout(400);
+          await expect(page.getByRole('button', { name: "Details for Employee 11's shift" })).toBeFocused();
+        }
+        expect(Math.abs((await scrollTop()) - before)).toBeLessThan(120);
+      });
+    }
 
     test("Today names breaks Lunch, Short break or the company's own name", async ({ page }) => {
       await mockPhoneLayoutApi(page);
