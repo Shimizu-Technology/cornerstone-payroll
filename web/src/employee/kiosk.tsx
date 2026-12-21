@@ -370,8 +370,11 @@ function KioskBody({
           breakId={reportable.breakId}
           sent={Boolean(lunchReported[reportable.breakId])}
           onSent={rememberLunchReport}
+          disabled={state.undoing}
         />
       ) : null;
+      // Once the worker reported working through this lunch, Undo (back onto lunch) no longer fits.
+      const reportedHere = Boolean(reportable && lunchReported[reportable.breakId]);
       return (
         <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
           <SuccessScreen
@@ -382,7 +385,7 @@ function KioskBody({
             windowMs={state.windowMs}
             bumpUntil={state.bumpUntil}
             newShift={state.nextSession !== null}
-            canUndo={state.canUndo}
+            canUndo={state.canUndo && !reportedHere}
             undoing={state.undoing}
             undoError={state.undoError}
             now={now}

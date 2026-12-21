@@ -60,6 +60,25 @@ export interface TimekeepingShiftBreak {
   break_type_label?: string | null;
 }
 
+/** One finished unpaid lunch "Mark lunch paid (worked)" can pay (W-B1 `lunch_paid_sources`). */
+export interface TimekeepingLunchPaidSource {
+  break_id: string;
+  label: string;
+  started_at: string;
+  ended_at: string;
+  duration_seconds: number | null;
+  meal_relief_source?: string | null;
+  /** A correction already marked this lunch worked (paid). */
+  marked_paid: boolean;
+  /** The worker's "I worked during lunch" report: waiting until a reviewer marks it paid. */
+  worker_report: {
+    id: string;
+    recorded_at: string;
+    capture_channel: string;
+    status: 'waiting' | 'resolved_paid';
+  } | null;
+}
+
 export interface TimekeepingShiftExceptionItem {
   id: string;
   shift_id?: string;
@@ -371,6 +390,8 @@ export interface TimekeepingShiftReviewItem {
   work_choice: Record<string, unknown> | null;
   punches: TimekeepingShiftPunch[];
   breaks: TimekeepingShiftBreak[];
+  /** The unpaid lunches a reviewer can mark paid in one tap, each with any worker report (W-B1). */
+  lunch_paid_sources?: TimekeepingLunchPaidSource[];
   exceptions: TimekeepingShiftExceptionItem[];
   recovery_events: TimekeepingShiftRecoveryEvent[];
   corrections: TimekeepingShiftCorrectionItem[];

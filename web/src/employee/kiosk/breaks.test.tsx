@@ -747,6 +747,21 @@ describe('break options and lunch report (W-B2)', () => {
     expect(heading('Your break ended')).toBeTruthy();
   });
 
+  it('once the worker reports working through the lunch, Undo is gone', async () => {
+    await boot(['unpaid_meal']);
+    api.endBreak.mockResolvedValue(endResult({ paid: false, qualifying_unpaid_meal: true }));
+    vi.spyOn(kioskApi, 'reportWorkedLunch').mockResolvedValue({
+      lunch_report: { id: '1', shift_id: '201', break_id: '88', recorded_at: NOW, capture_channel: 'kiosk', status: 'waiting_for_manager' },
+    });
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00', lunchOnly)));
+    await tap('Back to work, End my break');
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Worked during lunch\?/ }));
+    await flush();
+    expect(document.querySelector('[data-kiosk-worked-lunch="sent"]')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
   it('a lunch under two minutes says Undo keeps you on lunch', async () => {
     await boot(['unpaid_meal']);
     api.endBreak.mockResolvedValue(endResult({ paid: false, started_at: '2026-12-07T08:59:20+10:00', duration_seconds: 47 }));

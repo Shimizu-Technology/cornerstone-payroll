@@ -149,7 +149,10 @@ for (const width of [390, 1280]) {
     });
 
     test('"I worked during lunch" on a finished shift', async ({ page }) => {
-      const brk = lunch({ status: 'completed', ended_at: '2026-12-06T12:30:00+10:00', started_at: '2026-12-06T12:00:00+10:00', duration_seconds: 1800, paid: false });
+      const brk = lunch({
+        status: 'completed', ended_at: '2026-12-06T12:30:00+10:00', started_at: '2026-12-06T12:00:00+10:00', duration_seconds: 1800,
+        paid: false, qualifying_unpaid_meal: true, meal_relief_source: 'company_policy',
+      });
       const done = shift({
         id: '790', status: 'completed', clocked_in_at: '2026-12-06T08:00:00+10:00', clocked_out_at: '2026-12-06T16:30:00+10:00',
         clock_in_work_date: '2026-12-06', clock_out_work_date: '2026-12-06', worked_seconds: 28800, unpaid_break_seconds: 1800,

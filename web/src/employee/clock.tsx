@@ -1121,6 +1121,8 @@ function usePhoneClock(refreshOnEntry = false) {
     const offer = undoOffer;
     if (!offer || submitting) return;
     setUndoOffer(null);
+    // A phone browser can throttle the expiry timer: an Undo tapped after its window does nothing.
+    if (Date.now() > offer.expiresAt) return;
     if (offer.kind === 'end_break') endBreak(offer.shiftId, offer.breakId, undefined, true);
     else startBreak(offer.choice, offer.shiftId, true);
   }, [endBreak, startBreak, submitting, undoOffer]);
@@ -2674,10 +2676,12 @@ function finishedShiftChip(shift: ClockShift): { label: string; tone: 'good' | '
  */
 function WorkedLunchAction({
   lunch,
+  showTime = false,
   sent,
   onReport,
 }: {
   lunch: ClockReportableLunch;
+  showTime?: boolean;
   sent: boolean;
   onReport: (breakId: string) => Promise<{ ok: boolean; error?: string }>;
 }): ReactElement {
@@ -2703,11 +2707,18 @@ function WorkedLunchAction({
     <div className="mt-2 space-y-1.5" data-testid="worked-lunch">
       <EmpButton variant="secondary" size="sm" disabled={busy} aria-busy={busy} onClick={() => void report()}>
         <Utensils aria-hidden="true" className="size-4 shrink-0" />
-        {busy ? 'Sending…' : 'I worked during lunch'}
+        {busy ? 'Sending…' : showTime ? `I worked during my ${lunchStartLabel(lunch.startedAt)} lunch` : 'I worked during lunch'}
       </EmpButton>
       {error && <FormMessage tone="bad">{error}</FormMessage>}
     </div>
   );
+}
+
+/** "12:00 PM": a lunch's start, Guam time, for telling two lunches apart. */
+function lunchStartLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit' }).format(date);
 }
 
 function ShiftHistoryRow({
@@ -2792,8 +2803,15 @@ function ShiftHistoryRow({
 
       <ShiftEntryChangeControls info={entryChanges} canEdit={canEdit} onChanged={(kind) => onEntryChanged(shift.id, kind)} />
 
-      {canEdit && onReportWorkedLunch && shift.status === 'completed' && workedLunchRows(shift, reportableLunches, lunchReports).map((lunch) => (
-        <WorkedLunchAction key={lunch.breakId} lunch={lunch} sent={lunchReports[lunch.breakId] === 'sent'} onReport={onReportWorkedLunch} />
+      {canEdit && onReportWorkedLunch && shift.status === 'completed' && workedLunchRows(shift, reportableLunches, lunchReports).map((lunch, _index, rows) => (
+        <WorkedLunchAction
+          key={lunch.breakId}
+          lunch={lunch}
+          // Two lunches on one shift: each button names its start time.
+          showTime={rows.length > 1}
+          sent={lunchReports[lunch.breakId] === 'sent'}
+          onReport={onReportWorkedLunch}
+        />
       ))}
 
       {canEdit && !showExceptionForm && (
@@ -3070,7 +3088,7 @@ function ManualRecoveryCard({
   const allowedCategories = resolvedChoices.status === 'matched' ? resolvedChoices.allowedWorkCategories : [];
   const offeredBreakTypes: readonly ClockBreakType[] = data.breakTypes && data.breakTypes.length > 0
     ? data.breakTypes
-    : ['paid_rest', 'unpaid_meal'];
+    : ['unpaid_meal'];
   const minUnpaidMealMinutes = data.minimumUnpaidMealMinutes ?? 30;
   // The after-lunch relief question is the company's choice (W-B1, off by default): with it off the
   // checkboxes are hidden and no answer is sent, so the company's lunch policy applies.

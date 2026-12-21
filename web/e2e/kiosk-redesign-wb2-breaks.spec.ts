@@ -1,7 +1,7 @@
 // W-B2 breaks on the shared time clock, at 390x844, 1024x768, 1180x820 and 1280x720: one Lunch
 // button by default (the after-lunch question is off), a company's own break types in a paged
-// picker, and after a lunch the success screen with Undo and the optional "Worked during lunch?"
-// report. Every step checks no sideways scroll and 44 px or larger controls.
+// picker, Undo after a lunch ended within two minutes, and after an unpaid lunch the optional
+// "Worked during lunch?" report. Every step checks no sideways scroll and 44 px or larger controls.
 //
 // Set WB2_EVIDENCE=1 to write the screenshots to docs/evidence/wb2-break-lunch-phone-kiosk-ui/.
 // Every name and company here is made up (kiosk-redesign-fixtures.ts).
@@ -52,6 +52,24 @@ const option = (id: string, name: string, kind: string, minutes: number) => ({
   expected_minutes: kind === 'unpaid_meal' ? null : minutes, minimum_unpaid_minutes: kind === 'unpaid_meal' ? minutes : null,
 });
 
+/** Answers the lunch's end as the server would: its length and whether it ended up paid. */
+async function endLunchWith(page: Page, state: Awaited<ReturnType<typeof openKiosk>>, lunch: { started: string; seconds: number; paid: boolean }): Promise<void> {
+  await page.route('**/api/v1/kiosk/breaks/end', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    state.calls.push({ method: 'POST', path: '/breaks/end', body, attended: true });
+    await route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify({
+        action: 'break_end', action_key: body.action_key, saved: true, status: 'working', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+        break: {
+          id: '88', break_type: 'unpaid_meal', break_type_label: 'Lunch', started_at: lunch.started, ended_at: NOW, duration_seconds: lunch.seconds,
+          paid: lunch.paid, qualifying_unpaid_meal: !lunch.paid, meal_relief_source: 'company_policy',
+        },
+        shift,
+      }),
+    });
+  });
+}
+
 for (const size of SIZES) {
   test.describe(`W-B2 kiosk breaks at ${size.name} ${size.tag}`, () => {
     useKioskContext(size);
@@ -98,22 +116,28 @@ for (const size of SIZES) {
       expect(errors).toEqual([]);
     });
 
-    test('after lunch: Undo for a lunch ended by mistake, and the worked-during-lunch report', async ({ page }) => {
+    test('a lunch ended within two minutes: Undo puts the worker back on lunch', async ({ page }) => {
       const errors = collectErrors(page);
       const state = await openKiosk(page);
       const started = '2026-12-07T08:59:10+10:00';
       state.worker = { ...lunchOnly, status: 'on_break', active_break: { id: '88', break_type: 'unpaid_meal', started_at: started, open_check: { state: 'ok' } } };
-      await page.route('**/api/v1/kiosk/breaks/end', async (route) => {
-        const body = route.request().postDataJSON() as Record<string, unknown>;
-        state.calls.push({ method: 'POST', path: '/breaks/end', body, attended: true });
-        await route.fulfill({
-          status: 200, contentType: 'application/json', body: JSON.stringify({
-            action: 'break_end', action_key: body.action_key, saved: true, status: 'working', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
-            break: { id: '88', break_type: 'unpaid_meal', break_type_label: 'Lunch', started_at: started, ended_at: NOW, duration_seconds: 50, paid: false },
-            shift,
-          }),
-        });
-      });
+      // Under 30 minutes a lunch counts as paid, so no worked-lunch report is offered.
+      await endLunchWith(page, state, { started, seconds: 50, paid: true });
+      await signIn(page);
+      await screenIs(page, 'worker');
+      await step(page, '[data-kiosk-action="endBreak"]', 'success');
+      await expect(page.locator('[data-kiosk-undo-hint="short-lunch"]')).toContainText('Tap Undo to stay on lunch');
+      await expect(page.locator('[data-kiosk-action="workedLunch"]')).toHaveCount(0);
+      await shot(page, size.name, '04-short-lunch-undo', { wait: false });
+      expect(errors).toEqual([]);
+    });
+
+    test('after an unpaid lunch: the optional worked-during-lunch report, which then hides Undo', async ({ page }) => {
+      const errors = collectErrors(page);
+      const state = await openKiosk(page);
+      const started = '2026-12-07T08:26:00+10:00';
+      state.worker = { ...lunchOnly, status: 'on_break', active_break: { id: '88', break_type: 'unpaid_meal', started_at: started, open_check: { state: 'ok' } } };
+      await endLunchWith(page, state, { started, seconds: 2_047, paid: false });
       await page.route('**/api/v1/kiosk/breaks/worked_lunch_reports', async (route) => {
         const body = route.request().postDataJSON() as Record<string, unknown>;
         state.calls.push({ method: 'POST', path: '/breaks/worked_lunch_reports', body, attended: true });
@@ -124,17 +148,16 @@ for (const size of SIZES) {
       });
       await signIn(page);
       await screenIs(page, 'worker');
-      await expect(page.locator('[data-kiosk-action="endBreak"]')).toBeVisible();
       await step(page, '[data-kiosk-action="endBreak"]', 'success');
       const end = state.calls.find((call) => call.path === '/breaks/end');
       expect(end?.body).not.toHaveProperty('fully_relieved');
-      await expect(page.locator('[data-kiosk-undo-hint="short-lunch"]')).toContainText('Tap Undo to stay on lunch');
       await expect(page.locator('[data-kiosk-action="workedLunch"]')).toBeVisible();
-      await shot(page, size.name, '04-after-lunch-undo-and-report', { wait: false });
+      await shot(page, size.name, '05-after-lunch-report', { wait: false });
       await page.locator('[data-kiosk-action="workedLunch"]').click();
       await expect(page.locator('[data-kiosk-worked-lunch="sent"]')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(0);
       expect(state.calls.find((call) => call.path === '/breaks/worked_lunch_reports')?.body).toMatchObject({ break_id: '88' });
-      await shot(page, size.name, '05-lunch-report-sent', { wait: false });
+      await shot(page, size.name, '06-lunch-report-sent', { wait: false });
       expect(errors).toEqual([]);
     });
   });

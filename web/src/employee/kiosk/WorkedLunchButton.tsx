@@ -22,7 +22,7 @@ export function WorkedLunchButton({
   sub,
   sent,
   onSent,
-  onTap,
+  disabled = false,
 }: {
   deviceToken: string;
   sessionToken: string;
@@ -31,16 +31,15 @@ export function WorkedLunchButton({
   sub?: string | null;
   sent: boolean;
   onSent: (breakId: string) => void;
-  /** A tap on the success screen also keeps it up (4.12). */
-  onTap?: () => void;
+  /** An Undo is being sent: wait for it. */
+  disabled?: boolean;
 }): ReactElement {
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const keyRef = useRef<{ breakId: string; key: string } | null>(null);
 
   const send = () => {
-    onTap?.();
-    if (sending || sent) return;
+    if (sending || sent || disabled) return;
     if (keyRef.current?.breakId !== breakId) keyRef.current = { breakId, key: generateKioskActionKey('kiosk-worked-lunch') };
     setSending(true);
     setProblem(null);
@@ -68,7 +67,7 @@ export function WorkedLunchButton({
         type="button"
         className="k-btn k-btn-line k-btn-small"
         data-kiosk-action="workedLunch"
-        disabled={sending}
+        disabled={sending || disabled}
         aria-busy={sending}
         onClick={send}
       >

@@ -184,13 +184,41 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     }));
     render(<EmployeeApp />);
     const user = userEvent.setup();
-    const buttons = await screen.findAllByRole('button', { name: 'I worked during lunch' });
-    expect(buttons).toHaveLength(2);
-    await user.click(buttons[0]);
+    // Two lunches on one shift: each button names its start time.
+    await user.click(await screen.findByRole('button', { name: 'I worked during my 12:00 PM lunch' }));
     expect(await screen.findByTestId('worked-lunch-sent')).toBeTruthy();
     expect(reports[0]).toMatchObject({ break_id: '91' });
     expect(typeof reports[0]?.action_key).toBe('string');
-    await user.click(screen.getByRole('button', { name: 'I worked during lunch' }));
+    await user.click(screen.getByRole('button', { name: 'I worked during my 1:00 PM lunch' }));
     expect(await screen.findByText('This lunch is already in payroll. Ask your manager.')).toBeTruthy();
+  });
+
+  it('an Undo tapped after its window does nothing', async () => {
+    const starts: Array<Record<string, unknown> | null> = [];
+    const ends: Array<Record<string, unknown> | null> = [];
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ break_types: ['unpaid_meal'] })),
+      'POST /employee/clock/breaks/start': ({ body }) => {
+        starts.push(body);
+        return breakResult('break_start', { ...lunch, started_at: '2026-12-06T10:14:00+10:00' }, 'on_break', body?.action_key);
+      },
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        ends.push(body);
+        return new Response(null, { status: 500 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Lunch · unpaid' }));
+    await waitFor(() => expect(starts).toHaveLength(1));
+    const undo = await screen.findByTestId('clock-undo');
+    // The phone slept past the 60-second window before its timer fired.
+    const realNow = Date.now();
+    const later = vi.spyOn(Date, 'now').mockReturnValue(realNow + 61_000);
+    await user.click(within(undo).getByRole('button', { name: 'Undo' }));
+    later.mockRestore();
+    await waitFor(() => expect(screen.queryByTestId('clock-undo')).toBeNull());
+    expect(ends).toHaveLength(0);
   });
 });
