@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TimeLockPanel } from '@/components/timekeeping/TimeLockPanel';
 import type { CutoffWorkspace, TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
@@ -63,6 +63,29 @@ describe('TimeLockPanel (W-D)', () => {
     );
     expect(onLocksChanged).toHaveBeenCalledTimes(1);
     expect(screen.queryByLabelText('Lock from')).toBeNull();
+  });
+
+  it.each([
+    { scenario: 'prefills untouched dates', edits: [], from: '2026-12-01', through: '2026-12-15' },
+    { scenario: 'preserves a custom start', edits: ['2026-12-03'], from: '2026-12-03', through: '' },
+    { scenario: 'respects a cleared start', edits: ['2026-12-03', ''], from: '', through: '' },
+  ])('$scenario when the cutoff loads after opening Lock dates', async ({ edits, from, through }) => {
+    const api = cutoffApi();
+    let resolveCutoff!: (workspace: CutoffWorkspace) => void;
+    api.get.mockReturnValueOnce(new Promise<CutoffWorkspace>((resolve) => { resolveCutoff = resolve; }));
+    render(<TimeLockPanel audience="staff" cutoffApi={api} cutoffEnabled showLocks onLocksChanged={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock dates' }));
+    const start = screen.getByLabelText<HTMLInputElement>('Lock from');
+    const end = screen.getByLabelText<HTMLInputElement>('Lock through');
+    expect(start.value).toBe('');
+    expect(end.value).toBe('');
+    for (const value of edits) fireEvent.change(start, { target: { value } });
+
+    await act(async () => { resolveCutoff(cutoff); });
+    expect(screen.getByRole('heading', { name: 'Time cutoff' })).toBeTruthy();
+    expect(start.value).toBe(from);
+    expect(end.value).toBe(through);
   });
 
   it('leaves the dates blank while the pay period is still running or is already locked', async () => {

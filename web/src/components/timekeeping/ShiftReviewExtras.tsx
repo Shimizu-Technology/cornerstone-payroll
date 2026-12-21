@@ -661,6 +661,14 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, shiftLab
   );
 }
 
+type LockPeriod = { start_date: string; end_date: string };
+
+function eligibleLockPeriod(period: LockPeriod | null | undefined, active: TimekeepingPeriodLock[], guamToday: string) {
+  if (!period || period.end_date >= guamToday) return null;
+  const overlaps = active.some((lock) => lock.starts_on <= period.end_date && lock.ends_on >= period.start_date);
+  return overlaps ? null : period;
+}
+
 /** Locked periods, locking a reviewed range, and the audited unlock. */
 export function PeriodLocksPanel({
   audience = 'staff',
@@ -671,7 +679,7 @@ export function PeriodLocksPanel({
 }: {
   audience?: 'staff' | 'client';
   /** The cutoff's pay period, which the lock form starts with once its last day is over. */
-  suggestedPeriod?: { start_date: string; end_date: string } | null;
+  suggestedPeriod?: LockPeriod | null;
   onChanged: () => void;
   onDialogOpenChange?: (open: boolean) => void;
   /** Called when this person may not see the locks, or time tracking is off. Pass a stable function. */
@@ -728,6 +736,18 @@ export function PeriodLocksPanel({
     onDialogOpenChange?.(unlockTarget !== null);
   }, [onDialogOpenChange, unlockTarget]);
 
+  const all = workspace?.locks ?? [];
+  const active = all.filter((lock) => lock.status === 'locked');
+  const past = all.filter((lock) => lock.status === 'unlocked');
+  const prefill = eligibleLockPeriod(suggestedPeriod, active, guamToday);
+  const datesTouchedRef = useRef(false);
+
+  useEffect(() => {
+    if (!formOpen || datesTouchedRef.current || startsOn || endsOn || !prefill) return;
+    setStartsOn(prefill.start_date);
+    setEndsOn(prefill.end_date);
+  }, [formOpen, startsOn, endsOn, prefill]);
+
   if (hidden) return null;
   // A failed load says so, beside any list already shown, rather than leave out that dates may be locked.
   const loadFailure = loadFailed ? (
@@ -738,16 +758,10 @@ export function PeriodLocksPanel({
   ) : null;
   if (!workspace) return loadFailure ? <div data-time-lock-part="locks">{loadFailure}</div> : null;
 
-  const all = workspace.locks ?? [];
-  const active = all.filter((lock) => lock.status === 'locked');
-  const past = all.filter((lock) => lock.status === 'unlocked');
-
   const openForm = () => {
-    const covered = suggestedPeriod && suggestedPeriod.end_date < guamToday
-      && !active.some((lock) => lock.starts_on <= suggestedPeriod.end_date && lock.ends_on >= suggestedPeriod.start_date)
-      ? suggestedPeriod : null;
-    setStartsOn(covered?.start_date ?? '');
-    setEndsOn(covered?.end_date ?? '');
+    datesTouchedRef.current = false;
+    setStartsOn(prefill?.start_date ?? '');
+    setEndsOn(prefill?.end_date ?? '');
     setReason('');
     setError('');
     setSaved('');
@@ -824,11 +838,11 @@ export function PeriodLocksPanel({
           {error && <div className="min-w-0 sm:col-span-4"><Alert tone="error">{error}</Alert></div>}
           <label className="min-w-0 space-y-1 text-sm">
             <span className="text-neutral-700">From</span>
-            <Input type="date" aria-label="Lock from" className="min-w-0 w-full max-w-full box-border" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
+            <Input type="date" aria-label="Lock from" className="min-w-0 w-full max-w-full box-border" value={startsOn} onChange={(event) => { datesTouchedRef.current = true; setStartsOn(event.target.value); }} />
           </label>
           <label className="min-w-0 space-y-1 text-sm">
             <span className="text-neutral-700">Through</span>
-            <Input type="date" aria-label="Lock through" className="min-w-0 w-full max-w-full box-border" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
+            <Input type="date" aria-label="Lock through" className="min-w-0 w-full max-w-full box-border" value={endsOn} onChange={(event) => { datesTouchedRef.current = true; setEndsOn(event.target.value); }} />
           </label>
           <label className="min-w-0 space-y-1 text-sm sm:col-span-2">
             <span className="text-neutral-700">Reason</span>
