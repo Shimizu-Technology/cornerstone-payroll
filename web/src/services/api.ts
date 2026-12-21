@@ -2049,6 +2049,23 @@ export const payPeriodsApi = {
     api.post<{ disposition_id: number; source_freshness: import('@/types').PayrollSourceFreshness }>(
       `/admin/pay_periods/${id}/source_freshness/dispositions`, body, { companyId }
     ),
+  // W-F: an Organization Admin says which time clock hours this committed
+  // payroll already paid. Needs a fresh second sign-in step, so the caller
+  // passes useStepUpPost() (it sends the active company, which the pay run
+  // page checks is this run's company). 404 while the hold rule is off.
+  confirmPayrollTime: (
+    id: number,
+    body: {
+      expected_source_digest: string;
+      decisions: { employee_id: number; decision: 'already_paid' | 'still_owed' }[];
+      reason: string;
+      idempotency_key: string;
+    },
+    post: SendPost
+  ) =>
+    post<{ confirmation_id: number; replayed: boolean; source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness/confirmation`, body
+    ),
   linkLateCorrectionPayroll: (id: number, companyId: number, dispositionId: number, targetPayPeriodId: number) =>
     api.post<{ delivery_id: number; source_freshness: import('@/types').PayrollSourceFreshness }>(
       `/admin/pay_periods/${id}/source_freshness/dispositions/${dispositionId}/deliveries`,

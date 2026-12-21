@@ -165,6 +165,9 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   ];
   const canApproveLateCorrection = auth?.hasCapability('approve_late_time_correction') === true && !!activeCompany &&
     activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany);
+  // W-F: only an Organization Admin says which time a committed payroll already paid.
+  const canConfirmTime = auth?.hasCapability('confirm_payroll_time_source') === true && !!activeCompany &&
+    activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany);
   const onFreshnessChanged = () => {
     setFreshnessKey((key) => key + 1);
     void sections.corrections.loadPayPeriod(payPeriod.id, true, true);
@@ -189,7 +192,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
         {sections.processing.isCalculated && sections.processing.payrollItems.length === 0 && <div role="status" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900"><p className="font-semibold">This run has no saved pay</p><p>Open Hours and use Enter pay to re-enter each employee’s hours and adjustments from your source records, then calculate payroll. Recalculating alone cannot restore missing hours.</p></div>}
         <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
         {payPeriod.status !== 'draft' && <PayRunSourceFreshness key={`${payPeriod.id}:${payPeriod.status}`} payPeriod={payPeriod} placement="work"
-          onFreshness={sections.processing.setSourceFreshness} canApprovePlan={canApproveLateCorrection}
+          onFreshness={sections.processing.setSourceFreshness} canApprovePlan={canApproveLateCorrection} canConfirmTime={canConfirmTime}
           refreshKey={freshnessKey} onChanged={onFreshnessChanged} />}
         <PayRunSupplementalWithholding key={payPeriod.id}
           payPeriod={payPeriod} canEdit={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
@@ -220,7 +223,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       </section>
       <section hidden={activeTab !== 'checks'} aria-label="Checks and payments workspace" className="space-y-6">
         <DeferredTab opened={opened('checks')} label="Loading checks and payments">
-          <PayRunSourceFreshness payPeriod={payPeriod} placement="release" canApprovePlan={canApproveLateCorrection}
+          <PayRunSourceFreshness payPeriod={payPeriod} placement="release" canApprovePlan={canApproveLateCorrection} canConfirmTime={canConfirmTime}
             refreshKey={freshnessKey} onChanged={onFreshnessChanged} />
           {props.checksContent?.({ refreshToken: sections.checks.checkPrintRefreshToken, searchTerm: sections.checks.searchTerm, onChecksLoaded: sections.nonEmployeeChecks.handleNonEmployeeChecksLoaded }) ?? <><PayRunChecks {...sections.checks} /><PayRunNonEmployeeChecks {...sections.nonEmployeeChecks} /><PayRunCheckPrintDialog {...sections.printDialog} /></>}
           <PayRunSupportingDetails {...sections.supporting} section="checks" />

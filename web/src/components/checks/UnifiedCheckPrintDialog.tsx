@@ -6,11 +6,22 @@ import { useOptionalAuth } from '@/contexts/AuthContext';
 import { CheckCircle2, Clock3, Download, FileLock2, ListOrdered, Loader2, Maximize2, Plus, Printer, Settings2, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { controlClassName } from '@/components/ui/field-styles';
-import { Button } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { checksApi, printerProfilesApi, type PrinterProfile } from '@/services/api';
 import type { CheckPrintGeneration, CheckPrintQueueItem, CheckPrintQueueResponse, CheckPrintRun } from '@/types';
 import { formatCurrency, formatGuamDateTime } from '@/lib/utils';
+import {
+  OPEN_PAY_RUN_ACTION,
+  REVIEW_TIME_ACTION,
+  SOURCE_HOLD_BODY,
+  SOURCE_HOLD_OTHER_CHECKS,
+  SOURCE_HOLD_ROW_NOTE,
+  SOURCE_HOLD_TITLE,
+  UNCONFIRMED_NEXT_STEP_ADMIN,
+  UNCONFIRMED_NEXT_STEP_OTHERS,
+  payrollSourceHoldCode,
+} from '@/lib/payrollSourceHold';
 import { CheckPrintWorkspaceSkeleton } from './CheckPrintWorkspaceSkeleton';
 import { InlineCheckNumberField } from './InlineCheckNumberField';
 import { OperationStatusPanel } from './OperationStatusPanel';
@@ -143,14 +154,21 @@ function periodHoldWords(reason: string, canClear: boolean): string | undefined 
 }
 const PERIOD_HOLD_REASONS: ReadonlySet<string> = new Set([UNSEALED_HOLD, STALE_HOLD]);
 const PERIOD_HOLD_ROW_NOTE = 'Waiting for this pay run\'s payment hold. See the note at the top.';
+// Row notes this dialog writes itself, never a server reason.
+const ROW_NOTES: ReadonlySet<string> = new Set([PERIOD_HOLD_ROW_NOTE, SOURCE_HOLD_ROW_NOTE]);
 
 // A pay-run hold makes every check on the queue unselectable, whatever the
-// filters, so nothing the server would refuse can be chosen.
+// filters, so nothing the server would refuse can be chosen. The W-F holds
+// (time an admin has to review, or a missing time record) only come with the
+// hold rule on, and get their own row note.
 function withPeriodHold(data: CheckPrintQueueResponse): CheckPrintQueueResponse {
-  if (!data.items.some((item) => item.disabled_reason && PERIOD_HOLD_REASONS.has(item.disabled_reason))) return data;
+  const reasons = data.items.flatMap((item) => item.disabled_reason ? [item.disabled_reason] : []);
+  const sourceHold = reasons.some((reason) => payrollSourceHoldCode(reason));
+  if (!sourceHold && !reasons.some((reason) => PERIOD_HOLD_REASONS.has(reason))) return data;
+  const note = sourceHold ? SOURCE_HOLD_ROW_NOTE : PERIOD_HOLD_ROW_NOTE;
   return {
     ...data,
-    items: data.items.map((item) => item.eligible ? { ...item, eligible: false, disabled_reason: PERIOD_HOLD_ROW_NOTE } : item),
+    items: data.items.map((item) => item.eligible ? { ...item, eligible: false, disabled_reason: note } : item),
     meta: { ...data.meta, eligible: 0 },
   };
 }
@@ -180,7 +198,9 @@ function newIdempotencyKey(): string {
 }
 
 export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPackageGenerated, printerStepTimeoutMs = PRINTER_STEP_TIMEOUT_MS }: UnifiedCheckPrintDialogProps) {
-  const canClearStaleHold = useOptionalAuth()?.hasCapability('approve_late_time_correction') === true;
+  const auth = useOptionalAuth();
+  const canClearStaleHold = auth?.hasCapability('approve_late_time_correction') === true;
+  const canConfirmTime = auth?.hasCapability('confirm_payroll_time_source') === true;
   const [mobileCheckList, setMobileCheckList] = useState(() => typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && window.matchMedia('(max-width: 767px)').matches);
@@ -581,14 +601,17 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const allSelectableItems = visibleItems.filter((item) => item.eligible);
   const releaseHolds = useMemo(() => {
     const held = (queue?.items || []).filter((item) => heldReason(item) !== null);
-    const reasons = [...new Set(held.map(heldReason).filter((reason): reason is string => reason !== null && reason !== PERIOD_HOLD_ROW_NOTE))];
+    const reasons = [...new Set(held.map(heldReason).filter((reason): reason is string => reason !== null && !ROW_NOTES.has(reason)))];
     return {
       paychecks: held.filter((item) => item.source_type === 'payroll_item').length,
-      waiting: held.filter((item) => item.disabled_reason === PERIOD_HOLD_ROW_NOTE).length,
+      waiting: held.filter((item) => !!item.disabled_reason && ROW_NOTES.has(item.disabled_reason)).length,
       reasons,
     };
   }, [queue]);
-  const releaseHoldWords = releaseHolds.reasons.map((reason) => periodHoldWords(reason, canClearStaleHold) ?? reason).join(' ');
+  // A W-F hold has its own words, chosen by code (section 4 of the design).
+  const sourceHold = releaseHolds.reasons.map((reason) => payrollSourceHoldCode(reason)).find((code) => code !== undefined);
+  const releaseHoldWords = releaseHolds.reasons.filter((reason) => !payrollSourceHoldCode(reason))
+    .map((reason) => periodHoldWords(reason, canClearStaleHold) ?? reason).join(' ');
   // The stale hold is cleared on the pay run's page, so the banner links there.
   const staleHoldOnQueue = releaseHolds.reasons.includes(STALE_HOLD);
   const visibleHeldCount = visibleItems.filter((item) => heldReason(item) !== null).length;
@@ -1150,6 +1173,19 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       <div className="flex items-start gap-3">
                         <TriangleAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
                         <div className="min-w-0">
+                          {sourceHold ? <>
+                            <p id="check-print-hold-title" className="text-base font-semibold">{SOURCE_HOLD_TITLE}</p>
+                            <p id="check-print-hold-reason" className="mt-1 text-sm leading-6">{SOURCE_HOLD_BODY[sourceHold]}</p>
+                            {releaseHoldWords && <p className="mt-2 text-sm leading-6">{releaseHoldWords}</p>}
+                            {sourceHold === 'payroll_source_unconfirmed' && <p className="mt-2 text-sm leading-6">{canConfirmTime ? UNCONFIRMED_NEXT_STEP_ADMIN : UNCONFIRMED_NEXT_STEP_OTHERS}</p>}
+                            {releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{SOURCE_HOLD_OTHER_CHECKS}</p>}
+                            {sourceHold === 'payroll_source_unconfirmed' && (
+                              <ButtonLink to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="mt-3 min-h-11"
+                                variant={canConfirmTime ? 'primary' : 'outline'}>
+                                {canConfirmTime ? REVIEW_TIME_ACTION : OPEN_PAY_RUN_ACTION}
+                              </ButtonLink>
+                            )}
+                          </> : <>
                           <p id="check-print-hold-title" className="text-base font-semibold">Printing is paused: payment is on hold for {releaseHolds.paychecks === 1 ? '1 paycheck' : `${releaseHolds.paychecks} paychecks`}</p>
                           <p id="check-print-hold-reason" className="mt-1 text-sm leading-6">{releaseHoldWords}</p>
                           {releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{releaseHolds.waiting === 1 ? 'The other check on this pay run waits too' : `The other ${releaseHolds.waiting} checks on this pay run wait too`}: a print package covers the whole pay run, so none can be printed until the hold is cleared.</p>}
@@ -1161,6 +1197,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                             </p>
                           )}
                           {releaseHolds.reasons.some((reason) => PERIOD_HOLD_REASONS.has(reason)) && <p className="mt-2 text-xs leading-5 text-amber-900">Payroll's note: {releaseHolds.reasons.filter((reason) => PERIOD_HOLD_REASONS.has(reason)).join(' ')}</p>}
+                          </>}
                         </div>
                       </div>
                     </div>

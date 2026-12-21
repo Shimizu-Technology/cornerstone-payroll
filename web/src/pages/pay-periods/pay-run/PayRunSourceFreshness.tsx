@@ -7,7 +7,20 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { payrollTimeRecovery } from '@/lib/payrollTimeHold';
 import { apiErrorCode } from '@/lib/api-error-code';
-import { formatDate, formatDateRange } from '@/lib/utils';
+import { formatDate, formatDateRange, formatGuamDate } from '@/lib/utils';
+import {
+  ALREADY_LATE,
+  CONFIRM_SUCCESS,
+  CONFIRMED_RUN_CHANGED_BODY,
+  OWED_NEXT_STEP,
+  REVIEW_TIME_ACTION,
+  SOURCE_HOLD_BODY,
+  SOURCE_HOLD_TITLE,
+  UNCONFIRMED_NEXT_STEP_ADMIN,
+  UNCONFIRMED_NEXT_STEP_OTHERS,
+  payrollSourceHoldCode,
+} from '@/lib/payrollSourceHold';
+import { PayrollTimeConfirmDialog } from './PayrollTimeConfirmDialog';
 import { PAYROLL_SOURCE_FRESHNESS_EVENT } from '@/lib/payroll-source-freshness-event';
 import { payPeriodsApi } from '@/services/api';
 import type {
@@ -23,6 +36,9 @@ type Props = {
   payPeriod: Pick<PayPeriod, 'id' | 'company_id' | 'status' | 'updated_at'>;
   // Approving or linking a late-correction plan needs admin authority on a writable client.
   canApprovePlan: boolean;
+  // Confirming which time a committed payroll already paid (W-F): an
+  // Organization Admin on a writable client. Others are told who can.
+  canConfirmTime?: boolean;
   placement: 'work' | 'release';
   // Bumped by the pay run page so the Payroll and Checks tabs reload together.
   refreshKey?: number;
@@ -69,11 +85,14 @@ function eligibleTargets(freshness: PayrollSourceFreshness, path: PayingPath, de
     target.paying_path === path && (allowLate || !target.pay_date || !deliverBy || target.pay_date <= deliverBy));
 }
 
-export function PayRunSourceFreshness({ payPeriod, canApprovePlan, placement, refreshKey = 0, onChanged, onFreshness }: Props) {
+export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTime = false, placement, refreshKey = 0, onChanged, onFreshness }: Props) {
   const [freshness, setFreshness] = useState<PayrollSourceFreshness | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [focusStatus, setFocusStatus] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  // What the admin just did: shown while the run is still in the state it left.
+  const [justConfirmed, setJustConfirmed] = useState<'paid' | 'owed' | null>(null);
   const statusRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef(0);
   const headingId = useId();
@@ -142,6 +161,8 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, placement, re
     onChanged?.();
   };
   const dispositions = (freshness.dispositions ?? []).filter((row) => !row.superseded);
+  const confirmedNote = justConfirmed === 'paid' && freshness.state === 'confirmed' ? CONFIRM_SUCCESS
+    : justConfirmed === 'owed' && freshness.state === 'stale' ? OWED_NEXT_STEP : '';
 
   return (
     <section id={placement === 'work' ? 'payroll-source-freshness' : undefined} tabIndex={-1} aria-labelledby={headingId} className="scroll-mt-16 space-y-3">
@@ -151,8 +172,27 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, placement, re
       {loadError && <LoadError message={loadError} onRetry={retry} retrying={loading} />}
       {freshness.applies && (
         <div ref={statusRef} tabIndex={-1} className="space-y-3 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-primary-500">
-          <FreshnessStatus freshness={freshness} committed={committed} placement={placement} />
+          {confirmedNote && (
+            <p role="status" className="flex items-start gap-2 rounded-xl border border-success-200 bg-success-50 p-3 text-sm text-success-900">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">{confirmedNote}</span>
+            </p>
+          )}
+          {!(confirmedNote && freshness.state === 'confirmed') && (
+            <FreshnessStatus freshness={freshness} committed={committed} placement={placement} canConfirmTime={canConfirmTime}
+              onReviewTime={() => setConfirmOpen(true)} />
+          )}
+          {freshness.confirmation && <ConfirmationRecord confirmation={freshness.confirmation} />}
         </div>
+      )}
+      {freshness.applies && freshness.confirm_allowed && canConfirmTime && (
+        <PayrollTimeConfirmDialog open={confirmOpen} payPeriodId={payPeriod.id} freshness={freshness} onOpenChange={setConfirmOpen}
+          onConflict={retry}
+          onConfirmed={(next, owed) => {
+            setConfirmOpen(false);
+            changed(next);
+            setJustConfirmed(owed ? 'owed' : 'paid');
+          }} />
       )}
       {freshness.applies && freshness.state === 'stale' && freshness.code === 'payroll_source_changed' && (
         <StalePanel freshness={freshness} committed={committed} canApprovePlan={canApprovePlan} payPeriod={payPeriod}
@@ -178,7 +218,77 @@ function LoadError({ message, onRetry, retrying }: { message: string; onRetry: (
   );
 }
 
-function FreshnessStatus({ freshness, committed, placement }: { freshness: PayrollSourceFreshness; committed: boolean; placement: Props['placement'] }) {
+function ConfirmationRecord({ confirmation }: { confirmation: NonNullable<PayrollSourceFreshness['confirmation']> }) {
+  return (
+    <p className="flex items-start gap-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">
+      <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 break-words">
+        Time confirmed by {confirmation.confirmed_by_name ?? 'an Organization Admin'} on {formatGuamDate(confirmation.confirmed_at)}. Reason: {confirmation.reason}
+      </span>
+    </p>
+  );
+}
+
+// The W-F holds an admin's review clears, or support does (section 4).
+function SourceHold({ freshness, canConfirmTime, onReviewTime }: {
+  freshness: PayrollSourceFreshness;
+  canConfirmTime: boolean;
+  onReviewTime: () => void;
+}) {
+  const code = payrollSourceHoldCode(freshness.message, freshness.code);
+  if (!code) return null;
+  const unconfirmed = code === 'payroll_source_unconfirmed';
+  return (
+    <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm text-danger-900">
+      <p className="flex items-center gap-2 font-semibold">
+        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+        {SOURCE_HOLD_TITLE}
+      </p>
+      <p className="mt-1 break-words">{SOURCE_HOLD_BODY[code]}</p>
+      {unconfirmed && (
+        <>
+          <p className="mt-2 break-words">{canConfirmTime && freshness.confirm_allowed ? UNCONFIRMED_NEXT_STEP_ADMIN : UNCONFIRMED_NEXT_STEP_OTHERS}</p>
+          {canConfirmTime && freshness.confirm_allowed && (
+            <Button type="button" className="mt-3 min-h-11" onClick={onReviewTime}>{REVIEW_TIME_ACTION}</Button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function FreshnessStatus({ freshness, committed, placement, canConfirmTime, onReviewTime }: {
+  freshness: PayrollSourceFreshness;
+  committed: boolean;
+  placement: Props['placement'];
+  canConfirmTime: boolean;
+  onReviewTime: () => void;
+}) {
+  if (committed && freshness.state === 'unsealed' && payrollSourceHoldCode(freshness.message, freshness.code)) {
+    return <SourceHold freshness={freshness} canConfirmTime={canConfirmTime} onReviewTime={onReviewTime} />;
+  }
+  if (freshness.state === 'confirmed') {
+    const next = placement === 'release' && freshness.release_allowed ? ' Payment can be released.' : '';
+    return (
+      <p role="status" className="flex items-start gap-2 rounded-xl border border-success-200 bg-success-50 p-3 text-sm text-success-900">
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 break-words">{freshness.message}{next}</span>
+      </p>
+    );
+  }
+  // A change after an admin confirmed the time. Confirmations exist only
+  // with the hold rule on, so with it off this branch never runs.
+  if (committed && freshness.state === 'stale' && freshness.stage === 'release_confirmation') {
+    return (
+      <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm text-danger-900">
+        <p className="flex items-center gap-2 font-semibold">
+          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {SOURCE_HOLD_TITLE}
+        </p>
+        <p className="mt-1 break-words">{CONFIRMED_RUN_CHANGED_BODY}</p>
+      </div>
+    );
+  }
   if (freshness.state === 'fresh' || freshness.state === 'covered') {
     const next = committed
       ? (placement === 'release' && freshness.release_allowed ? ' Payment can be released.' : '')
@@ -283,6 +393,11 @@ function LateCorrectionForm({ freshness, payPeriod, committed, onRecorded, onCon
   const submitting = useRef(false);
   const targets = eligibleTargets(freshness, path, deliverBy);
   const selectedTarget = targets.find((target) => String(target.id) === targetId);
+  // The original payday passed and the server allows a later date (W-F late
+  // deadline). With the hold rule off the latest date stays the passed
+  // payday, so this stays hidden.
+  const alreadyLate = freshness.original_payday_passed === true && !!freshness.today && !!freshness.latest_deliver_by
+    && freshness.latest_deliver_by >= freshness.today;
 
   useEffect(() => {
     if (targetId && !selectedTarget) setTargetId('');
@@ -331,6 +446,7 @@ function LateCorrectionForm({ freshness, payPeriod, committed, onRecorded, onCon
     <form onSubmit={submit} noValidate className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
       <p className="font-semibold">{committed ? 'Pay it through one later payroll' : 'Or pay it through one later payroll'}</p>
       <p className="text-neutral-700">This payroll keeps its approved amounts. The change is paid once, through one later payroll, by the date you set. The latest timely date is the next regular payday.</p>
+      {alreadyLate && <p className="font-semibold text-warning-900">{ALREADY_LATE}</p>}
       <Select label="How the change is paid" value={path} onChange={(event) => setPath(event.target.value as PayingPath)}
         options={paths.map((option) => ({ value: option.key, label: option.label }))} className="min-h-11" />
       <div className="space-y-1.5">
