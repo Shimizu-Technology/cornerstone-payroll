@@ -100,6 +100,31 @@ describe('FormsTrackerPage', () => {
     expect(vi.mocked(useLiveRefresh)).toHaveBeenCalledWith(expect.objectContaining({ intervalMs: 15_000 }));
   });
 
+  it.each([
+    [0, /no W-4 on record yet, for example new hires who haven't turned one in\. Send a W-4 invite or record their paper W-4\./, /no paper was found/],
+    [2, /no W-4 on record, and no paper was found\. Cornerstone staff decide their withholding case by case\./, /new hires/],
+    [1, /For 1 of them, a search found no paper W-4.*The others haven't turned one in yet\./, /and no paper was found/],
+  ])('words the No W-4 ever received card for %i searched of 2', async (searched, shown, hidden) => {
+    const base = tracker();
+    api.get.mockResolvedValue({ data: { ...base, counts: { ...base.counts, never_received_searched: searched } } });
+    renderPage();
+
+    const heading = await screen.findByText(/No W-4 ever received: 2/);
+    const detail = heading.nextElementSibling as HTMLElement;
+    expect(detail.textContent).toMatch(shown);
+    expect(detail.textContent).not.toMatch(hidden);
+    expect(detail.textContent).toContain('Nothing changes automatically.');
+  });
+
+  it('dates a paper search on the Guam business day', async () => {
+    api.get.mockResolvedValue({ data: tracker({ rows: [row({ employee_id: 9, name: 'Dana Synthetic', status: 'missing_no_paper_found',
+      status_label: 'Missing — no paper found',
+      search: { id: 1, reason: 'Checked the files', recorded_at: '2026-12-21T14:30:00Z', recorded_by: 'Cornerstone' } })] }) });
+    renderPage();
+
+    expect(await screen.findByText(/Searched, not found Dec 22, 2026 by Cornerstone/)).toBeTruthy();
+  });
+
   it('filters to the no-email pile', async () => {
     api.get.mockResolvedValue({ data: tracker() });
     renderPage();

@@ -489,10 +489,36 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     TenantScope.with_company(demo.id) { enable_w9_digital!(demo, demo_admin) }
 
     demo_headers = bearer(demo_admin.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => demo.id.to_s)
+    sent_tokens = []
+    allow(W9Notifications::InviteEmail).to receive(:deliver_invite).and_wrap_original do |original, invite:, token:|
+      sent_tokens << token
+      original.call(invite: invite, token: token)
+    end
     post "/api/v1/admin/employees/#{demo_contractor.id}/w9/invites",
       params: { recipient_email: demo_contractor.email, email_binding_confirmed: true },
       headers: demo_headers, as: :json
     expect(response).to have_http_status(:created)
-    expect(response.parsed_body.dig("data", "invite_url")).to include("/w9#t=")
+    # The one-time link goes only to the email, never back to the staff screen.
+    expect(response.parsed_body["data"]).to include("demo" => true)
+    expect(response.parsed_body["data"]).not_to have_key("invite_url")
+    expect(sent_tokens.size).to eq(1)
+    expect(response.body).not_to include(sent_tokens.first)
+    expect(response.body).not_to include("/w9#t=")
+  end
+
+  it "says nothing about a demo, and returns no link or token, for a real company's invite" do
+    TenantScope.with_company(company.id) { enable_w9_digital!(company, admin) }
+    create_approved_w9_ceremony!
+    sent_tokens = []
+    allow(W9Notifications::InviteEmail).to receive(:deliver_invite).and_wrap_original do |original, invite:, token:|
+      sent_tokens << token
+      original.call(invite: invite, token: token)
+    end
+    post "/api/v1/admin/employees/#{contractor.id}/w9/invites",
+      params: { recipient_email: contractor.email, email_binding_confirmed: true },
+      headers: auth_headers(admin), as: :json
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body["data"].keys).not_to include("demo", "invite_url")
+    expect(response.body).not_to include(sent_tokens.first)
   end
 end

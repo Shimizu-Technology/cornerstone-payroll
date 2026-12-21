@@ -50,7 +50,7 @@ export interface FormsTracker {
   company_id: number;
   rows: FormsTrackerRow[];
   counts: {
-    w4: number; w9: number; missing: number; no_email: number; never_received: number; redo_needed: number; open_request: number;
+    w4: number; w9: number; missing: number; no_email: number; never_received: number; never_received_searched?: number; redo_needed: number; open_request: number;
     by_status: Record<string, number>;
   };
   setting: { redo_all: boolean; redo_all_since: string | null };

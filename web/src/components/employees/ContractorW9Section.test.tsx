@@ -437,3 +437,36 @@ it('confirms a paper W-9 upload inline and with a toast', async () => {
   // Once inline beside the form, once in the toast that stays in view after the reload.
   await waitFor(() => expect(screen.getAllByText(message).length).toBeGreaterThanOrEqual(2));
 });
+
+it('dates a W-9 invite on the Guam business day, not the UTC one', async () => {
+  // 00:30 on Dec 22 in Guam is still Dec 21 in UTC.
+  vi.spyOn(contractorW9Api, 'get').mockResolvedValue({ data: buildOverview({
+    invites: [{
+      id: 30, status: 'pending', masked_email: 'c***4@example.test', email_binding_confirmed_at: '2026-12-21T14:30:00Z',
+      expires_at: '2027-01-04T14:30:00Z', completed_at: null, access_events_count: 0, revoke_reason: null,
+      delivery_status: 'delivered', delivery_status_at: '2026-12-21T14:31:00Z', bounce_type: null, blocks_current_email: false,
+      created_at: '2026-12-21T14:30:00Z',
+    }],
+  }) });
+
+  render(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></MemoryRouter>);
+
+  expect(await screen.findByText(/Sent Dec 22, 2026 · Expires Jan 5, 2027 · Updated Dec 22, 2026/)).toBeTruthy();
+  expect(screen.queryByText(/Dec 21, 2026/)).toBeNull();
+});
+
+it('tells a demo sender where the W-9 email goes, without showing the one-time link', async () => {
+  vi.spyOn(contractorW9Api, 'get').mockResolvedValue({ data: buildOverview() });
+  vi.spyOn(contractorW9Api, 'sendInvite').mockResolvedValue({
+    data: { masked_email: 'c***@example.test', delivery_status: 'sent', demo: true } as never,
+  });
+  render(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></MemoryRouter>);
+  await screen.findByText('Send digital W-9 request', { selector: 'h4' });
+
+  await userEvent.click(screen.getByRole('checkbox'));
+  await userEvent.click(screen.getByRole('button', { name: 'Send digital W-9 request' }));
+
+  const notice = await screen.findByText(/This is a demo company, so the email goes out only to addresses listed in Demo access/);
+  expect(notice.textContent).toContain('Digital W-9 invite created for c***@example.test.');
+  expect(notice.textContent).not.toMatch(/Demo link|\/w9#t=|https?:/);
+});

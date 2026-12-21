@@ -15,6 +15,7 @@ import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { formatDate } from '@/lib/display-date';
 import { employeePath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
+import { formatGuamDate } from '@/lib/utils';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
@@ -58,6 +59,24 @@ const PENDING_REVIEW = 'Signed, ready to review';
 const BLANK_FORMS_MAX = 100;
 const POLL_MS = 15_000;
 const POLL_RUNNING_MS = 3_000;
+
+// "No paper was found" only for people someone searched paper for. The rest,
+// usually new hires, just haven't turned in a W-4 yet.
+function neverReceivedDetail(counts: FormsTracker['counts']): string {
+  const total = counts.never_received;
+  const searched = Math.min(counts.never_received_searched ?? 0, total);
+  const closing = 'Nothing changes automatically.';
+  if (searched === total) {
+    return `These employees have no W-4 on record, and no paper was found. Cornerstone staff decide their withholding case by case. ${closing}`;
+  }
+  if (searched === 0) {
+    return `These employees have no W-4 on record yet, for example new hires who haven't turned one in. Send a W-4 invite or record their paper W-4. ${closing}`;
+  }
+  const searchedLine = searched === 1
+    ? 'For 1 of them, a search found no paper W-4, and Cornerstone staff decide that withholding case by case.'
+    : `For ${searched} of them, a search found no paper W-4, and Cornerstone staff decide their withholding case by case.`;
+  return `These employees have no W-4 on record. ${searchedLine} The others haven't turned one in yet. ${closing}`;
+}
 
 function statusVariant(row: FormsTrackerRow): 'success' | 'warning' | 'danger' | 'info' | 'default' {
   if (DONE.has(row.status)) return 'success';
@@ -261,10 +280,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
               <Card>
                 <CardContent className="space-y-1 py-4">
                   <p className="font-semibold text-neutral-900">No W-4 ever received: {tracker.counts.never_received}</p>
-                  <p className="text-sm text-neutral-700">
-                    These employees have no W-4 on record, and no paper was found. Cornerstone staff decide their withholding
-                    case by case. Nothing changes automatically.
-                  </p>
+                  <p className="text-sm text-neutral-700">{neverReceivedDetail(tracker.counts)}</p>
                 </CardContent>
               </Card>
             )}
@@ -418,7 +434,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, c
         {!viewOnly && (
           <div className="space-y-0.5 text-sm text-neutral-700">
             {row.request_line && row.request_line !== statusLabel && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
-            {row.search && <p className="text-neutral-600">Searched, not found {formatDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
+            {row.search && <p className="text-neutral-600">Searched, not found {formatGuamDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
             {nextAction && <p className="text-neutral-600">{nextAction}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
             {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
@@ -475,7 +491,7 @@ function RedoSetting({ tracker, canChange, api, onChanged, onError }: {
         <div className="space-y-1">
           <p className="font-semibold text-neutral-900">Ask everyone for a new form {on ? <Badge variant="info">On</Badge> : <Badge>Off</Badge>}</p>
           <p className="text-sm text-neutral-700">
-            Selects every worker who hasn't completed a form{on && tracker.setting.redo_all_since ? ` since ${formatDate(tracker.setting.redo_all_since)}` : ''}.
+            Selects every worker who hasn't completed a form{on && tracker.setting.redo_all_since ? ` since ${formatGuamDate(tracker.setting.redo_all_since)}` : ''}.
             Employees are asked for a new {tracker.w4_form_year ? `${tracker.w4_form_year} ` : ''}Form W-4. If they don't complete one,
             their current withholding stays the same. Contractors must give you a W-9.
           </p>
