@@ -85,6 +85,9 @@ module Api
           render json: { error: e.message }, status: :conflict
         rescue CheckPrintRunSelectionVerifier::StaleSelectionError => e
           render json: { error: e.message }, status: :conflict
+        rescue CheckWriteLock::OrganizationChanged
+          # ApplicationController answers it with the organization-changed conflict.
+          raise
         rescue StandardError => e
           Rails.logger.error(
             "[check_print_runs#pdf] run=#{@run&.id} request_id=#{request.request_id} " \

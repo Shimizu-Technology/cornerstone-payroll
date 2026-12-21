@@ -38,11 +38,32 @@ require "digest"
 # subject before Company: its row inserts need a key-share lock on Company.
 #
 # Companies without native clock subjects for the run's employees skip all of
-# this: no locks, no seals and no new checks. Every real client stays there
-# while native timekeeping is switched off.
+# this: no seals and no new checks. Every real client stays there while native
+# timekeeping is switched off. With PAYROLL_SOURCE_HOLD_RULE=on, the release
+# fence of a company that has ever had Phone clock on (an activation row, open
+# or closed, or any clock subject) takes its locks before deciding; every other
+# company still takes none.
+#
+# Payment hold rule (W-F, docs/design/TIMEKEEPING_WF_HOLD_RULE_AND_SEALS_2026-12-21.md).
+# PAYROLL_SOURCE_HOLD_RULE is off (default, and any unknown value), shadow
+# (same as off; the payroll_source:hold_rule_shadow_report task compares both
+# decisions) or on. With it on, a committed run with no commit seal is held
+# only when native time exists in its evidence window (#missing_seal_hold_code):
+# release uses #release_gate? and the wider #release_scope instead of applies?.
+# Approval, commit and sealing keep applies? and subjects_scope.
 class PayrollSourceFreshness
   class Error < StandardError; end
   class InvalidDisposition < Error; end
+
+  HOLD_RULE_ENV = "PAYROLL_SOURCE_HOLD_RULE"
+  HOLD_RULE_MODES = %w[off shadow on].freeze
+  # A person's statement after the fact that a committed run's native time was
+  # already paid or is still owed (W-F PR 2 writes it). Never a commit seal.
+  CONFIRMATION_STAGE = "release_confirmation"
+  ORIGINAL_STAGES = %w[staff_approval client_approval commit].freeze
+  # Runs that can pay no hours (design 2.3). Regular, final and correction runs never do.
+  NO_HOURS_PURPOSES = %w[bonus commission off_cycle_tips adjustment].freeze
+  NO_HOURS_BUCKET_KEYS = %w[regular_hours overtime_hours holiday_hours pto_hours].freeze
 
   class StaleError < Error
     attr_reader :code, :details
@@ -57,7 +78,8 @@ class PayrollSourceFreshness
   STAGE_LABELS = {
     "staff_approval" => "Cornerstone approval",
     "client_approval" => "client approval",
-    "commit" => "commit"
+    "commit" => "commit",
+    CONFIRMATION_STAGE => "time confirmation"
   }.freeze
   KIND_LABELS = {
     "shift" => "Clock times",
@@ -104,6 +126,17 @@ class PayrollSourceFreshness
     "pay rate no longer matches. Review the hours and apply Payroll time again, recalculate payroll, then approve and " \
     "commit it."
   PLAN_ALREADY_RECORDED_MESSAGE = "Another late-correction plan was just recorded for this change. Reload and review it."
+  UNCONFIRMED_RELEASE_MESSAGE = "Time clock hours were recorded for dates this payroll covers, but they weren't part " \
+    "of it when it was committed. An Organization Admin needs to check whether those hours were already paid " \
+    "before payment is released."
+  MISSING_SEAL_RELEASE_MESSAGE = "This payroll was paid from time clock hours, but its saved time record is missing. " \
+    "Contact support with this pay run's pay date. Admins can't clear this one."
+  NO_HOURS_MESSAGE = "This payroll pays no hours, so time changes don't affect it."
+  NO_TIME_MESSAGE = "No time was recorded for this payroll."
+  HOLD_MESSAGES = {
+    "payroll_source_unconfirmed" => UNCONFIRMED_RELEASE_MESSAGE,
+    "payroll_source_missing_seal" => MISSING_SEAL_RELEASE_MESSAGE
+  }.freeze
 
   RELEASE_VERIFIED_KEY = :payroll_source_release_verified
 
@@ -134,6 +167,43 @@ class PayrollSourceFreshness
     active = Employee.active.where(company_id: pay_period.company_id)
       .where.not(id: PayPeriodExcludedEmployee.where(pay_period_id: pay_period.id).select(:employee_id))
     on_run.or(scope.where(employee_id: active.select(:id)))
+  end
+
+  # Clock subjects whose native time can hold a committed run that has no
+  # commit seal, or that a release confirmation compares (design 2.2). For a
+  # regular run: every clock subject in the company, whatever the worker's
+  # status today, except workers explicitly excluded from the run who have no
+  # paycheck on it. Other runs: subjects_scope (workers paid on the run).
+  def self.release_scope(pay_period)
+    return subjects_scope(pay_period) unless pay_period.regular_cycle? && pay_period.regular_run?
+
+    on_run = PayrollItem.where(pay_period_id: pay_period.id).select(:employee_id)
+    excluded = PayPeriodExcludedEmployee.where(pay_period_id: pay_period.id).where.not(employee_id: on_run)
+    TimekeepingClockSubject.where(company_id: pay_period.company_id).where.not(employee_id: excluded.select(:employee_id))
+  end
+
+  # The payment hold rule setting. Unknown values read as off.
+  def self.hold_rule
+    value = ENV.fetch(HOLD_RULE_ENV, "off").to_s.strip.downcase
+    HOLD_RULE_MODES.include?(value) ? value : "off"
+  end
+
+  def self.rule_on?
+    hold_rule == "on"
+  end
+
+  # Whether the company has ever had Phone clock on, or has any clock subject.
+  # Under the new rule, a company with neither keeps the fence's early return.
+  def self.release_fence_locks?(company_id)
+    CompanyModuleSwitch.where(company_id: company_id, key: ModuleSwitch::PHONE_CLOCK_KEY).exists? ||
+      TimekeepingClockSubject.where(company_id: company_id).exists?
+  end
+
+  # Whether a committed run needs a release check at all.
+  def self.release_gate?(pay_period)
+    return false unless pay_period&.persisted?
+
+    new(pay_period).release_gate?
   end
 
   # Shifts dated in the range, shifts whose raw or corrected clock interval
@@ -181,9 +251,11 @@ class PayrollSourceFreshness
   def self.require_release_ready!(pay_period)
     return unless pay_period&.committed?
     return if release_verified?(pay_period)
-    return unless applies?(pay_period)
 
-    new(pay_period).verify_for_release!
+    freshness = new(pay_period)
+    return unless freshness.release_gate?
+
+    freshness.verify_for_release!
   end
 
   # The plain reason payment release is on hold, for queues and lists.
@@ -203,7 +275,9 @@ class PayrollSourceFreshness
       return block&.call
     end
 
-    if applies?(pay_period)
+    if rule_on?
+      fence_locked_first!(pay_period)
+    elsif release_gate?(pay_period)
       company = Company.find(pay_period.company_id)
       OrganizationLock.acquire!(company.organization_id, mode: "FOR KEY SHARE")
       Company.lock.find(pay_period.company_id)
@@ -213,12 +287,30 @@ class PayrollSourceFreshness
     with_release_verified(pay_period, :fenced, &block) if block
   end
 
+  # The new rule decides from time that may have been recorded a moment ago,
+  # so it locks first (Organization, Company, PayPeriod through
+  # CheckWriteLock, which also refuses a company moved to another
+  # organization) and then decides, reading uncached. Phone clock, kiosk and
+  # assignment writers take the Company row before inserting a subject or
+  # shift, so the print either sees the shift or the shift waits for it.
+  def self.fence_locked_first!(pay_period)
+    return unless release_fence_locks?(pay_period.company_id)
+
+    CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+    ApplicationRecord.uncached do
+      freshness = new(PayPeriod.find(pay_period.id))
+      freshness.verify_for_release!(lock: true) if freshness.release_gate?
+    end
+  end
+  private_class_method :fence_locked_first!
+
   # Unlocked read-only verification, once for the block, for checks made
   # before a fenced step (for example, before rendering a check package).
   def self.check_release!(pay_period, &block)
     return block&.call if !pay_period&.committed? || release_verified?(pay_period)
 
-    new(pay_period).verify_for_release! if applies?(pay_period)
+    freshness = new(pay_period)
+    freshness.verify_for_release! if freshness.release_gate?
     with_release_verified(pay_period, :checked, &block) if block
   end
 
@@ -239,11 +331,17 @@ class PayrollSourceFreshness
   end
   private_class_method :with_release_verified
 
-  def initialize(pay_period)
+  # `hold_rule` overrides the setting, for the shadow report only.
+  def initialize(pay_period, hold_rule: nil)
     @pay_period = pay_period
+    @hold_rule = hold_rule.nil? ? self.class.hold_rule : hold_rule.to_s
   end
 
-  attr_reader :pay_period
+  attr_reader :pay_period, :hold_rule
+
+  def rule_on?
+    hold_rule == "on"
+  end
 
   def applies?
     return @applies if defined?(@applies)
@@ -251,8 +349,97 @@ class PayrollSourceFreshness
     @applies = self.class.applies?(pay_period)
   end
 
-  def evidence(lock: false)
-    subjects = subjects_scope.order(:id)
+  # Whether a committed run needs a release check (design 2.1). A commit seal
+  # keeps applies?. A confirmation is always checked, whatever the setting, so
+  # a run confirmed while the rule was on is never held with no way out. With
+  # the rule off and no confirmation, this is applies?, as before W-F.
+  def release_gate?
+    return applies? if commit_seal
+    return true if release_confirmation_seal
+
+    rule_on? ? release_scope.exists? : applies?
+  end
+
+  # Status and plans also serve approved runs, which keep applies?.
+  def source_gate?
+    pay_period.committed? ? release_gate? : applies?
+  end
+
+  # The subjects a seal is compared over. The wide scope only for a
+  # confirmation, or for an unsealed committed run under the new rule.
+  # Approval and commit seals keep the scope they were made with.
+  def scope_for(seal)
+    return release_scope if seal&.stage == CONFIRMATION_STAGE
+    return release_scope if seal.nil? && pay_period.committed? && rule_on?
+
+    subjects_scope
+  end
+
+  def release_scope
+    self.class.release_scope(pay_period)
+  end
+
+  # Why the new rule holds a committed run that has no commit seal or
+  # confirmation, or nil when it doesn't (design 2.1, rules 2-5).
+  def missing_seal_hold_code
+    return "payroll_source_missing_seal" if paid_from_native_time?
+    return if pays_no_hours?
+
+    "payroll_source_unconfirmed" if native_time_in_window?(release_scope)
+  end
+
+  # Paid from native time (design 2.1 rule 2), the same test as
+  # Timekeeping::Cutover::LastLegacyCloseVerifier.
+  def paid_from_native_time?
+    items = PayrollItem.where(pay_period_id: pay_period.id)
+    items.where(hours_source_key: Timekeeping::NativePayApply::SOURCE_KEY)
+      .or(items.where(timekeeping_source: Timekeeping::NativePayApply::TIMEKEEPING_SOURCE)).exists? ||
+      NativeTimePayApplication.where(pay_period_id: pay_period.id).exists? ||
+      PayrollTimeAllocation.native_clock.where(payroll_item_id: items.select(:id)).exists?
+  end
+
+  # A bonus, commission, tips or adjustment run that pays no hours at all
+  # (design 2.3). Unreadable or malformed hours count as hours.
+  def pays_no_hours?
+    return false unless NO_HOURS_PURPOSES.include?(pay_period.run_purpose)
+    return false if paid_from_native_time?
+
+    items = PayrollItem.where(pay_period_id: pay_period.id)
+    rows = items.pluck(:hours_worked, :overtime_hours, :holiday_hours, :pto_hours, :custom_columns_data)
+    return false unless rows.all? do |row|
+      row.first(4).all? { |hours| hours.nil? || hours.to_d.zero? } && no_bucket_hours?(row.last)
+    end
+
+    !CertifiedPayrollTimeEntry.where(pay_period_id: pay_period.id).exists? &&
+      !PayrollTimeAllocation.where(payroll_item_id: items.select(:id)).exists?
+  end
+
+  # Counted native time in the evidence window, from its first workweek day
+  # through the period end (design 2.2): a shift that is not undone or
+  # withdrawn (open and denied shifts count), or a current native worksheet
+  # day with hours. Days after the period end never start a hold here (2.8).
+  def native_time_in_window?(scope)
+    subject_ids = scope.pluck(:id)
+    return false if subject_ids.empty?
+
+    span_start = workweek_start(pay_period.start_date)
+    shifts = self.class.shifts_touching_dates(pay_period.company_id, subject_ids, span_start, pay_period.end_date)
+    return true if shifts.where.not(status: TimekeepingShift::UNCOUNTED_STATUSES).exists?
+
+    employee_ids = TimekeepingClockSubject.where(id: subject_ids).where.not(employee_id: nil).select(:employee_id)
+    DailyTimeRecord.current.native_clock
+      .where(company_id: pay_period.company_id, employee_id: employee_ids, work_date: span_start..pay_period.end_date)
+      .where("actual_worked_hours > 0").exists?
+  end
+
+  # The confirmation that clears a committed run with no commit seal, if any.
+  # PR 2 adds the stage to the table; until then none can exist.
+  def release_confirmation_seal
+    PayrollSourceSeal.where(pay_period_id: pay_period.id, stage: CONFIRMATION_STAGE).order(id: :desc).first
+  end
+
+  def evidence(lock: false, subjects: nil)
+    subjects = (subjects || subjects_scope).order(:id)
     subjects = subjects.lock("FOR SHARE") if lock
     subjects = subjects.to_a
     employee_by_subject = subjects.to_h { |subject| [ subject.id, subject.employee_id ] }
@@ -445,12 +632,15 @@ class PayrollSourceFreshness
   end
 
   def verify_for_release!(lock: false)
-    seal = commit_seal
+    seal = release_seal
     unless seal
-      raise StaleError.new("payroll_source_unsealed", UNSEALED_RELEASE_MESSAGE, state_details(nil, nil))
-    end
+      raise StaleError.new("payroll_source_unsealed", UNSEALED_RELEASE_MESSAGE, state_details(nil, nil)) unless rule_on?
 
-    current = evidence(lock: lock).as_of(seal_version(seal))
+      return verify_missing_release_seal!(lock: lock)
+    end
+    return seal if rule_on? && pays_no_hours?
+
+    current = evidence(lock: lock, subjects: scope_for(seal)).as_of(seal_version(seal))
     return seal if covered?(seal, current.source_digest)
 
     raise StaleError.new("payroll_source_changed", STALE_RELEASE_MESSAGE, state_details(seal, current))
@@ -460,7 +650,7 @@ class PayrollSourceFreshness
   # approval is still pending, Cornerstone's approval seal is the reference,
   # so a change after staff approval is visible and can get a plan.
   def reference_seal
-    return commit_seal if pay_period.committed?
+    return release_seal if pay_period.committed?
     return unless pay_period.approved?
     return staff_seal unless client_approval_required?
 
@@ -470,14 +660,22 @@ class PayrollSourceFreshness
   def status_payload
     awaiting = awaiting_delivery
     awaiting_fields = { "accepted_corrections_awaiting_delivery" => awaiting, "awaiting_delivery_count" => awaiting.size }
-    return { "applies" => false, "state" => "not_applicable" }.merge(awaiting_fields) unless applies?
+    not_applicable = { "applies" => false, "state" => "not_applicable" }.merge(awaiting_fields)
+    return not_applicable unless source_gate?
 
     seal = reference_seal
-    current = evidence
+    # The new rule: a committed run with no seal that it would not hold
+    # (no native time in its window, or no hours paid) reads as before
+    # time tracking.
+    hold_code = (missing_seal_hold_code if seal.nil? && pay_period.committed? && rule_on?)
+    return not_applicable if seal.nil? && pay_period.committed? && rule_on? && hold_code.nil?
+
+    current = evidence(subjects: scope_for(seal))
     stage = seal&.stage || (pay_period.committed? ? "commit" : approval_stage)
     applied_current = current
     current = current.as_of(seal_version(seal)) if seal
-    state, code, message = status_for(seal, current, stage)
+    state, code, message = status_for(seal, current, stage, hold_code: hold_code)
+    deadline = plan_deadline
     # Payroll time that lost its authorization, or no longer matches what was
     # applied, blocks commit with the same decision the locked commit makes.
     applied_problem = (applied_time_problem(current: applied_current) if pay_period.approved? && !pay_period.committed?)
@@ -490,8 +688,9 @@ class PayrollSourceFreshness
       "stage" => stage,
       "stage_label" => STAGE_LABELS[stage],
       "commit_allowed" => !pay_period.committed? && pay_period.approved? && state.in?(%w[fresh covered]) && applied_problem.nil?,
-      "release_allowed" => pay_period.committed? && state.in?(%w[fresh covered]),
+      "release_allowed" => pay_period.committed? && state.in?(%w[fresh covered confirmed]),
       "disposition_allowed" => seal.present? && state == "stale" && code == "payroll_source_changed",
+      "confirm_allowed" => code == "payroll_source_unconfirmed",
       "sealed_at" => seal&.sealed_at&.iso8601,
       "sealed_by_name" => seal&.sealed_by&.name,
       "sealed_watermark_at" => seal&.source_watermark_at&.iso8601(6),
@@ -501,7 +700,8 @@ class PayrollSourceFreshness
       "material_ended_on" => current.material_ended_on.iso8601,
       "expected_source_digest" => current.source_digest,
       "today" => PayrollBusinessClock.today.iso8601,
-      "latest_deliver_by" => next_regular_payday.iso8601,
+      "latest_deliver_by" => deadline.latest.iso8601,
+      "original_payday_passed" => deadline.original_payday_passed?,
       "paying_paths" => PayrollLateCorrectionDisposition::PAYING_PATHS.map do |path|
         { "key" => path, "label" => PayrollLateCorrectionDisposition::PAYING_PATH_LABELS.fetch(path) }
       end,
@@ -519,7 +719,7 @@ class PayrollSourceFreshness
     ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
       pay_period.lock!
       reset_memos!
-      raise InvalidDisposition, "This payroll has no native time to plan for." unless applies?
+      raise InvalidDisposition, "This payroll has no native time to plan for." unless source_gate?
       validate_disposition_actor!(actor, "approve a late-correction plan")
 
       seal = reference_seal
@@ -527,7 +727,7 @@ class PayrollSourceFreshness
         raise InvalidDisposition, "Approve this payroll first. Before approval, recalculate to include the change."
       end
 
-      current = evidence(lock: true).as_of(seal_version(seal))
+      current = evidence(lock: true, subjects: scope_for(seal)).as_of(seal_version(seal))
       unless ActiveSupport::SecurityUtils.secure_compare(current.source_digest, expected_source_digest.to_s)
         raise StaleError.new("payroll_source_changed_again",
           "Time changed again while you were reviewing. Reload the changes and review them again.",
@@ -541,7 +741,7 @@ class PayrollSourceFreshness
         raise InvalidDisposition, "Choose which payroll pays this change."
       end
       due = parse_date!(deliver_by)
-      latest = next_regular_payday
+      latest = plan_deadline(seal).latest
       if due < PayrollBusinessClock.today || due > latest
         raise InvalidDisposition,
           "Pay the change by the next regular payday (#{latest.strftime('%b %-d, %Y')}) or sooner. A later date is not timely."
@@ -630,6 +830,57 @@ class PayrollSourceFreshness
     %i[@applies @dispositions @chains @lineage_start_seal @current_review_package @employee_names].each do |name|
       remove_instance_variable(name) if instance_variable_defined?(name)
     end
+  end
+
+  # The seal a committed run's release is compared against.
+  def release_seal
+    commit_seal || release_confirmation_seal
+  end
+
+  # Under the lock, for a committed run with neither a commit seal nor a
+  # confirmation: lock the wide scope's subjects like evidence(lock: true)
+  # does, then decide.
+  def verify_missing_release_seal!(lock:)
+    release_scope.order(:id).lock("FOR SHARE").load if lock
+    code = missing_seal_hold_code
+    return unless code
+
+    raise StaleError.new(code, HOLD_MESSAGES.fetch(code), state_details(nil, nil))
+  end
+
+  # Client approval or commit with no approval seal, under the new rule
+  # (design 2.7). The narrow scope is deliberate: a former worker left off
+  # the run is decided at release, where an admin can confirm.
+  def approval_unsealed_blocked?
+    paid_from_native_time? || (!pays_no_hours? && native_time_in_window?(subjects_scope))
+  end
+
+  # Every wage-rate bucket's regular, overtime, holiday and PTO hours are
+  # readable zeros. Anything else counts as hours.
+  def no_bucket_hours?(custom)
+    return true if custom.nil?
+    return false unless custom.is_a?(Hash)
+
+    buckets = custom["wage_rate_hours"]
+    return true if buckets.nil?
+    return false unless buckets.is_a?(Array)
+
+    buckets.all? do |bucket|
+      bucket.is_a?(Hash) && NO_HOURS_BUCKET_KEYS.all? { |key| zero_hours_value?(bucket[key]) }
+    end
+  end
+
+  def zero_hours_value?(value)
+    case value
+    when nil then true
+    when Numeric then value.zero?
+    when String then value.strip.match?(/\A[+-]?\d+(\.\d+)?\z/) && BigDecimal(value.strip).zero?
+    else false
+    end
+  end
+
+  def plan_deadline(seal = reference_seal)
+    PayrollLatePlanDeadline.new(pay_period, confirmed: seal&.stage == CONFIRMATION_STAGE, rule_on: rule_on?)
   end
 
   def subjects_scope
@@ -845,13 +1096,21 @@ class PayrollSourceFreshness
 
   def verify_against!(seal, stage:, allow_disposition:)
     current = evidence(lock: true)
-    raise StaleError.new("payroll_source_unsealed", UNSEALED_MESSAGE, state_details(nil, current)) unless seal
+    unless seal
+      # The new rule continues when there is nothing to compare: no native
+      # time in the window, or a run that pays no hours. The step's own seal
+      # is still written whenever applies?.
+      return nil if rule_on? && !approval_unsealed_blocked?
+
+      raise StaleError.new("payroll_source_unsealed", UNSEALED_MESSAGE, state_details(nil, current))
+    end
 
     current = current.as_of(seal_version(seal))
     unless seal.payable_revision_digest == current.payable_revision_digest
       raise StaleError.new("payroll_revision_changed", format(STALE_REVISION_MESSAGE, stage: STAGE_LABELS.fetch(stage)),
         state_details(seal, current))
     end
+    return seal if rule_on? && pays_no_hours?
     return seal if allow_disposition ? covered?(seal, current.source_digest) : seal.source_digest == current.source_digest
 
     raise StaleError.new("payroll_source_changed", format(STALE_SOURCE_MESSAGE, stage: STAGE_LABELS.fetch(stage)),
@@ -862,10 +1121,16 @@ class PayrollSourceFreshness
     seal.evidence.to_h["version"].to_i
   end
 
-  def status_for(seal, current, stage)
+  def status_for(seal, current, stage, hold_code: nil)
     return [ "awaiting_approval", nil, "Approve payroll to record the time it was based on." ] unless pay_period.approved? || pay_period.committed?
 
     unless seal
+      if rule_on?
+        return [ "unsealed", hold_code, HOLD_MESSAGES.fetch(hold_code) ] if pay_period.committed?
+        return [ "unsealed", "payroll_source_unsealed", UNSEALED_MESSAGE ] if approval_unsealed_blocked?
+
+        return [ "fresh", nil, pays_no_hours? ? NO_HOURS_MESSAGE : NO_TIME_MESSAGE ]
+      end
       message = pay_period.committed? ? UNSEALED_RELEASE_MESSAGE : UNSEALED_MESSAGE
       return [ "unsealed", "payroll_source_unsealed", message ]
     end
@@ -873,12 +1138,17 @@ class PayrollSourceFreshness
       return [ "stale", "payroll_revision_changed", format(STALE_REVISION_MESSAGE, stage: STAGE_LABELS.fetch(stage)) ]
     end
 
-    if covered?(seal, current.source_digest)
-      fresh = chain(seal).first.empty?
+    no_hours = rule_on? && pays_no_hours?
+    if no_hours || covered?(seal, current.source_digest)
+      fresh = no_hours || chain(seal).first.empty?
       if awaiting_client_approval?(seal)
         message = fresh ? "Waiting for client approval of this payroll." :
           "Waiting for client approval. Every time change since Cornerstone approval has an approved late-correction plan."
         return [ "awaiting_client_approval", nil, message ]
+      end
+      return [ "fresh", nil, NO_HOURS_MESSAGE ] if no_hours
+      if seal.stage == CONFIRMATION_STAGE && fresh
+        return [ "confirmed", nil, "Time for this payroll was confirmed and hasn't changed since." ]
       end
       return [ "fresh", nil, "No time changed since #{STAGE_LABELS.fetch(stage)}." ] if fresh
 
@@ -983,7 +1253,7 @@ class PayrollSourceFreshness
     return @lineage_start_seal if defined?(@lineage_start_seal)
 
     @lineage_start_seal = if pay_period.approved? || pay_period.committed?
-      staff_seal || (commit_seal if pay_period.committed?)
+      staff_seal || (release_seal if pay_period.committed?)
     end
   end
 
@@ -993,7 +1263,7 @@ class PayrollSourceFreshness
 
   # `current` is the evidence as the reference seal's version sees it, the
   # same evidence a plan is checked against when it is recorded.
-  def eligible_target_pay_periods(current = evidence)
+  def eligible_target_pay_periods(current = evidence(subjects: scope_for(reference_seal)))
     company_periods = PayPeriod.where(company_id: pay_period.company_id, parallel_run: false).where.not(id: pay_period.id)
       .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
     regular = company_periods.where(cycle: "regular", run_purpose: "regular", correction_status: nil)
@@ -1035,7 +1305,7 @@ class PayrollSourceFreshness
   def employee_names
     @employee_names ||= Employee.where(company_id: pay_period.company_id)
       .where(id: PayrollItem.where(pay_period_id: pay_period.id).select(:employee_id))
-      .or(Employee.where(company_id: pay_period.company_id, id: subjects_scope.select(:employee_id)))
+      .or(Employee.where(company_id: pay_period.company_id, id: scope_for(reference_seal).select(:employee_id)))
       .to_h { |employee| [ employee.id, employee.full_name ] }
   end
 
@@ -1122,17 +1392,6 @@ class PayrollSourceFreshness
         }
       end
     native + connected
-  end
-
-  def next_regular_payday
-    following = PayPeriod.where(company_id: pay_period.company_id, cycle: "regular", run_purpose: "regular",
-      correction_status: nil, parallel_run: false)
-      .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
-      .where.not(status: "retired_history")
-      .where("start_date > ?", pay_period.end_date).order(:start_date, :id).first
-    return following.pay_date if following&.pay_date
-
-    (pay_period.pay_date || pay_period.end_date) + (pay_period.end_date - pay_period.start_date + 1).to_i.days
   end
 
   def parse_date!(value)

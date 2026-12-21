@@ -2309,7 +2309,7 @@ module Timekeeping
             )
           end
 
-          if disp.deliver_by.blank? || disp.deliver_by > latest_timely_date
+          if disp.deliver_by.blank? || (disp.deliver_by > latest_timely_date && !found_after_payday?(disp))
             valid = false
             add_blocker(
               check: "approval_freshness",
@@ -2387,22 +2387,27 @@ module Timekeeping
         { covered: true, valid: valid, dispositions: chain }
       end
 
+      # The original payday, the deadline PayrollSourceFreshness has always
+      # used (PayrollLatePlanDeadline#original_payday).
       def compute_next_regular_payday
-        following = PayPeriod.where(
-          company_id: @company.id,
-          cycle: "regular",
-          run_purpose: "regular",
-          correction_status: nil,
-          parallel_run: false
-        )
-          .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
-          .where.not(status: "retired_history")
-          .where("start_date > ?", @pay_period.end_date)
-          .order(:start_date, :id)
-          .first
-        return following.pay_date if following&.pay_date
+        PayrollLatePlanDeadline.new(@pay_period).original_payday
+      end
 
-        (@pay_period.pay_date || @pay_period.end_date) + (@pay_period.end_date - @pay_period.start_date + 1).to_i.days
+      # A plan dated after the original payday passes only when that payday
+      # had already passed on the Guam day the plan was approved, and the date
+      # is within the late deadline as of that moment (W-F design 3.6). A plan
+      # made in time can't use the late deadline. If the calendar was edited
+      # since, so the late deadline can't be reproduced, it fails and a person
+      # reviews it. Confirmations never reach here: the chain is read from the
+      # seal this verifier selected by stage.
+      def found_after_payday?(disp)
+        return false if disp.deliver_by.blank? || disp.approved_at.blank?
+
+        @found_after_payday ||= {}
+        return @found_after_payday[disp.id] if @found_after_payday.key?(disp.id)
+
+        deadline = PayrollLatePlanDeadline.new(@pay_period, rule_on: true, as_of: disp.approved_at)
+        @found_after_payday[disp.id] = deadline.original_payday_passed? && disp.deliver_by <= deadline.late_deadline
       end
 
       def summarize_disposition(disp)
@@ -2418,7 +2423,13 @@ module Timekeeping
           "target_pay_period_status" => target&.status,
           "target_pay_date" => target&.pay_date&.iso8601,
           "delivery_link_count" => disp.deliveries.size
-        }
+        }.tap do |summary|
+          # Only for a plan that needed the late deadline, so every plan
+          # recorded under the old rule reports exactly as before.
+          if disp.deliver_by.present? && disp.deliver_by > compute_next_regular_payday && found_after_payday?(disp)
+            summary["found_after_payday"] = true
+          end
+        end
       end
 
       # Gate (e): Authoritative DB dated, method-appropriate on-time delivery/settlement evidence.
