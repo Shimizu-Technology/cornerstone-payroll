@@ -180,6 +180,12 @@ class PayPeriodCorrectionService
       # supplemental adds hours back (CALCULATION_DESIGN.md §5.2).
       CertifiedPayroll::FinalGate.new(pay_period: locked, error_class: InvalidStateError)
         .check_overtime!(employee_ids: all_items.map(&:employee_id).uniq.sort)
+      # Voiding a supplemental changes its parent's corrected paycheck (the
+      # parent plus its remaining supplementals), so F5, F6 and the Copeland
+      # check run again on that chain (CP-1.4b review).
+      PayrollItem.where(id: all_items.filter_map(&:correction_for_payroll_item_id).uniq).includes(:pay_period).order(:id).each do |parent|
+        CertifiedPayroll::FinalGate.new(pay_period: parent.pay_period, error_class: InvalidStateError).check_corrected_paycheck!(parent)
+      end
 
       event
     end

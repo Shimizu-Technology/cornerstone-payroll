@@ -170,6 +170,7 @@ const PublicTaxIntake = lazyPage(() => import('@/pages/website/PublicTaxIntake')
 const CertifiedPayrollProjects = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollProjects').then(module => ({ default: module.CertifiedPayrollProjects })));
 const CertifiedPayrollProject = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollProject').then(module => ({ default: module.CertifiedPayrollProject })));
 const CertifiedPayrollClassifications = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollClassifications').then(module => ({ default: module.CertifiedPayrollClassifications })));
+const CertifiedPayrollDeductions = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollDeductions').then(module => ({ default: module.CertifiedPayrollDeductions })));
 const CertifiedPayrollHours = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollHours').then(module => ({ default: module.CertifiedPayrollHours })));
 const WebsiteAdmin = lazyPage(() => import('@/pages/website/WebsiteAdmin').then((module) => ({ default: module.WebsiteAdmin })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
@@ -499,6 +500,7 @@ function AppRoutes() {
           <Route path="certified-payroll/projects" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollProjects /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/projects/:projectId" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollProject /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/classifications" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollClassifications /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="certified-payroll/deductions" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollDeductions /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/hours" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollHours /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-today" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingToday /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-assignments" element={<CompanyTimeRoute page={TimekeepingAssignments} capability="manage_client_administration" />} />

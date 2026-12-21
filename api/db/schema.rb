@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_21_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_21_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1597,11 +1597,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_120000) do
     t.string "reporting_group"
     t.string "sub_category"
     t.datetime "updated_at", null: false
+    t.string "copeland_category", limit: 40, default: "unclassified", null: false
+    t.boolean "written_authorization_required", default: false, null: false
+    t.string "dol_approval_reference", limit: 200
+    t.date "dol_approval_expires_on"
     t.index ["category"], name: "index_deduction_types_on_category"
     t.index ["company_id", "name"], name: "index_deduction_types_on_company_id_and_name", unique: true
     t.index ["company_id", "reporting_group"], name: "idx_deduction_types_company_reporting_group"
     t.index ["company_id", "sub_category"], name: "index_deduction_types_on_company_id_and_sub_category"
     t.index ["company_id"], name: "index_deduction_types_on_company_id"
+    t.check_constraint "copeland_category::text <> 'dol_approved_3_6'::text OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_dol_reference_check"
+    t.check_constraint "copeland_category::text = ANY (ARRAY['statutory'::character varying, 'permitted_3_5'::character varying, 'dol_approved_3_6'::character varying, 'restricted'::character varying, 'unclassified'::character varying]::text[])", name: "deduction_types_copeland_category_check"
+    t.check_constraint "dol_approval_expires_on IS NULL OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_expiry_check"
   end
 
   create_table "delivery_consents", force: :cascade do |t|
@@ -2135,6 +2142,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_120000) do
     t.boolean "is_percentage", default: false
     t.datetime "updated_at", null: false
     t.bigint "company_id", null: false
+    t.date "written_authorization_on_file_on"
     t.index ["company_id", "employee_id"], name: "index_employee_deductions_on_company_id_and_employee_id"
     t.index ["deduction_type_id"], name: "index_employee_deductions_on_deduction_type_id"
     t.index ["employee_id", "deduction_type_id"], name: "idx_employee_deductions_unique", unique: true
