@@ -34,6 +34,8 @@ export interface WhosWorkingShiftRow {
   on_break_since: string | null;
   break_elapsed_seconds: number | null;
   break_type: string | null;
+  /** The company's name for the break, when it has one (W-B1). */
+  break_type_label?: string | null;
   work_category_id: string | null;
   work_category_name: string | null;
   site_name: string | null;
@@ -136,14 +138,20 @@ export function formatProjectedOvertimeHours(hours: number): string {
   return `${normalized}h`;
 }
 
-export function formatBreakLabel(breakType: string | null): string {
+/**
+ * A break's name on Today: the company's configured name when there is one, else the built-in word
+ * the worker's Phone and Kiosk use (WG-Fix-2).
+ */
+export function formatBreakLabel(breakType: string | null, configuredName?: string | null): string {
+  const configured = configuredName?.trim();
+  if (configured) return configured;
   switch (breakType) {
     case 'unpaid_meal':
-      return 'Meal break';
+      return 'Lunch';
     case 'on_duty_meal':
       return 'On-duty meal';
     case 'paid_rest':
-      return 'Rest break';
+      return 'Short break';
     default:
       return 'Break';
   }

@@ -8,6 +8,8 @@ import { BulkReviewDialog, ReviewBatchesPanel, SingleUndoNotice } from '@/compon
 import { ShiftChangeRequestsPanel } from '@/components/timekeeping/ShiftChangeRequestsPanel';
 import { WhosInNowSection, WhosInNowStrip } from '@/components/timekeeping/WhosInNow';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
+import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { useCompany } from '@/contexts/CompanyContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -58,7 +60,7 @@ import {
   canOneClickApprove,
   decisionReasonRequired,
   endsAtWorkerEnteredStop,
-  exceptionTypeLabel,
+  shiftExceptionBadgeLabels,
   findPendingSplitPairedShiftId,
   formatBreakMinutesInput,
   formatGuamClockTime,
@@ -285,6 +287,13 @@ function TimekeepingShiftReviewContent({
   const [approvingShiftIds, setApprovingShiftIds] = useState<Set<string>>(() => new Set());
   const [switchedOff, setSwitchedOff] = useState(false);
   const [unauthorizedMessage, setUnauthorizedMessage] = useState('');
+  const [unauthorizedCode, setUnauthorizedCode] = useState<string | null>(null);
+  // The Time lock card said this person can't lock time after all (the server decides).
+  const [timeLockUnavailable, setTimeLockUnavailable] = useState(false);
+  const markTimeLockUnavailable = useCallback(() => setTimeLockUnavailable(true), []);
+  const { activeCompany } = useCompany();
+  // Organization admins may always lock time (Timekeeping::LockAuthority); others need a grant (can_lock_time).
+  const lockTimeByRole = useOptionalSelectedCompanyCapability('manage_time_tracking_lock');
   const [error, setError] = useState('');
   const [conflictMessage, setConflictMessage] = useState('');
   const [feedback, setFeedback, feedbackAttempt] = useFeedbackState('');
@@ -501,6 +510,7 @@ function TimekeepingShiftReviewContent({
       setError('');
       setSwitchedOff(false);
       setUnauthorizedMessage('');
+      setUnauthorizedCode(null);
     }
     try {
       const data = await reviewsApi.getWorkspace({
@@ -618,6 +628,7 @@ function TimekeepingShiftReviewContent({
         setSwitchedOff(true);
       } else if (err instanceof ApiError && err.status === 403) {
         setUnauthorizedMessage(err.message || 'You are not assigned to a review group for this company.');
+        setUnauthorizedCode(reviewErrorCode(err));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to load shifts.');
       }
@@ -1137,7 +1148,9 @@ function TimekeepingShiftReviewContent({
             : `Denied ${name}'s shift.`;
       if (offerSingleUndo(res.review_batch, res.shift)) setFeedback('');
       else showSavedFeedback(msg);
-      drawerReturnFocusRef.current = headingRef.current;
+      // Focus goes back to the shift that was opened, where the reviewer is in the queue, so the page
+      // doesn't jump to the top (WG-Fix-2). The toast still announces the save.
+      drawerReturnFocusRef.current = null;
       closeDrawer(true);
       await loadWorkspaceRef.current({ preserveSelection: false });
     } catch (err) {
@@ -1488,10 +1501,37 @@ function TimekeepingShiftReviewContent({
   }
 
   if (activeTab === 'review' && unauthorizedMessage) {
+    // Someone who may lock this client's time but isn't in any of its review groups (an organization
+    // admin, say) still gets the Time lock card here. Its shifts stay hidden: the server refused them.
+    const companyMatches = activeCompanyId !== null && activeCompany?.id === activeCompanyId;
+    const showTimeLock = audience === 'staff'
+      && canAttest
+      && unauthorizedCode === 'reviewer_scope_required'
+      && companyMatches
+      && (lockTimeByRole || activeCompany?.can_lock_time === true)
+      && !timeLockUnavailable;
     return (
       <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
         <h1 className="text-2xl font-semibold text-neutral-900">Review shifts</h1>
-        <Alert tone="error">{unauthorizedMessage}</Alert>
+        {showTimeLock ? (
+          <>
+            <Alert tone="info">
+              You aren’t in a review group for this client, so its shifts don’t show here. You can still lock its time below.
+            </Alert>
+            <TimeLockPanel
+              key={`time-lock-${activeCompanyId}`}
+              audience="staff"
+              cutoffApi={cutoffApi}
+              showLocks
+              refreshToken={panelRefreshToken}
+              onLocksChanged={refreshPanels}
+              onDialogOpenChange={setPeriodLockDialogOpen}
+              onLocksUnavailable={markTimeLockUnavailable}
+            />
+          </>
+        ) : (
+          <Alert tone="error">{unauthorizedMessage}</Alert>
+        )}
       </div>
     );
   }
@@ -2047,9 +2087,7 @@ function TimekeepingShiftReviewContent({
                     drawerActionLabel === 'Details'
                       ? `Details for ${name}'s shift`
                       : `${drawerActionLabel} ${name}'s shift`;
-                  const exceptionLabels = Array.from(
-                    new Set(shift.exceptions.map((exc) => exceptionTypeLabel(exc.exception_type))),
-                  );
+                  const exceptionLabels = shiftExceptionBadgeLabels(shift);
                   const policyReasons = policyAttentionReasons(shift);
 
                   // A per-worker color (status is on the card's badges); a ring marks shifts that need attention.
@@ -2272,6 +2310,12 @@ function TimekeepingShiftReviewContent({
         open={drawerOpen}
         onClose={closeDrawer}
         returnFocusRef={drawerReturnFocusRef}
+        onAfterClose={() => {
+          // The shift left the list (approved under a Waiting filter): focus the heading without scrolling.
+          if (!document.activeElement || document.activeElement === document.body) {
+            headingRef.current?.focus({ preventScroll: true });
+          }
+        }}
         audience={audience}
         canAttest={canAttest}
         shift={selectedShift}
