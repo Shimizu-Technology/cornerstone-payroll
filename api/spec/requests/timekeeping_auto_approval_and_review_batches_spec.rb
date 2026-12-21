@@ -1000,6 +1000,34 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response.parsed_body["code"]).to eq("batch_not_found")
     end
 
+    it "gives a reviewer outside a converted batch's groups the same answer as for a missing batch" do
+      setup_team!
+      converted = TenantScope.with_company(company.id) do
+        TimekeepingReviewBatch.create!(
+          company_id: company.id, module_switch: CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::ShiftReview::SWITCH_KEY),
+          actor_user_id: org_admin.id, actor_role: TimekeepingReviewBatch::CONVERTED_ACTOR_ROLE, review_status: "approved",
+          reason: "Converted from AIRE review batch 2", action_key: "converted-batch-2", request_fingerprint: "d" * 64,
+          status: "active", requested_count: 1, saved_count: 1, refused_count: 0, results_snapshot: [], finalized_at: Time.current,
+          review_group_ids: [ @front.id ]
+        )
+      end
+      answer = lambda do |user, batch_id, key|
+        post "/api/v1/supervisor/timekeeping_reviews/batches/#{batch_id}/undo",
+          params: { action_key: key, reason: "Try to undo it" }.to_json, headers: staff_headers(user)
+        [ response.status, response.parsed_body["code"], response.parsed_body["error"] ]
+      end
+
+      # Back group only: the converted batch covers Front.
+      outside = answer.call(supervisor_back, converted.id, "outside-converted")
+      missing = answer.call(supervisor_back, converted.id + 1000, "outside-missing")
+      expect(outside).to eq(missing)
+      expect(outside.second).to eq("batch_not_found")
+
+      # In the batch's group: told plainly that it can't be undone.
+      expect(answer.call(supervisor_front, converted.id, "inside-converted").second).to eq("batch_not_reversible")
+      expect(TenantScope.with_company(company.id) { converted.reload.status }).to eq("active")
+    end
+
     it "refuses to undo a bulk approval batch more than 15 minutes after it was saved" do
       setup_team!
       s1 = create_shift!(ana, 3, 9, 13)

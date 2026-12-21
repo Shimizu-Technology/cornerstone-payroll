@@ -152,7 +152,15 @@ module Timekeeping
             @blockers << "seal_order_mismatch"
           end
         end
-        @proof.merge!(payable_revision_sha256: current.payable_revision_digest, source_sha256: current.source_digest)
+        # The verified seal's own reading (its version and stored exclusion),
+        # so the proof doesn't change when converted history is added later.
+        proven = commit || @staff
+        source = if proven
+          current.as_of(proven.evidence["version"], exclude_converted_history: PayrollSourceFreshness.stored_exclusion(proven))
+        else
+          current
+        end
+        @proof.merge!(payable_revision_sha256: current.payable_revision_digest, source_sha256: source.source_digest)
       end
 
       def seals_required?

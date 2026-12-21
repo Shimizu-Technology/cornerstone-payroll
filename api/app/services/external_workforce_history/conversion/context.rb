@@ -181,7 +181,9 @@ module ExternalWorkforceHistory
         employee_ids = Employee.where(company_id: company.id, id: employee_ids).order(:id).pluck(:id)
         return [] if employee_ids.empty?
 
-        insert_clock_subjects!(employee_ids)
+        existing = TimekeepingClockSubject.where(company_id: company.id, employee_id: employee_ids).pluck(:employee_id)
+        missing = employee_ids - existing
+        insert_clock_subjects!(missing) if missing.any?
         TimekeepingClockSubject.where(company_id: company.id, employee_id: employee_ids).order(:id).lock("FOR UPDATE").to_a
       end
 

@@ -61,7 +61,64 @@ RSpec.describe PayrollSourceFreshness::ConvertedHistory do
       create(:daily_time_record, employee: employee, company: company, work_date: work_date,
         source: DailyTimeRecord::NATIVE_CLOCK_SOURCE, ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY,
         actual_worked_hours: hours, scheduled_hours: 0, projection_fingerprint: SecureRandom.hex(32),
-        projection_evidence: { "contributing_shifts" => shift_ids.map { |id| { "shift_id" => id } } })
+        projection_evidence: { "contributing_shifts" => shift_ids.map { |id| { "shift_id" => id } },
+          "worked_seconds" => (hours * 3600).to_i })
+    end
+  end
+
+  def review_group
+    @review_group ||= in_company do
+      TimekeepingReviewGroup.find_by(company_id: company.id, name: "Converted checks") ||
+        TimekeepingReviewGroup.create!(company: company, name: "Converted checks", status: "active", created_by_user: admin)
+    end
+  end
+
+  # Adds one row of the given evidence kind to the shift, as a manager's
+  # later edit would (design 2.5: any of them makes the shift count as time).
+  def add_evidence!(kind, shift)
+    in_company do
+      shift.reload
+      date = shift.clock_in_work_date
+      week = date - date.wday.days
+      tag = "#{kind}-#{shift.id}-#{SecureRandom.hex(3)}"
+      case kind
+      when :break
+        TimekeepingBreak.create!(company: company, clock_subject: shift.clock_subject, employee_id: employee.id, shift: shift,
+          module_switch_id: shift.module_switch_id, actor_user: admin, capture_channel: "manual_recovery",
+          break_type: "paid_rest", status: "completed", paid: true, qualifying_unpaid_meal: false, fully_relieved: true,
+          started_at: shift.clocked_in_at + 2.hours, ended_at: shift.clocked_in_at + 2.hours + 10.minutes,
+          start_work_date: date, end_work_date: date, workweek_started_on: week, timezone: "Pacific/Guam",
+          start_action_key: "#{tag}-s", end_action_key: "#{tag}-e", minimum_unpaid_meal_seconds: 1800, duration_seconds: 600)
+      when :review
+        number = TimekeepingShiftReviewDecision.where(shift_id: shift.id).maximum(:decision_number).to_i + 1
+        TimekeepingShiftReviewDecision.create!(company: company, clock_subject: shift.clock_subject, employee_id: employee.id,
+          shift: shift, module_switch_id: shift.module_switch_id, review_group: review_group, actor_user: admin,
+          decision_number: number, target_source_revision: 0, review_status: "approved",
+          overtime_authorization_status: "not_applicable", compensable_worked_seconds: shift.worked_seconds,
+          reason: "Checked against the schedule", action_key: tag, request_fingerprint: Digest::SHA256.hexdigest(tag),
+          decided_at: Time.current)
+      when :category_switch
+        category = TimekeepingWorkCategory.find_by(company_id: company.id, name: "Prep") ||
+          TimekeepingWorkCategory.create!(company: company, name: "Prep", status: "active", created_by_user: admin)
+        # The insert trigger only accepts a switch on a shift that is still
+        # open; this one is closed history, so the trigger is bypassed for
+        # this one row (the evidence reads it the same way).
+        connection = ActiveRecord::Base.connection
+        connection.execute("SET LOCAL session_replication_role = replica")
+        TimekeepingWorkCategorySwitch.create!(company: company, clock_subject: shift.clock_subject, shift: shift,
+          employee: employee, sequence_number: 1, to_work_category: category, to_work_category_name: "Prep",
+          switched_at: shift.clocked_in_at + 1.hour, work_date: date, timezone: "Pacific/Guam",
+          capture_channel: "manual_recovery", actor_user: admin, client_action_key: tag,
+          request_fingerprint: Digest::SHA256.hexdigest(tag), reason: "Moved to prep", created_at: Time.current)
+        connection.execute("SET LOCAL session_replication_role = origin")
+      when :exception
+        TimekeepingShiftException.create!(company: company, clock_subject: shift.clock_subject, employee: employee,
+          shift: shift, module_switch_id: shift.module_switch_id, actor_user: admin, exception_type: "meal_waiver",
+          authority_kind: "worker_report", capture_channel: "manual_recovery", work_date: date,
+          workweek_started_on: week, timezone: "Pacific/Guam", worker_consented: true, employer_consented: false,
+          reason: "Worker waived the meal", evidence_summary: "Told the manager", client_action_key: tag,
+          recorded_at: Time.current)
+      end
     end
   end
 
@@ -114,6 +171,20 @@ RSpec.describe PayrollSourceFreshness::ConvertedHistory do
       expect(unedited?(shift)).to be(true)
     end
 
+    %i[break review category_switch exception].each do |kind|
+      it "counts the shift as time again once a #{kind.to_s.tr('_', ' ')} is added, and the hold returns" do
+        _snapshot, shift = convert!
+        period = unsealed_committed_run!
+        expect(unedited?(shift)).to be(true)
+        expect(hold_code(period)).to be_nil
+
+        add_evidence!(kind, shift)
+
+        expect(unedited?(shift)).to be(false)
+        expect(hold_code(period)).to eq("payroll_source_unconfirmed")
+      end
+    end
+
     it "keeps the old recipe for an old version when the evidence grows a new kind" do
       _snapshot, shift = convert!
       stub_const("#{described_class}::FINGERPRINT_KINDS", described_class::FINGERPRINT_KINDS.merge(2 => %w[shift]))
@@ -148,13 +219,8 @@ RSpec.describe PayrollSourceFreshness::ConvertedHistory do
       worker_row["approval_group"] = "Front desk"
       snapshot, shift = convert!([ entry ], extra: records)
       before = shift_item(snapshot).facts[described_class::FINGERPRINT_KEY]
-      in_company do
-        TimekeepingBreak.create!(company: company, shift: shift, clock_subject: shift.clock_subject, module_switch: shift.module_switch,
-          break_type: "rest", status: "completed", started_at: shift.clocked_in_at + 2.hours, ended_at: shift.clocked_in_at + 2.hours + 10.minutes,
-          duration_seconds: 600, paid: true, qualifying_unpaid_meal: false, fully_relieved: true)
-      rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid
-        correct!(shift, 7)
-      end
+      add_evidence!(:break, shift)
+      expect(in_company { TimekeepingBreak.where(shift_id: shift.id).count }).to eq(1)
       expect(unedited?(shift)).to be(false)
 
       allow(TimekeepingReviewBatch).to receive(:create!).and_call_original
@@ -181,6 +247,16 @@ RSpec.describe PayrollSourceFreshness::ConvertedHistory do
       first_write = order.index { |event| event.first == :process }
       expect(first_lock).not_to be_nil
       expect(first_lock).to be < first_write
+    end
+
+    it "inserts only the clock subjects that are missing, and none when all exist" do
+      snapshot, shift = convert!
+      ctx = ExternalWorkforceHistory::Conversion::Context.new(company: company, actor: admin, activation: activation, run: nil,
+        snapshot: snapshot)
+      worker = in_company { ExternalWorkforceSnapshotRecord.find_by!(snapshot_id: snapshot.id, record_type: "worker") }
+      expect(TimekeepingClockSubject).not_to receive(:insert_all)
+      locked = in_company { TimekeepingClockSubject.transaction { ctx.lock_batch_subjects!([ worker ]) } }
+      expect(locked.map(&:id)).to eq([ shift.clock_subject_id ])
     end
 
     it "finds a clock subject another writer created between its read and its insert" do
@@ -224,6 +300,32 @@ RSpec.describe PayrollSourceFreshness::ConvertedHistory do
       expect(described_class.converted_daily_record?(DailyTimeRecord.new(projection_evidence: { "cleared_shift_ids" => [ 1 ] }), Set[1])).to be(false)
       expect(described_class.converted_daily_record?(DailyTimeRecord.new(projection_evidence: { "contributing_shifts" => [ { "shift_id" => 1 } ] }), Set[1])).to be(true)
     end
+
+    it "counts a worksheet day as time when any contributing entry is malformed" do
+      [
+        [ { "shift_id" => 1 }, { "shift_id" => "bad" } ],
+        [ { "shift_id" => 1 }, "1" ],
+        [ { "shift_id" => 1 }, nil ],
+        [ { "shift_id" => 1 }, {} ],
+        { "shift_id" => 1 }
+      ].each do |traces|
+        record = DailyTimeRecord.new(projection_evidence: { "contributing_shifts" => traces })
+        expect(described_class.converted_daily_record?(record, Set[1])).to be(false), traces.inspect
+      end
+    end
+
+    %w[in_progress failed].each do |status|
+      it "never holds for converted history from a conversion run that is #{status.tr('_', ' ')}" do
+        snapshot, shift = convert!
+        in_company { ExternalWorkforceConversionRun.where(company_id: company.id, snapshot_id: snapshot.id).update_all(status: status, failure_code: (status == "failed" ? "spec_failure" : nil)) }
+        period = unsealed_committed_run!
+
+        expect(unedited?(shift)).to be(true)
+        expect(hold_code(period)).to be_nil
+        correct!(shift, 7)
+        expect(hold_code(period)).to eq("payroll_source_unconfirmed")
+      end
+    end
   end
 
   describe "version 4 seals (2.5 item 4)" do
@@ -239,6 +341,36 @@ RSpec.describe PayrollSourceFreshness::ConvertedHistory do
 
     def seals(period)
       in_company { PayrollSourceSeal.where(pay_period_id: period.id).order(:id).to_a }
+    end
+
+    # Rewrites the run's seals as a version 3 seal recorded before PR 5 would
+    # have (append-only, so the trigger is bypassed for this transaction only).
+    def downgrade_to_version_3!(period)
+      connection = ActiveRecord::Base.connection
+      rows = seals(period)
+      TenantScope.as_system(reason: "spec: a seal recorded before evidence version 4") do
+        rows.each do |seal|
+          evidence = seal.evidence.except("version_3_source_digest", "exclude_converted_history").merge("version" => 3)
+          connection.execute("SET LOCAL session_replication_role = replica")
+          connection.execute(<<~SQL.squish)
+            UPDATE payroll_source_seals SET evidence = #{connection.quote(evidence.to_json)}::jsonb,
+              source_digest = #{connection.quote(seal.evidence.fetch('version_3_source_digest'))} WHERE id = #{Integer(seal.id)}
+          SQL
+          connection.execute("SET LOCAL session_replication_role = origin")
+        end
+      end
+    end
+
+    def last_legacy_seal_blockers(period, seal)
+      verifier = Timekeeping::Cutover::LastLegacyCloseVerifier.allocate
+      verifier.instance_variable_set(:@period, period)
+      verifier.instance_variable_set(:@blockers, [])
+      verifier.instance_variable_set(:@proof, {})
+      in_company do
+        current = PayrollSourceFreshness.new(period.reload).evidence
+        verifier.send(:verify_seal, seal, current, seal.sealed_by_id, seal.sealed_at)
+      end
+      verifier.instance_variable_get(:@blockers)
     end
 
     it "records the exclusion once, inherits it at commit, and stays fresh after the run's dates are converted" do
@@ -271,6 +403,87 @@ RSpec.describe PayrollSourceFreshness::ConvertedHistory do
       correct!(shift, 7)
       status = in_company { PayrollSourceFreshness.new(period.reload).status_payload }
       expect(status).to include("state" => "stale", "code" => "payroll_source_changed")
+    end
+
+    it "stays fresh when converted overtime in the last workweek is projected, with native time after the period end (2.8)" do
+      employee
+      in_company do
+        create(:employee_work_profile, employee: employee, company: company, confirmed_by: admin,
+          mixed_rate_pay_basis: "weighted_average_778_115")
+        create(:employee_wage_rate, employee: employee, label: "Desk", rate: 20, is_primary: true)
+        create(:employee_wage_rate, employee: employee, label: "Night", rate: 30)
+      end
+      period = sealed_legacy_run!
+      commit = seals(period).last
+      expect(commit.material_ended_on).to eq(PayrollSourceFreshnessFixture::PERIOD_END)
+
+      # 14 hours on each of Sunday Nov 15 to Tuesday Nov 17 (the period end): 42
+      # hours in the last workweek, so overtime by the period end at two rates.
+      entries = [ 15, 16, 17 ].each_with_index.map do |day, index|
+        aire_entry(610 + index, user_id: 11, work_date: "2026-11-#{day}", hours: "14.00", break_minutes: 0,
+          clock_in_at: "2026-11-#{day - 1}T22:00:00.000Z", clock_out_at: "2026-11-#{day}T12:00:00.000Z")
+      end
+      convert!(entries)
+      converted = in_company { TimekeepingShift.where(company_id: company.id).order(:id).last(3) }
+      expect(converted.map(&:clock_in_work_date)).to eq([ 15, 16, 17 ].map { |day| Date.new(2026, 11, day) })
+      expect(unedited?(converted.first)).to be(true)
+      converted.each { |shift| native_day!([ shift.id ], hours: 14, work_date: shift.clock_in_work_date) }
+      # Thursday Nov 19: native time after the period end, inside its last workweek.
+      native_shift!(company: company, subject: converted.first.clock_subject, activation: activation, work_date: Date.new(2026, 11, 19))
+
+      span_end = Date.new(2026, 11, 21)
+      in_company do
+        service = PayrollSourceFreshness.new(period.reload)
+        # Counting the converted days, the worker's later days would matter.
+        expect(service.send(:trailing_material_employee_ids, [ employee.id ], span_end)).to include(employee.id)
+        expect(service.status_payload).to include("state" => "fresh")
+        expect(PayrollSourceFreshness.release_blocker(period)).to be_nil
+      end
+
+      # The same run reads as changed if the converted days are not left out
+      # of that decision.
+      allow_any_instance_of(PayrollSourceFreshness).to receive(:converted_trailing_record_ids).and_return(Set.new)
+      expect(in_company { PayrollSourceFreshness.new(period.reload).status_payload }).to include("state" => "stale")
+    end
+
+    it "keeps verifying a version 3 seal until its dates are converted, as documented" do
+      period = sealed_legacy_run!
+      downgrade_to_version_3!(period)
+      commit = seals(period).last
+      expect(commit.evidence["version"]).to eq(3)
+      expect(PayrollSourceFreshness.stored_exclusion(commit)).to be(false)
+
+      in_company { expect { PayrollSourceFreshness.new(period.reload).verify_for_release! }.not_to raise_error }
+      expect(last_legacy_seal_blockers(period, commit)).to be_empty
+
+      convert!
+      in_company do
+        expect { PayrollSourceFreshness.new(period.reload).verify_for_release! }
+          .to raise_error(PayrollSourceFreshness::StaleError) { |error| expect(error.code).to eq("payroll_source_changed") }
+      end
+      expect(last_legacy_seal_blockers(period, commit)).to eq([ "stale_source_seal" ])
+    end
+
+    it "LastLegacyCloseVerifier proves the sealed reading, which converting the run's dates doesn't change" do
+      period = sealed_legacy_run!
+      commit = seals(period).last
+      proof = lambda do
+        verifier = Timekeeping::Cutover::LastLegacyCloseVerifier.allocate
+        verifier.instance_variable_set(:@period, period.reload)
+        verifier.instance_variable_set(:@company_id, company.id)
+        verifier.instance_variable_set(:@period_id, period.id)
+        verifier.instance_variable_set(:@blockers, [])
+        verifier.instance_variable_set(:@proof, {})
+        in_company { verifier.send(:verify_approvals) }
+        [ verifier.instance_variable_get(:@proof)[:source_sha256], verifier.instance_variable_get(:@blockers) ]
+      end
+
+      before, = proof.call
+      expect(before).to eq(commit.source_digest)
+      convert!
+      after, blockers = proof.call
+      expect(after).to eq(before)
+      expect(blockers).not_to include("stale_source_seal", "converted_history_not_excluded")
     end
 
     it "uses the stored value, never the fence as it is now" do

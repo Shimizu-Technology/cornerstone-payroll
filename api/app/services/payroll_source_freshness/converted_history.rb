@@ -93,10 +93,15 @@ class PayrollSourceFreshness
 
     # A worksheet day is converted history only when it lists contributing
     # shifts and every one of them is unedited converted. A cleared day lists
-    # none, and "all of none" never counts as converted.
+    # none, and "all of none" never counts as converted. The raw list is read
+    # as stored, so an entry that isn't a hash with an integer shift ID makes
+    # the day count as time (fails closed).
     def converted_daily_record?(record, unedited_ids)
-      ids = contributing_shift_ids(record)
-      ids.any? && ids.all? { |id| unedited_ids.include?(id) }
+      raw = record.projection_evidence.to_h["contributing_shifts"]
+      raw.is_a?(Array) && raw.any? && raw.all? do |trace|
+        id = trace.is_a?(Hash) ? Integer(trace["shift_id"].to_s, 10, exception: false) : nil
+        !id.nil? && unedited_ids.include?(id)
+      end
     end
 
     # The given worksheet days that are converted history.
