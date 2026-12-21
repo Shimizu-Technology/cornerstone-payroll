@@ -9,7 +9,13 @@ module TimekeepingPeriodLockGuards
     timekeeping_shift_auto_closures
   ].freeze
 
-  def self.schema_sql
+  # with_actor_kinds also keeps the recorded locked_by_kind (who made the
+  # lock: the firm or the client's team) as an immutable fact. The current
+  # schema (DatabaseIntegrity) passes true; migrations from before that
+  # column existed use the default.
+  def self.schema_sql(with_actor_kinds: false)
+    new_kind = with_actor_kinds ? ", NEW.locked_by_kind" : ""
+    old_kind = with_actor_kinds ? ", OLD.locked_by_kind" : ""
     <<~SQL
       CREATE OR REPLACE FUNCTION protect_timekeeping_period_lock_lifecycle() RETURNS trigger
       LANGUAGE plpgsql AS $$
@@ -20,10 +26,10 @@ module TimekeepingPeriodLockGuards
         END IF;
 
         IF (NEW.id, NEW.company_id, NEW.starts_on, NEW.ends_on, NEW.lock_reason, NEW.locked_by_user_id,
-            NEW.locked_at, NEW.action_key, NEW.request_fingerprint, NEW.created_at)
+            NEW.locked_at, NEW.action_key, NEW.request_fingerprint, NEW.created_at#{new_kind})
            IS DISTINCT FROM
            (OLD.id, OLD.company_id, OLD.starts_on, OLD.ends_on, OLD.lock_reason, OLD.locked_by_user_id,
-            OLD.locked_at, OLD.action_key, OLD.request_fingerprint, OLD.created_at) THEN
+            OLD.locked_at, OLD.action_key, OLD.request_fingerprint, OLD.created_at#{old_kind}) THEN
           RAISE EXCEPTION 'Timekeeping period lock facts are immutable; unlock it and lock a new period instead'
             USING ERRCODE = 'check_violation';
         END IF;

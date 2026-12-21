@@ -360,6 +360,7 @@ code - api/app/services/time_tracking/financial_correction_service.rb
 code - api/app/services/time_tracking/paid_correction_target.rb
 code - api/app/services/time_tracking/payment_cancellation_bridge.rb
 code - api/app/services/time_tracking/source_earnings_conservation.rb
+code - api/app/services/timekeeping/actor_visibility.rb
 code - api/app/services/timekeeping/assignments.rb
 code - api/app/services/timekeeping/attendance.rb
 code - api/app/services/timekeeping/clock_rules.rb
