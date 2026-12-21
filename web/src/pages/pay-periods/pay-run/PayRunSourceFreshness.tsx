@@ -187,7 +187,11 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, canConfirmTim
       )}
       {freshness.applies && freshness.confirm_allowed && canConfirmTime && (
         <PayrollTimeConfirmDialog open={confirmOpen} payPeriodId={payPeriod.id} freshness={freshness} onOpenChange={setConfirmOpen}
-          onConflict={retry}
+          onConflict={(code) => {
+            // Someone else confirmed first: close, and the reload shows their record.
+            if (code === 'payroll_time_already_confirmed') setConfirmOpen(false);
+            retry();
+          }}
           onConfirmed={(next, owed) => {
             setConfirmOpen(false);
             changed(next);

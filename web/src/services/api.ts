@@ -129,6 +129,9 @@ const SOURCE_TIME_CODES = new Set([
   // Apply Payroll time (p2.11) refusals carry their own next step.
   'stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed',
   'payroll_time_stale', 'payroll_time_not_authorized',
+  // W-F payment hold and time confirmation: each message says what to do next.
+  'payroll_source_unconfirmed', 'payroll_source_missing_seal', 'payroll_source_changed_again',
+  'payroll_time_already_confirmed', 'idempotency_key_reused',
 ]);
 const NON_STALE_REVIEW_CONFLICT_CODES = new Set([
   'overlapping_shift', 'period_locked', 'shift_not_completed', 'self_review_forbidden',

@@ -17,13 +17,17 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   onConfirmed: (next: PayrollSourceFreshness, owed: boolean) => void;
   // The time on the run changed or someone else confirmed first: reload it.
-  onConflict: () => void;
+  // Gets the server's code, so already-confirmed can close the dialog.
+  onConflict: (code: string) => void;
 };
 
 const REASON_MIN = 10;
 const REASON_MAX = 1000;
 // Server answers that mean the list on screen is out of date.
 const RELOAD_CODES: ReadonlySet<string> = new Set(['payroll_source_changed_again', 'payroll_time_already_confirmed', 'idempotency_key_reused']);
+// Answers that mean the key can't be sent again.
+const NEW_KEY_CODES: ReadonlySet<string> = new Set(['idempotency_key_reused', 'invalid_idempotency_key']);
+export const TIME_CHANGED_NOTICE = 'Time changed. Review the updated hours and answer again.';
 
 function newKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return `confirm-time-${crypto.randomUUID()}`;
@@ -66,10 +70,13 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ decisions?: string; reason?: string }>({});
   const submitting = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const digestRef = useRef(freshness.expected_source_digest);
   // One key per exact request, so a retry after a dropped connection replays
   // it, and a changed answer is a new request.
   const keyRef = useRef<{ signature: string; key: string } | null>(null);
 
+  // Opening starts fresh.
   useEffect(() => {
     if (!open) return;
     setDecisions({});
@@ -77,7 +84,21 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
     setError('');
     setFieldErrors({});
     keyRef.current = null;
-  }, [open, freshness.expected_source_digest]);
+  }, [open]);
+
+  // The hours changed while the dialog is open (usually a reload after a
+  // 409): the answers were for the old hours, so ask again. The reason and
+  // the server's explanation stay.
+  const digest = freshness.expected_source_digest;
+  useEffect(() => {
+    const previous = digestRef.current;
+    digestRef.current = digest;
+    if (!open || previous === undefined || previous === digest) return;
+    setDecisions({});
+    setFieldErrors({});
+    keyRef.current = null;
+    setError((current) => current || TIME_CHANGED_NOTICE);
+  }, [open, digest]);
 
   const owed = workers.some((worker) => decisions[worker.employee_id] === 'still_owed');
   const close = (next: boolean) => { if (!saving) onOpenChange(next); };
@@ -91,7 +112,15 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
     const text = reason.trim();
     if (text.length < REASON_MIN) errors.reason = `Explain your answer in at least ${REASON_MIN} characters.`;
     setFieldErrors(errors);
-    if (errors.decisions || errors.reason) return;
+    if (errors.decisions || errors.reason) {
+      // Take the person to the first thing to fix.
+      const firstUndecided = workers.find((worker) => !decisions[worker.employee_id]);
+      const target = errors.decisions && firstUndecided
+        ? formRef.current?.querySelector<HTMLInputElement>(`input[name="${reasonId}-worker-${firstUndecided.employee_id}"]`)
+        : formRef.current?.ownerDocument.getElementById(reasonId);
+      target?.focus();
+      return;
+    }
 
     const body = {
       expected_source_digest: freshness.expected_source_digest,
@@ -110,11 +139,12 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
     } catch (err) {
       const code = apiErrorCode(err);
       if ((err as { status?: unknown } | null)?.status === 404) {
-        setError('Confirming time isn’t available for this payroll right now. Reload the page. Nothing was saved.');
+        setError("Confirming time isn't available for this payroll right now. Reload the page. Nothing was saved.");
       } else {
         setError(err instanceof Error && err.message ? err.message : 'Could not confirm the time. Your answers are still here. Try again.');
       }
-      if (code && RELOAD_CODES.has(code)) onConflict();
+      if (code && NEW_KEY_CODES.has(code)) keyRef.current = null;
+      if (code && RELOAD_CODES.has(code)) onConflict(code);
     } finally {
       submitting.current = false;
       setSaving(false);
@@ -124,7 +154,7 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
   return (
     <Dialog open={open} onOpenChange={close} dismissOnEscape={!saving}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
-        <form onSubmit={(event) => void submit(event)} noValidate className="min-w-0 space-y-4">
+        <form ref={formRef} onSubmit={(event) => void submit(event)} noValidate className="min-w-0 space-y-4">
           <DialogHeader>
             <DialogTitle>{CONFIRM_TITLE}</DialogTitle>
             <DialogDescription>
@@ -168,16 +198,16 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
                 );
               })}
             </ul>
-            {fieldErrors.decisions && <p id={`${reasonId}-decisions-error`} className="text-sm text-danger-600">{fieldErrors.decisions}</p>}
+            {fieldErrors.decisions && <p role="alert" id={`${reasonId}-decisions-error`} className="text-sm text-danger-600">{fieldErrors.decisions}</p>}
           </fieldset>
 
           <div className="space-y-1.5">
             <Label htmlFor={reasonId}>Why you're sure</Label>
-            <Textarea id={reasonId} value={reason} onChange={(event) => setReason(event.target.value)} maxLength={REASON_MAX} rows={3} required disabled={saving}
+            <Textarea id={reasonId} value={reason} onChange={(event) => { setReason(event.target.value); setFieldErrors((current) => ({ ...current, reason: undefined })); }} maxLength={REASON_MAX} rows={3} required disabled={saving}
               placeholder="For example: checked the paper timesheets entered for this payroll."
               aria-invalid={fieldErrors.reason ? 'true' : 'false'} aria-describedby={fieldErrors.reason ? reasonErrorId : `${reasonId}-hint`} />
             {fieldErrors.reason
-              ? <p id={reasonErrorId} className="text-sm text-danger-600">{fieldErrors.reason}</p>
+              ? <p role="alert" id={reasonErrorId} className="text-sm text-danger-600">{fieldErrors.reason}</p>
               : <p id={`${reasonId}-hint`} className="text-sm text-neutral-600">{REASON_MIN} to {REASON_MAX.toLocaleString('en-US')} characters. It's saved with your name.</p>}
           </div>
 
