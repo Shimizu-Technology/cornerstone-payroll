@@ -137,7 +137,7 @@ test('starts a worker with only logged time on their primary site', async ({ pag
 test('badges, breaks and staff changes read in plain words', async ({ page }) => {
   await openClock(page);
   const rows = page.getByRole('list', { name: 'Recent shifts' }).locator(':scope > li');
-  await expect(rows.nth(0)).toContainText('Saved');
+  await expect(rows.nth(0)).toContainText('Waiting for approval');
   await expect(rows.nth(1)).toContainText('Waiting for approval');
   await expect(rows.nth(1)).not.toContainText('Saved');
   await expect(rows.nth(2)).toContainText('Approved');

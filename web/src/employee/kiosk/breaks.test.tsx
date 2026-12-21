@@ -298,6 +298,15 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     expect(screen.getByText('Lunch: 29 min · paid (under 30 minutes)')).toBeTruthy();
   });
 
+  it('names a company lunch in the duration above the question', async () => {
+    await boot();
+    const worker = onBreak('unpaid_meal', '2026-12-07T08:31:00+10:00');
+    await signIn(session({ ...worker, active_break: { ...worker.active_break!, break_type_label: 'Midday pause' } }));
+    expect(screen.getByText('On break · Midday pause')).toBeTruthy();
+    await tap('Back to work, End my break');
+    expect(screen.getByText('Midday pause · 29 min')).toBeTruthy();
+  });
+
   it('a meal of 29:00 or more asks: the not-ended line first, the eyebrow, the question as the headline, the rule right under it', async () => {
     await boot();
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:31:00+10:00')));
@@ -307,7 +316,7 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     const lines = [...info.children].map((el) => el.textContent);
     expect(lines).toEqual([
       'Your break has NOT ended yet. Answer to end it.',
-      'Meal break · 29 min',
+      'Lunch · 29 min',
       'Were you completely off duty for your entire meal break?',
       'If you worked or had to stay responsible for any duties, your break is paid.',
       'Work means any task, even a short one.',
@@ -334,10 +343,10 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     await tap('Back to work, End my break');
     const eyebrow = document.querySelector('[data-kiosk-eyebrow="length"]') as HTMLElement;
     const before = eyebrow.textContent;
-    expect(before).toMatch(/^Meal break · \d+ min$/);
+    expect(before).toMatch(/^Lunch · \d+ min$/);
     const minutes = Number(before?.match(/(\d+) min/)?.[1]);
     await flush(60_000);
-    expect(eyebrow.textContent).toBe(`Meal break · ${minutes + 1} min`);
+    expect(eyebrow.textContent).toBe(`Lunch · ${minutes + 1} min`);
     expect(eyebrow.hasAttribute('role')).toBe(false);
     expect(eyebrow.hasAttribute('aria-live')).toBe(false);
   });
@@ -346,7 +355,7 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     await boot();
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T07:45:00+10:00')));
     await tap('Back to work, End my break');
-    expect(screen.getByText('Meal break · 1 h 15 min')).toBeTruthy();
+    expect(screen.getByText('Lunch · 1 h 15 min')).toBeTruthy();
   });
 
   it('"Yes, completely off duty" sends fully_relieved: true immediately; success states the server\'s unpaid result', async () => {
@@ -425,7 +434,7 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     expect(screenName()).toBe('mealQuestion');
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toBe('Your break reached the meal break minimum, so we need to ask.');
-    expect(screen.queryByText(/^Meal break · /)).toBeNull();
+    expect(screen.queryByText(/^Lunch · /)).toBeNull();
     expect(screen.queryByText('raw')).toBeNull();
     expect(screen.getByText('Your break has NOT ended yet. Answer to end it.')).toBeTruthy();
     await tap('Yes, completely off duty');

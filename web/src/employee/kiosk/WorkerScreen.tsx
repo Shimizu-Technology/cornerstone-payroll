@@ -1,11 +1,12 @@
 import type { ReactElement, ReactNode } from 'react';
+import { waitingForApprovalText } from '../cutoffNoticeText';
 import type { KioskBreakOption, KioskBreakType, KioskWorker, KioskWorkCategoryOption } from '../kiosk-api';
 import { useMediaQuery } from '../useMediaQuery';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, ExitButton, NoticePanel } from './parts';
 import type { WorkerState } from './state';
-import { breakOptionSub, breakOptionTitle, builtInBreakOptions, endedUnpaidBreakSeconds, sinceLine, tilesPerPage, useHeadingFocus, useStopEarlierOffered, workerHoursTotals } from './view';
+import { breakName, breakOptionSub, breakOptionTitle, builtInBreakOptions, endedUnpaidBreakSeconds, sinceLine, tilesPerPage, useHeadingFocus, useStopEarlierOffered, workerHoursTotals } from './view';
 
 /** Up to this many breaks sit on the worker screen itself; more open the "which break" screen (4.8). */
 export const INLINE_BREAK_LIMIT = 3;
@@ -48,8 +49,12 @@ export function StatusBlock({ worker, serverNow, timeZone, aside }: { worker: Ki
       </>
     );
   }
-  const type = worker.active_break?.break_type;
-  const label = type === 'paid_rest' ? t('status.rest') : type === 'on_duty_meal' ? t('status.onDutyMeal') : t('status.meal');
+  const activeBreak = worker.active_break;
+  const type = activeBreak?.break_type ?? 'unpaid_meal';
+  const name = activeBreak && breakName(activeBreak);
+  const label = name && name !== t(`type.${type}`)
+    ? t('status.customBreak', { name })
+    : type === 'paid_rest' ? t('status.rest') : type === 'on_duty_meal' ? t('status.onDutyMeal') : t('status.meal');
   return (
     <>
       <div className="k-status-row">
@@ -212,6 +217,10 @@ export function WorkerScreen({
   const compact = useMediaQuery(COMPACT_LANDSCAPE);
   const shortLandscape = useMediaQuery(SHORT_LANDSCAPE);
   const worker = state.session.data.worker;
+  const waiting = state.session.data.waiting_for_approval;
+  const approval = waiting && waiting.count > 0
+    ? <p className="k-notice k-detail" data-kiosk-approval="" role="status">{waitingForApprovalText(waiting)}</p>
+    : null;
   const notice = state.notice ? <NoticePanel notice={state.notice} /> : null;
   // With three options on a sideways phone, Clock out and Rest share
   // the first row so the pay text and Exit both stay in view.
@@ -237,7 +246,7 @@ export function WorkerScreen({
   // Back on the meal question (4.22). Otherwise it takes band B's empty left half, but not with a
   // notice: Undo, which leaves one, was there.
   const onBreak = worker.status === 'on_break';
-  const earlyByStatus = onBreak && shortPhone && !notice && !cutoffNotice;
+  const earlyByStatus = onBreak && shortPhone && !notice && !cutoffNotice && !approval;
   const earlyInBandB = !earlyByStatus && (onBreak || threeBreaks) && (compact || shortPhone)
     && !onPayStub && !switchInBandB;
   const earlyPaired = !earlyByStatus && !earlyInBandB;
@@ -294,7 +303,7 @@ export function WorkerScreen({
         shortPhone,
         compact: shortLandscape ? 'short' : compact,
         leaving,
-        notice: notice !== null || cutoffNotice !== null || lunchReport !== null,
+        notice: approval !== null || notice !== null || cutoffNotice !== null || lunchReport !== null,
       });
       actions = <>{leave}<JobTiles categories={cats} page={state.page} size={size} onClockIn={onClockIn} onPage={onPage} /></>;
     } else {
@@ -401,12 +410,14 @@ export function WorkerScreen({
         <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} aside={earlyByStatus ? earlyButton : undefined} />
         {!((!landscape || compact) && !busy && leaving) ? <HoursSummaryBlock worker={worker} serverNow={serverNow} /> : null}
         {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
+        {noticeAbove ? approval : null}
         {noticeAbove ? cutoffNotice : null}
         {noticeAbove ? lunchReport : null}
       </section>
       <section className="k-act" aria-label={t('region.actions')} data-kiosk-zone="action">
         <div className="k-band-a" data-band="A" style={splitRow ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridAutoFlow: 'row dense' } : undefined}>{actions}</div>
         {notice && !noticeAbove ? <div className="k-notice k-notice-act" data-kiosk-notice="">{notice}</div> : null}
+        {!noticeAbove ? approval : null}
         {!noticeAbove && cutoffNotice ? <div className="k-notice-act" data-kiosk-cutoff-zone="act">{cutoffNotice}</div> : null}
         {!noticeAbove && lunchReport ? <div className="k-notice-act" data-kiosk-lunch-report-zone="act">{lunchReport}</div> : null}
         <div className="k-a-lift" aria-hidden="true" />

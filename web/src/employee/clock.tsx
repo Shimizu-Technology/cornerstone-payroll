@@ -623,20 +623,20 @@ function confirmationText(result: PhoneClockActionResult): string {
     const duration = formatDuration(result.shift.workedSeconds);
     const overnight = result.shift.crossesMidnight ? ' (overnight shift)' : '';
     const durPart = duration ? ` · ${duration}` : '';
-    const breakPart = result.breakEntry ? `${breakTypeLabel(result.breakEntry.breakType)} ended and clocked out` : 'Clocked out';
+    const breakPart = result.breakEntry ? `${breakName(result.breakEntry)} ended and clocked out` : 'Clocked out';
     return result.replayed
       ? `Clock-out already saved at ${when}${durPart}${overnight}. No duplicate punch was created.`
       : `${breakPart} — saved at ${when}${durPart}${overnight}.`;
   }
   if (result.action === 'break_start' && result.breakEntry) {
-    const label = breakTypeLabel(result.breakEntry.breakType);
+    const label = breakName(result.breakEntry);
     const when = formatClockDateTime(result.breakEntry.startedAt, result.timezone);
     return result.replayed
       ? `${label} start already saved at ${when}. No duplicate break was created.`
       : `${label} started at ${when}.`;
   }
   if (result.action === 'break_end' && result.breakEntry) {
-    const label = breakTypeLabel(result.breakEntry.breakType);
+    const label = breakName(result.breakEntry);
     const dur = formatDuration(result.breakEntry.durationSeconds);
     const durPart = dur ? ` (${dur})` : '';
     const sentToManager = result.reviewExceptions.some((ref) => ref.exceptionType === 'long_break_review');
@@ -1288,31 +1288,32 @@ function PracticeChoiceLine({ choice }: { choice: ClockPracticeChoice }): ReactE
 
 function BreakTotalsLine({ shift }: { shift: ClockShift }): ReactElement | null {
   const breakParts: string[] = [];
-  const correction = shift.correction;
-  if (correction) {
-    // A reviewer's correction sets the totals. The recorded paid breaks keep
-    // their kinds only while the corrected paid total still matches them.
-    const recordedPaid = shift.breakTotals.paidRestSeconds + shift.breakTotals.onDutyMealSeconds;
-    if (correction.paidBreakSeconds !== recordedPaid) {
-      const paid = formatDuration(correction.paidBreakSeconds);
-      if (correction.paidBreakSeconds > 0 && paid) breakParts.push(`Paid breaks ${paid}`);
-    } else {
-      const paidRest = formatDuration(shift.breakTotals.paidRestSeconds);
-      if (shift.breakTotals.paidRestSeconds > 0 && paidRest) breakParts.push(`Paid rest ${paidRest}`);
-      const onDuty = formatDuration(shift.breakTotals.onDutyMealSeconds);
-      if (shift.breakTotals.onDutyMealSeconds > 0 && onDuty) breakParts.push(`On-duty meal ${onDuty} (paid)`);
-    }
-    const unpaid = formatDuration(correction.unpaidBreakSeconds);
-    if (correction.unpaidBreakSeconds > 0 && unpaid) breakParts.push(`Unpaid meal ${unpaid}`);
-    if (breakParts.length === 0) return null;
-    return <p className="mt-1 text-sm font-medium text-neutral-800" data-testid="shift-break-totals">{breakParts.join(' · ')}</p>;
+  const { correction, breakTotals } = shift;
+  const { paidRestSeconds, onDutyMealSeconds } = breakTotals;
+  // A total can cover several company breaks. Only name it when they agree.
+  function summaryName(kind: ClockBreakType): string {
+    const names = new Set(shift.breaks
+      .filter((brk) => brk.status === 'completed' && brk.breakType === kind
+        && (kind !== 'unpaid_meal' || brk.qualifyingUnpaidMeal))
+      .map(breakName));
+    if (names.size > 1) return 'Breaks';
+    const [name] = names;
+    return name ?? breakTypeLabel(kind);
   }
-  const paidRest = formatDuration(shift.breakTotals.paidRestSeconds);
-  if (shift.breakTotals.paidRestSeconds > 0 && paidRest) breakParts.push(`Paid rest ${paidRest}`);
-  const onDuty = formatDuration(shift.breakTotals.onDutyMealSeconds);
-  if (shift.breakTotals.onDutyMealSeconds > 0 && onDuty) breakParts.push(`On-duty meal ${onDuty} (paid)`);
-  const unpaidMeal = formatDuration(shift.breakTotals.unpaidBreakSeconds);
-  if (shift.breakTotals.unpaidBreakSeconds > 0 && unpaidMeal) breakParts.push(`Unpaid meal ${unpaidMeal}`);
+
+  // A changed paid total no longer has a reliable breakdown by kind.
+  if (correction && correction.paidBreakSeconds !== paidRestSeconds + onDutyMealSeconds) {
+    if (correction.paidBreakSeconds > 0) breakParts.push(`Paid breaks ${formatDuration(correction.paidBreakSeconds)}`);
+  } else {
+    if (paidRestSeconds > 0) breakParts.push(`${summaryName('paid_rest')} ${formatDuration(paidRestSeconds)} (paid)`);
+    if (onDutyMealSeconds > 0) breakParts.push(`${summaryName('on_duty_meal')} ${formatDuration(onDutyMealSeconds)} (paid)`);
+  }
+  const unpaid = correction?.unpaidBreakSeconds ?? breakTotals.unpaidBreakSeconds;
+  if (unpaid > 0) {
+    const name = summaryName('unpaid_meal');
+    const label = name === 'Lunch' ? 'Unpaid lunch' : `${name} (unpaid)`;
+    breakParts.push(`${label} ${formatDuration(unpaid)}`);
+  }
   if (breakParts.length === 0) return null;
   return <p className="mt-1 text-sm font-medium text-neutral-800" data-testid="shift-break-totals">{breakParts.join(' · ')}</p>;
 }
@@ -2653,17 +2654,13 @@ function ShiftWorkLine({ shift }: { shift: ClockShift }): ReactElement | null {
   );
 }
 
-/** The badge on a finished shift: the manager's answer, or that added time still needs one. */
+/** Keep the saved confirmation for older responses without a review status. */
 function finishedShiftChip(shift: ClockShift): { label: string; tone: 'good' | 'warn' | 'bad' } {
   switch (shift.reviewStatus) {
     case 'approved': return { label: 'Approved', tone: 'good' };
     case 'denied': return { label: 'Not approved', tone: 'bad' };
-    case 'needs_correction': return { label: 'Waiting for approval', tone: 'warn' };
-    case 'pending':
-      // An ordinary punch is saved the moment it is made; time added by hand is a request.
-      return shift.entrySource === 'manual_recovery'
-        ? { label: 'Waiting for approval', tone: 'warn' }
-        : { label: 'Saved', tone: 'good' };
+    case 'needs_correction': return { label: 'Needs correction', tone: 'warn' };
+    case 'pending': return { label: 'Waiting for approval', tone: 'warn' };
     default: return { label: 'Saved', tone: 'good' };
   }
 }
@@ -3422,7 +3419,7 @@ function ManualRecoveryCard({
                     >
                       {offeredBreakTypes.map((type) => (
                         <option key={type} value={type}>
-                          {type === 'paid_rest' ? 'Paid rest' : type === 'unpaid_meal' ? 'Unpaid meal' : 'On-duty meal'}
+                          {breakTypeLabel(type)}
                         </option>
                       ))}
                     </select>
@@ -3687,7 +3684,7 @@ function ManualRecoveryCard({
           {missedClockOut && activeBreak && !targetChanged && (
             <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
               <p className="text-xs font-medium text-amber-900">
-                Active {breakTypeLabel(activeBreak.breakType).toLowerCase()} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}. Enter when it actually ended:
+                Active {breakName(activeBreak)} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}. Enter when it actually ended:
               </p>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <label className="block text-xs font-medium text-neutral-700">

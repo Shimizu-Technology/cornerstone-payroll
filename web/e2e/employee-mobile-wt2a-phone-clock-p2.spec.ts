@@ -209,7 +209,7 @@ for (const width of [390, 1280]) {
       await mockClock(page, '2026-12-07T09:00:00+10:00', { state: { recent_shifts: [withMeal] }, entries: [mealEntry] });
       await page.goto(`/clock?${tenantQuery}`);
       const row = page.getByTestId('entry-changes-802');
-      await expect(page.getByRole('list', { name: 'Recent shifts' }).getByTestId('shift-break-totals')).toHaveText('Unpaid meal 31m');
+      await expect(page.getByRole('list', { name: 'Recent shifts' }).getByTestId('shift-break-totals')).toHaveText('Unpaid lunch 31m');
       await row.getByRole('button', { name: 'Request change' }).click();
       const form = row.getByRole('form', { name: 'Request a change' });
       await expect(form.getByLabel('Unpaid break (minutes)')).toHaveValue('31');
