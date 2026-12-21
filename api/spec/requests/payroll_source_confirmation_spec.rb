@@ -116,7 +116,7 @@ RSpec.describe "Payroll time confirmation", type: :request do
   describe "the worker list (3.2)" do
     it "shows corrected counted hours, review status, and paid hours from rate buckets" do
       shift = shift!(employee, Date.new(2026, 11, 10))
-      shift!(former, Date.new(2026, 11, 12))
+      former_shift = shift!(former, Date.new(2026, 11, 12))
       undone = native_shift!(company: company, subject: clock_subject!(company, employee), activation: activation,
         work_date: Date.new(2026, 11, 11), status: "working")
       correction = apply_shift_correction!(company: company, shift: shift, activation: activation, actor: admin, worked_hours: 6)
@@ -130,6 +130,15 @@ RSpec.describe "Payroll time confirmation", type: :request do
           compensable_worked_seconds: 6 * 3600, reason: "Checked against the schedule", action_key: "spec-approve-1",
           request_fingerprint: "a" * 64, decided_at: Time.current, shift_correction: correction
         )
+        # Approved, then corrected: the review is older than the correction.
+        TimekeepingShiftReviewDecision.create!(
+          company: company, clock_subject: former_shift.clock_subject, employee_id: former.id, shift: former_shift,
+          module_switch: activation, review_group: correction.review_group, actor_user: admin, decision_number: 1,
+          target_source_revision: 0, review_status: "approved", overtime_authorization_status: "not_applicable",
+          compensable_worked_seconds: 8 * 3600, reason: "Checked against the schedule", action_key: "spec-approve-2",
+          request_fingerprint: "b" * 64, decided_at: Time.current
+        )
+        apply_shift_correction!(company: company, shift: former_shift, activation: activation, actor: admin, worked_hours: 7)
         period.payroll_items.find_by!(employee_id: employee.id).update_columns(
           custom_columns_data: { "wage_rate_hours" => [ { "label" => "Base", "regular_hours" => "38", "overtime_hours" => "3.5" } ] }
         )
@@ -138,7 +147,7 @@ RSpec.describe "Payroll time confirmation", type: :request do
       workers = status.fetch("confirmation_workers").index_by { |row| row["employee_id"] }
       expect(workers.fetch(employee.id)).to include("clocked_hours" => "6.0", "shift_statuses" => { "approved" => 1 },
         "paid_hours" => "41.5")
-      expect(workers.fetch(former.id)).to include("clocked_hours" => "8.0", "shift_statuses" => { "pending" => 1 },
+      expect(workers.fetch(former.id)).to include("clocked_hours" => "7.0", "shift_statuses" => { "pending" => 1 },
         "paid_hours" => "0.0")
     end
   end

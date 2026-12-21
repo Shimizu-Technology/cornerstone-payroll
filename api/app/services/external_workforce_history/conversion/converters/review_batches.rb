@@ -24,7 +24,7 @@ module ExternalWorkforceHistory
           entry_count = [ row["entry_count"].to_i, 0 ].max
 
           attributes = {
-            company_id: ctx.company.id, module_switch: ctx.activation, actor_user_id: ctx.actor.id, actor_role: "converted_external_history",
+            company_id: ctx.company.id, module_switch: ctx.activation, actor_user_id: ctx.actor.id, actor_role: TimekeepingReviewBatch::CONVERTED_ACTOR_ROLE,
             review_status: review_status, reason: reason, action_key: native_key("batch", record), request_fingerprint: record.payload_sha256,
             status: undone_at ? "undone" : "active", requested_count: entry_count, saved_count: entry_count,
             refused_count: 0, review_group_ids: [], results_snapshot: [], finalized_at: created_at, created_at: created_at, updated_at: created_at

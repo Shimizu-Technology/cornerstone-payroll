@@ -2083,6 +2083,19 @@ module Timekeeping
 
         reference_seal = @pay_period.committed? ? (commit_seal || approval_seal) : approval_seal
 
+        # The first native run counts converted history on its leading
+        # workweek days, because they decide overtime (design 2.5 item 5).
+        # Every version 4 seal must have been made with the exclusion off.
+        [ staff_seal, client_seal, commit_seal ].compact.uniq.each do |seal|
+          next unless seal.evidence.to_h["version"].to_i >= 4 && PayrollSourceFreshness.stored_exclusion(seal) != false
+
+          add_blocker(
+            check: "approval_freshness",
+            code: "converted_history_excluded",
+            details: { "seal_id" => seal.id, "seal_stage" => seal.stage }
+          )
+        end
+
         if @pay_period.calculated_at.present? && @pay_period.approved_at.present? &&
             @pay_period.calculated_at > @pay_period.approved_at
           add_blocker(
@@ -2177,7 +2190,9 @@ module Timekeeping
         end
 
         if reference_seal
-          current_evidence = current_evidence.as_of(reference_seal.evidence.to_h["version"].to_i)
+          # Compared with the seal's stored exclude_converted_history.
+          current_evidence = current_evidence.as_of(reference_seal.evidence.to_h["version"].to_i,
+            exclude_converted_history: PayrollSourceFreshness.stored_exclusion(reference_seal))
           if reference_seal.source_digest == current_evidence.source_digest
             source_fresh = !covered_by_disposition
           else

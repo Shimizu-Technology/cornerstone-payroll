@@ -117,7 +117,17 @@ class PayrollSourceFreshness
   # the run had a verified weighted profile, so a next period's shift could
   # turn this run stale. A seal or application recorded before version 3 is
   # compared with the version 2 evidence (`legacy`), rows and watermark alike.
-  EVIDENCE_VERSION = 3
+  #
+  # Evidence version 4 (W-F design 2.5 item 4) records whether a seal's
+  # evidence leaves out converted AIRE history, in
+  # evidence["exclude_converted_history"], and its digest includes that value.
+  # When true, the evidence leaves out unedited converted shifts and the
+  # worksheet days projected only from them (ConvertedHistory), including
+  # where those days decide whether later days count. The value is decided
+  # once, when the seal is made (#exclusion_for_seal), and every comparison
+  # uses the stored value (#view). Versions 1-3 always counted converted rows.
+  EVIDENCE_VERSION = 4
+  EXCLUSION_KEY = "exclude_converted_history"
   VERSION_2_KINDS = %w[work_choice category_switch].freeze
   CHANGE_LABELS = { "added" => "added", "changed" => "changed", "removed" => "removed" }.freeze
 
@@ -163,13 +173,20 @@ class PayrollSourceFreshness
   Evidence = Struct.new(
     :payable_revision_digest, :source_digest, :native_manifest_digest, :source_watermark_at,
     :spanning_started_on, :spanning_ended_on, :material_ended_on, :entries, :version_1_source_digest, :legacy,
+    :version, :exclude_converted_history, :variants,
     keyword_init: true
   ) do
-    # This evidence as a record of `version` saw it.
-    def as_of(version)
-      return self if version.to_i >= EVIDENCE_VERSION
+    # This evidence as a record of `version` saw it. From version 4 on, the
+    # record's stored exclude_converted_history picks the variant; anything
+    # but true or false (a version 4 record without the field) gets a digest
+    # no record has, so it reads as changed.
+    def as_of(version, exclude_converted_history: false)
+      if version.to_i >= 4 && self.version.to_i >= 4
+        flag = [ true, false ].include?(exclude_converted_history) ? exclude_converted_history : nil
+        return variants ? variants.fetch(flag) : self
+      end
+      return self if version.to_i >= self.version.to_i
       return legacy.as_of(version) if legacy
-      return self if version.to_i >= 2
 
       dup.tap do |copy|
         copy.entries = entries.reject { |row| VERSION_2_KINDS.include?(row.fetch("kind")) }
@@ -257,6 +274,29 @@ class PayrollSourceFreshness
     rows = seal.entries.reject { |row| VERSION_2_KINDS.include?(row["kind"]) }
     Digest::SHA256.hexdigest(JSON.generate([ "native_time_v1", seal.company_id, seal.spanning_started_on.iso8601,
       seal.material_ended_on.iso8601, rows.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ]))
+  end
+
+  # True when this code leaves converted AIRE history out of holds and out of
+  # version 4 seals that exclude it (design 2.5). Timekeeping::GoLiveGuard
+  # keeps Phone clock off for AIRE companies until this returns true; the
+  # evidence version alone does not lift that block.
+  def self.excludes_converted_history?
+    EVIDENCE_VERSION >= 4 && ConvertedHistory::FINGERPRINT_KINDS.key?(ConvertedHistory::FINGERPRINT_VERSION)
+  end
+
+  # The exclude_converted_history value a seal was made with: its stored
+  # value from version 4 on (anything else, including a missing field, is
+  # returned as is so the comparison fails closed), false before version 4.
+  def self.stored_exclusion(seal)
+    evidence = seal.evidence.to_h
+    return false if evidence["version"].to_i < 4
+
+    evidence.key?(EXCLUSION_KEY) ? evidence[EXCLUSION_KEY] : :missing
+  end
+
+  # Evidence rows for the given shifts (used by ConvertedHistory fingerprints).
+  def self.shift_evidence_rows(company_id, shifts, employee_by_subject, owners = {})
+    new(PayPeriod.new(company_id: company_id)).send(:shift_entries, shifts, employee_by_subject, {}, owners)
   end
 
   def self.applies?(pay_period)
@@ -446,18 +486,26 @@ class PayrollSourceFreshness
   # through the period end (design 2.2): a shift that is not undone or
   # withdrawn (open and denied shifts count), or a current native worksheet
   # day with hours. Days after the period end never start a hold here (2.8).
+  # Unedited converted shifts, and days projected only from them, don't count.
   def native_time_in_window?(scope)
     subject_ids = scope.pluck(:id)
     return false if subject_ids.empty?
 
     span_start = workweek_start(pay_period.start_date)
     shifts = self.class.shifts_touching_dates(pay_period.company_id, subject_ids, span_start, pay_period.end_date)
-    return true if shifts.where.not(status: TimekeepingShift::UNCOUNTED_STATUSES).exists?
+    counted_ids = shifts.where.not(status: TimekeepingShift::UNCOUNTED_STATUSES).pluck(:id)
+    # Unedited converted AIRE history is time AIRE already paid (2.5 item 1).
+    converted = ConvertedHistory.unedited_shift_ids(pay_period.company_id, counted_ids)
+    return true if counted_ids.any? { |id| !converted.include?(id) }
 
     employee_ids = TimekeepingClockSubject.where(id: subject_ids).where.not(employee_id: nil).select(:employee_id)
-    DailyTimeRecord.current.native_clock
+    records = DailyTimeRecord.current.native_clock
       .where(company_id: pay_period.company_id, employee_id: employee_ids, work_date: span_start..pay_period.end_date)
-      .where("actual_worked_hours > 0").exists?
+      .where("actual_worked_hours > 0").to_a
+    return false if records.empty?
+
+    converted_days = ConvertedHistory.converted_daily_record_ids(pay_period.company_id, records)
+    records.any? { |record| !converted_days.include?(record.id) }
   end
 
   # The confirmation that clears a committed run with no commit seal, if any.
@@ -467,6 +515,9 @@ class PayrollSourceFreshness
       .order(id: :desc).first
   end
 
+  # The current evidence at EVIDENCE_VERSION, counting converted history.
+  # Use #view (or Evidence#as_of with a record's stored value) to compare it
+  # with a seal.
   def evidence(lock: false, subjects: nil)
     subjects = (subjects || subjects_scope).order(:id)
     subjects = subjects.lock("FOR SHARE") if lock
@@ -479,15 +530,25 @@ class PayrollSourceFreshness
     # Version 2 counted every worker's time after the period end once any
     # worker on the run had a verified weighted profile.
     legacy_material_end = weighted_mixed_rate_employee_ids(employee_ids, span_start, span_end).any? ? span_end : period_end
+    # Worksheet days in the last workweek through the period end that are
+    # converted history (version 4 with the exclusion leaves them out).
+    converted_record_ids = converted_trailing_record_ids(employee_ids, span_end)
     material_ids = trailing_material_employee_ids(employee_ids, span_end)
+    excluded_material_ids = if converted_record_ids.empty?
+      material_ids
+    else
+      trailing_material_employee_ids(employee_ids, span_end, skip_record_ids: converted_record_ids)
+    end
     material_end = material_ids.any? ? span_end : period_end
+    excluded_material_end = excluded_material_ids.any? ? span_end : period_end
 
-    fetched_end = [ legacy_material_end, material_end ].max
+    fetched_end = [ legacy_material_end, material_end, excluded_material_end ].max
     shifts = shifts_for(subjects.map(&:id), span_start, fetched_end)
     trailing_ids = fetched_end > period_end ? trailing_shift_ids(subjects, shifts, span_start) : Set.new
     stamps = {}
-    rows = shift_entries(shifts.reject { |shift| trailing_ids.include?(shift.id) }, employee_by_subject, stamps)
-    trailing_rows = shift_entries(shifts.select { |shift| trailing_ids.include?(shift.id) }, employee_by_subject, stamps)
+    owners = {}
+    rows = shift_entries(shifts.reject { |shift| trailing_ids.include?(shift.id) }, employee_by_subject, stamps, owners)
+    trailing_rows = shift_entries(shifts.select { |shift| trailing_ids.include?(shift.id) }, employee_by_subject, stamps, owners)
 
     # The workweek start and overtime thresholds decide how hours split into
     # regular and overtime pay. A later setting that ends after the span is the
@@ -503,6 +564,7 @@ class PayrollSourceFreshness
       end
 
     native_rows = []
+    native_records = {}
     if employee_ids.any?
       DailyTimeRecord.current.native_clock
         .where(company_id: pay_period.company_id, employee_id: employee_ids,
@@ -511,18 +573,20 @@ class PayrollSourceFreshness
           native_rows << entry("daily_record", row.id, row.employee_id, row.work_date, [
             row.revision, row.supersedes_id, row.projection_fingerprint, row.actual_worked_hours&.to_d&.to_s("F")
           ])
+          native_records[native_rows.last.fetch("key")] = row
           stamps[native_rows.last.fetch("key")] = row.updated_at
           (row.work_date > period_end ? trailing_rows : rows) << native_rows.last
         end
     end
 
-    build = lambda do |included, ends_on|
+    build = lambda do |included, ends_on, version, digest_value|
       included = included.sort_by { |row| row.fetch("key") }
       keys = included.to_set { |row| row.fetch("key") }
       native = native_rows.select { |row| keys.include?(row.fetch("key")) }
       Evidence.new(
+        version: version,
         payable_revision_digest: payable_revision_digest,
-        source_digest: source_digest_for(included, span_start, ends_on),
+        source_digest: digest_value.call(included, ends_on),
         version_1_source_digest: source_digest_for(included.reject { |row| VERSION_2_KINDS.include?(row.fetch("kind")) },
           span_start, ends_on),
         native_manifest_digest: (digest(native.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] }) if native.any?),
@@ -533,22 +597,84 @@ class PayrollSourceFreshness
         entries: included
       )
     end
-    legacy = build.call(legacy_material_end > period_end ? rows + trailing_rows : rows, legacy_material_end)
+    v1_digest = ->(included, ends_on) { source_digest_for(included, span_start, ends_on) }
+    legacy = build.call(legacy_material_end > period_end ? rows + trailing_rows : rows, legacy_material_end, 2, v1_digest)
     # Version 3 runs past the period end only as far as counted rows do, so a
     # worker starting to count with no time after the period end yet (a later
     # rate change, say) changes nothing until such time is recorded.
     counted = trailing_rows.select { |row| material_ids.include?(row["employee_id"]) }
-    build.call(rows + counted, counted.any? ? material_end : period_end).tap do |current|
+    version_3 = build.call(rows + counted, counted.any? ? material_end : period_end, 3, v1_digest).tap do |current|
       current.version_1_source_digest = legacy.version_1_source_digest
       current.legacy = legacy
     end
+
+    # Version 4: the same rows with converted history counted (false, and the
+    # fail-closed nil), or left out (true).
+    converted_keys = converted_evidence_keys(shifts, owners, native_records)
+    kept = ->(row) { !converted_keys.include?(row.fetch("key")) }
+    excluded_counted = trailing_rows.select { |row| excluded_material_ids.include?(row["employee_id"]) && kept.call(row) }
+    variants = {}
+    variants[false] = build.call(rows + counted, version_3.material_ended_on, 4,
+      ->(included, ends_on) { source_digest_v4(included, span_start, ends_on, false) })
+    variants[nil] = build.call(rows + counted, version_3.material_ended_on, 4,
+      ->(included, ends_on) { source_digest_v4(included, span_start, ends_on, nil) })
+    variants[true] = build.call(rows.select(&kept) + excluded_counted, excluded_counted.any? ? excluded_material_end : period_end, 4,
+      ->(included, ends_on) { source_digest_v4(included, span_start, ends_on, true) })
+    variants.each do |flag, variant|
+      variant.exclude_converted_history = flag
+      variant.version_1_source_digest = legacy.version_1_source_digest
+      variant.legacy = version_3
+      variant.variants = variants
+    end
+    variants.fetch(false)
+  end
+
+  # The current evidence as `seal` compares it: at the seal's version, with
+  # its stored exclude_converted_history. With no seal, as a new record made
+  # now would see it (a confirmation, or the status of an unsealed run).
+  def view(current, seal)
+    return current.as_of(EVIDENCE_VERSION, exclude_converted_history: decided_exclusion) unless seal
+
+    current.as_of(seal_version(seal), exclude_converted_history: self.class.stored_exclusion(seal))
+  end
+
+  # Whether a new record made now leaves converted history out (design 2.5
+  # item 4): yes, unless the run is paid from native time or its period is
+  # native-owned (the ownership fence enforces from a date on or before the
+  # run's start).
+  def decided_exclusion
+    return @decided_exclusion if defined?(@decided_exclusion)
+
+    @decided_exclusion = !paid_from_native_time? && !native_owned_period?
+  end
+
+  def native_owned_period?
+    fence = TimekeepingPeriodOwnershipFence.find_by(company_id: pay_period.company_id)
+    fence.present? && fence.enforcing? && pay_period.start_date >= fence.native_effective_on
+  end
+
+  # A client approval or commit seal takes the value of the approval seal it
+  # follows, so their digests compare. Seals before version 4 always counted
+  # converted history (false), and a value that isn't true or false is never
+  # passed on. A new value is chosen only for a staff approval, or when there
+  # is no earlier seal.
+  def exclusion_for_seal(stage)
+    previous = case stage
+    when "client_approval" then staff_seal
+    when "commit" then approval_seal || staff_seal
+    end
+    return decided_exclusion unless previous
+
+    value = self.class.stored_exclusion(previous)
+    [ true, false ].include?(value) ? value : false
   end
 
   # Called inside the locked approval or commit transaction.
   def seal!(stage:, actor:, at: Time.current, review_package: nil)
     return unless applies?
 
-    current = evidence(lock: true)
+    flag = exclusion_for_seal(stage)
+    current = evidence(lock: true).as_of(EVIDENCE_VERSION, exclude_converted_history: flag)
     PayrollSourceSeal.create!(
       company_id: pay_period.company_id,
       pay_period_id: pay_period.id,
@@ -561,8 +687,10 @@ class PayrollSourceFreshness
       spanning_started_on: current.spanning_started_on,
       spanning_ended_on: current.spanning_ended_on,
       material_ended_on: current.material_ended_on,
-      evidence: { "version" => EVIDENCE_VERSION, "entries" => current.entries,
-        "version_2_source_digest" => current.legacy.source_digest, "version_1_source_digest" => current.version_1_source_digest },
+      evidence: { "version" => EVIDENCE_VERSION, "entries" => current.entries, EXCLUSION_KEY => flag,
+        "version_3_source_digest" => current.legacy.source_digest,
+        "version_2_source_digest" => current.legacy.legacy.source_digest,
+        "version_1_source_digest" => current.version_1_source_digest },
       sealed_by: actor&.persisted? ? actor : nil,
       sealed_at: at
     )
@@ -669,7 +797,7 @@ class PayrollSourceFreshness
     end
     return seal if rule_on? && pays_no_hours?
 
-    current = evidence(lock: lock, subjects: scope_for(seal)).as_of(seal_version(seal))
+    current = view(evidence(lock: lock, subjects: scope_for(seal)), seal)
     return seal if covered?(seal, current.source_digest)
 
     raise StaleError.new("payroll_source_changed", STALE_RELEASE_MESSAGE, state_details(seal, current))
@@ -704,7 +832,7 @@ class PayrollSourceFreshness
     current = evidence(subjects: scope_for(seal))
     stage = seal&.stage || (pay_period.committed? ? "commit" : approval_stage)
     applied_current = current
-    current = current.as_of(seal_version(seal)) if seal
+    current = view(current, seal)
     state, code, message = status_for(seal, current, stage, hold_code: hold_code)
     deadline = plan_deadline(seal)
     # Payroll time that lost its authorization, or no longer matches what was
@@ -760,7 +888,7 @@ class PayrollSourceFreshness
         raise InvalidDisposition, "Approve this payroll first. Before approval, recalculate to include the change."
       end
 
-      current = evidence(lock: true, subjects: scope_for(seal)).as_of(seal_version(seal))
+      current = view(evidence(lock: true, subjects: scope_for(seal)), seal)
       unless ActiveSupport::SecurityUtils.secure_compare(current.source_digest, expected_source_digest.to_s)
         raise StaleError.new("payroll_source_changed_again",
           "Time changed again while you were reviewing. Reload the changes and review them again.",
@@ -878,7 +1006,7 @@ class PayrollSourceFreshness
         raise ConfirmationError.new("nothing_to_confirm", "This payroll has no time to confirm.")
       end
 
-      current = evidence(lock: true, subjects: release_scope)
+      current = view(evidence(lock: true, subjects: release_scope), nil)
       unless ActiveSupport::SecurityUtils.secure_compare(current.source_digest, expected)
         raise StaleError.new("payroll_source_changed_again",
           "Time changed while you were reviewing. Reload the hours and review them again.", state_details(nil, current))
@@ -993,13 +1121,15 @@ class PayrollSourceFreshness
       pay_period_id: pay_period.id,
       stage: CONFIRMATION_STAGE,
       payable_revision_digest: current.payable_revision_digest,
-      source_digest: source_digest_for(baseline, current.spanning_started_on, current.material_ended_on),
+      source_digest: source_digest_v4(baseline, current.spanning_started_on, current.material_ended_on,
+        current.exclude_converted_history),
       native_manifest_digest: (digest(native.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] }) if native.any?),
       source_watermark_at: current.source_watermark_at,
       spanning_started_on: current.spanning_started_on,
       spanning_ended_on: current.spanning_ended_on,
       material_ended_on: current.material_ended_on,
       evidence: { "version" => EVIDENCE_VERSION, "scope" => "release", "entries" => baseline,
+        EXCLUSION_KEY => current.exclude_converted_history,
         "worker_decisions" => decisions, "reviewed_source_digest" => current.source_digest },
       sealed_by: actor,
       sealed_at: now,
@@ -1057,18 +1187,26 @@ class PayrollSourceFreshness
   end
 
   # Each shift's employee, status, worked seconds after its latest applied
-  # correction, and review status from its latest decision (pending when none).
+  # correction, and review status from its latest decision. As
+  # Timekeeping::WorkSummary#shift_status reads it, a decision made before the
+  # latest correction is out of date, so the shift reads as pending, as it
+  # does with no decision.
   def confirmation_shift_rows(shift_ids)
     company_id = pay_period.company_id
     shifts = TimekeepingShift.where(company_id: company_id, id: shift_ids)
       .joins(:clock_subject).pluck(:id, "timekeeping_clock_subjects.employee_id", :worked_seconds, :status)
-    corrected = TimekeepingShiftCorrection.where(company_id: company_id, shift_id: shift_ids)
-      .order(:shift_id, :revision_number, :id).pluck(:shift_id, :corrected_worked_seconds).to_h
-    reviewed = TimekeepingShiftReviewDecision.where(company_id: company_id, shift_id: shift_ids)
-      .order(:shift_id, :decision_number, :id).pluck(:shift_id, :review_status).to_h
+    corrections = TimekeepingShiftCorrection.where(company_id: company_id, shift_id: shift_ids)
+      .order(:shift_id, :revision_number, :id).pluck(:shift_id, :id, :revision_number, :corrected_worked_seconds)
+      .to_h { |shift_id, *rest| [ shift_id, rest ] }
+    decisions = TimekeepingShiftReviewDecision.where(company_id: company_id, shift_id: shift_ids)
+      .order(:shift_id, :decision_number, :id).pluck(:shift_id, :review_status, :target_source_revision, :shift_correction_id)
+      .to_h { |shift_id, *rest| [ shift_id, rest ] }
     shifts.map do |id, employee_id, worked_seconds, status|
-      { employee_id: employee_id, status: status, worked_seconds: corrected.fetch(id, worked_seconds),
-        review_status: reviewed.fetch(id, "pending") }
+      correction_id, revision, corrected_seconds = corrections[id]
+      review_status, target_revision, decision_correction_id = decisions[id]
+      current = review_status && target_revision == (revision || 0) && decision_correction_id == correction_id
+      { employee_id: employee_id, status: status, worked_seconds: correction_id ? corrected_seconds : worked_seconds,
+        review_status: current ? review_status : "pending" }
     end
   end
 
@@ -1100,7 +1238,7 @@ class PayrollSourceFreshness
   end
 
   def reset_memos!
-    %i[@applies @dispositions @chains @lineage_start_seal @current_review_package @employee_names].each do |name|
+    %i[@applies @dispositions @chains @lineage_start_seal @current_review_package @employee_names @decided_exclusion].each do |name|
       remove_instance_variable(name) if instance_variable_defined?(name)
     end
   end
@@ -1180,13 +1318,13 @@ class PayrollSourceFreshness
   # overtime at a rate that may vary (Timekeeping::LaterWorkweekDays), the
   # same decision NativeHoursWorksheetPreview makes. A week whose days can't
   # be allocated together counts too.
-  def trailing_material_employee_ids(employee_ids, span_end)
+  def trailing_material_employee_ids(employee_ids, span_end, skip_record_ids: Set.new)
     return Set.new if employee_ids.empty? || span_end <= pay_period.end_date
 
     ww_start = span_end - 6.days
     days_by_employee = DailyTimeRecord.current.native_clock
       .where(company_id: pay_period.company_id, employee_id: employee_ids, work_date: ww_start..pay_period.end_date)
-      .order(:work_date, :id).group_by(&:employee_id)
+      .order(:work_date, :id).reject { |record| skip_record_ids.include?(record.id) }.group_by(&:employee_id)
     return Set.new if days_by_employee.empty?
 
     employees = Employee.where(company_id: pay_period.company_id, id: days_by_employee.keys)
@@ -1226,14 +1364,45 @@ class PayrollSourceFreshness
       rows.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ])
   end
 
+  # Evidence version 4: the same rows, with whether converted history is left out.
+  def source_digest_v4(rows, span_start, material_end, exclude_converted_history)
+    digest([ "native_time_v4", pay_period.company_id, span_start.iso8601, material_end.iso8601, exclude_converted_history,
+      rows.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ])
+  end
+
+  # Keys of the evidence rows that are converted history: every row of an
+  # unedited converted shift, and the worksheet days projected only from such
+  # shifts (ConvertedHistory).
+  def converted_evidence_keys(shifts, owners, native_records)
+    candidates = shifts.map(&:id) + native_records.values.flat_map { |record| ConvertedHistory.contributing_shift_ids(record) }
+    unedited = ConvertedHistory.unedited_shift_ids(pay_period.company_id, candidates)
+    return Set.new if unedited.empty?
+
+    keys = owners.filter_map { |key, shift_id| key if unedited.include?(shift_id) }
+    keys += native_records.filter_map { |key, record| key if ConvertedHistory.converted_daily_record?(record, unedited) }
+    keys.to_set
+  end
+
+  # Worksheet days in the last workweek through the period end that are
+  # converted history.
+  def converted_trailing_record_ids(employee_ids, span_end)
+    return Set.new if employee_ids.empty? || span_end <= pay_period.end_date
+
+    records = DailyTimeRecord.current.native_clock
+      .where(company_id: pay_period.company_id, employee_id: employee_ids, work_date: (span_end - 6.days)..pay_period.end_date)
+    ConvertedHistory.converted_daily_record_ids(pay_period.company_id, records)
+  end
+
   # Material rows for the shifts: the shift and its breaks, applied
   # corrections, review decisions, work choices, category switches and
-  # attestations. Each row's time is recorded in `stamps` by key.
-  def shift_entries(shifts, employee_by_subject, stamps)
+  # attestations. Each row's time is recorded in `stamps` by key, and the
+  # shift it belongs to in `owners` by key.
+  def shift_entries(shifts, employee_by_subject, stamps, owners = {})
     entries = []
-    record = lambda do |row_entry, at|
+    record = lambda do |row_entry, at, shift_id|
       entries << row_entry
       stamps[row_entry.fetch("key")] = at
+      owners[row_entry.fetch("key")] = shift_id
     end
     shift_employee = {}
     shifts.each do |shift|
@@ -1243,7 +1412,7 @@ class PayrollSourceFreshness
         shift.status, iso(shift.clocked_in_at), iso(shift.clocked_out_at), shift.clock_in_work_date&.iso8601,
         shift.clock_out_work_date&.iso8601, shift.workweek_started_on&.iso8601, shift.worked_seconds,
         shift.paid_break_seconds, shift.unpaid_break_seconds, shift.entry_source
-      ]), shift.updated_at)
+      ]), shift.updated_at, shift.id)
     end
 
     shift_ids = shift_employee.keys
@@ -1254,7 +1423,7 @@ class PayrollSourceFreshness
       record.call(entry("break", row.id, employee_id, work_date, [
         row.shift_id, row.break_type, row.status, iso(row.started_at), iso(row.ended_at), row.duration_seconds,
         row.paid, row.qualifying_unpaid_meal, row.fully_relieved
-      ]), row.updated_at)
+      ]), row.updated_at, row.shift_id)
     end
     TimekeepingShiftCorrection.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
       employee_id, = shift_employee.fetch(row.shift_id)
@@ -1263,34 +1432,34 @@ class PayrollSourceFreshness
         row.corrected_clock_in_work_date.iso8601, row.corrected_clock_out_work_date.iso8601,
         row.corrected_workweek_started_on.iso8601, row.corrected_worked_seconds,
         row.corrected_paid_break_seconds, row.corrected_unpaid_break_seconds
-      ]), row.created_at)
+      ]), row.created_at, row.shift_id)
     end
     TimekeepingShiftReviewDecision.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
       employee_id, work_date = shift_employee.fetch(row.shift_id)
       record.call(entry("review", row.id, employee_id, work_date, [
         row.shift_id, row.decision_number, row.review_status, row.overtime_authorization_status,
         row.compensable_worked_seconds, row.shift_correction_id
-      ]), row.created_at)
+      ]), row.created_at, row.shift_id)
     end
     # A shift's work category, at clock-in and after each switch, decides
     # the rate that pays its time (NativeHoursWorksheetPreview).
     TimekeepingWorkChoiceRecord.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
       employee_id, work_date = shift_employee.fetch(row.shift_id)
       record.call(entry("work_choice", row.id, employee_id, work_date, [ row.shift_id, row.site_id, row.work_category_id ]),
-        row.created_at)
+        row.created_at, row.shift_id)
     end
     TimekeepingWorkCategorySwitch.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
       employee_id, = shift_employee.fetch(row.shift_id)
       record.call(entry("category_switch", row.id, employee_id, row.work_date, [
         row.shift_id, row.sequence_number, row.from_work_category_id, row.to_work_category_id, iso(row.switched_at)
-      ]), row.created_at)
+      ]), row.created_at, row.shift_id)
     end
     TimekeepingShiftException.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
       employee_id, = shift_employee.fetch(row.shift_id)
       record.call(entry("exception", row.id, employee_id, row.work_date, [
         row.shift_id, row.related_shift_id, row.exception_type, row.authority_kind, row.work_date.iso8601,
         row.workweek_started_on.iso8601, row.worker_consented, row.employer_consented, row.extraordinary_emergency
-      ]), row.created_at)
+      ]), row.created_at, row.shift_id)
     end
     entries
   end
@@ -1381,7 +1550,7 @@ class PayrollSourceFreshness
       raise StaleError.new("payroll_source_unsealed", UNSEALED_MESSAGE, state_details(nil, current))
     end
 
-    current = current.as_of(seal_version(seal))
+    current = view(current, seal)
     unless seal.payable_revision_digest == current.payable_revision_digest
       raise StaleError.new("payroll_revision_changed", format(STALE_REVISION_MESSAGE, stage: STAGE_LABELS.fetch(stage)),
         state_details(seal, current))
@@ -1543,7 +1712,7 @@ class PayrollSourceFreshness
 
   # `current` is the evidence as the reference seal's version sees it, the
   # same evidence a plan is checked against when it is recorded.
-  def eligible_target_pay_periods(current = evidence(subjects: scope_for(reference_seal)))
+  def eligible_target_pay_periods(current = view(evidence(subjects: scope_for(reference_seal)), reference_seal))
     company_periods = PayPeriod.where(company_id: pay_period.company_id, parallel_run: false).where.not(id: pay_period.id)
       .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
     regular = company_periods.where(cycle: "regular", run_purpose: "regular", correction_status: nil)

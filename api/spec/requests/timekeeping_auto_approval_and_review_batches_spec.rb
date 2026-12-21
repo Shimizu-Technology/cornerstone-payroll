@@ -972,6 +972,34 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       end
     end
 
+    it "never offers or allows undo for a batch converted from AIRE, and still says a missing batch is missing" do
+      setup_team!
+      converted = TenantScope.with_company(company.id) do
+        TimekeepingReviewBatch.create!(
+          company_id: company.id, module_switch: CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::ShiftReview::SWITCH_KEY),
+          actor_user_id: org_admin.id, actor_role: TimekeepingReviewBatch::CONVERTED_ACTOR_ROLE, review_status: "approved",
+          reason: "Converted from AIRE review batch 1", action_key: "converted-batch-1", request_fingerprint: "c" * 64,
+          status: "active", requested_count: 1, saved_count: 1, refused_count: 0, results_snapshot: [], finalized_at: Time.current,
+          review_group_ids: Timekeeping::ShiftReview.assigned_review_group_ids_for(audience: :admin, company: company, actor: org_admin)
+        )
+      end
+      expect(converted).not_to be_reversible
+
+      get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["batches"].find { |row| row["id"] == converted.id.to_s }).to include("reversible" => false)
+
+      post "/api/v1/admin/timekeeping_reviews/batches/#{converted.id}/undo",
+        params: { action_key: "converted-undo", reason: "Try to undo AIRE's approval" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["code"]).to eq("batch_not_reversible")
+      expect(TenantScope.with_company(company.id) { converted.reload.status }).to eq("active")
+
+      post "/api/v1/admin/timekeeping_reviews/batches/#{converted.id + 1000}/undo",
+        params: { action_key: "missing-undo", reason: "No such batch" }.to_json, headers: staff_headers(org_admin)
+      expect(response.parsed_body["code"]).to eq("batch_not_found")
+    end
+
     it "refuses to undo a bulk approval batch more than 15 minutes after it was saved" do
       setup_team!
       s1 = create_shift!(ana, 3, 9, 13)

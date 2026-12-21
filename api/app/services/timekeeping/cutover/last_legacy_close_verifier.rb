@@ -169,7 +169,12 @@ module Timekeeping
         end
         (@proof[:seal_ids] ||= []) << seal.id
         version = seal.evidence["version"]
-        current = current.as_of(version)
+        # The stored exclude_converted_history, never the fence as it is now.
+        exclusion = PayrollSourceFreshness.stored_exclusion(seal)
+        current = current.as_of(version, exclude_converted_history: exclusion)
+        # A legacy run's version 4 seal must leave converted history out, or a
+        # conversion after it would turn it stale (design 2.5 item 4).
+        @blockers << "converted_history_not_excluded" if version.to_i >= 4 && exclusion != true
         unless version.in?(1..PayrollSourceFreshness::EVIDENCE_VERSION) && seal.payable_revision_digest == current.payable_revision_digest &&
             seal.source_digest == current.source_digest && seal.native_manifest_digest == current.native_manifest_digest &&
             seal.entries == current.entries && seal.spanning_started_on == current.spanning_started_on &&

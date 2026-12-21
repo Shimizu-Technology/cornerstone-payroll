@@ -152,12 +152,48 @@ module ExternalWorkforceHistory
         @groups[source_user_id.to_s] = group
       end
 
+      # Find, insert (naming the partial unique index, so a conflict on any
+      # other index still raises), then find again uncached: another writer
+      # holding Company FOR SHARE may be creating the same subject.
       def clock_subject!(employee)
-        TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id) ||
-          TimekeepingClockSubject.create!(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
+        find = -> { TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id) }
+        find.call || begin
+          insert_clock_subjects!([ employee.id ])
+          ActiveRecord::Base.uncached { find.call } ||
+            raise(ActiveRecord::RecordNotFound, "Clock subject for employee #{employee.id} was not created")
+        end
+      end
+
+      # Before a batch's first write (W-F design 2.5, lock order): create any
+      # missing clock subject for the employees matched to this batch's
+      # workers, in ascending employee ID, then lock all of them FOR UPDATE in
+      # ascending ID. Organization, Company, the switch, the snapshots and the
+      # run are already held, so subjects come last, as for native writers.
+      def lock_batch_subjects!(records)
+        source_ids = records.filter_map do |record|
+          record.record_type == "worker" ? record.source_id : payload(record).to_h["user_id"]
+        end.map(&:to_s).uniq
+        employee_ids = source_ids.filter_map do |source_id|
+          row = mapping(source_id)
+          row.employee_id if row&.disposition == "matched" && row.employee_id
+        end
+        # Read through this company: a bulk insert skips model validations.
+        employee_ids = Employee.where(company_id: company.id, id: employee_ids).order(:id).pluck(:id)
+        return [] if employee_ids.empty?
+
+        insert_clock_subjects!(employee_ids)
+        TimekeepingClockSubject.where(company_id: company.id, employee_id: employee_ids).order(:id).lock("FOR UPDATE").to_a
       end
 
       private
+
+      def insert_clock_subjects!(employee_ids)
+        now = Time.current
+        rows = employee_ids.sort.map do |employee_id|
+          { company_id: company.id, subject_kind: "employee", employee_id: employee_id, created_at: now, updated_at: now }
+        end
+        TimekeepingClockSubject.insert_all(rows, unique_by: :idx_timekeeping_clock_subjects_company_employee)
+      end
 
       def resolve_worker(source_user_id)
         mapping = mapping(source_user_id)
