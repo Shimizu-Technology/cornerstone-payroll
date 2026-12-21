@@ -82,6 +82,7 @@ export const SECTION_SPECS: Record<SectionType, { label: string; fields: FieldSp
     items: {
       label: 'Service',
       fields: [
+        { key: 'image_url', label: 'Picture web address', kind: 'link' },
         { key: 'media_asset_id', label: 'Service photo', kind: 'photo' },
         { key: 'image_alt', label: 'Picture description', kind: 'text' },
         { key: 'title', label: 'Title', kind: 'text', required: true },

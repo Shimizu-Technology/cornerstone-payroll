@@ -1150,12 +1150,14 @@ describe('TimekeepingShiftReview', () => {
       current_review_status: 'approved',
       source_revision: { ...initial.source_revision, decision_number: 1, revision_token: 's101:c0:d1' },
     });
-    // The reload after the save answers in 200 ms, longer than the drawer's 120 ms exit, as on a real network.
+    // Hold the reload until the drawer has returned focus to the opener.
+    let resolveReload!: (workspace: TimekeepingReviewWorkspace) => void;
+    const reload = new Promise<TimekeepingReviewWorkspace>((resolve) => {
+      resolveReload = resolve;
+    });
     vi.mocked(timekeepingReviewsApi.getWorkspace)
       .mockResolvedValueOnce(buildWorkspace([other, initial]))
-      .mockImplementation(() => new Promise((resolve) => {
-        setTimeout(() => resolve(buildWorkspace(staysListed ? [other, approved] : [other])), 200);
-      }));
+      .mockReturnValueOnce(reload);
     vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValueOnce({ shift: initial });
     vi.mocked(timekeepingReviewsApi.createDecision).mockResolvedValueOnce({
       action: 'decide_shift',
@@ -1176,22 +1178,28 @@ describe('TimekeepingShiftReview', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save & approve' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(document.activeElement).toBe(opener));
     // While the reload is out, the rows stay mounted: no "Loading shifts…" swap that would drop the
     // page's height (and scroll position) and detach the shift's button.
     expect(screen.queryByText('Loading shifts…')).toBeNull();
     expect(opener.isConnected).toBe(true);
-    if (!staysListed) await waitFor(() => expect(screen.queryByText('Ana Cruz')).toBeNull());
+    expect(document.activeElement).toBe(opener);
+
+    await act(async () => resolveReload(buildWorkspace(staysListed ? [other, approved] : [other])));
 
     const heading = screen.getByRole('heading', { level: 1, name: 'Review shifts' });
+    if (staysListed) {
+      expect(within(screen.getByTestId('shift-row-101')).getByText('Approved')).toBeTruthy();
+      expect(opener.isConnected).toBe(true);
+      expect(document.activeElement).toBe(opener);
+    } else {
+      await waitFor(() => expect(screen.queryByText('Ana Cruz')).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(heading));
+    }
     // The heading at the top never takes focus in a way that scrolls the page there.
     const headingCalls = focus.mock.calls.filter((_args, index) => focus.mock.contexts[index] === heading);
     expect(headingCalls.every(([options]) => (options as FocusOptions | undefined)?.preventScroll === true)).toBe(true);
-    if (staysListed) {
-      await waitFor(() => expect(document.activeElement).toBe(opener));
-      expect(headingCalls).toHaveLength(0);
-    } else {
-      await waitFor(() => expect(document.activeElement).toBe(heading));
-    }
+    if (staysListed) expect(headingCalls).toHaveLength(0);
     // The saved toast still announces the approval.
     expect(await screen.findByText(/Approved Ana Cruz's shift/)).toBeTruthy();
     focus.mockRestore();

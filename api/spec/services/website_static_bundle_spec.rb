@@ -51,6 +51,48 @@ RSpec.describe WebsiteStaticBundle do
 
   subject(:bundle) { described_class.build(snapshot) }
 
+  it "rejects private image fallbacks even if an upload takes precedence" do
+    [ "/api/v1/media/1", "https://example.com/a?X-Amz-Signature=sample", "https://sample.r2.dev/logo" ].each do |url|
+      pages.first["sections"].first["image_url"] = url
+      expect { described_class.build(snapshot) }.to raise_error(described_class::Invalid, /public image/)
+    end
+  end
+
+  it "defaults the employer schema and compact card and supports an external icon" do
+    snapshot["site"]["template_key"] = "employer_business"
+    snapshot["site"]["seo_metadata"] = { "favicon_url" => "https://example.com/icon.png" }
+    doc = Nokogiri::HTML(bundle.files.fetch("/index.html"))
+    expect(doc.at_css('link[rel="icon"]')["href"]).to eq("https://example.com/icon.png")
+    expect(doc.at_css('meta[name="twitter:card"]')["content"]).to eq("summary")
+    expect(JSON.parse(doc.at_css('script[type="application/ld+json"]').text)["@type"]).to eq("LocalBusiness")
+  end
+
+  it "keeps JSON-LD parseable and inert even for hostile snapshot text" do
+    value = "</script><script>alert(1)</script><!--\u2028\u2029"
+    pages.first["seo_description"] = value
+    html = bundle.files.fetch("/index.html")
+    expect(html).not_to include("</script><script>alert")
+    data = JSON.parse(Nokogiri::HTML(html).at_css('script[type="application/ld+json"]').text)
+    expect(data).to include("description" => value, "@type" => "AccountingService")
+    expect(bundle.files).not_to have_key("/assets/analytics.js")
+    expect(bundle.files.fetch("/_headers")).to eq(described_class.build(snapshot.merge("format" => 4)).files.fetch("/_headers"))
+  end
+
+  [
+    [ "plausible", "example.com", "plausible.io", "plausible.io", 'data-domain="example.com"' ],
+    [ "cloudflare_web_analytics", "a" * 32, "static.cloudflareinsights.com", "cloudflareinsights.com", %("token":"#{"a" * 32}") ],
+    [ "ga4", "G-ABC123", "www.googletagmanager.com", "www.google-analytics.com https://region1.google-analytics.com", 'data-ga-id="G-ABC123"' ]
+  ].each do |provider, id, script, connect, attribute|
+    it "limits #{provider} to its own script and collection hosts" do
+      snapshot["site"]["seo_metadata"].merge!("analytics_provider" => provider, "analytics_id" => id)
+      headers = bundle.files.fetch("/_headers")
+      expect(headers).to include("script-src 'self' https://#{script};", "connect-src #{api_origin} https://#{connect};")
+      expect(headers).not_to include("unsafe-inline")
+      expect(bundle.files.fetch("/index.html")).to include(attribute, "https://#{script}/")
+      expect(bundle.files.key?("/assets/analytics.js")).to eq(provider == "ga4")
+    end
+  end
+
   # Fingerprints generated with the pre-custom-page renderer at 051b2c90d.
   # Tied positions, an empty footer and padded text exercise byte-level differences.
   let(:historical) do
@@ -77,9 +119,11 @@ RSpec.describe WebsiteStaticBundle do
   end
 
   it "renders the directory, social profiles and topic choices in format 4" do
+    snapshot["format"] = 4
     snapshot["site"]["branding"]["social_links"] = [ { "platform" => "instagram", "url" => "https://instagram.com/studio" } ]
     pages.first["sections"].last["phones"] = [ { "number" => "+1 (671) 555-0100", "whatsapp" => true, "label" => "Studio" } ]
     pages.last["sections"].first["topics"] = [ "Classes & events" ]
+    expect(described_class.build(snapshot).sha256).to eq("02f32b5fcbcfd018b4186584cede113565a1b56fce4e1e69c10db1da919a57af")
     files = described_class.build(snapshot).files
     expect(files.fetch("/index.html")).to include("https://wa.me/16715550100", "tel:+16715550100")
     expect(files.fetch("/index.html").scan('href="https://instagram.com/studio"').size).to eq(2)
@@ -91,7 +135,7 @@ RSpec.describe WebsiteStaticBundle do
   end
 
   it "publishes format 2 with responsive menus and tax-only reminders, and rejects unknown formats" do
-    expect(described_class::FORMAT).to eq(4)
+    expect(described_class::FORMAT).to eq(5)
     expect(described_class.build(historical.merge("format" => 3)).sha256).to eq("f747ef4de54d12cd695652a667156c90d573ac789382391cce443c3b6b35ffcd")
     current = described_class.build(historical.merge("format" => 2))
     # Captured from the format 2 renderer at 8e8b40004.
@@ -171,7 +215,7 @@ RSpec.describe WebsiteStaticBundle do
     expect(html).to include(%(href="tel:+16715550100"))
     expect(html).not_to include("mailto:not")
     # The only script is the bundle's own; the site data is inert JSON.
-    expect(page.scan(/<script\b[^>]*>/)).to eq([ %(<script src="/assets/site.js" defer>), %(<script type="application/json" id="tenant-site-data">) ])
+    expect(page.scan(/<script\b[^>]*>/)).to eq([ %(<script src="/assets/site.js" defer>), %(<script type="application/ld+json">), %(<script type="application/json" id="tenant-site-data">) ])
     data = page[%r{<script type="application/json" id="tenant-site-data">(.*?)</script>}m, 1]
     expect(data).not_to include("<")
     expect(JSON.parse(data).dig("site", "site_host_label")).to eq("harbor-tax")

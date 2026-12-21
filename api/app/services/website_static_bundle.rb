@@ -21,8 +21,8 @@ require "json"
 # value is HTML-escaped, and links pass the same checks as the React templates.
 class WebsiteStaticBundle
   # Rollback verifies the original bytes, including CSS and whitespace.
-  FORMAT = 4
-  SUPPORTED_FORMATS = [ 1, 2, 3, 4 ].freeze
+  FORMAT = 5
+  SUPPORTED_FORMATS = [ 1, 2, 3, 4, 5 ].freeze
   # The sitemap protocol's XML namespace identifier (not a host we contact).
   SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
   BUSINESS_INQUIRY_PATH = "/intake/business/"
@@ -73,6 +73,12 @@ class WebsiteStaticBundle
     @media = @snapshot.fetch("media", []) if @format >= 3
 
     @site = @snapshot.fetch("site")
+    if @format >= 5
+      provider, id = @site.fetch("seo_metadata", {}).values_at("analytics_provider", "analytics_id")
+      raise Invalid, "Invalid analytics settings" unless TenantSite.analytics_valid?(provider, id)
+
+      @analytics = provider.presence
+    end
     @hosts = @snapshot.fetch("hosts")
     canonical = @hosts["canonical"].to_s
     raise Invalid, "The release has no canonical host" unless WebsiteHostRegistry::BASE_DOMAIN_PATTERN.match?(canonical)
@@ -85,6 +91,7 @@ class WebsiteStaticBundle
     @pages = Array(@snapshot.fetch("pages")).reject { |page| @portal_url && page["slug"].to_s.casecmp?("portal") }
     raise Invalid, "The release has no pages to publish" if @pages.empty?
     validate_custom_pages! unless @format == 1
+    validate_public_media!([ @site, @pages ]) if @format >= 5
   end
 
   def build
@@ -94,6 +101,22 @@ class WebsiteStaticBundle
   end
 
   private
+
+  # The embedded preview data is public too, including unused fallback URLs.
+  def validate_public_media!(data)
+    case data
+    when Array
+      data.each { |item| validate_public_media!(item) }
+    when Hash
+      data.each do |key, value|
+        if %w[image_url logo_url og_image_url favicon_url].include?(key) &&
+            value.to_s.match?(%r{/api/v1/|r2\.cloudflarestorage\.com|\.r2\.dev|[?&](?:x-amz-|signature=|x-goog-signature=)}i)
+          raise Invalid, "Choose a public image or upload it to the media library"
+        end
+        validate_public_media!(value)
+      end
+    end
+  end
 
   def validate_custom_pages!
     raise Invalid, "Too many pages" if @pages.size > WebsitePageSchema::MAX_PAGES_PER_SITE
@@ -143,6 +166,8 @@ class WebsiteStaticBundle
     files["/assets/site.css"] = Assets.stylesheet(renderer.colors, format: @format)
     files["/assets/site.css"] += Assets::MEDIA if @format >= 3
     files["/assets/site.css"] += Assets::DIRECTORY if @format >= 4
+    files["/assets/site.css"] += Assets::TOURS if renderer.tours?
+    files["/assets/analytics.js"] = Assets::GA4 if analytics == "ga4"
     files["/assets/site.js"] = Assets::SCRIPT
     files["/sitemap.xml"] = sitemap(renderer)
     files["/robots.txt"] = robots
@@ -210,16 +235,28 @@ class WebsiteStaticBundle
     "User-agent: *\nAllow: /\nSitemap: #{canonical_origin}/sitemap.xml\n"
   end
 
-  # Security headers for every file. Scripts and styles come only from the
-  # bundle, and the only network call a page can make is the form post.
+  ANALYTICS_ORIGINS = {
+    "plausible" => %w[https://plausible.io https://plausible.io],
+    "cloudflare_web_analytics" => %w[https://static.cloudflareinsights.com https://cloudflareinsights.com],
+    "ga4" => %w[https://www.googletagmanager.com https://www.google-analytics.com https://region1.google-analytics.com]
+  }.freeze
+
+  attr_reader :analytics
+
   def embeds?
     @pages.any? { |page| Array(page["sections"]).any? { |section| section.is_a?(Hash) && section["type"] == "video_embed" } }
   end
 
   def headers_file
     connect = WebsitePublisher.https_origin(@snapshot["api_origin"]) || "'none'"
+    scripts = "'self'"
+    if analytics
+      script, *hosts = ANALYTICS_ORIGINS.fetch(analytics)
+      scripts += " #{script}"
+      connect = [ connect == "'none'" ? nil : connect, *hosts ].compact.join(" ")
+    end
     csp = [
-      "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' https: data:",
+      "default-src 'none'", "script-src #{scripts}", "style-src 'self'", "img-src 'self' https: data:",
       "connect-src #{connect}", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"
     ].join("; ")
     csp += "; media-src 'self'" if @format >= 3
