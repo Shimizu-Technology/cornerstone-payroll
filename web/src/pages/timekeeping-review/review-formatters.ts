@@ -40,6 +40,7 @@ export const REVIEW_EXCEPTION_LABELS: Record<string, string> = {
   late_delivery_review: 'Late delivery',
   meal_waiver: 'Meal waiver',
   split_shift_emergency: 'Split-shift emergency',
+  meal_interruption_report: 'Worked during lunch',
 };
 
 export const AUTHORITY_KIND_LABELS: Record<string, string> = {

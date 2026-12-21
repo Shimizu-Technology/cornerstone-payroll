@@ -784,12 +784,14 @@ function TimekeepingShiftReviewContent({
 
   // A 409 period_locked means the lock appeared after the queue loaded. Pull the shift's current lock and
   // the reviewer's override right without clearing the drawer form.
-  const refreshLockState = async (shiftId: string, seq: number) => {
+  // `hydrate` also resets the drawer forms, for a shift that changed underneath them (W-B2 lunch paid).
+  const refreshLockState = async (shiftId: string, seq: number, hydrate = false) => {
     try {
       const fresh = await reviewsApi.getShiftDetail(shiftId);
       if (seq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId || !fresh?.shift) return;
       setSelectedShift(fresh.shift);
       setCanCorrectLocked(fresh.can_correct_locked_time === true);
+      if (hydrate) hydrateFormsFromShift(fresh.shift);
     } catch {
       // Keep the lock error on screen; the next refresh picks the lock up.
     }
@@ -2280,6 +2282,17 @@ function TimekeepingShiftReviewContent({
         refreshBlocked={Boolean(requestedShiftId && refreshBlockedShiftId === requestedShiftId)}
         onRetryRefresh={() => {
           if (requestedShiftId) void openShiftDrawer(requestedShiftId);
+        }}
+        onLunchPaid={(saved) => {
+          if (selectedShiftIdRef.current !== saved.id) return;
+          setSelectedShift(saved);
+          hydrateFormsFromShift(saved);
+          updateShiftInWorkspace(saved);
+          refreshPanels();
+          void loadWorkspaceRef.current({ preserveSelection: true });
+        }}
+        onRefreshShiftInPlace={({ hydrate }) => {
+          if (requestedShiftId) void refreshLockState(requestedShiftId, selectionSeqRef.current, hydrate);
         }}
         decisionStatus={decisionStatus}
         onDecisionStatusChange={(status) => {
