@@ -181,6 +181,35 @@ RSpec.describe Timekeeping::PolicyEvaluator do
       expect(summary(kept_rest, date_of_birth: minor_dob)).to include("minor_break_missing" => false)
     end
 
+    it "never resets the clock for a finished meal with no relief answer" do
+      unknown = brk(at(12), 1800)
+      unknown.fully_relieved = nil
+      expect(summary(shift(1, at(8), at(16, 30), breaks: [ unknown ]), date_of_birth: minor_dob))
+        .to include("minor_break_missing" => true)
+    end
+
+    it "spends corrected paid time on worked-through meals before paid rest, and on a shortened lunch" do
+      worked_through = brk(at(10), 1800, id: 91)
+      worked_through.assign_attributes(paid: true, fully_relieved: false, qualifying_unpaid_meal: false)
+      rest = brk(at(12), 1800, type: "paid_rest", id: 92)
+      both_kept = shift(1, at(8), at(16, 30), breaks: [ worked_through, rest ], corrected: true, paid_break_seconds: 3600)
+      expect(summary(both_kept, date_of_birth: minor_dob)).to include("minor_break_missing" => false)
+
+      rest_dropped = shift(1, at(8), at(16, 30), breaks: [ worked_through, rest ], corrected: true, paid_break_seconds: 1800)
+      expect(summary(rest_dropped, date_of_birth: minor_dob)).to include("minor_break_missing" => true)
+
+      lunch = brk(at(12), 1800, id: 93)
+      shortened = shift(1, at(8), at(16, 30), breaks: [ lunch ], corrected: true, unpaid_break_seconds: 900)
+      expect(summary(shortened, date_of_birth: minor_dob)).to include("minor_break_missing" => true)
+    end
+
+    it "lets only breaks inside a corrected shift use its break time" do
+      early = brk(at(8, 30), 1800, id: 94)
+      later = brk(at(12), 1800, id: 95)
+      moved_start = shift(1, at(9, 30), at(16, 30), breaks: [ early, later ], corrected: true, unpaid_break_seconds: 1800)
+      expect(summary(moved_start, date_of_birth: minor_dob)).to include("minor_break_missing" => false)
+    end
+
     it "flags an open shift past 4 hours and not one on a break that started before 4 hours" do
       expect(summary(shift(1, at(8), nil), now: at(12, 30), date_of_birth: minor_dob))
         .to include("minor_break_missing" => true, "minor_longest_continuous_work_seconds" => 16_200)

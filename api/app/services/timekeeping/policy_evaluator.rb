@@ -532,7 +532,7 @@ module Timekeeping
     end
 
     def minor_rest_intervals(row, row_breaks, start_r, end_r, now)
-      minor_rest_breaks(row, row_breaks).filter_map do |brk|
+      minor_rest_breaks(row, row_breaks, start_r, end_r).filter_map do |brk|
         next unless brk.started_at
         next if brk.respond_to?(:undone?) && brk.undone?
 
@@ -545,19 +545,18 @@ module Timekeeping
       end
     end
 
-    # Breaks that relieved the worker. An on-duty meal, or a meal the worker
-    # said they worked through, is work time, never rest. On a corrected shift
-    # only the break time the correction kept counts: a correction with no
-    # break time drops every recorded break; otherwise recorded breaks count in
-    # time order while the corrected paid (rest) or unpaid (meal) seconds cover
-    # them, so a lunch a manager marked paid or shortened stops resetting the
+    # Breaks that relieved the worker. An on-duty meal, a meal the worker said
+    # they worked through, or a finished meal with no relief answer is work
+    # time, never rest; paid rest and a meal still running count. On a
+    # corrected shift only the break time the correction kept counts: a
+    # correction with no break time drops every recorded break; otherwise the
+    # recorded breaks inside the corrected shift count in time order while the
+    # corrected paid (rest) or unpaid (meal) seconds cover them, after paid
+    # time spent on breaks that were work. So a lunch a manager marked paid or
+    # shortened, or paid rest the correction dropped, stops resetting the
     # clock. The correction's own meal intervals always count.
-    def minor_rest_breaks(row, row_breaks)
-      relieving = row_breaks.reject do |brk|
-        (brk.respond_to?(:on_duty_meal?) && brk.on_duty_meal?) ||
-          (brk.respond_to?(:fully_relieved) && brk.fully_relieved == false)
-      end
-      return relieving unless row.respond_to?(:corrected?) && row.corrected?
+    def minor_rest_breaks(row, row_breaks, start_r, end_r)
+      return row_breaks.reject { |brk| minor_non_relieving_break?(brk) } unless row.respond_to?(:corrected?) && row.corrected?
 
       paid_left = row.paid_break_seconds.to_i
       unpaid_left = row.unpaid_break_seconds.to_i
@@ -566,23 +565,33 @@ module Timekeeping
       intervals = corrected_meal_interval_breaks(row)
       unpaid_left -= intervals.sum { |brk| brk.duration_seconds.to_i }
       replaced = replaced_break_ids(row)
-      kept = relieving.reject { |brk| brk.id.present? && replaced.include?(brk.id) }
-        .select { |brk| brk.completed? && brk.started_at }
-        .sort_by(&:started_at)
-        .select do |brk|
-          seconds = brk.duration_seconds.to_i
-          if brk.paid?
-            next false if seconds > paid_left
+      recorded = row_breaks.select do |brk|
+        !(brk.id.present? && replaced.include?(brk.id)) && brk.completed? && brk.started_at && brk.ended_at &&
+          brk.started_at.to_r >= start_r && brk.ended_at.to_r <= end_r
+      end
+      working, relieving = recorded.partition { |brk| minor_non_relieving_break?(brk) }
+      paid_left = [ paid_left - working.select(&:paid?).sum { |brk| brk.duration_seconds.to_i }, 0 ].max
 
-            paid_left -= seconds
-          else
-            next false if seconds > unpaid_left
+      kept = relieving.sort_by(&:started_at).select do |brk|
+        seconds = brk.duration_seconds.to_i
+        if brk.paid?
+          next false if seconds > paid_left
 
-            unpaid_left -= seconds
-          end
-          true
+          paid_left -= seconds
+        else
+          next false if seconds > unpaid_left
+
+          unpaid_left -= seconds
         end
+        true
+      end
       kept + intervals
+    end
+
+    def minor_non_relieving_break?(brk)
+      (brk.respond_to?(:on_duty_meal?) && brk.on_duty_meal?) ||
+        (brk.respond_to?(:fully_relieved) && brk.fully_relieved == false) ||
+        (brk.respond_to?(:unpaid_meal?) && brk.unpaid_meal? && brk.completed? && brk.fully_relieved != true)
     end
 
     def merge_intervals(intervals)
