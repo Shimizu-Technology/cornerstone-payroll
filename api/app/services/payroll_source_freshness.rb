@@ -127,6 +127,13 @@ class PayrollSourceFreshness
     "that pays the change through one later payroll before releasing payment."
   STALE_REVISION_MESSAGE = "Payroll changed after %<stage>s. Recalculate payroll and approve it again."
   UNSEALED_MESSAGE = "Native time for this payroll has no approval record. Unapprove, recalculate and approve payroll again."
+  # Under the new rule, an approved run with no approval seal whose native
+  # time blocks client approval or commit (design 2.7) has its own code, so
+  # the commit dialog can show the 4 text. With the rule off the code and
+  # message stay payroll_source_unsealed / UNSEALED_MESSAGE.
+  APPROVAL_TIME_CODE = "payroll_source_time_after_approval"
+  APPROVAL_TIME_MESSAGE = "Time was recorded for this payroll after it was approved. Unapprove it, recalculate, " \
+    "and approve it again."
   UNSEALED_RELEASE_MESSAGE = "This payroll was committed without a time record for its native hours. " \
     "Review the native hours with an admin before releasing payment."
   APPLIED_TIME_STALE_MESSAGE = "Time changed after Payroll time was applied to this payroll. Apply Payroll time again, " \
@@ -273,10 +280,18 @@ class PayrollSourceFreshness
 
   # The plain reason payment release is on hold, for queues and lists.
   def self.release_blocker(pay_period)
+    release_hold(pay_period)&.fetch(:message)
+  end
+
+  # The same decision with its code: { message:, code: } or nil. The code is
+  # the StaleError's (payroll_source_unconfirmed, payroll_source_changed,
+  # payroll_source_missing_seal, payroll_source_unsealed), nil for any other
+  # refusal. The message is exactly release_blocker's.
+  def self.release_hold(pay_period)
     require_release_ready!(pay_period)
     nil
   rescue Error => e
-    e.message
+    { message: e.message, code: (e.code if e.respond_to?(:code)) }
   end
 
   # Opens the release fence at the start of a payment-release transaction,
@@ -674,6 +689,8 @@ class PayrollSourceFreshness
   def status_payload
     awaiting = awaiting_delivery
     awaiting_fields = { "accepted_corrections_awaiting_delivery" => awaiting, "awaiting_delivery_count" => awaiting.size }
+    # Which setting decided this payload, so the UI can tell the modes apart.
+    awaiting_fields["hold_rule"] = hold_rule
     not_applicable = { "applies" => false, "state" => "not_applicable" }.merge(awaiting_fields)
     return not_applicable unless source_gate?
 
@@ -1359,6 +1376,8 @@ class PayrollSourceFreshness
       # is still written whenever applies?.
       return nil if rule_on? && !approval_unsealed_blocked?
 
+      raise StaleError.new(APPROVAL_TIME_CODE, APPROVAL_TIME_MESSAGE, state_details(nil, current)) if rule_on?
+
       raise StaleError.new("payroll_source_unsealed", UNSEALED_MESSAGE, state_details(nil, current))
     end
 
@@ -1384,7 +1403,7 @@ class PayrollSourceFreshness
     unless seal
       if rule_on?
         return [ "unsealed", hold_code, HOLD_MESSAGES.fetch(hold_code) ] if pay_period.committed?
-        return [ "unsealed", "payroll_source_unsealed", UNSEALED_MESSAGE ] if approval_unsealed_blocked?
+        return [ "unsealed", APPROVAL_TIME_CODE, APPROVAL_TIME_MESSAGE ] if approval_unsealed_blocked?
         # A required client approval still pending: commit waits for it.
         if client_approval_required? && !current_review_package&.approved?
           return [ "awaiting_client_approval", nil, "Waiting for client approval of this payroll." ]
