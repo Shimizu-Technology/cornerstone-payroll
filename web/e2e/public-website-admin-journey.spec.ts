@@ -317,6 +317,42 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
   test.describe(`Phase 3 J3 at ${viewport.width}px (${name})`, () => {
     test.use({ viewport, hasTouch: mobile, isMobile: mobile });
 
+    test('training preset creates an employer site', async ({ page }) => {
+      const seen = await mockApi(page, newWorld());
+      await page.goto('/settings/website');
+      await page.getByRole('radio', { name: 'Training & tours (image-led)' }).click();
+      await page.getByLabel('Web address name').fill('seabird');
+      await expectNoSidewaysScroll(page);
+      await page.getByRole('button', { name: 'Create website' }).click();
+      await expect.poll(() => seen.savedSites).toEqual([{ site_host_label: 'seabird', template_key: 'employer_business', branding: { layout_style: 'training_and_tours' } }]);
+    });
+
+    test('training settings validate and save together', async ({ page }) => {
+      await page.emulateMedia({ colorScheme: 'light' });
+      const site = siteRecord('seabird', { template_key: 'employer_business', branding: { display_name: 'Seabird Training' } });
+      const seen = await mockApi(page, newWorld({ site, pages: [seedPages()[0]] }));
+      await page.goto('/settings/website?tab=content');
+      await page.getByLabel('Layout', { exact: true }).selectOption('training_and_tours');
+      await page.getByLabel('Favicon URL (optional)').fill('https://example.com/icon.png');
+      await page.getByLabel('Schema type').selectOption('EducationalOrganization');
+      await page.getByLabel('Analytics provider').selectOption('plausible');
+      const id = page.getByLabel('Analytics ID', { exact: true });
+      await id.fill('https://example.com');
+      await expect(id).toHaveAttribute('aria-invalid', 'true');
+      await id.fill('example.com');
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await expect.poll(() => seen.savedSites.length).toBe(1);
+      expect(seen.savedSites[0]).toMatchObject({ branding: { layout_style: 'training_and_tours' },
+        seo_metadata: { favicon_url: 'https://example.com/icon.png', schema_type: 'EducationalOrganization', analytics_provider: 'plausible', analytics_id: 'example.com' } });
+      await page.reload();
+      await expect(id).toHaveValue('example.com');
+      await expectNoSidewaysScroll(page);
+      if (process.env.TOUR_EVIDENCE && viewport.width <= 1280) {
+        await page.setViewportSize({ width: viewport.width, height: 1700 });
+        await page.getByRole('region', { name: 'Search and sharing' }).screenshot({ path: process.env.TOUR_EVIDENCE + '/settings-' + viewport.width + '.png' });
+      }
+    });
+
     test('website editor manages team, contacts and alerts without payroll navigation', async ({ page }) => {
       await page.emulateMedia({ colorScheme: 'light' });
       const site = siteRecord('sample-studio', { template_key: 'employer_business',

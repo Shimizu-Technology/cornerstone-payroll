@@ -33,6 +33,24 @@ export const TEMPLATE_LABELS: Record<WebsiteTemplateKey, string> = {
   employer_business: 'Small business employer',
 };
 
+export const PRESETS = { ...TEMPLATE_LABELS, training_and_tours: 'Training & tours (image-led)' };
+
+export function analyticsProblem({ analytics_provider: provider, analytics_id: id }: WebsiteSeoMetadata) {
+  if (!provider?.trim() && !id?.trim()) return;
+  switch (provider) {
+    case 'plausible':
+      if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id ?? '')) return 'Enter a lowercase domain such as example.com.';
+      break;
+    case 'ga4':
+      if (!/^G-[A-Z0-9]{6,14}$/.test(id ?? '')) return 'Enter G- followed by 6 to 14 uppercase letters or digits.';
+      break;
+    case 'cloudflare_web_analytics':
+      if (!/^[0-9a-f]{32}$/.test(id ?? '')) return 'Enter the 32-character token using digits and lowercase a–f.';
+      break;
+    default: return 'Choose an analytics provider.';
+  }
+}
+
 export const MAX_PAGES_PER_SITE = 12;
 // Mirror WebsitePageSchema::RESERVED and the migration. The core Resources page also owns /resources.
 const reserved = new Set('api admin app payroll tax clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview resources'.split(' '));

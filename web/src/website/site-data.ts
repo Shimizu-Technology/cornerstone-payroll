@@ -24,9 +24,10 @@ export function readEmbeddedSiteData(doc: Document = document): WebsiteSiteData 
     const data = JSON.parse(element.textContent ?? '') as Partial<WebsiteSiteData>;
     if (!data.site || !isTemplateKey(data.site.template_key) || !Array.isArray(data.pages)) return null;
     return {
+      canonical_origin: data.canonical_origin,
       site: { ...data.site, branding: data.site.branding ?? {}, seo_metadata: data.site.seo_metadata ?? {} },
       pages: data.pages,
-      media: data.media?.filter((item) => item.src && /^\/assets\/media\/[a-z0-9]+\.(webp|mp4|webm)$/.test(item.src)),
+      media: data.media?.filter((item) => item.src && /^\/assets\/media\/[a-z0-9]+\.(webp|png|jpe?g|mp4|webm)$/.test(item.src)),
     };
   } catch {
     return null;

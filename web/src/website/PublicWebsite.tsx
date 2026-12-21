@@ -1,3 +1,4 @@
+import { validSocialLink } from './social';
 import { SocialLinks } from './SocialLinks';
 import { useWebsiteMedia } from './media';
 import { useEffect, useId, useState, type ReactElement } from 'react';
@@ -7,6 +8,7 @@ import { CORE_PAGE_KEYS } from './types';
 import { FallbackContact } from './InquiryForm';
 import { PersonalTaxIntake } from './PersonalTaxIntake';
 import { FormSection, Section, type SectionContext } from './sections';
+import './training.css';
 import { BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, navigationPages } from './site-data';
 import type { WebsiteSiteData, WebsiteTemplateKey } from './types';
 
@@ -35,6 +37,64 @@ function useDocumentMeta(title: string, description: string | undefined, robotsI
     upsert('description', description);
     upsert('robots', robotsIndex === false ? 'noindex, nofollow' : undefined);
   }, [title, description, robotsIndex, enabled]);
+}
+
+// A standalone release preview can reproduce the canonical head without loading trackers.
+// The embedded editor must never change the surrounding application's metadata.
+function useSharingMeta(data: WebsiteSiteData, title: string, description: string | undefined, path: string, enabled: boolean) {
+  useEffect(() => {
+    const origin = data.canonical_origin;
+    if (!enabled || !origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) return;
+    const { branding, seo_metadata: seo, template_key, site_host_label } = data.site;
+    const name = branding.display_name?.trim() || site_host_label;
+    const summary = description || branding.tagline || name;
+    const photo = (id?: number) => data.media?.find(item => item.id === id)?.src;
+    const absolute = (id?: number, fallback?: string) => {
+      const src = photo(id);
+      return src ? origin + src : safeHttpsUrl(fallback) ?? undefined;
+    };
+    const image = absolute(seo.og_image_media_asset_id, seo.og_image_url);
+    const icon = photo(seo.favicon_media_asset_id) || safeHttpsUrl(seo.favicon_url);
+    const nodes: HTMLElement[] = [];
+    if (icon) {
+      const link = document.createElement('link');
+      link.rel = 'icon';
+      link.href = icon;
+      nodes.push(link);
+    }
+    const fields = {
+      'og:title': title, 'og:description': summary, 'og:site_name': name, 'og:type': 'website',
+      'og:url': origin + (path ? '/' + path + '/' : '/'), 'og:image': image,
+      'twitter:card': seo.twitter_card || (image ? 'summary_large_image' : 'summary'),
+      'twitter:title': title, 'twitter:description': summary, 'twitter:image': image,
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      if (!value) continue;
+      const meta = document.createElement('meta');
+      meta.setAttribute(key.startsWith('og:') ? 'property' : 'name', key);
+      meta.content = value;
+      nodes.push(meta);
+    }
+    const sameAs = branding.social_links?.filter(validSocialLink).map(link => link.url);
+    const schema = document.createElement('script');
+    schema.type = 'application/ld+json';
+    schema.textContent = JSON.stringify({
+      '@context': 'https://schema.org', '@type': seo.schema_type || (template_key === 'accounting_tax_firm' ? 'AccountingService' : 'LocalBusiness'),
+      name, url: origin + '/', description: summary, image, logo: absolute(branding.logo_media_asset_id, branding.logo_url),
+      telephone: branding.contact_phone, email: branding.contact_email, address: branding.address,
+      openingHours: branding.business_hours, sameAs: sameAs?.length ? sameAs : undefined,
+    });
+    nodes.push(schema);
+    const previous = Array.from(document.head.querySelectorAll(
+      'meta[property^="og:"],meta[property^="twitter:"],meta[name^="twitter:"],link[rel="icon"],script[type="application/ld+json"]',
+    ));
+    previous.forEach(node => node.remove());
+    document.head.append(...nodes);
+    return () => {
+      nodes.forEach(node => node.remove());
+      document.head.append(...previous);
+    };
+  }, [data, title, description, path, enabled]);
 }
 
 interface PublicWebsiteProps {
@@ -73,7 +133,8 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   const logo = useWebsiteMedia(site.branding.logo_media_asset_id)?.src;
   const branding = site.branding;
   const siteName = branding.display_name?.trim() || site.site_host_label;
-  const colors = siteColors(branding.primary_color, branding.accent_color, TEMPLATE_DEFAULTS[site.template_key]);
+  const tours = site.template_key === 'employer_business' && branding.layout_style === 'training_and_tours';
+  const colors = siteColors(branding.primary_color, branding.accent_color, tours ? { primary: '#0f2942', accent: '#c2410c' } : TEMPLATE_DEFAULTS[site.template_key]);
   const subPath = pathname.startsWith(basePath) ? pathname.slice(basePath.length) : pathname;
   const normalizedSubPath = subPath.replace(/^\/+|\/+$/g, '').toLowerCase();
   const taxFirm = site.template_key === 'accounting_tax_firm';
@@ -83,6 +144,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   const page = businessInquiry || personalIntake ? undefined : findPage(data, subPath);
   const pageTitle = businessInquiry ? 'Business tax inquiry' : personalIntake ? 'Personal tax intake' : page?.seo_title || page?.title || 'Page not found';
   const title = page?.page_key === 'home' && !page.seo_title ? siteName : formatTitle(site.seo_metadata.title_template, pageTitle, siteName);
+  useSharingMeta(data, title, page?.seo_description || site.seo_metadata.default_description, normalizedSubPath, !preview && !kiosk);
   useDocumentMeta(title, page?.seo_description || site.seo_metadata.default_description, site.seo_metadata.robots_index, !preview);
 
   // Forms name the office in sentences; the header and footer keep the site's own name.
@@ -143,7 +205,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   }
 
   return (
-    <div className={`flex ${preview ? 'min-h-full' : 'min-h-screen'} @container flex-col overflow-x-clip bg-white text-slate-900 antialiased`}>
+    <div className={`flex ${tours ? 'tour-site' : ''} ${preview ? 'min-h-full' : 'min-h-screen'} @container flex-col overflow-x-clip bg-white text-slate-900 antialiased`}>
       {!preview && (
         <a href="#site-main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-slate-900 focus:shadow">
           Skip to main content

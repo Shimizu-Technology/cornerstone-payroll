@@ -13,7 +13,7 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
 import { cleanSections, httpsUrlProblem, sectionProblems } from '@/lib/website-sections';
 import {
-  compact, editorStateFrom, MAX_PAGES_PER_SITE, slugProblem, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_COLOR_DEFAULTS, TEMPLATE_LABELS,
+  analyticsProblem, compact, editorStateFrom, MAX_PAGES_PER_SITE, slugProblem, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_COLOR_DEFAULTS, TEMPLATE_LABELS,
   usableDraft, websiteDraftKey, websiteDraftStamp, websiteErrorMessage, type WebsiteDraft, type WebsiteEditorPage, type WebsiteEditorState,
 } from '@/lib/website-admin';
 import { ApiError } from '@/services/api';
@@ -153,10 +153,17 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     ? 'This accent is too faint on white (3:1 needed), so the site uses the template’s accent instead.'
     : null;
 
+  const seo = state.seo_metadata;
+  const analyticsError = analyticsProblem(seo);
+  const faviconError = httpsUrlProblem(seo.favicon_url) ?? (/[?#]|r2\.cloudflarestorage\.com|\.r2\.dev|\/api\/v1\//i.test(seo.favicon_url ?? '') ? 'Enter a public HTTPS image address without a query or fragment.' : undefined);
+  const defaults = state.branding.layout_style === 'training_and_tours' ? { primary: '#0f2942', accent: '#c2410c' } : TEMPLATE_COLOR_DEFAULTS[state.template_key];
+
   const save = () => runSingle(async () => {
     setFailure(undefined);
     setSavedMessage(undefined);
     const found = state.pages.flatMap((item) => sectionProblems(item.sections, pageLabel(item)));
+    if (analyticsError) found.push(analyticsError);
+    if (faviconError) found.push(faviconError);
     if (links.some(link => !validSocialLink(link))) found.push('Enter a direct HTTPS address for each social link.');
     if (emails.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) || new Set(emails.map(email => email.trim().toLowerCase())).size !== emails.length) {
       found.push('Enter a different valid address for each alert recipient.');
@@ -265,19 +272,24 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               label="Template"
               value={state.template_key}
               disabled={locked}
-              onChange={(template_key) => setState((current) => ({ ...current, template_key, notification_settings: template_key === 'accounting_tax_firm' ? { ...current.notification_settings, include_details_in_email: false } : current.notification_settings }))}
+              onChange={(template_key) => setState((current) => ({ ...current, template_key,
+                branding: template_key === 'accounting_tax_firm' ? { ...current.branding, layout_style: undefined } : current.branding,
+                notification_settings: template_key === 'accounting_tax_firm' ? { ...current.notification_settings, include_details_in_email: false } : current.notification_settings }))}
               options={(Object.keys(TEMPLATE_LABELS) as WebsiteTemplateKey[]).map((key) => ({ value: key, label: TEMPLATE_LABELS[key] }))}
             />
             <div className="grid gap-3 sm:grid-cols-2">
+              {state.template_key === 'employer_business' && <Select label="Layout" disabled={locked} value={state.branding.layout_style ?? 'standard'}
+                options={[{ value: 'standard', label: 'Standard' }, { value: 'training_and_tours', label: 'Training & tours' }]}
+                onChange={event => setBranding({ layout_style: event.target.value as WebsiteBranding['layout_style'] })} />}
               <Input label="Business name on the site" value={state.branding.display_name ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ display_name: event.target.value })} />
               <Input label="Tagline (optional)" value={state.branding.tagline ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ tagline: event.target.value })} />
               <div className="sm:col-span-2">
                 <MediaPicker label="Logo from library" disabled={locked} value={state.branding.logo_media_asset_id} onChange={(id) => setBranding({ logo_media_asset_id: id })} />
                 <Input label="Logo web address (optional, https://)" value={state.branding.logo_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setBranding({ logo_url: event.target.value })} />
               </div>
-              <ColorField label="Brand color (optional)" value={primary} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].primary} disabled={locked} onChange={(primary_color) => setBranding({ primary_color })}
+              <ColorField label="Brand color (optional)" value={primary} placeholder={defaults.primary} disabled={locked} onChange={(primary_color) => setBranding({ primary_color })}
                 feedback={colorFeedback} />
-              <ColorField label="Accent color (optional)" value={accent} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].accent} disabled={locked} onChange={(accent_color) => setBranding({ accent_color })}
+              <ColorField label="Accent color (optional)" value={accent} placeholder={defaults.accent} disabled={locked} onChange={(accent_color) => setBranding({ accent_color })}
                 feedback={accentProblem ? { tone: 'warn', text: accentProblem } : accent ? { tone: 'ok', text: 'Readable as lines and icons on white.' } : null} />
               <Input label="Office phone (optional)" type="tel" value={state.branding.contact_phone ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ contact_phone: event.target.value })} />
               <Input label="Office email (optional)" type="email" value={state.branding.contact_email ?? ''} maxLength={200} autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setBranding({ contact_email: event.target.value })} />
@@ -334,6 +346,20 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               <label htmlFor={`${ids}-description`} className={FIELD_LABEL}>Site description (optional)</label>
               <Textarea id={`${ids}-description`} rows={2} maxLength={500} value={state.seo_metadata.default_description ?? ''} disabled={locked} onChange={(event) => setSeo({ default_description: event.target.value })} />
             </div>
+            <MediaPicker label="Favicon from library" disabled={locked} value={seo.favicon_media_asset_id} onChange={id => setSeo({ favicon_media_asset_id: id })} />
+            <Input label="Favicon URL (optional)" helperText="Shown on browser tabs when no library icon is selected." disabled={locked} value={seo.favicon_url ?? ''}
+              error={faviconError} onChange={event => setSeo({ favicon_url: event.target.value })} />
+            <Select label="Schema type" disabled={locked} value={seo.schema_type ?? ''} onChange={event => setSeo({ schema_type: event.target.value })}
+              options={[['', state.template_key === 'employer_business' ? 'Automatic (local business)' : 'Automatic (accounting service)'],
+                ['LocalBusiness', 'Local business'], ['Organization', 'Organization'], ['EducationalOrganization', 'Educational organization'],
+                ['SportsActivityLocation', 'Sports activity location'], ['TouristAttraction', 'Tourist attraction'], ['AccountingService', 'Accounting service']].map(([value, label]) => ({ value, label }))} />
+            <Select label="Twitter card" disabled={locked} value={seo.twitter_card ?? ''} onChange={event => setSeo({ twitter_card: event.target.value as WebsiteSeoMetadata['twitter_card'] })}
+              options={[{ value: '', label: 'Automatic' }, { value: 'summary', label: 'Summary' }, { value: 'summary_large_image', label: 'Summary with large image' }]} />
+            <Select label="Analytics provider" disabled={locked} value={seo.analytics_provider ?? ''}
+              onChange={event => setSeo({ analytics_provider: event.target.value as WebsiteSeoMetadata['analytics_provider'], analytics_id: undefined })}
+              options={[{ value: '', label: 'Off' }, { value: 'plausible', label: 'Plausible' }, { value: 'cloudflare_web_analytics', label: 'Cloudflare Web Analytics' }, { value: 'ga4', label: 'Google Analytics 4' }]} />
+            {seo.analytics_provider && <Input label="Analytics ID" helperText="Only published pages send visits to this provider." disabled={locked} autoCapitalize="none" spellCheck={false}
+              value={seo.analytics_id ?? ''} error={analyticsError} onChange={event => setSeo({ analytics_id: event.target.value })} />}
             <MediaPicker label="Sharing photo from library" disabled={locked} value={state.seo_metadata.og_image_media_asset_id} onChange={(id) => setSeo({ og_image_media_asset_id: id })} />
             <Input label="Picture for shared links (optional, https://)" value={state.seo_metadata.og_image_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setSeo({ og_image_url: event.target.value })} />
             <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">

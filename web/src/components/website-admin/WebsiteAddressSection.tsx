@@ -6,7 +6,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
 import {
-  siteHostFor, siteHostLabelProblem, TEMPLATE_LABELS, websiteErrorCode, websiteErrorMessage,
+  siteHostFor, siteHostLabelProblem, PRESETS, websiteErrorCode, websiteErrorMessage,
 } from '@/lib/website-admin';
 import { websiteAdminApi, type WebsiteAdminPage, type WebsiteAdminSite, type WebsiteScope } from '@/services/website-admin';
 import { safeHttpsUrl } from '@/website/site-data';
@@ -31,7 +31,7 @@ interface WebsiteAddressSectionProps {
 export function WebsiteAddressSection({ scope, site, baseDomain, building, readOnly, defaultTemplate, onSaved }: WebsiteAddressSectionProps): ReactElement {
   const inputId = useId();
   const [label, setLabel] = useState(site?.site_host_label ?? '');
-  const [template, setTemplate] = useState<WebsiteTemplateKey>(site?.template_key ?? defaultTemplate);
+  const [template, setTemplate] = useState<keyof typeof PRESETS>(site?.template_key ?? defaultTemplate);
   const [touched, setTouched] = useState(false);
   const [problem, setProblem] = useState<string>();
   const [busy, runSingle] = useSingleFlight();
@@ -48,7 +48,10 @@ export function WebsiteAddressSection({ scope, site, baseDomain, building, readO
     void runSingle(async () => {
       setProblem(undefined);
       try {
-        const result = await websiteAdminApi.saveSite(scope, site ? { site_host_label: trimmed } : { site_host_label: trimmed, template_key: template });
+        const result = await websiteAdminApi.saveSite(scope, site ? { site_host_label: trimmed } :
+          template === 'training_and_tours'
+            ? { site_host_label: trimmed, template_key: 'employer_business', branding: { layout_style: template } }
+            : { site_host_label: trimmed, template_key: template });
         setLabel(result.site.site_host_label);
         setTouched(false);
         onSaved(result.site, site ? null : result.pages, site ? `Website address saved: ${result.site.default_host ?? result.site.site_host_label}.` : 'Website created with starter pages. Edit them in Pages & look.');
@@ -90,12 +93,14 @@ export function WebsiteAddressSection({ scope, site, baseDomain, building, readO
           {!site && (
             <>
               <p className="text-sm text-neutral-700">Choose a template and a web address name to create your website. You can change both until you first publish.</p>
-              <Segmented<WebsiteTemplateKey>
-                label="Template"
-                value={template}
-                onChange={setTemplate}
-                options={(Object.keys(TEMPLATE_LABELS) as WebsiteTemplateKey[]).map((key) => ({ value: key, label: TEMPLATE_LABELS[key] }))}
-              />
+              <div className="[&_[role=radiogroup]]:flex-wrap">
+                <Segmented<keyof typeof PRESETS>
+                  label="Template"
+                  value={template}
+                  onChange={setTemplate}
+                  options={(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((key) => ({ value: key, label: PRESETS[key] }))}
+                />
+              </div>
             </>
           )}
           <div className="space-y-1.5">

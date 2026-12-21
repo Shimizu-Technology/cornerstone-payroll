@@ -4,9 +4,27 @@ class TenantSite < ApplicationRecord
   TEMPLATES = WebsitePageSchema::TEMPLATES
   STATUSES = %w[draft published unpublished].freeze
   BRANDING_KEYS = %w[
-    social_links display_name tagline logo_media_asset_id logo_url primary_color accent_color contact_email contact_phone address business_hours
+    layout_style social_links display_name tagline logo_media_asset_id logo_url primary_color accent_color contact_email contact_phone address business_hours
   ].freeze
-  SEO_KEYS = %w[title_template default_description og_image_media_asset_id og_image_url robots_index].freeze
+  SCHEMA_TYPES = %w[LocalBusiness Organization EducationalOrganization SportsActivityLocation TouristAttraction AccountingService].freeze
+  CARDS = %w[summary summary_large_image].freeze
+  ANALYTICS = {
+    "plausible" => WebsiteHostRegistry::BASE_DOMAIN_PATTERN,
+    "cloudflare_web_analytics" => /\A[0-9a-f]{32}\z/,
+    "ga4" => /\AG-[A-Z0-9]{6,14}\z/
+  }.freeze
+
+  def self.analytics_valid?(provider, id)
+    return true if [ provider, id ].all? { |item| item.nil? || (item.is_a?(String) && item.blank?) }
+
+    id.is_a?(String) && ANALYTICS[provider]&.match?(id)
+  end
+
+  def self.favicon_url?(url)
+    WebsitePageSchema.valid_https_url?(url) && !url.match?(%r{r2\.cloudflarestorage\.com|\.r2\.dev|/api/v1/}i)
+  end
+
+  SEO_KEYS = %w[favicon_media_asset_id favicon_url schema_type twitter_card analytics_provider analytics_id title_template default_description og_image_media_asset_id og_image_url robots_index].freeze
 
   belongs_to :organization
   belongs_to :company, optional: true
@@ -158,6 +176,10 @@ class TenantSite < ApplicationRecord
     unless links.is_a?(Array) && links.size <= 8 && links.all? { |link| WebsitePageSchema.social_link?(link) }
       errors.add(:branding, "choose up to eight valid social links")
     end
+    style = raw["layout_style"]
+    unless style.nil? || style == "standard" || (style == "training_and_tours" && template_key == "employer_business")
+      errors.add(:branding, "choose a layout available for this template")
+    end
     unknown = raw.keys - BRANDING_KEYS
     errors.add(:branding, "contains unsupported keys: #{unknown.sort.join(', ')}") if unknown.any?
 
@@ -189,6 +211,15 @@ class TenantSite < ApplicationRecord
     end
 
     raw = seo_metadata.stringify_keys
+    unless self.class.analytics_valid?(raw["analytics_provider"], raw["analytics_id"])
+      errors.add(:seo_metadata, "choose a supported analytics provider and matching ID")
+    end
+    if !raw["favicon_url"].nil? && raw["favicon_url"] != "" && !self.class.favicon_url?(raw["favicon_url"])
+      errors.add(:seo_metadata, "choose a public HTTPS favicon URL")
+    end
+    { "schema_type" => SCHEMA_TYPES, "twitter_card" => CARDS }.each do |key, choices|
+      errors.add(:seo_metadata, "unsupported #{key}") unless raw[key].nil? || choices.include?(raw[key])
+    end
     unknown = raw.keys - SEO_KEYS
     errors.add(:seo_metadata, "contains unsupported keys: #{unknown.sort.join(', ')}") if unknown.any?
 

@@ -1,0 +1,24 @@
+.tour-site .tour-hero {
+  position: relative;
+  isolation: isolate;
+  padding-block: clamp(5rem, 10cqw, 9rem);
+  color: white !important;
+}
+.tour-site .tour-hero > div { display: block; text-align: left; }
+.tour-site .tour-hero > div > div:first-child { max-width: 42rem; margin: 0; }
+.tour-site .tour-hero > div > div:nth-child(2),
+.tour-site .tour-hero::before { position: absolute; inset: 0; z-index: -2; }
+.tour-site .tour-hero :is(img, video) { height: 100%; border-radius: 0; }
+.tour-site .tour-hero::before {
+  content: '';
+  z-index: -1;
+  background: linear-gradient(100deg, rgba(4,21,38,.85), rgba(4,21,38,.62));
+}
+.tour-site .tour-hero h1 { font-size: clamp(2.6rem, 5.6cqw, 4.75rem); letter-spacing: -.045em; line-height: 1.03; }
+.tour-site .tour-hero a.border-2 { border-color: white !important; color: white !important; }
+.tour-site :is(.tour-card, article, figure) { overflow: hidden; border-radius: 1rem; box-shadow: 0 10px 30px #0f294215; }
+.tour-site .tour-photo { margin: -1.5rem -1.5rem 1.25rem; }
+.tour-site :is(.tour-photo, figure) img { border-radius: 0; }
+.tour-site figcaption { padding: .8rem 1rem; }
+.tour-site .tour-details { align-self: flex-start; background: #f1f5f9; padding: .25rem .75rem; border-radius: 2rem; }
+.tour-site .tour-team { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }

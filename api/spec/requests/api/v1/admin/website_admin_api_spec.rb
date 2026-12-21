@@ -116,6 +116,23 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
         hash_including(tenant_site_id: site_id, storage_key: asset.storage_key))
     end
 
+    it "creates the employer training preset and checks template changes and SEO settings" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "seabird",
+        branding: { layout_style: "training_and_tours" } } }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["pages"].pluck("title")).to contain_exactly("Home", "Team", "Programs", "Contact")
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "accounting_tax_firm" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      [ { analytics_id: "example.com" }, { analytics_provider: "ga4" }, { analytics_provider: "custom", analytics_id: "example.com" },
+        { analytics_provider: "ga4", analytics_id: "G-abc123" }, { analytics_provider: "plausible", analytics_id: "Example.com" },
+        { analytics_provider: "cloudflare_web_analytics", analytics_id: "A" * 32 }, { schema_type: "Other" },
+        { twitter_card: "custom" }, { favicon_media_asset_id: "1" }, { favicon_url: "http://example.com/icon" } ].each do |seo|
+        put base_path, headers: headers, as: :json, params: { site: { seo_metadata: seo } }
+        expect(response).to have_http_status(:unprocessable_content), seo.inspect
+      end
+    end
+
     it "uploads, previews, edits and protects referenced photos" do
       require "vips"
       headers = sign_in(org_admin_a)
@@ -129,6 +146,11 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
       expect(response.media_type).to eq("image/webp")
       expect(response.headers["Cache-Control"]).to include("private", "max-age=300")
       expect(response.headers["X-Content-Type-Options"]).to eq("nosniff")
+      put base_path, headers: headers, as: :json, params: { site: { seo_metadata: { favicon_media_asset_id: id } } }
+      expect(response).to have_http_status(:ok)
+      delete "#{path}/#{id}", headers: headers
+      expect(response).to have_http_status(:conflict)
+      put base_path, headers: headers, as: :json, params: { site: { seo_metadata: {} } }
       patch "#{path}/#{id}", headers: headers, as: :json, params: { alt_text: "<script>" }
       expect(response).to have_http_status(:unprocessable_content)
       patch "#{path}/#{id}", headers: headers, as: :json, params: { caption: "Sample caption" }
