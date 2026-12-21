@@ -5,6 +5,8 @@ require "marcel"
 class WebsiteMediaStorage
   class Invalid < StandardError; end
 
+  class Unavailable < StandardError; end
+
   MAX_EDGE = 4096
   MAX_PIXELS = 16_000_000
   LIMITS = { "photo" => 8.megabytes, "hero_video" => 6.megabytes }.freeze
@@ -23,6 +25,7 @@ class WebsiteMediaStorage
 
     type = Marcel::MimeType.for(StringIO.new(bytes))
     if kind == "photo"
+      load_vips!
       bytes, width, height = photo(bytes, type)
       type = "image/webp"
     else
@@ -73,22 +76,14 @@ class WebsiteMediaStorage
     raise Invalid, "Choose an MP4 or WebM video"
   end
 
-  def photo(bytes, type)
+  def load_vips!
     require "vips"
-    image = case type
-    when "image/png"
-      raise Invalid unless bytes.end_with?("IEND\xAE\x42\x60\x82".b) && !bytes.include?("acTL")
-      Vips::Image.pngload_buffer(bytes, fail_on: :error)
-    when "image/jpeg"
-      raise Invalid unless bytes.end_with?("\xff\xd9".b)
-      Vips::Image.jpegload_buffer(bytes, fail_on: :error)
-    when "image/webp"
-      raise Invalid if bytes[12, 4] == "VP8X" && bytes.getbyte(20).to_i.anybits?(2)
-      raise Invalid unless bytes[4, 4].unpack1("V") == bytes.size - 8 && !bytes.include?("ANIM")
-      Vips::Image.webpload_buffer(bytes, fail_on: :error)
-    else
-      raise Invalid
-    end
+  rescue LoadError, StandardError
+    raise Unavailable, "Image processing is temporarily unavailable"
+  end
+
+  def photo(bytes, type)
+    image = decode(bytes, type)
     if image.width > MAX_EDGE || image.height > MAX_EDGE || image.width * image.height > MAX_PIXELS
       raise Invalid, "Choose an image up to 4096 pixels per side and 16 megapixels"
     end
@@ -99,9 +94,25 @@ class WebsiteMediaStorage
       return [ output, image.width, image.height ] if output.bytesize <= 1.5.megabytes
     end
     raise Invalid, "Choose a smaller photo"
-  rescue Vips::Error, Invalid => error
-    raise if error.is_a?(Invalid) && error.message != Invalid.name
+  rescue Vips::Error
+    raise Invalid, "Choose a readable JPEG, PNG or WebP image"
+  end
 
-    raise Invalid, "Choose a still JPEG, PNG or WebP image"
+  def decode(bytes, type)
+    message = "Choose a still JPEG, PNG or WebP image"
+    case type
+    when "image/png"
+      raise Invalid, message unless bytes.end_with?("IEND\xAE\x42\x60\x82".b) && !bytes.include?("acTL")
+      Vips::Image.pngload_buffer(bytes, fail_on: :error)
+    when "image/jpeg"
+      raise Invalid, message unless bytes.end_with?("\xff\xd9".b)
+      Vips::Image.jpegload_buffer(bytes, fail_on: :error)
+    when "image/webp"
+      raise Invalid, message if bytes[12, 4] == "VP8X" && bytes.getbyte(20).to_i.anybits?(2)
+      raise Invalid, message unless bytes[4, 4].unpack1("V") == bytes.size - 8 && !bytes.include?("ANIM")
+      Vips::Image.webpload_buffer(bytes, fail_on: :error)
+    else
+      raise Invalid, message
+    end
   end
 end

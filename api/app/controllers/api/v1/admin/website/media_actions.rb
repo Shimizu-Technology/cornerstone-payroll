@@ -14,6 +14,8 @@ module Api::V1::Admin::Website::MediaActions
     asset = WebsiteMediaStorage.new.attach!(site: site, file: params[:file], kind: params[:kind],
       metadata: media_params, user: current_user) { |item| audit_media(item, "create") }
     render json: { media: media_json(asset, []) }, status: :created
+  rescue WebsiteMediaStorage::Unavailable, R2StorageService::ConfigurationError, R2StorageService::UploadError
+    render json: { error: "Media uploads are temporarily unavailable." }, status: :service_unavailable
   rescue WebsiteMediaStorage::Invalid, ActiveRecord::RecordInvalid => error
     render json: { error: error.message }, status: :unprocessable_entity
   end

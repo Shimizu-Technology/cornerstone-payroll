@@ -309,7 +309,8 @@ describe('WebsiteAdmin pages, brand and preview', () => {
     const file = new File(['sample'], 'sample.png', { type: 'image/png' });
     await user.upload(screen.getByLabelText(/JPEG, PNG or WebP/), file);
     await user.type(screen.getByLabelText('Alt text'), 'Sample shoreline');
-    await user.click(upload);
+    expect(upload.hasAttribute('disabled')).toBe(false);
+    fireEvent.submit(upload.closest('form')!);
     expect(await screen.findByText('File uploaded.')).toBeTruthy();
     const [scope, data] = mocks.website.uploadMedia.mock.calls[0];
     expect(scope).toEqual({ kind: 'organization', organizationId: 1 });

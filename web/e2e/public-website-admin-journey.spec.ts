@@ -330,7 +330,15 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       ];
       const pages = [{ ...seedPages()[0], sections }];
       await mockApi(page, newWorld({ site, pages }));
-      await page.route('**/website/media', (route) => route.fulfill({ json: { media } }));
+      let uploaded = false;
+      await page.route('**/website/media', (route) => {
+        if (route.request().method() === 'POST') {
+          const body = route.request().postDataBuffer()?.toString('latin1') ?? '';
+          uploaded = body.includes('filename="sample.webp"') && body.includes('Sample shoreline');
+          return route.fulfill({ status: 201, json: { media: media[0] } });
+        }
+        return route.fulfill({ json: { media } });
+      });
       const art = (id: number) => {
         const [sky, sea, hill] = [['#f6c686', '#398b8b', '#174553'], ['#badbd3', '#509cac', '#235255'], ['#ee9769', '#bd6553', '#553655']][id - 1];
         return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
@@ -364,6 +372,13 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         el.scrollIntoView({ block: 'start', behavior: 'instant' });
       });
       await capture('library');
+      await page.getByLabel(/JPEG, PNG or WebP/).setInputFiles({ name: 'sample.webp', mimeType: 'image/webp', buffer: Buffer.from(photos[0], 'base64') });
+      const upload = page.getByRole('button', { name: 'Upload file' });
+      await expect(upload).toBeDisabled();
+      await page.getByLabel('Alt text').first().fill('Sample shoreline');
+      await upload.click();
+      await expect(page.getByText('File uploaded.')).toBeVisible();
+      expect(uploaded).toBe(true);
       await openTab(page, 'Pages & look');
       const input = page.getByLabel('YouTube or Vimeo link');
       await input.fill('https://vimeo.com/123?extra=true');
@@ -400,7 +415,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
       await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
       if (evidence) await page.setViewportSize({ width: viewport.width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
-      await page.frameLocator('iframe').locator('body').evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      if (evidence) await page.frameLocator('iframe').locator('body').evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       await capture('public');
     });
 

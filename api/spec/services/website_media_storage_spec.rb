@@ -9,7 +9,6 @@ RSpec.describe WebsiteMediaStorage do
   let(:org) { create(:organization) }
   let(:site) { TenantSite.create!(organization: org, site_host_label: "harbor-finch", template_key: "employer_business") }
 
-
   def upload(bytes, kind = "photo")
     service.attach!(site: site, file: StringIO.new(bytes), kind: kind, metadata: { alt_text: "Sample" }, user: nil)
   end
@@ -48,7 +47,10 @@ RSpec.describe WebsiteMediaStorage do
       end
       [ mp4, webm, mp4, webm ].each { |bytes| upload(bytes, "hero_video") }
       expect { upload(mp4, "hero_video") }.to raise_error(described_class::Invalid, /four/)
-      allow(site.media_assets).to receive(:count).and_return(40)
+      36.times do |index|
+        site.media_assets.create!(organization_id: org.id, kind: "photo", alt_text: "Sample",
+          storage_key: "website-media/sample-#{index}", byte_size: 12, sha256: "0" * 64, content_type: "image/webp")
+      end
       expect { upload(mp4, "hero_video") }.to raise_error(described_class::Invalid, /40/)
     end
   end
