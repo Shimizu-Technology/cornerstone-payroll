@@ -13,6 +13,9 @@ describe('keepFormNames', () => {
     expect(line.textContent).toBe('Download signed W-4 (PDF) or your W-2GU and W-9');
     expect([...line.querySelectorAll('.emp-nowrap')].map((span) => span.textContent)).toEqual(['W-4', 'W-9']);
     expect(keepFormNames('No form here')).toBe('No form here');
+    // One element for the whole sentence, so a flex parent (a checkbox label, the offline bar) keeps it as one item.
+    render(<div data-testid="flex" style={{ display: 'flex' }}>{keepFormNames('We couldn’t clear this employer’s W-4 draft.')}</div>);
+    expect(screen.getByTestId('flex').childNodes).toHaveLength(1);
   });
 
   it('applies to shared buttons, card titles and messages without changing their names', () => {

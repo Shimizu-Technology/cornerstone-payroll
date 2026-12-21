@@ -49,6 +49,9 @@ for (const width of [390, 1280]) {
     await expect(formName).toHaveText('W-4');
     const lines = await formName.evaluate((node) => node.getClientRects().length);
     expect(lines).toBe(1);
+    const inFlex = await page.locator('.emp-nowrap').evaluateAll((spans) => spans
+      .filter((span) => /flex|grid/.test(getComputedStyle(span.parentElement!).display)).length);
+    expect(inFlex).toBe(0);
     if (evidence) {
       await button.scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${evidence}/${width}-employee-w4-download-button.png` });
