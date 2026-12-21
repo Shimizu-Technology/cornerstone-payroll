@@ -223,7 +223,7 @@ It adds a `multi_rate` block:
 
 - **Idempotency.**
   - **What `issue!` takes.** A `command_id` (UUID) from the client, forwarded by the controller with `late_days`. The service computes `request_digest` **server-side** as a SHA-256 of the canonical request: `original_pay_period_id`, `employee_id`, `pay_date`, `reason`, `notes`, the normalized `corrected_inputs`, the sorted `late_days`, and `expected_review_digest`. It **never** uses `review_digest` (661-682), which changes once an earlier supplemental joins `active_correctives`.
-  - **Before the locks, only cheap checks.** Today `issue!` calls `validate_for_issue!` (which calls `validate_for_preview!`, 367) **before** taking any lock (214). A retry would fail there, on its own first issue's late days (rule 6, "already paid"), before reaching the lookup. On the multi-rate path, line 214 runs only input-shape checks: required `reason`, `pay_date` and `command_id`, well-formed `late_days`, and the rejected scalar overrides. No late-day, state or eligibility check runs before the lookup.
+  - **Before the locks, only cheap checks.** Today `issue!` calls `validate_for_issue!` (which calls `validate_for_preview!`, 367) **before** taking any lock (214). A retry would fail there, on its own first issue's late days (rule 6, "already paid"), before reaching the lookup. On the multi-rate path, line 214 runs only input-shape checks: required `reason`, `pay_date` and `command_id`, and well-formed `late_days`. These checks are stateless. The rejected scalar overrides (§4.1) are compared against `effective_inputs`, which a committed supplemental changes, so that check runs under the locks after the lookup, with the full validation. No late-day, state, eligibility or scalar-override check runs before the lookup, and nothing reads `original_item` or `active_correctives` before the locks.
   - **When the lookup runs.** First, right after the original period (224) and item (235-241) are locked, and **before** the full `validate_for_issue!`, `validate_review_digest!`, `zero_change?` (262-266) and the late-day re-validation. Otherwise a retry would hit `StalePreviewError` or "already paid" against its own first issue. If the lookup finds nothing, the full validation runs under the locks.
   - **Where it looks.** **Every** supplemental of this original, voided ones included, for a matching `multi_rate.command_id`:
     - active, with the same `request_digest`: return the same `[supplemental, corrective_item]` pair that `issue!` returns today (the controller destructures it at `pay_periods_controller.rb:1118`), unchanged;
@@ -263,7 +263,7 @@ It doesn't depend on the original's state or on `live_correction_holder`. A supp
 Step 3 changes all three to treat those late days as claimed:
 - `verify_not_on_another_run!` adds the `(employee, work_date)` pairs to its clash rows, naming the supplemental's run.
 - `paid_record_ids` adds their `daily_time_record_id`s.
-- `ensure_native_time_not_paid_elsewhere!` adds them to its clashes for the copied workers' claimed dates, naming the supplemental's run. A supplemental of the voided run itself isn't a clash: it belongs to the lineage being copied.
+- `ensure_native_time_not_paid_elsewhere!` adds them to its clashes for the copied workers' claimed dates, naming the supplemental's run. This includes an active supplemental of the voided run itself: `copy_payroll_items!` (473-490) copies only the run's own items, never its supplementals, so a still-committed supplemental is a live payment and its late days clash, as §4.8 and §11 treat it.
 
 A voided supplemental releases its days, as a reversed paycheck does today. All three changes ride in step 3 (§13). `native_pay_apply.rb` is frozen. `final_pay_rehearsal.rb` and `pay_period_correction_service.rb` aren't, but they ship with it so the three guards agree.
 
@@ -416,7 +416,7 @@ Specs:
 - `FinancialCorrectionService` refuses a predecessor whose voided original still has a committed supplemental;
 - the detachment verifier's cleared-then-voided probe still passes.
 
-`pay_period_correction_service.rb` and `payroll_revision_payment_preflight.rb` aren't on the frozen list but are in AIRE's payroll path, so this merges after Jan 2.
+`payroll_revision_payment_preflight.rb` isn't on the frozen list but is in AIRE's payroll path, so this merges after Jan 2.
 
 ## 12. Guards in other services
 
@@ -488,7 +488,7 @@ These are unchanged: `hourly_payroll_calculator.rb`, `w2_gu_aggregator.rb`, `nat
 - The registry is empty after the block, including after an exception.
 
 **Concurrency and idempotency**
-- A retry with the same `command_id` and the same request returns the same `[supplemental, corrective_item]` pair, even though its own late days now count as paid and the review digest changed. A request that differs under the same `command_id` is refused, and so is a `command_id` from a voided supplemental.
+- A retry with the same `command_id` and the same request returns the same `[supplemental, corrective_item]` pair, even though its own late days now count as paid and the review digest changed. This holds when the request echoes the baseline scalar hours unchanged (as `CorrectivePaycheckModal` does), after the first issue moved `effective_inputs`. A request that differs under the same `command_id` is refused, and so is a `command_id` from a voided supplemental.
 - Before the locks, `issue!` runs only input-shape checks on the multi-rate path.
 - Two concurrent issues for the same original serialize; the second gets a stale review.
 - A clock write and an issue for the same worker serialize. The test asserts the order of commits, not which lock the wait happens on.
