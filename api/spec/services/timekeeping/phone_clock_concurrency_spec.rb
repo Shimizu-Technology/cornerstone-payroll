@@ -130,18 +130,22 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     Timekeeping::PhoneClock.new(context: fresh_link, actor: fresh_user, link: fresh_link)
   end
 
-  def wait_for_lock_wait(pid)
-    100.times do
+  # Polls pg_stat_activity until the backend waits on a lock. The deadline is
+  # wall-clock time, not a count of polls, so a slow CI query doesn't shorten
+  # it.
+  def wait_for_lock_wait(pid, within: 10)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + within
+    loop do
       blocked = ActiveRecord::Base.connection.select_value(
         ActiveRecord::Base.sanitize_sql_array([
           "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = ?", pid
         ])
       )
       return true if blocked
+      return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
       sleep 0.02
     end
-    false
   end
 
   def run_parallel(&block)
@@ -922,9 +926,13 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       }
     end
 
-    def redeem_handoff(headers, ready: nil)
+    # With go:, the redemption holds its own connection and reports its backend
+    # pid before it starts, so connection checkout never counts against a
+    # window in which another thread holds a lock.
+    def redeem_handoff(headers, ready: nil, go: nil)
       runtime_request do |http, db|
         ready << db.select_value("SELECT pg_backend_pid()") if ready
+        Timeout.timeout(30) { go.pop } if go
         http.post "/api/v1/assisted_w4/sessions/redeem", headers: headers, as: :json
       end
     end
@@ -1022,20 +1030,26 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       clock_holding = Queue.new
       release_clock = Queue.new
       redeem_ready = Queue.new
+      start_redemption = Queue.new
       allow(clerk).to receive(:revoke_and_confirm_session).with(sid, expected_user_id: worker.clerk_id)
         .and_return(confirmed: true, status: "revoked")
 
+      # The redemption checks out its connection before the clock takes the
+      # User lock. A slow checkout (a busy CI pool, a reaper pass, a new
+      # backend) then can't eat into the clock's hold.
+      redemption = Thread.new { redeem_handoff(grant, ready: redeem_ready, go: start_redemption) }
+      redemption_pid = Timeout.timeout(30) { redeem_ready.pop }
       clock = Thread.new do
         phone_request("committed-first") do |sql|
           if sql.include?('FROM "timekeeping_clock_actions"')
             clock_holding << true
-            Timeout.timeout(10) { release_clock.pop }
+            Timeout.timeout(30) { release_clock.pop }
           end
         end
       end
-      Timeout.timeout(10) { clock_holding.pop }
-      redemption = Thread.new { redeem_handoff(grant, ready: redeem_ready) }
-      expect(wait_for_lock_wait(Timeout.timeout(10) { redeem_ready.pop })).to be(true)
+      Timeout.timeout(30) { clock_holding.pop }
+      start_redemption << true
+      expect(wait_for_lock_wait(redemption_pid)).to be(true)
       expect(clerk).not_to have_received(:revoke_and_confirm_session)
       release_clock << true
 
@@ -1044,6 +1058,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       expect(phone_request("committed-first")).to have_http_status(:unauthorized)
       expect(phone_request("committed-first", session_id: "fresh-replay").headers["X-Idempotent-Replay"]).to eq("true")
     ensure
+      start_redemption << true if start_redemption
       release_clock << true if release_clock
       join_fixture_threads(clock, redemption)
     end
