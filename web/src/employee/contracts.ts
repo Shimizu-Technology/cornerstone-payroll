@@ -99,6 +99,8 @@ export interface EmployeeContextInfo {
   /** True while nextPayday comes from the pay schedule and no pay period exists yet. parseContext always sets it; missing means a real date. */
   nextPaydayExpected?: boolean;
   w4Task?: { state: 'open' | 'submitted'; dueOn: string | null };
+  /** A W-4 request the employer emailed from the forms tracker, while it is open. */
+  w4Request?: { state: 'open' | 'submitted'; wording: W4RequestWording };
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;
   /** True only for a demo company (D-3). */
@@ -128,11 +130,17 @@ export interface EmployeeContextInfo {
   terms?: EmployeeTerms & { accepted: boolean; changedDocuments?: ('terms' | 'privacy')[] };
 }
 
+export type W4RequestWording = 'please_complete' | 'optional_update' | 'redo_requested' | 'exempt_renewal';
+
 export function parseContext(data: unknown): EmployeeContextInfo {
   const body = record(data) ?? {};
   const features = record(body.features) ?? {};
   const w4Task = record(body.w4_task);
   const w4State = oneOf(w4Task?.state, ['open', 'submitted'] as const);
+  const w4Request = record(body.w4_request);
+  const w4RequestState = oneOf(w4Request?.state, ['open', 'submitted'] as const);
+  const w4RequestWording = oneOf(w4Request?.wording, ['please_complete', 'optional_update', 'redo_requested', 'exempt_renewal'] as const)
+    ?? 'optional_update';
   const supervisorWorkspaceUrl = httpsOrLocalUrl(body.supervisor_workspace_url);
   return {
     firstName: text(body.first_name),
@@ -141,6 +149,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
     nextPayday: isoDate(body.next_payday),
     nextPaydayExpected: bool(body.next_payday_expected),
     ...(w4State ? { w4Task: { state: w4State, dueOn: isoDate(w4Task?.due_on) } } : {}),
+    ...(w4RequestState ? { w4Request: { state: w4RequestState, wording: w4RequestWording } } : {}),
     w2Delivery: oneOf(body.w2_delivery, ['mailed', 'handed_out'] as const),
     demo: bool(body.demo),
     features: {

@@ -149,4 +149,47 @@ RSpec.describe EmployeeBulkImport::ImportService, type: :service do
       email_verified_at: nil
     )
   end
+
+  describe "contractor rows whose taxpayer ID is already on file (F8)" do
+    let(:company) { create(:company) }
+    let(:import_service) { described_class.new(company) }
+
+    def business_row(name, ein)
+      complete_row.except("ssn", "w4_effective_on").merge(
+        "first_name" => name, "last_name" => "Payee", "employment_type" => "contractor", "pay_frequency" => "biweekly",
+        "contractor_type" => "business", "contractor_pay_type" => "flat_fee",
+        "business_name" => "#{name} Works LLC", "contractor_ein" => ein
+      )
+    end
+
+    def import(*rows)
+      import_service.create_employees!(rows.each_with_index.map do |row, index|
+        { row_number: index + 2, attributes: import_service.send(:build_attributes, row, {}), raw: row }
+      end)
+    end
+
+    it "refuses a row whose EIN an existing contractor has, and imports nothing" do
+      existing = create(:employee, :business_contractor, company: company, contractor_ein: "98-0000971")
+
+      result = import(business_row("Unique", "98-0000972"), business_row("Copy", "98-0000971"))
+
+      expect(result).to include(created: 0, failed: 1)
+      expect(result[:errors].sole).to include(row: 3)
+      expect(result[:errors].sole[:messages].join).to include("record ##{existing.id}")
+      expect(result.to_s).not_to include("0000971")
+      expect(company.employees.where.not(id: existing.id)).to be_empty
+    end
+
+    it "refuses two rows of one file with the same EIN" do
+      result = import(business_row("First", "98-0000973"), business_row("Second", "98-0000973"))
+
+      expect(result).to include(created: 0, failed: 1)
+      expect(result[:errors].sole).to include(row: 3)
+      expect(company.employees).to be_empty
+    end
+
+    it "imports contractors whose EINs are their own" do
+      expect(import(business_row("First", "98-0000974"), business_row("Second", "98-0000975"))).to include(created: 2, failed: 0)
+    end
+  end
 end

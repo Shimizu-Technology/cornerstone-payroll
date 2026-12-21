@@ -33,8 +33,9 @@ module W9IntakeContractors
       Employee.transaction do
         company = OnboardingFormAccess.lock_company!(@company, @actor)
         actor = OnboardingFormAccess.reauthorize!(@actor, company, :add_contractor, @revalidate)
+        # An unsaved contractor, so a shared-address warning says "worker", not "employee".
         contact = EmployeeContactValidator.call(
-          employee: nil, company: company, email: fields[:email], actor: actor,
+          employee: Employee.new(company: company, employment_type: "contractor"), company: company, email: fields[:email], actor: actor,
           source: actor.client? ? "client" : "staff", check_login_identity: false
         )
         unless contact.valid?

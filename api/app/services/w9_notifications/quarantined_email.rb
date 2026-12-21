@@ -31,7 +31,8 @@ module W9Notifications
             "For security, this email doesn't include the form or anyone's name."
         ],
         preheader: "A Form W-9 for #{company.name} was quarantined.",
-        ignorable: false
+        ignorable: false,
+        header_subtitle: InviteEmail::HEADER_SUBTITLE
       )
       InviteEmail.deliver_message(company, message.payload(to: to), channel: CHANNEL, idempotency_key: idempotency_key)
     rescue StandardError => error
