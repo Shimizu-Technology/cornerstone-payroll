@@ -1,3 +1,4 @@
+import { SocialLinks } from './SocialLinks';
 import { useWebsiteMedia } from './media';
 import { useEffect, useId, useState, type ReactElement } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
@@ -156,6 +157,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
         <div className="mx-auto grid max-w-6xl gap-8 sm:grid-cols-2">
           <div className="min-w-0">
             <p className="text-lg font-semibold">{siteName}</p>
+            <SocialLinks links={branding.social_links} />
             {branding.tagline && <p className="mt-1 text-slate-700">{branding.tagline}</p>}
           </div>
           {hasFooterContact && (

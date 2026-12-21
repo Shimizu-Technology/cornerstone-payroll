@@ -12,6 +12,7 @@ type Status = 'idle' | 'sending' | 'received' | 'unavailable';
 const FIELD_ORDER = ['name', 'email', 'phone', 'business_name', 'entity_type', 'services', 'tax_year', 'subject', 'message', 'preferred_contact'];
 
 interface InquiryFormProps {
+  topics?: string[];
   formKind: WebsiteFormKind;
   heading?: string;
   intro?: string;
@@ -23,7 +24,7 @@ interface InquiryFormProps {
   template: WebsiteTemplateKey;
 }
 
-export function InquiryForm({ formKind, heading, intro, submitLabel, branding, siteName, colors, sourcePath, template }: InquiryFormProps): ReactElement {
+export function InquiryForm({ topics, formKind, heading, intro, submitLabel, branding, siteName, colors, sourcePath, template }: InquiryFormProps): ReactElement {
   const formId = useId();
   const [values, setValues] = useState<InquiryValues>(EMPTY_VALUES);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -167,6 +168,13 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
         {textField('email', 'Email', 'email', 'email')}
         {textField('phone', 'Phone', 'tel', 'tel')}
         {formKind !== 'contact' && textField('business_name', businessNameLabel, 'text', 'organization')}
+        {formKind !== 'business_tax_inquiry' && !!topics?.length && <label className="mt-5 block font-medium">Topic
+          <select name="topic" className="mt-2 block w-full rounded-lg border border-slate-500 bg-white p-3" value={values.topic ?? ''}
+            onChange={event => setValues({ ...values, topic: event.target.value })}>
+            <option value="">Choose a topic (optional)</option>
+            {topics.map((topic, i) => <option key={i}>{topic}</option>)}
+          </select>
+        </label>}
         {formKind === 'contact' && textField('subject', 'Subject')}
         {formKind === 'business_tax_inquiry' && (
           <div className="min-w-0">

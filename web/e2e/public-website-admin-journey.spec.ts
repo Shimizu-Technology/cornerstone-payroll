@@ -54,7 +54,7 @@ function seedPages(): Json[] {
 }
 
 interface World {
-  role: 'org_admin' | 'client';
+  role: 'org_admin' | 'client' | 'website_editor';
   organizationModules: string[];
   site: Json | null;
   pages: Json[];
@@ -149,6 +149,10 @@ async function mockApi(page: Page, world: World): Promise<Seen> {
 
     if (path.endsWith('/website/media')) return json({ media: [] });
     if (path === '/auth/me') {
+      if (world.role === 'website_editor') return json({
+        user: { id: 71, role: world.role, name: 'Studio Editor', organization_id: 1, website_company_ids: [7], company_id: null, assigned_company_ids: [], capabilities: [] },
+        roles: { staff: false, client: false, website_editor: true }, features: null,
+      });
       const client = world.role === 'client';
       return json({
         user: {
@@ -189,13 +193,13 @@ async function mockApi(page: Page, world: World): Promise<Seen> {
     }
 
     // ── Website admin (one scope per world) ──────────────────────────────
-    const scopePath = world.role === 'client' ? COMPANY_PATH : ORG_PATH;
+    const scopePath = world.role !== 'org_admin' ? COMPANY_PATH : ORG_PATH;
     if (!path.startsWith(scopePath)) return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
     const rest = path.slice(scopePath.length);
 
     if (rest === '' && method === 'GET') {
       return json({
-        scope: world.role === 'client' ? 'company' : 'organization', organization_id: 1, company_id: world.role === 'client' ? 7 : null, entitled: true, permitted: true,
+        scope: world.role !== 'org_admin' ? 'company' : 'organization', organization_id: 1, company_id: world.role !== 'org_admin' ? 7 : null, entitled: true, permitted: true,
         publishing_on: world.publishingOn, custom_domain_limit: world.domainLimit, sites_base_domain: BASE, site: world.site, pages: world.pages,
         domains: world.domains, releases_count: world.releases.length,
       });
@@ -311,6 +315,72 @@ async function openTab(page: Page, name: string): Promise<void> {
 for (const { name, viewport, mobile } of VIEWPORTS) {
   test.describe(`Phase 3 J3 at ${viewport.width}px (${name})`, () => {
     test.use({ viewport, hasTouch: mobile, isMobile: mobile });
+
+    test('website editor manages team, contacts and alerts without payroll navigation', async ({ page }) => {
+      await page.emulateMedia({ colorScheme: 'light' });
+      const site = siteRecord('sample-studio', { template_key: 'employer_business',
+        branding: { display_name: 'Seabird Studio', primary_color: '#164c51', social_links: [
+          { platform: 'instagram', url: 'https://instagram.com/sample', label: 'Instagram' },
+          { platform: 'google_maps', url: 'https://www.google.com/maps', label: 'Directions' },
+        ] }, notification_settings: { alert_emails: ['studio@example.test', 'events@example.test'] } });
+      const members = ['Ari Reed', 'Kai Lane', 'Sam Hart'].map((name, i) => ({
+        name, role: ['Creative director', 'Print instructor', 'Studio coordinator'][i], group: i < 2 ? 'Design' : 'Operations',
+        image_url: 'https://images.example.test/' + i, image_alt: name, featured: i === 0,
+      }));
+      const pages = [{ ...seedPages()[0], sections: [
+        { type: 'team_roster', heading: 'Meet the team', intro: 'The people behind our print workshops.', items: members },
+        { type: 'contact_details', heading: 'Contact the studio', phones: [{ label: 'Bookings', number: '+1 671 555 0101', whatsapp: true }] },
+        { type: 'form_embed', heading: 'Plan a visit', form_kind: 'contact', topics: ['Workshops', 'Private events'] },
+      ] }];
+      const seen = await mockApi(page, newWorld({ role: 'website_editor', site, pages }));
+      await page.route('https://images.example.test/**', route => {
+        const i = Number(route.request().url().slice(-1));
+        const color = ['#225a64', '#a45432', '#373657'][i];
+        const skin = ['#c78159', '#f1b080', '#975536'][i];
+        return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="' + ['#cee6dc', '#f6e3c6', '#dfdcf5'][i] + '"/><circle cx="200" cy="126" r="85" fill="#292430"/><circle cx="200" cy="337" r="130" fill="' + color + '"/><rect x="174" y="165" width="52" height="70" rx="25" fill="' + skin + '"/><ellipse cx="200" cy="139" rx="65" ry="78" fill="' + skin + '"/><path d="M132 126Q129 42 208 48Q275 52 270 120L' + (160 + 35*i) + ' 86Z" fill="#292430"/><circle cx="175" cy="142" r="5"/><circle cx="225" cy="142" r="5"/><path d="M182 175q18 15 36 0" stroke="#502c29" stroke-width="4" fill="none"/></svg>' });
+      });
+      const capture = async (name: string, fullPage = false) => {
+        await expectNoSidewaysScroll(page);
+        const dir = process.env.TEAM_EVIDENCE;
+        if (dir && viewport.width <= 1280) await page.screenshot({ path: dir + '/' + name + '-' + viewport.width + '.png', fullPage });
+      };
+      await page.goto('/companies/7/employees');
+      await expect(page).toHaveURL(/companies\/7\/website/);
+      await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Website']);
+      await openTab(page, 'Pages & look');
+      await expect(page.getByText('Member 1', { exact: true })).toBeVisible();
+      await capture('workspace');
+      const focus = async (label: string) => page.getByText(label, { exact: true }).first().evaluate(el => {
+        el.scrollIntoView({ block: 'start', behavior: 'instant' });
+        window.scrollBy({ top: -48, behavior: 'instant' });
+      });
+      await focus('Member 1');
+      await capture('roster');
+      await focus('Social links');
+      await capture('settings');
+      await focus('Inquiry alerts');
+      await page.getByLabel(/Include message details/).check();
+      await capture('alerts');
+      await page.getByRole('button', { name: 'Move down', exact: true }).first().click();
+      await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+      await expect.poll(() => seen.savedSites.length).toBe(1);
+      expect(seen.savedSites[0].notification_settings).toMatchObject({ include_details_in_email: true });
+      expect(seen.savedPages[0].body.sections).toMatchObject([{ items: [members[1], members[0], members[2]] }, {}, {}]);
+      await page.addInitScript(data => {
+        document.addEventListener('DOMContentLoaded', () => {
+          const script = document.createElement('script');
+          script.id = 'tenant-site-data';
+          script.type = 'application/json';
+          script.textContent = JSON.stringify(data);
+          document.head.appendChild(script);
+        });
+      }, { site, pages });
+      await page.goto('/website-preview/employer_business');
+      await expect(page.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', 'https://wa.me/16715550101');
+      await page.locator('select[name=topic]').selectOption('Workshops');
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+      await capture('public', true);
+    });
 
     test('library photos, gallery and video links work on a sample site', async ({ page }) => {
       test.setTimeout(120_000);

@@ -76,8 +76,19 @@ RSpec.describe WebsiteStaticBundle do
     expect(described_class.build(historical).sha256).to eq("b49e2c082adfa2a9403f04a3ee35ad24cbe48ae9585543d30875bfd943c95dc1")
   end
 
+  it "renders the directory, social profiles and topic choices in format 4" do
+    snapshot["site"]["branding"]["social_links"] = [ { "platform" => "instagram", "url" => "https://instagram.com/studio" } ]
+    pages.first["sections"].last["phones"] = [ { "number" => "+1 (671) 555-0100", "whatsapp" => true, "label" => "Studio" } ]
+    pages.last["sections"].first["topics"] = [ "Classes & events" ]
+    files = described_class.build(snapshot).files
+    expect(files.fetch("/index.html")).to include("https://wa.me/16715550100", "tel:+16715550100")
+    expect(files.fetch("/index.html").scan('href="https://instagram.com/studio"').size).to eq(2)
+    expect(files.fetch("/contact/index.html")).to include('select name="topic"', "Classes &amp; events")
+  end
+
   it "publishes format 2 with responsive menus and tax-only reminders, and rejects unknown formats" do
-    expect(described_class::FORMAT).to eq(3)
+    expect(described_class::FORMAT).to eq(4)
+    expect(described_class.build(historical.merge("format" => 3)).sha256).to eq("f747ef4de54d12cd695652a667156c90d573ac789382391cce443c3b6b35ffcd")
     current = described_class.build(historical.merge("format" => 2))
     # Captured from the format 2 renderer at 8e8b40004.
     expect(current.sha256).to eq("78ea695f339ab4a49b3bb1db5cd5660204b27d31e978ecdbc2e9a99e457fa4b7")

@@ -30,6 +30,20 @@ export const SECTION_SPECS: Record<SectionType, { label: string; fields: FieldSp
       { key: 'image_alt', label: 'Picture description for screen readers', kind: 'text' },
     ],
   },
+  team_roster: {
+    label: 'Team roster',
+    fields: [{ key: 'heading', label: 'Heading', kind: 'text' }, { key: 'intro', label: 'Introduction', kind: 'long' }],
+    items: { label: 'Member', fields: [
+      { key: 'name', label: 'Name', kind: 'text', required: true, max: 120 },
+      { key: 'role', label: 'Role', kind: 'text', required: true, max: 120 },
+      { key: 'group', label: 'Group', kind: 'text', max: 80 },
+      { key: 'credentials', label: 'Credentials', kind: 'text' },
+      { key: 'bio', label: 'Biography', kind: 'long', max: 1000 },
+      { key: 'media_asset_id', label: 'Headshot', kind: 'photo' },
+      { key: 'image_url', label: 'Portrait URL (https://)', kind: 'link' },
+      { key: 'image_alt', label: 'Portrait description', kind: 'text', max: 300 },
+    ] },
+  },
   photo_gallery: {
     label: 'Photo gallery',
     fields: [{ key: 'heading', label: 'Heading', kind: 'text' }, { key: 'intro', label: 'Introduction', kind: 'long' }],
@@ -186,6 +200,9 @@ export function sectionProblems(sections: WebsiteSection[], pageLabel: string): 
     const spec = SECTION_SPECS[section.type];
     const where = `${pageLabel}, section ${index + 1} (${spec.label})`;
     const values = section as unknown as Values;
+    if (section.type === 'form_embed' && section.topics && (section.topics.length > 12 || section.topics.some(topic => topic.trim().length < 2 || topic.length > 80))) {
+      problems.push(where + ': enter up to 12 topics, each 2–80 characters.');
+    }
     if (section.type === 'hero' && section.video_media_asset_id && !section.media_asset_id && !section.image_url) problems.push(`${where}: choose a poster photo for the video.`);
     if (section.type === 'video_embed' && text(values, 'title').trim().length < 2) problems.push(`${where}: enter a video title of at least two characters.`);
     for (const field of spec.fields) {
@@ -198,6 +215,7 @@ export function sectionProblems(sections: WebsiteSection[], pageLabel: string): 
       const items = Array.isArray(values.items) ? values.items as Values[] : [];
       if (items.length === 0) problems.push(`${where}: add at least one ${spec.items.label.toLowerCase()}.`);
       items.forEach((item, itemIndex) => {
+        if (section.type === 'team_roster' && (item.media_asset_id || item.image_url) && !text(item, 'image_alt').trim()) problems.push(where + ': add a description for each portrait.');
         if (section.type === 'photo_gallery' && !item.media_asset_id && !item.image_url) problems.push(`${where}: choose a photo or enter its address.`);
         for (const field of spec.items!.fields) {
           const value = text(item, field.key).trim();

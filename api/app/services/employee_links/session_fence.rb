@@ -44,7 +44,7 @@ module EmployeeLinks
     end
 
     def fenced_role?(user)
-      user.present? && (user.portal_employee? || user.time_supervisor? || user.tax_only?)
+      user.present? && (user.portal_employee? || user.time_supervisor? || user.website_editor? || user.tax_only?)
     end
 
     def cutoff(closed_at)

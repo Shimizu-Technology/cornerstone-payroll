@@ -35,7 +35,8 @@ class WebsiteStaticBundle
     attr_reader :colors
 
     def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:, format: FORMAT, media: nil)
-      @media_enabled = format == 3
+      @directory = format >= 4
+      @media_enabled = format >= 3
       @media = Array(media).index_by { |asset| asset["id"] }
       @site = site
       @legacy = format == 1
@@ -246,6 +247,7 @@ class WebsiteStaticBundle
       facts = contact_facts(@branding)
       details = []
       details << %(<ul class="facts">#{facts.join}</ul>) if facts.any?
+      details << social_links if @directory && @branding["social_links"].present?
       details << "" if @legacy && facts.empty?
       if !@legacy && @pages.any? { |page| page["show_in_nav"] != false && WebsitePageSchema.custom_key?(page["page_key"]) }
         details << %(<nav aria-label="Footer"><ul>#{navigation_links(nil).join}</ul></nav>)
@@ -283,6 +285,7 @@ class WebsiteStaticBundle
 
     def section_html(section, primary_heading:)
       case section["type"]
+      when "team_roster" then @directory ? roster(section) : ""
       when "photo_gallery" then @media_enabled ? gallery(section) : ""
       when "video_embed" then @media_enabled ? embed(section) : ""
       when "hero" then hero(section, primary_heading)
@@ -344,6 +347,25 @@ class WebsiteStaticBundle
         %(<video muted autoplay loop playsinline poster="#{h(src)}" aria-label="#{h(video['alt_text'])}"><source src="#{h(video['bundle_path'])}" media="(prefers-reduced-motion: no-preference)"></video>)
       end
       %(<div class="visual">#{image}#{loop_html}</div>)
+    end
+
+    def roster(section)
+      members = section.fetch("items").map do |item|
+        group = %(<small>#{h(item["group"])}</small>) if item["group"].present?
+        details = %w[role credentials bio].filter_map { |key| %(<p>#{h(item[key])}</p>) if item[key].present? }.join
+        %(<article class="#{'featured' if item['featured']}">#{visual(item, lazy: true)}<div>#{group}<h3>#{h(item["name"])}</h3>#{details}</div></article>)
+      end
+      %(<section class="section"><div class="wrap">#{section_heading(section)}<div class="team">#{members.join}</div></div></section>)
+    end
+
+    def social_links
+      links = Array(@branding["social_links"]).filter_map do |link|
+        next unless WebsitePageSchema.social_link?(link)
+
+        label = link["label"].presence || link["platform"].tr("_", " ").titleize
+        %(<a href="#{h(link["url"])}" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M7 3H2v11h11V9M5 11l9-9M8 2h6v6"/></svg>#{h(label)}</a>)
+      end
+      links.empty? ? "" : %(<div class="social">#{links.join}</div>)
     end
 
     def gallery(section)
@@ -419,9 +441,19 @@ class WebsiteStaticBundle
         "business_hours" => text(section["hours"]).presence || @branding["business_hours"]
       }
       facts = contact_facts(source)
+      if @directory
+        Array(section["phones"]).each do |entry|
+          next unless WebsitePageSchema.directory_phone?(entry)
+
+          number = entry["number"]
+          digits = number.gsub(/\D/, "")
+          chat = %( <a href="https://wa.me/#{digits}" target="_blank" rel="noopener noreferrer">WhatsApp</a>) if entry["whatsapp"]
+          facts << %(<li>#{h(entry["label"])} <a href="tel:#{number.start_with?('+') ? '+' : ''}#{digits}">#{h(number)}</a>#{chat}</li>)
+        end
+      end
       note = text(section["note"]).present? ? %(<p class="small">#{h(section['note'])}</p>) : ""
       list = facts.empty? ? "" : %(<ul class="facts">#{facts.join}</ul>)
-      %(<section class="section"><div class="wrap">#{section_heading(section)}#{list}#{note}</div></section>)
+      %(<section class="section"><div class="wrap">#{section_heading(section)}#{list}#{social_links if @directory}#{note}</div></section>)
     end
 
     def cta_banner(section)
@@ -460,7 +492,7 @@ class WebsiteStaticBundle
         #{fallback_html('Your answers are still here, so you can try again in a few minutes, or reach us directly:')}
         </div>
         <div class="grid">
-        #{fields_html(kind, id)}
+        #{fields_html(kind, id, section)}
         </div>
         <div class="hp" aria-hidden="true"><label for="#{id.call('website_url')}">Leave this field empty</label><input id="#{id.call('website_url')}" name="website_url" type="text" tabindex="-1" autocomplete="off"></div>
         <p><button class="button button-primary" type="submit">#{h(submit)}</button></p>
@@ -479,7 +511,7 @@ class WebsiteStaticBundle
       "<p>#{h(lead)}</p>#{body}"
     end
 
-    def fields_html(kind, id)
+    def fields_html(kind, id, section)
       required = { "contact" => %w[name email message], "business_tax_inquiry" => %w[name email business_name] }
         .fetch(kind, %w[name email])
       field = lambda do |name, label, type: "text", autocomplete: nil, wide: false|
@@ -503,6 +535,10 @@ class WebsiteStaticBundle
         field.call("phone", "Phone", type: "tel", autocomplete: "tel")
       ]
       parts << field.call("business_name", business_label, autocomplete: "organization") unless kind == "contact"
+      if @directory && kind != "business_tax_inquiry" && section["topics"].present?
+        options = section["topics"].map { |topic| %(<option>#{h(topic)}</option>) }.join
+        parts << %(<label>Topic<select name="topic"><option value="">Choose a topic (optional)</option>#{options}</select></label>)
+      end
       parts << field.call("subject", "Subject") if kind == "contact"
       if kind == "business_tax_inquiry"
         options = ENTITY_TYPES.map { |value, label| %(<option value="#{value}">#{h(label)}</option>) }.join

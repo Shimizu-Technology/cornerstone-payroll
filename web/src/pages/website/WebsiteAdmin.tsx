@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { Link, useLocation, useParams, useSearchParams } from 'react-router';
+import { Navigate, Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { TriangleAlert } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -105,6 +105,26 @@ function NotInPlan({ mode }: { mode: 'organization' | 'company' }): ReactElement
         : 'A website isn’t part of this company’s plan. Your payroll firm can add it.'}
     </Alert>
   );
+}
+
+export function WebsiteEditorWorkspace(): ReactElement {
+  const { user, signOut } = useAuth();
+  const { companyId } = useParams();
+  const ids = user?.website_company_ids ?? [];
+  const id = Number(companyId);
+  if (ids.length && !ids.includes(id)) return <Navigate replace to={'/companies/' + ids[0] + '/website'} />;
+  return <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-8">
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 pb-4">
+      <nav aria-label="Main" className="flex flex-wrap gap-4">
+        {ids.map(value => <Link key={value} aria-current={id === value ? 'page' : undefined} className="font-semibold aria-[current=page]:underline"
+          to={'/companies/' + value + '/website'}>Website{ids.length > 1 ? ' ' + value : ''}</Link>)}
+      </nav>
+      <Button variant="outline" onClick={() => void signOut()}>Sign out</Button>
+    </header>
+    {ids.includes(id) && !supportToken
+      ? <WebsiteWorkspace key={id} scope={{ kind: 'company', companyId: id }} readOnly={false} canManageSwitch={false} />
+      : <Alert tone="info">No company website is available for this login.</Alert>}
+  </main>;
 }
 
 function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: WebsiteScope; readOnly: boolean; canManageSwitch: boolean }): ReactElement {

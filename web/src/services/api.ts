@@ -5474,6 +5474,7 @@ interface AuthApiUser {
   employee_app_urls?: { company_id: number; company_name: string; url: string }[];
   tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
+  website_company_ids?: number[];
   assigned_company_ids: number[];
   capabilities: string[];
   company_capabilities?: Record<string, string[]>;

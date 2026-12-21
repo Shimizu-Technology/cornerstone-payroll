@@ -3,6 +3,34 @@
 require "rails_helper"
 
 RSpec.describe WebsitePageSchema do
+  it "bounds the standalone roster and validates accessible portraits" do
+    member = { "name" => "Sample", "role" => "Guide", "image_url" => "https://images.example.test/photo", "image_alt" => "Guide", "featured" => true }
+    section = { type: "team_roster", items: [ member ] * 36 }
+    described_class::TEMPLATES.each do |template|
+      expect(described_class.validate_sections([ section ], template_key: template)).to be_empty
+    end
+    [ [], [ member ] * 37 ].each { |items| expect(described_class.validate_sections([ section.merge(items: items) ])).not_to be_empty }
+    { "name" => "", "role" => "x" * 121, "image_alt" => "", "featured" => "true", "bio" => "<script>", "group" => "x" * 81,
+      "credentials" => "x" * 201, "image_url" => "/relative" }.each do |key, value|
+      expect(described_class.validate_sections([ section.merge(items: [ member.merge(key => value) ]) ])).not_to be_empty
+    end
+  end
+
+  it "rejects ambiguous social URLs, malformed numbers and unsafe topics" do
+    %w[https://user@x.com https://x.com.evil.test https://x.com/../profile https://x.com/%2e%2e/profile http://x.com javascript:x data:x].each do |url|
+      expect(described_class.social_link?("platform" => "x", "url" => url)).to be(false)
+    end
+    expect(described_class.social_link?("platform" => "google_maps", "url" => "https://www.google.com/maps/place/Studio")).to be(true)
+    expect(described_class.social_link?("platform" => "google_maps", "url" => "https://www.google.com/search")).to be(false)
+    expect(described_class.social_link?("platform" => "whatsapp", "url" => "https://wa.me/+16715550100")).to be(false)
+    phone = { "label" => "Studio", "number" => "+1 (671) 555-0100", "whatsapp" => true }
+    expect(described_class.directory_phone?(phone)).to be(true)
+    %w[123 1234567890123456 1234567x].each { |n| expect(described_class.directory_phone?(phone.merge("number" => n))).to be(false) }
+    [ [ "X" ], [ "X" * 81 ], [ "Topic" ] * 13, [ "<b>Topic</b>" ] ].each do |topics|
+      expect(described_class.validate_sections([ { type: "form_embed", form_kind: "contact", topics: topics } ])).not_to be_empty
+    end
+  end
+
   it "limits sites to twelve pages and excludes reserved and malformed routes" do
     expect(described_class::MAX_PAGES_PER_SITE).to eq(12)
     expect(described_class.custom_slug?("summer-2027")).to be(true)

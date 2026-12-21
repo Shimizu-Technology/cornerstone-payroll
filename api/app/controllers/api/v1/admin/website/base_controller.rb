@@ -570,6 +570,10 @@ module Api
             attrs = {}
             attrs[:template_key] = source[:template_key] if source.key?(:template_key)
             attrs[:site_host_label] = source[:site_host_label] if source.key?(:site_host_label)
+            if source.key?(:notification_settings)
+              raw = source[:notification_settings]
+              attrs[:notification_settings] = raw.is_a?(ActionController::Parameters) ? raw.to_unsafe_h : raw
+            end
             if source.key?(:branding)
               raw = source[:branding]
               attrs[:branding] = raw.is_a?(ActionController::Parameters) ? raw.to_unsafe_h : raw
@@ -675,6 +679,7 @@ module Api
               template_key: site.template_key,
               status: site.status,
               branding: site.branding,
+              notification_settings: site.notification_settings,
               seo_metadata: site.seo_metadata,
               published_release_id: site.published_release_id,
               first_published_at: site.first_published_at&.iso8601,

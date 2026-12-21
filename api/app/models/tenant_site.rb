@@ -4,7 +4,7 @@ class TenantSite < ApplicationRecord
   TEMPLATES = WebsitePageSchema::TEMPLATES
   STATUSES = %w[draft published unpublished].freeze
   BRANDING_KEYS = %w[
-    display_name tagline logo_media_asset_id logo_url primary_color accent_color contact_email contact_phone address business_hours
+    social_links display_name tagline logo_media_asset_id logo_url primary_color accent_color contact_email contact_phone address business_hours
   ].freeze
   SEO_KEYS = %w[title_template default_description og_image_media_asset_id og_image_url robots_index].freeze
 
@@ -35,6 +35,7 @@ class TenantSite < ApplicationRecord
     errors.add(:base, "Choose photos from this site") unless TenantSiteMediaAsset.resolve(self, [ branding, seo_metadata ])
   end
   validate :branding_valid
+  validate :notification_settings_valid
   validate :seo_metadata_valid
 
   scope :for_organization, ->(org) { where(organization_id: org.is_a?(Organization) ? org.id : org) }
@@ -128,6 +129,24 @@ class TenantSite < ApplicationRecord
     end
   end
 
+  def notification_settings_valid
+    settings = notification_settings
+    unless settings.is_a?(Hash) && (settings.keys - %w[alert_emails include_details_in_email]).empty?
+      return errors.add(:notification_settings, "contains unsupported settings")
+    end
+
+    emails = settings.fetch("alert_emails", [])
+    unless emails.is_a?(Array) && emails.size <= 5 &&
+        emails.all? { |e| e.is_a?(String) && WebsitePageSchema.valid_application_url?("mailto:#{e.strip}") } &&
+        emails.map { |e| e.strip.downcase }.uniq.size == emails.size
+      errors.add(:notification_settings, "choose up to five distinct email addresses")
+    end
+    details = settings.fetch("include_details_in_email", false)
+    unless details == false || (details == true && template_key == "employer_business")
+      errors.add(:notification_settings, "message details are available only for business websites")
+    end
+  end
+
   def branding_valid
     unless branding.is_a?(Hash)
       errors.add(:branding, "must be an object")
@@ -135,6 +154,10 @@ class TenantSite < ApplicationRecord
     end
 
     raw = branding.stringify_keys
+    links = raw.fetch("social_links", [])
+    unless links.is_a?(Array) && links.size <= 8 && links.all? { |link| WebsitePageSchema.social_link?(link) }
+      errors.add(:branding, "choose up to eight valid social links")
+    end
     unknown = raw.keys - BRANDING_KEYS
     errors.add(:branding, "contains unsupported keys: #{unknown.sort.join(', ')}") if unknown.any?
 

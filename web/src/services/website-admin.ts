@@ -18,7 +18,9 @@ export type WebsiteDnsStatus = 'pending' | 'verified' | 'failed' | 'expired' | '
 export type WebsiteSslStatus = 'pending' | 'active' | 'failed' | 'removed';
 export type WebsiteSubmissionStatus = 'new' | 'in_progress' | 'resolved' | 'spam';
 
+export interface NotificationSettings { alert_emails?: string[]; include_details_in_email?: boolean }
 export interface WebsiteAdminSite {
+  notification_settings?: NotificationSettings;
   id: number;
   organization_id: number;
   company_id: number | null;
@@ -153,6 +155,7 @@ export interface WebsiteSubmission {
   submitter_phone: string | null;
   payload: {
     business_name?: string;
+    topic?: string;
     subject?: string;
     message?: string;
     entity_type?: string;
@@ -170,6 +173,7 @@ export interface WebsiteSubmission {
 }
 
 export interface WebsiteSiteInput {
+  notification_settings?: NotificationSettings;
   template_key?: WebsiteTemplateKey;
   site_host_label?: string;
   branding?: WebsiteBranding;

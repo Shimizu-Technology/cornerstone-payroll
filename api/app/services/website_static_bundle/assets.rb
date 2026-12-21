@@ -120,6 +120,23 @@ class WebsiteStaticBundle
       .embed{display:block;width:100%;border:0;aspect-ratio:16/9;margin:2rem 0 1rem;border-radius:1rem}
     CSS
 
+    DIRECTORY = <<~CSS.freeze
+      .team{display:grid;margin-top:1.5rem;gap:1.5rem;grid-template-columns:minmax(0,1fr)}
+      @media(min-width:640px){.team{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(min-width:1024px){.team{grid-template-columns:repeat(3,minmax(0,1fr))}}
+      .team article{border:1px solid #cbd5e1;border-radius:1rem;overflow:hidden;overflow-wrap:anywhere;background:white;color:#0f172a}
+      .team .featured{box-shadow:0 0 0 2px var(--primary)}
+      .team article .photo{width:100%;height:auto;aspect-ratio:4/3;object-fit:cover;object-position:top;border-radius:0}
+      .team article div{padding:1.25rem}
+      .team h3,.team p{margin:0}
+      .team h3{font-size:1.25rem;line-height:1.4}
+      .team article div>*+*{margin-top:.25rem}
+      .team small{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em}
+      .social{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}
+      .social a{display:inline-flex;align-items:center;gap:.4rem;overflow-wrap:anywhere}
+      .site-form select{display:block;width:100%;padding:.75rem;border:1px solid #64748b;border-radius:.5rem;background:white;color:#0f172a}
+    CSS
+
     SCRIPT = <<~JS.freeze
       (function () {
         'use strict';

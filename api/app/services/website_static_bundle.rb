@@ -21,8 +21,8 @@ require "json"
 # value is HTML-escaped, and links pass the same checks as the React templates.
 class WebsiteStaticBundle
   # Rollback verifies the original bytes, including CSS and whitespace.
-  FORMAT = 3
-  SUPPORTED_FORMATS = [ 1, 2, 3 ].freeze
+  FORMAT = 4
+  SUPPORTED_FORMATS = [ 1, 2, 3, 4 ].freeze
   # The sitemap protocol's XML namespace identifier (not a host we contact).
   SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
   BUSINESS_INQUIRY_PATH = "/intake/business/"
@@ -70,7 +70,7 @@ class WebsiteStaticBundle
     @format = @snapshot["format"]
     raise Invalid, "Unsupported snapshot format" unless SUPPORTED_FORMATS.include?(@format)
 
-    @media = @snapshot.fetch("media", []) if @format == 3
+    @media = @snapshot.fetch("media", []) if @format >= 3
 
     @site = @snapshot.fetch("site")
     @hosts = @snapshot.fetch("hosts")
@@ -141,7 +141,8 @@ class WebsiteStaticBundle
     end
     files["/404.html"] = renderer.not_found_html
     files["/assets/site.css"] = Assets.stylesheet(renderer.colors, format: @format)
-    files["/assets/site.css"] += Assets::MEDIA if @format == 3
+    files["/assets/site.css"] += Assets::MEDIA if @format >= 3
+    files["/assets/site.css"] += Assets::DIRECTORY if @format >= 4
     files["/assets/site.js"] = Assets::SCRIPT
     files["/sitemap.xml"] = sitemap(renderer)
     files["/robots.txt"] = robots
@@ -221,8 +222,8 @@ class WebsiteStaticBundle
       "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' https: data:",
       "connect-src #{connect}", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"
     ].join("; ")
-    csp += "; media-src 'self'" if @format == 3
-    csp += "; frame-src https://www.youtube-nocookie.com https://player.vimeo.com" if @format == 3 && embeds?
+    csp += "; media-src 'self'" if @format >= 3
+    csp += "; frame-src https://www.youtube-nocookie.com https://player.vimeo.com" if @format >= 3 && embeds?
     <<~HEADERS
       /*
         Content-Security-Policy: #{csp}

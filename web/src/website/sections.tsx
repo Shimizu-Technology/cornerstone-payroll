@@ -1,3 +1,4 @@
+import { SocialLinks } from './SocialLinks';
 import { useWebsiteMedia, embedUrl } from './media';
 import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -199,6 +200,14 @@ function ContactDetails({ section, ctx }: { section: Extract<WebsiteSection, { t
   const phoneHref = safePhoneHref(phone);
   const emailHref = safeEmailHref(email);
   const linkClass = 'inline-flex min-h-11 items-center break-all font-semibold underline-offset-4 hover:underline';
+  for (const entry of section.phones ?? []) {
+    const digits = entry.number.replace(/\D/g, '');
+    if (!/^\+?[\d ().-]{7,40}$/.test(entry.number) || !/^[1-9]\d{6,14}$/.test(digits)) continue;
+    rows.push([<Phone key="i" aria-hidden="true" size={20} />, <span className="[overflow-wrap:anywhere]">
+      {entry.label} <a className={linkClass} href={'tel:' + (entry.number.startsWith('+') ? '+' : '') + digits}>{entry.number}</a>
+      {entry.whatsapp && <> · <a className={linkClass} href={'https://wa.me/' + digits} target="_blank" rel="noopener noreferrer">WhatsApp</a></>}
+    </span>]);
+  }
   if (phone) rows.push([<Phone key="i" aria-hidden="true" className="h-5 w-5" />, phoneHref ? <a href={phoneHref} className={linkClass}>{phone}</a> : <span className="font-semibold">{phone}</span>]);
   if (email) rows.push([<Mail key="i" aria-hidden="true" className="h-5 w-5" />, emailHref ? <a href={emailHref} className={linkClass}>{email}</a> : <span className="break-all font-semibold">{email}</span>]);
   if (address) rows.push([<MapPin key="i" aria-hidden="true" className="h-5 w-5" />, <span>{address}</span>]);
@@ -215,6 +224,7 @@ function ContactDetails({ section, ctx }: { section: Extract<WebsiteSection, { t
             </li>
           ))}
         </ul>
+        <SocialLinks links={ctx.branding.social_links} />
         {section.note && <p className="mt-4 text-slate-700">{section.note}</p>}
       </div>
     </section>
@@ -239,8 +249,8 @@ function CtaBanner({ section, ctx }: { section: Extract<WebsiteSection, { type: 
   );
 }
 
-export function FormSection({ ctx, formKind, heading, intro, submitLabel }: {
-  ctx: SectionContext; formKind: Extract<WebsiteSection, { type: 'form_embed' }>['form_kind']; heading?: string; intro?: string; submitLabel?: string;
+export function FormSection({ ctx, formKind, heading, intro, submitLabel, topics }: {
+  ctx: SectionContext; formKind: Extract<WebsiteSection, { type: 'form_embed' }>['form_kind']; heading?: string; intro?: string; submitLabel?: string; topics?: string[];
 }): ReactElement | null {
   if (formKind === 'business_tax_inquiry' && ctx.template !== 'accounting_tax_firm') return null;
   return (
@@ -252,6 +262,7 @@ export function FormSection({ ctx, formKind, heading, intro, submitLabel }: {
           formKind={formKind}
           heading={heading}
           intro={intro}
+          topics={topics}
           submitLabel={submitLabel}
           branding={ctx.branding}
           siteName={ctx.siteName}
@@ -265,6 +276,22 @@ export function FormSection({ ctx, formKind, heading, intro, submitLabel }: {
 
 export function Section({ section, ctx }: { section: WebsiteSection; ctx: SectionContext }): ReactElement | null {
   switch (section.type) {
+    case 'team_roster': return <section className="mx-auto max-w-6xl px-4 py-12">
+      <SectionHeading heading={section.heading} intro={section.intro} />
+      <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+        {section.items.map((member, i) => <article key={i} className="min-w-0 overflow-hidden rounded-2xl border border-slate-300 bg-white text-slate-900 [overflow-wrap:anywhere] [&_img]:aspect-[4/3] [&_img]:rounded-none [&_img]:object-cover [&_img]:object-top"
+          style={member.featured ? { boxShadow: '0 0 0 2px ' + ctx.colors.primary } : undefined}>
+          <Photo item={member} />
+          <div className="space-y-1 p-5">
+            {member.group && <small className="text-xs tracking-widest uppercase">{member.group}</small>}
+            <h3 className="text-xl font-bold">{member.name}</h3>
+            <p>{member.role}</p>
+            {member.credentials && <p>{member.credentials}</p>}
+            {member.bio && <p className="pt-2">{member.bio}</p>}
+          </div>
+        </article>)}
+      </div>
+    </section>;
     case 'photo_gallery': return <section className="mx-auto max-w-6xl px-4 py-12">
       <SectionHeading heading={section.heading} intro={section.intro} />
       <div className="mt-8 grid gap-5 @2xl:grid-cols-2 @5xl:grid-cols-3">
@@ -316,7 +343,7 @@ export function Section({ section, ctx }: { section: WebsiteSection; ctx: Sectio
     case 'contact_details': return <ContactDetails section={section} ctx={ctx} />;
     case 'cta_banner': return <CtaBanner section={section} ctx={ctx} />;
     case 'form_embed':
-      return <FormSection ctx={ctx} formKind={section.form_kind} heading={section.heading} intro={section.intro} submitLabel={section.submit_label} />;
+      return <FormSection ctx={ctx} formKind={section.form_kind} heading={section.heading} intro={section.intro} topics={section.topics} submitLabel={section.submit_label} />;
     default: return null;
   }
 }

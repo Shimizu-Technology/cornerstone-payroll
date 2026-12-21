@@ -55,6 +55,7 @@ const allRoleOptions: RoleOption[] = [
   { value: 'accountant', label: 'Accountant', scope: 'Only assigned payroll clients', can: 'Run payroll, manage employees and payroll fields, view employee verification queues and assigned-client history, and create, select, or copy printer profiles.', cannot: 'Client management (including verifying client employee changes) is off by default. An administrator can grant it separately for each assigned client. This never grants Users, employee readiness overrides, source credentials, firm-wide settings, or another person’s printer-profile access.', assignment: 'At least one payroll client should be assigned.' },
   { value: 'client', label: 'Client Portal User', scope: 'Only assigned client portal workspaces', can: 'As a Client manager: add, edit, terminate, and rehire employees (directly in client-managed mode, where incomplete setup blocks pay unless an Organization Admin overrides it and Cornerstone verifies afterwards), upload documents, review payroll and reports, and submit approvals or change requests. A Client viewer can only view.', cannot: 'Cannot enter the internal payroll workspace, print checks, override incomplete setup, or see firm-wide settings and audit history.', assignment: 'Assign only the client companies this person represents.' },
   { value: 'tax_only', label: 'Tax-Only Staff', scope: 'Cornerstone Tax staff entrance only', can: 'Sign in at the Cornerstone Tax staff entrance with two-step sign-in (MFA) using an explicit Tax staff access grant.', cannot: 'Cannot open the Payroll console, access any payroll client company, view employee records, or see pay data.', assignment: 'No payroll client assignment allowed.' },
+  { value: 'website_editor', label: 'Website Editor', scope: 'Assigned company websites', can: 'Edit pages, publish and read inquiries.', cannot: 'Cannot open payroll, HR, timekeeping or tax workspaces.', assignment: 'Choose companies with Website access.' },
   { value: 'time_supervisor', label: 'Time Supervisor', scope: 'Team time in assigned review groups at assigned companies', can: 'Review, correct and approve team shifts and decide leave requests in the review groups an Organization Admin assigns, and open their own employee view with the same sign-in.', cannot: 'Cannot see pay, pay statements, identity or tax details, run payroll, change settings or the weekly schedule, decide their own shifts or leave, or open other companies.', assignment: 'Invite from a company’s Roles & access page.', separateInvite: true },
   { value: 'employee', label: 'Employee', scope: 'No payroll workspace access today', can: 'Reserved for a future employee self-service experience.', cannot: 'Cannot currently sign in to staff or client payroll workspaces.', assignment: 'Do not use for active access until the employee portal is released.' },
 ];
@@ -145,6 +146,7 @@ function inviteFieldErrors(email: string, role: UserRole, companyIds: number[], 
   const trimmed = email.trim();
   if (!trimmed) errors.email = 'Enter the email address to send the invitation to.';
   else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) errors.email = INVALID_EMAIL_MESSAGE;
+  if (role === 'website_editor' && companyIds.length === 0) errors.clients = 'Choose at least one company for the Website editor.';
   if (role === 'client' && companyIds.length === 0) errors.clients = CLIENT_REQUIRED_MESSAGE;
   if (role === 'tax_only' && parsePositiveIntegerId(taxUserId) === null) errors.taxUserId = TAX_USER_ID_REQUIRED_MESSAGE;
   return errors;
@@ -268,7 +270,7 @@ export function Users() {
   // comes from the saved account, not the editor's draft, so it always shows.
   const editOriginalRole = users.find((candidate) => candidate.id === editingId)?.role;
   const editRoleOptions = roleOptions.filter((role) =>
-    (!role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value))
+    (role.value !== 'website_editor' && !role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value))
     || editRole === role.value || editOriginalRole === role.value);
 
   const [resendingId, setResendingId] = useState<number | null>(null);
@@ -505,7 +507,7 @@ export function Users() {
       } = {
         name: editName.trim(),
         // A time supervisor's role never changes from this editor.
-        role: editingUser?.role === 'time_supervisor' ? 'time_supervisor' : editRole,
+        role: editingUser?.role === 'website_editor' ? 'website_editor' : editingUser?.role === 'time_supervisor' ? 'time_supervisor' : editRole,
         // Only an access level the admin changed is sent, with the level they
         // saw, so a stale form can't quietly undo someone else's change.
         ...(editRole === 'client' && editClientAccess !== loadedAccess
@@ -647,13 +649,13 @@ export function Users() {
     setNewRole(role);
     setNewFieldErrors((current) => ({ email: current.email }));
     setNewClientIds(selectedIds => assignmentCompanyIdsForRole(role, selectedIds, availableCompanies));
-    if (role === 'client') void loadCompanies();
+    if (role === 'client' || role === 'website_editor') void loadCompanies();
   };
 
   const handleEditRoleChange = (role: UserRole): void => {
     setEditRole(role);
     setEditClientIds(selectedIds => assignmentCompanyIdsForRole(role, selectedIds, availableCompanies));
-    if (role === 'client') void loadCompanies();
+    if (role === 'client' || role === 'website_editor') void loadCompanies();
   };
 
   // A refreshed list can close a selected copy; keep only what is still valid.
@@ -863,7 +865,7 @@ export function Users() {
             <div className={grid}>{groups.production.map(option => renderAssignmentOption(option, selectedIds, setSelectedIds, role))}</div>
           </section>
         )}
-        <section>
+        {role !== 'website_editor' && <section>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-xs font-bold text-neutral-600">Test / practice workspaces</h4>
             <div className="flex items-center gap-2">
@@ -886,7 +888,7 @@ export function Users() {
               {role === 'client' ? 'No ready practice copies. Make one from Client Management.' : 'No open test workspaces.'}
             </p>
           )}
-        </section>
+        </section>}
         {groups.unavailable.length > 0 && (
           <details className="group">
             <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-semibold text-neutral-600 marker:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
@@ -1012,9 +1014,9 @@ export function Users() {
             {needsClientAssignment(newRole) && (
               <div className="mt-4 pt-4 border-t border-neutral-200">
                 <p id={inviteClientsId} tabIndex={-1} className="text-sm font-medium text-neutral-700 mb-2">
-                  Assign Payroll Clients
+                  {newRole === 'website_editor' ? 'Assign company websites' : 'Assign Payroll Clients'}
                   <span className="text-xs font-normal text-neutral-600 ml-2">
-                    {newRole === 'client' ? '(choose at least one)' : '(can also be changed later)'}
+                    {newRole === 'client' || newRole === 'website_editor' ? '(choose at least one)' : '(can also be changed later)'}
                   </span>
                 </p>
                 {newFieldErrors.clients && <p role="alert" className="mb-2 text-sm text-danger-600">{newFieldErrors.clients}</p>}
@@ -1064,7 +1066,7 @@ export function Users() {
                       {editingId === user.id ? (
                         <div className="space-y-3">
                           <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor' || user.role === 'website_editor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                             {editRoleOptions.map((role) => (
                               <option key={role.value} value={role.value}>{role.label}</option>
                             ))}
@@ -1162,7 +1164,7 @@ export function Users() {
                       <TableCell className="min-w-[10rem] whitespace-normal">
                         {editingId === user.id ? (
                           <div className="space-y-2">
-                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor' || user.role === 'website_editor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                               {editRoleOptions.map((role) => (
                                 <option key={role.value} value={role.value}>{role.label}</option>
                               ))}

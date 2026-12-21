@@ -26,13 +26,13 @@ module Api
           current_company_id
         elsif current_user.client?
           company_ids.include?(current_user.company_id) ? current_user.company_id : nil
-        elsif current_user.tax_only? || current_user.tax_client? || current_user.time_supervisor?
+        elsif current_user.tax_only? || current_user.tax_client? || current_user.time_supervisor? || current_user.website_editor?
           nil
         else
           current_user.company_id
         end
         impersonated = @clerk_token_payload&.key?("act") == true
-        links = if Current.view_as_grant || current_user.tax_client? || tax_portal_only_session ||
+        links = if current_user.website_editor? || Current.view_as_grant || current_user.tax_client? || tax_portal_only_session ||
             (current_user.tax_only? && impersonated)
           []
         else
@@ -40,9 +40,9 @@ module Api
         end
         # Tax Practice refuses View-As and Clerk-impersonated (act claim) sessions,
         # so /auth/me never advertises the workspace for either.
-        tax_staff = !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session &&
+        tax_staff = !current_user.website_editor? && !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session &&
           !impersonated && current_user.active_tax_staff_access_grant?
-        portal_links = tax_portal_switcher_links
+        portal_links = current_user.website_editor? ? [] : tax_portal_switcher_links
         portal_workspaces = tax_portal_switcher_workspaces(portal_links)
         payload = {
           user: {
@@ -73,10 +73,14 @@ module Api
             tax_client_links_count: portal_links.size
           },
           features: (!tax_portal_only_session && current_company) ? CompanyFeatures.for(current_company).summary : nil,
-          entitlements: (tax_portal_only_session ? nil : PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)),
+          entitlements: (tax_portal_only_session || current_user.website_editor? ? nil : PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)),
           tax_portal_links: portal_links,
           tax_portal_workspaces: portal_workspaces
         }
+        if current_user.website_editor? && !Current.view_as_grant && !tax_portal_only_session
+          payload[:roles][:website_editor] = true
+          payload[:user][:website_company_ids] = current_user.website_company_ids
+        end
         payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant && !tax_portal_only_session
         payload[:roles][:tax_client] = true if current_user.tax_client? && !Current.view_as_grant
         # Menu switch for a login with more than one role (p2.01 / #874 / p2.12). Each
@@ -94,7 +98,7 @@ module Api
             time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
             payload[:user][:time_entry_url] = time_entry_url if time_entry_url
           end
-        elsif !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session
+        elsif !current_user.website_editor? && !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session
           if current_user.portal_employee? || current_user.time_supervisor?
             url = employee_app_url
             payload[:user][:employee_app_url] = url if url
@@ -141,6 +145,9 @@ module Api
       end
 
       def rls_system_reason
+        # Website assignments use individual company scopes to check the plan.
+        return if current_user&.website_editor?
+
         "Resolve linked employee accounts for authenticated user"
       end
 
