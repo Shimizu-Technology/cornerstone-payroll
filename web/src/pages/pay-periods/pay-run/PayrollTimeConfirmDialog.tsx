@@ -1,14 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { HelpTip } from '@/components/ui/help-tip';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { apiErrorCode } from '@/lib/api-error-code';
 import { CONFIRM_TITLE, DECISION_LABELS, OWED_NEXT_STEP, type PayrollTimeDecision } from '@/lib/payrollSourceHold';
 import { useStepUpPost } from '@/lib/useStepUpPost';
 import { formatDate } from '@/lib/utils';
-import { ApiError, payPeriodsApi } from '@/services/api';
+import { payPeriodsApi } from '@/services/api';
 import type { PayrollSourceFreshness, PayrollTimeConfirmationWorker } from '@/types';
 
 type Props = {
@@ -110,7 +109,7 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
       onConfirmed(response.source_freshness, owed);
     } catch (err) {
       const code = apiErrorCode(err);
-      if (err instanceof ApiError && err.status === 404) {
+      if ((err as { status?: unknown } | null)?.status === 404) {
         setError('Confirming time isn’t available for this payroll right now. Reload the page. Nothing was saved.');
       } else {
         setError(err instanceof Error && err.message ? err.message : 'Could not confirm the time. Your answers are still here. Try again.');
@@ -135,13 +134,11 @@ export function PayrollTimeConfirmDialog({ open, payPeriodId, freshness, onOpenC
           </DialogHeader>
 
           <fieldset disabled={saving} className="min-w-0 space-y-3" aria-describedby={fieldErrors.decisions ? `${reasonId}-decisions-error` : undefined}>
-            <legend className="flex items-center gap-1 text-sm font-semibold text-neutral-950">
-              Workers with time clock hours ({workers.length})
-              <HelpTip label="What each answer does">
-                Already paid: the hours were included when this payroll was entered, so nothing more is owed.
-                Still owed: the hours weren't paid here. You then choose a later payroll that pays them.
-              </HelpTip>
-            </legend>
+            <legend className="text-sm font-semibold text-neutral-950">Workers with time clock hours ({workers.length})</legend>
+            <p className="text-sm text-neutral-700">
+              Already paid means the hours were included when this payroll was entered, so nothing more is owed.
+              Still owed means they weren't paid here, and you'll choose a later payroll that pays them.
+            </p>
             <ul className="space-y-3">
               {workers.map((worker) => {
                 const name = worker.employee_name ?? `Worker #${worker.employee_id}`;

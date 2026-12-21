@@ -138,6 +138,34 @@ describe('ChecksPanel recording many checks as issued', () => {
   });
 });
 
+describe('ChecksPanel with a W-F payment hold', () => {
+  afterEach(cleanup);
+
+  const UNCONFIRMED = "Time clock hours were recorded for dates this payroll covers, but they weren't part of it when it was committed. An Organization Admin needs to check whether those hours were already paid before payment is released.";
+  const UNSEALED = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
+
+  it('names a held check with one short line that points to the pay run note', async () => {
+    vi.clearAllMocks();
+    const held = { ...check, id: 2001, check_number: '9998', employee_name: 'Quill Moonfield', source_payment_blocker: UNCONFIRMED };
+    apiMocks.list.mockResolvedValue({ checks: [check, held], direct_deposit_items: [], meta: { ...meta, total: 2 } });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    expect(await screen.findByText("Not included: #9998 Quill Moonfield (Waiting on this payroll's time review. See the note at the top.).")).toBeTruthy();
+    const issued = screen.getAllByText('Record Issued', { selector: 'button' }).filter((button) => (button as HTMLButtonElement).disabled);
+    expect(issued.length).toBeGreaterThan(0);
+    expect(issued.every((button) => button.getAttribute('title') === "Waiting on this payroll's time review. See the note at the top.")).toBe(true);
+  });
+
+  it('keeps the server words for today’s holds', async () => {
+    vi.clearAllMocks();
+    const held = { ...check, id: 2002, check_number: '9997', employee_name: 'Zephyr Ashgrove', source_payment_blocker: UNSEALED };
+    apiMocks.list.mockResolvedValue({ checks: [check, held], direct_deposit_items: [], meta: { ...meta, total: 2 } });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    expect(await screen.findByText(`Not included: #9997 Zephyr Ashgrove (${UNSEALED}).`)).toBeTruthy();
+  });
+});
+
 describe('ChecksPanel when a batch is refused because a check changed', () => {
   afterEach(cleanup);
 
