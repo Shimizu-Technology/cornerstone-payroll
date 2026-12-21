@@ -19,6 +19,7 @@ class TimekeepingCutoffEvent < ApplicationRecord
   validates :previous_cutoff_at, :cutoff_at, :policy_cutoff_at, :request_id, presence: true
   validates :notice_version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :external_actor_label, length: { maximum: 200 }
+  validates :actor_kind, inclusion: { in: Timekeeping::ActorVisibility::KINDS }, allow_nil: true
   validate :one_actor_source
 
   before_destroy { throw(:abort) }

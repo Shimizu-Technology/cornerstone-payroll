@@ -19,7 +19,7 @@ RSpec.describe "Time-lock authority and grants", type: :request do
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "manager@lock-grants.example,viewer@lock-grants.example"
+    ENV[DemoOutbound::ENV_KEY] = "manager@lock-grants.example,viewer@lock-grants.example,colleague@lock-grants.example"
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 7, 14)) { example.run }
   ensure
     ENV[DemoOutbound::ENV_KEY] = saved
@@ -372,7 +372,7 @@ RSpec.describe "Time-lock authority and grants", type: :request do
       outsider = create(:user, organization: organization, company: other_company, role: :client, client_access_level: "manager",
         name: "Odile Otherco", email: "viewer@lock-grants.example", clerk_id: "user_lock_other_manager")
       CompanyAssignment.create!(user: outsider, company: other_company)
-      # A row recorded by someone outside this company's team, as history imports can leave.
+      # A row with no recorded kind (as from before kinds were recorded) reads as the firm's.
       TenantScope.with_company(company.id) do
         TimekeepingPeriodLock.create!(company: company, starts_on: Date.new(2026, 11, 1), ends_on: Date.new(2026, 11, 2), status: "locked",
           lock_reason: "Other company's note", locked_by_user: outsider, locked_at: 1.day.ago, action_key: "outsider-lock", request_fingerprint: "f" * 64)
@@ -386,6 +386,36 @@ RSpec.describe "Time-lock authority and grants", type: :request do
       call(:get, "timekeeping_period_locks", as: outsider, target: company)
       expect(response).to have_http_status(:forbidden)
       expect(response.body).not_to include("Tomas Teamlead", team_reason)
+    end
+
+    # Which side made a change is recorded when it is made, never read from
+    # the actor's role or assignments later.
+    it "keeps a firm lock hidden after the staff login that made it becomes one of the client's managers" do
+      accountant.update!(name: "Sam Formerstaff")
+      grant_to(accountant)
+      lock_as(accountant, starts_on: "2026-12-01", ends_on: "2026-12-02", reason: staff_reason)
+      expect(response).to have_http_status(:created), response.body
+      accountant.update_columns(role: User.roles[:client], client_access_level: "manager")
+
+      body = call(:get, "timekeeping_period_locks", as: client_manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(lock_row(body, "2026-12-01")).to include("locked_by" => "Cornerstone", "locked_by_kind" => "cornerstone", "lock_reason" => nil)
+      expect(response.body).not_to include("Sam Formerstaff", staff_reason)
+    end
+
+    it "keeps the client team's lock theirs after the manager who made it loses their assignment" do
+      colleague = create(:user, organization: organization, company: company, role: :client, client_access_level: "manager",
+        name: "Lena Colleague", email: "colleague@lock-grants.example", clerk_id: "user_lock_colleague")
+      CompanyAssignment.create!(user: colleague, company: company)
+      lock_as(client_manager, starts_on: "2026-12-03", ends_on: "2026-12-04", reason: team_reason)
+      expect(response).to have_http_status(:created), response.body
+      # Removed from the company (the row is deleted) and moved to another one.
+      client_manager.company_assignments.find_by!(company: company).destroy!
+      client_manager.update_columns(company_id: other_company.id)
+
+      body = call(:get, "timekeeping_period_locks", as: colleague)
+      expect(response).to have_http_status(:ok), response.body
+      expect(lock_row(body, "2026-12-03")).to include("locked_by" => "Tomas Teamlead", "locked_by_kind" => "your_team", "lock_reason" => team_reason)
     end
   end
 

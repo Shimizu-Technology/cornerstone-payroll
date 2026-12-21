@@ -262,9 +262,13 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       # Any audience other than staff gets the same, never more.
       expect(history.call(:supervisor)).to eq(client)
 
-      # A client login of another company never counts as this company's team.
-      outsider = create(:user, role: :client, client_access_level: "manager", organization: organization, company: live_company, name: "Odile Otherco")
-      expect(Timekeeping::ActorVisibility.own_team_ids(company.id, [ team, outsider, org_admin ])).to eq(Set[team.id])
+      expect([ firm.actor_kind, own.actor_kind ]).to eq(%w[cornerstone your_team])
+
+      # Recorded when made: later role or assignment changes move neither label.
+      scoped { CompanyAssignment.where(user: team, company: company).delete_all }
+      team.update_columns(company_id: live_company.id)
+      org_admin.update_columns(role: User.roles[:client], client_access_level: "manager")
+      expect(history.call(:client)).to eq(client)
 
       staff = history.call(:staff)
       expect(staff.map { |row| row[:actor_name] }).to eq([ "Tomas Teamlead", "Rina Firmstaff" ])

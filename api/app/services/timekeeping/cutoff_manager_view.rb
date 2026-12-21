@@ -59,15 +59,13 @@ module Timekeeping
 
       events = resolved.row.events.newest_first.limit(HISTORY_LIMIT).includes(:actor_user)
       events = events.includes(:external_carry_record) if ActorVisibility.full_detail?(audience)
-      events = events.to_a
-      own_team = ActorVisibility.own_team_ids(resolved.pay_period.company_id, events.map(&:actor_user))
       events.map do |event|
         json = {
           action: event.action,
           cutoff_at: Cutoff.format_time(event.cutoff_at, zone),
           previous_cutoff_at: Cutoff.format_time(event.previous_cutoff_at, zone),
           created_at: Cutoff.format_time(event.created_at, zone),
-          actor_kind: ActorVisibility.kind(event.actor_user_id, own_team)
+          actor_kind: ActorVisibility.stored(event.actor_kind)
         }
         unless ActorVisibility.full_detail?(audience)
           # Outside the firm: the firm's changes show only what changed and when; their own team's show who and why.
