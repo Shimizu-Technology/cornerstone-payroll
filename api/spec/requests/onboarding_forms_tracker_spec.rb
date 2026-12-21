@@ -4,6 +4,8 @@ require "rails_helper"
 
 RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
   include EmployeeLinkHelpers
+  include W9SpecHelpers
+  include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company, name: "Example Bakery") }
@@ -53,6 +55,149 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
     enable_employee_app!(company)
     allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
     allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
+  end
+
+  describe "open requests" do
+    it "counts only requests still waiting on the worker, never a paper received or a W-4 awaiting review" do
+      waiting, papered, reviewing = workers(3, prefix: "open")
+      [ waiting, papered, reviewing ].each do |employee|
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      end
+      EmployeeW4Election.create!(
+        EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(
+          company: company, employee: papered, effective_on: Date.current, w4_signed_on: Date.current,
+          received_on: Date.current, source: "paper", reason: "Synthetic tracker fixture"
+        )
+      )
+      review = create(:employee_change_request, company: company, employee: reviewing, requested_by: staff)
+      review.update_columns(request_kind: "w4")
+
+      get base(staff), headers: headers(staff)
+      expect(response).to have_http_status(:ok)
+      rows = data["rows"].index_by { |row| row["employee_id"] }
+      expect(rows[waiting.id]).to include("awaiting_worker" => true, "review_id" => nil)
+      expect(rows[papered.id]).to include("request_line" => "Paper received", "status" => "paper_on_file", "awaiting_worker" => false)
+      expect(rows[reviewing.id]).to include("request_line" => "Signed, ready to review", "awaiting_worker" => false,
+        "review_id" => review.id)
+      expect(data.dig("counts", "open_request")).to eq(1)
+    end
+  end
+
+  describe "review permissions and W-9 open requests" do
+    let(:accountant) do
+      create(:user, role: :accountant, company: company, organization: company.organization, clerk_id: "user_forms_accountant")
+    end
+    let(:contractor) do
+      create(:employee, :contractor, company: company, email: "tracker.w9@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+    end
+
+    before do
+      stub_w9_fingerprint_key!
+      allow(Rails.application.credentials).to receive(:[]).with(:W4_SSN_FINGERPRINT_KEY_V1).and_return("synthetic-w4-spec-key")
+    end
+
+    # enable_employee_app! already gave the company a profile: turn its client portal on.
+    def client_portal!(manager_actions: {})
+      TenantScope.with_company(company.id) do
+        profile = ClientOperatingProfile.where(company_id: company.id).order(:version).last
+        portal = (profile.options["client_portal"] || {}).merge("manager_actions" => manager_actions.transform_keys(&:to_s))
+        profile.update_columns(client_portal_enabled: true, options: profile.options.merge("client_portal" => portal))
+      end
+    end
+
+    def form_modules_on!
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, staff)
+        enable_signed_form_uploads!(company, staff)
+        enable_w4_review!(company, staff)
+      end
+    end
+
+    def form_requests_on!
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on!(company, "hr.checklists", actor: staff, expected_id: nil)
+        ModuleSwitch.turn_on!(company, ModuleSwitch::FORM_REQUESTS_KEY, actor: staff, expected_id: nil,
+          checks: { "manager_two_step" => "Synthetic managers set up", "manager_walkthrough" => "Synthetic walkthrough passed" },
+          session_claims: second_factor_claims(staff))
+      end
+    end
+
+    def permissions_for(actor)
+      get base(actor), headers: headers(actor)
+      expect(response).to have_http_status(:ok), response.body
+      data["permissions"].slice("can_send", "can_review_w4", "can_review_w9")
+    end
+
+    it "offers Review only where the review screens open" do
+      # Nothing is on yet: no one can review.
+      expect(permissions_for(staff)).to include("can_review_w4" => false, "can_review_w9" => false)
+      form_modules_on!
+      expect(permissions_for(staff)).to eq("can_send" => true, "can_review_w4" => true, "can_review_w9" => true)
+
+      # A staff accountant can't send invites but can review: the flags are separate.
+      expect(permissions_for(accountant)).to eq("can_send" => false, "can_review_w4" => true, "can_review_w9" => true)
+
+      # Client manager: the forms are on, but the client gate (portal, form requests) is off.
+      expect(permissions_for(manager)).to include("can_send" => true, "can_review_w4" => false, "can_review_w9" => false)
+      client_portal!(manager_actions: { review_w9: false })
+      expect(permissions_for(manager)).to include("can_review_w4" => false, "can_review_w9" => false)
+      form_requests_on!
+      # The gate is open; the client turned W-9 review off for managers.
+      expect(permissions_for(manager)).to include("can_review_w4" => true, "can_review_w9" => false)
+      get "/api/v1/client/w9_reviews", headers: headers(manager)
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/client/w4_reviews", headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+
+      # Viewers never review, and their rows carry no request or review details.
+      get base(viewer), headers: headers(viewer)
+      expect(data["permissions"]).to include("can_review_w4" => false, "can_review_w9" => false)
+    end
+
+    it "never offers Review under Sign in as" do
+      form_modules_on!
+      get base(staff), headers: bearer(staff.clerk_id, act: { "sub" => "user_support_agent" }).merge("X-Company-Id" => company.id.to_s)
+      expect(response).to have_http_status(:ok)
+      expect(data["permissions"]).to include("view_only" => true, "can_review_w4" => false, "can_review_w9" => false)
+    end
+
+    it "counts W-9 links and W-4 requests waiting on the worker, and points signed W-9s at their review" do
+      form_modules_on!
+      waiting = contractor
+      signed = create(:employee, :contractor, company: company, email: "tracker.signed@example.test",
+        ssn_encrypted: "900-43-2020")
+      failed = create(:employee, :contractor, company: company, email: "tracker.failed@example.test",
+        ssn_encrypted: "900-43-3030")
+      employee = create(:employee, company: company, email: "tracker.w4@example.test")
+      TenantScope.with_company(company.id) do
+        [ [ waiting, "delivered" ], [ signed, "sent" ], [ failed, "failed" ] ].each do |person, delivery|
+          EmployeeW9Invite.create!(company: company, employee: person, invited_by: staff, recipient_email: person.email,
+            email_binding_confirmed_at: Time.current, email_binding_confirmed_by: staff, token_digest: SecureRandom.hex(32),
+            status: "pending", expires_at: 7.days.from_now).update_columns(delivery_status: delivery)
+        end
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      end
+      review = TenantScope.with_company(company.id) do
+        W9PaperUploadService.new(company: company, employee: signed, actor: staff, file: synthetic_pdf_upload,
+          received_on: Date.current, legibility_confirmed: true).call!.review_request
+      end
+
+      get base(staff), headers: headers(staff)
+      expect(response).to have_http_status(:ok)
+      rows = data["rows"].to_h { |row| [ [ row["employee_id"], row["form"] ], row ] }
+      expect(rows[[ waiting.id, "w9" ]]).to include("awaiting_worker" => true, "review_id" => nil, "request_line" => start_with("W-9 link sent"))
+      expect(rows[[ signed.id, "w9" ]]).to include("status" => "ready_to_review", "awaiting_worker" => false, "review_id" => review.id)
+      expect(rows[[ failed.id, "w9" ]]).to include("awaiting_worker" => false, "request_line" => "W-9 link email failed")
+      expect(rows[[ employee.id, "w4" ]]).to include("awaiting_worker" => true)
+      expect(data.dig("counts", "open_request")).to eq(2)
+
+      # A client viewer sees statuses only: no request line, open request or review.
+      get base(viewer), headers: headers(viewer)
+      expect(data["rows"]).to all(satisfy { |row| (row.keys & %w[awaiting_worker review_id request_line open_request_on]).empty? })
+      expect(data.dig("counts", "open_request")).to eq(0)
+    end
   end
 
   describe "Sign in as" do

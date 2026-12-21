@@ -149,6 +149,26 @@ module OnboardingFormTrackerActions
     current_user.client? && current_user.client_viewer?
   end
 
+  REVIEW_FORMS = {
+    w4: { switch: W4PaperEntryService::KEY, action: :review_w4 },
+    w9: { switch: W9Digital::KEY, action: :review_w9 }
+  }.freeze
+
+  # The same checks as the review controllers' index and show. Staff:
+  # Admin::W4ReviewsController / Admin::W9ReviewsController (the form's
+  # switch and payroll operations), never under Sign in as. Client managers:
+  # ClientFormReviewAccess (the form's switch, then ClientManagerPolicy, which
+  # covers the release gate, the client portal, practice copies, View As and
+  # the per-form manager setting). Viewers never review.
+  def can_review?(form)
+    rule = REVIEW_FORMS.fetch(form)
+    return false if viewer? || impersonated?
+    return false unless ModuleSwitch.on?(current_company, rule[:switch])
+    return ClientManagerPolicy.allowed?(current_user, rule[:action], company: current_company) if current_user.client?
+
+    StaffRolePolicy.allowed?(current_user, :payroll_operations)
+  end
+
   def can_send?
     !viewer? && !impersonated? && EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
   end
@@ -174,6 +194,10 @@ module OnboardingFormTrackerActions
         can_record_search: can_send?,
         can_change_setting: can_send?,
         can_print_codes: !impersonated? && EmployeeLinks.staff_management_allowed?(current_user, current_company),
+        # Whether the W-4 and W-9 review screens will open for this person, so
+        # a row's Review button never leads to a 403 or 404.
+        can_review_w4: can_review?(:w4),
+        can_review_w9: can_review?(:w9),
         staff: staff?
       }
     }.tap { |payload| payload.delete(:daily_remaining) if viewer? }
@@ -190,6 +214,7 @@ module OnboardingFormTrackerActions
       masked_email: (OnboardingForms::Batch.mask_email(row.employee.email) if row.has_email),
       app_state: row.app_state, no_email: row.no_email_pile, never_received: row.never_received,
       redo_needed: row.redo_needed, send_block: row.send_block, open_request_on: row.open_request&.iso8601,
+      awaiting_worker: row.awaiting_worker, review_id: row.review_id,
       default_selected: row.default_selected, wording: row.wording, search: row.search && search_payload(row.search)
     )
   end
@@ -211,7 +236,8 @@ module OnboardingFormTrackerActions
       no_email: rows.count(&:no_email_pile),
       never_received: w4.count(&:never_received),
       redo_needed: rows.count(&:redo_needed),
-      open_request: rows.count { |row| row.open_request || row.request_line.present? }
+      # Only requests still waiting on the worker: not ones answered, closed, or on file.
+      open_request: rows.count(&:awaiting_worker)
     }
   end
 

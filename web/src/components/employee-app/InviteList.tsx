@@ -40,7 +40,7 @@ const EMAIL_PROBLEMS: Record<NonNullable<RolloutPerson['email_problem']>, string
   shared_inbox: 'This is a shared inbox. Each person needs their own email.',
   placeholder: 'This doesn’t look like a real email. Add theirs to invite them.',
   placeholder_pattern: 'This doesn’t look like a real email. Check it, then invite them.',
-  shared_with_coworker: 'Another employee uses this email. Each person needs their own.',
+  shared_with_coworker: 'Another worker at this company uses this email. Each person needs their own.',
 };
 
 const textLink = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]';

@@ -485,6 +485,28 @@ describe('EmployeeWorkspace Contact card', () => {
     await waitFor(() => expect(apiMocks.appGet.mock.calls.length).toBeGreaterThan(panelReads));
   });
 
+  it('uses contractor wording for a 1099 contractor and shows no Employee app card', async () => {
+    apiMocks.get.mockResolvedValue({ data: {
+      ...withContact, employment_type: 'contractor', tax_classification: '1099', configuration_review_items: [],
+      contact_details_status: { needs_contact_details: false, missing_fields: [], email_issue: 'shared_with_coworker' },
+    } });
+    renderOverview();
+    expect(await screen.findByRole('link', { name: 'Edit contractor' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Edit employee' })).toBeNull();
+    expect(screen.getByText('Another worker at this company uses this email.')).toBeTruthy();
+    expect(screen.queryByText(/Another employee/)).toBeNull();
+    // The time clock card renders after the app panel's slot: nothing there for a contractor.
+    await screen.findByTestId('staff-time-hub');
+    expect(screen.queryByText('Employee app')).toBeNull();
+    expect(screen.queryByText(/employee app isn't turned on/)).toBeNull();
+  });
+
+  it('keeps the employee wording and the Employee app card for a W-2 employee', async () => {
+    renderOverview();
+    expect(await screen.findByRole('link', { name: 'Edit employee' })).toBeTruthy();
+    expect(await screen.findByText('Employee app')).toBeTruthy();
+  });
+
   it('shows contact read-only and hides Edit contact details in a read-only workspace', async () => {
     companyState.activeCompany = { id: 1, workspace_can_write: false };
     renderOverview();

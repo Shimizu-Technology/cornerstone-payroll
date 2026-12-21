@@ -71,16 +71,17 @@ describe('prefetchEmployeeOverview with the real cache', () => {
     expect(fetchMock.mock.calls.length).toBe(before + 2);
   });
 
-  it('drops tipped occupations for a contractor and the client-wide module switches for an inactive employee', async () => {
+  it('drops the app and tipped occupations for a contractor and the client-wide module switches for an inactive employee', async () => {
     prefetchEmployeeOverview(7, 42, true);
     await settle();
     settleEmployeeOverviewPrefetch(7, 42, { ...employee, employment_type: 'contractor', status: 'terminated' });
-    await panelReads.app();
     await panelReads.notes();
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    // A contractor has no Employee app card: its read is dropped, not left in the cache.
+    await panelReads.app();
     await panelReads.tipped();
     await panelReads.timeClock();
-    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(fetchMock).toHaveBeenCalledTimes(7);
   });
 
   it('drops every Overview read when the employee did not load', async () => {

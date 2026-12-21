@@ -354,7 +354,7 @@ export function EmployeeWorkspace(): ReactElement {
               <ArrowLeft className="h-4 w-4" />Back
             </Link>
             {!readOnly && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white transition hover:bg-primary-800" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}>
-              <Pencil className="h-4 w-4" />Edit employee
+              <Pencil className="h-4 w-4" />{employee.employment_type === 'contractor' ? 'Edit contractor' : 'Edit employee'}
             </Link>}
           </div>
         }
@@ -369,7 +369,7 @@ export function EmployeeWorkspace(): ReactElement {
           <Badge variant={employee.payment_delivery_method ? 'info' : 'warning'}>{employeePaymentDelivery(employee).label}</Badge>
           {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
           {employee.configuration_source === 'quickbooks_history' && <Badge variant={employee.configuration_review_status === 'needs_review' ? 'warning' : 'success'}>{employee.configuration_review_status === 'needs_review' ? 'Imported setup review' : 'Imported setup reviewed'}</Badge>}
-          <span className="text-sm font-medium text-neutral-500">Employee #{employee.id}</span>
+          <span className="text-sm font-medium text-neutral-500">{employee.employment_type === 'contractor' ? 'Contractor' : 'Employee'} #{employee.id}</span>
         </div>
       </section>
 
@@ -422,7 +422,8 @@ export function EmployeeWorkspace(): ReactElement {
                 if (savedFields.length > 0) void refreshIntakeReadiness(updated.id);
               }}
             />
-            <EmployeeAppPanel
+            {/* 1099 contractors have no employee app account. */}
+            {employee.employment_type !== 'contractor' && <EmployeeAppPanel
               key={`${companyId}:${employee.id}:${appPanelVersion}`}
               companyId={companyId}
               companyName={activeCompany?.name || ""}
@@ -430,7 +431,7 @@ export function EmployeeWorkspace(): ReactElement {
               audience="admin"
               canEditContact={!readOnly}
               onEditContact={() => setContactEditRequest((request) => request + 1)}
-            />
+            />}
             <EmployeeTimeClockCard employee={employee} enabled={canManageTimekeeping} canEdit={!readOnly && canManageTimekeeping} />
             {employee.company_id === companyId && employee.id === employeeId && (
               <EmployeeFinalPayRehearsalPanel key={`final-pay:${companyId}:${employee.id}`} employee={employee} companyId={companyId} />
