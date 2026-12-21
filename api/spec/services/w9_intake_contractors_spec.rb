@@ -375,7 +375,7 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
           W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
             attrs: slice2_engage_attrs(tin: "900-55-1234", tin_type: "ssn", override_reason: "Paper W-9 at the office",
               address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910"))
-        end.to raise_error(W9IntakeContractors::Error, /Other Contractor already has this taxpayer ID/)
+        end.to raise_error(W9IntakeContractors::Error, /Other Contractor \(record #\d+\) already has this taxpayer ID/)
 
         engaged = W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
           attrs: slice2_engage_attrs(tin: "900-55-4321", tin_type: "ssn", override_reason: "Paper W-9 at the office",

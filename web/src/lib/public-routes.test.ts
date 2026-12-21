@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicIntakePath, isPublicPath, isPublicWebsitePath } from './public-routes';
+import { isPublicIntakePath, isPublicPath, isPublicW9Path, isPublicWebsitePath } from './public-routes';
 
 describe('isPublicPath', () => {
   it('lets the legal pages render without waiting for sign-in', () => {
@@ -31,6 +31,14 @@ describe('isPublicPath', () => {
     expect(['/', '/login', '/invite'].every(isPublicPath)).toBe(true);
     expect(isPublicPath('/app')).toBe(false);
     expect(isPublicPath('/privacy/extra')).toBe(false);
+  });
+});
+
+describe('isPublicW9Path', () => {
+  it('isolates the W-9 link page and nothing that only starts with the same letters', () => {
+    expect(isPublicW9Path(new URL('https://payroll.example.test/w9#t=fixture').pathname)).toBe(true);
+    expect(isPublicW9Path('/w9/')).toBe(true);
+    expect(['/w9-reviews', '/w99', '/w9/extra', '/assisted-w4'].some(isPublicW9Path)).toBe(false);
   });
 });
 

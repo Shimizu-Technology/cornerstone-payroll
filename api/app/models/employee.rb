@@ -217,6 +217,11 @@ class Employee < ApplicationRecord
   validate :portal_pending_employee_is_inactive
   validate :w9_intake_row_is_inert, if: :w9_intake_pending?
   validate :test_workspace_source_employee_is_valid
+  # Set by the create and update APIs: refuse a contractor whose taxpayer ID
+  # another contractor record at this company already has. Imports and copied
+  # histories don't set it; Apply and year-end still check those.
+  attr_accessor :check_duplicate_contractor_tin
+  validate :contractor_tin_not_duplicated, if: :check_duplicate_contractor_tin
 
   # W-2 employee validations (not applicable to contractors)
   with_options unless: :contractor? do
@@ -1102,6 +1107,21 @@ class Employee < ApplicationRecord
       :employment_type,
       "cannot change between W-2 and 1099 in place; create a new worker record"
     )
+  end
+
+  # Compares the decrypted digits in memory (W9ApplyGuards.duplicate_worker).
+  # The message names the other record, never the taxpayer ID.
+  def contractor_tin_not_duplicated
+    return unless contractor? && company_id
+    return unless new_record? || will_save_change_to_ssn_encrypted? || will_save_change_to_contractor_ein? ||
+      will_save_change_to_employment_type? || will_save_change_to_contractor_type?
+
+    tin = form_1099_tin
+    return unless tin && (other = W9ApplyGuards.duplicate_worker(self, tin[:digits]))
+
+    errors.add(tin[:type] == "EIN" ? :contractor_ein : :ssn,
+      "This taxpayer ID is already on file for #{W9ApplyGuards.worker_label(other)}. " \
+      "Open that record instead, or correct the taxpayer ID.")
   end
 
   def previous_employee_transition_is_valid

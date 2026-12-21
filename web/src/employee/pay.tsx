@@ -326,7 +326,7 @@ export function HomeTab(): ReactElement {
           <ScheduleHomeCard key={`schedule:${session.link.id}`} />
         </Suspense>
       )}
-      {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info.w4Task} />}
+      {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
         <div className="emp-home-grid">
@@ -356,11 +356,21 @@ export function HomeTab(): ReactElement {
   );
 }
 
-function W4HomeTask({ initial }: { initial: EmployeeContextInfo['w4Task'] }): ReactElement | null {
+// What the employer's W-4 request email said, in one line under the prompt.
+const W4_REQUEST_LINES: Record<NonNullable<EmployeeContextInfo['w4Request']>['wording'], string> = {
+  please_complete: 'It sets how much federal income tax comes out of your pay.',
+  optional_update: "If you don't, your current withholding stays the same.",
+  redo_requested: "If you don't, your current withholding stays the same.",
+  exempt_renewal: 'Your exemption from withholding ends soon. To stay exempt, complete a new one.',
+};
+
+type W4HomeState = Pick<EmployeeContextInfo, 'w4Task' | 'w4Request'>;
+
+function W4HomeTask({ initial }: { initial: W4HomeState }): ReactElement | null {
   const { api, state: session, reportError, memory } = useReadySession();
   const linkId = session.link.id;
   const info = session.info;
-  const [task, setTask] = useState<EmployeeContextInfo['w4Task']>(initial);
+  const [{ w4Task: task, w4Request: request }, setTask] = useState<W4HomeState>(() => ({ w4Task: initial.w4Task, w4Request: initial.w4Request }));
 
   useEffect(() => {
     // Home refreshes the task each time it opens (a W-4 sent meanwhile shows as
@@ -373,12 +383,25 @@ function W4HomeTask({ initial }: { initial: EmployeeContextInfo['w4Task'] }): Re
     }
     const controller = new AbortController();
     void api.context(linkId, controller.signal).then(
-      info => { if (!controller.signal.aborted) setTask(info.w4Task); },
+      info => { if (!controller.signal.aborted) setTask({ w4Task: info.w4Task, w4Request: info.w4Request }); },
       error => { if (!controller.signal.aborted && isSessionError(error)) reportError(error); },
     );
     return () => controller.abort();
   }, [api, linkId, reportError, memory, info]);
 
+  // A new hire's W-4 task comes first; otherwise the request the employer emailed.
+  if (!task && request) {
+    return (
+      <Card title="Your employer asked you to complete a new W-4">
+        {request.state === 'submitted' ? <p>Submitted. Cornerstone is reviewing your form.</p> : (
+          <>
+            <p>{W4_REQUEST_LINES[request.wording]}</p>
+            <EmpButtonLink to="/taxes/withholding/form">Open your W-4</EmpButtonLink>
+          </>
+        )}
+      </Card>
+    );
+  }
   if (!task) return null;
 
   return (

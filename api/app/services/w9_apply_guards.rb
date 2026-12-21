@@ -29,7 +29,7 @@ module W9ApplyGuards
 
     if (other = duplicate_worker(employee, digits))
       raise W9ReviewDecision::Invalid,
-        "#{other.full_name} already has this taxpayer ID at this company. Fix the other record, or mark this W-9 invalid."
+        "#{worker_label(other)} already has this taxpayer ID at this company. Fix the other record, or mark this W-9 invalid."
     end
 
     previous = employee.form_1099_tin&.dig(:digits)
@@ -44,7 +44,7 @@ module W9ApplyGuards
     return unless digits && (other = duplicate_worker(employee, digits))
 
     raise W9ReviewDecision::Invalid,
-      "#{other.full_name} already has this taxpayer ID at this company. Fix the other record before applying this W-9."
+      "#{worker_label(other)} already has this taxpayer ID at this company. Fix the other record before applying this W-9."
   end
 
   # An opaque version of the employee's TIN on file, shown with a replacement
@@ -62,6 +62,14 @@ module W9ApplyGuards
       ON_FILE_VERSION_DOMAIN, employee.company_id, employee.id, tin[:type].to_s.downcase,
       W9TinFingerprint::CURRENT_VERSION, W9TinFingerprint.compute(tin[:digits])
     ].join(":"))
+  end
+
+  # The other record in a duplicate-TIN message: its name, and its status and
+  # record number, so two records with one name can be told apart
+  # ("Sample Contractor (inactive, record #18)").
+  def worker_label(other)
+    details = [ (other.status unless other.active?), "record ##{other.id}" ].compact
+    "#{other.display_name} (#{details.join(', ')})"
   end
 
   # Another contractor at this company whose 1099 TIN has these digits.

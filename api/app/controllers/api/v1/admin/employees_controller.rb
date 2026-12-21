@@ -87,6 +87,7 @@ module Api
           validate_legacy_recurring_components!(nil, attributes)
           attributes[:pay_frequency] = current_company.pay_frequency unless attributes.key?(:pay_frequency)
           @employee = Employee.new(attributes.merge(company_id: current_company_id))
+          @employee.check_duplicate_contractor_tin = true
           require_ssn_confirmation!(@employee)
 
           Employee.transaction do
@@ -206,6 +207,7 @@ module Api
             basis = attributes.extract!(*EmployeeCompensationChangeService::BASIS_ATTRIBUTES.map(&:to_sym))
             apply_contact_changes!(attributes, creation: false)
             w4_intake.prepare_update!(@employee, employee_attributes: attributes)
+            @employee.check_duplicate_contractor_tin = true
             @employee.save!
             EmployeeChangeRequest.supersede_pending_address!(employee: @employee, actor: current_user, changed_fields: @employee.saved_changes.keys)
             EmployeeContactValidator.record_same_person_confirmation_audit!(

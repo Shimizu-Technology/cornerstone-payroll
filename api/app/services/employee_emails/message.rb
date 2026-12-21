@@ -30,7 +30,10 @@ module EmployeeEmails
 
     # action: { label:, url: } draws the button. lead: an HTML-only sentence
     # just above it. text_line: the plain-text line, "<label>: <url>" if unset.
-    def initialize(brand:, subject:, heading:, paragraphs:, action: nil, note: nil, closing: [], preheader: nil, ignorable: false, footer_lines: nil)
+    # header_subtitle: the small line under the employer's name, for mail to
+    # someone with no employee app account (a contractor's W-9 mail).
+    def initialize(brand:, subject:, heading:, paragraphs:, action: nil, note: nil, closing: [], preheader: nil, ignorable: false, footer_lines: nil,
+      header_subtitle: nil)
       @brand = brand
       @subject = self.class.header_text(subject, max: SUBJECT_MAX)
       @heading = heading
@@ -41,6 +44,7 @@ module EmployeeEmails
       @preheader = preheader
       @ignorable = ignorable
       @custom_footer_lines = footer_lines
+      @header_subtitle = header_subtitle
     end
 
     # "Harbor Finch Kitchen via Cornerstone Payroll" <payroll@example.com>.
@@ -194,7 +198,7 @@ module EmployeeEmails
             <td valign="middle" style="padding-right:12px;">#{mark}</td>
             <td valign="middle" style="font-family:#{FONT};">
               <div style="font-size:16px;line-height:1.3;font-weight:700;color:#{INK};">#{h(brand.name)}</div>
-              <div style="font-size:13px;line-height:1.4;color:#{MUTED_TEXT};">#{h(brand.header_subtitle)}</div>
+              <div style="font-size:13px;line-height:1.4;color:#{MUTED_TEXT};">#{h(@header_subtitle || brand.header_subtitle)}</div>
             </td>
           </tr>
         </table>

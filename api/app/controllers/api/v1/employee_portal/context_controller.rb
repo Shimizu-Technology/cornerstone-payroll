@@ -29,6 +29,7 @@ module Api
           open_features[:leave_requests] = true if open_features[:phone_clock] && leave_requests_open?
           open_features[:clock_rules] = true if open_features[:phone_clock] && clock_rules_open?
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
+          request = open_w4_request if open_features[:w4_drafts] && Current.view_as_grant.nil?
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
             status: employee_access_context.status,
@@ -41,12 +42,23 @@ module Api
             demo: employee_access_context.company.demo?,
             features: open_features,
             **(task ? { w4_task: W4HrTasks.portal_status(task) } : {}),
+            **(request ? { w4_request: request } : {}),
             **terms_status,
             **supervisor_workspace
           }
         end
 
         private
+
+        # A W-4 request staff emailed from the forms tracker that is still open,
+        # so Home can lead to the form (the email isn't the only way in).
+        def open_w4_request
+          employee = @employee_link.employee
+          request = OnboardingForms::Tracker.new(employee.company, employee_ids: [ employee.id ]).open_w4_request(employee)
+          return unless request
+
+          { state: request.submitted ? "submitted" : "open", wording: request.wording, requested_on: request.requested_on.iso8601 }
+        end
 
         # The Terms and Privacy Notice in effect, and whether this link agreed
         # to them. The app asks again when a new version takes effect. Not in a

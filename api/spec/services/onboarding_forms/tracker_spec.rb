@@ -346,6 +346,46 @@ RSpec.describe OnboardingForms::Tracker do
       expect(plan[:recipients].map(&:employee_id)).to eq([ employee.id ])
     end
 
+    describe "#open_w4_request (the employee app's prompt)" do
+      def open_request(employee)
+        described_class.new(company, today: today, employee_ids: [ employee.id ]).open_w4_request(employee.reload)
+      end
+
+      it "names the open request the worker was emailed, reading only that worker" do
+        coworker = create(:employee, company: company, email: "coworker@example.test")
+        OnboardingFormSend.create!(company_id: company.id, employee: coworker, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 1.day.ago, sent_by: staff)
+        expect(open_request(employee)).to be_nil
+
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "redo_requested", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+        expect(open_request(employee)).to have_attributes(wording: "redo_requested", submitted: false,
+          requested_on: 2.days.ago.in_time_zone("Pacific/Guam").to_date)
+        tracker = described_class.new(company, today: today, employee_ids: [ employee.id ])
+        expect(tracker.send(:sends).keys).to eq([ employee.id ])
+      end
+
+      it "says submitted while the signed W-4 waits for review, and closes once paper arrives" do
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+        allow_any_instance_of(described_class).to receive(:pending_w4_review_ids).and_return(Set[employee.id])
+        expect(open_request(employee)).to have_attributes(submitted: true)
+
+        elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
+          effective_on: Date.new(2026, 12, 20))
+        expect(open_request(employee)).to be_nil
+      end
+
+      it "shows nothing for a send not yet emailed or older than the open window" do
+        send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "queued", sent_by: staff)
+        expect(open_request(employee)).to be_nil
+
+        send.update!(status: "sent", sent_at: 8.days.ago)
+        expect(open_request(employee)).to be_nil
+      end
+    end
+
     it "refuses Searched, not found where it wouldn't change the status" do
       elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
       expect(row(employee).status).to eq("keyed_scan_missing")

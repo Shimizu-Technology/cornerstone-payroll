@@ -666,6 +666,7 @@ class ClientEmployeeUpdateService
     end
     normalized_wage_rates = attrs.key?(WAGE_RATES_KEY) ? normalized_wage_rates_payload(wage_rates_raw) : nil
 
+    new_employee.check_duplicate_contractor_tin = true
     unless new_employee.valid?
       new_employee.errors.each { |error| employee.errors.add(error.attribute, error.message) }
       raise ActiveRecord::RecordInvalid, employee

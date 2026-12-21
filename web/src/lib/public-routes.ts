@@ -11,6 +11,15 @@ export function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.has(normalized);
 }
 
+/**
+ * The contractor's W-9 link page. It mounts outside the staff app so nothing a
+ * staff browser remembers (a signed-in account or an active company) can
+ * remount it and drop the one-time token it took from the link.
+ */
+export function isPublicW9Path(pathname: string): boolean {
+  return pathname === '/w9' || pathname === '/w9/';
+}
+
 /** Public Personal Tax Intake and Business Tax Inquiry at a site's root (#991). */
 export function isPublicIntakePath(pathname: string): boolean {
   return pathname === '/intake' || pathname.startsWith('/intake/');

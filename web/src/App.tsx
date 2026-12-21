@@ -19,7 +19,7 @@ import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyti
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
-import { isPublicIntakePath, isPublicPath, isPublicWebsitePath } from '@/lib/public-routes';
+import { isPublicIntakePath, isPublicPath, isPublicW9Path, isPublicWebsitePath } from '@/lib/public-routes';
 import { readStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
@@ -434,7 +434,6 @@ function AppRoutes() {
       <Route path="/login" element={<Login />} />
       <Route path="/login/invite/:inviteUserId" element={<Login />} />
       <Route path="/invite" element={<Invite />} />
-      <Route path="/w9" element={<PublicW9SignPage />} />
       <Route path="/assisted-w4" element={<AssistedW4SignPage />} />
       <Route path="/privacy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsOfService />} />
@@ -708,6 +707,18 @@ function AppContents() {
       <RouteErrorBoundary>
         <Suspense fallback={<PageLoader />}>
           <AssistedW4SignPage />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
+  // The contractor's W-9 link: same isolation, so a staff browser's remembered
+  // company or sign-in cannot remount the page and drop the link's token.
+  if (isPublicW9Path(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <PublicW9SignPage />
         </Suspense>
       </RouteErrorBoundary>
     );
