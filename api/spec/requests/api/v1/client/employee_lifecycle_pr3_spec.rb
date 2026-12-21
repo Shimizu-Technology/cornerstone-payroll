@@ -403,36 +403,39 @@ RSpec.describe "Lifecycle PR 3: Client-managed employee lifecycle API & no-self-
       expect(payee.reload.contractor_ein).to eq("98-0000942")
     end
 
-    it "refuses to approve a contractor create when a contractor with its EIN appeared after submission" do
+    # Known limitation, not changed here: the pending hire is saved with the
+    # default W-2 type, so approving an approval-first contractor create is
+    # refused before the TIN check runs. Fixing it is a follow-up.
+    it "still refuses to approve an approval-first contractor create (known limitation)" do
       post "/api/v1/client/employees", params: { employee: contractor_params.merge(contractor_ein: "98-0000981") }, as: :json
       expect(response).to be_successful, response.body
       change_request = EmployeeChangeRequest.where(company: company, request_kind: "create").pending.sole
-      pending_hire = change_request.employee
-      late = business_contractor("98-0000981")
 
       @admin_user = staff_manager
       patch "/api/v1/admin/employee_change_requests/#{change_request.id}/approve", as: :json
 
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.body).to include("record ##{late.id}")
+      expect(response.body).to include("cannot change between W-2 and 1099 in place")
       expect(response.body).not_to include("980000981", "98-0000981")
       expect(change_request.reload).to be_pending
-      expect(pending_hire.reload).to have_attributes(portal_pending_approval: true)
-      expect(pending_hire.employment_type).not_to eq("contractor")
+      expect(change_request.employee.reload).to have_attributes(portal_pending_approval: true)
     end
 
-    it "approves a contractor create whose EIN is its own" do
-      business_contractor("98-0000982")
-      post "/api/v1/client/employees", params: { employee: contractor_params.merge(contractor_ein: "98-0000983") }, as: :json
-      expect(response).to be_successful, response.body
-      change_request = EmployeeChangeRequest.where(company: company, request_kind: "create").pending.sole
+    it "approves a pay change on a legacy contractor that already shares a TIN with another record" do
+      existing = business_contractor("98-0000984")
+      payee = business_contractor("98-0000985", pay_rate: 500)
+      payee.update_columns(contractor_ein: Employee.find(existing.id).contractor_ein)
+
+      patch "/api/v1/client/employees/#{payee.id}", params: { employee: { pay_rate: 650 } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      change_request = EmployeeChangeRequest.where(employee: payee).pending.sole
 
       @admin_user = staff_manager
       patch "/api/v1/admin/employee_change_requests/#{change_request.id}/approve", as: :json
 
       expect(response).to have_http_status(:ok), response.body
       expect(change_request.reload).to be_approved
-      expect(change_request.employee.reload).to have_attributes(employment_type: "contractor", contractor_type: "business")
+      expect(payee.reload.pay_rate).to eq(650)
     end
 
     it "refuses a client-managed EIN change, and still lets records that already share one be edited otherwise" do

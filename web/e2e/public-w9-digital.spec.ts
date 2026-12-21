@@ -19,8 +19,12 @@ for (const width of [390, 1280]) {
     let sendCalled = 0;
     let authMeCalled = 0;
 
-    // Signed in at 1280px, signed out at 390px: the page works the same either
-    // way, because it runs on the link's token alone and never asks who is signed in.
+    // Signed in at 1280px (a staff browser that remembers its company, with a
+    // session /auth/me would accept), signed out at 390px. The page works the
+    // same either way: it runs on the link's token and never asks who is signed in.
+    if (signedIn) {
+      await page.addInitScript(() => localStorage.setItem('activeCompanyId', '1'));
+    }
     await page.route('**/api/v1/auth/me', (route) => {
       authMeCalled += 1;
       return signedIn
@@ -164,6 +168,7 @@ for (const width of [390, 1280]) {
     await page.goto('/w9#t=tok-w9-demo');
     await expect(page.getByRole('button', { name: 'Send code' })).toBeVisible();
     expect(authMeCalled).toBe(0);
+    expect(await page.evaluate(() => localStorage.getItem('activeCompanyId'))).toBe(signedIn ? '1' : null);
     expect(new URL(page.url()).hash).toBe('');
     expect(sendCalled).toBe(0);
     await expect(page.locator('body')).not.toContainText('Harbor Synthetic Co');

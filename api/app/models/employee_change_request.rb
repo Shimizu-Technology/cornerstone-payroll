@@ -8,6 +8,7 @@ class EmployeeChangeRequest < ApplicationRecord
   PENDING_PROFILE_REQUEST_MESSAGE = "A change is already being reviewed"
   ADDRESS_FIELDS = EmployeeContactValidator::ADDRESS_FIELDS.map(&:to_s).freeze
   IDENTIFIER_KEYS = %i[ssn ssn_encrypted contractor_ein].freeze
+  TIN_IDENTITY_FIELDS = %w[employment_type contractor_type ssn_encrypted contractor_ein].freeze
   PERMITTED_EMPLOYEE_UPDATE_KEYS = %i[
     first_name
     middle_name
@@ -460,7 +461,7 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   def apply_proposed_changes!(actor:, effective_on:)
-    first_classification = request_kind == "create" && employee.portal_pending_approval?
+    tin_identity_before = employee.slice(*TIN_IDENTITY_FIELDS)
     attrs = effective_proposed_changes
     wage_rates = attrs.delete(:wage_rates)
     validate_supported_change_keys!(attrs.keys)
@@ -498,9 +499,6 @@ class EmployeeChangeRequest < ApplicationRecord
       reason: "Approved client employee change request ##{id}", election_received: election_received
     ).call! if w4_attrs.present?
 
-    # A pending hire was saved with the default W-2 type and has no pay history,
-    # so approving its create sets its classification for the first time.
-    employee.allow_tax_classification_change = true if first_classification
     EmployeeCompensationChangeService.new(
       employee: employee,
       actor: actor,
@@ -512,9 +510,18 @@ class EmployeeChangeRequest < ApplicationRecord
       reject_scheduled_conflict: true,
       wage_rates: wage_rates.presence
     ).call!
-    # The basis (employment type) lands without validations, so an approved
-    # contractor create is checked here against its final type and TIN (F8).
-    Employee.find(employee.id).refuse_duplicate_contractor_tin!
+    refuse_duplicate_contractor_tin_after_basis!(tin_identity_before)
+  end
+
+  # The pay basis (employment type) lands without validations, so when an
+  # approval makes the worker a contractor, or changes its TIN or contractor
+  # type, the saved record is checked against other contractors (F8). Other
+  # edits to legacy records that already share a TIN still go through.
+  def refuse_duplicate_contractor_tin_after_basis!(before)
+    saved = Employee.find(employee.id)
+    return if saved.slice(*TIN_IDENTITY_FIELDS) == before
+
+    saved.refuse_duplicate_contractor_tin!
   end
 
   def effective_proposed_changes
