@@ -71,8 +71,8 @@ module Api
             checks: loaded_items.map { |item| check_item_json(item) },
             direct_deposit_items: deposit_items.map do |item|
               { id: item.id, employee_id: item.employee_id, employee_name: item.employee.full_name, net_pay: item.net_pay.to_f,
-                source_payment_blocker: source_payment_blocker(item),
-                source_payment_hold_code: source_payment_hold_code(item),
+                source_payment_blocker: source_payment_hold(item).first,
+                source_payment_hold_code: source_payment_hold(item).last,
                 payment_cancellation_sync: PaymentCancellationSyncState.for(item),
                 payment_confirmation: item.direct_deposit_payment_confirmation && {
                   settled_on: item.direct_deposit_payment_confirmation.settled_on.iso8601,
@@ -1028,19 +1028,20 @@ module Api
 
         # A connected time-tracking blocker, else the pay run's native-time
         # release hold (p2.10), so the list matches what release enforces.
-        def source_payment_blocker(item)
-          blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item)
-          return blocker if blocker || item.voided?
-
-          source_freshness_hold(item)&.fetch(:message)
-        end
-
-        # The code of the native-time hold behind source_payment_blocker (W-F
-        # 4), or nil when that sentence isn't from it.
-        def source_payment_hold_code(item)
-          return if item.voided? || TimeTracking::FinancialCorrectionService.payment_blocker(item)
-
-          source_freshness_hold(item)&.fetch(:code)
+        # [sentence, hold_code] from one decision: payment_blocker is read
+        # once per paycheck, and the code is the native-time hold's (W-F 4),
+        # nil when the sentence isn't from it. As CheckPrintQueueService.
+        def source_payment_hold(item)
+          @source_payment_holds ||= {}
+          @source_payment_holds[item.id] ||= begin
+            blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item)
+            if blocker || item.voided?
+              [ blocker, nil ]
+            else
+              hold = source_freshness_hold(item)
+              [ hold&.fetch(:message), hold&.fetch(:code) ]
+            end
+          end
         end
 
         def source_freshness_hold(item)
@@ -1063,8 +1064,8 @@ module Api
             net_pay: item.net_pay,
             gross_pay: item.gross_pay,
             check_status: item.check_status,
-            source_payment_blocker: source_payment_blocker(item),
-            source_payment_hold_code: source_payment_hold_code(item),
+            source_payment_blocker: source_payment_hold(item).first,
+            source_payment_hold_code: source_payment_hold(item).last,
             reconciliation_status: CheckReconciliationStatus.for(item),
             payment_cancellation_sync: PaymentCancellationSyncState.for(item),
             aire_linked: item.time_tracking_entry_allocations.any?,
