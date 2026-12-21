@@ -18,7 +18,7 @@ A late correction to a committed run can be paid in two ways: a corrective paych
 | Contractor | `issue_corrective_paycheck_service.rb:328-331` | Refused by design |
 | Changed buckets on a Payroll time paycheck, even if the guard above were lifted | `Timekeeping::NativeExactPay.honored` raises `CHANGED` at `app/services/timekeeping/native_exact_pay.rb:60-64` for a `correction_reference` item whose buckets differ from its native origin | Refused |
 
-The single-rate path that does work prices overtime flat. Without exact cents, `HourlyPayrollCalculator#calculate_multi_rate_gross_pay` prices each bucket's overtime at its own rate × 1.5 (`app/services/hourly_payroll_calculator.rb:215`). For one rate that equals the weighted regular rate. For two or more rates it doesn't, and the shortfall is a Fair Labor Standards Act underpayment (29 CFR 778.115). The single-rate guard is what keeps the corrective path legal today.
+The single-rate path that does work prices overtime flat. Without exact cents, `HourlyPayrollCalculator#calculate_multi_rate_gross_pay` prices each bucket's overtime at its own rate × 1.5 (`app/services/hourly_payroll_calculator.rb:216`). For one rate that equals the weighted regular rate. For two or more rates it doesn't, and the shortfall is a Fair Labor Standards Act underpayment (29 CFR 778.115). The single-rate guard is what keeps the corrective path legal today.
 
 ## 2. What the original run already stores
 
@@ -94,12 +94,12 @@ A non-native multi-rate item (imported hours, MoSa Revel job buckets) has no pin
 1. Replace or add the corrected days in the rebuilt workweeks.
 2. Re-run overtime allocation per workweek with `Timekeeping::PolicyEvaluator#allocate_workweek_overtime` (`app/services/timekeeping/policy_evaluator.rb:243`), using the company's policy as of the work date. Overtime lands on whichever hours cross the threshold in time order. The service does not pick which bucket gets overtime.
 3. Price each workweek with the weighted regular rate: straight time for every hour, plus 0.5 × (workweek straight time ÷ workweek hours) × overtime hours.
-4. Apportion back into buckets: each regular hour at its own rate, and each overtime hour at its rate plus the workweek's half-rate premium (the same rule as the comment at `native_pay_apply.rb:560-569`).
+4. Apportion back into buckets: each regular hour at its own rate, and each overtime hour at its rate plus the workweek's half-rate premium (the same rule as the comment at `native_pay_apply.rb:560-570`).
 5. Only the part of each workweek that falls in the original period belongs to this correction. Cumulative rounding across a period boundary follows `native_hours_worksheet_preview.rb:956-960`.
 
 ### 4.5 How the calculator prices the target
 
-The temporary item in `build_and_calculate_item` (`issue_corrective_paycheck_service.rb:705-775`) is `timekeeping_source: "correction_reference"`. Today `NativeExactPay.honored` refuses changed buckets on such an item (`native_exact_pay.rb:60-64`), and without exact cents the calculator falls back to flat × 1.5 (`hourly_payroll_calculator.rb:214-215`), which is wrong for multi-rate.
+The temporary item in `build_and_calculate_item` (`issue_corrective_paycheck_service.rb:705-775`) is `timekeeping_source: "correction_reference"`. Today `NativeExactPay.honored` refuses changed buckets on such an item (`native_exact_pay.rb:60-64`), and without exact cents the calculator falls back to flat × 1.5 (`hourly_payroll_calculator.rb:215-216`), which is wrong for multi-rate.
 
 Change: `NativeExactPay.trusted_source` (`native_exact_pay.rb:80-110`) gets a third trusted kind, `corrective_workweek_reprice`. It is honored only when:
 - the item carries a `calculation_context_snapshot["corrective_paycheck"]["workweek_reprice"]` block written by the service in the same transaction;
@@ -110,7 +110,7 @@ Then `calculate_multi_rate_gross_pay` uses the service's exact cents as it does 
 
 ### 4.6 What the supplemental stores
 
-`create_corrective_item!` (`issue_corrective_paycheck_service.rb:971-1050`) stores deltas today: `hours_worked`, `overtime_hours`, `holiday_hours` and `pto_hours` are the differences (984-987), and money is the delta of `DELTA_OUTPUT_FIELDS` (95-114). For multi-rate it also stores:
+`create_corrective_item!` (`issue_corrective_paycheck_service.rb:971-1047`) stores deltas today: `hours_worked`, `overtime_hours`, `holiday_hours` and `pto_hours` are the differences (984-987), and money is the delta of `DELTA_OUTPUT_FIELDS` (95-114). For multi-rate it also stores:
 - `wage_rate_hours` deltas per bucket identity: hours and cents, with buckets absent on one side treated as zero.
 - In `calculation_context_snapshot["corrective_paycheck"]`, a version-2 block:
   - `input_adjustments` as today (630-642);
@@ -209,7 +209,7 @@ Today the original run must have an item for the worker (§1). The late-correcti
 
 | | A. Late-add item in the supplemental (recommended) | B. Require a correction run | C. Insert a zero item into the committed original |
 |---|---|---|---|
-| How | The supplemental carries a normal item (no `correction_for_payroll_item_id`) for the worker, priced from zero. | Use `PayPeriodCorrectionService#create_correction_run!` (`app/services/pay_period_correction_service.rb:200`). | Write a zero item into the original, then correct it. |
+| How | The supplemental carries a normal item (no `correction_for_payroll_item_id`) for the worker, priced from zero. | Use `PayPeriodCorrectionService#create_correction_run!` (`app/services/pay_period_correction_service.rb:199`). | Write a zero item into the original, then correct it. |
 | Cost | New code in the corrective service | None, but it reopens the whole run for one worker | Breaks the committed run's append-only history |
 | Verdict | Build | Keep as the fallback | Rejected |
 
@@ -218,7 +218,7 @@ Today the original run must have an item for the worker (§1). The late-correcti
 - The baseline is zero for every field. The workweek rebuild (§4.3) has no original buckets to match, so it only checks the neighboring runs' days in the same workweek. Those still count toward overtime.
 - **Calculation context.** There is no item snapshot to reuse, and `PayrollCalculationContext.valid_for_correction?` (`app/services/payroll_calculation_context.rb:275-283`) needs one. The service captures a fresh one with `PayrollCalculationContext.capture` (`payroll_calculation_context.rb:57`), using `rates_on:` the original period's end date and the original period for tax rules. The preview shows it, and the operator confirms it, before issue. W-4 and deductions are taken as of the original pay date where history exists. Where it doesn't, the preview says so and uses the current record.
 - **Lineage.** `active_correctives` (`issue_corrective_paycheck_service.rb:578-589`) walks `original_item.correction_payroll_items`, so it finds nothing without an original. For late-add items it instead looks up supplementals with `corrects_pay_period_id` = the original and the same `employee_id`. The first late-add item is the anchor, and later corrections point `correction_for_payroll_item_id` at it.
-- **No column change is needed.** `correction_for_payroll_item_id` is already nullable (`db/schema.rb:6570`), and `correction_entry?` is false for an anchor (`app/models/payroll_item.rb:142`), so the anchor follows ordinary item validations. A migration is only needed if review wants a database constraint tying an anchor to its supplemental, for example a partial unique index on (pay_period_id, employee_id) for late-adds.
+- **No column change is needed.** `correction_for_payroll_item_id` is already nullable (`db/schema.rb:6570`), and `correction_entry?` is false for an anchor (`app/models/payroll_item.rb:141`), so the anchor follows ordinary item validations. A migration is only needed if review wants a database constraint tying an anchor to its supplemental, for example a partial unique index on (pay_period_id, employee_id) for late-adds.
 - **Locking.** `issue!` locks the original period, then the original item (`issue_corrective_paycheck_service.rb:224`, 235-241). Without an item, it locks the original period and then every supplemental row for (original, employee), so two late-adds for the same worker can't both issue.
 - **Tracker.** The disposition's delivery already points at a `target_pay_period` (`app/models/payroll_late_correction_delivery.rb:10`), so a late-add supplemental is a valid target with no change.
 
@@ -274,7 +274,7 @@ What a contractor needs instead is a recorded, priced payment that the late-corr
   - The head's copied items rebuild through the `NativeExactPay` lineage walk (`native_exact_pay.rb:85-110`; generations capped at `MAX_GENERATIONS`).
   - If the head's buckets don't match the rebuild (§4.3), refuse.
 - **Voided supplemental.** It drops out of the replay (§7). The late days it covered show up as owed again in the tracker. That is the tracker's existing re-open behavior, not new code here.
-- **A correction run created after a supplemental.** `create_correction_run!` copies the original's items (`pay_period_correction_service.rb:475-500`) but not supplementals. A correction run on an original that already has multi-rate supplementals must refuse until the supplementals are folded in. Whether that guard exists today for single-rate supplementals is review question Q3.
+- **A correction run created after a supplemental.** `create_correction_run!` copies the items of its source run (`correction_copy_source`, `pay_period_correction_service.rb:475-478` onward). Supplementals are separate pay periods, so their deltas are not among them. A correction run on an original that already has multi-rate supplementals must refuse until the supplementals are folded in. Whether that guard exists today for single-rate supplementals is review question Q3.
 
 ## 12. Files this touches
 
@@ -324,6 +324,6 @@ Each step is its own PR.
 | Q2 | Is "rebuild must match saved cents" too strict for items applied before rates were locked to cents (`native_pay_apply.rb:575-583`)? | Strict. Mismatches go to a correction run. |
 | Q3 | Does a correction run over an original with single-rate supplementals already refuse or fold them in? | Check during step 3; add the guard if missing |
 | Q4 | Does Guam's W-2GU qualified overtime follow the federal premium-only definition? | Yes, on the review-later list |
-| Q5 | Late-add calculation context: original period end date or original pay date for `rates_on`? | Period end date, as `rate_plan` uses (`native_pay_apply.rb:576`) |
+| Q5 | Late-add calculation context: original period end date or original pay date for `rates_on`? | Period end date, as `rate_plan` uses (`native_pay_apply.rb:575`) |
 
 Not verified while writing this: production data. Whether any committed multi-rate item fails the rebuild-and-compare check is a read-only query to run on the local production mirror before step 3.
