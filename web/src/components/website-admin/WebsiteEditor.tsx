@@ -221,7 +221,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             alert_emails: state.notification_settings.alert_emails?.map(email => email.trim()),
           },
           branding: compact(state.branding),
-          seo_metadata: compact(state.seo_metadata),
+          seo_metadata: compact({ ...seo, favicon_url: seo.favicon_url?.trim() }),
         });
         onSiteSaved(result.site);
         setState((current) => ({ ...current, notification_settings: result.site.notification_settings, branding: { ...result.site.branding }, seo_metadata: { ...result.site.seo_metadata } }));

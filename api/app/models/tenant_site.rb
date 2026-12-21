@@ -85,6 +85,10 @@ class TenantSite < ApplicationRecord
     self.site_host_label = WebsiteHostRegistry.normalize_label(site_host_label) if site_host_label.is_a?(String)
     self.branding = {} if branding.nil?
     self.seo_metadata = {} if seo_metadata.nil?
+    return unless seo_metadata.is_a?(Hash) && seo_metadata["favicon_url"].is_a?(String)
+
+    seo_metadata["favicon_url"] = seo_metadata["favicon_url"].strip
+    seo_metadata.delete("favicon_url") if seo_metadata["favicon_url"].empty?
   end
 
   def site_host_label_valid

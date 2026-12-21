@@ -116,6 +116,22 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
         hash_including(tenant_site_id: site_id, storage_key: asset.storage_key))
     end
 
+    it "trims a favicon URL and removes a whitespace-only value without losing other SEO settings" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: {
+        template_key: "employer_business", site_host_label: "seabird",
+        seo_metadata: { favicon_url: " https://example.com/icon.png ", robots_index: false }
+      } }
+      expect(response).to have_http_status(:created), response.body
+      get base_path, headers: headers
+      expect(response.parsed_body.dig("site", "seo_metadata")).to eq("favicon_url" => "https://example.com/icon.png", "robots_index" => false)
+
+      put base_path, headers: headers, as: :json, params: { site: { seo_metadata: { favicon_url: "   ", robots_index: false } } }
+      expect(response).to have_http_status(:ok), response.body
+      get base_path, headers: headers
+      expect(response.parsed_body.dig("site", "seo_metadata")).to eq("robots_index" => false)
+    end
+
     it "creates the employer training preset and checks template changes and SEO settings" do
       headers = sign_in(org_admin_a)
       put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "seabird",
