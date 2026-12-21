@@ -849,6 +849,11 @@ Rails.application.routes.draw do
           resource :entitlements, only: [ :show, :update ], controller: "companies/entitlements"
           resource :website, only: %i[show], controller: "companies/website", format: false do
             match "/", action: :upsert, via: %i[put patch]
+            get :media, action: :media_index
+            post :media, action: :create_media
+            patch "media/:id", action: :update_media
+            delete "media/:id", action: :destroy_media
+            get "media/:id/content", action: :media_content
             get :pages, action: :pages_index
             match "pages/:page_key", action: :upsert_page, via: %i[put patch]
             get :domains, action: :domains_index
@@ -904,6 +909,11 @@ Rails.application.routes.draw do
           resource :portal_host, only: [ :show, :update ], controller: "organizations/portal_host"
           resource :website, only: %i[show], controller: "organizations/website", format: false do
             match "/", action: :upsert, via: %i[put patch]
+            get :media, action: :media_index
+            post :media, action: :create_media
+            patch "media/:id", action: :update_media
+            delete "media/:id", action: :destroy_media
+            get "media/:id/content", action: :media_content
             get :pages, action: :pages_index
             match "pages/:page_key", action: :upsert_page, via: %i[put patch]
             get :domains, action: :domains_index

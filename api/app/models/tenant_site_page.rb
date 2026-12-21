@@ -24,6 +24,9 @@ class TenantSitePage < ApplicationRecord
   validates :position, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validate :text_fields_safe
   validate :sections_match_schema
+  validate do
+    errors.add(:sections, "Choose matching media from this site") unless TenantSiteMediaAsset.resolve(tenant_site, sections)
+  end
   validate :scope_matches_site
 
   scope :ordered, -> { order(:position, :id) }

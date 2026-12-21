@@ -1,3 +1,4 @@
+import type { WebsiteMedia } from '@/website/media';
 import api from '@/services/api';
 import type {
   WebsiteBranding, WebsiteFormKind, WebsitePageKey, WebsiteSection, WebsiteSeoMetadata, WebsiteTemplateKey,
@@ -198,6 +199,11 @@ function companyOption(scope: WebsiteScope): { companyId: number | null } {
 }
 
 export const websiteAdminApi = {
+  media: (scope: WebsiteScope) => api.get<{ media: WebsiteMedia[] }>(`${websiteScopePath(scope)}/media`, undefined, companyOption(scope)),
+  content: (scope: WebsiteScope, id: number) => api.getBlobWithParams(`${websiteScopePath(scope)}/media/${id}/content`, undefined, companyOption(scope)),
+  uploadMedia: (scope: WebsiteScope, data: FormData) => api.postForm(`${websiteScopePath(scope)}/media`, data, companyOption(scope)),
+  updateMedia: (scope: WebsiteScope, id: number, data: Partial<WebsiteMedia>) => api.patch(`${websiteScopePath(scope)}/media/${id}`, data, companyOption(scope)),
+  deleteMedia: (scope: WebsiteScope, id: number) => api.delete(`${websiteScopePath(scope)}/media/${id}`, companyOption(scope)),
   overview: (scope: WebsiteScope, signal?: AbortSignal) =>
     api.get<WebsiteOverview>(websiteScopePath(scope), undefined, { ...companyOption(scope), signal }),
   saveSite: (scope: WebsiteScope, site: WebsiteSiteInput) =>

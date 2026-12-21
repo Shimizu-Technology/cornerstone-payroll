@@ -13,10 +13,11 @@ import type {
   WebsiteBranding, WebsiteFormKind, WebsitePageKey, WebsiteSeoMetadata, WebsiteSiteData, WebsiteTemplateKey,
 } from '@/website/types';
 
-export const WEBSITE_TABS = ['address', 'content', 'publish', 'domains', 'leads'] as const;
+export const WEBSITE_TABS = ['address', 'content', 'media', 'publish', 'domains', 'leads'] as const;
 export type WebsiteTab = (typeof WEBSITE_TABS)[number];
 export const WEBSITE_TAB_LABELS: Record<WebsiteTab, string> = {
   address: 'Address & publishing',
+  media: 'Media library',
   content: 'Pages & look',
   publish: 'Publish & history',
   domains: 'Your own domain',

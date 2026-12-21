@@ -1,3 +1,4 @@
+import { MediaPicker } from './WebsiteMediaLibrary';
 import { useId, useState, type ReactElement } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -14,9 +15,12 @@ import type { WebsiteFormKind, WebsiteListItem, WebsiteSection, WebsiteTemplateK
 /** A square icon-only button at the 44px touch size (40px with a mouse); p-0! beats the button's own padding. */
 const ICON_BUTTON = 'h-11 w-11 shrink-0 p-0! sm:h-10 sm:w-10 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11';
 
-function FieldInput({ spec, value, onChange, disabled }: { spec: FieldSpec; value: string; onChange: (value: string) => void; disabled: boolean }): ReactElement {
+function FieldInput({ spec, value, onChange, disabled }: { spec: FieldSpec; value: string; onChange: (value: string | number | undefined) => void; disabled: boolean }): ReactElement {
   const id = useId();
   const label = `${spec.label}${spec.required ? '' : ' (optional)'}`;
+  if (spec.kind === 'photo' || spec.kind === 'hero_video') {
+    return <MediaPicker label={label} value={Number(value) || undefined} kind={spec.kind} disabled={disabled} onChange={onChange} />;
+  }
   if (spec.kind === 'long') {
     return (
       <div className="space-y-1.5">
@@ -25,7 +29,9 @@ function FieldInput({ spec, value, onChange, disabled }: { spec: FieldSpec; valu
       </div>
     );
   }
-  const problem = spec.kind === 'link' ? linkProblem(spec.key === 'apply_url' ? value : value.trim(), spec.key) : null;
+  const problem = spec.key === 'title' && spec.max === 120 && value.trim().length < 2
+    ? 'Enter a video title of at least two characters.'
+    : spec.kind === 'link' ? linkProblem(spec.key === 'apply_url' || spec.key === 'video_url' ? value : value.trim(), spec.key) : null;
   return (
     <Input
       id={id}
@@ -127,7 +133,7 @@ export function SectionListEditor({ sections, template, disabled, onChange }: Se
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={disabled || items.length >= ITEM_LIMIT}
+                    disabled={disabled || items.length >= (section.type === 'photo_gallery' ? 12 : ITEM_LIMIT)}
                     onClick={() => update(index, { ...values, items: [...items, Object.fromEntries(spec.items!.fields.filter((field) => field.required).map((field) => [field.key, '']))] })}
                   >
                     <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add {spec.items.label.toLowerCase()}

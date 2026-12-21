@@ -10,7 +10,7 @@ module WebsitePageSchema
   MAX_PAGES_PER_SITE = 12
   RESERVED = %w[api admin app payroll tax clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview].freeze
   SECTION_TYPES = %w[
-    hero rich_text feature_list service_cards jobs_list resource_links faq_list contact_details cta_banner form_embed
+    hero photo_gallery video_embed rich_text feature_list service_cards jobs_list resource_links faq_list contact_details cta_banner form_embed
   ].freeze
   FORM_KINDS = %w[contact interest business_tax_inquiry].freeze
 
@@ -33,8 +33,10 @@ module WebsitePageSchema
   SECTION_FIELDS = {
     "hero" => {
       required: %w[heading],
-      optional: %w[eyebrow subheading cta_label cta_url secondary_cta_label secondary_cta_url image_url image_alt]
+      optional: %w[eyebrow subheading cta_label cta_url secondary_cta_label secondary_cta_url image_url image_alt media_asset_id video_media_asset_id]
     },
+    "photo_gallery" => { required: %w[items], optional: %w[heading intro] },
+    "video_embed" => { required: %w[video_url title], optional: %w[heading intro caption] },
     "rich_text" => {
       required: %w[body],
       optional: %w[heading]
@@ -71,8 +73,9 @@ module WebsitePageSchema
   }.freeze
 
   ITEM_FIELDS = {
+    "photo_gallery" => { required: %w[alt], optional: %w[media_asset_id image_url caption] },
     "feature_list" => { required: %w[title], optional: %w[description] },
-    "service_cards" => { required: %w[title], optional: %w[description badge price duration cta_label cta_url] },
+    "service_cards" => { required: %w[title], optional: %w[description media_asset_id image_alt badge price duration cta_label cta_url] },
     "jobs_list" => { required: %w[title summary], optional: %w[department location employment_type apply_label apply_url] },
     "resource_links" => { required: %w[title url], optional: %w[description label] },
     "faq_list" => { required: %w[question answer], optional: [] }
@@ -81,6 +84,17 @@ module WebsitePageSchema
   URL_FIELD_NAMES = %w[apply_url cta_url secondary_cta_url image_url url logo_url og_image_url].freeze
 
   class << self
+    def embed_url(value)
+      return unless value.is_a?(String)
+
+      case value
+      when %r{\Ahttps://(?:(?:www\.)?youtube\.com/(?:watch\?v=|embed/)|youtu\.be/|(?:www\.)?youtube-nocookie\.com/embed/)([A-Za-z0-9_-]{11})\z}
+        "https://www.youtube-nocookie.com/embed/#{$1}?rel=0"
+      when %r{\Ahttps://(?:(?:www\.)?vimeo\.com/|player\.vimeo\.com/video/)([0-9]{1,20})\z}
+        "https://player.vimeo.com/video/#{$1}?dnt=1"
+      end
+    end
+
     def custom_key?(key)
       key.is_a?(String) && key.length.between?(2, 60) && /\A[a-z0-9]+(?:-[a-z0-9]+)*\z/.match?(key) &&
         !RESERVED.include?(key) && !PAGE_KEYS.include?(key)
@@ -209,6 +223,13 @@ module WebsitePageSchema
           end
         end
 
+        if type == "video_embed"
+          errors << "#{prefix}: use a direct YouTube or Vimeo link" unless embed_url(raw["video_url"])
+          errors << "#{prefix}: title must be 2–120 characters" unless raw["title"].to_s.strip.size.between?(2, 120)
+        elsif type == "hero" && raw["video_media_asset_id"] && !raw["media_asset_id"] && raw["image_url"].blank?
+          errors << "#{prefix}: choose a poster photo for the video"
+        end
+
         if type == "form_embed"
           if !raw["form_kind"].nil? && !FORM_KINDS.include?(raw["form_kind"])
             errors << "#{prefix}.form_kind must be one of #{FORM_KINDS.join(', ')}"
@@ -221,7 +242,9 @@ module WebsitePageSchema
           next unless raw.key?(key) && !raw[key].nil?
           next if key == "form_kind"
 
-          if key == "items"
+          if key.end_with?("media_asset_id")
+            errors << "#{prefix}: invalid media ID" unless raw[key].is_a?(Integer) && raw[key].positive?
+          elsif key == "items"
             errors.concat(validate_items(raw["items"], section_type: type, prefix: "#{prefix}.items"))
           elsif URL_FIELD_NAMES.include?(key)
             unless valid_link_url?(raw[key])
@@ -299,6 +322,9 @@ module WebsitePageSchema
       return [ "#{prefix} must be an array" ] unless items.is_a?(Array)
       return [ "#{prefix} cannot have more than #{MAX_ITEMS_PER_SECTION} entries" ] if items.length > MAX_ITEMS_PER_SECTION
 
+      if section_type == "photo_gallery" && !items.size.between?(1, 12)
+        return [ "#{prefix} needs 1–12 photos" ]
+      end
       spec = ITEM_FIELDS.fetch(section_type)
       allowed = spec[:required] + spec[:optional]
       errors = []
@@ -310,6 +336,9 @@ module WebsitePageSchema
           next
         end
         raw = item.stringify_keys
+        if section_type == "photo_gallery" && raw["media_asset_id"].blank? && raw["image_url"].blank?
+          errors << "#{item_prefix}: choose a photo or enter its URL"
+        end
         unknown = raw.keys - allowed
         errors << "#{item_prefix} contains unsupported keys: #{unknown.sort.join(', ')}" if unknown.any?
 
@@ -322,7 +351,9 @@ module WebsitePageSchema
         allowed.each do |key|
           next unless raw.key?(key) && !raw[key].nil?
 
-          if key == "apply_url"
+          if key == "media_asset_id"
+            errors << "#{item_prefix}: invalid media ID" unless raw[key].is_a?(Integer) && raw[key].positive?
+          elsif key == "apply_url"
             errors << "#{item_prefix}.apply_url must be an https:// URL, /path or mailto: address" unless valid_application_url?(raw[key])
           elsif URL_FIELD_NAMES.include?(key)
             unless valid_link_url?(raw[key])

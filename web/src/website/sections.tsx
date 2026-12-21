@@ -1,6 +1,7 @@
+import { useWebsiteMedia, embedUrl } from './media';
 import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
-import { ArrowRight, BadgeCheck, CheckCircle2, ChevronDown, Clock, ExternalLink, FileText, Mail, MapPin, Phone, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ChevronDown, Clock, ExternalLink, FileText, Mail, MapPin, Phone } from 'lucide-react';
 import { InquiryForm } from './InquiryForm';
 import { safeApplicationLink, safeEmailHref, safeLink, safePhoneHref, type SiteColors } from './site-data';
 import type { WebsiteBranding, WebsiteSection, WebsiteTemplateKey } from './types';
@@ -41,25 +42,50 @@ function paragraphs(body: string): string[] {
 
 const buttonClass = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-base font-semibold transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 motion-reduce:transition-none';
 
+function Photo({ item, hero = false }: { item: {
+  image_url?: string; media_asset_id?: number; image_alt?: string; alt?: string; video_media_asset_id?: number;
+}; hero?: boolean }) {
+  const asset = useWebsiteMedia(item.media_asset_id);
+  const video = useWebsiteMedia(item.video_media_asset_id);
+  const link = safeLink(item.image_url, '');
+  const src = asset?.src ?? (link?.kind === 'internal' ? link.to : link?.href);
+  if (!src) return null;
+  return <div className="relative min-w-0">
+    <img className="block aspect-[16/10] w-full rounded-2xl object-cover" src={src}
+      alt={item.alt || item.image_alt || asset?.alt_text || ''} loading={hero ? 'eager' : 'lazy'} />
+    {hero && video?.src && <video key={video.src} autoPlay muted loop playsInline poster={src} aria-label={video.alt_text}
+      className="absolute inset-0 h-full w-full rounded-2xl object-cover motion-reduce:hidden">
+      <source src={video.src} media="(prefers-reduced-motion: no-preference)" />
+    </video>}
+  </div>;
+}
+
 function Hero({ section, ctx }: { section: Extract<WebsiteSection, { type: 'hero' }>; ctx: SectionContext }): ReactElement {
   const taxFirm = ctx.template === 'accounting_tax_firm';
+  const visual = Boolean(section.media_asset_id || section.image_url);
+  const split = taxFirm || visual;
   const primary = { backgroundColor: ctx.colors.onPrimary, color: ctx.colors.primary };
   const officeFacts = [ctx.branding.business_hours, ctx.branding.contact_phone, ctx.branding.address].filter((fact): fact is string => Boolean(fact));
+  const facts = taxFirm && officeFacts.length > 0 && (
+    <ul className={`grid min-w-0 gap-3 rounded-2xl border p-6 text-base ${visual ? 'mt-8' : ''}`} style={{ borderColor: 'currentColor' }}>
+      {officeFacts.map((item) => <li key={item}>{item}</li>)}
+    </ul>
+  );
   return (
-    <section className="px-4 py-14 sm:px-6 sm:py-20 lg:py-24" style={{ backgroundColor: ctx.colors.primary, color: ctx.colors.onPrimary }}>
-      <div className={`mx-auto max-w-6xl ${taxFirm ? 'grid items-center gap-10 lg:grid-cols-[1.4fr_1fr]' : 'text-center'}`}>
-        <div className={taxFirm ? 'min-w-0' : 'mx-auto min-w-0 max-w-3xl'}>
+    <section className="py-14 @5xl:py-20 [font-family:system-ui] leading-[1.6] wrap-anywhere" style={{ backgroundColor: ctx.colors.primary, color: ctx.colors.onPrimary }}>
+      <div className={`mx-auto max-w-6xl px-4 ${split ? 'grid items-center gap-8 @5xl:grid-cols-[1.4fr_1fr]' : 'text-center'}`}>
+        <div className={split ? 'min-w-0' : 'mx-auto min-w-0 max-w-3xl'}>
           {section.eyebrow && (
             <p className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-sm font-medium" style={{ borderColor: 'currentColor' }}>
-              <Sparkles aria-hidden="true" className="h-4 w-4 shrink-0" />{section.eyebrow}
+              {section.eyebrow}
             </p>
           )}
-          <h1 className="mt-4 text-3xl font-bold tracking-tight sm:text-5xl">{section.heading}</h1>
-          {section.subheading && <p className="mt-5 text-lg sm:text-xl">{section.subheading}</p>}
-          <div className={`mt-8 flex flex-col gap-3 sm:flex-row ${taxFirm ? '' : 'sm:justify-center'}`}>
+          <h1 className="mt-2 text-3xl leading-[1.15] font-bold @5xl:text-5xl">{section.heading}</h1>
+          {section.subheading && <p className="mt-5 text-xl leading-[1.6]">{section.subheading}</p>}
+          {(section.cta_label || section.secondary_cta_label) && <div className={`mt-8 flex flex-col gap-3 @2xl:flex-row flex-wrap ${split ? '' : 'sm:justify-center'}`}>
             {section.cta_label && (
               <SiteLink url={section.cta_url} ctx={ctx} className={buttonClass} style={primary}>
-                {section.cta_label}<ArrowRight aria-hidden="true" className="h-5 w-5" />
+                {section.cta_label}
               </SiteLink>
             )}
             {section.secondary_cta_label && (
@@ -67,15 +93,10 @@ function Hero({ section, ctx }: { section: Extract<WebsiteSection, { type: 'hero
                 {section.secondary_cta_label}
               </SiteLink>
             )}
-          </div>
+          </div>}
+          {visual && facts}
         </div>
-        {taxFirm && officeFacts.length > 0 && (
-          <ul className="grid min-w-0 gap-3 rounded-2xl border p-6 text-base" style={{ borderColor: 'currentColor' }}>
-            {officeFacts.map((item) => (
-              <li key={item} className="flex items-start gap-3"><BadgeCheck aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" /><span className="min-w-0">{item}</span></li>
-            ))}
-          </ul>
-        )}
+        {visual ? <Photo item={section} hero /> : facts}
       </div>
     </section>
   );
@@ -94,6 +115,7 @@ function ItemGrid({ section, ctx, jobs }: { jobs?: boolean; section: Extract<Web
         <ul className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {section.items.map((item, index) => (
             <li key={`${item.title}-${index}`} className={`flex min-w-0 flex-col rounded-2xl ${cards ? 'border border-slate-200 bg-white p-6 shadow-sm' : 'p-1'}`}>
+              {cards && item.media_asset_id && <div className="mb-4"><Photo item={item} /></div>}
               {cards && item.badge && (
                 <span className="mb-3 self-start rounded-full px-3 py-1 text-xs font-semibold" style={{ backgroundColor: ctx.colors.primary, color: ctx.colors.onPrimary }}>{item.badge}</span>
               )}
@@ -243,6 +265,26 @@ export function FormSection({ ctx, formKind, heading, intro, submitLabel }: {
 
 export function Section({ section, ctx }: { section: WebsiteSection; ctx: SectionContext }): ReactElement | null {
   switch (section.type) {
+    case 'photo_gallery': return <section className="mx-auto max-w-6xl px-4 py-12">
+      <SectionHeading heading={section.heading} intro={section.intro} />
+      <div className="mt-8 grid gap-5 @2xl:grid-cols-2 @5xl:grid-cols-3">
+        {section.items.map((item, index) => <figure key={index} className="min-w-0">
+          <Photo item={item} />{item.caption && <figcaption>{item.caption}</figcaption>}
+        </figure>)}
+      </div>
+    </section>;
+    case 'video_embed': {
+      const src = embedUrl(section.video_url);
+      return <section className="mx-auto max-w-6xl px-4 py-12">
+        <SectionHeading heading={section.heading} intro={section.intro} />
+        {src && <>
+          <iframe className="mt-8 mb-4 block aspect-video w-full rounded-2xl border-0" src={src} title={section.title} loading="lazy"
+            referrerPolicy="strict-origin-when-cross-origin" allow="accelerometer; encrypted-media; gyroscope; picture-in-picture" allowFullScreen />
+          <a className="underline" href={section.video_url}>Watch {section.title}</a>
+          {section.caption && <p>{section.caption}</p>}
+        </>}
+      </section>;
+    }
     case 'hero': return <Hero section={section} ctx={ctx} />;
     case 'rich_text':
       return (

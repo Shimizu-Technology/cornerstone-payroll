@@ -52,6 +52,22 @@ describe('standalone public intake at a site root (#991)', () => {
     vi.unstubAllGlobals();
   });
 
+  it('renders a bundled library logo on the intake entry point', () => {
+    const data = DEMO_SITES.accounting_tax_firm;
+    const script = document.createElement('script');
+    script.type = 'application/json';
+    script.id = 'tenant-site-data';
+    const src = '/assets/media/abcdef1234567890.webp';
+    script.textContent = JSON.stringify({
+      ...data,
+      site: { ...data.site, branding: { ...data.site.branding, logo_media_asset_id: 7 } },
+      media: [{ id: 7, kind: 'photo', src, refs: [] }],
+    });
+    document.body.appendChild(script);
+    renderAt('/intake');
+    expect(screen.getByRole('banner').querySelector('img')?.getAttribute('src')).toBe(src);
+  });
+
   it('uses the published site’s name and pages, and serves the Business Tax Inquiry', () => {
     const script = document.createElement('script');
     script.type = 'application/json';

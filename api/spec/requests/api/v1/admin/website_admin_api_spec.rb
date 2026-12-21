@@ -95,6 +95,75 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
   describe "Organization Website Admin API" do
     let(:base_path) { "/api/v1/admin/organizations/#{org_a.id}/website" }
 
+    it "returns 204 and logs a failed object delete after removing the database record" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-library" } }
+      site_id = response.parsed_body.dig("site", "id")
+      asset = TenantScope.with_website_org(org_a.id) do
+        TenantSite.find(site_id).media_assets.create!(organization_id: org_a.id, kind: "photo", alt_text: "Sample",
+          storage_key: "website-media/sample", content_type: "image/webp", byte_size: 5, sha256: "a" * 64)
+      end
+      storage = instance_double(R2StorageService)
+      allow(R2StorageService).to receive(:new).and_return(storage)
+      allow(storage).to receive(:delete).and_raise(R2StorageService::UploadError)
+      allow(PayrollTelemetry).to receive(:log)
+      # Exercise the callback despite the transactional test wrapper.
+      allow(ActiveRecord).to receive(:after_all_transactions_commit).and_yield
+      delete "#{base_path}/media/#{asset.id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+      TenantScope.with_website_org(org_a.id) { expect(TenantSiteMediaAsset.exists?(asset.id)).to be(false) }
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, "website_media_storage_delete_failed",
+        hash_including(tenant_site_id: site_id, storage_key: asset.storage_key))
+    end
+
+    it "protects media during a build but releases it when publishing fails before going live" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-release" } }
+      site_id = response.parsed_body.dig("site", "id")
+      asset, release = TenantScope.with_website_org(org_a.id) do
+        site = TenantSite.find(site_id)
+        photo = site.media_assets.create!(organization_id: org_a.id, kind: "photo", alt_text: "Sample",
+          storage_key: "website-media/sample", content_type: "image/webp", byte_size: 5, sha256: "a" * 64)
+        [ photo, site.releases.create!(version_number: 1, status: "building", snapshot: { "media" => [ photo.manifest ] }) ]
+      end
+      path = "#{base_path}/media/#{asset.id}"
+      delete path, headers: headers
+      expect(response).to have_http_status(:conflict)
+      TenantScope.with_website_org(org_a.id) { release.update!(status: "failed") }
+      delete path, headers: headers
+      expect(response).to have_http_status(:no_content)
+    end
+
+    it "uploads, previews, edits and protects referenced photos" do
+      require "vips"
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-library" } }
+      path = "#{base_path}/media"
+      file = Rack::Test::UploadedFile.new(StringIO.new(Vips::Image.black(20, 20).pngsave_buffer), "image/png", true, original_filename: "sample.png")
+      post path, headers: headers, params: { file: file, kind: "photo", alt_text: "Sample" }
+      expect(response).to have_http_status(:created), response.body
+      id = response.parsed_body.dig("media", "id")
+      get "#{path}/#{id}/content", headers: headers
+      expect(response.media_type).to eq("image/webp")
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.headers["X-Content-Type-Options"]).to eq("nosniff")
+      patch "#{path}/#{id}", headers: headers, as: :json, params: { alt_text: "<script>" }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{path}/#{id}", headers: headers, as: :json, params: { caption: "Sample caption" }
+      expect(response).to have_http_status(:ok)
+      patch "#{base_path}/pages/home", headers: headers, as: :json, params: {
+        page: { sections: [ { type: "hero", heading: "Welcome", media_asset_id: id } ] }
+      }
+      expect(response).to have_http_status(:ok), response.body
+      get path, headers: headers
+      expect(response.parsed_body.fetch("media").first).to include("usage_count" => 1, "caption" => "Sample caption")
+      delete "#{path}/#{id}", headers: headers
+      expect(response).to have_http_status(:conflict)
+      patch "#{base_path}/pages/home", headers: headers, as: :json, params: { page: { sections: [] } }
+      delete "#{path}/#{id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+    end
+
     it "adds, renames, reorders and deletes only custom pages, counting hidden pages too" do
       headers = sign_in(org_admin_a)
       put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "harbor-finch" } }

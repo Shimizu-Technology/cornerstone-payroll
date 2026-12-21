@@ -109,3 +109,26 @@ describe('website admin helpers', () => {
     expect(choiceLabel('Payroll for 12 people')).toBe('Payroll for 12 people');
   });
 });
+
+it('checks incomplete video drafts and trims only ordinary links', () => {
+  expect(sectionProblems([{ type: 'hero', heading: 'Sample', cta_url: ' /team ' }], 'Home')).toEqual([]);
+  const missing = JSON.parse('[{"type":"video_embed","video_url":"https://vimeo.com/123"}]');
+  expect(sectionProblems(missing, 'Home').join(' ')).toContain('video title');
+  expect(sectionProblems([{ type: 'video_embed', title: 'Sample', video_url: ' https://vimeo.com/123 ' }], 'Home')).not.toEqual([]);
+});
+
+it('trims ordinary section and item links without repairing strict video or application URLs', () => {
+  const video = ' https://vimeo.com/123 ';
+  const apply = ' https://example.com/jobs ';
+  expect(cleanSections([
+    { type: 'hero', heading: 'Sample', image_url: ' /photo.webp ', cta_url: '  ' },
+    { type: 'photo_gallery', items: [{ alt: 'Sample', image_url: ' https://example.com/a ' }] },
+    { type: 'video_embed', title: 'Sample', video_url: video },
+    { type: 'jobs_list', items: [{ title: 'Trainer', summary: 'Teach', apply_url: apply }] },
+  ])).toEqual([
+    { type: 'hero', heading: 'Sample', image_url: '/photo.webp' },
+    { type: 'photo_gallery', items: [{ alt: 'Sample', image_url: 'https://example.com/a' }] },
+    { type: 'video_embed', title: 'Sample', video_url: video },
+    { type: 'jobs_list', items: [{ title: 'Trainer', summary: 'Teach', apply_url: apply }] },
+  ]);
+});

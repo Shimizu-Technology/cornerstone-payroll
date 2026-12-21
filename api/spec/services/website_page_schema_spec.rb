@@ -39,4 +39,29 @@ RSpec.describe WebsitePageSchema do
     job[:apply_url] = "data:text/plain,apply"
     expect(described_class.validate_sections(sections).join).to include("apply_url")
   end
+
+  it "requires bounded galleries, accessible embeds and posters for loops" do
+    photo = { "media_asset_id" => 1, "alt" => "Sample" }
+    gallery = { "type" => "photo_gallery", "items" => [ photo ] }
+    embed = { "type" => "video_embed", "video_url" => "https://vimeo.com/123", "title" => "Sample" }
+    hero = { "type" => "hero", "heading" => "Sample", "media_asset_id" => 1, "video_media_asset_id" => 2 }
+    expect(described_class.validate_sections([ gallery, embed, hero ])).to be_empty
+    [ gallery.merge("items" => []), gallery.merge("items" => [ photo ] * 13), gallery.merge("items" => [ photo.except("alt") ]),
+      gallery.merge("items" => [ photo.except("media_asset_id") ]), embed.merge("title" => "x"),
+      embed.merge("video_url" => "https://example.test/123"), hero.except("media_asset_id") ].each do |invalid|
+      expect(described_class.validate_sections([ invalid ])).not_to be_empty
+    end
+  end
+
+  it "only normalizes direct YouTube and Vimeo URLs" do
+    %w[youtube.com/watch?v= youtu.be/ www.youtube.com/embed/ youtube-nocookie.com/embed/].each do |prefix|
+      expect(described_class.embed_url("https://#{prefix}abcDEF12_-3")).to eq("https://www.youtube-nocookie.com/embed/abcDEF12_-3?rel=0")
+    end
+    %w[vimeo.com/ player.vimeo.com/video/].each do |prefix|
+      expect(described_class.embed_url("https://#{prefix}123")).to eq("https://player.vimeo.com/video/123?dnt=1")
+    end
+    %w[http://vimeo.com/1 https://vimeo.com/../1 https://youtu.be/123 https://vimeo.com/1?x=2 https://vimeo.com.evil/1 javascript:x data:x].each do |url|
+      expect(described_class.embed_url(url)).to be_nil
+    end
+  end
 end

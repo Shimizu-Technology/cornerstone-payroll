@@ -147,6 +147,7 @@ async function mockApi(page: Page, world: World): Promise<Seen> {
     const body = () => (request.postDataJSON() ?? {}) as Json;
     if (path.includes('/website')) seen.paths.push(`${method} ${path}`);
 
+    if (path.endsWith('/website/media')) return json({ media: [] });
     if (path === '/auth/me') {
       const client = world.role === 'client';
       return json({
@@ -310,6 +311,136 @@ async function openTab(page: Page, name: string): Promise<void> {
 for (const { name, viewport, mobile } of VIEWPORTS) {
   test.describe(`Phase 3 J3 at ${viewport.width}px (${name})`, () => {
     test.use({ viewport, hasTouch: mobile, isMobile: mobile });
+
+    test('library photos, gallery and video links work on a sample site', async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.emulateMedia({ colorScheme: 'light' });
+      const evidence = process.env.MEDIA_EVIDENCE;
+      const capture = async (view: string) => {
+        await expectNoSidewaysScroll(page);
+        if (evidence && viewport.width <= 1280) await page.screenshot({ path: `${evidence}/${view}-${viewport.width}.png`, fullPage: view === 'public' || view === 'office' });
+      };
+      const site = siteRecord('harbor-finch', { template_key: 'employer_business', branding: { display_name: 'Harbor Finch Studio', primary_color: '#133c42' } });
+      const names = ['Sunrise over the bay', 'Island ridges', 'Sunset at the point'];
+      const media = names.map((alt_text, index) => ({ id: index + 1, kind: 'photo', alt_text, original_filename: `harbor-${index + 1}.webp`, refs: ['Page /'] }));
+      const sections = [
+        { type: 'hero', heading: 'Coastal print workshops', subheading: 'Explore color and shape in a hands-on studio session.', media_asset_id: 1 },
+        { type: 'photo_gallery', heading: 'From the studio', items: names.map((alt, index) => ({ media_asset_id: index + 1, alt, caption: alt })) },
+        { type: 'video_embed', heading: 'Inside a workshop', title: 'Sample studio tour', video_url: 'https://vimeo.com/123456789' },
+      ];
+      const pages = [{ ...seedPages()[0], sections }];
+      await mockApi(page, newWorld({ site, pages }));
+      let uploaded = false;
+      await page.route('**/website/media', (route) => {
+        if (route.request().method() === 'POST') {
+          const body = route.request().postDataBuffer()?.toString('latin1') ?? '';
+          uploaded = body.includes('filename="sample.webp"') && body.includes('Sample shoreline');
+          return route.fulfill({ status: 201, json: { media: media[0] } });
+        }
+        return route.fulfill({ json: { media } });
+      });
+      const art = (id: number) => {
+        const [sky, sea, hill] = [['#f6c686', '#398b8b', '#174553'], ['#badbd3', '#509cac', '#235255'], ['#ee9769', '#bd6553', '#553655']][id - 1];
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
+          <rect width="800" height="500" fill="${sky}"/><circle cx="${150 * id}" cy="180" r="95" fill="#fff3cd"/>
+          <path d="M0 255Q200 170 370 260T800 160V500H0" fill="${sea}"/>
+          <path d="M0 330Q150 300 390 330T800 300M100 400H460M325 365H600" fill="none" stroke="#fff3cd" stroke-width="4"/>
+          <path d="M0 500V${140 + id * 65}Q150 250 330 480Q590 450 800 ${110 * id}V500" fill="${hill}"/></svg>`;
+      };
+      // Generate synthetic raster fixtures without loading any external images.
+      const photos = await page.evaluate(async (drawings) => Promise.all(drawings.map(async (svg) => {
+        const image = new Image();
+        image.src = 'data:image/svg+xml,' + encodeURIComponent(svg);
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = 800;
+        canvas.height = 500;
+        canvas.getContext('2d')!.drawImage(image, 0, 0);
+        return canvas.toDataURL('image/webp').split(',')[1];
+      })), [1, 2, 3].map(art));
+      await page.route(/\/(?:media\/\d+\/content|assets\/media\/\d+.webp)$/, (route) => {
+        const id = Number(route.request().url().match(/media\/(\d+)/)?.[1]);
+        return route.fulfill({ contentType: 'image/webp', body: Buffer.from(photos[id - 1], 'base64') });
+      });
+      await page.route('https://player.vimeo.com/**', (route) => route.fulfill({ contentType: 'text/html',
+        body: `<body style="display:grid;place-items:center;margin:0;color:white;background:#163941 url(data:image/webp;base64,${photos[1]}) center/cover"><div style="font:24px system-ui;background:#122c3aea;padding:16px 24px;border-radius:10px">Play sample studio tour</div></body>` }));
+      await page.goto('/settings/website?tab=media');
+      await expect(page.getByText('harbor-1.webp')).toBeVisible();
+      await expect.poll(() => page.locator('img[alt="Sunrise over the bay"]').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(800);
+      await page.getByRole('heading', { name: 'Media library' }).evaluate((el) => {
+        el.style.scrollMarginTop = window.innerWidth < 600 ? '90px' : '140px';
+        el.scrollIntoView({ block: 'start', behavior: 'instant' });
+      });
+      await capture('library');
+      await page.getByLabel(/JPEG, PNG or WebP/).setInputFiles({ name: 'sample.webp', mimeType: 'image/webp', buffer: Buffer.from(photos[0], 'base64') });
+      const upload = page.getByRole('button', { name: 'Upload file' });
+      await expect(upload).toBeDisabled();
+      await page.getByLabel('Alt text').first().fill('Sample shoreline');
+      await upload.click();
+      await expect(page.getByText('File uploaded.')).toBeVisible();
+      expect(uploaded).toBe(true);
+      await openTab(page, 'Pages & look');
+      const input = page.getByLabel('YouTube or Vimeo link');
+      await input.fill('https://vimeo.com/123?extra=true');
+      await expect(input).toHaveAttribute('aria-invalid', 'true');
+      await input.fill('https://vimeo.com/123456789');
+      await expect(page.locator('iframe[title="Sample studio tour"]')).toHaveAttribute('src', 'https://player.vimeo.com/video/123456789?dnt=1');
+      for (const [index, label] of ['Large banner', 'Photo gallery', 'Video embed'].entries()) {
+        const heading = page.getByRole('heading', { name: `${index + 1}. ${label}` });
+        const target = index === 0 && mobile ? page.getByLabel('Banner photo (optional)') : heading;
+        await target.evaluate((el) => {
+          el.style.scrollMarginTop = window.innerWidth < 600 ? '120px' : '156px';
+          el.scrollIntoView({ block: 'start', behavior: 'instant' });
+        });
+        if (!mobile) await page.getByTestId('website-preview-frame').evaluate((frame, i) => {
+          const content = frame.querySelectorAll('section')[i];
+          if (content) frame.scrollTo({ top: frame.scrollTop + content.getBoundingClientRect().top - frame.getBoundingClientRect().top - (i === 0 ? -48 : 50), behavior: 'instant' });
+        }, index);
+        if (evidence && !mobile && index === 2) {
+          await expect(page.frameLocator('iframe').getByText('Play sample studio tour')).toBeVisible();
+          await page.frameLocator('iframe').locator('body').evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+        }
+        await capture(['editor', 'gallery', 'embed'][index]);
+      }
+      await page.addInitScript((data) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          const script = document.createElement('script');
+          script.id = 'tenant-site-data';
+          script.type = 'application/json';
+          if (location.pathname.endsWith('/accounting_tax_firm')) {
+            data.site = { ...data.site, template_key: 'accounting_tax_firm', branding: {
+              display_name: 'Harbor Finch Advisory', business_hours: 'Monday to Friday, 9 am to 5 pm',
+              address: '8 Sample Avenue', contact_phone: '671-555-0101',
+            } };
+            data.pages[0].sections = [{ type: 'hero', heading: 'Meet our team', subheading: 'Visit the office or call to arrange a meeting.', media_asset_id: 1 }];
+          }
+          script.textContent = JSON.stringify(data);
+          document.head.appendChild(script);
+        });
+      }, { site, pages, media: media.map((item) => ({ ...item, src: `/assets/media/${item.id}.webp` })) });
+      await page.goto('/website-preview/employer_business');
+      await expect(page.getByRole('heading', { name: 'Coastal print workshops' })).toBeVisible();
+      await page.locator('iframe').scrollIntoViewIfNeeded();
+      await expect(page.frameLocator('iframe').getByText('Play sample studio tour')).toBeVisible();
+      await expect.poll(() => page.locator('img').evaluateAll((imgs) => imgs.filter((img) => img.naturalWidth === 800).length)).toBe(4);
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+      await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+      if (evidence) await page.setViewportSize({ width: viewport.width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
+      if (evidence) await page.frameLocator('iframe').locator('body').evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      await capture('public');
+      await page.setViewportSize(viewport);
+      await page.goto('/website-preview/accounting_tax_firm');
+      const hero = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Meet our team' }) });
+      await expect(hero.getByText('8 Sample Avenue')).toBeVisible();
+      await expect.poll(() => hero.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(800);
+      const geometry = await hero.evaluate((section) => {
+        const photo = section.querySelector('img')!.getBoundingClientRect();
+        const facts = section.querySelector('ul')!.getBoundingClientRect();
+        return { below: photo.top >= facts.bottom, beside: photo.left >= facts.right };
+      });
+      expect(mobile ? geometry.below : geometry.beside).toBe(true);
+      await capture('office');
+    });
 
     test('custom pages save, preview and render on the public route', async ({ page }) => {
       const site = siteRecord('harbor-finch', { template_key: 'employer_business', branding: { display_name: 'Harbor Finch Training' } });

@@ -95,11 +95,11 @@ module WebsiteReleaseService
   # Runs from WebsitePublishJob. Returns :live, :failed, :superseded, or :skipped.
   #
   # The switch check may enter a Payroll company scope, and the host call is
-  # slow, so both run between two short Website system scopes: the first
-  # loads and rebuilds the release, the second records the outcome.
+  # slow. Load the snapshot, claim a verified build and record the outcome
+  # in separate short Website scopes. All object and host I/O runs between them.
   #
   # A teardown can land while the files upload. It marks the building
-  # release unpublished under the site lock, so the second scope sees that
+  # release unpublished under the site lock, so the final scope sees that
   # and takes this deploy back off the host instead of going live. If the
   # switch is off when the upload finishes, the deploy comes straight back
   # down too; a host failure there queues WebsiteTeardownJob so the site
@@ -112,19 +112,28 @@ module WebsiteReleaseService
     scope = { organization_id: organization_id, company_id: company_id, requested_by_id: requested_by_id }
     still_on = publishing_on?(organization_id, company_id)
 
-    prepared = in_system_scope(release_id, scope, "Build a Website release for the static host") do |release, site|
-      # A duplicate or redelivered job: the first run's deploy owns the outcome.
-      if release.deploy_id.present?
-        PayrollTelemetry.log(:warn, "website_publish_duplicate_skipped", release_id: release.id)
-        next :skipped
-      end
+    snapshot = in_system_scope(release_id, scope, "Read a Website release for the static host") do |release, site|
+      next :skipped if release.deploy_id.present?
       next fail_release!(release, site, "Website publishing is off", requested_by_id) unless still_on
 
-      bundle = begin
-        WebsiteStaticBundle.build(release.snapshot)
-      rescue WebsiteStaticBundle::Invalid, KeyError => error
-        next fail_release!(release, site, "The release snapshot can't be built (#{error.class.name})", requested_by_id)
-      end
+      release.snapshot
+    end
+    return snapshot unless snapshot.is_a?(Hash)
+
+    # The immutable snapshot is sufficient for all downloads. A teardown or a
+    # competing job may finish while we build, so recheck before claiming.
+    build_error = nil
+    bundle = begin
+      WebsiteStaticBundle.build(snapshot)
+    rescue WebsiteStaticBundle::Invalid, KeyError => error
+      build_error = "The release snapshot can't be built (#{error.class.name})"
+      nil
+    end
+    still_on = publishing_on?(organization_id, company_id)
+    prepared = in_system_scope(release_id, scope, "Claim a verified Website release") do |release, site|
+      next :skipped if release.deploy_id.present?
+      next fail_release!(release, site, "Website publishing is off", requested_by_id) unless still_on
+      next fail_release!(release, site, build_error, requested_by_id) if build_error
       if bundle.sha256 != release.snapshot.dig("artifact", "sha256")
         next fail_release!(release, site, "The release snapshot no longer matches its recorded sha256", requested_by_id)
       end
@@ -138,14 +147,14 @@ module WebsiteReleaseService
         next :skipped
       end
 
-      { site_key: site.site_host_label, primary_host: release.snapshot.dig("hosts", "default"), bundle: bundle, claim: claim }
+      { site_key: site.site_host_label, primary_host: release.snapshot.dig("hosts", "default"), claim: claim }
     end
     return prepared unless prepared.is_a?(Hash)
 
     failure = nil
     failure_deploy_id = nil
     deploy = begin
-      adapter.deploy(site_key: prepared[:site_key], primary_host: prepared[:primary_host], files: prepared[:bundle].files,
+      adapter.deploy(site_key: prepared[:site_key], primary_host: prepared[:primary_host], files: bundle.files,
         on_created: ->(deploy_id) { record_deploy_started!(release_id, scope, prepared[:claim], deploy_id) })
     rescue WebsitePublisher::Error => error
       # Never retried: another try would spend another host deploy.
@@ -185,7 +194,6 @@ module WebsiteReleaseService
           next superseded(site)
         end
 
-        bundle = prepared[:bundle]
         go_live!(site, release, deploy, previous_status: nil)
         system_audit!(site, action: "tenant_site_release#deploy", outcome: "success", record: release,
           metadata: { version_number: release.version_number, deploy_id: deploy.deploy_id, sha256: bundle.sha256,
@@ -424,7 +432,11 @@ module WebsiteReleaseService
     # records that they were cleared); every other snapshot keeps its
     # earlier shape.
     snapshot["platform_redirects"] = platform_redirects unless platform_redirects.nil?
-    bundle = WebsiteStaticBundle.build(snapshot)
+    assets = TenantSiteMediaAsset.resolve(site, [ snapshot["site"], pages ])
+    raise WebsiteStaticBundle::Invalid, "Choose available media from this site" unless assets
+
+    snapshot["media"] = assets.map(&:manifest)
+    bundle = WebsiteStaticBundle.build_manifest(snapshot)
     snapshot["artifact"] = { "sha256" => bundle.sha256, "bytes" => bundle.bytes, "files" => bundle.manifest }
     if snapshot.to_json.bytesize > SNAPSHOT_MAX_BYTES
       raise Refused.new("This site has too much content to publish in one release. Shorten some pages and try again.",

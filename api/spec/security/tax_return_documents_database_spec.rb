@@ -72,7 +72,7 @@ RSpec.describe "Tax return documents database guards", :rls do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_return_documents")
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)
     expect(RlsTables::PROTECTED_TABLES.size).to eq(329)
-    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
+    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(7)
     expect(RlsTables::PROTECTED_TABLES).not_to include("tax_return_documents")
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES).not_to include("tax_return_documents")
     expect(RlsDatabase.table_status(connection).pluck("table")).not_to include("tax_return_documents")

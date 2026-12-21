@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { WebsiteAddressSection } from '@/components/website-admin/WebsiteAddressSection';
 import { WebsiteDomains } from '@/components/website-admin/WebsiteDomains';
+import { WebsiteMediaLibrary, WebsiteMediaProvider } from '@/components/website-admin/WebsiteMediaLibrary';
 import { WebsiteEditor } from '@/components/website-admin/WebsiteEditor';
 import { WebsiteLeads } from '@/components/website-admin/WebsiteLeads';
 import { WebsitePublishingSwitch } from '@/components/website-admin/WebsitePublishingSwitch';
@@ -39,8 +40,8 @@ type LoadState =
 
 /**
  * The Website module (#992) for a firm (org.website, organization admins) or
- * one client company (company.website, that company's admins). Five tabs in
- * the address: the site's address and publishing switch, pages and look,
+ * one client company (company.website, that company's admins). Six tabs in
+ * the address: the site's address and publishing switch, pages and look, media,
  * publishing and rollback, the firm's or company's own domain, and leads.
  * Nothing here asks the server anything until the plan includes Website.
  */
@@ -262,9 +263,13 @@ function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: Website
         </div>,
       )}
 
+      {tab === 'media' && panelBoundary(site
+        ? <WebsiteMediaProvider scope={scope}><WebsiteMediaLibrary scope={scope} readOnly={readOnly} /></WebsiteMediaProvider>
+        : <Alert tone="info">Create the website first to add media.</Alert>)}
+
       {tab === 'content' && panelBoundary(site
         ? (
-          <WebsiteEditor
+          <WebsiteMediaProvider scope={scope}><WebsiteEditor
             key={site.id}
             scope={scope}
             scopeKey={scopeKey}
@@ -276,7 +281,7 @@ function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: Website
             onPageDeleted={(key) => setState((current) => current.kind === 'ready'
               ? { ...current, overview: { ...current.overview, pages: current.overview.pages.filter((item) => item.page_key !== key) } }
               : current)}
-          />
+          /></WebsiteMediaProvider>
         )
         : <Alert tone="info">Create the website in <Link to={hrefFor('address')} className="font-semibold underline underline-offset-4">Address & publishing</Link> first.</Alert>)}
 

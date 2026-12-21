@@ -4,14 +4,15 @@ class TenantSite < ApplicationRecord
   TEMPLATES = WebsitePageSchema::TEMPLATES
   STATUSES = %w[draft published unpublished].freeze
   BRANDING_KEYS = %w[
-    display_name tagline logo_url primary_color accent_color contact_email contact_phone address business_hours
+    display_name tagline logo_media_asset_id logo_url primary_color accent_color contact_email contact_phone address business_hours
   ].freeze
-  SEO_KEYS = %w[title_template default_description og_image_url robots_index].freeze
+  SEO_KEYS = %w[title_template default_description og_image_media_asset_id og_image_url robots_index].freeze
 
   belongs_to :organization
   belongs_to :company, optional: true
   belongs_to :published_release, class_name: "TenantSiteRelease", optional: true
 
+  has_many :media_assets, class_name: "TenantSiteMediaAsset", dependent: :restrict_with_error
   has_many :pages, class_name: "TenantSitePage", dependent: :restrict_with_error
   has_many :releases, class_name: "TenantSiteRelease", dependent: :restrict_with_error
   has_many :domains, class_name: "TenantDomain", dependent: :restrict_with_error
@@ -30,6 +31,9 @@ class TenantSite < ApplicationRecord
   validate :scope_immutable, on: :update
   validate :company_scope_consistent
   validate :published_requires_first_published_at
+  validate do
+    errors.add(:base, "Choose photos from this site") unless TenantSiteMediaAsset.resolve(self, [ branding, seo_metadata ])
+  end
   validate :branding_valid
   validate :seo_metadata_valid
 

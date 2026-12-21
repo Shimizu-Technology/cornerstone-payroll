@@ -26,6 +26,7 @@ export function readEmbeddedSiteData(doc: Document = document): WebsiteSiteData 
     return {
       site: { ...data.site, branding: data.site.branding ?? {}, seo_metadata: data.site.seo_metadata ?? {} },
       pages: data.pages,
+      media: data.media?.filter((item) => item.src && /^\/assets\/media\/[a-z0-9]+\.(webp|mp4|webm)$/.test(item.src)),
     };
   } catch {
     return null;
