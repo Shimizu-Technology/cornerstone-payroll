@@ -190,6 +190,42 @@ export interface CertifiedPayrollRegimeInput {
   paid_holidays_per_year_required?: number;
 }
 
+export type CopelandCategory = 'statutory' | 'permitted_3_5' | 'dol_approved_3_6' | 'restricted' | 'unclassified';
+
+export interface CopelandEmployeeDeduction {
+  id: number;
+  employee_name: string;
+  active: boolean;
+  written_authorization_on_file_on: string | null;
+}
+
+export interface CopelandDeductionType {
+  id: number;
+  name: string;
+  category: string;
+  sub_category: string | null;
+  active: boolean;
+  copeland_category: CopelandCategory;
+  written_authorization_required: boolean;
+  dol_approval_reference: string | null;
+  dol_approval_expires_on: string | null;
+  suggestion: { category: CopelandCategory; written_authorization_required?: boolean; reason: string } | null;
+  employee_deductions: CopelandEmployeeDeduction[];
+}
+
+export interface CopelandDeductionsResponse {
+  can_manage: boolean;
+  categories: CopelandCategory[];
+  deduction_types: CopelandDeductionType[];
+}
+
+export interface CopelandDeductionTypeInput {
+  copeland_category: CopelandCategory;
+  written_authorization_required: boolean;
+  dol_approval_reference: string | null;
+  dol_approval_expires_on: string | null;
+}
+
 export interface CertifiedPayrollClassificationInput {
   code?: string;
   name?: string;
@@ -392,6 +428,17 @@ export const certifiedPayrollApi = {
   },
   updateClassification(companyId: number, classificationId: number, payload: CertifiedPayrollClassificationInput) {
     return api.patch<{ classification: CertifiedPayrollClassificationRecord }>(`${BASE}/classifications/${classificationId}`, payload, { companyId });
+  },
+  listDeductions(companyId: number, signal?: AbortSignal) {
+    return api.get<CopelandDeductionsResponse>(`${BASE}/deductions`, undefined, { companyId, signal });
+  },
+  updateDeduction(companyId: number, deductionTypeId: number, payload: CopelandDeductionTypeInput) {
+    return api.patch<{ deduction_type: CopelandDeductionType }>(`${BASE}/deductions/${deductionTypeId}`, payload, { companyId });
+  },
+  recordDeductionAuthorization(companyId: number, employeeDeductionId: number, onFileOn: string | null) {
+    return api.patch<{ employee_deduction: CopelandEmployeeDeduction }>(
+      `${BASE}/deduction_authorizations/${employeeDeductionId}`, { written_authorization_on_file_on: onFileOn }, { companyId },
+    );
   },
   listHours(companyId: number, payPeriodId: number | null, signal?: AbortSignal): Promise<CertifiedHoursResponse> {
     return api.get<CertifiedHoursResponse>(`${BASE}/time_entries`, payPeriodId === null ? undefined : { pay_period_id: payPeriodId }, { companyId, signal });
