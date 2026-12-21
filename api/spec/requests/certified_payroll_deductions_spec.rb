@@ -81,6 +81,15 @@ RSpec.describe "Certified payroll deduction classification", type: :request do
       expect(tools.reload.copeland_category).to eq("unclassified")
     end
 
+    it "refuses an expiry that isn't a real date and keeps the saved one (CodeRabbit)" do
+      tools.update!(copeland_category: "restricted", dol_approval_reference: "WHD-3.6-0002", dol_approval_expires_on: Date.new(2026, 6, 30))
+      patch "#{base}/deductions/#{tools.id}", params: { copeland_category: "restricted", dol_approval_reference: "WHD-3.6-0002",
+        dol_approval_expires_on: "2026-02-30" }, headers: headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "dol_approval_expires_on")).to include("isn't a valid date (use YYYY-MM-DD)")
+      expect(tools.reload.dol_approval_expires_on).to eq(Date.new(2026, 6, 30))
+    end
+
     it "records a worker's written authorization date, never in the future" do
       travel_to(Time.find_zone("Pacific/Guam").parse("2026-06-10 10:00")) do
         patch "#{base}/deduction_authorizations/#{medical_deduction.id}", params: { written_authorization_on_file_on: "2026-06-11" },

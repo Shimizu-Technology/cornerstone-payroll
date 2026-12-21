@@ -133,7 +133,7 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
 
     it "blocks a restricted uniform deduction without a DOL approval" do
       deduct!(deduction_type!("Uniforms", copeland_category: "restricted"), 20)
-      expect_blocked(/Joaquin Cruz: Uniforms is a deduction for items mainly for the employer's benefit .* with no current DOL approval.*\(29 CFR 3\.5, 3\.6\)/)
+      expect_blocked(/Joaquin Cruz: Uniforms is a deduction for items mainly for the employer's benefit .* with no DOL approval current on June 19, 2026.*\(29 CFR 3\.5, 3\.6\)/)
     end
 
     it "lets an approved restricted deduction take only the 50.80 above the required wage" do
@@ -224,6 +224,61 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
 
     it "blocks a loan deduction with no tracked balance" do
       expect_blocked(/Pay advance is a loan repayment without a tracked balance.*\(29 CFR 3\.5\(b\)\)/)
+    end
+  end
+
+  # CodeRabbit on #1493: a corrective paycheck pays its delta on its own pay
+  # date, so a DOL approval must still be current then. The original (June 19)
+  # deducted 10.00 under an approval that ran to June 30. A supplemental paid
+  # July 10 carries a further +15.00 of the same deduction (attached by hand:
+  # the correction service only re-derives rows from the saved snapshot).
+  describe "a correction paid after a DOL approval ends" do
+    let(:bond) do
+      deduction_type!("Savings bond", copeland_category: "dol_approved_3_6", dol_approval_reference: "WHD-3.6-0001",
+        dol_approval_expires_on: Date.new(2026, 6, 30))
+    end
+    let(:original) { PayrollItem.find_by!(pay_period: run, employee: worker) }
+    let(:supplemental) { PayrollItem.find_by!(correction_for_payroll_item_id: original.id) }
+
+    before do
+      deduct!(bond, 10)
+      calculate_and_approve!
+      certified_commit!(run, admin)
+      IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 10 },
+        pay_date: Date.new(2026, 7, 10), reason: "Add the missed bonus", actor: admin)
+    end
+
+    def check(chain)
+      CertifiedPayroll::CopelandCheck.new(item: original, chain: chain, lines: PayrollItemCertifiedLine.where(payroll_item: original).to_a,
+        pay_date: run.pay_date, name: worker.full_name)
+    end
+
+    def attach_delta!(amount)
+      template = original.payroll_item_deductions.find_by!(deduction_type: bond)
+      PayrollItemDeduction.insert_all!([ template.attributes.except("id", "created_at", "updated_at")
+        .merge("payroll_item_id" => supplemental.id, "amount" => amount, "created_at" => Time.current, "updated_at" => Time.current) ])
+    end
+
+    it "tests the original's rows on its own pay date, June 19" do
+      expect(supplemental.pay_period.pay_date).to eq(Date.new(2026, 7, 10))
+      expect(check([ original, supplemental ]).problem).to be_nil
+    end
+
+    it "blocks a positive delta paid after the approval ended" do
+      attach_delta!(15)
+      expect(check([ original, supplemental ]).problem)
+        .to match(/Joaquin Cruz: Savings bond is DOL-approved but its DOL approval is missing or expired on July 10, 2026 \(29 CFR 3\.6\)/)
+    end
+
+    it "lets the delta through while the approval still covers July 10" do
+      attach_delta!(15)
+      bond.update!(dol_approval_expires_on: Date.new(2026, 7, 10))
+      expect(check([ original, supplemental ]).problem).to be_nil
+    end
+
+    it "doesn't test a negative delta's pay date: it gives money back" do
+      attach_delta!(-4)
+      expect(check([ original, supplemental ]).problem).to be_nil
     end
   end
 
@@ -330,6 +385,17 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
   end
 
   describe DeductionType do
+    it "refuses an expiry that isn't a real date instead of dropping it, and lets a blank one clear it (CodeRabbit)" do
+      type = deduction_type!("Savings bond", copeland_category: "dol_approved_3_6", dol_approval_reference: "WHD-3.6-0001",
+        dol_approval_expires_on: Date.new(2026, 6, 30))
+      type.dol_approval_expires_on = "2026-02-30"
+      expect(type).not_to be_valid
+      expect(type.errors[:dol_approval_expires_on]).to include("isn't a valid date (use YYYY-MM-DD)")
+      expect(type.reload.dol_approval_expires_on).to eq(Date.new(2026, 6, 30))
+      type.update!(dol_approval_expires_on: "")
+      expect(type.reload.dol_approval_expires_on).to be_nil
+    end
+
     it "starts unclassified and refuses a statutory loan or a 3.6 class without a reference" do
       expect(deduction_type!("Plain").copeland_category).to eq("unclassified")
       loan = DeductionType.new(company: company, name: "Advance", category: "post_tax", sub_category: "loan", copeland_category: "statutory")

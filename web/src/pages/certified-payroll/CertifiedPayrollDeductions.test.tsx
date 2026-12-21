@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render as rtlRender, screen, within } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -82,6 +82,45 @@ describe('CertifiedPayrollDeductions', () => {
     await userEvent.click(within(form).getByRole('button', { name: 'Save date' }));
     expect(api.patch).toHaveBeenCalledWith('/admin/certified_payroll/deduction_authorizations/31',
       { written_authorization_on_file_on: '2026-06-01' }, { companyId: 4 });
+  });
+
+  it('keeps other workers\' unsaved dates when one authorization saves', async () => {
+    const medical = (first: string | null) => type({
+      id: 8, name: 'Medical', sub_category: 'insurance', copeland_category: 'permitted_3_5', written_authorization_required: true, suggestion: null,
+      employee_deductions: [
+        { id: 31, employee_name: 'Ana Reyes', active: true, written_authorization_on_file_on: first },
+        { id: 32, employee_name: 'Ben Cruz', active: true, written_authorization_on_file_on: null },
+      ],
+    });
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ can_manage: true, categories: [], deduction_types: [medical(null)] })
+      .mockResolvedValueOnce({ can_manage: true, categories: [], deduction_types: [medical('2026-06-01')] });
+    vi.mocked(api.patch).mockResolvedValue({ employee_deduction: { id: 31, employee_name: 'Ana Reyes', active: true, written_authorization_on_file_on: '2026-06-01' } });
+    renderPage();
+    const ana = await screen.findByRole('form', { name: 'Authorization for Ana Reyes, Medical' });
+    const ben = screen.getByRole('form', { name: 'Authorization for Ben Cruz, Medical' });
+    await userEvent.type(within(ben).getByLabelText('Signed on'), '2026-05-20');
+    await userEvent.type(within(ana).getByLabelText('Signed on'), '2026-06-01');
+    await userEvent.click(within(ana).getByRole('button', { name: 'Save date' }));
+
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(screen.getByRole('form', { name: 'Authorization for Ana Reyes, Medical' })).getByRole('button', { name: 'Save date' }).hasAttribute('disabled')).toBe(true));
+    const benAfter = screen.getByRole('form', { name: 'Authorization for Ben Cruz, Medical' });
+    expect((within(benAfter).getByLabelText('Signed on') as HTMLInputElement).value).toBe('2026-05-20');
+    expect(within(benAfter).getByRole('button', { name: 'Save date' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('shows the server\'s normalized class values after a save', async () => {
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ can_manage: true, categories: [], deduction_types: [type({ suggestion: null })] })
+      .mockResolvedValueOnce({ can_manage: true, categories: [], deduction_types: [type({ suggestion: null, copeland_category: 'restricted', dol_approval_reference: 'WHD-1' })] });
+    vi.mocked(api.patch).mockResolvedValue({ deduction_type: type({ copeland_category: 'restricted', dol_approval_reference: 'WHD-1' }) });
+    renderPage();
+    const form = await screen.findByRole('form', { name: 'Classify Tool purchase' });
+    await userEvent.selectOptions(within(form).getByLabelText('Class'), 'restricted');
+    await userEvent.type(within(form).getByLabelText('DOL approval reference'), '  WHD-1  ');
+    await userEvent.click(within(form).getByRole('button', { name: 'Save class' }));
+    await waitFor(() => expect((within(screen.getByRole('form', { name: 'Classify Tool purchase' })).getByLabelText('DOL approval reference') as HTMLInputElement).value).toBe('WHD-1'));
   });
 
   it('shows the class read-only without manage access', async () => {

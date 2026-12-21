@@ -121,6 +121,24 @@ module CertifiedPayroll
         .includes(:deduction_type, :employee_loan).order(:id).to_a
     end
 
+    # The pay date of each paycheck in the chain. A supplemental correction
+    # pays its delta on its own run's pay date, so a DOL approval or written
+    # authorization must cover that date, not only the original's (review:
+    # CodeRabbit on #1493). The original keeps the date this check was given.
+    def pay_date_of(row)
+      @pay_dates ||= PayrollItem.where(id: @chain.map(&:id)).joins(:pay_period).pluck("payroll_items.id", "pay_periods.pay_date").to_h
+      row.payroll_item_id == @item&.id ? @pay_date : (@pay_dates[row.payroll_item_id] || @pay_date)
+    end
+
+    # Pay dates on which the rows actually deduct money (a positive amount), in order.
+    def deduction_dates(rows)
+      rows.select { |row| row.amount.to_d.positive? }.map { |row| pay_date_of(row) }.uniq.sort.presence || [ @pay_date ]
+    end
+
+    def lapsed_on(type, rows)
+      deduction_dates(rows).find { |date| !type.dol_approval_current_on?(date) }
+    end
+
     def typed_problems
       restricted_total = ZERO
       problems = []
@@ -133,16 +151,18 @@ module CertifiedPayroll
         when "statutory"
           nil
         when "permitted_3_5"
-          problems << authorization_problem(type, label) if type.written_authorization_required
+          problems << authorization_problem(type, label, deduction_dates(rows).first) if type.written_authorization_required
         when "dol_approved_3_6"
-          problems << approval_problem(label, "DOL-approved") unless type.dol_approval_current_on?(@pay_date)
+          lapsed = lapsed_on(type, rows)
+          problems << approval_problem(label, "DOL-approved", lapsed) if lapsed
         when "restricted"
-          if type.dol_approval_current_on?(@pay_date)
-            restricted_total += rows.sum(ZERO) { |row| row.amount.to_d }
-          else
+          lapsed = lapsed_on(type, rows)
+          if lapsed
             problems << "#{@name}: #{label} is a deduction for items mainly for the employer's benefit (tools, uniforms, " \
-              "equipment or on-the-job housing) with no current DOL approval, so it can't come out of covered pay " \
+              "equipment or on-the-job housing) with no DOL approval current on #{LongDate.call(lapsed)}, so it can't come out of covered pay " \
               "(29 CFR 3.5, 3.6). Remove it from this paycheck or record the DOL approval."
+          else
+            restricted_total += rows.sum(ZERO) { |row| row.amount.to_d }
           end
         else
           problems << "#{@name}: the #{label} deduction isn't classified for the Copeland Act. Classify it on the " \
@@ -160,10 +180,11 @@ module CertifiedPayroll
       problems
     end
 
-    def authorization_problem(type, label)
+    # first_date: the earliest pay date on which the chain deducts it.
+    def authorization_problem(type, label, first_date)
       deduction = EmployeeDeduction.where(employee_id: @item.employee_id, deduction_type_id: type.id).first
       on_file = deduction&.written_authorization_on_file_on
-      return if on_file && on_file <= @pay_date
+      return if on_file && on_file <= first_date
 
       unless deduction
         # A payroll-field deduction has no employee deduction row to record the
@@ -176,8 +197,8 @@ module CertifiedPayroll
         "(29 CFR 3.5). Record the date it was signed on the certified payroll Deductions page."
     end
 
-    def approval_problem(label, kind)
-      "#{@name}: #{label} is #{kind} but its DOL approval is missing or expired on #{LongDate.call(@pay_date)} " \
+    def approval_problem(label, kind, date)
+      "#{@name}: #{label} is #{kind} but its DOL approval is missing or expired on #{LongDate.call(date)} " \
         "(29 CFR 3.6). Record a current approval, or remove it from this paycheck."
     end
 

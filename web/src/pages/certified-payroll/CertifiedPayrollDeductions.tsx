@@ -97,8 +97,7 @@ export function CertifiedPayrollDeductions() {
               <ul className="space-y-4">
                 {types.map((type) => (
                   <li key={type.id}>
-                    {/* Keyed on the saved values, so a reload resets the form to what the server holds. */}
-                    <DeductionCard key={JSON.stringify(type)} companyId={companyId} type={type} canManage={data.can_manage} onSaved={reload} />
+                    <DeductionCard key={type.id} companyId={companyId} type={type} canManage={data.can_manage} onSaved={reload} />
                   </li>
                 ))}
               </ul>
@@ -130,9 +129,18 @@ function DeductionCard({ companyId, type, canManage, onSaved }: {
   const [form, setForm] = useState<FormState>(() => initialForm(type));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // When the saved class changes (this card saved, and the server may have
+  // normalized it), show what the server holds. A reload for another reason,
+  // such as a worker's authorization date, keeps any unsaved class draft.
+  const saved = JSON.stringify(initialForm(type));
+  const [lastSaved, setLastSaved] = useState(saved);
+  if (saved !== lastSaved) {
+    setLastSaved(saved);
+    setForm(initialForm(type));
+  }
   const needsApproval = form.category === 'dol_approved_3_6' || form.category === 'restricted';
   const suggestion = type.suggestion;
-  const changed = JSON.stringify(form) !== JSON.stringify(initialForm(type));
+  const changed = JSON.stringify(form) !== saved;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -258,6 +266,13 @@ function AuthorizationRow({ companyId, typeName, row, canManage, onSaved }: {
   const [date, setDate] = useState(row.written_authorization_on_file_on ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // Only this row's saved date resets this row; other workers' drafts stay.
+  const savedDate = row.written_authorization_on_file_on ?? '';
+  const [lastSavedDate, setLastSavedDate] = useState(savedDate);
+  if (savedDate !== lastSavedDate) {
+    setLastSavedDate(savedDate);
+    setDate(savedDate);
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
