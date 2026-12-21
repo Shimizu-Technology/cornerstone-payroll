@@ -56,6 +56,8 @@ export interface TimekeepingShiftBreak {
   ended_at: string | null;
   duration_seconds: number | null;
   notes: string | null;
+  /** The company's name for the break (W-B1), e.g. "Lunch". */
+  break_type_label?: string | null;
 }
 
 export interface TimekeepingShiftExceptionItem {
@@ -66,7 +68,9 @@ export interface TimekeepingShiftExceptionItem {
     | 'split_shift_emergency'
     | 'long_break_review'
     | 'stale_shift_review'
-    | 'late_delivery_review';
+    | 'late_delivery_review'
+    /** The worker said they worked during an unpaid lunch (W-B1); the manager can mark it paid. */
+    | 'meal_interruption_report';
   authority_kind: 'worker_report' | 'employer_attestation';
   capture_channel: 'phone' | 'manual_recovery' | 'employer_review' | 'kiosk';
   work_date: string;
@@ -329,6 +333,8 @@ export interface TimekeepingShiftReviewItem {
     paid_break_seconds: number;
     unpaid_break_seconds: number;
     unpaid_meal_intervals?: TimekeepingUnpaidMealInterval[];
+    /** Unpaid lunches a manager marked paid because the worker worked during them (W-B1). */
+    worked_meal_break_ids?: string[];
   };
   compensable_time: {
     known_compensable_worked_seconds: number;
@@ -735,6 +741,41 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
     rejectChangeRequest: (requestId: string, payload: { action_key: string; reason: string }) =>
       api.post<{ change_request: ShiftChangeRequestItem }>(`${base}/timekeeping_shift_change_requests/${requestId}/reject`, payload),
   };
+}
+
+export interface MarkLunchPaidPayload {
+  action_key: string;
+  break_id: string;
+  reason?: string;
+  expected_correction_revision: number;
+  expected_decision_number: number;
+  expected_revision_token: string;
+  export_acknowledged?: boolean;
+  locked_period_override?: boolean;
+}
+
+export interface MarkLunchPaidResponse {
+  action: 'correct_shift';
+  correction: TimekeepingShiftCorrectionItem;
+  shift: TimekeepingShiftReviewItem;
+}
+
+/** Where each review audience posts (staff use the admin routes). */
+export function timekeepingReviewsBaseFor(audience: 'staff' | 'supervisor' | 'client'): TimekeepingReviewsBase {
+  return audience === 'client' ? '/client' : audience === 'supervisor' ? '/supervisor' : '/admin';
+}
+
+/**
+ * "Mark lunch paid (worked)" (W-B1): one unpaid lunch becomes paid through the normal
+ * correction path, cross-midnight shifts included. It takes the same freshness checks as a
+ * correction, and the same action_key replays the first answer.
+ */
+export function markShiftLunchPaid(
+  base: TimekeepingReviewsBase,
+  shiftId: string | number,
+  payload: MarkLunchPaidPayload,
+): Promise<MarkLunchPaidResponse> {
+  return api.post<MarkLunchPaidResponse>(`${base}/timekeeping_reviews/shifts/${shiftId}/lunch_paid`, payload);
 }
 
 export const timekeepingReviewsApi = createTimekeepingReviewsApi('/admin');

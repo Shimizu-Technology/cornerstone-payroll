@@ -4071,6 +4071,88 @@ describe('TimekeepingShiftReview', () => {
       expect(within(dialog).getByText(/\(undo batch #42\)/)).toBeTruthy();
     });
 
+    it('marks a reported lunch paid from ShiftFixDrawer with one stable action key (W-B2)', async () => {
+      const lunch = {
+        id: '77',
+        break_type: 'unpaid_meal',
+        status: 'completed',
+        paid: false,
+        qualifying_unpaid_meal: true,
+        started_at: '2026-12-05T12:00:00+10:00',
+        ended_at: '2026-12-05T12:30:00+10:00',
+        duration_seconds: 1800,
+        notes: null,
+        break_type_label: 'Lunch',
+      };
+      const reported = buildShift({
+        id: '402',
+        breaks: [lunch],
+        exceptions: [{
+          ...buildShift().exceptions[0],
+          id: '31',
+          exception_type: 'meal_interruption_report',
+          reason: 'Worked during lunch',
+          evidence_summary: 'Worker reported working during lunch',
+        } satisfies TimekeepingShiftExceptionItem],
+      });
+      const paid = {
+        ...reported,
+        breaks: [{ ...lunch, paid: true }],
+        effective: { ...reported.effective, worked_meal_break_ids: ['77'] },
+      };
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([reported]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail)
+        .mockResolvedValueOnce({ shift: reported })
+        .mockResolvedValue({ shift: paid });
+      const post = vi.spyOn(api, 'post')
+        .mockRejectedValueOnce(new ApiError('This lunch crosses midnight; fix the times first.', 422, undefined, { code: 'ambiguous_cross_date_unpaid_break' }))
+        .mockResolvedValue({ action: 'correct_shift', correction: {}, shift: paid });
+
+      render(<TimekeepingShiftReview />);
+      const dialog = await openDrawerFor('Ana Cruz');
+      const panel = within(dialog).getByTestId('lunch-paid-panel');
+      expect(panel.getAttribute('data-reported')).toBe('true');
+      expect(within(panel).getByText('Worker reported working during lunch')).toBeTruthy();
+
+      fireEvent.click(within(panel).getByRole('button', { name: 'Mark lunch paid (worked)' }));
+      expect(await within(panel).findByText(/crosses midnight/)).toBeTruthy();
+      const firstKey = (post.mock.calls[0][1] as { action_key: string }).action_key;
+      expect(post.mock.calls[0][0]).toBe('/admin/timekeeping_reviews/shifts/402/lunch_paid');
+      expect(post.mock.calls[0][1]).toMatchObject({
+        break_id: '77', expected_correction_revision: 0, expected_decision_number: 0, expected_revision_token: 's101:c0:d0',
+      });
+
+      fireEvent.click(within(panel).getByRole('button', { name: 'Mark lunch paid (worked)' }));
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+      expect(typeof firstKey).toBe('string');
+      await waitFor(() => expect(within(dialog).getByText('Marked paid')).toBeTruthy());
+      expect(within(dialog).queryByRole('button', { name: 'Mark lunch paid (worked)' })).toBeNull();
+      post.mockRestore();
+    });
+
+    it('keeps the lunch action key when the answer was lost (W-B2)', async () => {
+      const lunch = {
+        id: '78', break_type: 'unpaid_meal', status: 'completed', paid: false, qualifying_unpaid_meal: true,
+        started_at: '2026-12-05T12:00:00+10:00', ended_at: '2026-12-05T12:45:00+10:00', duration_seconds: 2700, notes: null,
+      };
+      const shift = buildShift({ id: '403', breaks: [lunch], exceptions: [] });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+      const post = vi.spyOn(api, 'post').mockRejectedValue(new TypeError('Failed to fetch'));
+
+      render(<TimekeepingShiftReview />);
+      const dialog = await openDrawerFor('Ana Cruz');
+      const panel = within(dialog).getByTestId('lunch-paid-panel');
+      expect(panel.getAttribute('data-reported')).toBeNull();
+      fireEvent.click(within(panel).getByRole('button', { name: 'Mark lunch paid (worked)' }));
+      expect(await within(panel).findByText(/won't be saved twice/)).toBeTruthy();
+      fireEvent.click(within(panel).getByRole('button', { name: 'Mark lunch paid (worked)' }));
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+      expect((post.mock.calls[1][1] as { action_key: string }).action_key)
+        .toBe((post.mock.calls[0][1] as { action_key: string }).action_key);
+      post.mockRestore();
+    });
+
     it('shows auto-closure notice, locked-period acknowledgement, and full timeline inside ShiftFixDrawer', async () => {
       const lockedShift = buildShift({
         id: '401',

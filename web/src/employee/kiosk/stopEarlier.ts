@@ -76,9 +76,12 @@ export function clampTime(value: number, min: number, max: number): number {
 
 /**
  * The lunch question, as a live break end asks it (4.9): an unpaid meal whose stated length
- * reached the minimum. The server asks again (meal_relief_required) if this ever disagrees.
+ * reached the minimum, only where the company asks it (W-B1 meal_relief_question, off by
+ * default; then the answer is left out and the company's policy applies). The server asks
+ * again (meal_relief_required) if this ever disagrees.
  */
 export function needsMealQuestion(worker: KioskWorker, breakEnd: number | null): boolean {
+  if (worker.meal_relief_question !== true) return false;
   const brk = worker.active_break;
   if (!brk || brk.break_type !== 'unpaid_meal' || breakEnd === null) return false;
   const start = isoMs(brk.started_at);

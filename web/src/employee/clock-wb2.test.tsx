@@ -1,0 +1,196 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '');
+});
+
+import EmployeeApp from '../EmployeeApp';
+
+interface RouteContext {
+  method: string;
+  body: Record<string, unknown> | null;
+}
+
+function respond(routes: Record<string, (ctx: RouteContext) => Response | Promise<Response>>): ReturnType<typeof vi.fn<typeof fetch>> {
+  return vi.fn<typeof fetch>(async (input, init) => {
+    const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const rawBody = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null;
+    const handler = routes[`${method} ${path}`] ?? routes[path];
+    return handler ? handler({ method, body: rawBody }) : new Response(null, { status: 404 });
+  });
+}
+
+const signedIn = (): void => sessionStorage.setItem('employee-dev-preview-signed-in', 'true');
+
+const baseRoutes = {
+  '/employee/links': () => Response.json({ links: [{ id: 40, company_name: 'Harbor Flight Demo', status: 'active', demo: true }] }),
+  '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+};
+
+function shift(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: '801',
+    status: 'working',
+    timezone: 'Pacific/Guam',
+    clocked_in_at: '2026-12-06T08:00:00+10:00',
+    clocked_out_at: null,
+    clock_in_work_date: '2026-12-06',
+    clock_out_work_date: null,
+    workweek_started_on: '2026-12-06',
+    crosses_midnight: false,
+    worked_seconds: null,
+    paid_break_seconds: 0,
+    unpaid_break_seconds: 0,
+    active_break: null,
+    punches: [{ id: '9801', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: '2026-12-06T08:00:00+10:00', work_date: '2026-12-06', workweek_started_on: '2026-12-06', timezone: 'Pacific/Guam' }],
+    breaks: [],
+    exceptions: [],
+    recoveries: [],
+    ...overrides,
+  };
+}
+
+function clockState(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    status: 'working',
+    can_clock: true,
+    meal_relief_question: false,
+    timezone: 'Pacific/Guam',
+    server_now: '2026-12-06T10:14:00+10:00',
+    local_date: '2026-12-06',
+    active_shift: shift(),
+    recent_shifts: [],
+    ...overrides,
+  };
+}
+
+const lunch = {
+  id: '61', break_type: 'unpaid_meal', status: 'active', minimum_unpaid_meal_seconds: 1800,
+  started_at: '2026-12-06T12:00:00+10:00', start_work_date: '2026-12-06', workweek_started_on: '2026-12-06', timezone: 'Pacific/Guam',
+};
+
+
+beforeEach(() => {
+  window.history.pushState({}, '', '/clock');
+  signedIn();
+});
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+const option = (id: string, name: string, kind: string) => ({
+  id, company_break_type_id: id, built_in_key: null, name, kind, paid: kind !== 'unpaid_meal',
+  expected_minutes: kind === 'paid_rest' ? 10 : null, minimum_unpaid_minutes: kind === 'unpaid_meal' ? 30 : null,
+});
+
+function breakResult(action: string, brk: Record<string, unknown>, status: string, actionKey: unknown): Response {
+  return Response.json({
+    action, action_key: actionKey, saved: true, status, timezone: 'Pacific/Guam',
+    break: brk, shift: shift({ status, active_break: status === 'on_break' ? brk : null, breaks: [brk] }),
+  });
+}
+
+describe('phone clock breaks and lunch (W-B2)', () => {
+  it('shows the company break options as buttons and sends the chosen type id', async () => {
+    const starts: Array<Record<string, unknown> | null> = [];
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({
+        break_options: [option('7', 'Smoke break', 'paid_rest'), option('8', 'Lunch', 'unpaid_meal'), option('9', 'Prayer break', 'paid_rest')],
+      })),
+      'POST /employee/clock/breaks/start': ({ body }) => {
+        starts.push(body);
+        return breakResult('break_start', { ...lunch, id: '71', break_type: 'paid_rest', company_break_type_id: '9', break_type_label: 'Prayer break' }, 'on_break', body?.action_key);
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const grid = await screen.findByTestId('clock-break-buttons');
+    expect(within(grid).getAllByRole('button').map((b) => b.textContent)).toEqual(['Smoke break · paid', 'Lunch · unpaid', 'Prayer break · paid']);
+    expect(screen.getByTestId('clock-break-hint').textContent).toContain('Lunch: 30+ min; shorter counts as paid.');
+    await user.click(within(grid).getByRole('button', { name: 'Prayer break · paid' }));
+    await waitFor(() => expect(starts).toHaveLength(1));
+    expect(starts[0]).toMatchObject({ shift_id: '801', break_type: 'paid_rest', company_break_type_id: '9' });
+    // A break started by mistake can be ended at once.
+    expect((await screen.findByTestId('clock-undo')).textContent).toContain('Started a break by mistake?');
+  });
+
+  it('question off: a lunch shows "Clock back in", no relief question, and no fully_relieved', async () => {
+    const ends: Array<Record<string, unknown> | null> = [];
+    const starts: Array<Record<string, unknown> | null> = [];
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({
+        status: 'on_break',
+        server_now: '2026-12-06T12:00:50+10:00',
+        active_shift: shift({ status: 'on_break', active_break: lunch, breaks: [lunch] }),
+      })),
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        ends.push(body);
+        return breakResult('break_end', { ...lunch, status: 'completed', ended_at: '2026-12-06T12:00:50+10:00', duration_seconds: 50, paid: true }, 'working', body?.action_key);
+      },
+      'POST /employee/clock/breaks/start': ({ body }) => {
+        starts.push(body);
+        return breakResult('break_start', { ...lunch, id: '62', started_at: '2026-12-06T12:01:00+10:00' }, 'on_break', body?.action_key);
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Clock back in' }));
+    expect(screen.queryByRole('checkbox', { name: /completely off duty/ })).toBeNull();
+    await waitFor(() => expect(ends).toHaveLength(1));
+    expect(ends[0]).not.toHaveProperty('fully_relieved');
+    const undo = await screen.findByTestId('clock-undo');
+    expect(undo.textContent).toContain('That lunch was only 50 seconds');
+    await user.click(within(undo).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(starts).toHaveLength(1));
+    expect(starts[0]).toMatchObject({ shift_id: '801', break_type: 'unpaid_meal' });
+    // Undoing the undo is not offered.
+    await waitFor(() => expect(screen.queryByTestId('clock-undo')).toBeNull());
+  });
+
+  it('offers "I worked during lunch" on a finished shift and says when it was sent or refused', async () => {
+    const reports: Array<Record<string, unknown> | null> = [];
+    const done = shift({
+      id: '802', status: 'completed', clocked_out_at: '2026-12-05T16:00:00+10:00', clock_out_work_date: '2026-12-05',
+      clocked_in_at: '2026-12-05T08:00:00+10:00', clock_in_work_date: '2026-12-05', worked_seconds: 27000,
+    });
+    const lunchRow = (id: string, started: string, ended: string) => ({
+      break_id: id, shift_id: '802', label: 'Lunch', started_at: started, ended_at: ended, duration_seconds: 1800,
+    });
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({
+        status: 'clocked_out', active_shift: null, recent_shifts: [done],
+        reportable_lunches: [lunchRow('91', '2026-12-05T12:00:00+10:00', '2026-12-05T12:30:00+10:00'), lunchRow('92', '2026-12-05T13:00:00+10:00', '2026-12-05T13:30:00+10:00')],
+      })),
+      'POST /employee/clock/breaks/worked_lunch_reports': ({ body }) => {
+        reports.push(body);
+        if (body?.break_id === '92') return Response.json({ code: 'payroll_applied', error: 'This lunch is already in payroll. Ask your manager.' }, { status: 409 });
+        return Response.json({ lunch_report: { id: '5', shift_id: '802', break_id: '91', recorded_at: '2026-12-06T10:14:00+10:00', capture_channel: 'phone', status: 'waiting_for_manager' } }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const buttons = await screen.findAllByRole('button', { name: 'I worked during lunch' });
+    expect(buttons).toHaveLength(2);
+    await user.click(buttons[0]);
+    expect(await screen.findByTestId('worked-lunch-sent')).toBeTruthy();
+    expect(reports[0]).toMatchObject({ break_id: '91' });
+    expect(typeof reports[0]?.action_key).toBe('string');
+    await user.click(screen.getByRole('button', { name: 'I worked during lunch' }));
+    expect(await screen.findByText('This lunch is already in payroll. Ask your manager.')).toBeTruthy();
+  });
+});

@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { secondsWords, t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow } from './parts';
@@ -23,6 +23,7 @@ export function SuccessScreen({
   onDone,
   onNewShift,
   onUndo,
+  lunchReport = null,
 }: {
   content: SuccessContent;
   clearsAt: number;
@@ -38,6 +39,8 @@ export function SuccessScreen({
   onDone: () => void;
   onNewShift: () => void;
   onUndo?: () => void;
+  /** "Worked during lunch? Tell your manager" after an unpaid lunch (W-B): optional, never a step. */
+  lunchReport?: ReactNode;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
   const leftMs = Math.max(0, clearsAt - now);
@@ -64,6 +67,7 @@ export function SuccessScreen({
         <p className="k-s-time" data-kiosk-time="">{content.time}</p>
         {content.sub ? <p className="k-s-sub">{content.sub}</p> : null}
         <p className="k-s-detail">{content.detail}</p>
+        {lunchReport}
       </section>
       <section className="k-act" data-kiosk-zone="action">
         <div className={`k-bar${bump ? ' k-bump' : ''}`} aria-hidden="true">
@@ -79,7 +83,9 @@ export function SuccessScreen({
         {undoError ? (
           <p className="k-undo-error" role="alert" data-kiosk-undo-error="">{t(undoError)}</p>
         ) : (
-          <p className="k-fix-later">{canUndo ? t('success.undoHint') : t('success.fixLater')}</p>
+          <p className="k-fix-later" data-kiosk-undo-hint={canUndo && content.undoHint ? 'short-lunch' : undefined}>
+            {canUndo ? content.undoHint ?? t('success.undoHint') : t('success.fixLater')}
+          </p>
         )}
         {newShift ? (
           <BottomRow

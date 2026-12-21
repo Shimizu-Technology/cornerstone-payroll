@@ -1102,3 +1102,9 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
     --k-roomy-act3: max(var(--k-btn-h), min(calc((var(--k-vh) - 640px) / 2), 132px));
   }
 }
+
+/* "Worked during lunch? Tell your manager" (W-B): quiet, optional, in the notice slot or under the
+   success detail, never in band A. Its sent line keeps the same height so nothing jumps. */
+.k-lunch-report { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 8px; }
+.k-lunch-report > .k-btn { max-width: 100%; text-align: left; }
+.k-lunch-report-done { display: flex; align-items: center; gap: 6px; min-height: var(--k-min-h); margin: 8px 0 0; }
