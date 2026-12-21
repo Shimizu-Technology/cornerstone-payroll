@@ -532,8 +532,7 @@ module Timekeeping
     end
 
     def minor_rest_intervals(row, row_breaks, start_r, end_r, now)
-      rests = row.respond_to?(:corrected?) && row.corrected? ? without_replaced_breaks(row_breaks, row) + corrected_meal_interval_breaks(row) : row_breaks
-      rests.filter_map do |brk|
+      minor_rest_breaks(row, row_breaks).filter_map do |brk|
         next unless brk.started_at
         next if brk.respond_to?(:undone?) && brk.undone?
 
@@ -544,6 +543,46 @@ module Timekeeping
         b_end = [ (brk.ended_at || now).to_r, end_r ].min
         [ b_start, b_end, ongoing ] if b_end > b_start
       end
+    end
+
+    # Breaks that relieved the worker. An on-duty meal, or a meal the worker
+    # said they worked through, is work time, never rest. On a corrected shift
+    # only the break time the correction kept counts: a correction with no
+    # break time drops every recorded break; otherwise recorded breaks count in
+    # time order while the corrected paid (rest) or unpaid (meal) seconds cover
+    # them, so a lunch a manager marked paid or shortened stops resetting the
+    # clock. The correction's own meal intervals always count.
+    def minor_rest_breaks(row, row_breaks)
+      relieving = row_breaks.reject do |brk|
+        (brk.respond_to?(:on_duty_meal?) && brk.on_duty_meal?) ||
+          (brk.respond_to?(:fully_relieved) && brk.fully_relieved == false)
+      end
+      return relieving unless row.respond_to?(:corrected?) && row.corrected?
+
+      paid_left = row.paid_break_seconds.to_i
+      unpaid_left = row.unpaid_break_seconds.to_i
+      return [] if paid_left.zero? && unpaid_left.zero?
+
+      intervals = corrected_meal_interval_breaks(row)
+      unpaid_left -= intervals.sum { |brk| brk.duration_seconds.to_i }
+      replaced = replaced_break_ids(row)
+      kept = relieving.reject { |brk| brk.id.present? && replaced.include?(brk.id) }
+        .select { |brk| brk.completed? && brk.started_at }
+        .sort_by(&:started_at)
+        .select do |brk|
+          seconds = brk.duration_seconds.to_i
+          if brk.paid?
+            next false if seconds > paid_left
+
+            paid_left -= seconds
+          else
+            next false if seconds > unpaid_left
+
+            unpaid_left -= seconds
+          end
+          true
+        end
+      kept + intervals
     end
 
     def merge_intervals(intervals)
@@ -664,7 +703,9 @@ module Timekeeping
 
       day_states = workday_meal_waivers.values
       exempt_dates = workday_eval[:dates].select { |date| exempt == true && !minor_on?(date_of_birth, date) }
-      meal_rule_exempt = exempt_dates.any?
+      # Every date must be exempt: an overnight shift into an exempt minor's
+      # 18th birthday keeps its minor-day meal flag and never reads as exempt.
+      meal_rule_exempt = workday_eval[:dates].any? && exempt_dates.size == workday_eval[:dates].size
       meal_required = workday_eval[:dates].any? do |date|
         workday_meal_waivers.dig(date.iso8601, "meal_required") && !exempt_dates.include?(date)
       end

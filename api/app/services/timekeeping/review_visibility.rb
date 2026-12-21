@@ -40,6 +40,7 @@ module Timekeeping
       workday_worked_breakdown
       split_shift_span_seconds
       overnight_split_shift
+      minor_longest_continuous_work_seconds
     ].freeze
 
     module_function
@@ -103,7 +104,12 @@ module Timekeeping
         projected["overnight_split_shift"] = scoped_summary["overnight_split_shift"]
       end
 
-      scoped = has_inaccessible_day_context || has_inaccessible_split_context
+      # The minors outcome stays the full-context one; only the span length is
+      # cut back to the reviewer's shifts so out-of-group time is never shown.
+      minor_span_hidden = full_summary["minor_longest_continuous_work_seconds"] != scoped_summary["minor_longest_continuous_work_seconds"]
+      projected["minor_longest_continuous_work_seconds"] = scoped_summary["minor_longest_continuous_work_seconds"] if minor_span_hidden
+
+      scoped = has_inaccessible_day_context || has_inaccessible_split_context || minor_span_hidden
       projected["visibility_scope"] = scoped ? SCOPE_REVIEW_GROUPS : SCOPE_COMPLETE
       projected["includes_out_of_scope_shifts"] = scoped
       projected

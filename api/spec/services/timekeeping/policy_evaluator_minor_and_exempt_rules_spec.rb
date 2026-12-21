@@ -23,13 +23,17 @@ RSpec.describe Timekeeping::PolicyEvaluator do
     )
   end
 
-  def shift(id, from, to, breaks: [], corrected: false, unpaid_break_seconds: 0, meal_intervals: [])
+  def active_break(started_at)
+    TimekeepingBreak.new(break_type: "unpaid_meal", status: "active", started_at: started_at, paid: false)
+  end
+
+  def shift(id, from, to, breaks: [], corrected: false, paid_break_seconds: 0, unpaid_break_seconds: 0, meal_intervals: [])
     in_date = PayrollBusinessClock.date_for(from)
     Timekeeping::ShiftReview::EffectiveShiftProxy.new(
       id: id, company_id: 1, clock_subject_id: 1, status: to ? "completed" : "working", entry_source: "phone",
       clocked_in_at: from, clocked_out_at: to, clock_in_work_date: in_date,
       clock_out_work_date: to && PayrollBusinessClock.date_for(to), workweek_started_on: in_date - in_date.wday,
-      timezone: "Pacific/Guam", worked_seconds: nil, paid_break_seconds: 0, unpaid_break_seconds: unpaid_break_seconds,
+      timezone: "Pacific/Guam", worked_seconds: nil, paid_break_seconds: paid_break_seconds, unpaid_break_seconds: unpaid_break_seconds,
       breaks: breaks, shift_exceptions: [], corrected: corrected, corrected_unpaid_meal_intervals: meal_intervals
     )
   end
@@ -146,6 +150,52 @@ RSpec.describe Timekeeping::PolicyEvaluator do
       )
       early_meal = shift(1, at(8), at(16, 30), breaks: [ original ], corrected: true, unpaid_break_seconds: 1800, meal_intervals: [ moved ])
       expect(summary(early_meal, date_of_birth: minor_dob)).to include("minor_break_missing" => true)
+    end
+  end
+
+  describe "minors rule: what counts as rest" do
+    it "never resets the clock for an on-duty meal or a meal the worker worked through" do
+      on_duty = brk(at(12), 1800, type: "on_duty_meal")
+      expect(summary(shift(1, at(8), at(16, 30), breaks: [ on_duty ]), date_of_birth: minor_dob))
+        .to include("minor_break_missing" => true)
+
+      worked_through = brk(at(12), 1800)
+      worked_through.assign_attributes(paid: true, fully_relieved: false, qualifying_unpaid_meal: false)
+      expect(summary(shift(1, at(8), at(16, 30), breaks: [ worked_through ]), date_of_birth: minor_dob))
+        .to include("minor_break_missing" => true)
+    end
+
+    it "drops recorded breaks a correction removed or turned into paid work, and keeps paid rest the correction kept" do
+      lunch = brk(at(12), 1800, id: 71)
+      no_breaks = shift(1, at(8), at(16, 30), breaks: [ lunch ], corrected: true)
+      expect(summary(no_breaks, date_of_birth: minor_dob)).to include("minor_break_missing" => true)
+
+      marked_paid = shift(1, at(8), at(16, 30), breaks: [ lunch ], corrected: true, paid_break_seconds: 1800)
+      expect(summary(marked_paid, date_of_birth: minor_dob)).to include("minor_break_missing" => true)
+
+      kept_lunch = shift(1, at(8), at(16, 30), breaks: [ lunch ], corrected: true, unpaid_break_seconds: 1800)
+      expect(summary(kept_lunch, date_of_birth: minor_dob)).to include("minor_break_missing" => false)
+
+      rest = brk(at(12), 1800, type: "paid_rest", id: 72)
+      kept_rest = shift(1, at(8), at(16, 30), breaks: [ rest ], corrected: true, paid_break_seconds: 1800)
+      expect(summary(kept_rest, date_of_birth: minor_dob)).to include("minor_break_missing" => false)
+    end
+
+    it "flags an open shift past 4 hours and not one on a break that started before 4 hours" do
+      expect(summary(shift(1, at(8), nil), now: at(12, 30), date_of_birth: minor_dob))
+        .to include("minor_break_missing" => true, "minor_longest_continuous_work_seconds" => 16_200)
+
+      on_break = shift(1, at(8), nil, breaks: [ active_break(at(11, 50)) ])
+      expect(summary(on_break, now: at(12, 10), date_of_birth: minor_dob))
+        .to include("minor_rule_applies" => true, "minor_break_missing" => false, "minor_longest_continuous_work_seconds" => 13_800)
+    end
+
+    it "keeps the minor rule and the meal flag on an overnight shift into an exempt minor's 18th birthday" do
+      dob = Date.new(2008, 12, 10)
+      overnight = shift(1, at(18, day: 9), at(1, day: 10))
+      result = summary(overnight, date_of_birth: dob, exempt: true)
+      expect(result).to include("minor_rule_applies" => true, "minor_break_missing" => true,
+        "meal_required" => true, "meal_rule_exempt" => false)
     end
   end
 

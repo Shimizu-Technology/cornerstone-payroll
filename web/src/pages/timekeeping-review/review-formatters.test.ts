@@ -172,7 +172,9 @@ describe('policyAttentionReasons', () => {
   it('flags a missed meal for nonexempt staff and stays quiet for confirmed exempt staff', () => {
     expect(policyAttentionReasons(shift({ meal_required: true })).map((r) => r.label)).toEqual(['Missed meal break']);
     expect(policyAttentionReasons(shift({ meal_required: false, meal_rule_exempt: true }))).toEqual([]);
-    expect(policyAttentionReasons(shift({ meal_required: true, meal_rule_exempt: true }))).toEqual([]);
+    // meal_required alone decides: a shift that is only partly exempt (into an 18th birthday) still shows it.
+    expect(policyAttentionReasons(shift({ meal_required: true, meal_rule_exempt: true })).map((r) => r.label))
+      .toEqual(['Missed meal break']);
     expect(policyAttentionReasons(shift({ meal_required: true, qualifying_unpaid_meal_taken: true }))).toEqual([]);
     expect(policyAttentionReasons(shift({ meal_required: true, meal_waiver_effective: true }))).toEqual([]);
     expect(policyAttentionReasons(shift({}))).toEqual([]);

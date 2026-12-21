@@ -28,10 +28,12 @@ const person = (id: number, name: string, inAt: string, outAt: string, over: Par
 const MINOR_DETAIL = 'Minor break needed (over 4 continuous hours without a 30-min break)';
 
 const shifts: Shift[] = [
-  person(201, 'Kai Student', '2026-12-05T09:00:00+10:00', '2026-12-05T13:00:01+10:00', {
+  person(201, 'Kai Student', '2026-12-05T09:00:00+10:00', '2026-12-05T13:15:00+10:00', {
     has_exceptions: true,
-    policy_summary: { minor_rule_applies: true, minor_break_required: true, minor_break_missing: true, meal_required: false },
-    compensable_time: { ...cleanWaitingShift.compensable_time, known_compensable_worked_seconds: 14401, original_worked_seconds: 14401 },
+    policy_summary: {
+      minor_rule_applies: true, minor_break_required: true, minor_break_missing: true, minor_longest_continuous_work_seconds: 15300, meal_required: false,
+    },
+    compensable_time: { ...cleanWaitingShift.compensable_time, known_compensable_worked_seconds: 15300, original_worked_seconds: 15300 },
   }),
   person(202, 'Ezra Manager', '2026-12-05T08:00:00+10:00', '2026-12-05T16:30:00+10:00', {
     current_review_status: 'approved', auto_approved: true,
@@ -71,6 +73,7 @@ for (const viewport of VIEWPORTS) {
       const minorRow = page.getByTestId('shift-row-201');
       await expect(minorRow.getByText('Minor break needed', { exact: true })).toBeVisible();
       await expect(minorRow.getByTestId('shift-row-policy-reasons')).toHaveText(MINOR_DETAIL);
+      await expect(minorRow.getByText('4.25 h').filter({ visible: true })).toHaveCount(1);
       await expect(minorRow.getByText('Missed meal break', { exact: true })).toHaveCount(0);
 
       const exemptRow = page.getByTestId('shift-row-202');
