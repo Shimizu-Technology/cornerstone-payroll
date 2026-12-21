@@ -370,8 +370,9 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
   end
 
   describe "POST workers/:employee_id/pin" do
-    it "assigns once, resets with a new PIN, ends sessions, moves configured_at and audits the credential id only" do
-      travel_to(Time.zone.parse("2026-12-08 09:00:00"))
+    # The whole example, setup included, runs at 2026-12-08 09:00 UTC.
+    it "assigns once, resets with a new PIN, ends sessions, moves configured_at and audits the credential id only",
+      frozen_at: Time.utc(2026, 12, 8, 9) do
       pin = assign_pin!(employee_a)
       credential = credential_for(employee_a)
       expect(credential).to have_attributes(status: "active", pin_lookup_key_version: 1)
@@ -405,8 +406,6 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
         { "credential_id" => credential.id, "activated" => false, "closed_sessions_count" => 1 }
       ])
       expect(rows.map(&:metadata).to_json).not_to include(pin, new_pin)
-    ensure
-      travel_back
     end
 
     it "refuses the 101st credential but always resets an active worker at 100" do

@@ -296,105 +296,103 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
-    it "returns the exempt W-4 renewal list with edition deadlines and evaluates lapse/replacement statuses through as_of" do
-      travel_to(Time.utc(2027, 2, 20, 2)) do
-        renewed_emp = create(:employee, company: company, first_name: "Avery", last_name: "Renewed", hire_date: Date.new(2026, 1, 5))
-        lapsed_emp = create(:employee, company: company, first_name: "Blake", last_name: "Lapsed", hire_date: Date.new(2026, 1, 5))
+    it "returns the exempt W-4 renewal list with edition deadlines and evaluates lapse/replacement statuses through as_of", frozen_at: Time.utc(2027, 2, 20, 2) do
+      renewed_emp = create(:employee, company: company, first_name: "Avery", last_name: "Renewed", hire_date: Date.new(2026, 1, 5))
+      lapsed_emp = create(:employee, company: company, first_name: "Blake", last_name: "Lapsed", hire_date: Date.new(2026, 1, 5))
 
-        [ employee, renewed_emp, lapsed_emp ].each do |emp|
-          emp.employee_w4_elections.create!(
-            company: company,
-            effective_on: Date.new(2026, 1, 15),
-            filing_status: "single",
-            w4_form_version: 2026,
-            w4_signed_on: Date.new(2026, 1, 10),
-            received_on: Date.new(2026, 1, 10),
-            receipt_method: "paper",
-            withholding_exempt: true,
-            exempt_tax_year: 2026,
-            w4_source_reference: "Client office: Binder 1",
-            source: "paper",
-            reason: "2026 exempt W-4",
-            created_by: admin
-          )
-        end
-
-        renewed_emp.employee_w4_elections.create!(
+      [ employee, renewed_emp, lapsed_emp ].each do |emp|
+        emp.employee_w4_elections.create!(
           company: company,
-          effective_on: Date.new(2027, 1, 15),
-          filing_status: "married",
-          w4_form_version: 2026,
-          w4_signed_on: Date.new(2027, 1, 12),
-          received_on: Date.new(2027, 1, 12),
-          receipt_method: "paper",
-          withholding_exempt: false,
-          w4_source_reference: "Client office: Binder 2",
-          source: "paper",
-          reason: "2027 non-exempt replacement",
-          created_by: admin
-        )
-        lapsed_emp.employee_w4_elections.create!(
-          company: company,
-          effective_on: Date.new(2027, 2, 17),
+          effective_on: Date.new(2026, 1, 15),
           filing_status: "single",
           w4_form_version: 2026,
-          receipt_method: "system",
-          source: "system_exempt_lapse",
-          reason: "Automatic exempt lapse"
-        )
-        # Later replacement effective Mar 1: lapsed on Feb 20, renewed on Mar 5
-        lapsed_emp.employee_w4_elections.create!(
-          company: company,
-          effective_on: Date.new(2027, 3, 1),
-          filing_status: "married",
-          w4_form_version: 2026,
-          w4_signed_on: Date.new(2027, 2, 19),
-          received_on: Date.new(2027, 2, 19),
+          w4_signed_on: Date.new(2026, 1, 10),
+          received_on: Date.new(2026, 1, 10),
           receipt_method: "paper",
-          withholding_exempt: false,
-          w4_source_reference: "Client office: Binder 3",
+          withholding_exempt: true,
+          exempt_tax_year: 2026,
+          w4_source_reference: "Client office: Binder 1",
           source: "paper",
-          reason: "Post-lapse replacement",
+          reason: "2026 exempt W-4",
           created_by: admin
         )
-
-        # On Feb 16 (before lapse effective date): lapsed_emp is still renewal_required
-        get "/api/v1/admin/w4_exempt_renewals", params: { as_of: "2027-02-16" }, headers: auth_headers(accountant)
-        expect(response).to have_http_status(:ok), response.body
-        feb16_by_emp = response.parsed_body.dig("data", "employees").index_by { |row| row["employee_id"] }
-        expect(feb16_by_emp.fetch(employee.id)["renewal_status"]).to eq("renewal_required")
-        expect(feb16_by_emp.fetch(lapsed_emp.id)["renewal_status"]).to eq("renewal_required")
-        expect(feb16_by_emp.fetch(renewed_emp.id)["renewal_status"]).to eq("renewed")
-
-        # On Feb 20 (between Feb 17 lapse and Mar 1 replacement): lapsed_emp is lapsed with upcoming replacement
-        get "/api/v1/admin/w4_exempt_renewals", headers: auth_headers(accountant)
-        expect(response).to have_http_status(:ok), response.body
-        body = response.parsed_body.fetch("data")
-
-        expect(body["counts"]).to include("total" => 3, "overdue" => 1, "renewal_required" => 0, "lapsed" => 1, "renewed" => 1)
-        by_emp = body["employees"].index_by { |row| row["employee_id"] }
-        expect(by_emp.fetch(employee.id)).to include(
-          "exempt_tax_year" => 2026,
-          "renewal_due_on" => "2027-02-16",
-          "lapse_effective_on" => "2027-02-17",
-          "renewal_status" => "overdue"
-        )
-        expect(by_emp.fetch(lapsed_emp.id)).to include(
-          "renewal_status" => "lapsed",
-          "upcoming_replacement_effective_on" => "2027-03-01"
-        )
-        expect(by_emp.fetch(renewed_emp.id)["renewal_status"]).to eq("renewed")
-
-        # On Mar 5 (on/after Mar 1 replacement): lapsed_emp now counts as renewed
-        get "/api/v1/admin/w4_exempt_renewals", params: { as_of: "2027-03-05" }, headers: auth_headers(accountant)
-        expect(response).to have_http_status(:ok), response.body
-        mar5_by_emp = response.parsed_body.dig("data", "employees").index_by { |row| row["employee_id"] }
-        expect(mar5_by_emp.fetch(lapsed_emp.id)).to include(
-          "renewal_status" => "renewed",
-          "replacement_effective_on" => "2027-03-01",
-          "upcoming_replacement_effective_on" => nil
-        )
       end
+
+      renewed_emp.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2027, 1, 15),
+        filing_status: "married",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2027, 1, 12),
+        received_on: Date.new(2027, 1, 12),
+        receipt_method: "paper",
+        withholding_exempt: false,
+        w4_source_reference: "Client office: Binder 2",
+        source: "paper",
+        reason: "2027 non-exempt replacement",
+        created_by: admin
+      )
+      lapsed_emp.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2027, 2, 17),
+        filing_status: "single",
+        w4_form_version: 2026,
+        receipt_method: "system",
+        source: "system_exempt_lapse",
+        reason: "Automatic exempt lapse"
+      )
+      # Later replacement effective Mar 1: lapsed on Feb 20, renewed on Mar 5
+      lapsed_emp.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2027, 3, 1),
+        filing_status: "married",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2027, 2, 19),
+        received_on: Date.new(2027, 2, 19),
+        receipt_method: "paper",
+        withholding_exempt: false,
+        w4_source_reference: "Client office: Binder 3",
+        source: "paper",
+        reason: "Post-lapse replacement",
+        created_by: admin
+      )
+
+      # On Feb 16 (before lapse effective date): lapsed_emp is still renewal_required
+      get "/api/v1/admin/w4_exempt_renewals", params: { as_of: "2027-02-16" }, headers: auth_headers(accountant)
+      expect(response).to have_http_status(:ok), response.body
+      feb16_by_emp = response.parsed_body.dig("data", "employees").index_by { |row| row["employee_id"] }
+      expect(feb16_by_emp.fetch(employee.id)["renewal_status"]).to eq("renewal_required")
+      expect(feb16_by_emp.fetch(lapsed_emp.id)["renewal_status"]).to eq("renewal_required")
+      expect(feb16_by_emp.fetch(renewed_emp.id)["renewal_status"]).to eq("renewed")
+
+      # On Feb 20 (between Feb 17 lapse and Mar 1 replacement): lapsed_emp is lapsed with upcoming replacement
+      get "/api/v1/admin/w4_exempt_renewals", headers: auth_headers(accountant)
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body.fetch("data")
+
+      expect(body["counts"]).to include("total" => 3, "overdue" => 1, "renewal_required" => 0, "lapsed" => 1, "renewed" => 1)
+      by_emp = body["employees"].index_by { |row| row["employee_id"] }
+      expect(by_emp.fetch(employee.id)).to include(
+        "exempt_tax_year" => 2026,
+        "renewal_due_on" => "2027-02-16",
+        "lapse_effective_on" => "2027-02-17",
+        "renewal_status" => "overdue"
+      )
+      expect(by_emp.fetch(lapsed_emp.id)).to include(
+        "renewal_status" => "lapsed",
+        "upcoming_replacement_effective_on" => "2027-03-01"
+      )
+      expect(by_emp.fetch(renewed_emp.id)["renewal_status"]).to eq("renewed")
+
+      # On Mar 5 (on/after Mar 1 replacement): lapsed_emp now counts as renewed
+      get "/api/v1/admin/w4_exempt_renewals", params: { as_of: "2027-03-05" }, headers: auth_headers(accountant)
+      expect(response).to have_http_status(:ok), response.body
+      mar5_by_emp = response.parsed_body.dig("data", "employees").index_by { |row| row["employee_id"] }
+      expect(mar5_by_emp.fetch(lapsed_emp.id)).to include(
+        "renewal_status" => "renewed",
+        "replacement_effective_on" => "2027-03-01",
+        "upcoming_replacement_effective_on" => nil
+      )
     end
 
     it "lets a client manager replace an exempt employee's W-4 with Married (non-exempt) without inheriting exempt" do
@@ -540,7 +538,7 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
-    it "keeps an exempt election in force across February 16 when staff record a timely paper renewal" do
+    it "keeps an exempt election in force across February 16 when staff record a timely paper renewal", frozen_at: Time.utc(2027, 2, 16, 2) do
       deadline = Date.new(2027, 2, 16)
       prior = employee.employee_w4_elections.create!(
         company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),
@@ -551,18 +549,16 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       create(:pay_period, :committed, company: company, start_date: deadline - 17, end_date: deadline - 4, pay_date: deadline)
       next_period = create(:pay_period, company: company, start_date: deadline - 3, end_date: deadline + 10, pay_date: deadline + 15)
 
-      travel_to(Time.utc(2027, 2, 16, 2)) do
-        post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry",
-          params: {
-            w4_paper_entry: {
-              received_on: deadline.iso8601, w4_signed_on: deadline.iso8601, w4_form_version: 2027,
-              withholding_exempt: true, exempt_tax_year: 2027, w4_effective_on: deadline.next_day.iso8601,
-              w4_original_holder: "client_office", w4_original_location: "HR folder", w4_change_reason: "Synthetic renewal"
-            }
-          }, headers: auth_headers(admin)
+      post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry",
+        params: {
+          w4_paper_entry: {
+            received_on: deadline.iso8601, w4_signed_on: deadline.iso8601, w4_form_version: 2027,
+            withholding_exempt: true, exempt_tax_year: 2027, w4_effective_on: deadline.next_day.iso8601,
+            w4_original_holder: "client_office", w4_original_location: "HR folder", w4_change_reason: "Synthetic renewal"
+          }
+        }, headers: auth_headers(admin)
 
-        expect(response).to have_http_status(:created), response.body
-      end
+      expect(response).to have_http_status(:created), response.body
 
       renewal = employee.employee_w4_elections.find(response.parsed_body.dig("data", "id"))
       expect(renewal).to have_attributes(received_on: deadline, exempt_tax_year: 2027, effective_on: deadline.next_day)
@@ -571,7 +567,8 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       expect(employee.w4_election_on(next_period.pay_date)).to eq(renewal)
     end
 
-    it "lapses an unrenewed 2026 exempt claim at Guam midnight after February 16, not at UTC midnight" do
+    it "lapses an unrenewed 2026 exempt claim at Guam midnight after February 16, not at UTC midnight",
+      frozen_at: Time.utc(2027, 2, 16, 2) do
       employee.employee_w4_elections.create!(
         company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),
         effective_on: Date.new(2026, 2, 1), w4_signed_on: Date.new(2026, 2, 1), w4_form_version: 2026,
@@ -749,7 +746,8 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
-    it "rejects an exempt claim after its edition deadline and editions before their available_on date in both timing preview and save" do
+    it "rejects an exempt claim after its edition deadline and editions before their available_on date in both timing preview and save",
+      frozen_at: Time.utc(2026, 6, 15, 2) do
       travel_to(Time.utc(2027, 2, 20, 2)) do
         # Timing preview rejects 2026 exempt after Feb 16, 2027
         get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
@@ -981,79 +979,77 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
-    it "includes a December-received 2026 exemption effective Jan 4 on the Jan 12 renewal list and serves a minimal tenant-scoped client list" do
-      travel_to(Time.utc(2027, 1, 12, 2)) do
-        # Non-exempt on Dec 31, 2026, then a Dec-received 2026 exempt W-4 first governing Jan 4, 2027
-        employee.employee_w4_elections.create!(
-          company: company,
-          effective_on: Date.new(2026, 1, 10),
-          filing_status: "married",
-          w4_form_version: 2026,
-          w4_signed_on: Date.new(2026, 1, 5),
-          source: "staff",
-          reason: "Initial non-exempt",
-          created_by: admin
-        )
-        employee.employee_w4_elections.create!(
-          company: company,
-          effective_on: Date.new(2027, 1, 4),
-          filing_status: "single",
-          w4_form_version: 2026,
-          w4_signed_on: Date.new(2026, 12, 28),
-          received_on: Date.new(2026, 12, 29),
-          receipt_method: "paper",
-          withholding_exempt: true,
-          exempt_tax_year: 2026,
-          w4_source_reference: "Client office: Year-end folder",
-          source: "paper",
-          reason: "Late December 2026 exempt form effective first January payroll",
-          created_by: admin
-        )
+    it "includes a December-received 2026 exemption effective Jan 4 on the Jan 12 renewal list and serves a minimal tenant-scoped client list", frozen_at: Time.utc(2027, 1, 12, 2) do
+      # Non-exempt on Dec 31, 2026, then a Dec-received 2026 exempt W-4 first governing Jan 4, 2027
+      employee.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2026, 1, 10),
+        filing_status: "married",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 1, 5),
+        source: "staff",
+        reason: "Initial non-exempt",
+        created_by: admin
+      )
+      employee.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2027, 1, 4),
+        filing_status: "single",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 12, 28),
+        received_on: Date.new(2026, 12, 29),
+        receipt_method: "paper",
+        withholding_exempt: true,
+        exempt_tax_year: 2026,
+        w4_source_reference: "Client office: Year-end folder",
+        source: "paper",
+        reason: "Late December 2026 exempt form effective first January payroll",
+        created_by: admin
+      )
 
-        # Other company's exempt employee must never leak into client list
-        other_company = create(:company, organization: organization, name: "Other Synthetic Co")
-        other_emp = create(:employee, company: other_company, first_name: "Other", last_name: "Tenant", hire_date: Date.new(2026, 1, 5))
-        other_emp.employee_w4_elections.create!(
-          company: other_company,
-          effective_on: Date.new(2026, 2, 1),
-          filing_status: "single",
-          w4_form_version: 2026,
-          w4_signed_on: Date.new(2026, 2, 1),
-          received_on: Date.new(2026, 2, 1),
-          receipt_method: "paper",
-          withholding_exempt: true,
-          exempt_tax_year: 2026,
-          source: "paper",
-          reason: "Other tenant exempt",
-          created_by: admin
-        )
+      # Other company's exempt employee must never leak into client list
+      other_company = create(:company, organization: organization, name: "Other Synthetic Co")
+      other_emp = create(:employee, company: other_company, first_name: "Other", last_name: "Tenant", hire_date: Date.new(2026, 1, 5))
+      other_emp.employee_w4_elections.create!(
+        company: other_company,
+        effective_on: Date.new(2026, 2, 1),
+        filing_status: "single",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 2, 1),
+        received_on: Date.new(2026, 2, 1),
+        receipt_method: "paper",
+        withholding_exempt: true,
+        exempt_tax_year: 2026,
+        source: "paper",
+        reason: "Other tenant exempt",
+        created_by: admin
+      )
 
-        # Staff list includes the Dec-received Jan-4-effective employee
-        get "/api/v1/admin/w4_exempt_renewals", headers: auth_headers(admin)
-        expect(response).to have_http_status(:ok)
-        staff_rows = response.parsed_body.dig("data", "employees")
-        expect(staff_rows.map { |r| r["employee_id"] }).to eq([ employee.id ])
-        expect(staff_rows.first["renewal_status"]).to eq("renewal_required")
-        expect(staff_rows.first["renewal_due_on"]).to eq("2027-02-16")
+      # Staff list includes the Dec-received Jan-4-effective employee
+      get "/api/v1/admin/w4_exempt_renewals", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok)
+      staff_rows = response.parsed_body.dig("data", "employees")
+      expect(staff_rows.map { |r| r["employee_id"] }).to eq([ employee.id ])
+      expect(staff_rows.first["renewal_status"]).to eq("renewal_required")
+      expect(staff_rows.first["renewal_due_on"]).to eq("2027-02-16")
 
-        # Client manager list is tenant-scoped and returns ONLY minimal fields (name + deadline + status, no tax details)
-        get "/api/v1/client/w4_exempt_renewals", headers: auth_headers(client_manager)
-        expect(response).to have_http_status(:ok)
-        expect(response.headers["Cache-Control"]).to include("no-store")
-        client_rows = response.parsed_body.dig("data", "employees")
-        expect(client_rows.size).to eq(1)
-        expect(client_rows.first.keys.sort).to eq(%w[employee_id employee_name renewal_due_on renewal_status])
-        expect(client_rows.first).to eq(
-          "employee_id" => employee.id,
-          "employee_name" => employee.full_name,
-          "renewal_due_on" => "2027-02-16",
-          "renewal_status" => "renewal_required"
-        )
+      # Client manager list is tenant-scoped and returns ONLY minimal fields (name + deadline + status, no tax details)
+      get "/api/v1/client/w4_exempt_renewals", headers: auth_headers(client_manager)
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      client_rows = response.parsed_body.dig("data", "employees")
+      expect(client_rows.size).to eq(1)
+      expect(client_rows.first.keys.sort).to eq(%w[employee_id employee_name renewal_due_on renewal_status])
+      expect(client_rows.first).to eq(
+        "employee_id" => employee.id,
+        "employee_name" => employee.full_name,
+        "renewal_due_on" => "2027-02-16",
+        "renewal_status" => "renewal_required"
+      )
 
-        # Staff cannot enter the client namespace
-        get "/api/v1/client/w4_exempt_renewals", headers: auth_headers(admin)
-        expect(response).to have_http_status(:forbidden)
-      end
+      # Staff cannot enter the client namespace
+      get "/api/v1/client/w4_exempt_renewals", headers: auth_headers(admin)
+      expect(response).to have_http_status(:forbidden)
     end
 
     it "constrains paper corrections to the original election's governing interval and derives receipt/signature dates server-side" do
@@ -1604,58 +1600,56 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
-    it "rejects a post-deadline payroll as an exempt target, allows a draft paid on the deadline, and annotates next-created exempt targets" do
-      travel_to(Time.utc(2027, 2, 16, 2)) do
-        # Case 1: Only draft pays Feb 19 (after Feb 16 deadline) -> both preview and save reject
-        feb19 = create(:pay_period, company: company, status: "draft",
-          start_date: Date.new(2027, 2, 1), end_date: Date.new(2027, 2, 14), pay_date: Date.new(2027, 2, 19))
+    it "rejects a post-deadline payroll as an exempt target, allows a draft paid on the deadline, and annotates next-created exempt targets", frozen_at: Time.utc(2027, 2, 16, 2) do
+      # Case 1: Only draft pays Feb 19 (after Feb 16 deadline) -> both preview and save reject
+      feb19 = create(:pay_period, company: company, status: "draft",
+        start_date: Date.new(2027, 2, 1), end_date: Date.new(2027, 2, 14), pay_date: Date.new(2027, 2, 19))
 
-        get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
-          params: { received_on: "2027-02-16", signed_on: "2027-02-16", form_year: 2026, withholding_exempt: true, exempt_tax_year: 2026 },
-          headers: auth_headers(admin)
-        expect(response).to have_http_status(:unprocessable_entity)
-        expect(response.parsed_body.dig("details", "w4_effective_on").first).to include("2027-02-16")
+      get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
+        params: { received_on: "2027-02-16", signed_on: "2027-02-16", form_year: 2026, withholding_exempt: true, exempt_tax_year: 2026 },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "w4_effective_on").first).to include("2027-02-16")
 
-        post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry",
-          params: {
-            w4_paper_entry: {
-              received_on: "2027-02-16",
-              w4_signed_on: "2027-02-16",
-              w4_form_version: 2026,
-              withholding_exempt: true,
-              exempt_tax_year: 2026,
-              w4_original_holder: "client_office",
-              w4_original_location: "HR binder Feb",
-              w4_effective_on: "2027-02-16",
-              w4_change_reason: "Late 2026 exempt W-4"
-            }
-          },
-          headers: auth_headers(admin)
-        expect(response).to have_http_status(:unprocessable_entity)
-        expect(response.parsed_body.dig("details", "w4_effective_on").first).to include("2027-02-16")
+      post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry",
+        params: {
+          w4_paper_entry: {
+            received_on: "2027-02-16",
+            w4_signed_on: "2027-02-16",
+            w4_form_version: 2026,
+            withholding_exempt: true,
+            exempt_tax_year: 2026,
+            w4_original_holder: "client_office",
+            w4_original_location: "HR binder Feb",
+            w4_effective_on: "2027-02-16",
+            w4_change_reason: "Late 2026 exempt W-4"
+          }
+        },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "w4_effective_on").first).to include("2027-02-16")
 
-        # Case 2: Draft paid ON the deadline (Feb 16) stays eligible while Feb 19 stays excluded
-        create(:pay_period, company: company, status: "draft",
-          start_date: Date.new(2027, 2, 1), end_date: Date.new(2027, 2, 14), pay_date: Date.new(2027, 2, 16))
+      # Case 2: Draft paid ON the deadline (Feb 16) stays eligible while Feb 19 stays excluded
+      create(:pay_period, company: company, status: "draft",
+        start_date: Date.new(2027, 2, 1), end_date: Date.new(2027, 2, 14), pay_date: Date.new(2027, 2, 16))
 
-        get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
-          params: { received_on: "2027-02-16", signed_on: "2027-02-16", form_year: 2026, withholding_exempt: true, exempt_tax_year: 2026 },
-          headers: auth_headers(admin)
-        expect(response).to have_http_status(:ok), response.body
-        targets = response.parsed_body.dig("data", "targets")
-        expect(targets.map { |t| t["pay_date"] }).to eq([ "2027-02-16" ])
+      get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
+        params: { received_on: "2027-02-16", signed_on: "2027-02-16", form_year: 2026, withholding_exempt: true, exempt_tax_year: 2026 },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      targets = response.parsed_body.dig("data", "targets")
+      expect(targets.map { |t| t["pay_date"] }).to eq([ "2027-02-16" ])
 
-        # Case 3: No drafts exist -> next-created target includes must_pay_on_or_before deadline
-        company.pay_periods.where(id: [ feb19.id ]).delete_all
-        company.pay_periods.where(pay_date: Date.new(2027, 2, 16)).delete_all
+      # Case 3: No drafts exist -> next-created target includes must_pay_on_or_before deadline
+      company.pay_periods.where(id: [ feb19.id ]).delete_all
+      company.pay_periods.where(pay_date: Date.new(2027, 2, 16)).delete_all
 
-        get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
-          params: { received_on: "2027-02-16", signed_on: "2027-02-16", form_year: 2026, withholding_exempt: true, exempt_tax_year: 2026 },
-          headers: auth_headers(admin)
-        expect(response).to have_http_status(:ok), response.body
-        next_target = response.parsed_body.dig("data", "targets").first
-        expect(next_target).to include("pay_date" => nil, "effective_on" => "2027-02-16", "must_pay_on_or_before" => "2027-02-16")
-      end
+      get "/api/v1/admin/employees/#{employee.id}/w4_paper_entry/timing",
+        params: { received_on: "2027-02-16", signed_on: "2027-02-16", form_year: 2026, withholding_exempt: true, exempt_tax_year: 2026 },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      next_target = response.parsed_body.dig("data", "targets").first
+      expect(next_target).to include("pay_date" => nil, "effective_on" => "2027-02-16", "must_pay_on_or_before" => "2027-02-16")
     end
 
     it "rejects w4_corrects_election_id on new-hire create, receipt-only updates when digital W-4 is on, and non-blank exempt_tax_year during incomplete intake" do
@@ -1948,43 +1942,41 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
     end
 
-    it "does not treat default_withholding as a post-deadline exempt replacement in the renewal list" do
-      travel_to(Time.utc(2027, 2, 20, 2)) do
-        emp = create(:employee, company: company, first_name: "Jamie", last_name: "DefaultPost", hire_date: Date.new(2026, 1, 5))
-        emp.employee_w4_elections.create!(
-          company: company,
-          effective_on: Date.new(2026, 2, 1),
-          filing_status: "single",
-          w4_form_version: 2026,
-          w4_signed_on: Date.new(2026, 1, 20),
-          received_on: Date.new(2026, 1, 22),
-          receipt_method: "paper",
-          withholding_exempt: true,
-          exempt_tax_year: 2026,
-          w4_source_reference: "Client office: Binder Z",
-          source: "paper",
-          reason: "2026 exempt claim",
-          created_by: admin
-        )
-        emp.employee_w4_elections.create!(
-          company: company,
-          effective_on: Date.new(2027, 2, 17),
-          filing_status: "single",
-          w4_form_version: 2026,
-          source: "default_withholding",
-          reason: "Approved default withholding",
-          created_by: admin
-        )
+    it "does not treat default_withholding as a post-deadline exempt replacement in the renewal list", frozen_at: Time.utc(2027, 2, 20, 2) do
+      emp = create(:employee, company: company, first_name: "Jamie", last_name: "DefaultPost", hire_date: Date.new(2026, 1, 5))
+      emp.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2026, 2, 1),
+        filing_status: "single",
+        w4_form_version: 2026,
+        w4_signed_on: Date.new(2026, 1, 20),
+        received_on: Date.new(2026, 1, 22),
+        receipt_method: "paper",
+        withholding_exempt: true,
+        exempt_tax_year: 2026,
+        w4_source_reference: "Client office: Binder Z",
+        source: "paper",
+        reason: "2026 exempt claim",
+        created_by: admin
+      )
+      emp.employee_w4_elections.create!(
+        company: company,
+        effective_on: Date.new(2027, 2, 17),
+        filing_status: "single",
+        w4_form_version: 2026,
+        source: "default_withholding",
+        reason: "Approved default withholding",
+        created_by: admin
+      )
 
-        get "/api/v1/admin/w4_exempt_renewals", params: { tax_year: 2026 }, headers: auth_headers(admin)
-        expect(response).to have_http_status(:ok), response.body
-        row = response.parsed_body.dig("data", "employees").find { |r| r["employee_id"] == emp.id }
-        expect(row).to include(
-          "renewal_status" => "lapsed",
-          "replacement_election_id" => nil,
-          "replacement_effective_on" => nil
-        )
-      end
+      get "/api/v1/admin/w4_exempt_renewals", params: { tax_year: 2026 }, headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      row = response.parsed_body.dig("data", "employees").find { |r| r["employee_id"] == emp.id }
+      expect(row).to include(
+        "renewal_status" => "lapsed",
+        "replacement_election_id" => nil,
+        "replacement_effective_on" => nil
+      )
     end
   end
 end

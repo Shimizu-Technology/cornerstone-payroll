@@ -365,7 +365,8 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
       period
     end
 
-    it "keeps last December's unpaid taxes and proof-less paid checks available to Record payment" do
+    it "keeps last December's unpaid taxes and proof-less paid checks available to Record payment",
+      frozen_at: Time.find_zone("Pacific/Guam").local(2027, 1, 12, 9) do
       unpaid_period = committed_payroll(Date.new(2026, 12, 1))
       paid_period = committed_payroll(Date.new(2026, 11, 1))
       entries = paid_period.payroll_liability_postings.first.entries.where(authority: PayrollLiabilityPostingService::GUAM_DRT)
@@ -377,40 +378,38 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
       ModuleSwitch.turn_on!(company, RemittanceSettlement::SWITCH_KEY, actor: staff, expected_id: nil,
         checks: { "payer" => "Synthetic payer approved" })
 
-      travel_to Time.find_zone("Pacific/Guam").local(2027, 1, 12, 9) do
-        get "/api/v1/admin/payroll_liability_center", headers: headers
-        center = response.parsed_body.fetch("payroll_liability_center")
-        obligations = center.fetch("obligations")
-        unpaid = obligations.select { |row| row["pay_period_id"] == unpaid_period.id }
-        expect(unpaid.map { |row| row["status"] }).to all(eq("unpaid"))
-        expect(unpaid.size).to eq(2)
-        paid_drt = obligations.find { |row| row["pay_period_id"] == paid_period.id && row["authority"] == PayrollLiabilityPostingService::GUAM_DRT }
-        expect(paid_drt).to include("status" => "paid")
-        expect(paid_drt.fetch("payments")).to eq([ {
-          "id" => fit.id, "payable_to" => "Treasurer of Guam", "check_number" => "3400", "payment_method" => "check",
-          "payment_date" => "2026-11-20", "paid_at" => fit.reload.paid_at.as_json, "status" => "paid", "amount" => entries.sum(:amount).to_f
-        } ])
-        legacy = center.fetch("payments").find { |row| row["id"] == fit.id }
-        expect(legacy).to include("has_remittance_proof" => false, "voided" => false)
-        expect(legacy.fetch("paid_at")).to be_present
+      get "/api/v1/admin/payroll_liability_center", headers: headers
+      center = response.parsed_body.fetch("payroll_liability_center")
+      obligations = center.fetch("obligations")
+      unpaid = obligations.select { |row| row["pay_period_id"] == unpaid_period.id }
+      expect(unpaid.map { |row| row["status"] }).to all(eq("unpaid"))
+      expect(unpaid.size).to eq(2)
+      paid_drt = obligations.find { |row| row["pay_period_id"] == paid_period.id && row["authority"] == PayrollLiabilityPostingService::GUAM_DRT }
+      expect(paid_drt).to include("status" => "paid")
+      expect(paid_drt.fetch("payments")).to eq([ {
+        "id" => fit.id, "payable_to" => "Treasurer of Guam", "check_number" => "3400", "payment_method" => "check",
+        "payment_date" => "2026-11-20", "paid_at" => fit.reload.paid_at.as_json, "status" => "paid", "amount" => entries.sum(:amount).to_f
+      } ])
+      legacy = center.fetch("payments").find { |row| row["id"] == fit.id }
+      expect(legacy).to include("has_remittance_proof" => false, "voided" => false)
+      expect(legacy.fetch("paid_at")).to be_present
 
-        get "/api/v1/admin/remittance_recording", headers: headers
-        expect(response).to have_http_status(:ok), response.body
-        expect(response.parsed_body.fetch("periods").pluck("id")).to include(unpaid_period.id, paid_period.id)
+      get "/api/v1/admin/remittance_recording", headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("periods").pluck("id")).to include(unpaid_period.id, paid_period.id)
 
-        # A linked check that needs replacement reads the same on both tabs.
-        post "/api/v1/admin/check_register/events", headers:, params: { event: {
-          source_type: "non_employee_check", source_id: fit.id, event_type: "replacement_required", effective_on: "2026-12-01",
-          reason: "Lost in the mail", idempotency_key: SecureRandom.uuid
-        } }, as: :json
-        expect(response).to have_http_status(:created), response.body
-        get "/api/v1/admin/payroll_liability_center", headers: headers
-        linked = response.parsed_body.fetch("payroll_liability_center").fetch("obligations")
-          .find { |row| row["pay_period_id"] == paid_period.id && row["authority"] == PayrollLiabilityPostingService::GUAM_DRT }
-          .fetch("payments").sole
-        expect(linked).to include("id" => fit.id, "status" => "replacement_needed")
-        expect(list.fetch("non_employee_checks").find { |row| row["id"] == fit.id }).to include("list_status" => "replacement_needed")
-      end
+      # A linked check that needs replacement reads the same on both tabs.
+      post "/api/v1/admin/check_register/events", headers:, params: { event: {
+        source_type: "non_employee_check", source_id: fit.id, event_type: "replacement_required", effective_on: "2026-12-01",
+        reason: "Lost in the mail", idempotency_key: SecureRandom.uuid
+      } }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      get "/api/v1/admin/payroll_liability_center", headers: headers
+      linked = response.parsed_body.fetch("payroll_liability_center").fetch("obligations")
+        .find { |row| row["pay_period_id"] == paid_period.id && row["authority"] == PayrollLiabilityPostingService::GUAM_DRT }
+        .fetch("payments").sole
+      expect(linked).to include("id" => fit.id, "status" => "replacement_needed")
+      expect(list.fetch("non_employee_checks").find { |row| row["id"] == fit.id }).to include("list_status" => "replacement_needed")
     end
   end
 end
