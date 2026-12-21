@@ -55,6 +55,19 @@ class PayrollSourceFreshness
   class Error < StandardError; end
   class InvalidDisposition < Error; end
 
+  # A refused time confirmation (W-F 3.4): `status` is the HTTP answer.
+  class ConfirmationError < Error
+    attr_reader :code, :status
+
+    def initialize(code, message, status: :unprocessable_entity)
+      @code = code
+      @status = status
+      super(message)
+    end
+  end
+
+  CONFIRMATION_DECISIONS = %w[already_paid still_owed].freeze
+
   HOLD_RULE_ENV = "PAYROLL_SOURCE_HOLD_RULE"
   HOLD_RULE_MODES = %w[off shadow on].freeze
   # A person's statement after the fact that a committed run's native time was
@@ -708,7 +721,9 @@ class PayrollSourceFreshness
       end,
       "eligible_target_pay_periods" => eligible_target_pay_periods(current).map { |target| present_target(target) },
       "changes" => seal ? present_changes(uncovered_changes(seal, current)) : [],
-      "dispositions" => dispositions.map { |row| present_disposition(row) }
+      "dispositions" => dispositions.map { |row| present_disposition(row) },
+      "confirmation_workers" => (code == "payroll_source_unconfirmed" ? confirmation_workers(current) : []),
+      "confirmation" => (present_confirmation(seal) if seal&.stage == CONFIRMATION_STAGE)
     }.merge(awaiting_fields)
   end
 
@@ -781,6 +796,94 @@ class PayrollSourceFreshness
     raise InvalidDisposition, e.record.errors.full_messages.join(", ")
   end
 
+  # An Organization Admin's statement, for a committed run held with
+  # payroll_source_unconfirmed, of which workers' native time on its dates
+  # this payroll already paid and which is still owed (W-F 3.2-3.5). The
+  # baseline holds the "already paid" workers' evidence rows and the company
+  # workweek rows, so "still owed" rows read as added and the existing
+  # late-correction plan assigns them a payer. Append-only, no undo.
+  #
+  # Lock order (class header): Organization, Company, module switches,
+  # PayPeriod, acting User, clock subjects. Everything is recomputed under
+  # those locks before the insert.
+  def confirm_release!(actor:, expected_source_digest:, decisions:, reason:, idempotency_key:)
+    unless rule_on?
+      raise ConfirmationError.new("not_found", "Not found.", status: :not_found)
+    end
+    raise ConfirmationError.new("impersonated", "Exit Sign in as before confirming payroll time.", status: :forbidden) if Current.view_as_grant
+
+    key = idempotency_key.to_s
+    unless PayrollSourceSeal::IDEMPOTENCY_KEY_PATTERN.match?(key)
+      raise ConfirmationError.new("invalid_idempotency_key", "Reload the page and try again.")
+    end
+    text = reason.to_s.strip
+    unless text.length.between?(10, 1000)
+      raise ConfirmationError.new("invalid_reason", "Explain the decision in 10 to 1,000 characters.")
+    end
+    chosen = normalize_decisions!(decisions)
+    expected = expected_source_digest.to_s
+    fingerprint = digest([ "payroll_source_confirmation_v1", pay_period.id, expected, chosen.sort.to_a, text ])
+
+    seal = nil
+    replayed = false
+    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
+      pay_period.lock!
+      reset_memos!
+      validate_confirmation_actor!(actor)
+
+      existing = PayrollSourceSeal.find_by(company_id: pay_period.company_id, idempotency_key: key)
+      if existing
+        unless existing.pay_period_id == pay_period.id &&
+            ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint.to_s, fingerprint)
+          raise ConfirmationError.new("idempotency_key_reused",
+            "This request was already used for a different confirmation. Reload and review the hours again.", status: :conflict)
+        end
+        seal = existing
+        replayed = true
+        next
+      end
+
+      if release_confirmation_seal
+        raise ConfirmationError.new("payroll_time_already_confirmed",
+          "Time for this payroll was already confirmed. Reload to see the decision.", status: :conflict)
+      end
+      unless pay_period.committed?
+        raise ConfirmationError.new("confirmation_not_allowed", "Only a committed payroll's time can be confirmed.")
+      end
+      if commit_seal
+        raise ConfirmationError.new("confirmation_not_allowed",
+          "This payroll has a time record from commit. Use a late-correction plan for any change.")
+      end
+      case missing_seal_hold_code
+      when "payroll_source_missing_seal"
+        raise ConfirmationError.new("payroll_source_missing_seal", MISSING_SEAL_RELEASE_MESSAGE)
+      when nil
+        raise ConfirmationError.new("nothing_to_confirm", "This payroll has no time to confirm.")
+      end
+
+      current = evidence(lock: true, subjects: release_scope)
+      unless ActiveSupport::SecurityUtils.secure_compare(current.source_digest, expected)
+        raise StaleError.new("payroll_source_changed_again",
+          "Time changed while you were reviewing. Reload the hours and review them again.", state_details(nil, current))
+      end
+      listed = confirmation_worker_ids(current)
+      missing = listed - chosen.keys
+      unknown = chosen.keys - listed
+      if missing.any? || unknown.any?
+        raise ConfirmationError.new("decisions_mismatch",
+          "Choose already paid or still owed for each listed worker, and only for them.")
+      end
+
+      seal = record_confirmation!(actor: actor, current: current, chosen: chosen, reason: text, key: key,
+        fingerprint: fingerprint)
+    end
+    reset_memos!
+    [ seal, replayed ]
+  rescue ActiveRecord::RecordNotUnique
+    raise ConfirmationError.new("payroll_time_already_confirmed",
+      "Time for this payroll was already confirmed. Reload to see the decision.", status: :conflict)
+  end
+
   # Links the payroll that pays an approved plan, when it did not exist yet at
   # approval. Append-only: the latest link is the plan's paying payroll.
   def link_delivery!(actor:, disposition_id:, target_pay_period_id:)
@@ -826,6 +929,118 @@ class PayrollSourceFreshness
   end
 
   private
+
+  def normalize_decisions!(decisions)
+    rows = decisions.respond_to?(:to_unsafe_h) ? decisions.to_unsafe_h.values : decisions
+    rows = Array(rows).map { |row| row.respond_to?(:to_unsafe_h) ? row.to_unsafe_h : row }
+    chosen = {}
+    rows.each do |row|
+      row = row.to_h.stringify_keys if row.respond_to?(:to_h)
+      employee_id = Integer(row["employee_id"].to_s, 10, exception: false)
+      decision = row["decision"].to_s
+      unless employee_id && CONFIRMATION_DECISIONS.include?(decision) && !chosen.key?(employee_id)
+        raise ConfirmationError.new("invalid_decisions", "Choose already paid or still owed once for each worker.")
+      end
+      chosen[employee_id] = decision
+    end
+    raise ConfirmationError.new("invalid_decisions", "Choose already paid or still owed for each worker.") if chosen.empty?
+
+    chosen
+  end
+
+  # Workers whose native time is in the evidence the admin reviewed.
+  def confirmation_worker_ids(current)
+    current.entries.filter_map { |row| row["employee_id"] unless row["kind"] == "workweek" }.uniq.sort
+  end
+
+  def record_confirmation!(actor:, current:, chosen:, reason:, key:, fingerprint:)
+    baseline = current.entries.select do |row|
+      row["kind"] == "workweek" || row["employee_id"].nil? || chosen[row["employee_id"]] == "already_paid"
+    end
+    native = baseline.select { |row| row["kind"] == "daily_record" }
+    decisions = chosen.sort.map do |employee_id, decision|
+      { "employee_id" => employee_id, "decision" => decision,
+        "entry_keys" => current.entries.select { |row| row["employee_id"] == employee_id }.map { |row| row["key"] } }
+    end
+    now = Time.current
+    seal = PayrollSourceSeal.create!(
+      company_id: pay_period.company_id,
+      pay_period_id: pay_period.id,
+      stage: CONFIRMATION_STAGE,
+      payable_revision_digest: current.payable_revision_digest,
+      source_digest: source_digest_for(baseline, current.spanning_started_on, current.material_ended_on),
+      native_manifest_digest: (digest(native.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] }) if native.any?),
+      source_watermark_at: current.source_watermark_at,
+      spanning_started_on: current.spanning_started_on,
+      spanning_ended_on: current.spanning_ended_on,
+      material_ended_on: current.material_ended_on,
+      evidence: { "version" => EVIDENCE_VERSION, "scope" => "release", "entries" => baseline,
+        "worker_decisions" => decisions, "reviewed_source_digest" => current.source_digest },
+      sealed_by: actor,
+      sealed_at: now,
+      confirmation_reason: reason,
+      idempotency_key: key,
+      request_fingerprint: fingerprint
+    )
+    owed = chosen.count { |_, decision| decision == "still_owed" }
+    AuditLog.record!(user: actor, company_id: pay_period.company_id,
+      action: "payroll_source.release_confirmed", event_category: "payroll",
+      record_type: "PayrollSourceSeal", record_id: seal.id,
+      metadata: { pay_period_id: pay_period.id, seal_id: seal.id, reviewed_source_digest: current.source_digest,
+        baseline_source_digest: seal.source_digest, worker_count: chosen.size, already_paid_count: chosen.size - owed,
+        still_owed_count: owed, entry_count: current.entries.size, baseline_entry_count: baseline.size,
+        reason: reason })
+    seal
+  end
+
+  def validate_confirmation_actor!(actor)
+    fresh = User.lock("FOR SHARE").find_by(id: actor&.id)
+    unless fresh&.active? && fresh.payroll_access_allowed? && fresh.can_access_company?(pay_period.company_id) &&
+        StaffRolePolicy.allowed?(fresh, :confirm_payroll_time_source)
+      raise ConfirmationError.new("forbidden", "Organization Admin access is required to confirm payroll time.",
+        status: :forbidden)
+    end
+  end
+
+  # One row per worker with native time in the evidence the confirm screen
+  # shows: dates, clocked hours, review state, and the hours this payroll
+  # paid them.
+  def confirmation_workers(current)
+    ids = confirmation_worker_ids(current)
+    return [] if ids.empty?
+
+    shift_ids = current.entries.filter_map { |row| row["key"].delete_prefix("shift:").to_i if row["kind"] == "shift" }
+    shifts = TimekeepingShift.where(company_id: pay_period.company_id, id: shift_ids)
+      .joins(:clock_subject).pluck("timekeeping_clock_subjects.employee_id", :worked_seconds, :status)
+    paid = PayrollItem.where(pay_period_id: pay_period.id, employee_id: ids)
+      .pluck(:employee_id, :hours_worked, :overtime_hours, :holiday_hours, :pto_hours)
+      .group_by(&:first)
+    ids.map do |employee_id|
+      rows = current.entries.select { |row| row["employee_id"] == employee_id }
+      own = shifts.select { |row| row.first == employee_id }
+      {
+        "employee_id" => employee_id,
+        "employee_name" => employee_names[employee_id],
+        "work_dates" => rows.filter_map { |row| row["work_date"] }.uniq.sort,
+        "clocked_hours" => (own.sum { |row| row[1].to_i } / 3600r).round(2).to_d.to_s("F"),
+        "shift_statuses" => own.map(&:last).tally.sort.to_h,
+        "on_this_payroll" => paid.key?(employee_id),
+        "paid_hours" => paid.fetch(employee_id, []).sum(BigDecimal("0")) { |row| row[1..].sum(BigDecimal("0"), &:to_d) }.to_s("F"),
+        "entry_count" => rows.size
+      }
+    end
+  end
+
+  def present_confirmation(seal)
+    {
+      "confirmed_at" => seal.sealed_at.iso8601,
+      "confirmed_by_name" => seal.sealed_by&.name,
+      "reason" => seal.confirmation_reason,
+      "worker_decisions" => Array(seal.evidence["worker_decisions"]).map do |row|
+        row.slice("employee_id", "decision").merge("employee_name" => employee_names[row["employee_id"]])
+      end
+    }
+  end
 
   def reset_memos!
     %i[@applies @dispositions @chains @lineage_start_seal @current_review_package @employee_names].each do |name|

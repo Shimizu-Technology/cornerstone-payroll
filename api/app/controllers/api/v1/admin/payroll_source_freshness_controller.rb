@@ -5,15 +5,18 @@ module Api
     module Admin
       # Shows whether a pay run's native time still matches what was approved
       # or committed, records an approved late-correction plan, and links the
-      # payroll that pays a plan (p2.10).
+      # payroll that pays a plan (p2.10). An Organization Admin confirms which
+      # native time a committed payroll already paid (W-F).
       class PayrollSourceFreshnessController < BaseController
         include Auditable
         include RecentVerification
 
-        audit_actions :create_disposition, :create_delivery
+        audit_actions :create_disposition, :create_delivery, :create_confirmation
         before_action :prevent_caching
+        before_action :refuse_confirmation_while_rule_off, only: :create_confirmation
         before_action :set_pay_period
         before_action :refuse_impersonation, only: %i[create_disposition create_delivery]
+        before_action :require_confirmation_step_up!, only: :create_confirmation
 
         # GET /api/v1/admin/pay_periods/:pay_period_id/source_freshness
         def show
@@ -43,6 +46,31 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
+        # POST /api/v1/admin/pay_periods/:pay_period_id/source_freshness/confirmation
+        # Body: expected_source_digest, decisions: [{ employee_id, decision }], reason, idempotency_key.
+        def create_confirmation
+          seal, replayed = PayrollSourceFreshness.new(@pay_period).confirm_release!(
+            actor: current_user,
+            expected_source_digest: params.require(:expected_source_digest),
+            decisions: params.require(:decisions),
+            reason: params.require(:reason),
+            idempotency_key: params.require(:idempotency_key)
+          )
+          render json: {
+            confirmation_id: seal.id,
+            replayed: replayed,
+            source_freshness: PayrollSourceFreshness.new(@pay_period.reload).status_payload
+          }, status: :ok
+        rescue ActionController::ParameterMissing => e
+          render json: { error: "Missing #{e.param.to_s.humanize(capitalize: false)}." }, status: :unprocessable_entity
+        rescue PayrollSourceFreshness::StaleError => e
+          render json: { error: e.message, code: e.code, details: e.details }, status: :conflict
+        rescue PayrollSourceFreshness::ConfirmationError => e
+          return head :not_found if e.status == :not_found
+
+          render json: { error: e.message, code: e.code }, status: e.status
+        end
+
         # POST /api/v1/admin/pay_periods/:pay_period_id/source_freshness/dispositions/:disposition_id/deliveries
         def create_delivery
           delivery = PayrollSourceFreshness.new(@pay_period).link_delivery!(
@@ -70,6 +98,24 @@ module Api
           @pay_period = PayPeriod.where(company_id: current_company_id).find(params[:pay_period_id])
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Pay period not found" }, status: :not_found
+        end
+
+        # The confirm action exists only while PAYROLL_SOURCE_HOLD_RULE is on.
+        def refuse_confirmation_while_rule_off
+          head :not_found unless PayrollSourceFreshness.rule_on?
+        end
+
+        # Someone who may not confirm is refused before being asked to step up.
+        def require_confirmation_step_up!
+          unless StaffRolePolicy.allowed?(current_user, :confirm_payroll_time_source)
+            return render json: { error: "Organization Admin access is required to confirm payroll time.", code: "forbidden" },
+              status: :forbidden
+          end
+
+          require_direct_second_factor_verification!(
+            impersonation_error: "Exit Sign in as before confirming payroll time.",
+            enrollment_message: "Set up two-step sign-in on your own account before confirming payroll time."
+          )
         end
 
         def refuse_impersonation
