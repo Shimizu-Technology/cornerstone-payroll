@@ -6,6 +6,12 @@
 class PayrollWageWarnings
   REVIEW_ACTION = "review_wage_warning"
   SUPPLEMENTAL_STANDALONE = "supplemental_standalone"
+  CERTIFIED_CONTACT = "certified_contact_missing"
+  CERTIFIED_CONFORMANCE = "certified_conformance_pending"
+  CERTIFIED_DEADLINE = "certified_report_deadline"
+  # Days before a certified report's due date that the reminder appears.
+  CERTIFIED_DEADLINE_WARNING_DAYS = 3
+  CERTIFIED_TIME_ZONE = "Pacific/Guam"
   MINIMUM_WAGES = Rails.application.config_for(:guam_minimum_wages).to_h
     .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
   # When a salary's covered hours or overtime status are unknown, a salary
@@ -76,7 +82,7 @@ class PayrollWageWarnings
     reviews = audit_logs.select { |log| log.action == REVIEW_ACTION }
                         .sort_by { |log| [ log.created_at, log.id ] }
                         .index_by { |log| log.metadata["warning_key"] }
-    [ late_payday, *minimum_wage_warnings, *supplemental_standalone_warnings ].compact.map do |warning|
+    [ late_payday, *minimum_wage_warnings, *certified_payroll_warnings, *supplemental_standalone_warnings ].compact.map do |warning|
       log = reviews[warning.fetch(:key)]
       warning.merge(review: log && { reason: log.metadata.fetch("reason"), owner: log.actor_name, reviewed_at: log.created_at })
     end
@@ -146,6 +152,74 @@ class PayrollWageWarnings
           "#{item.employee.full_name} (certified hours on #{date.iso8601}): \$#{money(rate)}/hr is below the \$#{money(floor)}/hr " \
           "minimum wage (22 GCA § 3105; 29 U.S.C. § 206). Tips do not count toward this floor.")
       end
+    end
+  end
+
+  # Certified payroll reviewable warnings (docs/certified-payroll/SPEC.md
+  # §5.3, BUILD_PLAN.md CP-1.4), for paychecks with covered certified hours
+  # (a frozen line with a regime floor). Advisory like the rest: staff record a
+  # review; FinalGate holds the hard blockers.
+  def certified_payroll_warnings
+    items = @period.payroll_items.reject { |item| item.correction_entry? || item.timekeeping_source == "correction_reference" }
+    return [] if items.empty?
+
+    covered = PayrollItemCertifiedLine.where(payroll_item_id: items.map(&:id)).in_line_order.to_a
+      .select { |line| Array(line.regime_floors).any? }
+    return [] if covered.empty?
+
+    certified_contact_warnings(covered) + certified_conformance_warnings(covered) + certified_deadline_warnings(covered)
+  end
+
+  # 29 CFR 5.5(a)(3)(i): payroll records keep each worker's telephone number
+  # and email address (when the worker has one).
+  def certified_contact_warnings(lines)
+    Employee.where(id: lines.map(&:employee_id).uniq).order(:id).filter_map do |employee|
+      missing = []
+      missing << "phone number" if employee.phone.blank?
+      missing << "email address" if employee.email.blank?
+      next if missing.empty?
+
+      warning(CERTIFIED_CONTACT, [ @period.start_date, @period.end_date, employee.id, missing ],
+        "#{employee.full_name}: no #{missing.join(' or ')} on file. Certified payroll records keep each worker's phone " \
+        "number and email address when they have one (29 CFR 5.5(a)(3)(i)). Add them, or record that the worker has none.")
+    end
+  end
+
+  # A conformed rate DOL hasn't approved yet (SF-1444 pending): if DOL sets a
+  # different rate, back pay may be owed from the first day worked
+  # (29 CFR 5.5(a)(1)(iii)).
+  def certified_conformance_warnings(lines)
+    names = Employee.where(id: lines.map(&:employee_id).uniq).index_by(&:id)
+    pending = lines.flat_map do |line|
+      Array(line.regime_floors).select { |floor| floor["conformance_sf1444_status"] == "pending_dol" }.map { |floor| [ line, floor ] }
+    end
+    pending.uniq { |line, floor| [ line.employee_id, floor["wd_rate_id"] ] }.map do |line, floor|
+      warning(CERTIFIED_CONFORMANCE, [ @period.start_date, @period.end_date, line.employee_id, floor["wd_rate_id"] ],
+        "#{names.fetch(line.employee_id).full_name} (#{line.classification_name}): paid at a conformed rate on " \
+        "#{floor['wd_number']} that DOL hasn't approved yet (SF-1444 pending). If DOL sets a different rate, back pay " \
+        "may be owed (29 CFR 5.5(a)(1)(iii)).")
+    end
+  end
+
+  # The weekly certified payroll report is due a set number of days after
+  # payday (29 CFR 3.4(a): 7 days for federal_dbra), from the rule sets the
+  # lines used. Shown from CERTIFIED_DEADLINE_WARNING_DAYS before the due date,
+  # and once it has passed, per project at the earliest due date.
+  def certified_deadline_warnings(lines)
+    rule_sets = CertifiedPayrollRuleSet.where(id: lines.flat_map { |line| Array(line.regime_floors).filter_map { |floor| floor["rule_set_id"] } }.uniq)
+      .index_by(&:id)
+    today = Time.current.in_time_zone(CERTIFIED_TIME_ZONE).to_date
+    lines.group_by(&:project_code).sort_by { |code, _| code.to_s }.filter_map do |code, project_lines|
+      days = project_lines.flat_map { |line| Array(line.regime_floors).filter_map { |floor| rule_sets[floor["rule_set_id"]]&.params&.dig("certified_report_due_days_after_payday") } }.min
+      next unless days
+
+      due = @period.pay_date + days.to_i
+      next if today < due - CERTIFIED_DEADLINE_WARNING_DAYS
+
+      timing = today > due ? "was due" : "is due"
+      warning(CERTIFIED_DEADLINE, [ @period.start_date, @period.end_date, @period.pay_date, code, due ],
+        "Project #{code}: the certified payroll report for this payroll #{timing} #{CertifiedPayroll::LongDate.call(due)}, " \
+        "#{days} days after payday (29 CFR 3.4(a)).")
     end
   end
 

@@ -7,6 +7,13 @@ class DeductionType < ApplicationRecord
     allotment reimbursement child_support other
   ].freeze
   REPORTING_GROUPS = PayrollReportingGroups::GROUPS
+  # Copeland Act class (29 CFR Part 3; docs/certified-payroll/SPEC.md §5.3).
+  # Read only on paychecks with covered certified hours
+  # (CertifiedPayroll::CopelandCheck); every type starts unclassified, which
+  # blocks there (fail closed).
+  COPELAND_CATEGORIES = %w[statutory permitted_3_5 dol_approved_3_6 restricted unclassified].freeze
+  # Classes that pass only with a current DOL approval (29 CFR 3.6).
+  COPELAND_APPROVAL_CATEGORIES = %w[dol_approved_3_6 restricted].freeze
 
   belongs_to :company
   has_many :employee_deductions, dependent: :destroy
@@ -21,8 +28,12 @@ class DeductionType < ApplicationRecord
   validates :category, inclusion: { in: CATEGORIES }
   validates :sub_category, inclusion: { in: SUB_CATEGORIES }, allow_nil: true
   validates :reporting_group, inclusion: { in: REPORTING_GROUPS }, allow_nil: true
+  validates :copeland_category, inclusion: { in: COPELAND_CATEGORIES }
+  validates :dol_approval_reference, length: { maximum: 200 }
+  validate :copeland_classification_consistent
 
   before_validation :normalize_reporting_group
+  before_validation :normalize_copeland_fields
 
   scope :active, -> { where(active: true) }
   scope :pre_tax, -> { where(category: "pre_tax") }
@@ -55,7 +66,28 @@ class DeductionType < ApplicationRecord
     Section125Configuration.covered?(name: name, category: sub_category, pre_tax: category == "pre_tax")
   end
 
+  # A DOL approval reference on file that hasn't expired by the date (29 CFR 3.6).
+  def dol_approval_current_on?(date)
+    dol_approval_reference.present? && (dol_approval_expires_on.nil? || dol_approval_expires_on >= date)
+  end
+
   private
+
+  def normalize_copeland_fields
+    self.dol_approval_reference = dol_approval_reference.to_s.strip.presence
+  end
+
+  # A loan or advance repayment is never statutory, so the no-profit check
+  # (29 CFR 3.5(b)) can't be skipped by classing it that way.
+  def copeland_classification_consistent
+    if copeland_category == "statutory" && loan?
+      errors.add(:copeland_category, "can't be statutory for a loan or advance repayment")
+    end
+    if copeland_category == "dol_approved_3_6" && dol_approval_reference.blank?
+      errors.add(:dol_approval_reference, "is required for a DOL-approved deduction (29 CFR 3.6)")
+    end
+    errors.add(:dol_approval_expires_on, "needs a DOL approval reference") if dol_approval_expires_on.present? && dol_approval_reference.blank?
+  end
 
   def supported_pretax_configuration
     return unless section_125?

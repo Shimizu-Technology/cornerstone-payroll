@@ -1260,6 +1260,9 @@ Rails.application.routes.draw do
             end
           end
           resources :classifications, only: [ :index, :create, :update ]
+          # Copeland Act classification of deduction types and workers' written authorizations (CP-1.4b).
+          resources :deductions, only: [ :index, :update ]
+          patch "deduction_authorizations/:id", to: "deductions#authorization", as: :deduction_authorization
           # Certified hours entry (CP-1.1): the weekly grid saves one employee's lines; the CSV import previews, then saves all or none.
           resources :time_entries, only: [ :index ] do
             collection do
