@@ -17,7 +17,7 @@ module Api::V1::Admin::Website::MediaActions
   rescue WebsiteMediaStorage::Unavailable, R2StorageService::ConfigurationError, R2StorageService::UploadError
     render json: { error: "Media uploads are temporarily unavailable." }, status: :service_unavailable
   rescue WebsiteMediaStorage::Invalid, ActiveRecord::RecordInvalid => error
-    render json: { error: error.message }, status: :unprocessable_entity
+    render json: { error: error.message }, status: :unprocessable_content
   end
 
   def update_media
@@ -31,7 +31,7 @@ module Api::V1::Admin::Website::MediaActions
       render json: { media: media_json(asset, TenantSiteMediaAsset.usage(site)[asset.id]) }
     end
   rescue ActiveRecord::RecordInvalid => error
-    render json: { error: error.message }, status: :unprocessable_entity
+    render json: { error: error.message }, status: :unprocessable_content
   end
 
   def destroy_media
@@ -47,7 +47,12 @@ module Api::V1::Admin::Website::MediaActions
       end
       asset.destroy!
       audit_media(asset, "delete")
-      ActiveRecord.after_all_transactions_commit { R2StorageService.new.delete(asset.storage_key) }
+      ActiveRecord.after_all_transactions_commit do
+        R2StorageService.new.delete(asset.storage_key)
+      rescue StandardError => error
+        PayrollTelemetry.log(:warn, "website_media_storage_delete_failed",
+          tenant_site_id: asset.tenant_site_id, storage_key: asset.storage_key, error_class: error.class.name)
+      end
       head :no_content
     end
   end

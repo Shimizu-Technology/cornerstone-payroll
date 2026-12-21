@@ -91,21 +91,34 @@ RSpec.describe "Website publishing under enforced RLS", :rls do
     enforce_as_runtime_role!
     site = create_site(org_a, "sample-studio", template: "employer_business")
     bytes = "sample".b
-    allow(R2StorageService).to receive(:new).and_return(instance_double(R2StorageService, download_with_limit: bytes))
+    storage = instance_double(R2StorageService)
+    allow(R2StorageService).to receive(:new).and_return(storage)
+    baseline = connection.open_transactions
+    allow(storage).to receive(:download_with_limit) do
+      expect(TenantScope.current).to be_nil
+      expect(connection.open_transactions).to eq(baseline)
+      bytes
+    end
     asset = in_site_scope(site) do
       photo = site.media_assets.create!(organization_id: org_a.id, kind: "photo", alt_text: "Sample",
         storage_key: "website-media/sample", content_type: "image/webp", byte_size: bytes.size, sha256: Digest::SHA256.hexdigest(bytes))
       site.update!(branding: { "logo_media_asset_id" => photo.id })
       photo
     end
-    release = publish!(site)
+    release = in_site_scope(site) { WebsiteReleaseService.request_publish!(site: site, actor: super_admin, portal_url: nil) }
+    expect(storage).not_to have_received(:download_with_limit)
+    expect(WebsiteReleaseService.deploy!(release_id: release.id, organization_id: org_a.id, company_id: nil)).to eq(:live)
+    expect(storage).to have_received(:download_with_limit).once
+    files = memory.live_files(site.site_host_label)
+    expect(release.snapshot["artifact"]).to eq("sha256" => WebsiteStaticBundle.digest(files), "bytes" => files.values.sum(&:bytesize),
+      "files" => files.transform_values { |body| Digest::SHA256.hexdigest(body) })
     in_site_scope(site) do
       asset.update!(alt_text: "Updated")
       site.reload.update!(branding: {})
       expect(TenantSiteMediaAsset.usage(site)[asset.id]).to eq([ "Release 1" ])
       expect(release.snapshot.fetch("media").first.fetch("alt_text")).to eq("Sample")
-      expect(WebsiteStaticBundle.build(release.snapshot).sha256).to eq(release.artifact_sha256)
     end
+    expect(WebsiteStaticBundle.build(release.snapshot).sha256).to eq(release.artifact_sha256)
   end
 
   it "publishes and rolls back only the job's own tenant, as payroll_app" do

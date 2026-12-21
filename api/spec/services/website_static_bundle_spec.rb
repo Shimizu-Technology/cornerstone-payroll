@@ -379,6 +379,23 @@ RSpec.describe WebsiteStaticBundle do
     expect(result.files["/assets/site.css"]).to include("prefers-reduced-motion:reduce")
   end
 
+  it "counts a shared media path once and places office facts with hero copy" do
+    bytes = "sample".b
+    sha = Digest::SHA256.hexdigest(bytes)
+    snapshot["media"] = [ 1, 2 ].map do |id|
+      { "id" => id, "bundle_path" => "/assets/media/#{sha}.webp", "sha256" => sha, "byte_size" => bytes.bytesize }
+    end
+    pages.first["sections"].first["media_asset_id"] = 1
+    snapshot["site"]["branding"]["logo_media_asset_id"] = 2
+    summary = described_class.build_manifest(snapshot)
+    result = described_class.build(snapshot, media_loader: ->(_entry) { bytes })
+    expect(summary).to have_attributes(manifest: result.manifest, sha256: result.sha256, bytes: result.bytes)
+    hero = Nokogiri::HTML(result.files.fetch("/index.html")).at_css(".hero-grid")
+    expect(hero.element_children.size).to eq(2)
+    expect(hero.element_children.first.at_css(".office-facts")).to be_present
+    expect(hero.element_children.last.at_css("img")).to be_present
+  end
+
   it "ships immutable binary media, scoped frames and no private URLs" do
     bytes = "\xff\x00\x80".b
     sha = Digest::SHA256.hexdigest(bytes)

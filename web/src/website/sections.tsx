@@ -1,7 +1,7 @@
 import { useWebsiteMedia, embedUrl } from './media';
 import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
-import { ArrowRight, BadgeCheck, CheckCircle2, ChevronDown, Clock, ExternalLink, FileText, Mail, MapPin, Phone, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ChevronDown, Clock, ExternalLink, FileText, Mail, MapPin, Phone } from 'lucide-react';
 import { InquiryForm } from './InquiryForm';
 import { safeApplicationLink, safeEmailHref, safeLink, safePhoneHref, type SiteColors } from './site-data';
 import type { WebsiteBranding, WebsiteSection, WebsiteTemplateKey } from './types';
@@ -66,21 +66,26 @@ function Hero({ section, ctx }: { section: Extract<WebsiteSection, { type: 'hero
   const split = taxFirm || visual;
   const primary = { backgroundColor: ctx.colors.onPrimary, color: ctx.colors.primary };
   const officeFacts = [ctx.branding.business_hours, ctx.branding.contact_phone, ctx.branding.address].filter((fact): fact is string => Boolean(fact));
+  const facts = taxFirm && officeFacts.length > 0 && (
+    <ul className={`grid min-w-0 gap-3 rounded-2xl border p-6 text-base ${visual ? 'mt-8' : ''}`} style={{ borderColor: 'currentColor' }}>
+      {officeFacts.map((item) => <li key={item}>{item}</li>)}
+    </ul>
+  );
   return (
-    <section className={visual ? 'py-14 @5xl:py-20 [font-family:system-ui] leading-[1.6] wrap-anywhere' : 'px-4 py-14 sm:px-6 sm:py-20 lg:py-24'} style={{ backgroundColor: ctx.colors.primary, color: ctx.colors.onPrimary }}>
-      <div className={`mx-auto max-w-6xl ${visual ? 'px-4' : ''} ${split ? 'grid items-center gap-8 @5xl:grid-cols-[1.4fr_1fr]' : 'text-center'}`}>
+    <section className="py-14 @5xl:py-20 [font-family:system-ui] leading-[1.6] wrap-anywhere" style={{ backgroundColor: ctx.colors.primary, color: ctx.colors.onPrimary }}>
+      <div className={`mx-auto max-w-6xl px-4 ${split ? 'grid items-center gap-8 @5xl:grid-cols-[1.4fr_1fr]' : 'text-center'}`}>
         <div className={split ? 'min-w-0' : 'mx-auto min-w-0 max-w-3xl'}>
           {section.eyebrow && (
             <p className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-sm font-medium" style={{ borderColor: 'currentColor' }}>
-              {!visual && <Sparkles aria-hidden="true" className="h-4 w-4 shrink-0" />}{section.eyebrow}
+              {section.eyebrow}
             </p>
           )}
-          <h1 className={visual ? 'mt-2 text-3xl leading-[1.15] font-bold @5xl:text-5xl' : 'mt-4 text-3xl font-bold tracking-tight sm:text-5xl'}>{section.heading}</h1>
-          {section.subheading && <p className={visual ? 'mt-5 text-xl leading-[1.6]' : 'mt-5 text-lg sm:text-xl'}>{section.subheading}</p>}
+          <h1 className="mt-2 text-3xl leading-[1.15] font-bold @5xl:text-5xl">{section.heading}</h1>
+          {section.subheading && <p className="mt-5 text-xl leading-[1.6]">{section.subheading}</p>}
           {(section.cta_label || section.secondary_cta_label) && <div className={`mt-8 flex flex-col gap-3 @2xl:flex-row flex-wrap ${split ? '' : 'sm:justify-center'}`}>
             {section.cta_label && (
               <SiteLink url={section.cta_url} ctx={ctx} className={buttonClass} style={primary}>
-                {section.cta_label}{!visual && <ArrowRight aria-hidden="true" className="h-5 w-5" />}
+                {section.cta_label}
               </SiteLink>
             )}
             {section.secondary_cta_label && (
@@ -89,15 +94,9 @@ function Hero({ section, ctx }: { section: Extract<WebsiteSection, { type: 'hero
               </SiteLink>
             )}
           </div>}
+          {visual && facts}
         </div>
-        <Photo item={section} hero />
-        {taxFirm && officeFacts.length > 0 && (
-          <ul className="grid min-w-0 gap-3 rounded-2xl border p-6 text-base" style={{ borderColor: 'currentColor' }}>
-            {officeFacts.map((item) => (
-              <li key={item} className="flex items-start gap-3"><BadgeCheck aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" /><span className="min-w-0">{item}</span></li>
-            ))}
-          </ul>
-        )}
+        {visual ? <Photo item={section} hero /> : facts}
       </div>
     </section>
   );

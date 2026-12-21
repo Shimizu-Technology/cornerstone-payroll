@@ -318,7 +318,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       const evidence = process.env.MEDIA_EVIDENCE;
       const capture = async (view: string) => {
         await expectNoSidewaysScroll(page);
-        if (evidence && viewport.width <= 1280) await page.screenshot({ path: `${evidence}/${view}-${viewport.width}.png`, fullPage: view === 'public' });
+        if (evidence && viewport.width <= 1280) await page.screenshot({ path: `${evidence}/${view}-${viewport.width}.png`, fullPage: view === 'public' || view === 'office' });
       };
       const site = siteRecord('harbor-finch', { template_key: 'employer_business', branding: { display_name: 'Harbor Finch Studio', primary_color: '#133c42' } });
       const names = ['Sunrise over the bay', 'Island ridges', 'Sunset at the point'];
@@ -396,6 +396,10 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
           const content = frame.querySelectorAll('section')[i];
           if (content) frame.scrollTo({ top: frame.scrollTop + content.getBoundingClientRect().top - frame.getBoundingClientRect().top - (i === 0 ? -48 : 50), behavior: 'instant' });
         }, index);
+        if (evidence && !mobile && index === 2) {
+          await expect(page.frameLocator('iframe').getByText('Play sample studio tour')).toBeVisible();
+          await page.frameLocator('iframe').locator('body').evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+        }
         await capture(['editor', 'gallery', 'embed'][index]);
       }
       await page.addInitScript((data) => {
@@ -403,6 +407,13 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
           const script = document.createElement('script');
           script.id = 'tenant-site-data';
           script.type = 'application/json';
+          if (location.pathname.endsWith('/accounting_tax_firm')) {
+            data.site = { ...data.site, template_key: 'accounting_tax_firm', branding: {
+              display_name: 'Harbor Finch Advisory', business_hours: 'Monday to Friday, 9 am to 5 pm',
+              address: '8 Sample Avenue', contact_phone: '671-555-0101',
+            } };
+            data.pages[0].sections = [{ type: 'hero', heading: 'Meet our team', subheading: 'Visit the office or call to arrange a meeting.', media_asset_id: 1 }];
+          }
           script.textContent = JSON.stringify(data);
           document.head.appendChild(script);
         });
@@ -417,6 +428,18 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       if (evidence) await page.setViewportSize({ width: viewport.width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
       if (evidence) await page.frameLocator('iframe').locator('body').evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       await capture('public');
+      await page.setViewportSize(viewport);
+      await page.goto('/website-preview/accounting_tax_firm');
+      const hero = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Meet our team' }) });
+      await expect(hero.getByText('8 Sample Avenue')).toBeVisible();
+      await expect.poll(() => hero.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(800);
+      const geometry = await hero.evaluate((section) => {
+        const photo = section.querySelector('img')!.getBoundingClientRect();
+        const facts = section.querySelector('ul')!.getBoundingClientRect();
+        return { below: photo.top >= facts.bottom, beside: photo.left >= facts.right };
+      });
+      expect(mobile ? geometry.below : geometry.beside).toBe(true);
+      await capture('office');
     });
 
     test('custom pages save, preview and render on the public route', async ({ page }) => {

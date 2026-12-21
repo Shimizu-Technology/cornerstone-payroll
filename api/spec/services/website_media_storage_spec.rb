@@ -26,6 +26,27 @@ RSpec.describe WebsiteMediaStorage do
     end
   end
 
+  it "bounds the longest side of portrait photos" do
+    TenantScope.with_website_org(org.id) do
+      expect(upload(Vips::Image.black(1200, 2400).pngsave_buffer)).to have_attributes(width: 800, height: 1600)
+    end
+  end
+
+  it "preserves the database error if cleanup also fails" do
+    TenantScope.with_website_org(org.id) do
+      allow(site).to receive(:with_lock).and_raise(ActiveRecord::RecordNotSaved)
+      allow(storage).to receive(:delete).and_raise(R2StorageService::UploadError)
+      allow(PayrollTelemetry).to receive(:log)
+      expect { upload(Vips::Image.black(20, 20).pngsave_buffer) }.to raise_error(ActiveRecord::RecordNotSaved)
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, "website_media_storage_delete_failed", hash_including(tenant_site_id: site.id))
+    end
+  end
+
+  it "treats missing storage configuration as unavailable media" do
+    allow(R2StorageService).to receive(:new).and_raise(R2StorageService::ConfigurationError)
+    expect { described_class.load("storage_key" => "website-media/sample") }.to raise_error(WebsiteStaticBundle::Invalid)
+  end
+
   it "rejects oversized inputs, markup, trailing payloads, animated and oversized images" do
     TenantScope.with_website_org(org.id) do
       image = Vips::Image.black(20, 20)

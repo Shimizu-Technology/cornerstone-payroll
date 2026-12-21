@@ -319,12 +319,13 @@ class WebsiteStaticBundle
         link_html(section["secondary_cta_url"], section["secondary_cta_label"], "button button-outline")
       ].compact
       out << %(<div class="actions">#{ctas.join}</div>) if ctas.any?
-      out << "</div>"
-      out << visual(section) if @media_enabled
+      photo = @media_enabled ? visual(section) : ""
+      out << "</div>" if photo.empty?
       facts = [ @branding["business_hours"], @branding["contact_phone"], @branding["address"] ].map { |fact| text(fact) }.reject(&:empty?)
       if @template == "accounting_tax_firm" && facts.any?
         out << %(<ul class="office-facts">#{facts.map { |fact| "<li>#{h(fact)}</li>" }.join}</ul>)
       end
+      out << "</div>" << photo unless photo.empty?
       out << "</div></section>"
     end
 

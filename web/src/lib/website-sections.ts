@@ -187,11 +187,11 @@ export function sectionProblems(sections: WebsiteSection[], pageLabel: string): 
     const where = `${pageLabel}, section ${index + 1} (${spec.label})`;
     const values = section as unknown as Values;
     if (section.type === 'hero' && section.video_media_asset_id && !section.media_asset_id && !section.image_url) problems.push(`${where}: choose a poster photo for the video.`);
-    if (section.type === 'video_embed' && section.title.trim().length < 2) problems.push(`${where}: enter a video title of at least two characters.`);
+    if (section.type === 'video_embed' && text(values, 'title').trim().length < 2) problems.push(`${where}: enter a video title of at least two characters.`);
     for (const field of spec.fields) {
       const value = text(values, field.key).trim();
       if (field.required && !value) problems.push(`${where}: fill in ${field.label.toLowerCase()}.`);
-      const problem = field.kind === 'link' && linkProblem(text(values, field.key), field.key);
+      const problem = field.kind === 'link' && linkProblem(field.key === 'video_url' || field.key === 'apply_url' ? text(values, field.key) : value, field.key);
       if (problem) problems.push(field.key === 'video_url' ? `${where}: ${problem}` : `${where}: ${field.label.toLowerCase()} must start with https:// or /.`);
     }
     if (spec.items) {

@@ -301,6 +301,58 @@ describe('WebsiteAdmin address and publishing', () => {
 });
 
 describe('WebsiteAdmin pages, brand and preview', () => {
+  it('waits for library results and reports a failed fetch without blaming the selected photo', async () => {
+    let reject!: (reason: Error) => void;
+    mocks.website.media.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    mocks.website.overview.mockResolvedValue(overview({ site: site({ branding: { logo_media_asset_id: 4 } }) }));
+    renderAt('/settings/website?tab=content');
+    const picker = await screen.findByLabelText('Logo from library');
+    expect(picker.getAttribute('aria-invalid')).toBe('false');
+    await act(async () => reject(new Error('Unavailable')));
+    expect((await screen.findByRole('alert')).textContent).toContain('The library could not be loaded');
+    expect(screen.queryByText('Choose an available file.')).toBeNull();
+  });
+
+  it('marks a missing selection only after a successful library fetch', async () => {
+    mocks.website.overview.mockResolvedValue(overview({ site: site({ branding: { logo_media_asset_id: 4 } }) }));
+    renderAt('/settings/website?tab=content');
+    expect(await screen.findByText('Choose an available file.')).toBeTruthy();
+    expect(screen.getByLabelText('Logo from library').getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('shows photo errors on blur and on clearing an existing description, then confirms deletion', async () => {
+    const user = userEvent.setup();
+    const photo = { id: 4, kind: 'photo', alt_text: 'Sample bay', original_filename: 'sample.webp', refs: [] };
+    mocks.website.media.mockResolvedValueOnce({ media: [photo] });
+    mocks.website.content.mockReturnValue(new Promise(() => {}));
+    renderAt('/settings/website?tab=media');
+    const existing = await screen.findByDisplayValue('Sample bay');
+    await user.clear(existing);
+    expect(existing.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('Describe this photo.')).toBeTruthy();
+    const uploadAlt = screen.getAllByLabelText('Alt text')[0];
+    fireEvent.blur(uploadAlt);
+    expect(uploadAlt.getAttribute('aria-invalid')).toBe('true');
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this file?' });
+    expect(mocks.website.deleteMedia).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm deletion' }));
+    expect(await screen.findByText('File removed.')).toBeTruthy();
+    expect(mocks.website.deleteMedia).toHaveBeenCalledWith({ kind: 'organization', organizationId: 1 }, 4);
+    expect(screen.queryByText('Details saved.')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('sample.webp')).toBeNull());
+  });
+
+  it('clears the library error after a successful refresh', async () => {
+    mocks.website.media.mockRejectedValueOnce(new Error('Unavailable'));
+    renderAt('/settings/website?tab=media');
+    expect((await screen.findByRole('alert')).textContent).toContain('The library could not be loaded');
+    fireEvent.change(screen.getByLabelText('Alt text'), { target: { value: 'Sample' } });
+    fireEvent.submit(screen.getByRole('button', { name: 'Upload file' }).closest('form')!);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(screen.getByText('File uploaded.')).toBeTruthy();
+  });
+
   it('requires alt text for a multipart photo and refreshes the library', async () => {
     const user = userEvent.setup();
     renderAt('/settings/website?tab=media');

@@ -106,6 +106,7 @@ class WebsiteStaticBundle
 
     MEDIA = <<~CSS.freeze
       .hero-grid>*{min-width:0}
+      .hero-grid>div>.office-facts{margin-top:2rem}
       @media(max-width:39.99rem){.hero .actions{flex-direction:column}}
       .visual,.gallery figure{margin:0;min-width:0}
       .visual{position:relative}

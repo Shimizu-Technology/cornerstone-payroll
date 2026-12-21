@@ -95,6 +95,27 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
   describe "Organization Website Admin API" do
     let(:base_path) { "/api/v1/admin/organizations/#{org_a.id}/website" }
 
+    it "returns 204 and logs a failed object delete after removing the database record" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-library" } }
+      site_id = response.parsed_body.dig("site", "id")
+      asset = TenantScope.with_website_org(org_a.id) do
+        TenantSite.find(site_id).media_assets.create!(organization_id: org_a.id, kind: "photo", alt_text: "Sample",
+          storage_key: "website-media/sample", content_type: "image/webp", byte_size: 5, sha256: "a" * 64)
+      end
+      storage = instance_double(R2StorageService)
+      allow(R2StorageService).to receive(:new).and_return(storage)
+      allow(storage).to receive(:delete).and_raise(R2StorageService::UploadError)
+      allow(PayrollTelemetry).to receive(:log)
+      # Exercise the callback despite the transactional test wrapper.
+      allow(ActiveRecord).to receive(:after_all_transactions_commit).and_yield
+      delete "#{base_path}/media/#{asset.id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+      TenantScope.with_website_org(org_a.id) { expect(TenantSiteMediaAsset.exists?(asset.id)).to be(false) }
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, "website_media_storage_delete_failed",
+        hash_including(tenant_site_id: site_id, storage_key: asset.storage_key))
+    end
+
     it "uploads, previews, edits and protects referenced photos" do
       require "vips"
       headers = sign_in(org_admin_a)

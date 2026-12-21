@@ -13298,8 +13298,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_140000) do
   add_foreign_key "tenant_domains", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_domains_site_scope", on_delete: :restrict
   add_foreign_key "tenant_site_media_assets", "companies"
   add_foreign_key "tenant_site_media_assets", "organizations"
-  add_foreign_key "tenant_site_media_assets", "tenant_sites"
-  add_foreign_key "tenant_site_media_assets", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_website_media_scope"
+  add_foreign_key "tenant_site_media_assets", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_website_media_scope", on_delete: :restrict
   add_foreign_key "tenant_site_media_assets", "users", column: "uploaded_by_id"
   add_foreign_key "tenant_site_pages", "organizations", on_delete: :restrict
   add_foreign_key "tenant_site_pages", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_site_pages_site_scope", on_delete: :restrict

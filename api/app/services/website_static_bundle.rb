@@ -44,11 +44,22 @@ class WebsiteStaticBundle
     new(snapshot, media_loader: media_loader).build
   end
 
+  Manifest = Data.define(:manifest, :bytes, :sha256)
+
+  # Publishing records the same artifact without fetching objects while the site is locked.
+  def self.build_manifest(snapshot)
+    new(snapshot, media_loader: nil).build
+  end
+
   # SHA-256 over every path and file body, in path order.
   def self.digest(files)
+    digest_manifest(files.transform_values { |body| Digest::SHA256.hexdigest(body) })
+  end
+
+  def self.digest_manifest(files)
     sha = Digest::SHA256.new
     files.keys.sort.each do |path|
-      sha << path << "\0" << Digest::SHA256.hexdigest(files.fetch(path)) << "\n"
+      sha << path << "\0" << files.fetch(path) << "\n"
     end
     sha.hexdigest
   end
@@ -109,11 +120,16 @@ class WebsiteStaticBundle
       generated_at: @snapshot["generated_at"]
     )
     files = {}
+    media = {}
     Array(@media).each do |entry|
       path = entry.fetch("bundle_path")
       unless path.match?(%r{\A/assets/media/[a-f0-9]{16,64}\.(?:webp|png|jpg|jpeg|mp4|webm)\z})
         raise Invalid, "Invalid media path"
       end
+      # Several library entries can share a single content-addressed file.
+      media[path] = entry
+      next unless @media_loader
+
       bytes = @media_loader.call(entry)
       raise Invalid, "Media checksum failed" unless bytes && Digest::SHA256.hexdigest(bytes) == entry.fetch("sha256")
 
@@ -132,6 +148,13 @@ class WebsiteStaticBundle
     files["/_headers"] = headers_file
     files["/_redirects"] = WebsiteRedirectManifest.redirects_file(redirect_rules(renderer))
     files["/portal/index.html"] = renderer.redirect_html(@portal_url) if @portal_url
+    unless @media_loader
+      hashes = files.transform_values { |body| Digest::SHA256.hexdigest(body) }
+      hashes.merge!(media.transform_values { |entry| entry.fetch("sha256") })
+      size = files.values.sum(&:bytesize) + media.values.sum { |entry| entry.fetch("byte_size") }
+      return Manifest.new(manifest: hashes.sort.to_h, bytes: size, sha256: self.class.digest_manifest(hashes))
+    end
+
     files = files.sort.to_h.freeze
     Result.new(files: files, sha256: self.class.digest(files))
   end

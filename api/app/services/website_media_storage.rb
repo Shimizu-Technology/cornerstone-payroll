@@ -49,7 +49,12 @@ class WebsiteMediaStorage
     end
     asset
   rescue StandardError
-    @storage.delete(key) if uploaded
+    begin
+      @storage.delete(key) if uploaded
+    rescue StandardError => cleanup_error
+      PayrollTelemetry.log(:warn, "website_media_storage_delete_failed",
+        tenant_site_id: site.id, storage_key: key, error_class: cleanup_error.class.name)
+    end
     raise
   end
 
@@ -58,7 +63,7 @@ class WebsiteMediaStorage
     raise WebsiteStaticBundle::Invalid, "Media unavailable" unless bytes && Digest::SHA256.hexdigest(bytes) == entry.fetch("sha256")
 
     bytes.b
-  rescue R2StorageService::DownloadError, Aws::S3::Errors::ServiceError
+  rescue R2StorageService::DownloadError, R2StorageService::ConfigurationError, Aws::S3::Errors::ServiceError
     raise WebsiteStaticBundle::Invalid, "Media unavailable"
   end
 
@@ -88,7 +93,8 @@ class WebsiteMediaStorage
       raise Invalid, "Choose an image up to 4096 pixels per side and 16 megapixels"
     end
     image = image.autorot
-    image = image.resize(1600.0 / image.width) if image.width > 1600
+    longest = [ image.width, image.height ].max
+    image = image.resize(1600.0 / longest) if longest > 1600
     [ 82, 65, 45 ].each do |quality|
       output = image.webpsave_buffer(Q: quality, strip: true)
       return [ output, image.width, image.height ] if output.bytesize <= 1.5.megabytes
