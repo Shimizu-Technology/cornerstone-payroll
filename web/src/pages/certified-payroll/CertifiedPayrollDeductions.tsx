@@ -147,12 +147,16 @@ function DeductionCard({ companyId, type, canManage, onSaved }: {
     setSaving(true);
     setError('');
     try {
-      await certifiedPayrollApi.updateDeduction(companyId, type.id, {
+      const { deduction_type: savedType } = await certifiedPayrollApi.updateDeduction(companyId, type.id, {
         copeland_category: form.category,
         written_authorization_required: form.category === 'permitted_3_5' && form.authorization,
         dol_approval_reference: needsApproval ? form.reference.trim() || null : null,
         dol_approval_expires_on: needsApproval && form.reference.trim() ? form.expires || null : null,
       });
+      // Show what the server stored even when it matches the old saved value
+      // (" WHD-1 " trims back to "WHD-1"), so the input drops the spaces and
+      // the button settles. The reload then reconciles as usual.
+      setForm(initialForm(savedType));
       onSaved(`Saved ${type.name}.`);
     } catch (problem) {
       setError(message(problem, 'The deduction could not be saved.'));
@@ -279,7 +283,8 @@ function AuthorizationRow({ companyId, typeName, row, canManage, onSaved }: {
     setSaving(true);
     setError('');
     try {
-      await certifiedPayrollApi.recordDeductionAuthorization(companyId, row.id, date || null);
+      const { employee_deduction: savedRow } = await certifiedPayrollApi.recordDeductionAuthorization(companyId, row.id, date || null);
+      setDate(savedRow.written_authorization_on_file_on ?? '');
       onSaved(`Saved ${row.employee_name}'s authorization.`);
     } catch (problem) {
       setError(message(problem, 'The authorization could not be saved.'));

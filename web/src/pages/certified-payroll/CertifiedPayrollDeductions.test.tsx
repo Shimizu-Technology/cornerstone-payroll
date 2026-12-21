@@ -123,6 +123,22 @@ describe('CertifiedPayrollDeductions', () => {
     await waitFor(() => expect((within(screen.getByRole('form', { name: 'Classify Tool purchase' })).getByLabelText('DOL approval reference') as HTMLInputElement).value).toBe('WHD-1'));
   });
 
+  it('drops the spaces when a save normalizes back to the saved reference (CodeRabbit)', async () => {
+    const savedType = type({ suggestion: null, copeland_category: 'restricted', dol_approval_reference: 'WHD-1' });
+    respond({ can_manage: true, categories: [], deduction_types: [savedType] });
+    vi.mocked(api.patch).mockResolvedValue({ deduction_type: savedType });
+    renderPage();
+    const form = await screen.findByRole('form', { name: 'Classify Tool purchase' });
+    const reference = within(form).getByLabelText('DOL approval reference') as HTMLInputElement;
+    expect(within(form).getByRole('button', { name: 'Save class' })).toHaveProperty('disabled', true);
+    await userEvent.clear(reference);
+    await userEvent.type(reference, ' WHD-1 ');
+    await userEvent.click(within(form).getByRole('button', { name: 'Save class' }));
+    await waitFor(() => expect(reference.value).toBe('WHD-1'));
+    expect(within(form).getByRole('button', { name: 'Save class' })).toHaveProperty('disabled', true);
+    expect(api.patch).toHaveBeenCalledWith('/admin/certified_payroll/deductions/7', expect.objectContaining({ dol_approval_reference: 'WHD-1' }), { companyId: 4 });
+  });
+
   it('shows the class read-only without manage access', async () => {
     respond({ can_manage: false, categories: [], deduction_types: [type({ copeland_category: 'statutory', suggestion: null })] });
     renderPage();
