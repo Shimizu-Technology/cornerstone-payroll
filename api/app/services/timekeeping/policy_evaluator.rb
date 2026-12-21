@@ -15,6 +15,11 @@ module Timekeeping
     MEAL_WAIVER_MAX_WORKDAY_SECONDS = 6 * 3600
     SPLIT_SHIFT_MAX_SPAN_SECONDS = 14 * 3600
     SPLIT_SHIFT_WINDOW_SECONDS = 24 * 3600
+    # 19 GCA § 11106(d): a minor (under 18 on the work date) may not work more
+    # than 4 continuous hours without an interval of at least 30 minutes.
+    MINOR_AGE_YEARS = 18
+    MINOR_BREAK_REQUIRED_THRESHOLD_SECONDS = 4 * 3600
+    MINOR_BREAK_MIN_INTERVAL_SECONDS = 30 * 60
     CompensableTime = Data.define(:exact_seconds, :reported_seconds)
     NO_COMPENSABLE_TIME = CompensableTime.new(0r, 0r)
 
@@ -486,7 +491,117 @@ module Timekeeping
       end.sort_by { |row| [ row.recorded_at || Time.at(0), row.id.to_i ] }
     end
 
-    def shift_policy_summary(shift:, breaks:, exceptions:, related_shifts:, now:, extra_exceptions: nil)
+    # Under 18 on the Guam work date. The 18th birthday itself is an adult day;
+    # a Feb 29 birthday turns 18 on Feb 28 of a common year (Date#years_since).
+    def minor_on?(date_of_birth, work_date)
+      date_of_birth.present? && work_date.present? && work_date < date_of_birth.years_since(MINOR_AGE_YEARS)
+    end
+
+    # Continuous work around one shift for the minors rule, from exact unrounded
+    # instants. Off time is every break (any type, completed or still running)
+    # plus the off-clock gaps between the worker's shifts; touching or
+    # overlapping off time merges. Only a merged interval of 30+ minutes (or a
+    # break still running) resets the clock, so a short break or a short gap
+    # between shifts stays inside the continuous span. Breaks a correction
+    # replaced never count; its recorded meal intervals do.
+    def minor_continuous_work_analysis(shift:, breaks:, related_shifts:, now:)
+      rows = unique_shifts([ shift ] + Array(related_shifts)).filter_map do |row|
+        start_r = row.clocked_in_at.to_r
+        end_r = (row.clocked_out_at || now).to_r
+        next if end_r <= start_r
+
+        row_breaks = same_shift?(row, shift) ? breaks : loaded_or_fetched_breaks(row)
+        { start: start_r, end: end_r, target: same_shift?(row, shift), rests: minor_rest_intervals(row, row_breaks, start_r, end_r, now) }
+      end.sort_by { |row| [ row[:start], row[:end] ] }
+      target = rows.find { |row| row[:target] }
+      return { spans: [], blocks: [] } unless target
+
+      on_clock = merge_intervals(rows.map { |row| [ row[:start], row[:end], false ] })
+      gaps = on_clock.each_cons(2).map { |a, b| [ a[1], b[0], false ] }
+      off_time = merge_intervals(gaps + rows.flat_map { |row| row[:rests] })
+      resets = off_time.select { |s, e, ongoing| ongoing || (e - s) >= MINOR_BREAK_MIN_INTERVAL_SECONDS }
+      long_gaps = gaps.select { |s, e, _| (e - s) >= MINOR_BREAK_MIN_INTERVAL_SECONDS }
+
+      overlapping = lambda do |intervals|
+        intervals.select { |s, e| s < target[:end] && e > target[:start] }
+      end
+      {
+        spans: overlapping.call(split_timeline(on_clock.first[0], on_clock.last[1], resets)),
+        blocks: overlapping.call(split_timeline(on_clock.first[0], on_clock.last[1], long_gaps))
+      }
+    end
+
+    def minor_rest_intervals(row, row_breaks, start_r, end_r, now)
+      rests = row.respond_to?(:corrected?) && row.corrected? ? without_replaced_breaks(row_breaks, row) + corrected_meal_interval_breaks(row) : row_breaks
+      rests.filter_map do |brk|
+        next unless brk.started_at
+        next if brk.respond_to?(:undone?) && brk.undone?
+
+        ongoing = !brk.completed? && brk.ended_at.nil? && row.clocked_out_at.nil?
+        next unless brk.completed? || ongoing
+
+        b_start = [ brk.started_at.to_r, start_r ].max
+        b_end = [ (brk.ended_at || now).to_r, end_r ].min
+        [ b_start, b_end, ongoing ] if b_end > b_start
+      end
+    end
+
+    def merge_intervals(intervals)
+      intervals.sort_by { |s, e, _| [ s, e ] }.each_with_object([]) do |(s, e, flag), merged|
+        last = merged.last
+        if last && s <= last[1]
+          last[1] = [ last[1], e ].max
+          last[2] ||= flag
+        else
+          merged << [ s, e, flag ]
+        end
+      end
+    end
+
+    def split_timeline(start_r, end_r, cuts)
+      spans = []
+      cursor = start_r
+      cuts.each do |s, e, _|
+        spans << [ cursor, s ] if s > cursor
+        cursor = [ cursor, e ].max
+      end
+      spans << [ cursor, end_r ] if end_r > cursor
+      spans
+    end
+
+    # A shift is a minor's when the worker is under 18 on the Guam date where a
+    # continuous span starts or ends (or, with no spans, on any of its dates).
+    def minor_break_summary(shift:, breaks:, related_shifts:, now:, date_of_birth:, dates:)
+      not_minor = { "minor_rule_applies" => false, "minor_break_required" => false, "minor_break_missing" => false, "minor_longest_continuous_work_seconds" => nil }
+      return not_minor if date_of_birth.blank?
+      return not_minor unless ((dates.min - 1)..(dates.max + 1)).any? { |date| minor_on?(date_of_birth, date) }
+
+      analysis = minor_continuous_work_analysis(shift: shift, breaks: breaks, related_shifts: related_shifts, now: now)
+      minor_interval = lambda do |s, e|
+        minor_on?(date_of_birth, PayrollBusinessClock.date_for(Time.at(s))) || minor_on?(date_of_birth, PayrollBusinessClock.date_for(Time.at(e)))
+      end
+      spans = analysis[:spans].select { |s, e| minor_interval.call(s, e) }
+      blocks = analysis[:blocks].select { |s, e| minor_interval.call(s, e) }
+      applies = analysis[:spans].empty? ? dates.any? { |date| minor_on?(date_of_birth, date) } : spans.any?
+      return not_minor unless applies
+
+      longest = spans.map { |s, e| e - s }.max || 0r
+      {
+        "minor_rule_applies" => true,
+        "minor_break_required" => blocks.any? { |s, e| (e - s) > MINOR_BREAK_REQUIRED_THRESHOLD_SECONDS },
+        "minor_break_missing" => longest > MINOR_BREAK_REQUIRED_THRESHOLD_SECONDS,
+        "minor_longest_continuous_work_seconds" => longest.floor
+      }
+    end
+
+    # date_of_birth and exempt default to the adult nonexempt rules, so callers
+    # that pass neither (payroll projection and preview) keep their results.
+    # exempt is the canonical confirmed-exempt flag (ShiftReview's work profile);
+    # it lifts only the adult 5-hour meal flag (22 GCA § 3107(c) covers
+    # nonexempt staff), never a minor's. The per-day workday_meal_waivers keep
+    # the raw statutory day facts unchanged because payroll day fingerprints
+    # hash them; the top-level meal_required carries the exemption.
+    def shift_policy_summary(shift:, breaks:, exceptions:, related_shifts:, now:, extra_exceptions: nil, date_of_birth: nil, exempt: false)
       totals = break_totals(breaks)
       end_instant = shift.clocked_out_at || now
       elapsed_seconds = end_instant >= shift.clocked_in_at ? TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, end_instant) : 0
@@ -548,7 +663,15 @@ module Timekeeping
       end
 
       day_states = workday_meal_waivers.values
-      meal_required = day_states.any? { |s| s["meal_required"] }
+      exempt_dates = workday_eval[:dates].select { |date| exempt == true && !minor_on?(date_of_birth, date) }
+      meal_rule_exempt = exempt_dates.any?
+      meal_required = workday_eval[:dates].any? do |date|
+        workday_meal_waivers.dig(date.iso8601, "meal_required") && !exempt_dates.include?(date)
+      end
+      minor_summary = minor_break_summary(
+        shift: shift, breaks: breaks, related_shifts: related_shifts, now: now,
+        date_of_birth: date_of_birth, dates: workday_eval[:dates]
+      )
       meal_waiver_eligible = day_states.any? { |s| s["meal_waiver_eligible"] }
       worker_meal_waiver_recorded = day_states.any? { |s| s["worker_reported"] }
       employer_meal_waiver_attested = day_states.any? { |s| s["employer_attested"] }
@@ -581,6 +704,8 @@ module Timekeeping
         "qualifying_unpaid_meal_taken" => qualifying_unpaid_meal_taken,
         "on_duty_meal_taken" => on_duty_meal_taken,
         "meal_required" => meal_required,
+        "meal_rule_exempt" => meal_rule_exempt,
+        **minor_summary,
         "meal_waiver_eligible" => meal_waiver_eligible,
         "meal_waiver_recorded" => meal_waiver_recorded,
         "meal_waiver_employer_attested" => employer_meal_waiver_attested,

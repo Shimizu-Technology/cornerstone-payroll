@@ -279,6 +279,7 @@ module Timekeeping
         policy_summary["split_shift_emergency_pending_approval"] ||
         (policy_summary["meal_required"] && !policy_summary["qualifying_unpaid_meal_taken"] && !policy_summary["meal_waiver_effective"]) ||
         (policy_summary["meal_waiver_recorded"] && !policy_summary["meal_waiver_effective"]) ||
+        policy_summary["minor_break_missing"] ||
         policy_facts[:overtime_flagged] ||
         policy_facts[:midweek_workweek_change]
     end

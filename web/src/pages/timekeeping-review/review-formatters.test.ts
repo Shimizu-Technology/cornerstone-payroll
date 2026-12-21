@@ -8,6 +8,7 @@ import {
   isBreakInputChanged,
   isBulkApproveEligible,
   isBulkReviewEligible,
+  policyAttentionReasons,
   stillClockedInNames,
   wholeBreakMinutes,
   workerAvatarTone,
@@ -156,5 +157,29 @@ describe('still clocked in names (row 19)', () => {
     expect(stillClockedInNames(['Ana Cruz', 'Ben Santos', 'Cal Reyes', 'Dee Lim'], 4)).toBe('Ana Cruz, Ben Santos, Cal Reyes and 1 other');
     // The server's open count can include people on other pages.
     expect(stillClockedInNames(['Ana Cruz'], 3)).toBe('Ana Cruz and 2 others');
+  });
+});
+
+describe('policyAttentionReasons', () => {
+  const shift = (policy: Record<string, unknown>) => ({ policy_summary: policy }) as Pick<TimekeepingShiftReviewItem, 'policy_summary'>;
+
+  it("says a minor's break is needed after 4 continuous hours, even with a meal waiver", () => {
+    expect(policyAttentionReasons(shift({ minor_break_missing: true, meal_waiver_effective: true }))).toEqual([
+      { key: 'minor_break', label: 'Minor break needed', detail: 'Minor break needed (over 4 continuous hours without a 30-min break)' },
+    ]);
+  });
+
+  it('flags a missed meal for nonexempt staff and stays quiet for confirmed exempt staff', () => {
+    expect(policyAttentionReasons(shift({ meal_required: true })).map((r) => r.label)).toEqual(['Missed meal break']);
+    expect(policyAttentionReasons(shift({ meal_required: false, meal_rule_exempt: true }))).toEqual([]);
+    expect(policyAttentionReasons(shift({ meal_required: true, meal_rule_exempt: true }))).toEqual([]);
+    expect(policyAttentionReasons(shift({ meal_required: true, qualifying_unpaid_meal_taken: true }))).toEqual([]);
+    expect(policyAttentionReasons(shift({ meal_required: true, meal_waiver_effective: true }))).toEqual([]);
+    expect(policyAttentionReasons(shift({}))).toEqual([]);
+  });
+
+  it('lists both when a minor also passes 5 hours without a meal', () => {
+    expect(policyAttentionReasons(shift({ minor_break_missing: true, meal_required: true })).map((r) => r.key))
+      .toEqual(['minor_break', 'missed_meal']);
   });
 });
