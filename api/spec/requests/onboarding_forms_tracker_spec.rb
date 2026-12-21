@@ -51,6 +51,16 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
     post "#{base(actor)}/batches", headers: headers(actor), params: { employee_ids: ids, request_key: key }, as: :json
   end
 
+  # 10:00 Guam on today's Guam date, which is midnight UTC: a few minutes
+  # earlier is still the same Guam day but the previous UTC day, so a cap
+  # counted by UTC day would come out wrong. Frozen around the whole example,
+  # setup included, so the app's profile (effective today) and every record
+  # share one clock wherever the wall clock is.
+  around(:each, :guam_morning) do |example|
+    morning = PayrollBusinessClock.today.in_time_zone(PayrollBusinessClock.zone).change(hour: 10)
+    travel_to(morning) { example.run }
+  end
+
   before do
     enable_employee_app!(company)
     allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
@@ -368,27 +378,25 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(OnboardingFormSend.where(employee: employee).count).to eq(2)
     end
 
-    it "counts single invites toward the company's 200 a day" do
+    it "counts single invites toward the company's 200 a day", :guam_morning do
       employee = create(:employee, company: company, email: "capped@example.test")
-      travel_to Time.zone.parse("2026-12-21 10:00:00 +10:00") do
-        3.times do
-          OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
-            selected_count: 50, started_at: Time.current, finished_at: Time.current)
-        end
-        others = workers(49, prefix: "single")
-        others.each do |other|
-          OnboardingFormSend.create!(company_id: company.id, employee: other, form_kind: "w4", channel: "invite",
-            wording: "please_complete", status: "sent", sent_at: Time.current, sent_by: manager)
-        end
-        get base(manager), headers: headers(manager)
-        expect(data["daily_remaining"]).to eq(1)
-
-        post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
-        expect(response).to have_http_status(:ok)
-        post "#{base(manager)}/employees/#{others.first.id}/w4_invite", headers: headers(manager), as: :json
-        expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body["error"]).to include("200 W-4 invites today")
+      3.times do
+        OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
+          selected_count: 50, started_at: Time.current, finished_at: Time.current)
       end
+      others = workers(49, prefix: "single")
+      others.each do |other|
+        OnboardingFormSend.create!(company_id: company.id, employee: other, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: Time.current, sent_by: manager)
+      end
+      get base(manager), headers: headers(manager)
+      expect(data["daily_remaining"]).to eq(1)
+
+      post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok)
+      post "#{base(manager)}/employees/#{others.first.id}/w4_invite", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include("200 W-4 invites today")
     end
 
     it "throttles tracker sends per session" do
@@ -516,16 +524,14 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(response.parsed_body["error"]).to eq(OnboardingForms::Batch::ALREADY_RUNNING)
     end
 
-    it "caps a company at 200 people a day" do
-      travel_to Time.zone.parse("2026-12-21 10:00:00 +10:00") do
-        4.times do |index|
-          OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
-            selected_count: 50, started_at: Time.current - index.minutes, finished_at: Time.current)
-        end
-        start_batch(manager, workers(1).map(&:id))
-        expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body["error"]).to include("0 more W-4 invites today")
+    it "caps a company at 200 people a day", :guam_morning do
+      4.times do |index|
+        OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
+          selected_count: 50, started_at: Time.current - index.minutes, finished_at: Time.current)
       end
+      start_batch(manager, workers(1).map(&:id))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include("0 more W-4 invites today")
     end
 
     it "cancels unsent rows and revokes the invites already sent" do
