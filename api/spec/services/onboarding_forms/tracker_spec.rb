@@ -5,6 +5,7 @@ require "rails_helper"
 RSpec.describe OnboardingForms::Tracker do
   include EmployeeLinkHelpers
   include W9SpecHelpers
+  include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company, name: "Example Bakery") }
@@ -492,9 +493,43 @@ RSpec.describe OnboardingForms::Tracker do
       end
     end
 
-    it "doesn't wait on the employee once the request is more than a week old" do
-      w4_send!(sent_at: 8.days.ago)
+    # The worker's sign-up link lives EmployeeAccountLink::INVITE_LIFETIME
+    # (14 days); the 7-day OPEN_REQUEST_FOR window is only the bulk skip.
+    it "waits on the employee while the W-4 invite's link is alive, past the bulk-skip week" do
+      w4_send!(sent_at: 10.days.ago)
+      expect(row(employee)).to have_attributes(awaiting_worker: true, open_request: nil)
+    end
+
+    it "doesn't wait on the employee once the W-4 invite's link has expired" do
+      w4_send!(sent_at: 15.days.ago)
       expect(row(employee).awaiting_worker).to be(false)
+    end
+
+    it "closes a 10-day-old W-4 request once the employee signs in the app" do
+      w4_send!(sent_at: 10.days.ago)
+      elect!(employee, source: "employee_esigned", signed_on: Date.current, effective_on: Date.current,
+        received_on: Date.current, receipt_method: "employee_esign",
+        employee_w4_signature: e_signed_w4_evidence!(employee, signed_on: Date.current))
+      expect(row(employee).awaiting_worker).to be(false)
+    end
+
+    it "closes a 10-day-old W-4 request once a paper W-4 is received" do
+      w4_send!(sent_at: 10.days.ago)
+      elect!(employee, source: "paper", signed_on: Date.current, received_on: Date.current, effective_on: Date.current)
+      expect(row(employee)).to have_attributes(awaiting_worker: false, request_line: "Paper received")
+    end
+
+    it "lets a bulk send skip only invites from the last 7 days" do
+      w4_send!(sent_at: 6.days.ago)
+      expect(row(employee).open_request).to be_present
+      plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
+      expect(plan[:recipients]).to be_empty
+
+      OnboardingFormSend.delete_all
+      w4_send!(sent_at: 10.days.ago)
+      expect(row(employee)).to have_attributes(open_request: nil, awaiting_worker: true)
+      plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
+      expect(plan[:recipients].map(&:employee_id)).to eq([ employee.id ])
     end
 
     it "points a signed W-4 at its pending review, and closes on a returned one" do

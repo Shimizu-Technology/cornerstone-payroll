@@ -144,7 +144,7 @@ module OnboardingForms
         # An unanswered request is open even when an earlier W-4 is on file
         # (an optional update or a redo request); the tracker then doesn't
         # count the row as done. #1502's employee Home prompt agrees.
-        awaiting_worker: open_since.present? && review_id.nil?, review_id: review_id
+        awaiting_worker: review_id.nil? && w4_awaiting_worker?(employee, send), review_id: review_id
       )
     end
 
@@ -234,6 +234,18 @@ module OnboardingForms
       return if w4_returned_since?(employee, send.sent_at)
 
       send.sent_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).to_date
+    end
+
+    # Whether a W-4 request still waits on the worker: queued, or sent within
+    # the sign-up link's life (EmployeeAccountLink::INVITE_LIFETIME; redeem
+    # checks invite_open?) and not answered or returned since. Wider than
+    # open_request_on, whose OPEN_REQUEST_FOR window is only the bulk skip.
+    def w4_awaiting_worker?(employee, send)
+      return false unless send
+      return true if send.status == "queued"
+      return false unless send.status == "sent" && send.sent_at && send.sent_at > EmployeeAccountLink::INVITE_LIFETIME.ago
+
+      !w4_request_answered?(employee, send.sent_at) && !w4_returned_since?(employee, send.sent_at)
     end
 
     def w4_request_answered?(employee, sent_at)
