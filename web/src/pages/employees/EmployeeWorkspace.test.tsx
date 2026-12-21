@@ -493,7 +493,7 @@ describe('EmployeeWorkspace Contact card', () => {
     renderOverview();
     expect(await screen.findByRole('link', { name: 'Edit contractor' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Edit employee' })).toBeNull();
-    expect(screen.getByText('Another worker at this company uses this email. Family members may share one.')).toBeTruthy();
+    expect(screen.getByText('Another worker at this company uses this email.')).toBeTruthy();
     expect(screen.queryByText(/Another employee/)).toBeNull();
     // The time clock card renders after the app panel's slot: nothing there for a contractor.
     await screen.findByTestId('staff-time-hub');

@@ -317,8 +317,7 @@ export function EmployeeContactCard({
                 <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Email</dt>
                 <dd className="mt-1">
                   <ContactValue value={record.email} className="break-all" />
-                  <SharedEmailNote employee={record} warnings={state.warnings}
-                    contractor={'employment_type' in employee && employee.employment_type === 'contractor'} />
+                  <SharedEmailNote employee={record} warnings={state.warnings} />
                 </dd>
               </div>
               <div>
