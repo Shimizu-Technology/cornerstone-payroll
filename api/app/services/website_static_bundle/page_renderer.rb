@@ -542,7 +542,11 @@ class WebsiteStaticBundle
       parts << field.call("business_name", business_label, autocomplete: "organization") unless kind == "contact"
       if @directory && kind != "business_tax_inquiry" && section["topics"].present?
         options = section["topics"].map { |topic| %(<option>#{h(topic)}</option>) }.join
-        parts << %(<label>Topic<select name="topic"><option value="">Choose a topic (optional)</option>#{options}</select></label>)
+        parts << <<~HTML.chomp
+          <div class="field"><label for="#{id.call('topic')}">Topic <span class="optional">(optional)</span></label>
+          <select id="#{id.call('topic')}" name="topic" aria-describedby="#{id.call('topic')}-error"><option value="">Choose a topic</option>#{options}</select>
+          <p class="field-error" id="#{id.call('topic')}-error" data-error-for="topic"></p></div>
+        HTML
       end
       parts << field.call("subject", "Subject") if kind == "contact"
       if kind == "business_tax_inquiry"

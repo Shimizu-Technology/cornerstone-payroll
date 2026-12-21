@@ -28,7 +28,7 @@ class ApplicationController < ActionController::API
   private
 
   def restrict_website_editor
-    return unless current_user&.website_editor?
+    return unless current_user&.role.to_s == "website_editor"
     return if controller_path == "api/v1/auth" && action_name == "me"
     return if controller_path == "api/v1/activity_heartbeats" && action_name == "create"
 

@@ -83,7 +83,11 @@ RSpec.describe WebsiteStaticBundle do
     files = described_class.build(snapshot).files
     expect(files.fetch("/index.html")).to include("https://wa.me/16715550100", "tel:+16715550100")
     expect(files.fetch("/index.html").scan('href="https://instagram.com/studio"').size).to eq(2)
-    expect(files.fetch("/contact/index.html")).to include('select name="topic"', "Classes &amp; events")
+    contact = Nokogiri::HTML(files.fetch("/contact/index.html"))
+    topic = contact.at_css(".field > select[name='topic']")
+    expect(topic.parent.at_css("label[for='#{topic['id']}']").text).to eq("Topic (optional)")
+    expect(topic.css("option").map(&:text)).to eq([ "Choose a topic", "Classes & events" ])
+    expect(topic.parent.at_css(".field-error[data-error-for='topic']")["id"]).to eq(topic["aria-describedby"])
   end
 
   it "publishes format 2 with responsive menus and tax-only reminders, and rejects unknown formats" do
