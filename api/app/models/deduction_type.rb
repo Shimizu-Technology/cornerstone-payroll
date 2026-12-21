@@ -88,9 +88,10 @@ class DeductionType < ApplicationRecord
     end
     errors.add(:dol_approval_expires_on, "needs a DOL approval reference") if dol_approval_expires_on.present? && dol_approval_reference.blank?
     # An unparseable date (2026-02-30) casts to nil, which would silently turn
-    # an approval with an end date into one with none. A blank value clears it.
+    # an approval with an end date into one with none, and a JSON scalar (123,
+    # true) must not reach the database. A blank value clears it.
     raw = dol_approval_expires_on_before_type_cast
-    if dol_approval_expires_on.nil? && !raw.is_a?(Date) && raw.to_s.strip.present?
+    if !dol_approval_expires_on.is_a?(Date) && raw.to_s.strip.present?
       errors.add(:dol_approval_expires_on, "isn't a valid date (use YYYY-MM-DD)")
     end
   end

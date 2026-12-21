@@ -132,6 +132,8 @@ module CertifiedPayroll
 
     # Pay dates on which the rows actually deduct money (a positive amount), in order.
     def deduction_dates(rows)
+      raise ArgumentError, "pay_date is required" if @pay_date.nil?
+
       rows.select { |row| row.amount.to_d.positive? }.map { |row| pay_date_of(row) }.uniq.sort.presence || [ @pay_date ]
     end
 

@@ -228,10 +228,45 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
   end
 
   # CodeRabbit on #1493: a corrective paycheck pays its delta on its own pay
-  # date, so a DOL approval must still be current then. The original (June 19)
-  # deducted 10.00 under an approval that ran to June 30. A supplemental paid
-  # July 10 carries a further +15.00 of the same deduction (attached by hand:
-  # the correction service only re-derives rows from the saved snapshot).
+  # date, so a DOL approval must still be current then.
+  #
+  # End to end: 5% of the 800.00 original (June 19) is 40.00, under an
+  # approval that runs to June 30. A 100.00 bonus on a July 10 correction
+  # raises gross to 900.00, so the same 5% takes a further +5.00 that July 10.
+  describe "a correction that raises a percentage deduction after its DOL approval ends" do
+    let(:bond) do
+      deduction_type!("Savings bond", copeland_category: "dol_approved_3_6", dol_approval_reference: "WHD-3.6-0001",
+        dol_approval_expires_on: Date.new(2026, 6, 30))
+    end
+    let(:original) { PayrollItem.find_by!(pay_period: run, employee: worker) }
+
+    before do
+      deduct!(bond, 5, is_percentage: true)
+      calculate_and_approve!
+      certified_commit!(run, admin)
+      expect(original.payroll_item_deductions.find_by!(deduction_type: bond).amount.to_d).to eq(BigDecimal("40.00"))
+    end
+
+    def issue_correction!
+      IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 100 },
+        pay_date: Date.new(2026, 7, 10), reason: "Add the missed bonus", actor: admin)
+    end
+
+    it "blocks the +5.00 delta on July 10" do
+      expect { issue_correction! }.to raise_error(/Joaquin Cruz: Savings bond is DOL-approved but its DOL approval is missing or expired on July 10, 2026 \(29 CFR 3\.6\)/)
+      expect(PayrollItem.where(correction_for_payroll_item_id: original.id)).to be_empty
+    end
+
+    it "issues it once the approval runs to July 10" do
+      bond.update!(dol_approval_expires_on: Date.new(2026, 7, 10))
+      issue_correction!
+      supplemental = PayrollItem.find_by!(correction_for_payroll_item_id: original.id)
+      expect(supplemental.payroll_item_deductions.find_by!(deduction_type: bond).amount.to_d).to eq(BigDecimal("5.00"))
+    end
+  end
+
+  # The same rule at unit level: rows hand-attached to a July 10 supplemental
+  # (original June 19 deducts 10.00; approval to June 30).
   describe "a correction paid after a DOL approval ends" do
     let(:bond) do
       deduction_type!("Savings bond", copeland_category: "dol_approved_3_6", dol_approval_reference: "WHD-3.6-0001",
@@ -274,6 +309,12 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
       attach_delta!(15)
       bond.update!(dol_approval_expires_on: Date.new(2026, 7, 10))
       expect(check([ original, supplemental ]).problem).to be_nil
+    end
+
+    it "fails closed without a pay date" do
+      checker = CertifiedPayroll::CopelandCheck.new(item: original, chain: [ original ],
+        lines: PayrollItemCertifiedLine.where(payroll_item: original).to_a, pay_date: nil, name: worker.full_name)
+      expect { checker.problem }.to raise_error(ArgumentError, "pay_date is required")
     end
 
     it "doesn't test a negative delta's pay date: it gives money back" do
@@ -392,6 +433,11 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
       expect(type).not_to be_valid
       expect(type.errors[:dol_approval_expires_on]).to include("isn't a valid date (use YYYY-MM-DD)")
       expect(type.reload.dol_approval_expires_on).to eq(Date.new(2026, 6, 30))
+      [ 123, true ].each do |scalar|
+        type.dol_approval_expires_on = scalar
+        expect(type).not_to be_valid, "expected #{scalar.inspect} to be refused"
+        expect(type.errors[:dol_approval_expires_on]).to include("isn't a valid date (use YYYY-MM-DD)")
+      end
       type.update!(dol_approval_expires_on: "")
       expect(type.reload.dol_approval_expires_on).to be_nil
     end
