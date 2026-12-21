@@ -113,7 +113,8 @@ async function mockApi(page: Page) {
       counts: { w4: 4, w9: 2, missing: 2, no_email: 0, never_received: 0, redo_needed: 0, open_request: 2, by_status: {} },
       setting: { redo_all: false, redo_all_since: null }, batch: null, app_enabled: true, online_w4_open: true, w4_form_year: 2027,
       max_batch_size: 50, daily_remaining: 200,
-      permissions: { view_only: false, can_send: true, can_record_search: true, can_change_setting: true, can_print_codes: true, staff: true },
+      permissions: { view_only: false, can_send: true, can_record_search: true, can_change_setting: true, can_print_codes: true, staff: true,
+        can_review_w4: true, can_review_w9: true },
     } });
     if (path === `/api/v1/admin/employees/${contractorId}`) return respond({ data: contractor });
     if (path === `/api/v1/admin/employees/${contractorId}/w9` && method === 'GET') return respond({ data: w9Overview });
@@ -226,8 +227,13 @@ for (const width of [390, 1280]) {
       await page.getByRole('button', { name: 'Apply W-9 to contractor' }).click();
       await expect.poll(() => calls.apply).toBe(1);
       const message = "W-9 applied to Contractor Synthetic's record.";
-      await expect(page.getByTestId('w9-applied')).toHaveText(message);
+      const inline = page.getByTestId('w9-applied');
+      await expect(inline).toHaveText(message);
       await expect(page.getByText(message)).toHaveCount(2); // inline and the toast
+      // The inline note sits where Apply was and is scrolled into view.
+      await expect(inline).toBeInViewport();
+      await page.waitForTimeout(900); // let the toast finish sliding in and the scroll settle
+      await expect(inline).toBeInViewport();
       await shot(page, '06-paper-w9-applied', width, false);
     });
   });

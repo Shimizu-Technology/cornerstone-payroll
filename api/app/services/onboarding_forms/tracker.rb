@@ -38,6 +38,8 @@ module OnboardingForms
     # A current form is on file: the row is done, never also an open request.
     W4_DONE = %w[signed_in_app paper_on_file].freeze
     W9_DONE = %w[signed_electronically paper_w9_on_file].freeze
+    # W-9 invite deliveries that reached (or are on their way to) the contractor.
+    W9_DELIVERED = %w[sent captured delivered delayed].freeze
     W9_MISSING = %w[missing_tin_on_file missing_no_tin out_of_date].freeze
     IMPORTED_SOURCES = %w[legacy_profile quickbooks_history].freeze
     # The W-9 TIN types that match the profile's 1099 TIN type (an ITIN files as an SSN).
@@ -355,13 +357,15 @@ module OnboardingForms
       names.compact_blank.none? { |name| W9ReviewIdentity.normalize(name) == W9ReviewIdentity.normalize(payee) }
     end
 
-    # A W-9 link is out and the contractor hasn't answered it: nothing signed
-    # is waiting for review, no W-9 is on file, and the email didn't bounce.
+    # A W-9 link reached the contractor and they haven't answered it: nothing
+    # signed is waiting for review, no W-9 is on file, and the email is known
+    # to have gone out. Failed, skipped, bounced, complained or not yet
+    # recorded deliveries wait on staff, not on the contractor.
     def w9_awaiting_worker?(employee, pending, status)
       return false if pending || W9_DONE.include?(status)
 
       invite = open_w9_invites[employee.id]
-      invite.present? && !EmployeeW9Invite::FINAL_DELIVERY_STATUSES.include?(invite.delivery_status)
+      invite.present? && W9_DELIVERED.include?(invite.delivery_status)
     end
 
     def w9_request_line(employee, pending)
@@ -372,6 +376,9 @@ module OnboardingForms
 
       day = invite.created_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
       return "Bounced" if EmployeeW9Invite::FINAL_DELIVERY_STATUSES.include?(invite.delivery_status)
+      return "W-9 link email failed" if invite.delivery_status == "failed"
+      return "W-9 link not emailed" if invite.delivery_status == "skipped"
+      return "W-9 link created, email not confirmed" unless W9_DELIVERED.include?(invite.delivery_status)
 
       "W-9 link sent #{day}"
     end

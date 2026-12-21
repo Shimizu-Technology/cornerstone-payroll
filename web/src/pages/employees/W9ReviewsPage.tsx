@@ -161,6 +161,12 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
   const [note, setNote] = useState('');
   const [decision, setDecision] = useState<'apply' | 'invalid'>();
   const [applied, setApplied] = useState('');
+  const appliedRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!applied) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    appliedRef.current?.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+  }, [applied]);
   const { notify } = useFeedback();
   const [copyBusy, setCopyBusy] = useState(false);
   const [error, setError] = useState('');
@@ -317,7 +323,6 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
       </Link>
 
       {error && <Alert tone="error" role="alert">{error}</Alert>}
-      {applied && <Alert tone="success" role="status" data-testid="w9-applied">{applied}</Alert>}
       {!review && !error && !quarantined && <p role="status">Loading W-9 review…</p>}
       {quarantined && (
         <Alert tone="success" role="status" data-testid="w9-quarantine-done">
@@ -562,6 +567,12 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
                       </div>
                     </div>
                   )}
+                </div>
+              )}
+              {/* Where Apply was, scrolled into view: the decision controls close once it's applied. */}
+              {applied && (
+                <div ref={appliedRef} className="scroll-mt-40 border-t border-neutral-200 pt-4">
+                  <Alert tone="success" role="status" data-testid="w9-applied">{applied}</Alert>
                 </div>
               )}
             </CardContent>

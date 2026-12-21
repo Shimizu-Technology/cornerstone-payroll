@@ -52,11 +52,16 @@ describe('W-9 review', () => {
   it('says the W-9 was applied, inline and with a toast', async () => {
     vi.mocked(api.get).mockResolvedValue({ data: w9 });
     vi.mocked(api.post).mockResolvedValue({ data: { ...w9, status: 'applied', can_review: false } });
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
     renderReview();
 
     await userEvent.click(await screen.findByRole('button', { name: 'Apply W-9 to contractor' }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(expect.stringContaining('/31/apply'), expect.anything(), expect.anything()));
     expect((await screen.findByTestId('w9-applied')).textContent).toBe("W-9 applied to Casey Synthetic's record.");
+    // Beside where Apply was, and brought into view.
+    expect(screen.queryByRole('button', { name: 'Apply W-9 to contractor' })).toBeNull();
+    await waitFor(() => expect(scrolled).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' })));
     await waitFor(() => expect(screen.getAllByText("W-9 applied to Casey Synthetic's record.").length).toBeGreaterThanOrEqual(2));
   });
 

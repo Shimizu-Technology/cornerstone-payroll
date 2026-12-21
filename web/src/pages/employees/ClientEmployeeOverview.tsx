@@ -127,7 +127,7 @@ export function ClientEmployeeOverview() {
         description={[employmentTypeLabels[employee.employment_type] || employee.employment_type, employee.department?.name || 'No department'].join(' · ')}
         actions={<div className="flex flex-wrap gap-2">
           <Link className="inline-flex min-h-11 items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700" to={returnTo}><ArrowLeft className="h-4 w-4" />Back</Link>
-          {(clientManaged ? canEditContact : !viewOnly) && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}><Pencil className="h-4 w-4" />Edit employee</Link>}
+          {(clientManaged ? canEditContact : !viewOnly) && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}><Pencil className="h-4 w-4" />{employee.employment_type === 'contractor' ? 'Edit contractor' : 'Edit employee'}</Link>}
         </div>}
       />
       <WorkspaceTabs label="Employee profile" tabs={[
@@ -184,7 +184,8 @@ export function ClientEmployeeOverview() {
                 }
               }}
             />
-            <EmployeeAppPanel
+            {/* 1099 contractors have no employee app account. */}
+            {employee.employment_type !== 'contractor' && <EmployeeAppPanel
               key={`${companyId}:${employeeId}:${appPanelVersion}`}
               companyId={companyId}
               companyName={activeCompany?.name || ""}
@@ -192,7 +193,7 @@ export function ClientEmployeeOverview() {
               audience="client"
               canEditContact={canEditContact}
               onEditContact={() => setContactEditRequest((request) => request + 1)}
-            />
+            />}
             {timeClockApi && (
               <EmployeeTimeClockCard
                 key={`time-clock:${companyId}:${employeeId}`}
