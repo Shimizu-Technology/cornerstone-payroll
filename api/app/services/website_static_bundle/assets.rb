@@ -9,7 +9,14 @@ class WebsiteStaticBundle
   module Assets
     module_function
 
-    def stylesheet(colors)
+    CUSTOM_NAVIGATION_CSS = <<~CSS.freeze
+        .nav-wide{max-width:100%;min-width:0;overflow-x:auto}
+        .nav-wide ul{flex-wrap:nowrap;white-space:nowrap}
+        .site-footer nav{margin-top:1rem}
+        @media (max-width:39.99rem){.site-footer nav ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem 1rem}}
+    CSS
+
+    def stylesheet(colors, format: FORMAT)
       <<~CSS
         :root{--primary:#{colors.primary};--on-primary:#{colors.on_primary};--ink:#{colors.ink};--accent:#{colors.accent};--text:#0f172a;--muted:#475569;--line:#e2e8f0;--bg:#ffffff;--soft:#f8fafc}
         *,*::before,*::after{box-sizing:border-box}
@@ -22,7 +29,7 @@ class WebsiteStaticBundle
         .skip-link{position:absolute;left:-999px;top:0;background:var(--bg);color:var(--ink);padding:.5rem 1rem;z-index:10}
         .skip-link:focus{left:1rem}
         .site-header{border-bottom:1px solid var(--line);background:var(--bg)}
-        .header-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:4rem}
+        .header-row{display:flex;#{'flex-wrap:wrap;' unless format == 1}align-items:center;justify-content:space-between;gap:1rem;min-height:4rem}
         .brand{display:flex;align-items:center;gap:.75rem;text-decoration:none;color:var(--text);min-width:0}
         .brand-name{display:block;font-weight:700;font-size:1.125rem}
         .tagline{display:block;font-size:.875rem;color:var(--muted)}
@@ -30,7 +37,7 @@ class WebsiteStaticBundle
         nav ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.25rem 1rem}
         nav a{display:inline-flex;min-height:2.75rem;align-items:center;text-decoration:none;font-weight:600;color:var(--text)}
         nav a[aria-current="page"]{color:var(--ink);text-decoration:underline;text-underline-offset:.3em}
-        .nav-toggle{display:none}
+        #{CUSTOM_NAVIGATION_CSS unless format == 1}.nav-toggle{display:none}
         .nav-toggle summary{min-height:2.75rem;display:flex;align-items:center;cursor:pointer;font-weight:600;list-style:none;padding:0 .75rem;border:1px solid var(--line);border-radius:.5rem}
         .nav-toggle summary::-webkit-details-marker{display:none}
         .nav-toggle[open] nav{position:absolute;left:0;right:0;background:var(--bg);border-bottom:1px solid var(--line);padding:.5rem 1rem;z-index:5}

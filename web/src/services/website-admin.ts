@@ -45,6 +45,7 @@ export interface WebsiteAdminPage {
   sections: WebsiteSection[];
   position: number;
   visible: boolean;
+  show_in_nav?: boolean;
   updated_at: string | null;
 }
 
@@ -174,7 +175,7 @@ export interface WebsiteSiteInput {
   seo_metadata?: WebsiteSeoMetadata;
 }
 
-export type WebsitePageInput = Partial<Pick<WebsiteAdminPage, 'title' | 'slug' | 'seo_title' | 'seo_description' | 'sections' | 'position' | 'visible'>>;
+export type WebsitePageInput = Partial<Pick<WebsiteAdminPage, 'title' | 'slug' | 'seo_title' | 'seo_description' | 'sections' | 'position' | 'visible' | 'show_in_nav'>>;
 
 export function websiteScopePath(scope: WebsiteScope): string {
   return scope.kind === 'organization'
@@ -201,6 +202,8 @@ export const websiteAdminApi = {
     api.get<WebsiteOverview>(websiteScopePath(scope), undefined, { ...companyOption(scope), signal }),
   saveSite: (scope: WebsiteScope, site: WebsiteSiteInput) =>
     api.put<{ site: WebsiteAdminSite; pages: WebsiteAdminPage[] }>(websiteScopePath(scope), { site }, companyOption(scope)),
+  deletePage: (scope: WebsiteScope, pageKey: WebsitePageKey) =>
+    api.patch<void>(`${websiteScopePath(scope)}/pages/${encodeURIComponent(pageKey)}`, { delete_page: true }, companyOption(scope)),
   savePage: (scope: WebsiteScope, pageKey: WebsitePageKey, page: WebsitePageInput) =>
     api.put<{ page: WebsiteAdminPage }>(`${websiteScopePath(scope)}/pages/${pageKey}`, { page }, companyOption(scope)),
   publishing: (scope: WebsiteScope, signal?: AbortSignal) =>

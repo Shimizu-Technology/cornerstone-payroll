@@ -66,7 +66,7 @@ async function mockClock(page: Page): Promise<EntryMock> {
     if (path === '/employee/clock') {
       return json(route, {
         status: 'clocked_out', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T09:00:00+10:00', local_date: '2026-12-07',
-        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, meal_relief_question: true,
         active_shift: null, recent_shifts: state.withdrawn ? [phoneShift] : [logged, phoneShift],
       });
     }

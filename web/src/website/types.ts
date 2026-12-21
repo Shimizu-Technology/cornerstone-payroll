@@ -3,7 +3,9 @@
 // text or a checked link: templates render it as React text, never as HTML.
 
 export type WebsiteTemplateKey = 'accounting_tax_firm' | 'employer_business';
-export type WebsitePageKey = 'home' | 'about' | 'services' | 'resource' | 'contact';
+export const CORE_PAGE_KEYS: readonly string[] = ['home', 'about', 'services', 'resource', 'contact'];
+/** Stable across edits to a custom page's public slug. */
+export type WebsitePageKey = string;
 export type WebsiteFormKind = 'contact' | 'interest' | 'business_tax_inquiry';
 
 export interface WebsiteBranding {
@@ -28,6 +30,8 @@ export interface WebsiteSeoMetadata {
 export interface WebsiteListItem {
   title?: string;
   description?: string;
+  price?: string;
+  duration?: string;
   badge?: string;
   cta_label?: string;
   cta_url?: string;
@@ -56,6 +60,9 @@ export type WebsiteSection = SectionBase & (
   }
   | { type: 'rich_text'; body: string; heading?: string }
   | { type: 'feature_list'; items: WebsiteListItem[]; heading?: string; intro?: string }
+  | { type: 'jobs_list'; heading?: string; intro?: string; items: Array<{
+    title: string; summary: string; department?: string; location?: string; employment_type?: string; apply_label?: string; apply_url?: string;
+  }> }
   | { type: 'service_cards'; items: WebsiteListItem[]; heading?: string; intro?: string }
   | { type: 'resource_links'; items: WebsiteListItem[]; heading?: string; intro?: string }
   | { type: 'faq_list'; items: WebsiteListItem[]; heading?: string }
@@ -73,6 +80,7 @@ export interface WebsitePage {
   sections: WebsiteSection[];
   position: number;
   visible: boolean;
+  show_in_nav?: boolean;
 }
 
 export interface WebsiteSiteData {

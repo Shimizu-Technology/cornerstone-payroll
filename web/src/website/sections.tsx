@@ -2,7 +2,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ArrowRight, BadgeCheck, CheckCircle2, ChevronDown, Clock, ExternalLink, FileText, Mail, MapPin, Phone, Sparkles } from 'lucide-react';
 import { InquiryForm } from './InquiryForm';
-import { safeEmailHref, safeLink, safePhoneHref, type SiteColors } from './site-data';
+import { safeApplicationLink, safeEmailHref, safeLink, safePhoneHref, type SiteColors } from './site-data';
 import type { WebsiteBranding, WebsiteSection, WebsiteTemplateKey } from './types';
 
 export interface SectionContext {
@@ -14,11 +14,13 @@ export interface SectionContext {
   pagePath: string;
 }
 
-function SiteLink({ url, ctx, className, style, children }: {
+function SiteLink({ url, ctx, className, style, children, application }: {
+  application?: boolean;
   url?: string; ctx: SectionContext; className: string; style?: React.CSSProperties; children: ReactNode;
 }): ReactElement | null {
-  const link = safeLink(url, ctx.basePath);
+  const link = application ? safeApplicationLink(url, ctx.basePath) : safeLink(url, ctx.basePath);
   if (!link) return null;
+  if (link.kind === 'email') return <a href={link.href} className={className} style={style}>{children}</a>;
   if (link.kind === 'internal') return <Link to={link.to} className={className} style={style}>{children}</Link>;
   return <a href={link.href} target="_blank" rel="noopener noreferrer" className={className} style={style}>{children}</a>;
 }
@@ -79,7 +81,11 @@ function Hero({ section, ctx }: { section: Extract<WebsiteSection, { type: 'hero
   );
 }
 
-function ItemGrid({ section, ctx }: { section: Extract<WebsiteSection, { type: 'feature_list' | 'service_cards' }>; ctx: SectionContext }): ReactElement {
+function cardDetails(...fields: (string | undefined)[]): string {
+  return fields.map((value) => value?.trim()).filter(Boolean).join(' · ');
+}
+
+function ItemGrid({ section, ctx, jobs }: { jobs?: boolean; section: Extract<WebsiteSection, { type: 'feature_list' | 'service_cards' }>; ctx: SectionContext }): ReactElement {
   const cards = section.type === 'service_cards';
   return (
     <section className={`px-4 py-14 sm:px-6 ${cards ? 'bg-slate-50' : ''}`}>
@@ -95,9 +101,12 @@ function ItemGrid({ section, ctx }: { section: Extract<WebsiteSection, { type: '
                 {!cards && <CheckCircle2 aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" style={{ color: ctx.colors.accent }} />}
                 <span className="min-w-0">{item.title}</span>
               </h3>
+              {cards && (item.price?.trim() || item.duration?.trim()) && (
+                <p className="mt-2 font-semibold" style={{ color: ctx.colors.ink }}>{cardDetails(item.price, item.duration)}</p>
+              )}
               {item.description && <p className="mt-2 text-slate-700">{item.description}</p>}
               {cards && item.cta_label && (
-                <SiteLink url={item.cta_url} ctx={ctx} className="mt-auto inline-flex min-h-11 items-center gap-1 pt-4 font-semibold underline-offset-4 hover:underline" style={{ color: ctx.colors.ink }}>
+                <SiteLink application={jobs} url={item.cta_url} ctx={ctx} className="mt-auto inline-flex min-h-11 items-center gap-1 pt-4 font-semibold underline-offset-4 hover:underline" style={{ color: ctx.colors.ink }}>
                   {item.cta_label}<ArrowRight aria-hidden="true" className="h-4 w-4" />
                 </SiteLink>
               )}
@@ -246,6 +255,18 @@ export function Section({ section, ctx }: { section: WebsiteSection; ctx: Sectio
           </div>
         </section>
       );
+    case 'jobs_list':
+      return <ItemGrid jobs ctx={ctx} section={{
+        ...section,
+        type: 'service_cards',
+        items: section.items.map((job) => ({
+          title: job.title,
+          description: job.summary,
+          badge: cardDetails(job.department, job.location, job.employment_type),
+          cta_url: job.apply_url,
+          cta_label: job.apply_url ? job.apply_label?.trim() || 'Apply' : undefined,
+        })),
+      }} />;
     case 'feature_list':
     case 'service_cards': return <ItemGrid section={section} ctx={ctx} />;
     case 'resource_links': return <ResourceLinks section={section} ctx={ctx} />;

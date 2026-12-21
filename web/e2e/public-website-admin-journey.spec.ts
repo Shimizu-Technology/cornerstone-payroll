@@ -207,10 +207,11 @@ async function mockApi(page: Page, world: World): Promise<Seen> {
       if (creating) world.pages = seedPages();
       return json({ site: world.site, pages: world.pages }, creating ? 201 : 200);
     }
-    const pageMatch = rest.match(/^\/pages\/(\w+)$/);
+    const pageMatch = rest.match(/^\/pages\/([\w-]+)$/);
     if (pageMatch && method === 'PUT') {
       const input = (body().page ?? {}) as Json;
       seen.savedPages.push({ key: pageMatch[1], body: input });
+      if (!world.pages.some((item) => item.page_key === pageMatch[1])) world.pages.push({ id: 20, page_key: pageMatch[1] });
       world.pages = world.pages.map((item) => (item.page_key === pageMatch[1] ? { ...item, ...input, updated_at: '2026-12-11T01:00:00Z' } : item));
       return json({ page: world.pages.find((item) => item.page_key === pageMatch[1]) });
     }
@@ -309,6 +310,96 @@ async function openTab(page: Page, name: string): Promise<void> {
 for (const { name, viewport, mobile } of VIEWPORTS) {
   test.describe(`Phase 3 J3 at ${viewport.width}px (${name})`, () => {
     test.use({ viewport, hasTouch: mobile, isMobile: mobile });
+
+    test('custom pages save, preview and render on the public route', async ({ page }) => {
+      const site = siteRecord('harbor-finch', { template_key: 'employer_business', branding: { display_name: 'Harbor Finch Training' } });
+      test.setTimeout(90_000);
+      const world = newWorld({ site, pages: seedPages().map((item) => item.page_key === 'resource' ? { ...item, title: 'Resources' } : item) });
+      const seen = await mockApi(page, world);
+      await page.goto('/settings/website?tab=content');
+      await page.getByRole('button', { name: 'Add page' }).click();
+      await expect(page.getByLabel('Show in navigation')).toBeChecked();
+      await page.getByLabel('Page name in the menu').fill('Workshops');
+      await page.getByLabel('Page address').fill('workshops');
+      const addSection = async (type: string, heading: string) => {
+        await page.getByLabel('Add a section').selectOption(type);
+        await page.getByRole('button', { name: 'Add section' }).click();
+        await page.getByLabel('Heading (optional)', { exact: true }).last().fill(heading);
+      };
+      await addSection('service_cards', 'Upcoming classes');
+      await page.getByLabel('Title', { exact: true }).fill('First aid workshop');
+      await page.getByLabel('Price (optional)').fill('$195');
+      await page.getByLabel('Duration (optional)').fill('90 minutes');
+      await page.getByLabel('Description (optional)', { exact: true }).fill('Practice hands-on skills in a small group.');
+      await addSection('jobs_list', 'Join our team');
+      await page.getByLabel('Job title').fill('Workshop instructor');
+      await page.getByLabel('Department (optional)').fill('Training');
+      await page.getByLabel('Location (optional)').fill('Main campus');
+      await page.getByLabel('Employment type (optional)').fill('Part time');
+      await page.getByLabel('Summary', { exact: true }).fill('Lead weekend workshops for new students.');
+      await page.getByLabel('Application link (optional)').fill('/contact');
+      await page.getByLabel('Apply button text (optional)').fill('Apply now');
+      await addSection('form_embed', 'Ask a question');
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await expect(page.getByText('Everything is saved.')).toBeVisible();
+      expect(seen.savedPages[0].body).toMatchObject({ title: 'Workshops', slug: 'workshops' });
+      await page.reload();
+      const preview = page.getByTestId('website-preview-frame');
+      await expect(preview.getByText('Workshop instructor')).toBeVisible();
+      await expect(preview.getByRole('button', { name: 'Open menu' })).toBeVisible();
+      await expect(preview.getByText(/Social Security/)).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+      const evidence = process.env.WEBSITE_EVIDENCE;
+      const capture = async (view: string, action: string) => {
+        if (!evidence || viewport.width > 1280) return;
+        console.log(view, viewport.width, await page.evaluate((label) => ({
+          overflow: document.documentElement.scrollWidth - innerWidth,
+          toggles: [...document.querySelectorAll('button')].filter((el) => el.offsetHeight && /Open menu/.test(el.textContent ?? '')).length,
+          top: [...document.querySelectorAll('button')].find((el) => el.textContent?.trim() === label)?.getBoundingClientRect().top,
+          height: innerHeight,
+        }), action));
+        await page.screenshot({ path: `${evidence}/${view}-${viewport.width}.png` });
+      };
+      await page.getByRole('heading', { name: 'Pages', exact: true }).evaluate((el) => {
+        el.style.scrollMarginTop = window.innerWidth < 600 ? '104px' : '150px';
+        el.scrollIntoView({ block: 'start', behavior: 'instant' });
+      });
+      await capture('editor', 'Save changes');
+      await page.addInitScript((data) => {
+        document.addEventListener('DOMContentLoaded', () => {
+          const script = document.createElement('script');
+          script.id = 'tenant-site-data';
+          script.type = 'application/json';
+          if (location.search === '?limit=12') {
+            for (let i = 6; i < 12; i++) {
+              data.pages.push({ page_key: `class-${i}`, slug: `class-${i}`, title: `Workshop series ${i}`, visible: true, position: i, sections: [] });
+            }
+          }
+          script.textContent = JSON.stringify(data);
+          document.head.appendChild(script);
+        });
+      }, { site, pages: world.pages });
+      await page.goto('/website-preview/employer_business/workshops');
+      await expect(page.getByRole('heading', { name: 'Workshops' })).toBeVisible();
+      await expect(page.getByText('$195 · 90 minutes')).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Apply now' })).toHaveAttribute('href', '/website-preview/employer_business/contact');
+      await expect(page.getByText(/Social Security/)).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+      if (evidence && viewport.width <= 1280) await page.screenshot({ path: `${evidence}/public-${viewport.width}.png`, fullPage: true });
+      await page.getByRole('button', { name: 'Send message' }).scrollIntoViewIfNeeded();
+      await capture('contact', 'Send message');
+
+      for (const count of [6, 12]) {
+        if (count === 12) await page.goto('/website-preview/employer_business/workshops?limit=12');
+        const links = mobile
+          ? page.getByRole('navigation', { name: 'Footer' }).getByRole('link')
+          : page.getByRole('navigation', { name: 'Main' }).getByRole('link');
+        await expect(links).toHaveCount(count);
+        const rows = await links.evaluateAll((items) => new Set(items.map((item) => item.getBoundingClientRect().top)).size);
+        expect(rows).toBe(mobile ? count / 2 : 1);
+        await expectNoSidewaysScroll(page);
+      }
+    });
 
     test('a firm admin sets up, publishes, rolls back, connects a domain, works leads and turns publishing off', async ({ page }) => {
       test.setTimeout(90_000);
