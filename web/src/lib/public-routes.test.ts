@@ -8,9 +8,9 @@ describe('isPublicPath', () => {
     expect(isPublicPath('/privacy/')).toBe(true);
   });
 
-  it('allows W-9 invite links with a fragment and no path suffix', () => {
-    expect(isPublicPath(new URL('https://payroll.example.test/w9#t=fixture').pathname)).toBe(true);
-    expect(isPublicPath('/w9/')).toBe(true);
+  it('leaves the W-9 link page to isPublicW9Path, which mounts it outside the staff app', () => {
+    expect(isPublicPath('/w9')).toBe(false);
+    expect(isPublicPath('/w9/extra')).toBe(false);
   });
 
   it('allows the isolated assisted W-4 path and no subpaths', () => {
@@ -37,7 +37,7 @@ describe('isPublicPath', () => {
 describe('isPublicW9Path', () => {
   it('isolates the W-9 link page and nothing that only starts with the same letters', () => {
     expect(isPublicW9Path(new URL('https://payroll.example.test/w9#t=fixture').pathname)).toBe(true);
-    expect(isPublicW9Path('/w9/')).toBe(true);
+    expect(['/w9/', '/w9//'].every(isPublicW9Path)).toBe(true);
     expect(['/w9-reviews', '/w99', '/w9/extra', '/assisted-w4'].some(isPublicW9Path)).toBe(false);
   });
 });

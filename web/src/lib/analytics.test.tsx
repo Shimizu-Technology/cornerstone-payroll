@@ -54,6 +54,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('the W-9 link page is never tracked', () => {
+  it('does not initialize, capture a page view, or send an event for /w9', () => {
+    const init = vi.fn();
+    const env = { VITE_PUBLIC_POSTHOG_ENABLED: 'true', VITE_PUBLIC_POSTHOG_KEY: 'phc_synthetic_test_key', VITE_DEPLOYMENT_ENV: 'production', DEV: false };
+    expect(initAnalytics({ env, pathname: '/w9', client: { init } })).toBe(false);
+    expect(initAnalytics({ env, pathname: '/w9/', client: { init } })).toBe(false);
+    expect(init).not.toHaveBeenCalled();
+
+    const capture = vi.fn();
+    capturePageView({ capture }, '/w9#t=synthetic-token', 'staff');
+    expect(capture).not.toHaveBeenCalled();
+
+    const beforeSend = createBeforeSend({ projectKey: 'phc_live_key', surface: 'staff' });
+    const event = (properties: Record<string, unknown>): CaptureResult => ({
+      uuid: 'evt-w9', event: '$pageview', timestamp: new Date('2026-12-21T00:00:00Z'), properties: { token: 'phc_live_key', distinct_id: VALID_UUID_V7, ...properties },
+    }) as CaptureResult;
+    expect(beforeSend(event({ $current_url: 'https://payroll.example.test/w9#t=synthetic-token' }))).toBeNull();
+    expect(beforeSend(event({ $pathname: '/w9' }))).toBeNull();
+    // The same event anywhere else goes through.
+    expect(beforeSend(event({ $current_url: 'https://payroll.example.test/app', $pathname: '/app' }))).not.toBeNull();
+  });
+});
+
 describe('analytics strict allowlist before_send', () => {
   it('rebuilds properties from the explicit allowlist and drops every sensitive, URL/referrer, $set, $set_once, and free-text key', () => {
     const beforeSend = createBeforeSend({ projectKey: 'phc_live_key', surface: 'staff' });

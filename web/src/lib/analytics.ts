@@ -1,6 +1,6 @@
 import posthog, { type CaptureResult, type PostHog, type PostHogConfig } from 'posthog-js';
 import { resolveRouteTemplate, UNKNOWN_ROUTE_TEMPLATE } from '@/lib/analytics-routes';
-import { isPublicWebsitePath } from '@/lib/public-routes';
+import { isPublicW9Path, isPublicWebsitePath } from '@/lib/public-routes';
 import { isStaging } from '@/lib/staging';
 import { clientSubdomainHost } from '@/lib/tenant-subdomain';
 import { supportToken } from '@/support/grant';
@@ -241,6 +241,11 @@ export function isAssistedW4Path(pathname: string): boolean {
   return /^\/+assisted-w4(?:\/|$)/i.test(decodedPath);
 }
 
+/** The contractor's W-9 link page: its link carries a one-time token, so it is never tracked. */
+function isW9LinkPath(path: string): boolean {
+  return isPublicW9Path(path.split(/[?#]/)[0]);
+}
+
 export function isSupportSession(hasSupportToken?: boolean): boolean {
   return hasSupportToken ?? Boolean(supportToken);
 }
@@ -416,7 +421,10 @@ export function createBeforeSend(options: {
     if (
       (typeof rawProps.$pathname === 'string' && isAssistedW4Path(rawProps.$pathname)) ||
       (typeof rawProps.$current_url === 'string' && isAssistedW4Path(rawProps.$current_url.replace(/^https?:\/\/[^/]+/i, ''))) ||
-      (typeof window !== 'undefined' && isAssistedW4Path(window.location.pathname))
+      (typeof window !== 'undefined' && isAssistedW4Path(window.location.pathname)) ||
+      (typeof rawProps.$pathname === 'string' && isW9LinkPath(rawProps.$pathname)) ||
+      (typeof rawProps.$current_url === 'string' && isW9LinkPath(rawProps.$current_url.replace(/^https?:\/\/[^/]+/i, ''))) ||
+      (typeof window !== 'undefined' && isW9LinkPath(window.location.pathname))
     ) {
       return null;
     }
@@ -686,7 +694,7 @@ export function initAnalytics(options: AnalyticsGateOptions & {
     options.pathname ??
     (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');
 
-  if (stoppedForAssistedW4 || isAssistedW4Path(currentPath) || isPublicWebsitePath(currentPath)) {
+  if (stoppedForAssistedW4 || isAssistedW4Path(currentPath) || isW9LinkPath(currentPath) || isPublicWebsitePath(currentPath)) {
     return false;
   }
 
@@ -801,6 +809,8 @@ export function capturePageView(
     typeof window === 'undefined' ||
     isAssistedW4Path(pathname) ||
     isAssistedW4Path(window.location?.pathname ?? '') ||
+    isW9LinkPath(pathname) ||
+    isW9LinkPath(window.location?.pathname ?? '') ||
     stoppedForAssistedW4
   ) {
     return;
