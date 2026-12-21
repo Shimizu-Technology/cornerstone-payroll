@@ -34,9 +34,15 @@ RSpec.describe "Payroll time hold codes on the check lists", type: :request do
     yield
   end
 
+  let(:depositor) { native_employee!(company, first_name: "Dee", last_name: "Deposit") }
+
+  # One paper check and one direct deposit, so both lists have a row.
   def committed_run!
+    depositor
     calculated_native_period!(company: company, employee: employee, actor: admin).tap do |run|
       TenantScope.with_company(company.id) do
+        run.payroll_items.create!(company: company, employee: depositor, employment_type: "hourly", pay_rate: 20,
+          hours_worked: 30, payment_delivery_method: "direct_deposit").calculate!
         lifecycle(run, admin).approve!
         lifecycle(run.reload, admin).commit!
       end
@@ -54,7 +60,12 @@ RSpec.describe "Payroll time hold codes on the check lists", type: :request do
     queued = response.parsed_body.fetch("items").select { |row| row["source_type"] == "payroll_item" }
     get "/api/v1/admin/pay_periods/#{period.id}/checks"
     expect(response).to have_http_status(:ok), response.body
-    listed = response.parsed_body.fetch("checks") + response.parsed_body.fetch("direct_deposit_items")
+    checks = response.parsed_body.fetch("checks")
+    deposits = response.parsed_body.fetch("direct_deposit_items")
+    expect(queued).not_to be_empty
+    expect(checks).not_to be_empty
+    expect(deposits).not_to be_empty
+    listed = checks + deposits
     {
       queue: queued.map { |row| [ row["disabled_reason"], row["hold_code"] ] }.uniq,
       checks: listed.map { |row| [ row["source_payment_blocker"], row["source_payment_hold_code"] ] }.uniq
@@ -104,6 +115,25 @@ RSpec.describe "Payroll time hold codes on the check lists", type: :request do
 
     with_rule("off") { expect_lists(period, PayrollSourceFreshness::UNSEALED_RELEASE_MESSAGE, "payroll_source_unsealed") }
     with_rule("on") { expect_lists(period, PayrollSourceFreshness::MISSING_SEAL_RELEASE_MESSAGE, "payroll_source_missing_seal") }
+  end
+
+  it "reads the connected blocker once per paycheck for the checks list, sentence and code from one decision" do
+    period = committed_run!
+    shift!(Date.new(2026, 11, 10))
+    TenantScope.with_company(company.id) { period.update_columns(correction_status: "correction") }
+    item_ids = TenantScope.with_company(company.id) { period.payroll_items.pluck(:id) }
+    calls = Hash.new(0)
+    allow(TimeTracking::FinancialCorrectionService).to receive(:payment_blocker).and_wrap_original do |original, item|
+      calls[item.id] += 1
+      original.call(item)
+    end
+
+    with_rule("on") do
+      get "/api/v1/admin/pay_periods/#{period.id}/checks"
+      expect(response).to have_http_status(:ok), response.body
+    end
+    expect(calls.keys).to match_array(item_ids)
+    expect(calls.values).to all(eq(1))
   end
 
   it "sends no code when a connected time-tracking blocker is the sentence" do
