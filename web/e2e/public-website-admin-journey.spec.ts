@@ -150,7 +150,8 @@ async function mockApi(page: Page, world: World): Promise<Seen> {
     if (path.endsWith('/website/media')) return json({ media: [] });
     if (path === '/auth/me') {
       if (world.role === 'website_editor') return json({
-        user: { id: 71, role: world.role, name: 'Studio Editor', organization_id: 1, website_company_ids: [7], company_id: null, assigned_company_ids: [], capabilities: [] },
+        user: { id: 71, role: world.role, name: 'Studio Editor', organization_id: 1, website_company_ids: [7, 8],
+          website_companies: [{ id: 7, name: 'Seabird Studio' }, { id: 8, name: 'Harbor Print Workshop' }], company_id: null, assigned_company_ids: [], capabilities: [] },
         roles: { staff: false, client: false, website_editor: true }, features: null,
       });
       const client = world.role === 'client';
@@ -344,11 +345,16 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         const dir = process.env.TEAM_EVIDENCE;
         if (dir && viewport.width <= 1280) await page.screenshot({ path: dir + '/' + name + '-' + viewport.width + '.png', fullPage });
       };
+      await page.goto('/privacy');
+      await expect(page.getByRole('heading', { name: 'Privacy Policy', exact: true })).toBeVisible();
+      await page.goto('/terms');
+      await expect(page.getByRole('heading', { name: 'Terms of Service', exact: true })).toBeVisible();
       await page.goto('/companies/7/employees');
       await expect(page).toHaveURL(/companies\/7\/website/);
-      await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Website']);
+      await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Seabird Studio', 'Harbor Print Workshop']);
       await openTab(page, 'Pages & look');
       await expect(page.getByText('Member 1', { exact: true })).toBeVisible();
+      await expect(page.getByRole('main')).toHaveCount(1);
       await capture('workspace');
       const focus = async (label: string) => page.getByText(label, { exact: true }).first().evaluate(el => {
         el.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -358,6 +364,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await capture('roster');
       await focus('Social links');
       await capture('settings');
+      await expect(page.getByRole('navigation', { name: 'Main' })).toHaveAttribute('data-scroll-row');
       await focus('Inquiry alerts');
       await page.getByLabel(/Include message details/).check();
       await capture('alerts');
@@ -377,7 +384,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       }, { site, pages });
       await page.goto('/website-preview/employer_business');
       await expect(page.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', 'https://wa.me/16715550101');
-      await page.locator('select[name=topic]').selectOption('Workshops');
+      await page.getByRole('combobox', { name: 'Topic (optional)' }).selectOption('Workshops');
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
       await capture('public', true);
     });

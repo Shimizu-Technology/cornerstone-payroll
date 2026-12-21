@@ -57,8 +57,9 @@ RSpec.describe "Website publishing admin API", type: :request do
 
   after { RlsDatabase.reset_isolated_runtime_cache! }
 
-  def sign_in(user)
+  def sign_in(user, impersonated: false)
     payload = { "sub" => user.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+    payload["act"] = { "sub" => "user_support" } if impersonated
     allow(ClerkTokenVerifier).to receive(:new).and_return(instance_double(ClerkTokenVerifier, verify: payload))
     { "Authorization" => "Bearer test-token" }
   end
@@ -450,6 +451,22 @@ RSpec.describe "Website publishing admin API", type: :request do
       expect(login.reload).to be_website_editor
     end
 
+    it "refuses employee links, workspace discovery and invite claims" do
+      %w[links workspaces].each do |path|
+        get "/api/v1/employee/#{path}", headers: headers
+        expect(response).to have_http_status(:forbidden), path
+      end
+      expect_any_instance_of(EmployeeLinks::Claim).not_to receive(:clerk_identity)
+      expect(EmployeeLinks::Claim.call(user: editor, token: nil, code: nil, date_of_birth: nil, ssn_last4: nil)).to be_nil
+    end
+
+    it "hides Website assignments during Clerk impersonation" do
+      get "/api/v1/auth/me", headers: sign_in(editor, impersonated: true)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("roles")).not_to have_key("website_editor")
+      expect(response.parsed_body.fetch("user").keys & %w[website_company_ids website_companies]).to be_empty
+    end
+
     it "exposes only assigned website access, never payroll company context" do
       TenantScope.with_company(company_a2.id) do
         CompanyEntitlement.create!(company: company_a2, organization: org_a, effective_on: Date.current, version: 1, plan_key: "base",
@@ -459,6 +476,7 @@ RSpec.describe "Website publishing admin API", type: :request do
       get "/api/v1/auth/me", headers: headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("roles")).to include("website_editor" => true, "staff" => false, "client" => false)
+      expect(response.parsed_body.dig("user", "website_companies")).to eq([ { "id" => company_a1.id, "name" => company_a1.name } ])
       expect(response.parsed_body.fetch("user")).to include("website_company_ids" => [ company_a1.id ], "company_id" => nil,
         "capabilities" => [], "assigned_company_ids" => [])
       expect(response.parsed_body.fetch("features")).to be_nil

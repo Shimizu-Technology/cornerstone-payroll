@@ -358,11 +358,16 @@ class WebsiteStaticBundle
       %(<section class="section"><div class="wrap">#{section_heading(section)}<div class="team">#{members.join}</div></div></section>)
     end
 
+    SOCIAL_NAMES = {
+      "facebook" => "Facebook", "instagram" => "Instagram", "youtube" => "YouTube", "linkedin" => "LinkedIn",
+      "x" => "X", "tiktok" => "TikTok", "whatsapp" => "WhatsApp", "google_maps" => "Google Maps"
+    }.freeze
+
     def social_links
       links = Array(@branding["social_links"]).filter_map do |link|
         next unless WebsitePageSchema.social_link?(link)
 
-        label = link["label"].presence || link["platform"].tr("_", " ").titleize
+        label = link["label"].presence || SOCIAL_NAMES.fetch(link["platform"])
         %(<a href="#{h(link["url"])}" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M7 3H2v11h11V9M5 11l9-9M8 2h6v6"/></svg>#{h(label)}</a>)
       end
       links.empty? ? "" : %(<div class="social">#{links.join}</div>)

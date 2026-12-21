@@ -171,7 +171,7 @@ const CertifiedPayrollProjects = lazyPage(() => import('@/pages/certified-payrol
 const CertifiedPayrollProject = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollProject').then(module => ({ default: module.CertifiedPayrollProject })));
 const CertifiedPayrollClassifications = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollClassifications').then(module => ({ default: module.CertifiedPayrollClassifications })));
 const CertifiedPayrollHours = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollHours').then(module => ({ default: module.CertifiedPayrollHours })));
-const WebsiteEditorWorkspace = lazyPage(() => import('@/pages/website/WebsiteAdmin').then(module => ({ default: module.WebsiteEditorWorkspace })));
+const WebsiteEditorWorkspace = lazyPage(() => import('@/components/website-admin/WebsiteEditorWorkspace').then(module => ({ default: module.WebsiteEditorWorkspace })));
 const WebsiteAdmin = lazyPage(() => import('@/pages/website/WebsiteAdmin').then((module) => ({ default: module.WebsiteAdmin })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazyPage(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
@@ -678,6 +678,7 @@ function StaffWorkspace(): ReactElement {
     return <TaxOnlyEntry workspace={<TaxOnlyRoutes />} />;
   }
   if (isAuthenticated && user?.role === 'website_editor') {
+    if (isPublicPath(pathname)) return content;
     return <RouteErrorBoundary><Suspense fallback={<PageLoader />}>
       <FeedbackProvider scopeKey={'website-' + user.id}>
         <Routes>

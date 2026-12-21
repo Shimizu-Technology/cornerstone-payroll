@@ -193,6 +193,8 @@ export function httpsUrlProblem(value: string | undefined): string | null {
 export type Values = Record<string, unknown>;
 export const text = (values: Values, key: string): string => (typeof values[key] === 'string' || typeof values[key] === 'number' ? String(values[key]) : '');
 
+const cleanTopics = (topics: string[]) => topics.map(topic => topic.trim()).filter(Boolean);
+
 /** What still blocks saving these sections, in plain words. */
 export function sectionProblems(sections: WebsiteSection[], pageLabel: string): string[] {
   const problems: string[] = [];
@@ -200,8 +202,21 @@ export function sectionProblems(sections: WebsiteSection[], pageLabel: string): 
     const spec = SECTION_SPECS[section.type];
     const where = `${pageLabel}, section ${index + 1} (${spec.label})`;
     const values = section as unknown as Values;
-    if (section.type === 'form_embed' && section.topics && (section.topics.length > 12 || section.topics.some(topic => topic.trim().length < 2 || topic.length > 80))) {
-      problems.push(where + ': enter up to 12 topics, each 2–80 characters.');
+    if (section.type === 'form_embed' && section.topics) {
+      const topics = cleanTopics(section.topics);
+      if (topics.length > 12 || topics.some(topic => topic.length < 2 || topic.length > 80)) {
+        problems.push(where + ': enter up to 12 topics, each 2–80 characters.');
+      }
+    }
+    if (section.type === 'contact_details' && section.phones) {
+      if (section.phones.length > 8) problems.push(where + ': add up to eight phone lines.');
+      section.phones.forEach(({ label, number }, i) => {
+        const line = where + ', phone line ' + (i + 1);
+        if (!label.trim() || label.length > 80) problems.push(line + ': enter a label of up to 80 characters.');
+        if (!/^\+?[\d ().-]{7,40}$/.test(number) || !/^[1-9]\d{6,14}$/.test(number.replace(/\D/g, ''))) {
+          problems.push(line + ': enter 7–15 digits starting with the country code, like +1 671 555 0100.');
+        }
+      });
     }
     if (section.type === 'hero' && section.video_media_asset_id && !section.media_asset_id && !section.image_url) problems.push(`${where}: choose a poster photo for the video.`);
     if (section.type === 'video_embed' && text(values, 'title').trim().length < 2) problems.push(`${where}: enter a video title of at least two characters.`);
@@ -236,6 +251,7 @@ export function cleanSections(sections: WebsiteSection[]): WebsiteSection[] {
   const clean = (values: Values): Values => Object.fromEntries(Object.entries(values).filter(([, value]) => value !== '' && value !== undefined));
   return sections.map((section) => {
     const values = clean(section as unknown as Values);
+    if (section.type === 'form_embed' && section.topics) values.topics = cleanTopics(section.topics);
     if (Array.isArray(values.items)) values.items = (values.items as Values[]).map(clean);
     return values as unknown as WebsiteSection;
   });

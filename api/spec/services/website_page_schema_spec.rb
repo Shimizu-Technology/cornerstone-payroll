@@ -9,6 +9,10 @@ RSpec.describe WebsitePageSchema do
     described_class::TEMPLATES.each do |template|
       expect(described_class.validate_sections([ section ], template_key: template)).to be_empty
     end
+    [ nil, "", " " ].each do |url|
+      without_photo = member.except("image_alt").merge("image_url" => url)
+      expect(described_class.validate_sections([ section.merge(items: [ without_photo ]) ])).to be_empty
+    end
     [ [], [ member ] * 37 ].each { |items| expect(described_class.validate_sections([ section.merge(items: items) ])).not_to be_empty }
     { "name" => "", "role" => "x" * 121, "image_alt" => "", "featured" => "true", "bio" => "<script>", "group" => "x" * 81,
       "credentials" => "x" * 201, "image_url" => "/relative" }.each do |key, value|

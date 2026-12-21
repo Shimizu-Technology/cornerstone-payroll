@@ -1,5 +1,10 @@
 import type { SocialLink } from './types';
 
+export const platformNames: Record<string, string> = {
+  facebook: 'Facebook', instagram: 'Instagram', youtube: 'YouTube', linkedin: 'LinkedIn',
+  x: 'X', tiktok: 'TikTok', whatsapp: 'WhatsApp', google_maps: 'Google Maps',
+};
+
 export const socialHosts: Record<string, string[]> = {
   facebook: ['facebook.com', 'www.facebook.com', 'm.facebook.com'],
   instagram: ['instagram.com', 'www.instagram.com'],

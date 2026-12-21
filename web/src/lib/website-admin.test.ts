@@ -11,6 +11,23 @@ const release = (overrides: Partial<WebsiteRelease>): WebsiteRelease => ({
 });
 
 describe('website admin helpers', () => {
+  it('ignores blank topic lines before validating and saving', () => {
+    const section = { type: 'form_embed', form_kind: 'contact', topics: [' Classes ', '', 'Events', '  '] } as const;
+    const draft = { ...section, topics: [...section.topics] };
+    expect(sectionProblems([draft], 'Contact')).toEqual([]);
+    expect(cleanSections([draft])).toEqual([{ ...draft, topics: ['Classes', 'Events'] }]);
+  });
+
+  it('identifies the phone line that needs a label or valid number', () => {
+    const phone = { label: 'Studio', number: '+1 (671) 555-0100', whatsapp: true };
+    const section = { type: 'contact_details' as const, phones: [phone] };
+    expect(sectionProblems([section], 'Contact')).toEqual([]);
+    section.phones.push({ ...phone, label: '', number: '1234567x' });
+    const problems = sectionProblems([section], 'Contact');
+    expect(problems[0]).toContain('phone line 2: enter a label');
+    expect(problems[1]).toContain('phone line 2: enter 7–15 digits');
+  });
+
   it('checks custom addresses and job application links', () => {
     expect(slugProblem('summer-classes', [], 'custom')).toBeUndefined();
     for (const slug of ['admin', 'payroll', 'tax', 'contact', 'a', 'A-Z', 'a--b', 'x'.repeat(61)]) expect(slugProblem(slug, [], 'custom')).toBeTruthy();

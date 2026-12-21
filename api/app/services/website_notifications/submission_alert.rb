@@ -25,6 +25,7 @@ module WebsiteNotifications
         [ Organization.find_by(id: organization_id), company_id && Company.find_by(id: company_id) ]
       end
       return :skipped unless organization
+      first_error = nil
       outcomes = details[:recipients].map do |recipient|
         next :skipped unless DemoOutbound.permit?(company: company, organization: organization, email: recipient, channel: CHANNEL)
 
@@ -35,7 +36,13 @@ module WebsiteNotifications
         next :skipped if response["suppressed"]
 
         response["captured"] || response["staging_captured"] || response["local_captured"] ? :captured : :sent
+      rescue StandardError => error
+        first_error ||= error
+        PayrollTelemetry.log(:warn, "website_form_alert_delivery_failed", error_class: error.class.name)
+        :failed
       end
+      raise first_error if first_error
+
       outcomes.include?(:sent) ? :sent : outcomes.find { |result| result == :captured } || :skipped
     end
 
@@ -72,6 +79,9 @@ module WebsiteNotifications
           fields = submission.payload.slice("topic", "subject", "message").merge(
             "name" => submission.submitter_name, "email" => submission.submitter_email, "phone" => submission.submitter_phone
           ).compact_blank
+          if submission.form_kind == "interest" && submission.payload["business_name"].present?
+            fields["business_name"] = submission.payload["business_name"]
+          end
         end
 
         {
@@ -92,24 +102,20 @@ module WebsiteNotifications
       if details[:redacted]
         lines << "We removed what looked like a Social Security, tax ID, or bank number from it before saving."
       end
-      plain = lines.dup
       if details[:fields]
         details[:fields].each do |key, value|
           cleaned = key == "phone" ? WebsiteSensitivePatternRedactor.redact_phone(value) : WebsiteSensitivePatternRedactor.redact(value)
-          line = "#{key.capitalize}: #{cleaned.first}"
-          plain << CGI.escapeHTML(line)
-          lines << line
+          lines << "#{key.humanize}: #{cleaned.first}"
         end
       else
         lines << "For privacy, this email doesn't include the visitor's name, contact details, or message."
-        plain = lines
       end
       url = PortalNotifications::Email.frontend_url
       {
         from: PortalNotifications::Transport.from_email,
         to: details[:to],
         subject: "New #{details[:form_label]} from your website",
-        text: "#{(plain + [ url ]).join("\n\n")}\n",
+        text: "#{(lines + [ url ]).join("\n\n")}\n",
         html: <<~HTML
           <!doctype html>
           <html lang="en"><body style="font-family: Arial, sans-serif; color: #1f2937; line-height: 1.5;">

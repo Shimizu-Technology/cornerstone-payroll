@@ -353,7 +353,11 @@ class User < ApplicationRecord
   end
 
   def website_company_ids
-    assigned_website_companies.select { |target| WebsiteDomainService.company_runtime_state(target).fetch(:permitted) }.map(&:id)
+    website_companies.map(&:id)
+  end
+
+  def website_companies
+    assigned_website_companies.select { |target| WebsiteDomainService.company_runtime_state(target).fetch(:permitted) }
   end
 
   def assigned_website_companies

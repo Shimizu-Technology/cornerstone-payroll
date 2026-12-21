@@ -1,4 +1,4 @@
-import { socialHosts, validSocialLink } from '@/website/social';
+import { platformNames, validSocialLink } from '@/website/social';
 import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useSearchParams } from 'react-router';
 import { RotateCcw, Save } from 'lucide-react';
@@ -209,12 +209,15 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
       try {
         const result = await websiteAdminApi.saveSite(scope, {
           template_key: state.template_key,
-          notification_settings: state.notification_settings,
+          notification_settings: state.notification_settings && {
+            ...state.notification_settings,
+            alert_emails: state.notification_settings.alert_emails?.map(email => email.trim()),
+          },
           branding: compact(state.branding),
           seo_metadata: compact(state.seo_metadata),
         });
         onSiteSaved(result.site);
-        setState((current) => ({ ...current, branding: { ...result.site.branding }, seo_metadata: { ...result.site.seo_metadata } }));
+        setState((current) => ({ ...current, notification_settings: result.site.notification_settings, branding: { ...result.site.branding }, seo_metadata: { ...result.site.seo_metadata } }));
         return true;
       } catch (error) {
         setFailure(`Brand and search details: ${websiteErrorMessage(error, 'They couldn’t be saved.')} Your changes are still here.`);
@@ -295,11 +298,11 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               {links.map((link, i) => {
                 const patch = (fields: Partial<typeof link>) => setBranding({ social_links: links.map((entry, at) => at === i ? { ...entry, ...fields } : entry) });
                 return <div key={i} className="grid gap-3 sm:grid-cols-2">
-                  <Select label="Platform" options={Object.keys(socialHosts).map(value => ({ value, label: value.replace('_', ' ') }))}
+                  <Select label="Platform" options={Object.entries(platformNames).map(([value, label]) => ({ value, label }))}
                     value={link.platform} onChange={e => patch({ platform: e.target.value })} />
                   <Input label="Link label (optional)" maxLength={80} value={link.label ?? ''} onChange={e => patch({ label: e.target.value })} />
                   <Input label="HTTPS address" value={link.url} error={link.url && !validSocialLink(link) ? 'Use a direct link to this platform.' : undefined} onChange={e => patch({ url: e.target.value })} />
-                  <Button type="button" variant="ghost" onClick={() => setBranding({ social_links: links.filter((_, at) => at !== i) })}>Remove link</Button>
+                  <Button type="button" variant="ghost" className="self-end justify-self-start" onClick={() => setBranding({ social_links: links.filter((_, at) => at !== i) })}>Remove link</Button>
                 </div>;
               })}
               <Button type="button" variant="outline" disabled={links.length >= 8} onClick={() => setBranding({ social_links: [...links, { platform: 'facebook', url: '' }] })}>Add social link</Button>
@@ -307,8 +310,10 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             <fieldset className="min-w-0 space-y-3" disabled={locked}>
               <legend className="font-semibold">Inquiry alerts</legend>
               <p className="text-sm text-neutral-600">Add up to five recipients. Leave the list empty to use the office email.</p>
-              {emails.map((email, i) => <div key={i} className="flex flex-wrap items-end gap-2">
-                <Input label={'Alert email ' + (i + 1)} type="email" value={email} onChange={e => setSettings({ alert_emails: emails.map((entry, at) => at === i ? e.target.value : entry) })} />
+              {emails.map((email, i) => <div key={i} className="flex flex-col items-start gap-2 sm:flex-row sm:items-end">
+                <div className="w-full min-w-0 flex-1">
+                  <Input label={'Alert email ' + (i + 1)} type="email" value={email} onChange={e => setSettings({ alert_emails: emails.map((entry, at) => at === i ? e.target.value : entry) })} />
+                </div>
                 <Button type="button" variant="ghost" onClick={() => setSettings({ alert_emails: emails.filter((_, at) => at !== i) })}>Remove recipient</Button>
               </div>)}
               <Button type="button" variant="outline" disabled={emails.length >= 5} onClick={() => setSettings({ alert_emails: [...emails, ''] })}>Add recipient</Button>

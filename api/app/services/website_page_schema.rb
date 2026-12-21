@@ -392,8 +392,8 @@ module WebsitePageSchema
         raw = item.stringify_keys
         if section_type == "team_roster"
           errors << "#{item_prefix}: featured must be boolean" if raw.key?("featured") && ![ true, false ].include?(raw["featured"])
-          errors << "#{item_prefix}: use HTTPS" if raw.key?("image_url") && !valid_https_url?(raw["image_url"])
-          errors << "#{item_prefix}: add a portrait description" if (raw["media_asset_id"] || raw["image_url"]) && raw["image_alt"].blank?
+          errors << "#{item_prefix}: use HTTPS" if raw["image_url"].present? && !valid_https_url?(raw["image_url"])
+          errors << "#{item_prefix}: add a portrait description" if (raw["media_asset_id"] || raw["image_url"].present?) && raw["image_alt"].blank?
         end
         if section_type == "photo_gallery" && raw["media_asset_id"].blank? && raw["image_url"].blank?
           errors << "#{item_prefix}: choose a photo or enter its URL"
@@ -411,6 +411,7 @@ module WebsitePageSchema
           next unless raw.key?(key) && !raw[key].nil?
 
           next if key == "featured"
+          next if section_type == "team_roster" && key == "image_url" && raw[key].is_a?(String) && raw[key].blank?
           if key == "media_asset_id"
             errors << "#{item_prefix}: invalid media ID" unless raw[key].is_a?(Integer) && raw[key].positive?
           elsif key == "apply_url"

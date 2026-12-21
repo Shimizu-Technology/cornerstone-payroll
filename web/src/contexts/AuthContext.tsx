@@ -28,6 +28,7 @@ interface User {
   employee_app_urls?: { company_id: number; company_name: string; url: string }[];
   tax_staff_entrance_url?: string | null;
   website_company_ids?: number[];
+  website_companies?: Array<{ id: number; name: string }>;
   assigned_company_ids: number[];
   capabilities: string[];
   company_capabilities?: Record<string, string[]>;
@@ -146,6 +147,7 @@ function mapAuthUser(response: AuthResponse): User {
     employee_app_urls: user.employee_app_urls,
     tax_staff_entrance_url: user.tax_staff_entrance_url,
     website_company_ids: user.website_company_ids,
+    website_companies: user.website_companies,
     assigned_company_ids: user.assigned_company_ids || [],
     capabilities: user.capabilities || [],
     company_capabilities: user.company_capabilities || {},

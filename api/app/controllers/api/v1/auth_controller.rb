@@ -77,9 +77,11 @@ module Api
           tax_portal_links: portal_links,
           tax_portal_workspaces: portal_workspaces
         }
-        if current_user.website_editor? && !Current.view_as_grant && !tax_portal_only_session
+        if current_user.website_editor? && !impersonated && !Current.view_as_grant && !tax_portal_only_session
           payload[:roles][:website_editor] = true
-          payload[:user][:website_company_ids] = current_user.website_company_ids
+          companies = current_user.website_companies
+          payload[:user][:website_company_ids] = companies.map(&:id)
+          payload[:user][:website_companies] = companies.map { |company| { id: company.id, name: company.name } }
         end
         payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant && !tax_portal_only_session
         payload[:roles][:tax_client] = true if current_user.tax_client? && !Current.view_as_grant

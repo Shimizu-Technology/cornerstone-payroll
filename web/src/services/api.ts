@@ -5475,6 +5475,7 @@ interface AuthApiUser {
   tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
   website_company_ids?: number[];
+  website_companies?: Array<{ id: number; name: string }>;
   assigned_company_ids: number[];
   capabilities: string[];
   company_capabilities?: Record<string, string[]>;
