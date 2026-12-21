@@ -25,7 +25,7 @@ function FieldInput({ spec, value, onChange, disabled }: { spec: FieldSpec; valu
       </div>
     );
   }
-  const problem = spec.kind === 'link' ? linkProblem(value.trim()) : null;
+  const problem = spec.kind === 'link' ? linkProblem(spec.key === 'apply_url' ? value : value.trim(), spec.key) : null;
   return (
     <Input
       id={id}

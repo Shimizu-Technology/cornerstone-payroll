@@ -513,6 +513,7 @@ class ClientEmployeeUpdateService
     candidate.intake_original_employee = employee unless creation
     candidate.assign_attributes(candidate_attrs.except(WAGE_RATES_KEY, :w4_election_received))
     candidate.company = company
+    candidate.check_duplicate_contractor_tin = true
     candidate.status = "active" if creation || employee.portal_pending_approval?
     candidate.portal_pending_approval = false
     candidate.require_ssn_confirmation = employee.require_ssn_confirmation
@@ -666,6 +667,7 @@ class ClientEmployeeUpdateService
     end
     normalized_wage_rates = attrs.key?(WAGE_RATES_KEY) ? normalized_wage_rates_payload(wage_rates_raw) : nil
 
+    new_employee.check_duplicate_contractor_tin = true
     unless new_employee.valid?
       new_employee.errors.each { |error| employee.errors.add(error.attribute, error.message) }
       raise ActiveRecord::RecordInvalid, employee
@@ -844,6 +846,7 @@ class ClientEmployeeUpdateService
         employee.require_ssn_confirmation = false
         employee.ssn_confirmation = nil
       end
+      employee.check_duplicate_contractor_tin = true
       employee.update!(update_attrs)
       EmployeeContactValidator.record_same_person_confirmation_audit!(
         employee: employee,
@@ -1029,6 +1032,7 @@ class ClientEmployeeUpdateService
     candidate.intake_original_employee = employee
     candidate.assign_attributes(candidate_attrs.except(WAGE_RATES_KEY, :w4_election_received))
     candidate.company = company
+    candidate.check_duplicate_contractor_tin = true
     if candidate_attrs.key?(:ssn_encrypted)
       candidate.require_ssn_confirmation = employee.require_ssn_confirmation
       candidate.ssn_confirmation = employee.ssn_confirmation

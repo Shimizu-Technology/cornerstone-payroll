@@ -680,6 +680,61 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
     end
   end
 
+  describe "a contractor's taxpayer ID already on another contractor record" do
+    let(:contractor_params) do
+      {
+        employee: {
+          first_name: "Sample", last_name: "Contractor", email: "sample.contractor@example.com",
+          ssn: "100-70-9911", ssn_confirmation: "100-70-9911", hire_date: "2024-01-15",
+          employment_type: "contractor", contractor_type: "individual", contractor_pay_type: "flat_fee", pay_rate: 500,
+          department_id: department.id, address_line1: "123 Test St", city: "Barrigada", state: "GU", zip: "96913"
+        }
+      }
+    end
+
+    it "refuses a second contractor with the same SSN, naming the existing record and never the SSN" do
+      existing = create(:employee, :contractor, company: company, first_name: "Sample", last_name: "Contractor",
+        ssn_encrypted: "100709911", contractor_ein: nil, status: "inactive")
+
+      expect { post "/api/v1/admin/employees", params: contractor_params }.not_to change(Employee, :count)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      message = response.parsed_body.dig("details", "ssn", 0)
+      expect(message).to eq("This taxpayer ID is already on file for Sample Contractor (inactive, record ##{existing.id}). " \
+        "Open that record instead, or correct the taxpayer ID.")
+      expect(response.body).not_to include("100-70-9911", "100709911")
+    end
+
+    it "refuses an EIN another business contractor has, and still allows a W-2 record with that SSN" do
+      create(:employee, company: company, first_name: "Same", last_name: "Person", ssn_encrypted: "100-70-9911")
+      post "/api/v1/admin/employees", params: contractor_params
+      expect(response).to have_http_status(:created)
+
+      other = create(:employee, :business_contractor, company: company, contractor_ein: "98-0000917")
+      business = contractor_params.deep_dup
+      business[:employee].merge!(first_name: "Second", contractor_type: "business", business_name: "Synthetic Works LLC",
+        contractor_ein: "980000917", ssn: "", ssn_confirmation: "")
+      post "/api/v1/admin/employees", params: business
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.dig("details", "contractor_ein", 0)).to include("record ##{other.id}")
+    end
+
+    it "refuses changing a contractor's SSN to another contractor's, and leaves other edits alone" do
+      first = create(:employee, :contractor, company: company, ssn_encrypted: "100-70-9921", contractor_ein: nil)
+      second = create(:employee, :contractor, company: company, ssn_encrypted: "100-70-9922", contractor_ein: nil)
+
+      patch "/api/v1/admin/employees/#{second.id}", params: { employee: { ssn: "100-70-9921", ssn_confirmation: "100-70-9921" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.dig("details", "ssn", 0)).to include("record ##{first.id}")
+      expect(second.reload.ssn_digits).to eq("100709922")
+
+      # Records that already share one (from before this check) can still be edited otherwise.
+      second.update_columns(ssn_encrypted: Employee.find(first.id).ssn_encrypted)
+      patch "/api/v1/admin/employees/#{second.id}", params: { employee: { job_title: "Synthetic title" } }
+      expect(response).to have_http_status(:ok), response.body
+    end
+  end
+
   describe "GET /api/v1/admin/employees as accountant" do
     it "still allows read access" do
       allow_any_instance_of(Api::V1::Admin::EmployeesController).to receive(:current_user).and_return(accountant_user)

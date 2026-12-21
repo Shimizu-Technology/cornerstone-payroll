@@ -202,6 +202,44 @@ RSpec.describe "Employee emails" do
     end
   end
 
+  describe W9Notifications::InviteEmail do
+    let(:sent) { [] }
+    let(:w9_invite) do
+      Struct.new(:id, :company, :recipient_email, :expires_at, :token_digest, :otp_sent_at, :otp_digest, keyword_init: true) do
+        def persisted? = false
+      end.new(id: 7, company: company, recipient_email: "contractor@example.net", expires_at: Time.utc(2026, 12, 9, 20, 0),
+        token_digest: "d" * 64, otp_sent_at: Time.utc(2026, 12, 2, 20, 0), otp_digest: "e" * 64)
+    end
+
+    before do
+      allow(described_class).to receive(:delivery_ready?).and_return(true)
+      allow(described_class).to receive(:invite_delivery_blocked?).and_return(false)
+      allow(PortalNotifications::Transport).to receive(:deliver) { |payload, **| sent << payload; {} }
+    end
+
+    def subtitle_of(html)
+      html[%r{font-weight:700;color:#0f172a;">Harbor Finch Kitchen</div>\s*<div[^>]*>(.*?)</div>}m, 1]
+    end
+
+    it "labels W-9 mail (contractor mail and the quarantine notice) Form W-9, not Employee app, and leaves employee mail as it was" do
+      described_class.deliver_invite(invite: w9_invite, token: "synthetic-token")
+      described_class.deliver_otp(invite: w9_invite, code: "123456")
+      described_class.deliver_receipt(company: company, email: "contractor@example.net", received_on: Date.new(2026, 12, 2), submission_id: 9)
+      W9Notifications::TinReplacedEmail.deliver(company: company, to: "contractor@example.net", review: Struct.new(:id).new(11))
+      # The quarantine notice goes to the company's admins; it is W-9 mail too.
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
+      allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
+      W9Notifications::QuarantinedEmail.deliver(company: company, to: "admin@example.net", idempotency_key: "w9-quarantined-synthetic")
+
+      expect(sent.size).to eq(5)
+      sent.each do |payload|
+        expect(subtitle_of(payload[:html])).to eq("Form W-9")
+        expect(payload[:html]).not_to include("Employee app")
+      end
+      expect(subtitle_of(invite[:html])).to eq("Employee app")
+    end
+  end
+
   describe EmployeeEmails::Brand do
     it "uses the employee app's display name, app name and color" do
       company.update!(branding: { "display_name" => "Harbor Finch", "app_name" => "Finch Crew", "primary_color" => "#0F766E" })

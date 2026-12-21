@@ -7,6 +7,7 @@ import { ApiError } from '@/services/api';
 import type {
   WebsiteAdminPage, WebsiteAdminSite, WebsiteDnsStatus, WebsiteRelease, WebsiteSslStatus, WebsiteSubmissionStatus,
 } from '@/services/website-admin';
+import { CORE_PAGE_KEYS } from '@/website/types';
 import { contrastRatio, siteColors } from '@/website/site-data';
 import type {
   WebsiteBranding, WebsiteFormKind, WebsitePageKey, WebsiteSeoMetadata, WebsiteSiteData, WebsiteTemplateKey,
@@ -31,7 +32,17 @@ export const TEMPLATE_LABELS: Record<WebsiteTemplateKey, string> = {
   employer_business: 'Small business employer',
 };
 
-export const PAGE_KEYS: readonly WebsitePageKey[] = ['home', 'about', 'services', 'resource', 'contact'];
+export const MAX_PAGES_PER_SITE = 12;
+// Mirror WebsitePageSchema::RESERVED and the migration. The core Resources page also owns /resources.
+const reserved = new Set('api admin app payroll tax clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview resources'.split(' '));
+
+export function slugProblem(slug: string, pages: WebsiteEditorPage[], key: string): string | undefined {
+  if (slug.length < 2 || slug.length > 60 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return 'Use 2–60 lowercase letters or numbers, separated by single hyphens.';
+  if (reserved.has(slug) || PAGE_KEYS.includes(slug)) return 'This address is reserved.';
+  if (pages.some((item) => item.page_key !== key && item.slug === slug)) return 'Another page already uses this address.';
+}
+
+export const PAGE_KEYS = CORE_PAGE_KEYS;
 export const PAGE_LABELS: Record<WebsitePageKey, string> = {
   home: 'Home',
   about: 'About',
@@ -179,6 +190,7 @@ export interface WebsiteEditorPage {
   sections: WebsiteAdminPage['sections'];
   position: number;
   visible: boolean;
+  show_in_nav?: boolean;
 }
 
 export interface WebsiteEditorState {
@@ -207,7 +219,7 @@ export function usableDraft(value: unknown): WebsiteDraft | null {
   if (typeof draft.base_stamp !== 'string' || !state || typeof state !== 'object') return null;
   if (!Array.isArray(state.pages) || !(typeof state.template_key === 'string' && state.template_key in TEMPLATE_LABELS)) return null;
   if (!state.branding || typeof state.branding !== 'object' || !state.seo_metadata || typeof state.seo_metadata !== 'object') return null;
-  const pagesOk = state.pages.every((page) => page && typeof page === 'object' && PAGE_KEYS.includes(page.page_key) && typeof page.title === 'string' && Array.isArray(page.sections));
+  const pagesOk = state.pages.every((page) => page && typeof page === 'object' && typeof page.page_key === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(page.page_key) && typeof page.slug === 'string' && typeof page.title === 'string' && Array.isArray(page.sections));
   return pagesOk ? draft as WebsiteDraft : null;
 }
 
@@ -229,6 +241,7 @@ export function editorStateFrom(site: WebsiteAdminSite, pages: WebsiteAdminPage[
       sections: page.sections,
       position: page.position,
       visible: page.visible,
+      show_in_nav: page.show_in_nav ?? true,
     })),
   };
 }

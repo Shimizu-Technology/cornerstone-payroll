@@ -8,6 +8,7 @@ class EmployeeChangeRequest < ApplicationRecord
   PENDING_PROFILE_REQUEST_MESSAGE = "A change is already being reviewed"
   ADDRESS_FIELDS = EmployeeContactValidator::ADDRESS_FIELDS.map(&:to_s).freeze
   IDENTIFIER_KEYS = %i[ssn ssn_encrypted contractor_ein].freeze
+  TIN_IDENTITY_FIELDS = %w[employment_type contractor_type ssn_encrypted contractor_ein].freeze
   PERMITTED_EMPLOYEE_UPDATE_KEYS = %i[
     first_name
     middle_name
@@ -460,6 +461,7 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   def apply_proposed_changes!(actor:, effective_on:)
+    tin_identity_before = employee.slice(*TIN_IDENTITY_FIELDS)
     attrs = effective_proposed_changes
     wage_rates = attrs.delete(:wage_rates)
     validate_supported_change_keys!(attrs.keys)
@@ -479,6 +481,8 @@ class EmployeeChangeRequest < ApplicationRecord
 
     requested_pay_rate = safe_attrs.key?(:pay_rate) ? safe_attrs.delete(:pay_rate) : EmployeeCompensationChangeService::UNCHANGED
     basis = safe_attrs.extract!(*EmployeeCompensationChangeService::BASIS_ATTRIBUTES.map(&:to_sym))
+    # A contractor's TIN another contractor record here already has is refused (F8).
+    employee.check_duplicate_contractor_tin = true
     employee.update!(safe_attrs) if safe_attrs.present?
     if payment_delivery_method_requested
       EmployeePaymentDefaultService.new(
@@ -506,6 +510,18 @@ class EmployeeChangeRequest < ApplicationRecord
       reject_scheduled_conflict: true,
       wage_rates: wage_rates.presence
     ).call!
+    refuse_duplicate_contractor_tin_after_basis!(tin_identity_before)
+  end
+
+  # The pay basis (employment type) lands without validations, so when an
+  # approval makes the worker a contractor, or changes its TIN or contractor
+  # type, the saved record is checked against other contractors (F8). Other
+  # edits to legacy records that already share a TIN still go through.
+  def refuse_duplicate_contractor_tin_after_basis!(before)
+    saved = Employee.find(employee.id)
+    return if saved.slice(*TIN_IDENTITY_FIELDS) == before
+
+    saved.refuse_duplicate_contractor_tin!
   end
 
   def effective_proposed_changes

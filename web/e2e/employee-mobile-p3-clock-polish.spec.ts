@@ -123,8 +123,8 @@ test('starts on the last job worked, and says the punch time once clocked in', a
   await page.goto('about:blank');
   await openClock(page, { status: 'working', active_shift: active });
   await expect(page.getByTestId('clock-status-chip')).toHaveText('Clocked in at 8:05 AM');
-  await expect(page.getByTestId('clock-live-time')).toHaveText(/^Now Thu, Dec 10, 10:0\d AM ChST$/);
-  await expect(page.getByRole('button', { name: /^Meal break/ })).toBeVisible();
+  await expect(page.getByTestId('clock-live-time')).toHaveText(/^Now Thu, Dec 10(,| at) 10:0\d AM ChST$/);
+  await expect(page.getByRole('button', { name: /^Lunch/ })).toBeVisible();
   await shot(page, '02-clocked-in-punch-time-and-meal-break');
 });
 
@@ -141,9 +141,9 @@ test('badges, breaks and staff changes read in plain words', async ({ page }) =>
   await expect(rows.nth(1)).toContainText('Waiting for approval');
   await expect(rows.nth(1)).not.toContainText('Saved');
   await expect(rows.nth(2)).toContainText('Approved');
-  await expect(rows.nth(2)).toContainText('Meal break · 12m (Paid · under 30 min)');
+  await expect(rows.nth(2)).toContainText('Lunch · 12m (Paid · under 30 min)');
   await expect(rows.nth(2)).toContainText('Your manager or office clocked you out.');
-  await expect(page.locator('#emp-main')).not.toContainText(/Pacific\/Guam|audit|flight|lesson|lunch|recovered/i);
+  await expect(page.locator('#emp-main')).not.toContainText(/Pacific\/Guam|audit|flight|lesson|recovered/i);
 
   const again = rows.nth(0).getByRole('button', { name: 'Need another change?' });
   expect((await again.boundingBox())!.height).toBeGreaterThanOrEqual(44);

@@ -73,15 +73,23 @@ module OnboardingForms
       end
     end
 
+    # The W-4 request an employee sees in the employee app (open_w4_request).
+    # wording is what the email said; submitted is true while their signed
+    # W-4 waits for staff review.
+    OpenW4Request = Data.define(:requested_on, :wording, :submitted)
+
     attr_reader :company, :today
 
     # staff: true for a Cornerstone staff caller, who sees why an address is
     # blocked. Clients get a generic reason, checked only against logins tied
     # to this company, so the tracker never says whose login an address is.
-    def initialize(company, today: PayrollBusinessClock.today, staff: false)
+    # employee_ids: read only these employees (one employee's own app reads
+    # their request without loading the whole company).
+    def initialize(company, today: PayrollBusinessClock.today, staff: false, employee_ids: nil)
       @company = company
       @today = today
       @staff = staff ? true : false
+      @employee_ids = employee_ids&.map(&:to_i)
     end
 
     def setting
@@ -96,6 +104,19 @@ module OnboardingForms
       rows.find { |row| row.employee.id == employee_id && row.form == form }
     end
 
+    # The open W-4 request this employee was emailed, or nil. Same rule as the
+    # tracker's Open request count (w4_request_open?), so Home and the tracker
+    # never disagree: sent while the sign-up link lives, and not yet answered
+    # by a W-4 signed in the app, paper, or a returned form. The tracker also
+    # counts a queued send; Home waits until its email has gone out.
+    def open_w4_request(employee)
+      send = last_send(employee)
+      return unless w4_request_open?(employee, send)
+
+      OpenW4Request.new(requested_on: send.sent_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).to_date,
+        wording: send.wording, submitted: pending_w4_review_ids.include?(employee.id))
+    end
+
     def app_enabled?
       @app_enabled ||= EmployeeAccountLink.new(company: company).portal_enabled?
     end
@@ -103,7 +124,7 @@ module OnboardingForms
     private
 
     def employees
-      @employees ||= company.employees.where(status: "active")
+      @employees ||= only_listed(company.employees).where(status: "active")
         .where("termination_date IS NULL OR termination_date > ?", today)
         .includes(:employee_w4_elections).order(:last_name, :first_name, :id).to_a
     end
@@ -236,14 +257,21 @@ module OnboardingForms
       send.sent_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).to_date
     end
 
-    # Whether a W-4 request still waits on the worker: queued, or sent within
-    # the sign-up link's life (EmployeeAccountLink::INVITE_LIFETIME; redeem
-    # checks invite_open?) and not answered or returned since. Wider than
-    # open_request_on, whose OPEN_REQUEST_FOR window is only the bulk skip.
+    # Whether a W-4 request still waits on the worker: queued (its email is
+    # going out), or open per w4_request_open?.
     def w4_awaiting_worker?(employee, send)
-      return false unless send
-      return true if send.status == "queued"
-      return false unless send.status == "sent" && send.sent_at && send.sent_at > EmployeeAccountLink::INVITE_LIFETIME.ago
+      send&.status == "queued" || w4_request_open?(employee, send)
+    end
+
+    # The one "open" rule, shared by the tracker and the employee app's Home
+    # prompt (open_w4_request): sent within the sign-up link's life
+    # (EmployeeAccountLink::INVITE_LIFETIME; redeem checks invite_open?) and
+    # not answered or returned since. Only a W-4 received after the request
+    # answers it, so an optional_update or redo_requested request stays open
+    # though an earlier W-4 is on file. Wider than open_request_on, whose
+    # OPEN_REQUEST_FOR window is only the bulk skip.
+    def w4_request_open?(employee, send)
+      return false unless send&.status == "sent" && send.sent_at && send.sent_at > EmployeeAccountLink::INVITE_LIFETIME.ago
 
       !w4_request_answered?(employee, send.sent_at) && !w4_returned_since?(employee, send.sent_at)
     end
@@ -292,7 +320,7 @@ module OnboardingForms
     end
 
     def w4_rejected_at
-      @w4_rejected_at ||= EmployeeChangeRequest.for_company(company.id).rejected.where(request_kind: "w4")
+      @w4_rejected_at ||= only_listed(EmployeeChangeRequest.for_company(company.id).rejected.where(request_kind: "w4"), :employee_id)
         .group(:employee_id).maximum(:reviewed_at)
     end
 
@@ -493,7 +521,7 @@ module OnboardingForms
     end
 
     def searches
-      @searches ||= EmployeeFormSearch.where(company_id: company.id).includes(:recorded_by).order(:recorded_at, :id)
+      @searches ||= only_listed(EmployeeFormSearch.where(company_id: company.id), :employee_id).includes(:recorded_by).order(:recorded_at, :id)
         .each_with_object({}) do |search, by|
         (by[search.employee_id] ||= {})[search.form_kind] = search
       end
@@ -509,13 +537,13 @@ module OnboardingForms
     end
 
     def sends
-      @sends ||= OnboardingFormSend.where(company_id: company.id, form_kind: "w4")
+      @sends ||= only_listed(OnboardingFormSend.where(company_id: company.id, form_kind: "w4"), :employee_id)
         .select("DISTINCT ON (employee_id) onboarding_form_sends.*")
         .reorder(:employee_id, created_at: :desc, id: :desc).index_by(&:employee_id)
     end
 
     def w4_uploads
-      @w4_uploads ||= EmployeeSignedFormUpload.where(company_id: company.id, form_kind: "w4")
+      @w4_uploads ||= only_listed(EmployeeSignedFormUpload.where(company_id: company.id, form_kind: "w4"), :employee_id)
         .pluck(:employee_id, :employee_w4_election_id, :employee_change_request_id, :created_at)
         .group_by(&:first)
     end
@@ -541,8 +569,12 @@ module OnboardingForms
 
     # Employee id => their newest pending W-4 review (the one the review screen opens).
     def pending_w4_reviews
-      @pending_w4_reviews ||= EmployeeChangeRequest.for_company(company.id).pending
+      @pending_w4_reviews ||= only_listed(EmployeeChangeRequest.for_company(company.id).pending, :employee_id)
         .where(request_kind: "w4").group(:employee_id).maximum(:id)
+    end
+
+    def pending_w4_review_ids
+      @pending_w4_review_ids ||= pending_w4_reviews.keys.to_set
     end
 
     # Same rule as EmployeeW9Invite.blocking_delivery_for, for every row in one query.
@@ -553,8 +585,12 @@ module OnboardingForms
     # Only the reviews the status reads: never quarantined (wrong person) or
     # rejected ones, nor their submissions.
     def w9_reviews
-      @w9_reviews ||= EmployeeW9ReviewRequest.where(company_id: company.id, status: %w[pending applied applied_for_pending_tin])
+      @w9_reviews ||= only_listed(EmployeeW9ReviewRequest.where(company_id: company.id, status: %w[pending applied applied_for_pending_tin]), :employee_id)
         .includes(:submission).order(:id).group_by(&:employee_id)
+    end
+
+    def only_listed(relation, column = :id)
+      @employee_ids ? relation.where(column => @employee_ids) : relation
     end
 
     def pending_w9_review(employee)
@@ -566,7 +602,7 @@ module OnboardingForms
     end
 
     def open_w9_invites
-      @open_w9_invites ||= EmployeeW9Invite.where(company_id: company.id).active_pending.order(:id).index_by(&:employee_id)
+      @open_w9_invites ||= only_listed(EmployeeW9Invite.where(company_id: company.id), :employee_id).active_pending.order(:id).index_by(&:employee_id)
     end
   end
 end

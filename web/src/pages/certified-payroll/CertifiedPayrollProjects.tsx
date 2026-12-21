@@ -64,6 +64,9 @@ export function CertifiedPayrollProjects() {
           <Link to={`/companies/${companyId}/certified-payroll/classifications`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
             Classifications
           </Link>
+          <Link to={`/companies/${companyId}/certified-payroll/deductions`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
+            Deductions
+          </Link>
           <Link to={`/companies/${companyId}/certified-payroll/hours`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
             Certified hours
           </Link>

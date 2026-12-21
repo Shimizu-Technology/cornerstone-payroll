@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_21_030000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_21_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1597,11 +1597,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_030000) do
     t.string "reporting_group"
     t.string "sub_category"
     t.datetime "updated_at", null: false
+    t.string "copeland_category", limit: 40, default: "unclassified", null: false
+    t.boolean "written_authorization_required", default: false, null: false
+    t.string "dol_approval_reference", limit: 200
+    t.date "dol_approval_expires_on"
     t.index ["category"], name: "index_deduction_types_on_category"
     t.index ["company_id", "name"], name: "index_deduction_types_on_company_id_and_name", unique: true
     t.index ["company_id", "reporting_group"], name: "idx_deduction_types_company_reporting_group"
     t.index ["company_id", "sub_category"], name: "index_deduction_types_on_company_id_and_sub_category"
     t.index ["company_id"], name: "index_deduction_types_on_company_id"
+    t.check_constraint "copeland_category::text <> 'dol_approved_3_6'::text OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_dol_reference_check"
+    t.check_constraint "copeland_category::text = ANY (ARRAY['statutory'::character varying, 'permitted_3_5'::character varying, 'dol_approved_3_6'::character varying, 'restricted'::character varying, 'unclassified'::character varying]::text[])", name: "deduction_types_copeland_category_check"
+    t.check_constraint "dol_approval_expires_on IS NULL OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_expiry_check"
   end
 
   create_table "delivery_consents", force: :cascade do |t|
@@ -2135,6 +2142,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_030000) do
     t.boolean "is_percentage", default: false
     t.datetime "updated_at", null: false
     t.bigint "company_id", null: false
+    t.date "written_authorization_on_file_on"
     t.index ["company_id", "employee_id"], name: "index_employee_deductions_on_company_id_and_employee_id"
     t.index ["deduction_type_id"], name: "index_employee_deductions_on_deduction_type_id"
     t.index ["employee_id", "deduction_type_id"], name: "idx_employee_deductions_unique", unique: true
@@ -8893,13 +8901,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_030000) do
     t.boolean "visible", default: true, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "show_in_nav", default: true, null: false
+    t.integer "page_slot"
+    t.index "tenant_site_id, COALESCE(page_slot,\nCASE page_key\n    WHEN 'home'::text THEN 1\n    WHEN 'about'::text THEN 2\n    WHEN 'services'::text THEN 3\n    WHEN 'resource'::text THEN 4\n    WHEN 'contact'::text THEN 5\n    ELSE NULL::integer\nEND)", name: "idx_tenant_site_pages_slot", unique: true
     t.index ["organization_id", "company_scope_id", "tenant_site_id"], name: "idx_tenant_site_pages_scope"
     t.index ["tenant_site_id", "page_key"], name: "idx_tenant_site_pages_site_page_key", unique: true
     t.index ["tenant_site_id", "slug"], name: "idx_tenant_site_pages_site_slug", unique: true
+    t.check_constraint "(page_key::text = ANY (ARRAY['home'::character varying, 'about'::character varying, 'services'::character varying, 'resource'::character varying, 'contact'::character varying]::text[])) AND (page_slot IS NULL OR page_slot >= 1 AND page_slot <= 12) OR (page_key::text <> ALL (ARRAY['home'::character varying, 'about'::character varying, 'services'::character varying, 'resource'::character varying, 'contact'::character varying]::text[])) AND page_slot IS NOT NULL AND page_slot >= 1 AND page_slot <= 12 AND char_length(page_key::text) >= 2 AND char_length(page_key::text) <= 60 AND page_key::text ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text AND (page_key::text <> ALL (ARRAY['api'::character varying, 'admin'::character varying, 'app'::character varying, 'payroll'::character varying, 'tax'::character varying, 'clock'::character varying, 'kiosk'::character varying, 'supervisor'::character varying, 'employee'::character varying, 'assets'::character varying, 'static'::character varying, 'public'::character varying, 'auth'::character varying, 'login'::character varying, 'logout'::character varying, 'index'::character varying, '404'::character varying, 'sitemap'::character varying, 'robots'::character varying, 'portal'::character varying, 'intake'::character varying, 'sign-in'::character varying, 'sign-out'::character varying, 'signup'::character varying, 'dashboard'::character varying, 'webhooks'::character varying, 'preview'::character varying]::text[])) AND char_length(slug::text) >= 2 AND char_length(slug::text) <= 60 AND slug::text ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text AND (slug::text <> ALL (ARRAY['api'::character varying, 'admin'::character varying, 'app'::character varying, 'payroll'::character varying, 'tax'::character varying, 'clock'::character varying, 'kiosk'::character varying, 'supervisor'::character varying, 'employee'::character varying, 'assets'::character varying, 'static'::character varying, 'public'::character varying, 'auth'::character varying, 'login'::character varying, 'logout'::character varying, 'index'::character varying, '404'::character varying, 'sitemap'::character varying, 'robots'::character varying, 'portal'::character varying, 'intake'::character varying, 'sign-in'::character varying, 'sign-out'::character varying, 'signup'::character varying, 'dashboard'::character varying, 'webhooks'::character varying, 'preview'::character varying]::text[])) AND (slug::text <> ALL (ARRAY['home'::character varying, 'about'::character varying, 'services'::character varying, 'resource'::character varying, 'contact'::character varying, 'resources'::character varying]::text[]))", name: "tenant_site_pages_page_key_check"
     t.check_constraint "\"position\" >= 0", name: "tenant_site_pages_position_check"
     t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "tenant_site_pages_title_check"
     t.check_constraint "jsonb_typeof(sections) = 'array'::text AND jsonb_array_length(sections) <= 30 AND octet_length(sections::text) <= 200000", name: "tenant_site_pages_sections_array"
-    t.check_constraint "page_key::text = ANY (ARRAY['home'::character varying::text, 'about'::character varying::text, 'services'::character varying::text, 'resource'::character varying::text, 'contact'::character varying::text])", name: "tenant_site_pages_page_key_check"
     t.check_constraint "seo_description IS NULL OR char_length(seo_description::text) <= 500", name: "tenant_site_pages_seo_description_length"
     t.check_constraint "seo_title IS NULL OR char_length(seo_title::text) <= 200", name: "tenant_site_pages_seo_title_length"
     t.check_constraint "slug::text ~ '^(/|[a-z0-9]+(?:-[a-z0-9]+)*)$'::text AND char_length(slug::text) <= 100", name: "tenant_site_pages_slug_check"

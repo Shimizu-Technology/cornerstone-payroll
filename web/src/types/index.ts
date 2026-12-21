@@ -1101,7 +1101,7 @@ export interface EmployeeFormData {
 export type PayPeriodStatus = 'draft' | 'calculated' | 'approved' | 'committed' | 'retired_history';
 export type PayrollWageWarning = {
   key: string;
-  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked' | 'supplemental_standalone';
+  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked' | 'supplemental_standalone' | 'certified_contact_missing' | 'certified_conformance_pending' | 'certified_report_deadline';
   message: string;
   review: { reason: string; owner: string; reviewed_at: string } | null;
 };

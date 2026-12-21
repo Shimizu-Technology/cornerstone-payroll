@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { Banknote, Briefcase, Building2, CircleHelp, ClipboardCheck, FileText, House, LogOut, ShieldCheck, Timer, UserRound, WifiOff, type LucideIcon } from 'lucide-react';
+import { keepFormNames } from './formNames';
 import { useBrand, useEmployeeSession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useSignOut } from './hooks';
@@ -254,7 +255,7 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
             You're offline
           </div>
         )}
-        {switchFailure && <div className="emp-offline-bar" role="alert">We couldn’t clear this employer’s W-4 draft. Try switching employers again.</div>}
+        {switchFailure && <div className="emp-offline-bar" role="alert">{keepFormNames('We couldn’t clear this employer’s W-4 draft. Try switching employers again.')}</div>}
       </div>
       <main id="emp-main" className="emp-main">
         <div className="emp-container">{children}</div>

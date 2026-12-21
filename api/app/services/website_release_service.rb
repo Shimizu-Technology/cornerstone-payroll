@@ -393,7 +393,7 @@ module WebsiteReleaseService
     raise Refused.new("The base domain for published sites isn't configured.", code: "website_publisher_unconfigured", status: :service_unavailable) unless default_host
 
     pages = site.pages.ordered.select(&:visible).map do |page|
-      page.slice(:page_key, :title, :slug, :seo_title, :seo_description, :sections, :position).stringify_keys
+      page.slice(:page_key, :title, :slug, :seo_title, :seo_description, :sections, :position, :show_in_nav).stringify_keys
     end
     if pages.empty?
       raise Refused.new("Add at least one visible page before publishing.", code: "website_nothing_to_publish")

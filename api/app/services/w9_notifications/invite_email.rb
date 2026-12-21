@@ -4,6 +4,10 @@ module W9Notifications
   # Emails for contractor Digital W-9 invites, 6-digit verification codes, and
   # receipt confirmations. Never includes a TIN, address, or Form W-9 values.
   module InviteEmail
+    # Under the company name in the header. Contractors have no employee app
+    # account, so their mail never says "Employee app".
+    HEADER_SUBTITLE = "Form W-9"
+
     module_function
 
     def deliver_invite(invite:, token:)
@@ -30,7 +34,8 @@ module W9Notifications
         action: { label: "Open Form W-9", url: url },
         note: "This link works once and expires on #{EmployeeEmails::Message.guam_date(invite.expires_at)} (Guam time).",
         preheader: "Complete Form W-9 for #{brand.name}.",
-        ignorable: true
+        ignorable: true,
+        header_subtitle: HEADER_SUBTITLE
       )
       status, message_id = deliver_message_with_id(invite.company, message.payload(to: invite.recipient_email),
         channel: "w9_invite",
@@ -58,7 +63,8 @@ module W9Notifications
         ],
         note: "This code expires in #{W9Digital::OTP_LIFETIME.in_minutes.to_i} minutes and locks after #{W9Digital::OTP_MAX_ATTEMPTS} failed attempts.",
         preheader: "Your 6-digit Form W-9 verification code.",
-        ignorable: true
+        ignorable: true,
+        header_subtitle: HEADER_SUBTITLE
       )
       deliver_message(invite.company, message.payload(to: invite.recipient_email),
         channel: "w9_otp",
@@ -80,7 +86,8 @@ module W9Notifications
           "Cornerstone Payroll is reviewing it. For your security, this email does not include your TIN or form entries."
         ],
         preheader: "Form W-9 received on #{formatted_date}.",
-        ignorable: false
+        ignorable: false,
+        header_subtitle: HEADER_SUBTITLE
       )
       deliver_message(company, message.payload(to: email),
         channel: "w9_receipt",

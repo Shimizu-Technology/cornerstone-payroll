@@ -368,6 +368,92 @@ RSpec.describe OnboardingForms::Tracker do
       expect(plan[:recipients].map(&:employee_id)).to eq([ employee.id ])
     end
 
+    describe "#open_w4_request (the employee app's prompt)" do
+      def open_request(employee)
+        described_class.new(company, today: today, employee_ids: [ employee.id ]).open_w4_request(employee.reload)
+      end
+
+      it "names the open request the worker was emailed, reading only that worker" do
+        coworker = create(:employee, company: company, email: "coworker@example.test")
+        OnboardingFormSend.create!(company_id: company.id, employee: coworker, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 1.day.ago, sent_by: staff)
+        expect(open_request(employee)).to be_nil
+
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "redo_requested", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+        expect(open_request(employee)).to have_attributes(wording: "redo_requested", submitted: false,
+          requested_on: 2.days.ago.in_time_zone("Pacific/Guam").to_date)
+
+        # Only this worker's rows are read.
+        send_queries = []
+        callback = ->(*, payload) { send_queries << payload[:sql] if payload[:sql].to_s.include?("onboarding_form_sends") }
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { open_request(employee) }
+        expect(send_queries).not_to be_empty
+        expect(send_queries).to all(match(/"onboarding_form_sends"\."employee_id" (=|IN)/))
+      end
+
+      it "says submitted while the signed W-4 waits for review, and closes once paper arrives" do
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+        # Their signed W-4, waiting for staff review.
+        create(:employee_change_request, company: company, employee: employee, requested_by: staff)
+          .update_columns(request_kind: "w4", status: EmployeeChangeRequest.statuses.fetch("pending"))
+        expect(open_request(employee)).to have_attributes(submitted: true)
+
+        elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
+          effective_on: Date.new(2026, 12, 20))
+        expect(open_request(employee)).to be_nil
+      end
+
+      # Agreed with the staff tracker (#1503): an unanswered optional_update or
+      # redo_requested request is open even when an earlier W-4 is on file,
+      # because only a W-4 received after the request answers it.
+      %w[optional_update redo_requested].each do |wording|
+        it "keeps an unanswered #{wording} request open when an earlier W-4 is on file" do
+          travel_to(5.days.ago) do
+            elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 1), received_on: Date.new(2026, 12, 1),
+              effective_on: Date.new(2026, 12, 1))
+          end
+          OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+            wording: wording, status: "sent", sent_at: 2.days.ago, sent_by: staff)
+
+          expect(open_request(employee)).to have_attributes(wording: wording, submitted: false)
+        end
+      end
+
+      it "shows nothing for a send not yet emailed or past the sign-up link's life" do
+        send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "queued", sent_by: staff)
+        expect(open_request(employee)).to be_nil
+
+        send.update!(status: "sent", sent_at: 15.days.ago)
+        expect(open_request(employee)).to be_nil
+      end
+
+      # Home and the tracker share one rule (w4_request_open?): for the same
+      # worker, Home shows the request exactly when the tracker counts it open.
+      [ 2, 10, 15 ].each do |days|
+        it "agrees with the tracker's Open request for a request sent #{days} days ago" do
+          OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+            wording: "please_complete", status: "sent", sent_at: days.days.ago, sent_by: staff)
+          tracker_open = row(employee).awaiting_worker
+          expect(tracker_open).to be(days < 14)
+          expect(open_request(employee).present?).to eq(tracker_open)
+        end
+      end
+
+      it "agrees with the tracker once a paper W-4 answers a 10-day-old request" do
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "optional_update", status: "sent", sent_at: 10.days.ago, sent_by: staff)
+        expect(open_request(employee)).to have_attributes(wording: "optional_update", submitted: false)
+        expect(row(employee).awaiting_worker).to be(true)
+
+        elect!(employee, source: "paper", signed_on: Date.current, received_on: Date.current, effective_on: Date.current)
+        expect(open_request(employee)).to be_nil
+        expect(row(employee).awaiting_worker).to be(false)
+      end
+    end
+
     it "refuses Searched, not found where it wouldn't change the status" do
       elect!(employee, source: "staff", signed_on: Date.new(2026, 1, 1))
       expect(row(employee).status).to eq("keyed_scan_missing")

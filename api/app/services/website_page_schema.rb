@@ -7,8 +7,10 @@
 module WebsitePageSchema
   TEMPLATES = %w[accounting_tax_firm employer_business].freeze
   PAGE_KEYS = %w[home about services resource contact].freeze
+  MAX_PAGES_PER_SITE = 12
+  RESERVED = %w[api admin app payroll tax clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview].freeze
   SECTION_TYPES = %w[
-    hero rich_text feature_list service_cards resource_links faq_list contact_details cta_banner form_embed
+    hero rich_text feature_list service_cards jobs_list resource_links faq_list contact_details cta_banner form_embed
   ].freeze
   FORM_KINDS = %w[contact interest business_tax_inquiry].freeze
 
@@ -25,6 +27,7 @@ module WebsitePageSchema
   RAW_HTML_TAG_PATTERN = /<\s*\/?\s*[a-z!?][^>]*>/i
   DANGEROUS_TEXT_PATTERN = /<\s*script\b|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|\bon[a-z]{2,}\s*=/i
   RELATIVE_URL_PATTERN = %r{\A/(?!/)[A-Za-z0-9\-._~/?#=&%]*\z}
+  EMAIL_ADDRESS = %r{\A[^@\s<>?&#:/\\]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,63}\z}i
   HEX_COLOR_PATTERN = /\A#[0-9a-f]{6}\z/i
 
   SECTION_FIELDS = {
@@ -44,6 +47,7 @@ module WebsitePageSchema
       required: %w[items],
       optional: %w[heading intro]
     },
+    "jobs_list" => { required: %w[items], optional: %w[heading intro] },
     "resource_links" => {
       required: %w[items],
       optional: %w[heading intro]
@@ -68,14 +72,24 @@ module WebsitePageSchema
 
   ITEM_FIELDS = {
     "feature_list" => { required: %w[title], optional: %w[description] },
-    "service_cards" => { required: %w[title], optional: %w[description badge cta_label cta_url] },
+    "service_cards" => { required: %w[title], optional: %w[description badge price duration cta_label cta_url] },
+    "jobs_list" => { required: %w[title summary], optional: %w[department location employment_type apply_label apply_url] },
     "resource_links" => { required: %w[title url], optional: %w[description label] },
     "faq_list" => { required: %w[question answer], optional: [] }
   }.freeze
 
-  URL_FIELD_NAMES = %w[cta_url secondary_cta_url image_url url logo_url og_image_url].freeze
+  URL_FIELD_NAMES = %w[apply_url cta_url secondary_cta_url image_url url logo_url og_image_url].freeze
 
   class << self
+    def custom_key?(key)
+      key.is_a?(String) && key.length.between?(2, 60) && /\A[a-z0-9]+(?:-[a-z0-9]+)*\z/.match?(key) &&
+        !RESERVED.include?(key) && !PAGE_KEYS.include?(key)
+    end
+
+    def custom_slug?(slug)
+      custom_key?(slug) && slug != "resources"
+    end
+
     def unsafe_text?(value)
       return false unless value.is_a?(String)
 
@@ -88,6 +102,25 @@ module WebsitePageSchema
       return true if RELATIVE_URL_PATTERN.match?(value)
 
       valid_https_navigation_url?(value)
+    end
+
+    # Job applications alone may address a single mailbox. Never decode
+    # percent escapes or accept headers, lists of recipients or query strings.
+    def valid_application_url?(value)
+      return false unless value.is_a?(String) && !value.match?(/[[:space:][:cntrl:]]/)
+
+      if value.start_with?("mailto:")
+        address = value.delete_prefix("mailto:")
+        return EMAIL_ADDRESS.match?(address) && address.match?(/\A[a-z0-9_+'-]+(?:\.[a-z0-9_+'-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+\z/i) &&
+          !address.match?(/[@.]-|-\./)
+      end
+
+      return false unless valid_link_url?(value)
+
+      value.split(/[?#]/, 2).first.split("/").none? do |part|
+        decoded = URI::DEFAULT_PARSER.unescape(part)
+        part.match?(/%(?![a-f0-9]{2})/i) || !decoded.valid_encoding? || decoded == ".." || decoded.match?(%r{[/\\[:cntrl:]]})
+      end
     end
 
     def valid_https_url?(value)
@@ -289,12 +322,15 @@ module WebsitePageSchema
         allowed.each do |key|
           next unless raw.key?(key) && !raw[key].nil?
 
-          if URL_FIELD_NAMES.include?(key)
+          if key == "apply_url"
+            errors << "#{item_prefix}.apply_url must be an https:// URL, /path or mailto: address" unless valid_application_url?(raw[key])
+          elsif URL_FIELD_NAMES.include?(key)
             unless valid_link_url?(raw[key])
               errors << "#{item_prefix}.#{key} must be an https:// URL or relative /path without HTML/script"
             end
           else
-            max = %w[description answer].include?(key) ? MAX_TEXT_LENGTH : MAX_TITLE_LENGTH
+            max = %w[description answer summary].include?(key) ? MAX_TEXT_LENGTH : MAX_TITLE_LENGTH
+            max = 60 if %w[price duration].include?(key)
             errors.concat(validate_text_field(raw[key], field_name: "#{item_prefix}.#{key}", max_length: max, allow_blank: !spec[:required].include?(key)))
           end
         end

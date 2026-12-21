@@ -111,6 +111,25 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
     { org_a: org_a_site, org_b: org_b_site, company_a1: company_a1_site, company_a2: company_a2_site }
   end
 
+  it "isolates custom pages and enforces slot and slug constraints under the runtime role" do
+    sites = seed_sites!
+    enforce_as_runtime_role!
+    page = TenantScope.with_website_company(org_a.id, company_a1.id) do
+      custom = sites[:company_a1].pages.create!(page_key: "courses", title: "Courses", slug: "courses")
+      %w[admin payroll tax].each do |reserved|
+        refused(/tenant_site_pages_page_key_check/) { custom.update_columns(slug: reserved) }
+        refused(/tenant_site_pages_page_key_check/) { custom.update_columns(page_key: reserved) }
+      end
+      refused(/tenant_site_pages_page_key_check/) { custom.update_columns(page_slot: 13) }
+      refused(/idx_tenant_site_pages_slot/) { custom.update_columns(page_slot: 1) }
+      custom
+    end
+    TenantScope.with_website_company(org_a.id, company_a2.id) do
+      expect(TenantSitePage.where(id: page.id).delete_all).to eq(0)
+    end
+    TenantScope.with_website_org(org_a.id) { expect(TenantSitePage.exists?(page.id)).to be(false) }
+  end
+
   it "registers 6 isolated Website tables outside Payroll sets and passes integrity and runtime checks under payroll_app" do
     expect(RlsTables::PROTECTED_TABLES.size).to eq(329)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)

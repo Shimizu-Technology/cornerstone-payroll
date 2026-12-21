@@ -19,7 +19,7 @@ import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyti
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
-import { isPublicIntakePath, isPublicPath, isPublicWebsitePath } from '@/lib/public-routes';
+import { isPublicIntakePath, isPublicPath, isPublicW9Path, isPublicWebsitePath } from '@/lib/public-routes';
 import { readStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
@@ -170,6 +170,7 @@ const PublicTaxIntake = lazyPage(() => import('@/pages/website/PublicTaxIntake')
 const CertifiedPayrollProjects = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollProjects').then(module => ({ default: module.CertifiedPayrollProjects })));
 const CertifiedPayrollProject = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollProject').then(module => ({ default: module.CertifiedPayrollProject })));
 const CertifiedPayrollClassifications = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollClassifications').then(module => ({ default: module.CertifiedPayrollClassifications })));
+const CertifiedPayrollDeductions = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollDeductions').then(module => ({ default: module.CertifiedPayrollDeductions })));
 const CertifiedPayrollHours = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollHours').then(module => ({ default: module.CertifiedPayrollHours })));
 const WebsiteAdmin = lazyPage(() => import('@/pages/website/WebsiteAdmin').then((module) => ({ default: module.WebsiteAdmin })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
@@ -434,7 +435,6 @@ function AppRoutes() {
       <Route path="/login" element={<Login />} />
       <Route path="/login/invite/:inviteUserId" element={<Login />} />
       <Route path="/invite" element={<Invite />} />
-      <Route path="/w9" element={<PublicW9SignPage />} />
       <Route path="/assisted-w4" element={<AssistedW4SignPage />} />
       <Route path="/privacy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsOfService />} />
@@ -499,6 +499,7 @@ function AppRoutes() {
           <Route path="certified-payroll/projects" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollProjects /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/projects/:projectId" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollProject /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/classifications" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollClassifications /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="certified-payroll/deductions" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollDeductions /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/hours" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollHours /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-today" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingToday /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-assignments" element={<CompanyTimeRoute page={TimekeepingAssignments} capability="manage_client_administration" />} />
@@ -708,6 +709,18 @@ function AppContents() {
       <RouteErrorBoundary>
         <Suspense fallback={<PageLoader />}>
           <AssistedW4SignPage />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
+  // The contractor's W-9 link: same isolation, so a staff browser's remembered
+  // company or sign-in cannot remount the page and drop the link's token.
+  if (isPublicW9Path(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <PublicW9SignPage />
         </Suspense>
       </RouteErrorBoundary>
     );
