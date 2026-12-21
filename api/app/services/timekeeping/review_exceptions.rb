@@ -9,7 +9,7 @@ module Timekeeping
   module ReviewExceptions
     REPLAYABLE_INDEXES = %w[
       idx_timekeeping_shift_exceptions_long_break_unique idx_timekeeping_shift_exceptions_stale_review_unique
-      idx_timekeeping_shift_exceptions_scoped_key
+      idx_timekeeping_shift_exceptions_scoped_key idx_timekeeping_shift_exceptions_meal_report_unique
     ].freeze
 
     module_function
@@ -27,7 +27,7 @@ module Timekeeping
       metadata = attributes.fetch(:metadata, {})
       same_review = scope.where(shift_id: attributes.fetch(:shift_id), exception_type: attributes.fetch(:exception_type))
       row = case attributes.fetch(:exception_type)
-      when "long_break_review"
+      when "long_break_review", TimekeepingShiftException::MEAL_INTERRUPTION_REPORT
         same_review.find_by("metadata ->> 'break_id' = ?", metadata["break_id"].to_s)
       when "stale_shift_review"
         same_review.find_by("metadata ->> 'action_kind' = ? AND COALESCE(metadata ->> 'break_id', '') = ?",

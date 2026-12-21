@@ -139,7 +139,7 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
     end
 
     results = run_parallel do |side|
-      build_clock.start_break!(action_key: "conc-brk-#{side}-#{token}", break_type: "paid_rest", shift_id: shift_id)
+      build_clock.start_break!(action_key: "conc-brk-#{side}-#{token}", break_type: "unpaid_meal", shift_id: shift_id)
     end
 
     expect(results.map(&:status_code).sort).to eq([ 201, 409 ])
@@ -214,7 +214,7 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
       shift_id = build_clock.clock_in!(action_key: "conc-ab-in-#{token}").payload.dig("shift", "id")
       break_id = build_clock.start_break!(
         action_key: "conc-ab-start-#{token}",
-        break_type: "paid_rest",
+        break_type: "unpaid_meal",
         shift_id: shift_id
       ).payload.dig("break", "id")
     end
@@ -251,7 +251,7 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
     shift_id = nil
     TenantScope.with_company(company.id) do
       shift_id = build_clock.clock_in!(action_key: "snap-in-#{token}").payload.dig("shift", "id")
-      build_clock.start_break!(action_key: "snap-brk-in-#{token}", break_type: "paid_rest", shift_id: shift_id)
+      build_clock.start_break!(action_key: "snap-brk-in-#{token}", break_type: "unpaid_meal", shift_id: shift_id)
     end
     recovery_end = Time.current.floor(6)
 

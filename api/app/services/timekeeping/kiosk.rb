@@ -716,6 +716,9 @@ module Timekeeping
       end
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
+        # Canonical order: the policy row (FOR UPDATE) before the kiosk
+        # lockout and settings, as PolicySettings and BreakTypes take them.
+        policy_row = TimekeepingPolicySetting.where(company_id: locked_company.id).lock("FOR UPDATE").first if break_types
         KioskLockout.acquire!(locked_company.id)
         setting = KioskSettings.lock!(locked_company)
         mode = identification_mode || setting.identification_mode
@@ -733,6 +736,22 @@ module Timekeeping
           pairing_duration_days: next_duration,
           updated_by_user: actor
         )
+        # A company with its own break types keeps them in step (W-B).
+        # Changing them advances the shared policy version, so a break-list
+        # editor loaded before this save gets a 409 instead of archiving a
+        # break added here.
+        if break_types
+          begin
+            policy = policy_row ? PolicySettings.value_of(policy_row) : PolicySettings.default
+            if BreakTypes.sync_kinds!(company: locked_company, kinds: break_types, actor: actor, policy: policy)
+              policy_row ||= TimekeepingPolicySetting.new(company: locked_company)
+              policy_row.assign_attributes("updated_by_user" => actor, "version" => (policy_row.version || 1) + 1)
+              PolicySettings.save_row!(policy_row)
+            end
+          rescue BreakTypes::Error => error
+            raise ValidationError.new(error.code, error.message, details: error.details)
+          end
+        end
 
         AuditLog.record!(
           user: actor,
@@ -1508,8 +1527,9 @@ module Timekeeping
             "allowed_work_categories" => allowed_categories,
             "work_switch" => kiosk_work_switch_state(locked_company, active_shift, allowed_categories, calendar[:timezone]),
             "stop_earlier" => stop_earlier_bounds(locked_company, active_shift, active_break),
-            **policy.break_configuration(settings.break_types),
+            **policy.break_configuration(settings.break_types, company: locked_company),
             "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
+            "reportable_lunches" => kiosk_reportable_lunches(locked_company, subject, now),
             # "Send me my pay stub" is offered only where it can be fulfilled (#880).
             "pay_stub_requests" => WorkerStatements.company_usable?(locked_company.organization, locked_company)
           },
@@ -1526,6 +1546,17 @@ module Timekeeping
 
       attach_cutoff_notice!(response_payload, notice_company, notice_employee) if notice_company
       response_payload
+    end
+
+    # The worker's own unpaid lunches from the last KIOSK_LOOKBACK they can
+    # still say they worked through (W-B): the button after lunch and at the
+    # next PIN entry.
+    def kiosk_reportable_lunches(company, subject, now)
+      shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: subject.id).not_undone
+        .where(clocked_in_at: (now - WorkedDuringMeal::KIOSK_LOOKBACK - 1.day)..).to_a
+      WorkedDuringMeal.reportable_breaks(company_id: company.id, shifts: shifts)
+        .select { |brk| brk.ended_at >= now - WorkedDuringMeal::KIOSK_LOOKBACK }
+        .map { |brk| WorkedDuringMeal.serialize_reportable(brk) }
     end
 
     def end_worker_session!(company_id:, device_id:, device_token:, session_token:)
@@ -1943,6 +1974,47 @@ module Timekeeping
     # the company (ClockRules.available?). Idempotent on the action key: the
     # same key and request answers the saved switch again; the key with another
     # request is refused. The row names the tablet and session, never a user.
+    # "Worked during lunch? Tell your manager" (W-B safety valve): the worker
+    # in this kiosk session files the same append-only report as the phone,
+    # on one of their own unpaid lunches from the last KIOSK_LOOKBACK (the
+    # post-lunch screen or the next PIN entry). Never changes the break or
+    # the review; one report per lunch, and a retry replays it.
+    def report_worked_meal!(company_id:, device_id:, device_token:, session_token:, action_key:, break_id:)
+      key = normalize_action_key!(action_key)
+      requested_break_id = parse_positive_id!(break_id, code: "invalid_break_id", message: "Choose the lunch you worked through.")
+
+      with_fenced_kiosk_punch_locks(
+        company_id: company_id, device_id: device_id, device_token: device_token, session_token: session_token
+      ) do |locked_company, activation, device, session, _site, _employee, subject, _assignment, _recheck, _verified_at|
+        recent = TimekeepingBreak.where(company_id: locked_company.id, clock_subject_id: subject.id, id: requested_break_id)
+          .where(ended_at: (Time.current - WorkedDuringMeal::KIOSK_LOOKBACK)..).exists?
+        replay = TimekeepingShiftException.exists?(company_id: locked_company.id, clock_subject_id: subject.id, client_action_key: key)
+        unless recent || replay
+          raise ConflictError.new("break_not_reportable_here",
+            "That lunch is too old to report at the time clock. Ask your manager to mark it paid.")
+        end
+
+        outcome = WorkedDuringMeal.file!(
+          company: locked_company, activation: activation, subject: subject, break_id: requested_break_id,
+          action_key: key, note: nil, error_class: ConflictError,
+          channel: { capture_channel: "kiosk", kiosk_device: device, kiosk_session: session }
+        )
+        unless outcome.replayed
+          audit_kiosk_event!(
+            company: locked_company, device: device, action: "timekeeping_shift#worked_during_lunch_reported",
+            record_type: "TimekeepingShiftException", record_id: outcome.exception.id,
+            metadata: { shift_id: outcome.exception.shift_id, break_id: requested_break_id, action_key: key, capture_channel: "kiosk",
+                        kiosk_device_id: device.id }
+          )
+        end
+        Result.new(
+          status_code: outcome.replayed ? 200 : 201,
+          payload: { "lunch_report" => WorkedDuringMeal.serialize(outcome.exception) },
+          replayed: outcome.replayed
+        )
+      end
+    end
+
     def switch_work_category!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id:, work_category_id:)
       key = normalize_action_key!(action_key)
       requested_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
@@ -2077,9 +2149,10 @@ module Timekeeping
           details["conflicting_shift"] = serialize_shift(plan.conflicting_shift) if plan.conflicting_shift
           next reject.call(plan.code, plan.message, details)
         end
-        # The tablet asks the meal question before saving, as a live break end does.
+        # The tablet asks the meal question before saving, as a live break end
+        # does, only when the company asks it (meal_relief_question).
         brk = plan.active_break
-        if brk&.unpaid_meal? && !plan.break_rule[:long] && requested_relief.nil? &&
+        if MealReliefPolicy.asks?(policy) && brk&.unpaid_meal? && !plan.break_rule[:long] && requested_relief.nil? &&
             (stated_break_end.to_r - brk.started_at.to_r) >= brk.minimum_unpaid_meal_seconds
           raise ValidationError.new(
             "meal_relief_required",
@@ -2154,11 +2227,16 @@ module Timekeeping
     # lock order, with the replay check after full revalidation (spec 8.6).
     # A break started on a stale shift with no answer starts anyway and
     # writes a stale_shift_review naming the new break.
-    def start_break!(company_id:, device_id:, device_token:, session_token:, action_key:, break_type:, shift_id: nil,
-                     shift_check: nil, commit_grant: nil, attended: true, queued_ms: nil)
+    def start_break!(company_id:, device_id:, device_token:, session_token:, action_key:, break_type: nil, shift_id: nil,
+                     shift_check: nil, commit_grant: nil, attended: true, queued_ms: nil, company_break_type_id: nil)
       key = normalize_action_key!(action_key)
       queued = normalize_queued_ms!(queued_ms)
-      normalized_type = normalize_kiosk_break_type!(break_type)
+      requested_type_id = if company_break_type_id.nil? || company_break_type_id == ""
+        nil
+      else
+        normalize_optional_positive_id!(company_break_type_id, code: "invalid_break_type", message: "Choose a break this time clock offers.")
+      end
+      normalized_type = requested_type_id && (break_type.nil? || break_type == "") ? nil : normalize_kiosk_break_type!(break_type)
       requested_shift_id = normalize_optional_positive_id!(
         shift_id,
         code: "invalid_shift_id",
@@ -2187,7 +2265,7 @@ module Timekeeping
           kiosk_device_id: device.id,
           site_id: site.id,
           shift_id: requested_shift_id,
-          extra: { break_type: normalized_type, shift_check: normalized_shift_check }.compact
+          extra: { break_type: normalized_type, shift_check: normalized_shift_check, company_break_type_id: requested_type_id }.compact
         )
 
         if (replayed = replay_or_conflict!(locked_company, subject, key, "break_start", fingerprint))
@@ -2196,9 +2274,10 @@ module Timekeeping
         begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
           kind: "break_start")
 
-        unless KioskSettings.for(locked_company).break_types.include?(normalized_type)
-          raise ValidationError.new("break_type_not_allowed", "This break type isn't offered at this time clock.")
-        end
+        start = BreakTypes.resolve_start!(
+          company: locked_company, break_type: normalized_type, company_break_type_id: requested_type_id,
+          policy: PolicySettings.for(locked_company), error_class: ValidationError
+        )
 
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active
@@ -2248,8 +2327,10 @@ module Timekeeping
           employee_account_link: nil,
           kiosk_device: device,
           kiosk_session: session,
-          break_type: normalized_type,
-          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+          break_type: start.break_type,
+          minimum_unpaid_meal_seconds: start.minimum_unpaid_meal_seconds,
+          company_break_type_id: start.company_break_type_id,
+          break_type_label: start.label,
           capture_channel: "kiosk",
           status: "active",
           started_at: occurred_at,
@@ -2466,9 +2547,15 @@ module Timekeeping
           break_id: brk.id
         )
         # A forgotten clock-out ends the break at the report time, not the
-        # real one, so the meal is evaluated as unknown: paid, never asked.
-        relief = forgot_clock_out ? nil : rule[:fully_relieved]
-        if brk.unpaid_meal? && !rule[:long] && !forgot_clock_out && requested_relief.nil? &&
+        # real one, so the meal is evaluated as unknown: paid, never asked,
+        # and never given the company's no-question default.
+        meal_relief = MealReliefPolicy.resolve(
+          policy: policy, break_type: brk.break_type, started_at: brk.started_at, ended_at: occurred_at,
+          requested_relief: requested_relief, rule: rule, minimum_unpaid_meal_seconds: brk.minimum_unpaid_meal_seconds,
+          allow_default: !forgot_clock_out
+        )
+        relief = forgot_clock_out ? nil : meal_relief.fully_relieved
+        if MealReliefPolicy.asks?(policy) && brk.unpaid_meal? && !rule[:long] && !forgot_clock_out && requested_relief.nil? &&
             (occurred_at.to_r - brk.started_at.to_r) >= brk.minimum_unpaid_meal_seconds
           raise ValidationError.new(
             "meal_relief_required",
@@ -2516,7 +2603,8 @@ module Timekeeping
           paid: comp[:paid],
           qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
           end_action_key: key,
-          end_capture_channel: "kiosk"
+          end_capture_channel: "kiosk",
+          **(forgot_clock_out ? {} : meal_relief.attributes)
         )
         completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
         totals = PolicyEvaluator.break_totals(completed_breaks)
@@ -3025,6 +3113,7 @@ module Timekeeping
             end_action_key: nil,
             end_capture_channel: nil,
             fully_relieved: nil,
+            meal_relief_source: nil,
             paid: true,
             qualifying_unpaid_meal: false,
             undo_reopened_at: now,
@@ -3053,6 +3142,7 @@ module Timekeeping
             end_action_key: nil,
             end_capture_channel: nil,
             fully_relieved: nil,
+            meal_relief_source: nil,
             paid: true,
             qualifying_unpaid_meal: false,
             undo_reopened_at: now,
@@ -4508,7 +4598,10 @@ module Timekeeping
         "duration_seconds" => brk.duration_seconds,
         "fully_relieved" => brk.fully_relieved,
         "paid" => brk.paid?,
-        "qualifying_unpaid_meal" => brk.qualifying_unpaid_meal?
+        "qualifying_unpaid_meal" => brk.qualifying_unpaid_meal?,
+        "company_break_type_id" => brk.company_break_type_id&.to_s,
+        "break_type_label" => brk.break_type_label,
+        "meal_relief_source" => brk.meal_relief_source
       }
     end
 
@@ -4884,7 +4977,7 @@ module Timekeeping
     def kiosk_configuration_fields(company, device, timezone, settings: KioskSettings.for(company))
       {
         "identification" => settings.identification_payload,
-        **PolicySettings.for(company).break_configuration(settings.break_types),
+        **PolicySettings.for(company).break_configuration(settings.break_types, company: company),
         "renew_by" => device.expires_at && format_instant(device.expires_at, timezone),
         "phone_clock_allowed" => phone_clock_allowed?(company)
       }
@@ -5080,7 +5173,7 @@ module Timekeeping
           "active_break" => active_break ? serialize_active_break(active_break, at: now, policy: policy) : nil,
           "assignment_version" => assignment.version,
           "allowed_work_categories" => allowed_categories,
-          **policy.break_configuration(settings.break_types),
+          **policy.break_configuration(settings.break_types, company: locked_company),
           "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
           # Self-contained like the session payload: an undone break end hands Switch work back.
           "work_switch" => kiosk_work_switch_state(locked_company, active_shift, allowed_categories, calendar[:timezone]),

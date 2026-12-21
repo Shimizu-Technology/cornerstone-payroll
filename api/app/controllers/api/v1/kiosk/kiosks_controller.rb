@@ -135,6 +135,7 @@ module Api
                 session_token: session_token_header,
                 action_key: extract_action_key!,
                 break_type: input["break_type"],
+                company_break_type_id: input["company_break_type_id"],
                 shift_id: input["shift_id"],
                 shift_check: input["shift_check"],
                 **delivery_params(input)
@@ -167,6 +168,24 @@ module Api
                 **delivery_params(input)
               )
             end
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
+        # "Worked during lunch? Tell your manager" (W-B): an append-only report
+        # on one of the session worker's recent unpaid lunches.
+        def report_worked_lunch
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.report_worked_meal!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: extract_action_key!,
+              break_id: input["break_id"]
+            )
             response.headers["X-Idempotent-Replay"] = "true" if result.replayed
             render json: result.payload, status: result.status_code
           end

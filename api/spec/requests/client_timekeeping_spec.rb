@@ -91,17 +91,23 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
   it "reads and audits only the versioned break policy" do
     policy = call_time(:get, "break_settings")
-    expect(policy.keys).to match_array(%w[version rest_break_minutes minimum_unpaid_meal_minutes long_rest_threshold_minutes long_meal_threshold_minutes break_types])
-    changes = { rest_break_minutes: 12, minimum_unpaid_meal_minutes: 35, break_types: %w[paid_rest unpaid_meal on_duty_meal] }
+    expect(policy.keys).to match_array(%w[version rest_break_minutes minimum_unpaid_meal_minutes long_rest_threshold_minutes
+      long_meal_threshold_minutes break_types meal_relief_question break_options custom_break_types])
+    expect(policy).to include("break_types" => %w[unpaid_meal], "meal_relief_question" => false, "custom_break_types" => false)
+    changes = { rest_break_minutes: 12, minimum_unpaid_meal_minutes: 35, break_types: %w[paid_rest unpaid_meal on_duty_meal],
+                meal_relief_question: true }
     input = { settings: changes, expected_version: policy.fetch("version") }
     saved = call_time(:patch, "break_settings", input)
-    expect(saved).to eq(policy.merge(changes.stringify_keys).merge("version" => policy["version"] + 1))
+    expect(saved.except("break_options")).to eq(policy.except("break_options").merge(changes.stringify_keys)
+      .merge("version" => policy["version"] + 1))
+    expect(saved["break_options"].map { |option| option["kind"] }).to eq(%w[paid_rest unpaid_meal on_duty_meal])
     expect(call_time(:get, "break_settings")).to eq(saved)
     TenantScope.with_company(company.id) do
       expect(AuditLog.exists?(company: company, user: manager, action: "timekeeping_policy#settings_updated")).to be(true)
     end
     call_time(:patch, "break_settings", input, status: 409)
-    [ { minimum_unpaid_meal_minutes: 29 }, { rest_break_minutes: 0 }, { kiosk_wording: true } ].each do |invalid|
+    [ { minimum_unpaid_meal_minutes: 29 }, { rest_break_minutes: 0 }, { kiosk_wording: true }, { meal_relief_question: "yes" },
+      { meal_relief_question: nil } ].each do |invalid|
       call_time(:patch, "break_settings", { settings: invalid, expected_version: saved["version"] }, status: 422)
     end
     expect(call_time(:get, "break_settings")).to eq(saved)

@@ -296,6 +296,7 @@ Rails.application.routes.draw do
         post "clock/category_switches", to: "clock#switch_category", format: false
         post "clock/breaks/start", to: "clock#start_break", format: false
         post "clock/breaks/end", to: "clock#end_break", format: false
+        post "clock/breaks/worked_lunch_reports", to: "clock#report_worked_lunch", format: false
         post "clock/exceptions", to: "clock#record_exception", format: false
         post "clock/recoveries", to: "clock#recover", format: false
         get "clock/entry_changes", to: "entry_changes#show", format: false
@@ -361,6 +362,7 @@ Rails.application.routes.draw do
         post "clock/out", to: "kiosks#clock_out"
         post "breaks/start", to: "kiosks#start_break"
         post "breaks/end", to: "kiosks#end_break"
+        post "breaks/worked_lunch_reports", to: "kiosks#report_worked_lunch"
         post "shifts/:shift_id/category_switches", to: "kiosks#switch_work_category", constraints: { shift_id: /\d+/ }
         post "shifts/:shift_id/stopped_earlier", to: "kiosks#stopped_earlier", constraints: { shift_id: /\d+/ }
         post "sessions/leaving_report", to: "kiosks#report_leaving"
@@ -388,6 +390,7 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/batches/:batch_id/undo", to: "timekeeping_reviews#undo_batch"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        post "timekeeping_reviews/shifts/:shift_id/lunch_paid", to: "timekeeping_reviews#mark_lunch_paid"
         get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
         post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
         post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"
@@ -483,6 +486,7 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/batches/:batch_id/undo", to: "timekeeping_reviews#undo_batch"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        post "timekeeping_reviews/shifts/:shift_id/lunch_paid", to: "timekeeping_reviews#mark_lunch_paid"
         get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
         post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
         post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"
@@ -496,6 +500,7 @@ Rails.application.routes.draw do
       namespace :client do
         get "timekeeping_break_settings", to: "timekeeping_break_settings#show"
         patch "timekeeping_break_settings", to: "timekeeping_break_settings#update"
+        put "timekeeping_break_settings/break_types", to: "timekeeping_break_settings#break_types"
         concerns :company_timekeeping
         get "dashboard_summary", to: "dashboard_summaries#show"
         resources :support_access_logs, only: :index
@@ -1300,6 +1305,7 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
         put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
+        put "timekeeping_policy_settings/break_types", to: "timekeeping_policy_settings#break_types"
         post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
         get "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#index"
         post "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#create"

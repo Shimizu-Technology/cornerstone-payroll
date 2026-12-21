@@ -111,11 +111,36 @@ module TimekeepingReviewActions
       corrected_paid_break_seconds: input["corrected_paid_break_seconds"],
       corrected_unpaid_break_seconds: input["corrected_unpaid_break_seconds"],
       unpaid_meal_intervals: input["unpaid_meal_intervals"],
+      worked_meal_break_ids: input["worked_meal_break_ids"],
       export_acknowledged: input["export_acknowledged"],
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
       expected_decision_number: input["expected_decision_number"],
       expected_revision_token: input["expected_revision_token"],
+      locked_period_override: input["locked_period_override"]
+    )
+    response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+    render json: result.payload, status: result.status_code
+  end
+
+  # "Mark lunch paid (worked)" (W-B): one tap that corrects the shift so one
+  # unpaid lunch counts as worked time, through the normal correction path.
+  def mark_lunch_paid
+    return render_view_as_forbidden if Current.view_as_grant.present?
+
+    skip_default_audit_log!
+    input = request.request_parameters
+    result = review_service.mark_lunch_paid!(
+      company: current_company,
+      actor: current_user,
+      shift_id: params[:shift_id],
+      break_id: input["break_id"],
+      action_key: extract_action_key!,
+      reason: input["reason"],
+      expected_correction_revision: input["expected_correction_revision"],
+      expected_decision_number: input["expected_decision_number"],
+      expected_revision_token: input["expected_revision_token"],
+      export_acknowledged: input["export_acknowledged"],
       locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed

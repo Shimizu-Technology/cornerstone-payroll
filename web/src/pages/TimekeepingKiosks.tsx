@@ -635,10 +635,10 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
   );
 }
 
-function staffBreakPolicy({ settings, version, break_types }: TimekeepingPolicySettingsResponse): BreakPolicy {
+function staffBreakPolicy({ settings, version, break_types, break_options, custom_break_types }: TimekeepingPolicySettingsResponse): BreakPolicy {
   const { rest_break_minutes, minimum_unpaid_meal_minutes } = settings;
   if (!break_types || !rest_break_minutes || !minimum_unpaid_meal_minutes) throw new Error('Missing break settings');
-  return { ...settings, rest_break_minutes, minimum_unpaid_meal_minutes, break_types, version };
+  return { ...settings, rest_break_minutes, minimum_unpaid_meal_minutes, break_types, break_options, custom_break_types, version };
 }
 
 function KioskBreakSettings({ companyId, audience, onBusyChange }: {
@@ -678,6 +678,9 @@ function KioskBreakSettings({ companyId, audience, onBusyChange }: {
       save={async (changes, version) => setPolicy(audience === 'client'
         ? await clientBreakSettingsApi.update(companyId, changes, version)
         : staffBreakPolicy(await timekeepingPolicySettingsApi.update(changes, version, companyId)))}
+      saveBreakTypes={async (breakTypes, version) => setPolicy(audience === 'client'
+        ? await clientBreakSettingsApi.updateBreakTypes(companyId, breakTypes, version)
+        : staffBreakPolicy(await timekeepingPolicySettingsApi.updateBreakTypes(breakTypes, version, companyId)))}
       reload={reload}
     />
   );

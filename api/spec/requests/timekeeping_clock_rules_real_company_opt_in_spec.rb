@@ -845,7 +845,11 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         rows = response.parsed_body["results"].index_by { |row| row["shift_id"] }
         expect(rows[first_id.to_s]).to include("outcome" => "refused", "code" => "review_group_unauthorized")
         expect(rows[first_id.to_s].keys).not_to include("decision_id", "decision_number", "review_status")
-        expect(response.body).not_to include(%("#{committed.id}"))
+        # Exclude shift_id so a sequence collision between decisions.id and shifts.id cannot false-fail.
+        expect(response.parsed_body.except("results").to_json).not_to include(%("#{committed.id}"))
+        response.parsed_body["results"].each do |row|
+          expect(row.except("shift_id").to_json).not_to include(%("#{committed.id}"))
+        end
         expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 0, "refused" => 2)
         # The batch itself (its counts and lost groups) is left out of the response.
         expect(response.parsed_body["batch"]).to be_nil
