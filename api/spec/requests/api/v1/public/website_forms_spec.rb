@@ -415,6 +415,77 @@ RSpec.describe "Public Website forms", type: :request do
       PortalNotifications::Transport.clear_captured!
     end
 
+    it "requires unique valid recipients and a boolean opt-in" do
+      TenantScope.with_website_company(organization.id, client_company.id) do
+        [ { alert_emails: %w[a@example.test A@example.test] }, { alert_emails: [ "invalid" ] },
+          { alert_emails: 6.times.map { |n| "office#{n}@example.test" } },
+          { include_details_in_email: "true" }, { unknown: true } ].each do |settings|
+          expect(company_site.update(notification_settings: settings)).to be(false)
+        end
+      end
+    end
+
+    it "sends escaped redacted details separately to permitted business recipients" do
+      TenantScope.with_website_company(organization.id, client_company.id) do
+        company_site.update!(notification_settings: { alert_emails: %w[first@example.test second@example.test third@example.test], include_details_in_email: true })
+      end
+      allow(DemoOutbound).to receive(:permit?).and_call_original
+      allow(DemoOutbound).to receive(:permit?).with(hash_including(email: "first@example.test")).and_return(false)
+      perform_enqueued_jobs { submit(contact.merge(topic: "Events 123-45-6789", message: "A & B"), origin: company_origin) }
+      emails = PortalNotifications::Transport.captured
+      expect(emails.pluck(:to)).to contain_exactly("second@example.test", "third@example.test")
+      emails.each do |email|
+        expect(email[:text]).to include("A & B")
+        expect(email[:html]).to include("A &amp; B")
+        [ email[:text], email[:html] ].each do |content|
+          expect(content).to include("Dana", "Events [REDACTED]", "removed what looked like")
+          expect(content).not_to include("123-45-6789")
+        end
+      end
+    end
+
+    it "includes a redacted business name for opted-in interest alerts" do
+      TenantScope.with_website_company(organization.id, client_company.id) do
+        company_site.update!(notification_settings: { include_details_in_email: true })
+      end
+      perform_enqueued_jobs do
+        submit(contact.merge(form_kind: "interest", business_name: "A & B 123-45-6789"), origin: company_origin)
+      end
+      email = PortalNotifications::Transport.captured.sole
+      expect(email[:text]).to include("Business name: A & B [REDACTED]")
+      expect(email[:html]).to include("Business name: A &amp; B [REDACTED]")
+    end
+
+    it "attempts later recipients before raising the first failure for retry without logging recipient details" do
+      TenantScope.with_website_company(organization.id, client_company.id) do
+        company_site.update!(notification_settings: { alert_emails: %w[first@example.test second@example.test] })
+      end
+      submit(contact, origin: company_origin)
+      reference = response.parsed_body.fetch("reference")
+      allow(PayrollTelemetry).to receive(:log)
+      attempts = []
+      allow(PortalNotifications::Transport).to receive(:deliver) do |payload, idempotency_key:|
+        attempts << [ payload[:to], idempotency_key ]
+        raise Timeout::Error, "first@example.test" if payload[:to] == "first@example.test"
+
+        {}
+      end
+      expect { described_class.new.perform(organization.id, client_company.id, company_site.id, reference) }.to raise_error(Timeout::Error)
+      expect(attempts).to eq(%w[first@example.test second@example.test].map do |address|
+        [ address, "website-form-alert-#{reference}-#{Digest::SHA256.hexdigest(address)[0, 12]}" ]
+      end)
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, "website_form_alert_delivery_failed", error_class: "Timeout::Error")
+    end
+
+    it "rejects tax opt-in and suppresses details even for invalid stored settings" do
+      TenantScope.with_website_org(organization.id) do
+        expect(org_site.update(notification_settings: { include_details_in_email: true })).to be(false)
+        org_site.update_column(:notification_settings, { include_details_in_email: true })
+      end
+      perform_enqueued_jobs { submit(contact) }
+      expect(PortalNotifications::Transport.captured.sole[:text]).not_to include("Dana")
+    end
+
     it "emails the site's contact address without the visitor's details and records a Website system audit entry" do
       perform_enqueued_jobs do
         submit(contact.merge(message: "Private note 123-45-6789"))

@@ -10,7 +10,7 @@ module WebsitePageSchema
   MAX_PAGES_PER_SITE = 12
   RESERVED = %w[api admin app payroll tax clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview].freeze
   SECTION_TYPES = %w[
-    hero photo_gallery video_embed rich_text feature_list service_cards jobs_list resource_links faq_list contact_details cta_banner form_embed
+    hero team_roster photo_gallery video_embed rich_text feature_list service_cards jobs_list resource_links faq_list contact_details cta_banner form_embed
   ].freeze
   FORM_KINDS = %w[contact interest business_tax_inquiry].freeze
 
@@ -35,6 +35,7 @@ module WebsitePageSchema
       required: %w[heading],
       optional: %w[eyebrow subheading cta_label cta_url secondary_cta_label secondary_cta_url image_url image_alt media_asset_id video_media_asset_id]
     },
+    "team_roster" => { required: %w[items], optional: %w[heading intro] },
     "photo_gallery" => { required: %w[items], optional: %w[heading intro] },
     "video_embed" => { required: %w[video_url title], optional: %w[heading intro caption] },
     "rich_text" => {
@@ -60,7 +61,7 @@ module WebsitePageSchema
     },
     "contact_details" => {
       required: [],
-      optional: %w[heading phone email address hours note]
+      optional: %w[heading phones phone email address hours note]
     },
     "cta_banner" => {
       required: %w[heading],
@@ -68,11 +69,12 @@ module WebsitePageSchema
     },
     "form_embed" => {
       required: %w[form_kind],
-      optional: %w[heading intro submit_label]
+      optional: %w[heading intro submit_label topics]
     }
   }.freeze
 
   ITEM_FIELDS = {
+    "team_roster" => { required: %w[name role], optional: %w[bio credentials group media_asset_id image_url image_alt featured] },
     "photo_gallery" => { required: %w[alt], optional: %w[media_asset_id image_url caption] },
     "feature_list" => { required: %w[title], optional: %w[description] },
     "service_cards" => { required: %w[title], optional: %w[description media_asset_id image_alt badge price duration cta_label cta_url] },
@@ -83,7 +85,46 @@ module WebsitePageSchema
 
   URL_FIELD_NAMES = %w[apply_url cta_url secondary_cta_url image_url url logo_url og_image_url].freeze
 
+  SOCIAL_HOSTS = {
+    "facebook" => %w[facebook.com www.facebook.com m.facebook.com],
+    "instagram" => %w[instagram.com www.instagram.com],
+    "youtube" => %w[youtube.com www.youtube.com],
+    "linkedin" => %w[linkedin.com www.linkedin.com],
+    "x" => %w[x.com www.x.com twitter.com www.twitter.com],
+    "tiktok" => %w[tiktok.com www.tiktok.com],
+    "whatsapp" => %w[wa.me],
+    "google_maps" => %w[maps.google.com maps.app.goo.gl www.google.com]
+  }.freeze
+
   class << self
+    def social_link?(link)
+      return false unless link.is_a?(Hash)
+      link = link.stringify_keys
+      return false unless (link.keys - %w[platform url label]).empty?
+      return false unless validate_text_field(link["label"], field_name: "label", max_length: 80).empty?
+
+      url = link["url"]
+      return false unless url.is_a?(String) && url.length <= 500 && !unsafe_text?(url)
+      match = %r{\Ahttps://([a-z0-9.]+)(/[a-zA-Z0-9_./~@+%=-]*)?([?#][a-zA-Z0-9_./~@+%=&?#,:-]*)?\z}.match(url)
+      return false unless match && SOCIAL_HOSTS.fetch(link["platform"], []).include?(match[1])
+      path = match[2].to_s
+      return false if url.match?(/%(?![a-f0-9]{2})/i) || path.match?(%r{%(?:2e|25|2f|5c)|(?:^|/)\.{1,2}(?:/|$)}i)
+      return path.match?(%r{\A/maps(?:/|\z)}) if match[1] == "www.google.com"
+      return path.match?(%r{\A/[1-9]\d{6,14}\z}) if match[1] == "wa.me"
+
+      true
+    end
+
+    def directory_phone?(entry)
+      return false unless entry.is_a?(Hash)
+      entry = entry.stringify_keys
+      return false unless (entry.keys - %w[label number whatsapp]).empty?
+      return false if entry.key?("whatsapp") && ![ true, false ].include?(entry["whatsapp"])
+      number = entry["number"]
+      number.is_a?(String) && number.match?(/\A\+?[\d ().-]{7,40}\z/) && number.gsub(/\D/, "").match?(/\A[1-9]\d{6,14}\z/) &&
+        validate_text_field(entry["label"], field_name: "label", max_length: 80, allow_blank: false).empty?
+    end
+
     def embed_url(value)
       return unless value.is_a?(String)
 
@@ -241,6 +282,18 @@ module WebsitePageSchema
         (spec[:required] + spec[:optional]).each do |key|
           next unless raw.key?(key) && !raw[key].nil?
           next if key == "form_kind"
+          if key == "phones"
+            entries = raw[key]
+            errors << "#{prefix}: invalid phone directory" unless entries.is_a?(Array) && entries.size <= 8 && entries.all? { |e| directory_phone?(e) }
+            next
+          elsif key == "topics"
+            topics = raw[key]
+            unless %w[contact interest].include?(raw["form_kind"]) && topics.is_a?(Array) && topics.size <= 12 &&
+                topics.all? { |t| t.is_a?(String) && t.strip.size >= 2 && t.size <= 80 && !unsafe_text?(t) }
+              errors << "#{prefix}: choose up to 12 topics of 2–80 characters"
+            end
+            next
+          end
 
           if key.end_with?("media_asset_id")
             errors << "#{prefix}: invalid media ID" unless raw[key].is_a?(Integer) && raw[key].positive?
@@ -320,7 +373,8 @@ module WebsitePageSchema
 
     def validate_items(items, section_type:, prefix:)
       return [ "#{prefix} must be an array" ] unless items.is_a?(Array)
-      return [ "#{prefix} cannot have more than #{MAX_ITEMS_PER_SECTION} entries" ] if items.length > MAX_ITEMS_PER_SECTION
+      return [ "#{prefix} cannot have more than #{MAX_ITEMS_PER_SECTION} entries" ] if section_type != "team_roster" && items.length > MAX_ITEMS_PER_SECTION
+      return [ "#{prefix} needs 1–36 members" ] if section_type == "team_roster" && !items.size.between?(1, 36)
 
       if section_type == "photo_gallery" && !items.size.between?(1, 12)
         return [ "#{prefix} needs 1–12 photos" ]
@@ -336,6 +390,11 @@ module WebsitePageSchema
           next
         end
         raw = item.stringify_keys
+        if section_type == "team_roster"
+          errors << "#{item_prefix}: featured must be boolean" if raw.key?("featured") && ![ true, false ].include?(raw["featured"])
+          errors << "#{item_prefix}: use HTTPS" if raw["image_url"].present? && !valid_https_url?(raw["image_url"])
+          errors << "#{item_prefix}: add a portrait description" if (raw["media_asset_id"] || raw["image_url"].present?) && raw["image_alt"].blank?
+        end
         if section_type == "photo_gallery" && raw["media_asset_id"].blank? && raw["image_url"].blank?
           errors << "#{item_prefix}: choose a photo or enter its URL"
         end
@@ -351,6 +410,8 @@ module WebsitePageSchema
         allowed.each do |key|
           next unless raw.key?(key) && !raw[key].nil?
 
+          next if key == "featured"
+          next if section_type == "team_roster" && key == "image_url" && raw[key].is_a?(String) && raw[key].blank?
           if key == "media_asset_id"
             errors << "#{item_prefix}: invalid media ID" unless raw[key].is_a?(Integer) && raw[key].positive?
           elsif key == "apply_url"
@@ -361,6 +422,7 @@ module WebsitePageSchema
             end
           else
             max = %w[description answer summary].include?(key) ? MAX_TEXT_LENGTH : MAX_TITLE_LENGTH
+            max = { "name" => 120, "role" => 120, "bio" => 1000, "group" => 80, "image_alt" => 300 }.fetch(key, max) if section_type == "team_roster"
             max = 60 if %w[price duration].include?(key)
             errors.concat(validate_text_field(raw[key], field_name: "#{item_prefix}.#{key}", max_length: max, allow_blank: !spec[:required].include?(key)))
           end

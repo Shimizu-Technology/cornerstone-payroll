@@ -9,9 +9,10 @@ const TOO_LONG = 'Your message is too long to send. Shorten it and try again.';
 
 type Status = 'idle' | 'sending' | 'received' | 'unavailable';
 
-const FIELD_ORDER = ['name', 'email', 'phone', 'business_name', 'entity_type', 'services', 'tax_year', 'subject', 'message', 'preferred_contact'];
+const FIELD_ORDER = ['name', 'email', 'phone', 'business_name', 'entity_type', 'services', 'tax_year', 'topic', 'subject', 'message', 'preferred_contact'];
 
 interface InquiryFormProps {
+  topics?: string[];
   formKind: WebsiteFormKind;
   heading?: string;
   intro?: string;
@@ -23,7 +24,7 @@ interface InquiryFormProps {
   template: WebsiteTemplateKey;
 }
 
-export function InquiryForm({ formKind, heading, intro, submitLabel, branding, siteName, colors, sourcePath, template }: InquiryFormProps): ReactElement {
+export function InquiryForm({ topics, formKind, heading, intro, submitLabel, branding, siteName, colors, sourcePath, template }: InquiryFormProps): ReactElement {
   const formId = useId();
   const [values, setValues] = useState<InquiryValues>(EMPTY_VALUES);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -167,6 +168,25 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
         {textField('email', 'Email', 'email', 'email')}
         {textField('phone', 'Phone', 'tel', 'tel')}
         {formKind !== 'contact' && textField('business_name', businessNameLabel, 'text', 'organization')}
+        {formKind !== 'business_tax_inquiry' && !!topics?.length && (
+          <div className="min-w-0">
+            {label('topic', 'Topic')}
+            <select
+              id={fieldId('topic')}
+              data-field="topic"
+              name="topic"
+              value={values.topic}
+              onChange={(event) => update('topic', event.target.value)}
+              aria-invalid={errors.topic ? true : undefined}
+              aria-describedby={describedBy('topic')}
+              className={input}
+            >
+              <option value="">Choose a topic</option>
+              {topics.map((topic, i) => <option key={i}>{topic}</option>)}
+            </select>
+            {errorText('topic')}
+          </div>
+        )}
         {formKind === 'contact' && textField('subject', 'Subject')}
         {formKind === 'business_tax_inquiry' && (
           <div className="min-w-0">

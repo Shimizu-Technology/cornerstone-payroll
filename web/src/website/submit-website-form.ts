@@ -11,6 +11,7 @@ export interface WebsiteFormValues {
   email: string;
   phone?: string;
   business_name?: string;
+  topic?: string;
   subject?: string;
   message?: string;
   entity_type?: string;

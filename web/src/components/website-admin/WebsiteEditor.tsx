@@ -1,3 +1,4 @@
+import { platformNames, validSocialLink } from '@/website/social';
 import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useSearchParams } from 'react-router';
 import { RotateCcw, Save } from 'lucide-react';
@@ -141,6 +142,10 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     setState((current) => ({ ...current, pages: current.pages.map((item) => (item.page_key === page?.page_key ? { ...item, ...patch } : item)) }));
   const setBranding = (patch: Partial<WebsiteBranding>) => setState((current) => ({ ...current, branding: { ...current.branding, ...patch } }));
   const setSeo = (patch: Partial<WebsiteSeoMetadata>) => setState((current) => ({ ...current, seo_metadata: { ...current.seo_metadata, ...patch } }));
+  const settings = state.notification_settings ?? {};
+  const emails = settings.alert_emails ?? [];
+  const links = state.branding.social_links ?? [];
+  const setSettings = (patch: typeof settings) => setState(current => ({ ...current, notification_settings: { ...current.notification_settings, ...patch } }));
   const primary = state.branding.primary_color ?? '';
   const accent = state.branding.accent_color ?? '';
   const colorFeedback = primary ? primaryColorFeedback(primary, state.template_key) : null;
@@ -152,6 +157,10 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     setFailure(undefined);
     setSavedMessage(undefined);
     const found = state.pages.flatMap((item) => sectionProblems(item.sections, pageLabel(item)));
+    if (links.some(link => !validSocialLink(link))) found.push('Enter a direct HTTPS address for each social link.');
+    if (emails.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) || new Set(emails.map(email => email.trim().toLowerCase())).size !== emails.length) {
+      found.push('Enter a different valid address for each alert recipient.');
+    }
     if (primary && !isHexColor(primary)) found.unshift('Brand color: enter a color like #1d3a5f, or leave it empty.');
     if (accent && !isHexColor(accent)) found.unshift('Accent color: enter a color like #a16207, or leave it empty.');
     if (httpsUrlProblem(state.branding.logo_url)) found.unshift(`Logo web address: ${httpsUrlProblem(state.branding.logo_url)}`);
@@ -170,7 +179,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     if (found.length > 0) return;
 
     const changedPages = state.pages.filter((item) => !sameJson(item, saved.pages.find((original) => original.page_key === item.page_key)));
-    const siteChanged = state.template_key !== saved.template_key || !sameJson(state.branding, saved.branding) || !sameJson(state.seo_metadata, saved.seo_metadata);
+    const siteChanged = !sameJson(state.notification_settings, saved.notification_settings) || state.template_key !== saved.template_key || !sameJson(state.branding, saved.branding) || !sameJson(state.seo_metadata, saved.seo_metadata);
 
     const savePages = async (): Promise<boolean> => {
       for (const item of changedPages) {
@@ -200,11 +209,15 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
       try {
         const result = await websiteAdminApi.saveSite(scope, {
           template_key: state.template_key,
+          notification_settings: state.notification_settings && {
+            ...state.notification_settings,
+            alert_emails: state.notification_settings.alert_emails?.map(email => email.trim()),
+          },
           branding: compact(state.branding),
           seo_metadata: compact(state.seo_metadata),
         });
         onSiteSaved(result.site);
-        setState((current) => ({ ...current, branding: { ...result.site.branding }, seo_metadata: { ...result.site.seo_metadata } }));
+        setState((current) => ({ ...current, notification_settings: result.site.notification_settings, branding: { ...result.site.branding }, seo_metadata: { ...result.site.seo_metadata } }));
         return true;
       } catch (error) {
         setFailure(`Brand and search details: ${websiteErrorMessage(error, 'They couldn’t be saved.')} Your changes are still here.`);
@@ -252,7 +265,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               label="Template"
               value={state.template_key}
               disabled={locked}
-              onChange={(template_key) => setState((current) => ({ ...current, template_key }))}
+              onChange={(template_key) => setState((current) => ({ ...current, template_key, notification_settings: template_key === 'accounting_tax_firm' ? { ...current.notification_settings, include_details_in_email: false } : current.notification_settings }))}
               options={(Object.keys(TEMPLATE_LABELS) as WebsiteTemplateKey[]).map((key) => ({ value: key, label: TEMPLATE_LABELS[key] }))}
             />
             <div className="grid gap-3 sm:grid-cols-2">
@@ -277,6 +290,38 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
                 <Textarea id={`${ids}-hours`} rows={2} maxLength={500} value={state.branding.business_hours ?? ''} disabled={locked} onChange={(event) => setBranding({ business_hours: event.target.value })} />
               </div>
             </div>
+          </section>
+
+          <section aria-label="Links and notifications" className="space-y-6 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+            <fieldset className="min-w-0 space-y-3" disabled={locked}>
+              <legend className="font-semibold">Social links</legend>
+              {links.map((link, i) => {
+                const patch = (fields: Partial<typeof link>) => setBranding({ social_links: links.map((entry, at) => at === i ? { ...entry, ...fields } : entry) });
+                return <div key={i} className="grid gap-3 sm:grid-cols-2">
+                  <Select label="Platform" options={Object.entries(platformNames).map(([value, label]) => ({ value, label }))}
+                    value={link.platform} onChange={e => patch({ platform: e.target.value })} />
+                  <Input label="Link label (optional)" maxLength={80} value={link.label ?? ''} onChange={e => patch({ label: e.target.value })} />
+                  <Input label="HTTPS address" value={link.url} error={link.url && !validSocialLink(link) ? 'Use a direct link to this platform.' : undefined} onChange={e => patch({ url: e.target.value })} />
+                  <Button type="button" variant="ghost" className="self-end justify-self-start" onClick={() => setBranding({ social_links: links.filter((_, at) => at !== i) })}>Remove link</Button>
+                </div>;
+              })}
+              <Button type="button" variant="outline" disabled={links.length >= 8} onClick={() => setBranding({ social_links: [...links, { platform: 'facebook', url: '' }] })}>Add social link</Button>
+            </fieldset>
+            <fieldset className="min-w-0 space-y-3" disabled={locked}>
+              <legend className="font-semibold">Inquiry alerts</legend>
+              <p className="text-sm text-neutral-600">Add up to five recipients. Leave the list empty to use the office email.</p>
+              {emails.map((email, i) => <div key={i} className="flex flex-col items-start gap-2 sm:flex-row sm:items-end">
+                <div className="w-full min-w-0 flex-1">
+                  <Input label={'Alert email ' + (i + 1)} type="email" value={email} onChange={e => setSettings({ alert_emails: emails.map((entry, at) => at === i ? e.target.value : entry) })} />
+                </div>
+                <Button type="button" variant="ghost" onClick={() => setSettings({ alert_emails: emails.filter((_, at) => at !== i) })}>Remove recipient</Button>
+              </div>)}
+              <Button type="button" variant="outline" disabled={emails.length >= 5} onClick={() => setSettings({ alert_emails: [...emails, ''] })}>Add recipient</Button>
+              {state.template_key === 'employer_business' && <label className="block text-sm font-medium">
+                <input type="checkbox" checked={!!settings.include_details_in_email} onChange={e => setSettings({ include_details_in_email: e.target.checked })} /> Include message details in alert emails
+                <span className="mt-1 block font-normal text-neutral-600">Each recipient will get the visitor’s contact information and message. Only use trusted inboxes. Leave this off to keep details in Leads.</span>
+              </label>}
+            </fieldset>
           </section>
 
           <section aria-labelledby={`${ids}-seo`} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">

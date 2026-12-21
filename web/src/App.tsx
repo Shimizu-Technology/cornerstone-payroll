@@ -172,6 +172,7 @@ const CertifiedPayrollProject = lazyPage(() => import('@/pages/certified-payroll
 const CertifiedPayrollClassifications = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollClassifications').then(module => ({ default: module.CertifiedPayrollClassifications })));
 const CertifiedPayrollDeductions = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollDeductions').then(module => ({ default: module.CertifiedPayrollDeductions })));
 const CertifiedPayrollHours = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollHours').then(module => ({ default: module.CertifiedPayrollHours })));
+const WebsiteEditorWorkspace = lazyPage(() => import('@/components/website-admin/WebsiteEditorWorkspace').then(module => ({ default: module.WebsiteEditorWorkspace })));
 const WebsiteAdmin = lazyPage(() => import('@/pages/website/WebsiteAdmin').then((module) => ({ default: module.WebsiteAdmin })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazyPage(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
@@ -676,6 +677,17 @@ function StaffWorkspace(): ReactElement {
   if (isAuthenticated && user?.role === 'tax_only') {
     if (isPublicPath(pathname)) return content;
     return <TaxOnlyEntry workspace={<TaxOnlyRoutes />} />;
+  }
+  if (isAuthenticated && user?.role === 'website_editor') {
+    if (isPublicPath(pathname)) return content;
+    return <RouteErrorBoundary><Suspense fallback={<PageLoader />}>
+      <FeedbackProvider scopeKey={'website-' + user.id}>
+        <Routes>
+          <Route path="/companies/:companyId/website" element={<WebsiteEditorWorkspace />} />
+          <Route path="*" element={<WebsiteEditorWorkspace />} />
+        </Routes>
+      </FeedbackProvider>
+    </Suspense></RouteErrorBoundary>;
   }
   // A company-scoped time supervisor (#874) gets its own workspace and never
   // mounts the staff or client shell.

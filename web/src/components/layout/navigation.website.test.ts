@@ -22,6 +22,10 @@ function entries(input: Partial<BuildNavigationContextInput>) {
 const ids = (input: Partial<BuildNavigationContextInput>) => entries(input).map((entry) => entry.id);
 
 describe('Website navigation', () => {
+  it('limits an editor to Website even with permissive navigation callbacks', () => {
+    expect(ids({ user: { role: 'website_editor' } })).toEqual(['company-website']);
+  });
+
   it('shows Firm website only to organization and platform admins whose selected organization’s plan includes org.website', () => {
     const summary = (organizationId: number, modules: string[]) => ({ organization_id: organizationId, organization_modules: modules }) as unknown as StaffAuthEntitlements;
     const withWebsite = summary(1, ['org.firm_ops', 'org.website']);

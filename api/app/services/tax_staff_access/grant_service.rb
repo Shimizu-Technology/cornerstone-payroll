@@ -3,7 +3,7 @@
 module TaxStaffAccess
   class GrantService
     # Client, employee, and tax_client identities never hold Tax staff access (#970, #982).
-    INELIGIBLE_USER_ROLES = %w[client employee time_supervisor portal_employee tax_client].freeze
+    INELIGIBLE_USER_ROLES = %w[client employee time_supervisor website_editor portal_employee tax_client].freeze
     MAX_TAX_USER_ID = (1 << 63) - 1
     InviteResult = Data.define(:user, :grant, :warnings) do
       def initialize(user:, grant:, warnings: [])

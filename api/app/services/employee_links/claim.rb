@@ -78,7 +78,7 @@ module EmployeeLinks
     private
 
     def user_allowed?
-      @user&.payroll_access_allowed? && @user.clerk_id.present? && !@user.awaiting_clerk_binding?
+      @user&.payroll_access_allowed? && !@user.website_editor? && @user.clerk_id.present? && !@user.awaiting_clerk_binding?
     end
 
     def attach!(link)

@@ -8,7 +8,10 @@ export const CORE_PAGE_KEYS: readonly string[] = ['home', 'about', 'services', '
 export type WebsitePageKey = string;
 export type WebsiteFormKind = 'contact' | 'interest' | 'business_tax_inquiry';
 
+export interface SocialLink { platform: string; url: string; label?: string }
+export interface DirectoryPhone { label: string; number: string; whatsapp?: boolean }
 export interface WebsiteBranding {
+  social_links?: SocialLink[];
   display_name?: string;
   tagline?: string;
   logo_media_asset_id?: number;
@@ -64,6 +67,7 @@ export type WebsiteSection = SectionBase & (
     image_url?: string;
     image_alt?: string;
   }
+  | { type: 'team_roster'; heading?: string; intro?: string; items: Array<{ name: string; role: string; bio?: string; credentials?: string; group?: string; featured?: boolean; media_asset_id?: number; image_url?: string; image_alt?: string }> }
   | { type: 'photo_gallery'; heading?: string; intro?: string; items: Array<{ media_asset_id?: number; image_url?: string; alt: string; caption?: string }> }
   | { type: 'video_embed'; heading?: string; intro?: string; video_url: string; title: string; caption?: string }
   | { type: 'rich_text'; body: string; heading?: string }
@@ -74,9 +78,9 @@ export type WebsiteSection = SectionBase & (
   | { type: 'service_cards'; items: WebsiteListItem[]; heading?: string; intro?: string }
   | { type: 'resource_links'; items: WebsiteListItem[]; heading?: string; intro?: string }
   | { type: 'faq_list'; items: WebsiteListItem[]; heading?: string }
-  | { type: 'contact_details'; heading?: string; phone?: string; email?: string; address?: string; hours?: string; note?: string }
+  | { type: 'contact_details'; phones?: DirectoryPhone[]; heading?: string; phone?: string; email?: string; address?: string; hours?: string; note?: string }
   | { type: 'cta_banner'; heading: string; body?: string; cta_label?: string; cta_url?: string }
-  | { type: 'form_embed'; form_kind: WebsiteFormKind; heading?: string; intro?: string; submit_label?: string }
+  | { type: 'form_embed'; topics?: string[]; form_kind: WebsiteFormKind; heading?: string; intro?: string; submit_label?: string }
 );
 
 export interface WebsitePage {

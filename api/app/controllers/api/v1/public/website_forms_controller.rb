@@ -16,7 +16,7 @@ module Api
       # parses it; only body parameters are read, never the query string.
       class WebsiteFormsController < ActionController::API
         PERMITTED_KEYS = %w[
-          form_kind name email phone business_name subject message entity_type tax_year preferred_contact
+          form_kind name email phone business_name topic subject message entity_type tax_year preferred_contact
           source_path services
         ].push(WebsitePublicFormIntake::HONEYPOT_FIELD).freeze
         UNAVAILABLE = {

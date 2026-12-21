@@ -196,6 +196,7 @@ export interface WebsiteEditorPage {
 
 export interface WebsiteEditorState {
   template_key: WebsiteTemplateKey;
+  notification_settings?: import('@/services/website-admin').NotificationSettings;
   branding: WebsiteBranding;
   seo_metadata: WebsiteSeoMetadata;
   pages: WebsiteEditorPage[];
@@ -231,6 +232,7 @@ export function websiteDraftKey(scopeKey: string): string {
 export function editorStateFrom(site: WebsiteAdminSite, pages: WebsiteAdminPage[]): WebsiteEditorState {
   return {
     template_key: site.template_key,
+    notification_settings: site.notification_settings,
     branding: { ...site.branding },
     seo_metadata: { ...site.seo_metadata },
     pages: [...pages].sort((a, b) => a.position - b.position).map((page) => ({

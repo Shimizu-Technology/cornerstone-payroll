@@ -107,7 +107,7 @@ function NotInPlan({ mode }: { mode: 'organization' | 'company' }): ReactElement
   );
 }
 
-function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: WebsiteScope; readOnly: boolean; canManageSwitch: boolean }): ReactElement {
+export function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: WebsiteScope; readOnly: boolean; canManageSwitch: boolean }): ReactElement {
   const location = useLocation();
   const [params] = useSearchParams();
   const tab = websiteTab(params.get('tab'));

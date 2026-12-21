@@ -98,7 +98,7 @@ export function SectionListEditor({ sections, template, disabled, onChange }: Se
                     label="Which form"
                     value={text(values, 'form_kind') || 'contact'}
                     disabled={disabled}
-                    onChange={(event) => update(index, { ...values, form_kind: event.target.value })}
+                    onChange={(event) => update(index, { ...values, form_kind: event.target.value, topics: event.target.value === 'business_tax_inquiry' ? undefined : values.topics })}
                     options={formKinds.map((kind) => ({ value: kind, label: FORM_KIND_LABELS[kind] }))}
                   />
                 )}
@@ -108,6 +108,25 @@ export function SectionListEditor({ sections, template, disabled, onChange }: Se
                   </div>
                 ))}
               </div>
+              {section.type === 'form_embed' && section.form_kind !== 'business_tax_inquiry' && (
+                <label className="mt-3 block text-sm">Inquiry topics (optional, one per line, up to 12)
+                  <Textarea rows={3} disabled={disabled} value={section.topics?.join('\n') ?? ''}
+                    onChange={e => update(index, { ...values, topics: e.target.value ? e.target.value.split('\n') : undefined })} />
+                </label>
+              )}
+              {section.type === 'contact_details' && <div className="mt-4 space-y-3">
+                {section.phones?.map((phone, i) => {
+                  const patch = (fields: Partial<typeof phone>) => update(index, { ...values, phones: section.phones?.map((entry, at) => at === i ? { ...entry, ...fields } : entry) });
+                  return <fieldset disabled={disabled} key={i} className="grid min-w-0 gap-3 sm:grid-cols-2">
+                    <Input label="Line label" maxLength={80} value={phone.label} onChange={e => patch({ label: e.target.value })} />
+                    <Input label="Phone with country code" type="tel" value={phone.number} onChange={e => patch({ number: e.target.value })} />
+                    <label><input type="checkbox" checked={!!phone.whatsapp} onChange={e => patch({ whatsapp: e.target.checked })} /> WhatsApp</label>
+                    <Button type="button" variant="ghost" onClick={() => update(index, { ...values, phones: section.phones?.filter((_, at) => at !== i) })}>Remove line</Button>
+                  </fieldset>;
+                })}
+                <Button type="button" variant="outline" disabled={disabled || (section.phones?.length ?? 0) >= 8}
+                  onClick={() => update(index, { ...values, phones: [...(section.phones ?? []), { label: '', number: '' }] })}>Add phone line</Button>
+              </div>}
               {spec.items && (
                 <div className="mt-4 space-y-3">
                   {items.map((item, itemIndex) => (
@@ -125,6 +144,16 @@ export function SectionListEditor({ sections, template, disabled, onChange }: Se
                           </div>
                         ))}
                       </div>
+                      {section.type === 'team_roster' && <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <label className="mr-auto"><input type="checkbox" disabled={disabled} checked={item.featured === true}
+                          onChange={e => update(index, { ...values, items: items.map((entry, at) => at === itemIndex ? { ...entry, featured: e.target.checked } : entry) })} /> Featured</label>
+                        {[-1, 1].map(delta => <Button key={delta} type="button" variant="outline" disabled={disabled || !items[itemIndex + delta]}
+                          onClick={() => {
+                            const reordered = [...items];
+                            reordered.splice(itemIndex + delta, 0, ...reordered.splice(itemIndex, 1));
+                            update(index, { ...values, items: reordered });
+                          }}>{delta < 0 ? 'Move up' : 'Move down'}</Button>)}
+                      </div>}
                       <Button type="button" variant="ghost" disabled={disabled || items.length === 1} className="mt-2" onClick={() => update(index, { ...values, items: items.filter((_, at) => at !== itemIndex) })}>
                         <Trash2 aria-hidden="true" className="mr-2 h-4 w-4" />Remove {spec.items!.label.toLowerCase()} {itemIndex + 1}
                       </Button>
@@ -133,7 +162,7 @@ export function SectionListEditor({ sections, template, disabled, onChange }: Se
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={disabled || items.length >= (section.type === 'photo_gallery' ? 12 : ITEM_LIMIT)}
+                    disabled={disabled || items.length >= (section.type === 'photo_gallery' ? 12 : section.type === 'team_roster' ? 36 : ITEM_LIMIT)}
                     onClick={() => update(index, { ...values, items: [...items, Object.fromEntries(spec.items!.fields.filter((field) => field.required).map((field) => [field.key, '']))] })}
                   >
                     <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add {spec.items.label.toLowerCase()}
