@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_21_040000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6948,7 +6948,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_040000) do
     t.index ["payroll_review_package_id"], name: "idx_payroll_source_seals_review_package", where: "(payroll_review_package_id IS NOT NULL)"
     t.index ["sealed_by_id"], name: "index_payroll_source_seals_on_sealed_by_id"
     t.check_constraint "(stage::text = 'client_approval'::text) = (payroll_review_package_id IS NOT NULL)", name: "payroll_source_seals_review_package_check"
-    t.check_constraint "stage::text = 'release_confirmation'::text AND confirmation_reason IS NOT NULL AND idempotency_key IS NOT NULL AND request_fingerprint IS NOT NULL AND char_length(btrim(confirmation_reason)) >= 10 AND char_length(btrim(confirmation_reason)) <= 1000 AND char_length(idempotency_key::text) >= 8 AND char_length(idempotency_key::text) <= 128 AND request_fingerprint::text ~ '^[0-9a-f]{64}$'::text OR stage::text <> 'release_confirmation'::text AND confirmation_reason IS NULL AND idempotency_key IS NULL AND request_fingerprint IS NULL", name: "payroll_source_seals_confirmation_check"
+    t.check_constraint "stage::text = 'release_confirmation'::text AND confirmation_reason IS NOT NULL AND idempotency_key IS NOT NULL AND request_fingerprint IS NOT NULL AND char_length(btrim(confirmation_reason)) >= 10 AND char_length(btrim(confirmation_reason)) <= 1000 AND idempotency_key::text ~ '^[A-Za-z0-9_:-]{8,128}$'::text AND request_fingerprint::text ~ '^[0-9a-f]{64}$'::text OR stage::text <> 'release_confirmation'::text AND confirmation_reason IS NULL AND idempotency_key IS NULL AND request_fingerprint IS NULL", name: "payroll_source_seals_confirmation_check"
     t.check_constraint "jsonb_typeof(evidence) = 'object'::text", name: "payroll_source_seals_evidence_check"
     t.check_constraint "payable_revision_digest::text ~ '^[0-9a-f]{64}$'::text AND source_digest::text ~ '^[0-9a-f]{64}$'::text AND (native_manifest_digest IS NULL OR native_manifest_digest::text ~ '^[0-9a-f]{64}$'::text)", name: "payroll_source_seals_digest_check"
     t.check_constraint "spanning_started_on <= material_ended_on AND material_ended_on <= spanning_ended_on", name: "payroll_source_seals_range_check"

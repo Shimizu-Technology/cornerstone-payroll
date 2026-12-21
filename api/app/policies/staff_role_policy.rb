@@ -96,6 +96,7 @@ class StaffRolePolicy
     break_glass: "Admin access required",
     override_client_approval: "Admin access required",
     approve_late_time_correction: "Admin access required to approve a late-correction plan",
+    confirm_payroll_time_source: "Organization Admin access is required to confirm payroll time.",
     override_employee_readiness: "Organization or platform admin access required",
     manage_source_delegations: "Manager or admin access required",
     manage_payroll_go_live_setup: "Manager or admin access required",

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261221040000_add_release_confirmation_to_payroll_source_seals")
+require Rails.root.join("db/migrate/20261221200000_add_release_confirmation_to_payroll_source_seals")
 
 RSpec.describe AddReleaseConfirmationToPayrollSourceSeals do
   include PayrollSourceFreshnessFixture
@@ -55,6 +55,8 @@ RSpec.describe AddReleaseConfirmationToPayrollSourceSeals do
     expect { insert!(confirmation(idempotency_key: nil)) }.to raise_error(ActiveRecord::CheckViolation, /confirmation_check/)
     expect { insert!(confirmation(confirmation_reason: "short")) }.to raise_error(ActiveRecord::CheckViolation, /confirmation_check/)
     expect { insert!(confirmation(request_fingerprint: "not-hex")) }.to raise_error(ActiveRecord::CheckViolation, /confirmation_check/)
+    expect { insert!(confirmation(idempotency_key: "has space key")) }.to raise_error(ActiveRecord::CheckViolation, /confirmation_check/)
+    expect { insert!(confirmation(idempotency_key: "short")) }.to raise_error(ActiveRecord::CheckViolation, /confirmation_check/)
     expect { insert!(seal_row(stage: "commit", idempotency_key: "commit-with-key")) }
       .to raise_error(ActiveRecord::CheckViolation, /confirmation_check/)
 
