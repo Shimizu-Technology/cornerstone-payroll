@@ -33,8 +33,16 @@ export function PaymentSaveQuestionPanel({ question, saving = false, onAnswer, o
   const [reason, setReason] = useState('');
   const headingRef = useRef<HTMLParagraphElement>(null);
 
-  useEffect(() => {
+  // A new question starts with an empty reason. Reset it while rendering,
+  // not in an effect: an effect can run after the person has already typed
+  // into the new question and wipe what they typed.
+  const [reasonQuestion, setReasonQuestion] = useState(question);
+  if (reasonQuestion !== question) {
+    setReasonQuestion(question);
     setReason('');
+  }
+
+  useEffect(() => {
     if (question.kind !== 'advance') headingRef.current?.focus();
   }, [question]);
 
