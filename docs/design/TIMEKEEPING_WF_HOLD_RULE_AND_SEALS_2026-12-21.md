@@ -322,7 +322,7 @@ The cutoff enforcement PR must therefore keep this contract:
 
 Until enforcement ships, unapproved hours keep blocking the apply step, as now (`native_pay_apply.rb:423–433`).
 
-**Superseded for PR 6 (Dec 21, revision 2 of `TIMEKEEPING_WF_PR6_CUTOFF_ENFORCEMENT_2026-12-21.md`).** Time is not carried into the next payroll automatically. After the cutoff, an admin explicitly holds out unapproved **worker-days**, not single shifts, from the run. Each held-out worker gets an owed entry in the late-correction tracker, paid by a corrective paycheck against the run or by a deliberate entry on the next regular payroll. Rule 2 still holds: the held-out run's seal leaves those days out, using evidence version 5. Rules 3 to 5 are replaced by the tracker's single-payer, deadline and void handling, and by the corrective paycheck's own workweek and overtime math.
+**PR 6 is parked (Dec 21 2026).** Lock mode stays unenforced: `lock` behaves like `remind`, `lock_enforced` stays `false`, and unapproved hours keep blocking the apply step until an admin approves, denies or edits them. Two design attempts (`TIMEKEEPING_WF_PR6_CUTOFF_ENFORCEMENT_2026-12-21.md`, revisions 1 and 2) didn't pass review. That doc lists their findings as requirements for a future design. Any future design changes this section's unit from a single shift to a whole worker-day (every shift on that worker's date), because daily rules and the payroll ledger work by day.
 
 ### 2.7 Every place a seal is read
 

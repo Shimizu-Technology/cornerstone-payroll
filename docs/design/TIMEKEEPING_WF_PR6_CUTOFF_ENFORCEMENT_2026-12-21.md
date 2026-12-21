@@ -1,6 +1,103 @@
 # W-F PR 6: cutoff enforcement ("lock" mode)
 
-Status: design addendum, revision 2 (Dec 21, 2026). Documentation only; no app code changes.
+Status: **Parked (Dec 21 2026).** Documentation only; no app code changes. Not on the path for AIRE or Cornerstone Tax.
+
+## Parked
+
+The payroll lead parked PR 6 after two cross-family reviews. Both returned NEEDS_CHANGES: revision 1 at `926012f06`, revision 2 at `ea29320`. The decisive finding: the corrective paycheck that revision 2 relies on doesn't exist for the first client's typical worker (finding R2-P0-1 below).
+
+**What happens meanwhile.** Lock mode stays unenforced: `lock` behaves like `remind`, and `lock_enforced` stays `false`. Unapproved time keeps blocking a payroll's apply step until an admin approves, denies or edits it. That is safe: nothing is paid twice or lost. It only waits.
+
+**When to revisit.** After AIRE is live, with real data on how often time is still unapproved at the cutoff, and after corrective paychecks support multi-rate workers and workers with no original item. That gap is tracked separately (see #1500's follow-ups).
+
+Revisions 1 and 2 below are kept as the record of what was tried. Neither is approved.
+
+## Requirements for any future design
+
+Each finding from both reviews is a requirement the next design must meet, with the code reference that shows it.
+
+**From revision 1** (automated carry into the next payroll):
+
+- **R1-P0-1** Owed state can't be "the paying run committed". A void followed by a correction run copies the paid items, so treating the time as owed again pays twice. A committed run that excluded the worker, kept typed hours, or reversed the paycheck pays $0. Proof of payment must be a non-reversed item with positive pay, or an explicit settlement.
+- **R1-P0-2** No overtime may be computed in a later run while the source run is still open (`already_paid` would be 0).
+- **R1-P0-3** Carried hours need a way to be priced at a past rate or pay basis. `NativePayApply` refuses a rate that doesn't match the period end (`rate_mismatch`), and `NativeExactPay` refuses duplicate rate buckets.
+- **R1-P0-4** A terminated worker or a refused carry must not block the paying run for everyone (`NativePayApply#apply_locked!` aborts on any blocker).
+- **R1-P0-5** Overtime math must:
+  - use all paid hours: legacy, correction-run and typed hours, not only `NativeTimePayApplication` lines;
+  - respect contractors, exempt profiles and the company's thresholds;
+  - work from exact seconds;
+  - price multi-rate weeks under 29 CFR 778.115;
+  - group by workweek, not by source run.
+- **R1-P1-1** The source run's seal must also leave out `DailyTimeRecord`s built only from held-out shifts, including in `trailing_material_employee_ids`. The paying run's seal must include carried days and their workweek row.
+- **R1-P1-2** v4/v5 compatibility:
+  - split `as_of` on each version;
+  - store `version_4_source_digest` on v5 seals;
+  - stop reading the `EVIDENCE_VERSION` constant in `NativePayApply`;
+  - keep stored scopes verifying after the setting goes back to off.
+- **R1-P1-3** The preview must:
+  - stop marking the whole workweek `incomplete_workweek_context` for held-out days;
+  - keep workers who have only carried days.
+- **R1-P1-4** Never match the payer by pay schedule ID; schedules are effective-dated.
+- **R1-P1-5** No phase may write permanent rows or drop holds before the phase that pays them ships.
+- **R1-P1-6** Specify these cases:
+  - two open runs;
+  - a carried day still unapproved at the next cutoff;
+  - the source run deleted while a draft, or voided.
+- **Also from revision 1:**
+  - refuse daily-overtime companies up front (D5);
+  - make the lock order explicit (P2-1);
+  - handle overnight shifts (P2-2);
+  - apply the year-end rule (P2-3);
+  - keep the setting off until the screens ship (P2-4).
+
+**From revision 2** (explicit hold-out, owed tracker, corrective paycheck):
+
+- **R2-P0-1** `IssueCorrectivePaycheckService` refuses the workers this design needed:
+  - multi-rate workers (`wage_rate_hours` on non-certified items, and `verified_single_rate_row`, at `issue_corrective_paycheck_service.rb:341-346, 526-562`);
+  - workers with no original item (`OriginalNotFoundError`, line 321).
+  It also takes flat period totals, so it doesn't compute workweek overtime. Any design that pays through it must first extend it, or route those workers elsewhere with server-computed workweek pricing.
+- **R2-P0-2** Approving a held-out shift before apply must not pay it on the source run while it's still owed. Exclude held-out **shift IDs** from projected days too, not only held days. A worker whose days are all held out must not trip `outside_review_scope`. A new shift on a held-out worker-day must refuse apply.
+- **R2-P0-3** A voided and corrected source run must keep a payment path. Corrective paychecks can't target a voided run or a correction run (`PayPeriod#can_issue_corrective_paycheck?`), and the tracker can't change path.
+- **R2-P0-4** `delivered?` clears at $0. Delivery for owed time must prove positive pay to that worker. The tracker must accept:
+  - a correction run of a voided payer, which `resolve_target!` refuses today, so the copied pay counts;
+  - a final run for a terminated worker.
+- **R2-P0-5** An append-only owed row needs a re-route or settlement record. Without one, a missed Dec 31 corrective deadline (corrective paychecks can't cross tax years) or a later-denied shift leaves it overdue forever. Corrective deadlines must be capped at Dec 31 of the run's pay year.
+- **R2-P1-1** `PayrollSourceFreshness` internals must handle owed rows with no seal: `lineage?`, `link_delivery!`, `corrective_consumed?`, `awaiting_delivery`, `eligible_watermark_floor`, `present_changes` and `employee_names`.
+- **R2-P1-2** Sort every disposition reader into one of three groups, with behavioral specs for each:
+  - seal-chain readers use time changes only;
+  - the whole-table integrity snapshot (`RecoveryVerifier`) reads everything;
+  - owed-obligation trackers (`HandoffInventory`, `BoundaryActivationPreflight`, `LegacyContinuityGuard`, `ReadinessEvaluator`, and an overdue check in `FirstNativeCloseVerifier`) handle both kinds.
+- **R2-P1-3** A manual earning line on the next payroll skips workweek overtime, the weighted regular rate and `qualified_overtime_compensation` on the W-2GU. Same-year non-exempt workers should go through a corrective paycheck. Any manual path needs a server-computed workweek breakdown.
+- **R2-P1-4** Database integrity:
+  - a unique (run, worker, date) for held-out days;
+  - a unique (company, idempotency key) for hold-outs;
+  - composite tenant foreign keys, including a direct (run, company) key on dispositions;
+  - the single-payer index made partial;
+  - one owed row per worker per run, or a corrective paycheck that can settle several.
+- **R2-P1-5** Version 5 must be per run: a default of 4, and 5 only with hold-outs. Build v4 and v5 variants for each converted-history flag. Filter `native_time_in_window?` and `trailing_material_employee_ids` by held-out shift IDs, not by worker-date.
+- **R2-P1-6** A backend-only phase is safe only with the setting off. Keep it off everywhere until the screens and the corrective-paycheck gap are done.
+- **Also from revision 2:**
+  - put the delete-draft check in `PayPeriod#deletion_blocker` (P2-1);
+  - make the Dec 31 limit unmissable on screen (P2-2);
+  - an overnight shift crossing the run's end holds only that date's slice; the hours after midnight belong to the next run (P2-3);
+  - the lock order must include `TimekeepingPolicySetting` and employees, as `NativePayApply` takes them (P3-1).
+
+## A simpler shape to start from
+
+Gemini's revision 2 review suggests this, and the next design should start from it.
+
+- **Drafts stay editable.** A hold-out stays an editable draft while the run is `draft` or `calculated`: it can be changed, removed, or cleared by approving the time.
+- **Owed rows only at commit.** The append-only owed rows are written, and the held-out days locked, only at commit, inside the commit transaction.
+- **What that removes:**
+  - the "approved between hold-out and apply" double pay (R2-P0-2);
+  - the draft-delete refusal and debt left behind by abandoned drafts;
+  - regret over "no undo" while the run is still open;
+  - owed rows with no seal while the run is a draft (R2-P1-1).
+- **The cost.** It touches commit in `pay_period_lifecycle_service.rb`. That was off limits for the W-F PRs during the freeze, but it is acceptable after the AIRE freeze lifts.
+
+---
+
+The sections below are revision 2 as reviewed at `ea29320`, kept unchanged for the record.
 Base: W-F PR 5 (#1500) at `e515fbe77`. Parent design: `TIMEKEEPING_WF_HOLD_RULE_AND_SEALS_2026-12-21.md` (the "W-F doc"), section 2.6 and the PR 6 row of 5.3.
 
 ## Revision 2
