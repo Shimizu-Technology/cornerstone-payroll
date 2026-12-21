@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useSearchParams } from 'react-router';
 import { RotateCcw, Save } from 'lucide-react';
 import { Segmented, TaxDialog } from '@/components/tax/TaxFormParts';
@@ -15,6 +15,7 @@ import {
   compact, editorStateFrom, MAX_PAGES_PER_SITE, slugProblem, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_COLOR_DEFAULTS, TEMPLATE_LABELS,
   usableDraft, websiteDraftKey, websiteDraftStamp, websiteErrorMessage, type WebsiteDraft, type WebsiteEditorPage, type WebsiteEditorState,
 } from '@/lib/website-admin';
+import { ApiError } from '@/services/api';
 import { websiteAdminApi, type WebsiteAdminPage, type WebsiteAdminSite, type WebsiteScope } from '@/services/website-admin';
 import { contrastRatio } from '@/website/site-data';
 import type { WebsiteBranding, WebsitePageKey, WebsiteSeoMetadata, WebsiteTemplateKey } from '@/website/types';
@@ -57,6 +58,8 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   // Stale when anyone saved the site or any page after this draft began.
   const staleDraft = restoredNotice && restored?.base_stamp !== stamp;
   const [previewPath, setPreviewPath] = useState(() => pathFor(state.pages, pageKey));
+  // A write can commit even if its response never reaches the editor.
+  const attemptedSaveKeys = useRef(new Set<string>());
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [failure, setFailure] = useState<string>();
@@ -115,8 +118,13 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     if (!custom) return;
     setConfirmDelete(false);
     try {
-      if (saved.pages.some((item) => item.page_key === page.page_key)) {
-        await websiteAdminApi.deletePage(scope, page.page_key);
+      if (attemptedSaveKeys.current.has(page.page_key) || saved.pages.some((item) => item.page_key === page.page_key)) {
+        try {
+          await websiteAdminApi.deletePage(scope, page.page_key);
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 404)) throw error;
+        }
+        attemptedSaveKeys.current.delete(page.page_key);
         onPageDeleted(page.page_key);
       }
       setState({ ...state, pages: state.pages.filter((item) => item !== page) });
@@ -167,6 +175,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     const savePages = async (): Promise<boolean> => {
       for (const item of changedPages) {
         try {
+          if (!PAGE_KEYS.includes(item.page_key)) attemptedSaveKeys.current.add(item.page_key);
           const { page: next } = await websiteAdminApi.savePage(scope, item.page_key, {
             title: item.title.trim(),
             slug: item.slug,

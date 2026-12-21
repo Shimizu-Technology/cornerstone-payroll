@@ -20,6 +20,7 @@ require "json"
 # snapshot always yields the same files and sha256. Every tenant-authored
 # value is HTML-escaped, and links pass the same checks as the React templates.
 class WebsiteStaticBundle
+  # Rollback verifies the original bytes, including CSS and whitespace.
   FORMAT = 3
   SUPPORTED_FORMATS = [ 1, 2, 3 ].freeze
   # The sitemap protocol's XML namespace identifier (not a host we contact).
@@ -55,9 +56,10 @@ class WebsiteStaticBundle
   def initialize(snapshot, media_loader: WebsiteMediaStorage.method(:load))
     @media_loader = media_loader
     @snapshot = snapshot.to_h.deep_stringify_keys
-    raise Invalid, "Unsupported snapshot format" unless SUPPORTED_FORMATS.include?(@snapshot["format"])
+    @format = @snapshot["format"]
+    raise Invalid, "Unsupported snapshot format" unless SUPPORTED_FORMATS.include?(@format)
 
-    @media = @snapshot.fetch("media", []) if @snapshot["format"] == 3
+    @media = @snapshot.fetch("media", []) if @format == 3
 
     @site = @snapshot.fetch("site")
     @hosts = @snapshot.fetch("hosts")
@@ -70,6 +72,19 @@ class WebsiteStaticBundle
 
     # /portal belongs to the portal redirect, so a page there is left out.
     @pages = Array(@snapshot.fetch("pages")).reject { |page| @portal_url && page["slug"].to_s.casecmp?("portal") }
+    raise Invalid, "The release has no pages to publish" if @pages.empty?
+    validate_custom_pages! unless @format == 1
+  end
+
+  def build
+    build_files
+  rescue WebsiteRedirectManifest::Invalid => error
+    raise Invalid, error.message
+  end
+
+  private
+
+  def validate_custom_pages!
     raise Invalid, "Too many pages" if @pages.size > WebsitePageSchema::MAX_PAGES_PER_SITE
     @pages.each do |page|
       next if WebsitePageSchema::PAGE_KEYS.include?(page["page_key"])
@@ -81,19 +96,11 @@ class WebsiteStaticBundle
       errors = WebsitePageSchema.validate_sections(page["sections"], template_key: @site["template_key"], page_key: page["page_key"])
       raise Invalid, "Invalid custom page content" if errors.any?
     end
-    raise Invalid, "The release has no pages to publish" if @pages.empty?
   end
-
-  def build
-    build_files
-  rescue WebsiteRedirectManifest::Invalid => error
-    raise Invalid, error.message
-  end
-
-  private
 
   def build_files
     renderer = PageRenderer.new(
+      format: @format,
       site: @site,
       media: @media,
       pages: @pages,
@@ -117,8 +124,8 @@ class WebsiteStaticBundle
       files[file_path(BUSINESS_INQUIRY_PATH)] = renderer.business_inquiry_html
     end
     files["/404.html"] = renderer.not_found_html
-    files["/assets/site.css"] = Assets.stylesheet(renderer.colors)
-    files["/assets/site.css"] += Assets::MEDIA if @media
+    files["/assets/site.css"] = Assets.stylesheet(renderer.colors, format: @format)
+    files["/assets/site.css"] += Assets::MEDIA if @format == 3
     files["/assets/site.js"] = Assets::SCRIPT
     files["/sitemap.xml"] = sitemap(renderer)
     files["/robots.txt"] = robots
@@ -191,8 +198,8 @@ class WebsiteStaticBundle
       "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' https: data:",
       "connect-src #{connect}", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"
     ].join("; ")
-    csp += "; media-src 'self'" if @media
-    csp += "; frame-src https://www.youtube-nocookie.com https://player.vimeo.com" if @media && embeds?
+    csp += "; media-src 'self'" if @format == 3
+    csp += "; frame-src https://www.youtube-nocookie.com https://player.vimeo.com" if @format == 3 && embeds?
     <<~HEADERS
       /*
         Content-Security-Policy: #{csp}

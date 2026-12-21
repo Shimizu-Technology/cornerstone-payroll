@@ -34,11 +34,14 @@ class WebsiteStaticBundle
 
     attr_reader :colors
 
-    def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:, media: nil)
-      @legacy = media.nil?
+    def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:, format: FORMAT, media: nil)
+      @media_enabled = format == 3
       @media = Array(media).index_by { |asset| asset["id"] }
       @site = site
-      @pages = pages.each_with_index.sort_by { |page, index| [ page["position"].to_i, index ] }.map(&:first)
+      @legacy = format == 1
+      @pages = pages.each_with_index.sort_by do |page, index|
+        [ page["position"].to_i, @legacy ? page["page_key"].to_s : index ]
+      end.map(&:first)
       @branding = site.fetch("branding", {}).to_h
       @seo = site.fetch("seo_metadata", {}).to_h
       @template = site.fetch("template_key")
@@ -172,7 +175,7 @@ class WebsiteStaticBundle
         description.present? ? %(<meta property="og:description" content="#{h(description)}">) : nil,
         path ? %(<meta property="og:url" content="#{h("#{@canonical_origin}#{path}")}">) : nil,
         og_image ? %(<meta property="og:image" content="#{h(og_image)}">) : nil,
-        @form_endpoint && (@legacy || main.include?("<form ")) ? %(<meta name="website-form-endpoint" content="#{h(@form_endpoint)}">) : nil,
+        @form_endpoint && (!@media_enabled || main.include?("<form ")) ? %(<meta name="website-form-endpoint" content="#{h(@form_endpoint)}">) : nil,
         %(<link rel="stylesheet" href="/assets/site.css">),
         %(<script src="/assets/site.js" defer></script>)
       ].compact
@@ -198,11 +201,13 @@ class WebsiteStaticBundle
     # The #988 site data contract, for a future client-side template. JSON
     # escaping keeps "</script>" and HTML-significant characters inert.
     def embedded_site_data
+      fields = %w[page_key title slug seo_title seo_description sections position]
+      fields << "show_in_nav" unless @legacy
       data = {
         site: @site.slice("site_host_label", "template_key", "branding", "seo_metadata"),
-        pages: @pages.map { |page| page.slice("page_key", "title", "slug", "seo_title", "seo_description", "sections", "position", "show_in_nav").merge("visible" => true) }
+        pages: @pages.map { |page| page.slice(*fields).merge("visible" => true) }
       }
-      unless @legacy
+      if @media_enabled
         data[:media] = @media.values.map do |item|
           { id: item["id"], kind: item["kind"], alt_text: item["alt_text"], src: item["bundle_path"] }
         end
@@ -229,7 +234,7 @@ class WebsiteStaticBundle
 
     def navigation_links(current_path)
       @pages.filter_map do |page|
-        next if page["show_in_nav"] == false
+        next if !@legacy && page["show_in_nav"] == false
 
         path = page_path(page)
         current = path == current_path ? %( aria-current="page") : ""
@@ -241,7 +246,8 @@ class WebsiteStaticBundle
       facts = contact_facts(@branding)
       details = []
       details << %(<ul class="facts">#{facts.join}</ul>) if facts.any?
-      if @pages.any? { |page| page["show_in_nav"] != false && WebsitePageSchema.custom_key?(page["page_key"]) }
+      details << "" if @legacy && facts.empty?
+      if !@legacy && @pages.any? { |page| page["show_in_nav"] != false && WebsitePageSchema.custom_key?(page["page_key"]) }
         details << %(<nav aria-label="Footer"><ul>#{navigation_links(nil).join}</ul></nav>)
       end
       year = @year ? "&copy; #{h(@year)} " : ""
@@ -277,11 +283,12 @@ class WebsiteStaticBundle
 
     def section_html(section, primary_heading:)
       case section["type"]
-      when "photo_gallery" then @legacy ? "" : gallery(section)
-      when "video_embed" then @legacy ? "" : embed(section)
+      when "photo_gallery" then @media_enabled ? gallery(section) : ""
+      when "video_embed" then @media_enabled ? embed(section) : ""
       when "hero" then hero(section, primary_heading)
       when "rich_text" then rich_text(section)
-      when "feature_list", "service_cards", "jobs_list", "resource_links" then card_list(section)
+      when "feature_list", "service_cards", "resource_links" then card_list(section)
+      when "jobs_list" then @legacy ? "" : card_list(section)
       when "faq_list" then faq_list(section)
       when "contact_details" then contact_details(section)
       when "cta_banner" then cta_banner(section)
@@ -313,7 +320,7 @@ class WebsiteStaticBundle
       ].compact
       out << %(<div class="actions">#{ctas.join}</div>) if ctas.any?
       out << "</div>"
-      out << visual(section) unless @legacy
+      out << visual(section) if @media_enabled
       facts = [ @branding["business_hours"], @branding["contact_phone"], @branding["address"] ].map { |fact| text(fact) }.reject(&:empty?)
       if @template == "accounting_tax_firm" && facts.any?
         out << %(<ul class="office-facts">#{facts.map { |fact| "<li>#{h(fact)}</li>" }.join}</ul>)
@@ -370,7 +377,7 @@ class WebsiteStaticBundle
       items = Array(section["items"]).select { |item| item.is_a?(Hash) }
       cards = items.map do |item|
         card = +%(<li class="card">)
-        card << visual(item, lazy: true) if !@legacy && section["type"] == "service_cards"
+        card << visual(item, lazy: true) if @media_enabled && section["type"] == "service_cards"
         job = section["type"] == "jobs_list"
         badge = job ? %w[department location employment_type].filter_map { |key| text(item[key]).presence }.join(" · ") : item["badge"]
         card << %(<span class="badge">#{h(badge)}</span>) if text(badge).present?
@@ -378,9 +385,9 @@ class WebsiteStaticBundle
         resource = section["type"] == "resource_links" ? link_html(item["url"], title, "card-title-link") : nil
         card << (resource ? %(<h3>#{resource}</h3>) : %(<h3>#{h(title)}</h3>))
         details = %w[price duration].filter_map { |key| text(item[key]).presence }.join(" · ")
-        card << "<p><strong>#{h(details)}</strong></p>" if details.present?
-        description = text(item[job ? "summary" : "description"])
-        card << "<p>#{h(description)}</p>" if description.present?
+        card << "<p><strong>#{h(details)}</strong></p>" if !@legacy && details.present?
+        description = item[job ? "summary" : "description"]
+        card << "<p>#{h(@legacy ? description : text(description))}</p>" if text(description).present?
         if (label = text(item["label"])).present? && section["type"] == "resource_links"
           card << %(<p class="small">#{h(label)}</p>)
         end
@@ -425,6 +432,10 @@ class WebsiteStaticBundle
       out << "</div></div></section>"
     end
 
+    def sensitive_reminder?
+      @legacy || business_inquiry?
+    end
+
     def form_section(section)
       kind = section["form_kind"]
       return "" unless SUBMIT_LABELS.key?(kind)
@@ -442,7 +453,7 @@ class WebsiteStaticBundle
         #{heading_html}#{intro}
         <div class="form-nojs">#{fallback_html('To send us a message, call or email the office:')}</div>
         <form class="site-form" data-form-kind="#{h(kind)}"#{labelled_by} novalidate>
-        #{%(<p class="notice" id="#{id.call('reminder')}" role="note"><strong>#{h(SENSITIVE_REMINDER)}</strong> We'll ask for those securely if we need them.</p>) if business_inquiry?}
+        #{%(<p class="notice" id="#{id.call('reminder')}" role="note"><strong>#{h(SENSITIVE_REMINDER)}</strong> We'll ask for those securely if we need them.</p>) if sensitive_reminder?}
         <div class="form-error" data-state="unavailable" tabindex="-1" role="alert" hidden>
         <p><strong>We couldn't send your message right now.</strong></p>
         #{fallback_html('Your answers are still here, so you can try again in a few minutes, or reach us directly:')}
@@ -455,7 +466,7 @@ class WebsiteStaticBundle
         </form>
         <div class="form-success" data-state="received" tabindex="-1" role="status" hidden>
         <p><strong>Thanks! Your message was sent.</strong> We'll be in touch soon.</p>
-        <p class="small" data-sensitive-note hidden>#{business_inquiry? ? "For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message." : "We removed sensitive numbers before saving your message."}</p>
+        <p class="small" data-sensitive-note hidden>#{sensitive_reminder? ? "For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message." : "We removed sensitive numbers before saving your message."}</p>
         </div>
         </div></section>
       HTML
@@ -508,7 +519,7 @@ class WebsiteStaticBundle
       req = required.include?("message")
       parts << <<~HTML.chomp
         <div class="field wide"><label for="#{id.call('message')}">#{h(message_label)}#{req ? '' : ' <span class="optional">(optional)</span>'}</label>
-        <textarea id="#{id.call('message')}" name="message" rows="5" maxlength="5000"#{req ? ' required aria-required="true"' : ''} aria-describedby="#{business_inquiry? ? "#{id.call('reminder')} " : ''}#{id.call('message')}-error"></textarea>
+        <textarea id="#{id.call('message')}" name="message" rows="5" maxlength="5000"#{req ? ' required aria-required="true"' : ''} aria-describedby="#{sensitive_reminder? ? "#{id.call('reminder')} " : ''}#{id.call('message')}-error"></textarea>
         <p class="field-error" id="#{id.call('message')}-error" data-error-for="message"></p></div>
       HTML
       if kind == "business_tax_inquiry"

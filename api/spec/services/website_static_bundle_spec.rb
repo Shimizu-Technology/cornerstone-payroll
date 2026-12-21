@@ -33,7 +33,7 @@ RSpec.describe WebsiteStaticBundle do
   end
   let(:snapshot) do
     {
-      "format" => 1,
+      "format" => described_class::FORMAT,
       "generated_at" => "2026-12-01T10:00:00Z",
       "site" => {
         "id" => 1, "site_host_label" => "harbor-tax", "template_key" => "accounting_tax_firm",
@@ -50,6 +50,39 @@ RSpec.describe WebsiteStaticBundle do
   end
 
   subject(:bundle) { described_class.build(snapshot) }
+
+  # Fingerprints generated with the pre-custom-page renderer at 051b2c90d.
+  # Tied positions, an empty footer and padded text exercise byte-level differences.
+  let(:historical) do
+    {
+      "format" => 1, "generated_at" => "2026-12-01T10:00:00Z",
+      "site" => { "site_host_label" => "harbor-finch", "template_key" => "employer_business", "branding" => {}, "seo_metadata" => {} },
+      "hosts" => { "canonical" => "harbor-finch.example.test" }, "api_origin" => "https://forms.example.test",
+      "pages" => [
+        { "page_key" => "home", "title" => "Home", "slug" => "/", "position" => 0,
+          "sections" => [ { "type" => "service_cards", "items" => [ { "title" => "Training", "description" => "  Workshops  " } ] } ] },
+        { "page_key" => "contact", "title" => "Contact", "slug" => "contact", "position" => 0,
+          "sections" => [ { "type" => "form_embed", "form_kind" => "contact" } ] }
+      ]
+    }
+  end
+
+  it "rebuilds the exact format 1 employer and tax artifacts for rollback" do
+    legacy = described_class.build(historical)
+    expect(legacy.sha256).to eq("0c674907a099cdefad91c38bff25bf5d1f36a2fa51fff230224cd5cdba3f1e7a")
+    expect(legacy.files.fetch("/contact/index.html")).to include("Social Security")
+    expect(legacy.files.fetch("/assets/site.css")).not_to include(".nav-wide ul{flex-wrap:nowrap")
+    historical["site"]["template_key"] = "accounting_tax_firm"
+    expect(described_class.build(historical).sha256).to eq("b49e2c082adfa2a9403f04a3ee35ad24cbe48ae9585543d30875bfd943c95dc1")
+  end
+
+  it "publishes format 2 with responsive menus and tax-only reminders, and rejects unknown formats" do
+    expect(described_class::FORMAT).to eq(3)
+    current = described_class.build(historical.merge("format" => 2))
+    expect(current.files.fetch("/assets/site.css")).to include(".nav-wide ul{flex-wrap:nowrap")
+    expect(current.files.fetch("/contact/index.html")).not_to include("Social Security")
+    expect { described_class.build(historical.merge("format" => 99)) }.to raise_error(WebsiteStaticBundle::Invalid, /Unsupported/)
+  end
 
   it "publishes custom routes, menu links, service details and jobs without tax prompts" do
     snapshot["site"]["template_key"] = "employer_business"
