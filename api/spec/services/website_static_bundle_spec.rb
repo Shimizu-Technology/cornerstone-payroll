@@ -321,4 +321,51 @@ RSpec.describe WebsiteStaticBundle do
         .to raise_error(described_class::Invalid, /cannot change/)
     end
   end
+
+  it "renders legacy HTTPS images, card thumbnails and a reduced-motion video poster only in format 3" do
+    bytes = "movie".b
+    sha = Digest::SHA256.hexdigest(bytes)
+    path = "/assets/media/#{sha}.mp4"
+    snapshot["media"] = [ { "id" => 5, "bundle_path" => path, "sha256" => sha, "alt_text" => "Sample" } ]
+    pages.first["sections"] = [ { "type" => "hero", "heading" => "Sample", "image_url" => "https://example.test/sample.jpg",
+      "image_alt" => "Harbor", "video_media_asset_id" => 5 } ]
+    [ 1, 2 ].each do |format|
+      snapshot["format"] = format
+      historical = described_class.build(snapshot)
+      expect(historical.files["/index.html"]).not_to include("<video", 'alt="Harbor"')
+      expect(historical.files["/_headers"]).not_to match(/frame-src|media-src/)
+      expect(historical.files["/assets/site.css"]).not_to include(".visual video")
+      expect(historical.files).not_to have_key(path)
+    end
+    snapshot["format"] = 3
+    result = described_class.build(snapshot, media_loader: ->(_entry) { bytes })
+    expect(result.files["/index.html"]).to include('alt="Harbor"', 'poster="https://example.test/sample.jpg"',
+      "muted autoplay loop playsinline", path, "(prefers-reduced-motion: no-preference)")
+    expect(result.files["/assets/site.css"]).to include("prefers-reduced-motion:reduce")
+  end
+
+  it "ships immutable binary media, scoped frames and no private URLs" do
+    bytes = "\xff\x00\x80".b
+    sha = Digest::SHA256.hexdigest(bytes)
+    path = "/assets/media/#{sha}.webp"
+    snapshot["format"] = 3
+    snapshot["media"] = [ { "id" => 2, "bundle_path" => path, "sha256" => sha, "storage_key" => "private/sample", "alt_text" => "Sample" } ]
+    snapshot["site"]["seo_metadata"]["og_image_media_asset_id"] = 2
+    pages.first["sections"] = [
+      { "type" => "hero", "heading" => "Sample", "media_asset_id" => 2 },
+      { "type" => "service_cards", "items" => [ { "title" => "Sample", "image_alt" => "Card", "media_asset_id" => 2 } ] },
+      { "type" => "photo_gallery", "items" => [ { "alt" => "Gallery", "media_asset_id" => 2 } ] }
+    ]
+    build = -> { described_class.build(snapshot, media_loader: ->(_entry) { bytes }) }
+    expect(build.call.files["/_headers"]).not_to include("frame-src")
+    pages.first["sections"] << { "type" => "video_embed", "video_url" => "https://vimeo.com/123", "title" => "Sample" }
+    result = build.call
+    expect(result.files[path]).to eq(bytes)
+    expect(result.sha256).to eq(build.call.sha256)
+    expect(result.files["/_headers"]).to include("media-src 'self'", "frame-src https://www.youtube-nocookie.com https://player.vimeo.com")
+    expect(result.files["/index.html"]).to include('alt="Card" loading="lazy"', 'alt="Gallery" loading="lazy"', %(src="#{path}"), "https://www.harbor-tax.example.test#{path}", "video/123?dnt=1")
+    expect(result.files["/index.html"]).not_to match(%r{/api/v1/|private/sample|r2\.cloudflare|X-Amz-}i)
+    bytes = "changed"
+    expect { build.call }.to raise_error(described_class::Invalid, /checksum/)
+  end
 end

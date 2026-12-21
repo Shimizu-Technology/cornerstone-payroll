@@ -11,6 +11,7 @@ export type WebsiteFormKind = 'contact' | 'interest' | 'business_tax_inquiry';
 export interface WebsiteBranding {
   display_name?: string;
   tagline?: string;
+  logo_media_asset_id?: number;
   logo_url?: string;
   primary_color?: string;
   accent_color?: string;
@@ -23,11 +24,14 @@ export interface WebsiteBranding {
 export interface WebsiteSeoMetadata {
   title_template?: string;
   default_description?: string;
+  og_image_media_asset_id?: number;
   og_image_url?: string;
   robots_index?: boolean;
 }
 
 export interface WebsiteListItem {
+  media_asset_id?: number;
+  image_alt?: string;
   title?: string;
   description?: string;
   price?: string;
@@ -55,9 +59,13 @@ export type WebsiteSection = SectionBase & (
     cta_url?: string;
     secondary_cta_label?: string;
     secondary_cta_url?: string;
+    media_asset_id?: number;
+    video_media_asset_id?: number;
     image_url?: string;
     image_alt?: string;
   }
+  | { type: 'photo_gallery'; heading?: string; intro?: string; items: Array<{ media_asset_id?: number; image_url?: string; alt: string; caption?: string }> }
+  | { type: 'video_embed'; heading?: string; intro?: string; video_url: string; title: string; caption?: string }
   | { type: 'rich_text'; body: string; heading?: string }
   | { type: 'feature_list'; items: WebsiteListItem[]; heading?: string; intro?: string }
   | { type: 'jobs_list'; heading?: string; intro?: string; items: Array<{
@@ -84,6 +92,7 @@ export interface WebsitePage {
 }
 
 export interface WebsiteSiteData {
+  media?: import('./media').WebsiteMedia[];
   site: {
     site_host_label: string;
     template_key: WebsiteTemplateKey;

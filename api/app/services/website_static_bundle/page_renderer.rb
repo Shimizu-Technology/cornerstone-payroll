@@ -34,7 +34,9 @@ class WebsiteStaticBundle
 
     attr_reader :colors
 
-    def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:)
+    def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:, media: nil)
+      @legacy = media.nil?
+      @media = Array(media).index_by { |asset| asset["id"] }
       @site = site
       @pages = pages.each_with_index.sort_by { |page, index| [ page["position"].to_i, index ] }.map(&:first)
       @branding = site.fetch("branding", {}).to_h
@@ -156,6 +158,8 @@ class WebsiteStaticBundle
     def document(title:, description:, path:, current_path:, main:, robots: nil)
       robots ||= "noindex, nofollow" if @seo["robots_index"] == false
       og_image = WebsitePageSchema.valid_https_url?(@seo["og_image_url"]) ? @seo["og_image_url"] : nil
+      path_for_share = @media.dig(@seo["og_image_media_asset_id"], "bundle_path")
+      og_image = "#{@canonical_origin}#{path_for_share}" if path_for_share
       head = [
         %(<meta charset="utf-8">),
         %(<meta name="viewport" content="width=device-width, initial-scale=1">),
@@ -168,7 +172,7 @@ class WebsiteStaticBundle
         description.present? ? %(<meta property="og:description" content="#{h(description)}">) : nil,
         path ? %(<meta property="og:url" content="#{h("#{@canonical_origin}#{path}")}">) : nil,
         og_image ? %(<meta property="og:image" content="#{h(og_image)}">) : nil,
-        @form_endpoint ? %(<meta name="website-form-endpoint" content="#{h(@form_endpoint)}">) : nil,
+        @form_endpoint && (@legacy || main.include?("<form ")) ? %(<meta name="website-form-endpoint" content="#{h(@form_endpoint)}">) : nil,
         %(<link rel="stylesheet" href="/assets/site.css">),
         %(<script src="/assets/site.js" defer></script>)
       ].compact
@@ -198,11 +202,17 @@ class WebsiteStaticBundle
         site: @site.slice("site_host_label", "template_key", "branding", "seo_metadata"),
         pages: @pages.map { |page| page.slice("page_key", "title", "slug", "seo_title", "seo_description", "sections", "position", "show_in_nav").merge("visible" => true) }
       }
+      unless @legacy
+        data[:media] = @media.values.map do |item|
+          { id: item["id"], kind: item["kind"], alt_text: item["alt_text"], src: item["bundle_path"] }
+        end
+      end
       ERB::Util.json_escape(JSON.generate(data))
     end
 
     def header_html(current_path)
       logo_url = WebsitePageSchema.valid_https_url?(@branding["logo_url"]) ? @branding["logo_url"] : nil
+      logo_url = @media.dig(@branding["logo_media_asset_id"], "bundle_path") || logo_url
       brand = logo_url ? %(<img src="#{h(logo_url)}" alt="" class="logo" width="40" height="40">) : ""
       links = navigation_links(current_path)
       tagline = text(@branding["tagline"]).presence
@@ -267,6 +277,8 @@ class WebsiteStaticBundle
 
     def section_html(section, primary_heading:)
       case section["type"]
+      when "photo_gallery" then @legacy ? "" : gallery(section)
+      when "video_embed" then @legacy ? "" : embed(section)
       when "hero" then hero(section, primary_heading)
       when "rich_text" then rich_text(section)
       when "feature_list", "service_cards", "jobs_list", "resource_links" then card_list(section)
@@ -301,11 +313,51 @@ class WebsiteStaticBundle
       ].compact
       out << %(<div class="actions">#{ctas.join}</div>) if ctas.any?
       out << "</div>"
+      out << visual(section) unless @legacy
       facts = [ @branding["business_hours"], @branding["contact_phone"], @branding["address"] ].map { |fact| text(fact) }.reject(&:empty?)
       if @template == "accounting_tax_firm" && facts.any?
         out << %(<ul class="office-facts">#{facts.map { |fact| "<li>#{h(fact)}</li>" }.join}</ul>)
       end
       out << "</div></section>"
+    end
+
+    def visual(item, lazy: false)
+      asset = @media[item["media_asset_id"]]
+      src = asset&.fetch("bundle_path") || safe_link(item["image_url"])&.first
+      return "" unless src
+
+      alt = item["alt"].presence || item["image_alt"].presence || asset&.fetch("alt_text", nil)
+      loading = lazy ? ' loading="lazy"' : ""
+      image = %(<img class="photo" src="#{h(src)}" alt="#{h(alt)}"#{loading}>)
+      return image if lazy
+
+      video = @media[item["video_media_asset_id"]]
+      loop_html = if video
+        %(<video muted autoplay loop playsinline poster="#{h(src)}" aria-label="#{h(video['alt_text'])}"><source src="#{h(video['bundle_path'])}" media="(prefers-reduced-motion: no-preference)"></video>)
+      end
+      %(<div class="visual">#{image}#{loop_html}</div>)
+    end
+
+    def gallery(section)
+      photos = section.fetch("items").map do |item|
+        caption = %(<figcaption>#{h(item['caption'])}</figcaption>) if item["caption"].present?
+        %(<figure>#{visual(item, lazy: true)}#{caption}</figure>)
+      end
+      %(<section class="section"><div class="wrap">#{section_heading(section)}<div class="gallery">#{photos.join}</div></div></section>)
+    end
+
+    def embed(section)
+      src = WebsitePageSchema.embed_url(section["video_url"])
+      raise Invalid, "Use a direct YouTube or Vimeo link" unless src
+
+      <<~HTML
+        <section class="section"><div class="wrap">#{section_heading(section)}
+        <iframe class="embed" src="#{h(src)}" title="#{h(section['title'])}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
+          allow="accelerometer; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+        <a href="#{h(section['video_url'])}">Watch #{h(section['title'])}</a>
+        #{section["caption"].present? ? "<p>#{h(section['caption'])}</p>" : ""}
+        </div></section>
+      HTML
     end
 
     def rich_text(section)
@@ -318,6 +370,7 @@ class WebsiteStaticBundle
       items = Array(section["items"]).select { |item| item.is_a?(Hash) }
       cards = items.map do |item|
         card = +%(<li class="card">)
+        card << visual(item, lazy: true) if !@legacy && section["type"] == "service_cards"
         job = section["type"] == "jobs_list"
         badge = job ? %w[department location employment_type].filter_map { |key| text(item[key]).presence }.join(" · ") : item["badge"]
         card << %(<span class="badge">#{h(badge)}</span>) if text(badge).present?

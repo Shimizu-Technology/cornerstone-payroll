@@ -12,6 +12,7 @@ module Api
         # directly, and records mutations in isolated website_audit_logs.
         class BaseController < ActionController::API
           include ClerkAuthenticatable
+          include MediaActions
 
           ISOLATION_UNAVAILABLE = {
             error: "Website administration is temporarily unavailable. Try again shortly.",
@@ -64,11 +65,13 @@ module Api
                 company_id: website_company_id,
                 **attrs
               )
-            else
-              site.assign_attributes(attrs)
             end
 
             ApplicationRecord.transaction do
+              unless creating
+                site.lock!
+                site.assign_attributes(attrs)
+              end
               site.save!
               if creating && params[:seed_default_pages] != false
                 seed_default_pages!(site)

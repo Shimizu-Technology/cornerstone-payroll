@@ -424,6 +424,10 @@ module WebsiteReleaseService
     # records that they were cleared); every other snapshot keeps its
     # earlier shape.
     snapshot["platform_redirects"] = platform_redirects unless platform_redirects.nil?
+    assets = TenantSiteMediaAsset.resolve(site, [ snapshot["site"], pages ])
+    raise WebsiteStaticBundle::Invalid, "Choose available media from this site" unless assets
+
+    snapshot["media"] = assets.map(&:manifest)
     bundle = WebsiteStaticBundle.build(snapshot)
     snapshot["artifact"] = { "sha256" => bundle.sha256, "bytes" => bundle.bytes, "files" => bundle.manifest }
     if snapshot.to_json.bytesize > SNAPSHOT_MAX_BYTES

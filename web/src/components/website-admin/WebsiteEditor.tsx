@@ -18,6 +18,7 @@ import {
 import { websiteAdminApi, type WebsiteAdminPage, type WebsiteAdminSite, type WebsiteScope } from '@/services/website-admin';
 import { contrastRatio } from '@/website/site-data';
 import type { WebsiteBranding, WebsitePageKey, WebsiteSeoMetadata, WebsiteTemplateKey } from '@/website/types';
+import { MediaPicker } from './WebsiteMediaLibrary';
 import { SectionListEditor } from './SectionEditor';
 import { WebsitePreview, type PreviewWidth } from './WebsitePreview';
 
@@ -249,6 +250,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               <Input label="Business name on the site" value={state.branding.display_name ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ display_name: event.target.value })} />
               <Input label="Tagline (optional)" value={state.branding.tagline ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ tagline: event.target.value })} />
               <div className="sm:col-span-2">
+                <MediaPicker label="Logo from library" disabled={locked} value={state.branding.logo_media_asset_id} onChange={(id) => setBranding({ logo_media_asset_id: id })} />
                 <Input label="Logo web address (optional, https://)" value={state.branding.logo_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setBranding({ logo_url: event.target.value })} />
               </div>
               <ColorField label="Brand color (optional)" value={primary} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].primary} disabled={locked} onChange={(primary_color) => setBranding({ primary_color })}
@@ -278,6 +280,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               <label htmlFor={`${ids}-description`} className={FIELD_LABEL}>Site description (optional)</label>
               <Textarea id={`${ids}-description`} rows={2} maxLength={500} value={state.seo_metadata.default_description ?? ''} disabled={locked} onChange={(event) => setSeo({ default_description: event.target.value })} />
             </div>
+            <MediaPicker label="Sharing photo from library" disabled={locked} value={state.seo_metadata.og_image_media_asset_id} onChange={(id) => setSeo({ og_image_media_asset_id: id })} />
             <Input label="Picture for shared links (optional, https://)" value={state.seo_metadata.og_image_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setSeo({ og_image_url: event.target.value })} />
             <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">
               <input type="checkbox" className="h-5 w-5 rounded border-neutral-300" checked={state.seo_metadata.robots_index !== false} disabled={locked} onChange={(event) => setSeo({ robots_index: event.target.checked })} />

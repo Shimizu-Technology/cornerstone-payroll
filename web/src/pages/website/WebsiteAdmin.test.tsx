@@ -14,7 +14,8 @@ import { WebsiteAdmin } from './WebsiteAdmin';
 
 const mocks = vi.hoisted(() => ({
   website: {
-    overview: vi.fn(), saveSite: vi.fn(), savePage: vi.fn(), deletePage: vi.fn(), publishing: vi.fn(), releases: vi.fn(), publish: vi.fn(), rollback: vi.fn(),
+    uploadMedia: vi.fn(), content: vi.fn(), updateMedia: vi.fn(), deleteMedia: vi.fn(),
+    media: vi.fn(), overview: vi.fn(), saveSite: vi.fn(), savePage: vi.fn(), deletePage: vi.fn(), publishing: vi.fn(), releases: vi.fn(), publish: vi.fn(), rollback: vi.fn(),
     domains: vi.fn(), addDomain: vi.fn(), verifyDomain: vi.fn(), removeDomain: vi.fn(),
     submissions: vi.fn(), updateSubmission: vi.fn(), purgeSubmission: vi.fn(),
   },
@@ -161,6 +162,7 @@ function renderAt(path: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.website.media.mockResolvedValue({ media: [] });
   window.sessionStorage.clear();
   mocks.auth.role = 'org_admin';
   mocks.auth.clientViewer = false;
@@ -299,6 +301,23 @@ describe('WebsiteAdmin address and publishing', () => {
 });
 
 describe('WebsiteAdmin pages, brand and preview', () => {
+  it('requires alt text for a multipart photo and refreshes the library', async () => {
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=media');
+    const upload = await screen.findByRole('button', { name: 'Upload file' });
+    expect(upload.hasAttribute('disabled')).toBe(true);
+    const file = new File(['sample'], 'sample.png', { type: 'image/png' });
+    await user.upload(screen.getByLabelText(/JPEG, PNG or WebP/), file);
+    await user.type(screen.getByLabelText('Alt text'), 'Sample shoreline');
+    await user.click(upload);
+    expect(await screen.findByText('File uploaded.')).toBeTruthy();
+    const [scope, data] = mocks.website.uploadMedia.mock.calls[0];
+    expect(scope).toEqual({ kind: 'organization', organizationId: 1 });
+    expect(data.get('kind')).toBe('photo');
+    expect(data.get('alt_text')).toBe('Sample shoreline');
+    expect(mocks.website.media).toHaveBeenCalledTimes(2);
+  });
+
   it('adds, checks, moves and removes custom pages without removing template pages', async () => {
     const user = userEvent.setup();
     renderAt('/settings/website?tab=content');

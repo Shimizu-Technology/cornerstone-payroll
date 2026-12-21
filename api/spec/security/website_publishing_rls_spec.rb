@@ -87,6 +87,27 @@ RSpec.describe "Website publishing under enforced RLS", :rls do
     end
   end
 
+  it "rebuilds from stored media after edits and keeps the previous release's references" do
+    enforce_as_runtime_role!
+    site = create_site(org_a, "sample-studio", template: "employer_business")
+    bytes = "sample".b
+    allow(R2StorageService).to receive(:new).and_return(instance_double(R2StorageService, download_with_limit: bytes))
+    asset = in_site_scope(site) do
+      photo = site.media_assets.create!(organization_id: org_a.id, kind: "photo", alt_text: "Sample",
+        storage_key: "website-media/sample", content_type: "image/webp", byte_size: bytes.size, sha256: Digest::SHA256.hexdigest(bytes))
+      site.update!(branding: { "logo_media_asset_id" => photo.id })
+      photo
+    end
+    release = publish!(site)
+    in_site_scope(site) do
+      asset.update!(alt_text: "Updated")
+      site.reload.update!(branding: {})
+      expect(TenantSiteMediaAsset.usage(site)[asset.id]).to eq([ "Release 1" ])
+      expect(release.snapshot.fetch("media").first.fetch("alt_text")).to eq("Sample")
+      expect(WebsiteStaticBundle.build(release.snapshot).sha256).to eq(release.artifact_sha256)
+    end
+  end
+
   it "publishes and rolls back only the job's own tenant, as payroll_app" do
     enforce_as_runtime_role!
     site_a = create_site(org_a, "harbor-tax")

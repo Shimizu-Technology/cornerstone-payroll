@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_21_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_21_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -8878,6 +8878,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_120000) do
     t.check_constraint "ssl_status::text = ANY (ARRAY['pending'::character varying::text, 'active'::character varying::text, 'failed'::character varying::text, 'removed'::character varying::text])", name: "tenant_domains_ssl_status_check"
   end
 
+  create_table "tenant_site_media_assets", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "company_id"
+    t.bigint "tenant_site_id", null: false
+    t.virtual "company_scope_id", type: :bigint, as: "COALESCE(company_id, (0)::bigint)", stored: true
+    t.string "kind", null: false
+    t.string "alt_text", limit: 300
+    t.string "caption", limit: 300
+    t.string "storage_key", null: false
+    t.string "content_type", null: false
+    t.bigint "byte_size", null: false
+    t.string "sha256", null: false
+    t.integer "width"
+    t.integer "height"
+    t.string "original_filename"
+    t.bigint "uploaded_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id"], name: "index_tenant_site_media_assets_on_company_id"
+    t.index ["organization_id"], name: "index_tenant_site_media_assets_on_organization_id"
+    t.index ["storage_key"], name: "index_tenant_site_media_assets_on_storage_key", unique: true
+    t.index ["tenant_site_id"], name: "index_tenant_site_media_assets_on_tenant_site_id"
+    t.index ["uploaded_by_id"], name: "index_tenant_site_media_assets_on_uploaded_by_id"
+    t.check_constraint "(kind::text = ANY (ARRAY['photo'::character varying, 'hero_video'::character varying]::text[])) AND (kind::text <> 'photo'::text OR COALESCE(alt_text, ''::character varying)::text ~ '[^[:space:]]'::text)", name: "website_media_kind"
+    t.check_constraint "byte_size > 0 AND sha256::text ~ '^[0-9a-f]{64}$'::text", name: "website_media_integrity"
+  end
+
   create_table "tenant_site_pages", force: :cascade do |t|
     t.bigint "tenant_site_id", null: false
     t.bigint "organization_id", null: false
@@ -13269,6 +13296,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_120000) do
   add_foreign_key "tax_workflow_stages", "organizations", on_delete: :restrict
   add_foreign_key "tenant_domains", "organizations", on_delete: :restrict
   add_foreign_key "tenant_domains", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_domains_site_scope", on_delete: :restrict
+  add_foreign_key "tenant_site_media_assets", "companies"
+  add_foreign_key "tenant_site_media_assets", "organizations"
+  add_foreign_key "tenant_site_media_assets", "tenant_sites"
+  add_foreign_key "tenant_site_media_assets", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_website_media_scope"
+  add_foreign_key "tenant_site_media_assets", "users", column: "uploaded_by_id"
   add_foreign_key "tenant_site_pages", "organizations", on_delete: :restrict
   add_foreign_key "tenant_site_pages", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_site_pages_site_scope", on_delete: :restrict
   add_foreign_key "tenant_site_releases", "organizations", on_delete: :restrict

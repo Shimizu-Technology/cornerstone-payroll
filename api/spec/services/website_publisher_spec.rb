@@ -86,6 +86,20 @@ RSpec.describe WebsitePublisher do
       stub_request(:get, "#{api}/sites?filter=all&name=cp-harbor-tax").to_return(status: 200, body: [ site_json ].to_json)
     end
 
+    it "sends the original binary bytes for a requested media digest" do
+      bytes = "\xff\x00\x80".b
+      path = "/assets/media/sample.webp"
+      sha = Digest::SHA1.hexdigest(bytes)
+      stub_request(:post, "#{api}/sites/site-1/deploys")
+        .with(body: { files: { path => sha } }.to_json)
+        .to_return(status: 200, body: { id: "dep-media", required: [ sha ] }.to_json)
+      upload = stub_request(:put, "#{api}/deploys/dep-media/files#{path}")
+        .with(body: bytes, headers: { "Content-Type" => "application/octet-stream" }).to_return(status: 200, body: "{}")
+      stub_request(:get, "#{api}/deploys/dep-media").to_return(status: 200, body: { state: "ready" }.to_json)
+      adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: { path => bytes })
+      expect(upload).to have_been_requested.once
+    end
+
     it "uploads only the files the host asks for and waits for an atomic ready deploy" do
       files = { "/index.html" => "<h1>Hi</h1>", "/robots.txt" => "User-agent: *\n" }
       index_sha = Digest::SHA1.hexdigest(files["/index.html"])

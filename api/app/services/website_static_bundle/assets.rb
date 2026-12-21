@@ -101,6 +101,21 @@ class WebsiteStaticBundle
       CSS
     end
 
+    MEDIA = <<~CSS.freeze
+      .hero-grid>*{min-width:0}
+      @media(max-width:39.99rem){.hero .actions{flex-direction:column}}
+      .visual,.gallery figure{margin:0;min-width:0}
+      .visual{position:relative}
+      .photo,.visual video{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:1rem}
+      .visual video{position:absolute;inset:0;height:100%}
+      @media (prefers-reduced-motion:reduce){.visual video{display:none}}
+      .gallery{display:grid;gap:1.25rem;margin-top:2rem}
+      @media (min-width:40rem){.gallery{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media (min-width:64rem){.gallery{grid-template-columns:repeat(3,minmax(0,1fr))}}
+      .card .photo{margin-bottom:1rem}
+      .embed{display:block;width:100%;border:0;aspect-ratio:16/9;margin:2rem 0 1rem;border-radius:1rem}
+    CSS
+
     SCRIPT = <<~JS.freeze
       (function () {
         'use strict';

@@ -151,7 +151,7 @@ module RlsTables
     tax_workflow_stages
   ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = %w[
-    tenant_domains tenant_site_pages tenant_site_releases tenant_sites website_audit_logs website_form_submissions
+    tenant_domains tenant_site_media_assets tenant_site_pages tenant_site_releases tenant_sites website_audit_logs website_form_submissions
   ].freeze
 
   # The return a tax_return_documents row belongs to, for its portal policies.
@@ -252,6 +252,9 @@ module RlsTables
   # without an entry fails verify_isolated_runtime!.
   RLS_WEBSITE_POLICY_SIGNATURES = {
     "tenant_domains" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "tenant_site_media_assets" => %w[
       website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
     ].freeze,
     "tenant_site_pages" => %w[

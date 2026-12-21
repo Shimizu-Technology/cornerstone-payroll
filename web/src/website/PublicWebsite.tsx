@@ -1,3 +1,4 @@
+import { useWebsiteMedia } from './media';
 import { useEffect, useId, useState, type ReactElement } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { Menu, X } from 'lucide-react';
@@ -68,6 +69,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   // The editor's own address (?tab=...) is never the site's query string.
   const search = preview ? '' : location.search;
   const { site } = data;
+  const logo = useWebsiteMedia(site.branding.logo_media_asset_id)?.src;
   const branding = site.branding;
   const siteName = branding.display_name?.trim() || site.site_host_label;
   const colors = siteColors(branding.primary_color, branding.accent_color, TEMPLATE_DEFAULTS[site.template_key]);
@@ -140,15 +142,15 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   }
 
   return (
-    <div className={`flex ${preview ? 'min-h-full' : 'min-h-screen'} flex-col overflow-x-clip bg-white text-slate-900 antialiased`}>
+    <div className={`flex ${preview ? 'min-h-full' : 'min-h-screen'} @container flex-col overflow-x-clip bg-white text-slate-900 antialiased`}>
       {!preview && (
         <a href="#site-main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-slate-900 focus:shadow">
           Skip to main content
         </a>
       )}
       {kiosk
-        ? <KioskHeader siteName={siteName} logoUrl={branding.logo_url} colors={colors} />
-        : <SiteHeader siteName={siteName} logoUrl={branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} navLabel={preview ? 'Website preview menu' : 'Main'} />}
+        ? <KioskHeader siteName={siteName} logoUrl={logo ?? branding.logo_url} colors={colors} />
+        : <SiteHeader siteName={siteName} logoUrl={logo ?? branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} navLabel={preview ? 'Website preview menu' : 'Main'} />}
       {preview ? <div className="flex-1">{content}</div> : <main id="site-main" tabIndex={-1} className="flex-1 outline-none">{content}</main>}
       {!kiosk && <footer className="@container border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
         <div className="mx-auto grid max-w-6xl gap-8 sm:grid-cols-2">
@@ -187,7 +189,7 @@ function PageIntro({ title, intro, colors }: { title: string; intro?: string; co
 
 /** The firm's name only, with nothing to tap away to: the front-desk kiosk, or a site with no pages. */
 function KioskHeader({ siteName, logoUrl, colors }: { siteName: string; logoUrl?: string; colors: ReturnType<typeof siteColors> }): ReactElement {
-  const safeLogo = safeHttpsUrl(logoUrl) ?? undefined;
+  const safeLogo = logoUrl?.startsWith('blob:') || logoUrl?.startsWith('/assets/media/') ? logoUrl : safeHttpsUrl(logoUrl) ?? undefined;
   return (
     <header className="border-b border-slate-200 bg-white">
       <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
@@ -204,7 +206,7 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive, na
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const menuId = useId();
-  const safeLogo = safeHttpsUrl(logoUrl) ?? undefined;
+  const safeLogo = logoUrl?.startsWith('blob:') || logoUrl?.startsWith('/assets/media/') ? logoUrl : safeHttpsUrl(logoUrl) ?? undefined;
   const linkClass = ({ isActive }: { isActive: boolean }): string =>
     `inline-flex min-h-11 items-center rounded-lg px-3 text-base font-medium ${isActive ? 'underline decoration-2 underline-offset-8' : 'hover:bg-slate-100'}`;
   const navLinks = pages.map((item) => (

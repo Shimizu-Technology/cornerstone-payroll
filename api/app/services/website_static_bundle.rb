@@ -20,7 +20,8 @@ require "json"
 # snapshot always yields the same files and sha256. Every tenant-authored
 # value is HTML-escaped, and links pass the same checks as the React templates.
 class WebsiteStaticBundle
-  FORMAT = 1
+  FORMAT = 3
+  SUPPORTED_FORMATS = [ 1, 2, 3 ].freeze
   # The sitemap protocol's XML namespace identifier (not a host we contact).
   SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
   BUSINESS_INQUIRY_PATH = "/intake/business/"
@@ -38,8 +39,8 @@ class WebsiteStaticBundle
     end
   end
 
-  def self.build(snapshot)
-    new(snapshot).build
+  def self.build(snapshot, media_loader: WebsiteMediaStorage.method(:load))
+    new(snapshot, media_loader: media_loader).build
   end
 
   # SHA-256 over every path and file body, in path order.
@@ -51,9 +52,12 @@ class WebsiteStaticBundle
     sha.hexdigest
   end
 
-  def initialize(snapshot)
+  def initialize(snapshot, media_loader: WebsiteMediaStorage.method(:load))
+    @media_loader = media_loader
     @snapshot = snapshot.to_h.deep_stringify_keys
-    raise Invalid, "Unsupported snapshot format" unless @snapshot["format"] == FORMAT
+    raise Invalid, "Unsupported snapshot format" unless SUPPORTED_FORMATS.include?(@snapshot["format"])
+
+    @media = @snapshot.fetch("media", []) if @snapshot["format"] == 3
 
     @site = @snapshot.fetch("site")
     @hosts = @snapshot.fetch("hosts")
@@ -91,18 +95,30 @@ class WebsiteStaticBundle
   def build_files
     renderer = PageRenderer.new(
       site: @site,
+      media: @media,
       pages: @pages,
       canonical_origin: canonical_origin,
       form_endpoint: form_endpoint,
       generated_at: @snapshot["generated_at"]
     )
     files = {}
+    Array(@media).each do |entry|
+      path = entry.fetch("bundle_path")
+      unless path.match?(%r{\A/assets/media/[a-f0-9]{16,64}\.(?:webp|png|jpg|jpeg|mp4|webm)\z})
+        raise Invalid, "Invalid media path"
+      end
+      bytes = @media_loader.call(entry)
+      raise Invalid, "Media checksum failed" unless bytes && Digest::SHA256.hexdigest(bytes) == entry.fetch("sha256")
+
+      files[path] = bytes.b
+    end
     @pages.each { |page| files[file_path(renderer.page_path(page))] = renderer.page_html(page) }
     if renderer.business_inquiry?
       files[file_path(BUSINESS_INQUIRY_PATH)] = renderer.business_inquiry_html
     end
     files["/404.html"] = renderer.not_found_html
     files["/assets/site.css"] = Assets.stylesheet(renderer.colors)
+    files["/assets/site.css"] += Assets::MEDIA if @media
     files["/assets/site.js"] = Assets::SCRIPT
     files["/sitemap.xml"] = sitemap(renderer)
     files["/robots.txt"] = robots
@@ -165,12 +181,18 @@ class WebsiteStaticBundle
 
   # Security headers for every file. Scripts and styles come only from the
   # bundle, and the only network call a page can make is the form post.
+  def embeds?
+    @pages.any? { |page| Array(page["sections"]).any? { |section| section.is_a?(Hash) && section["type"] == "video_embed" } }
+  end
+
   def headers_file
     connect = WebsitePublisher.https_origin(@snapshot["api_origin"]) || "'none'"
     csp = [
       "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' https: data:",
       "connect-src #{connect}", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"
     ].join("; ")
+    csp += "; media-src 'self'" if @media
+    csp += "; frame-src https://www.youtube-nocookie.com https://player.vimeo.com" if @media && embeds?
     <<~HEADERS
       /*
         Content-Security-Policy: #{csp}

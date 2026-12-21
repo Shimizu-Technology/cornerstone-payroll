@@ -95,6 +95,36 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
   describe "Organization Website Admin API" do
     let(:base_path) { "/api/v1/admin/organizations/#{org_a.id}/website" }
 
+    it "uploads, previews, edits and protects referenced photos" do
+      require "vips"
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-library" } }
+      path = "#{base_path}/media"
+      file = Rack::Test::UploadedFile.new(StringIO.new(Vips::Image.black(20, 20).pngsave_buffer), "image/png", true, original_filename: "sample.png")
+      post path, headers: headers, params: { file: file, kind: "photo", alt_text: "Sample" }
+      expect(response).to have_http_status(:created), response.body
+      id = response.parsed_body.dig("media", "id")
+      get "#{path}/#{id}/content", headers: headers
+      expect(response.media_type).to eq("image/webp")
+      expect(response.headers["Cache-Control"]).to include("private", "max-age=300")
+      expect(response.headers["X-Content-Type-Options"]).to eq("nosniff")
+      patch "#{path}/#{id}", headers: headers, as: :json, params: { alt_text: "<script>" }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{path}/#{id}", headers: headers, as: :json, params: { caption: "Sample caption" }
+      expect(response).to have_http_status(:ok)
+      patch "#{base_path}/pages/home", headers: headers, as: :json, params: {
+        page: { sections: [ { type: "hero", heading: "Welcome", media_asset_id: id } ] }
+      }
+      expect(response).to have_http_status(:ok), response.body
+      get path, headers: headers
+      expect(response.parsed_body.fetch("media").first).to include("usage_count" => 1, "caption" => "Sample caption")
+      delete "#{path}/#{id}", headers: headers
+      expect(response).to have_http_status(:conflict)
+      patch "#{base_path}/pages/home", headers: headers, as: :json, params: { page: { sections: [] } }
+      delete "#{path}/#{id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+    end
+
     it "adds, renames, reorders and deletes only custom pages, counting hidden pages too" do
       headers = sign_in(org_admin_a)
       put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "harbor-finch" } }
