@@ -322,6 +322,8 @@ The cutoff enforcement PR must therefore keep this contract:
 
 Until enforcement ships, unapproved hours keep blocking the apply step, as now (`native_pay_apply.rb:423–433`).
 
+**Superseded for PR 6 (Dec 21, revision 2 of `TIMEKEEPING_WF_PR6_CUTOFF_ENFORCEMENT_2026-12-21.md`).** Time is not carried into the next payroll automatically. After the cutoff, an admin explicitly holds out unapproved **worker-days**, not single shifts, from the run. Each held-out worker gets an owed entry in the late-correction tracker, paid by a corrective paycheck against the run or by a deliberate entry on the next regular payroll. Rule 2 still holds: the held-out run's seal leaves those days out, using evidence version 5. Rules 3 to 5 are replaced by the tracker's single-payer, deadline and void handling, and by the corrective paycheck's own workweek and overtime math.
+
 ### 2.7 Every place a seal is read
 
 **`reference_seal` (462–468).** For a committed run it returns `commit_seal || release_confirmation_seal`. Status, recorded plans (525) and the guard all use it, so without this an owed-time plan could not be recorded on a confirmed run. `lineage_start_seal` (982–988) gets the same fallback, or plans on a confirmed run would show as replaced and could not be linked.

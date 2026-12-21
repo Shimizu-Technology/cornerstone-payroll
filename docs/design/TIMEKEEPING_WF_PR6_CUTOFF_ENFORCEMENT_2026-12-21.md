@@ -1,106 +1,256 @@
 # W-F PR 6: cutoff enforcement ("lock" mode)
 
-Status: design addendum for review, Dec 21, 2026. Documentation only; no app code changes.
+Status: design addendum, revision 2 (Dec 21, 2026). Documentation only; no app code changes.
 Base: W-F PR 5 (#1500) at `e515fbe77`. Parent design: `TIMEKEEPING_WF_HOLD_RULE_AND_SEALS_2026-12-21.md` (the "W-F doc"), section 2.6 and the PR 6 row of 5.3.
 
-## Why this addendum comes first
+## Revision 2
 
-The W-F doc sets six rules that cutoff enforcement must keep (2.6). It does not say how a carried shift is paid, and that is payroll math: which run pays it, how its overtime is worked out after the rest of its workweek has been paid, and what the worksheet shows. Building that without a reviewed design risks paying a worker wrong. The W-F doc itself went through four cross-family reviews before any code. This addendum proposes answers, lists the decisions that need an owner, and splits the work into PRs.
+Revision 1 (`926012f06`) proposed carrying unapproved time into the next regular payroll and computing its overtime there. A cross-family review returned NEEDS_CHANGES. It found five P0 gaps in that carry-pay design:
+
+- a void followed by a correction run paid the carried time twice;
+- a committed run that never paid the worker cleared the debt with $0 paid;
+- overtime was underpaid when the next run applied before the source run committed;
+- there was no way to price carried hours at a past rate;
+- one refused worker blocked the next run for everyone.
+
+The payroll lead chose the reviewer's simpler alternative. This revision drops automated carry-pay:
+
+- An admin explicitly holds unapproved days out of a run after its cutoff.
+- The held-out days go into the existing late-correction tracker as owed.
+- They are paid through the existing corrective paycheck, or by a deliberate manual entry.
+- No overtime is calculated across runs.
+
+D2 (worker-day, not shift) stands, and the W-F doc's §2.6 is updated to match. Section 9 maps each review finding to where it is handled.
 
 ## 1. What exists today
 
-- **The mode.** `Timekeeping::CutoffMode` stores `off`, `remind` or `lock` per company (`TimekeepingPolicySetting.time_cutoff_mode`). In practice `lock` behaves like `remind`: `LOCK_ENFORCED = false`, and the settings screen says the lock isn't enforced yet (`web/src/components/timekeeping/TimeLockSettings.tsx`).
-- **The cutoff time.** `Timekeeping::Cutoff.resolve(pay_period)` returns the period's cutoff: the pay schedule's policy time, or an operator override from `CutoffControl` (lock now, move, reset). Nothing writes anything when a cutoff passes.
-- **Unapproved time.** `NativeDayProjection` holds a worker's *whole day* when any shift that day is not approved (`held_days`, keyed by work date). `NativePayApply#verify_complete_manifest!` then refuses the apply with `unreviewed_time` for any held day of a worker paid on the run. In short, one unapproved shift stops the whole run.
-- **Evidence.** A run's evidence covers every shift in its window, approved or not, and a shift belongs to the run whose dates it falls on (W-F doc 2.6, first two bullets).
+- **The mode.** `Timekeeping::CutoffMode` stores `off`, `remind` or `lock` per company. `lock` behaves like `remind` (`LOCK_ENFORCED = false`).
+- **The cutoff time.** `Timekeeping::Cutoff.resolve(pay_period)` returns the period's cutoff: the pay schedule's policy time, or an operator override from `CutoffControl`.
+- **Unapproved time blocks the run.**
+  - `NativeDayProjection` holds a worker's whole day when any shift that day is not approved (`held_days`).
+  - `NativeHoursWorksheetPreview` then marks that worker's whole workweek `incomplete_workweek_context` (`native_hours_worksheet_preview.rb:326`).
+  - `NativePayApply#verify_complete_manifest!` refuses the apply with `unreviewed_time` (`native_pay_apply.rb:415`).
+- **The late-correction tracker.**
+  - `PayrollLateCorrectionDisposition` and `PayrollLateCorrectionDelivery` hold owed time with one paying payroll at a time. `resolve_target!` checks the next regular payroll or a corrective paycheck issued for this run.
+  - Each entry has a deadline (`PayrollLatePlanDeadline`) and an overdue flag (status payload, handoff readiness).
+  - A voided payer means owed again (`delivered?`).
+  - Today the only entry path is `record_disposition!`, which needs a seal and uncovered evidence changes.
+- **Corrective paychecks.** `IssueCorrectivePaycheckService` recomputes one worker's item on the original run with corrected inputs, including `wage_rate_hours`, at that run's rates, overtime and tax year. It pays the difference as a supplemental run (`corrects_pay_period_id`). Two limits: it refuses contractors, and it refuses a pay date in a different calendar year from the original run (`validate_same_tax_year!`).
 
-## 2. Proposal
+## 2. Settings and when the action is available
 
-### 2.1 Setting
+A new environment setting `TIMEKEEPING_CUTOFF_ENFORCEMENT` (`off` by default; any unknown value reads as `off`). The hold-out action (section 3) is offered and accepted only when all of these hold:
 
-A new environment setting `TIMEKEEPING_CUTOFF_ENFORCEMENT` (`off` by default; any unknown value reads as `off`). Enforcement applies only when the setting is `on` **and** the company's mode is `lock`. With the setting `off`, every code path is today's, byte for byte: `lock` still behaves like `remind`, `lock_enforced` stays `false`, no carry rows are written or read, and evidence keeps PR 5's version 4. A spec runs the apply, preview, freshness and seal suites with the setting `off` and compares the outputs with PR 5's.
+1. `TIMEKEEPING_CUTOFF_ENFORCEMENT=on` and `PAYROLL_SOURCE_HOLD_RULE=on`. The second is required because the owed entries use the W-F deadline rules (`rule_on`), and because a held-out run must clear the W-F hold the same way a confirmed run does.
+2. The company's cutoff mode is `lock`.
+3. The run is a regular run, not a correction run, in `draft` or `calculated`. An approved run must be unapproved first. Final, supplemental, correction and off-cycle runs can't hold out days.
+4. The run's cutoff (`Cutoff.resolve`) has passed.
+5. No workweek touching the run's dates, leading days included, has a `daily_overtime_threshold_hours`. A daily-overtime company is refused up front, here, never at a later step (review D5). Daily overtime is out of scope until designed.
 
-`CutoffMode.payload` reports `lock_enforced: true` only when enforcement applies to that company.
+`CutoffMode.payload` reports `lock_enforced: true` only when items 1 and 2 hold.
 
-### 2.2 When a shift is held out (rule 1)
+**With the setting `off`, behavior is byte-identical to PR 5** for every run that has no hold-out rows. Every run has none until someone uses the action, so the whole app is unchanged. Section 6 covers runs that got hold-out rows while the setting was `on`.
 
-A shift is held out of run A when all of these are true:
+## 3. The hold-out action
 
-- enforcement applies to A's company, and A is a regular run;
-- A's cutoff (`Cutoff.resolve`) has passed;
-- the shift pays time on A's dates, by the same test the evidence uses (`shifts_touching_dates`, `with_work_only`);
-- **as of the cutoff time**, the shift had no current approved decision: pending, still open, or returned for correction. A shift denied by the cutoff is settled as unpaid and is not carried.
+**Who.** An Organization Admin or Payroll Admin: the `approve_late_time_correction` policy, the same one that approves a late-correction plan. Refused under "Sign in as" and View As.
 
-**Decision D1: "as of the cutoff", or "at apply".** Recommended: as of the cutoff. That makes the held-out set deterministic: it does not change with when someone presses Apply, and an approval five minutes after the lock goes to the next payroll, as the Dec 20 decision says. The alternative ("whatever is still unapproved when the run is applied") is simpler to build, but the run's content would then depend on timing. Review decisions carry `decided_at`, so the as-of reading is possible without new data.
+**What the admin sees.** The blocked apply message already names the workers and days with unapproved time. When section 2 allows it, the Payroll time screen adds "Hold out these days and pay them later". It lists the **live** held days from the current preview (`held_days`), per worker and date, with the shifts and clocked hours. There is no reconstruction of what was approved at the cutoff (review D1). The admin:
 
-**Decision D2: shift or day.** Today a day is held as a whole. The contract says shift. Recommended: carry the **day** for each worker: every shift on that worker's held day, the approved ones included. That keeps `NativeDayProjection`'s day model and its daily-rule traces (lunch, long break, split shift) unchanged, and avoids rounding a day across two runs. The cost: an approved shift on a day that also has an unapproved one is paid a period later. Carrying single shifts would mean splitting daily rules across runs. That doesn't fit this PR.
+- picks which listed worker-days to hold out (all by default);
+- chooses, per worker, how the owed time will be paid: the next regular payroll or a corrective paycheck. The options are filtered as in section 5;
+- picks the deadline, defaulting to and capped at `PayrollLatePlanDeadline#latest` for this run;
+- enters a reason (10 to 1,000 characters).
 
-**Where carry rows are written.** No background job. The first payroll write on run A after its cutoff writes them, inside its own transaction, with the existing locks: the worksheet projection (`persist: true`) or the apply. Both take the subject locks already, so two writers can't disagree. A row is append-only: source run, worker, work date, the shift IDs, and the reason (`unapproved_at_cutoff`, `open_at_cutoff`, `returned_at_cutoff`).
+**What it records,** in one transaction:
 
-### 2.3 The source run's seal (rule 2)
+- one append-only `PayrollSourceHoldOut` row: the run, actor, reason, idempotency key and request fingerprint, the resolved cutoff time, and the preview manifest digest the admin saw;
+- one append-only `PayrollSourceHeldOutDay` row per worker-day: worker, work date, the sorted IDs of every shift on that worker-day, and clocked seconds for display;
+- one owed entry per worker in the late-correction tracker (section 4);
+- an audit log row: IDs, dates, counts and paths only, no hours or pay.
 
-The seal lists the carried days as `held_out` (worker, date, shift IDs), and the digest leaves their shifts out. Approving or correcting one of those shifts later changes nothing in A's digest, so A is not held.
+**The unit is the worker-day** (D2, kept). Every shift that pays time on that worker's date is held out, the approved ones included. That keeps daily rules (lunch, long breaks, split shifts, meal waivers), `PayrollTimeAllocation` and `verify_not_on_another_run!` whole.
 
-That changes the digest's input, so it needs **evidence version 5**. A version 4 seal keeps verifying at version 4 through `as_of`, the same way PR 5 kept version 3. Version 5 always includes the PR 5 exclusion flag, so `excludes_converted_history?` and the AIRE go-live block are unaffected (W-F doc 5.4: the evidence version must never lift that block).
+**Overnight shifts.** A shift that starts on the run's last day and ends on the next run's first day belongs to the held-out worker-day of its start date (the projection's work date). For the next run, it is a leading-day shift outside its period. Its later approval changes the next run's evidence only where that run's evidence already covers it today (the W-F doc 2.6, first bullet). Nothing new is added there.
 
-The hold rule (`native_time_in_window?`) skips carried days for A, because A no longer owes them.
+**Lock order and replay.** The same order as `record_disposition!`:
 
-### 2.4 The paying run (rules 3 and 4)
+1. `ModuleSwitch.with_open_locks(company, PAYROLL_LIFECYCLE_LOCK_KEYS)` (Organization, Company, switches);
+2. `pay_period.lock!`;
+3. the acting User (`FOR SHARE`);
+4. the run's clock subjects (`FOR SHARE`, id order).
 
-**Payer.** A carried day goes to the next open regular run of the same company and pay schedule whose period starts after A's ends. It's assigned when that run's worksheet is first projected after A's carry rows exist. One assignment is open at a time, enforced by a partial unique index on (carried day, open assignment).
+Under those locks the action recomputes the preview (`persist: false`). It refuses with `stale_manifest` if the digest differs from the one the admin saw, or if any chosen worker-day is no longer held. `NativePayApply#apply_with_locks!` also takes `pay_period.lock!` before its preview, so a hold-out and an apply serialize. A worksheet projection (`persist: true`) doesn't lock the pay period. If it races a hold-out, the apply's existing `stale_manifest` check catches it. A replayed idempotency key with the same fingerprint returns the first result. A different fingerprint gets `idempotency_key_reused`.
 
-**Owed state, derived, not written.** A carried day is owed until its paying run commits. If the paying run is voided (`correction_status = 'voided'`), the day is owed again and the next projection assigns it to a new payer. This is read from the run's status, so `pay_period_lifecycle_service.rb` needs no change.
+**No undo.** A hold-out is permanent, like a confirmation. To pay held-out time on the run after all, void and correct through the normal paths (section 6).
 
-**Evidence.** The paying run's evidence adds its carried shifts by ID, whatever their dates, as a separate `carried` section of the version 5 digest.
+**Deleting a draft run** that has hold-out rows is refused with a clear message. The foreign keys are `ON DELETE RESTRICT`, and `PayPeriodsController#destroy` checks first, so the admin sees a message, not a 500. `pay_period_lifecycle_service.rb` is not involved.
 
-**Decision D3: off-cycle.** The Dec 20 decision allows an off-cycle run "when it can't wait". Recommended for PR 6: next regular run only. An off-cycle payer needs a reassignment action with its own permission and audit. That's a follow-up PR, using the same assignment table.
+## 4. Owed entries in the late-correction tracker
 
-### 2.5 Overtime for carried time (rule 5)
+**Data.** `PayrollLateCorrectionDisposition` gains a second origin. Today's rows are `time_change`. New rows are `held_out`. The migration adds:
 
-The carried hours belong to the workweek they were worked in (W). Run A has already paid W's other hours. Run B pays the carried hours as a **separate line per carried workweek** on the worksheet, not mixed into B's own days:
+- `origin`, not null, default `time_change`, with a check;
+- `payroll_source_hold_out_id`, nullable, a foreign key with tenant match;
+- `employee_id`, nullable, a foreign key;
+- relaxed nullability for `payroll_source_seal_id`, `base_source_digest` and `observed_source_digest`, with the rules moved into a check: a `time_change` row needs all three as today, and a `held_out` row needs the hold-out, the employee, and no seal or digests;
+- a unique index on (`payroll_source_hold_out_id`, `employee_id`) for `held_out` rows.
 
-- `already_paid` = W's hours paid by committed runs (from their `NativeTimePayApplication` lines and native daily records);
-- `regular` = min(carried, max(0, 40 - already_paid));
-- `overtime` = carried - regular.
+`changes_summary` lists the worker's held-out dates and hours. `PayrollLateCorrectionDelivery` is unchanged.
 
-Single-rate worker: regular hours at the rate on the worked date, and overtime at 1.5 times that rate.
+**What it reuses unchanged:**
 
-**Decision D4: multi-rate workers.** For a worker paid at more than one rate in W, the regular rate depends on the whole week. Adding carried hours changes the overtime premium on hours A already paid. That is a retroactive adjustment to A's pay. Recommended for PR 6: if a carried workweek has overtime and the worker had more than one rate in it, the apply refuses with a specific code (`carried_multi_rate_overtime`) and directs staff to a corrective paycheck through the existing late-correction plan. Carried weeks with no overtime, or a single rate, are paid normally. The shadow numbers from the rehearsal show how often this happens before anyone builds the retro path.
+- `delivered?`: committed, not voided, not parallel. A voided payer means owed again, with no automatic reassignment, so a void followed by a correction run never pays twice by itself (review P0-1). Staff link the correction run, or another payer, through `link_delivery!`, which refuses a target that already pays another plan.
+- `overdue?` and the deadline.
+- `resolve_target!` and `link_delivery!`.
+- `corrective_consumed?`: one corrective paycheck pays one plan.
+- the status payload's plan list with overdue flags;
+- the handoff readiness check for undelivered and overdue plans.
 
-**Decision D5: daily overtime.** Guam's rule is weekly. If any company policy has daily overtime, the same refusal applies until it is designed.
+**What every existing reader must change.** A `held_out` row is not part of a seal chain. These places read dispositions as seal-chain links and must use a new `time_changes` scope:
 
-### 2.6 What people see
+- in `payroll_source_freshness.rb`: `dispositions`, `chain_end`, `lineage?`, `uncovered_changes`, and the plan list;
+- `FirstNativeCloseVerifier`, `LastLegacyCloseVerifier` and `RecoveryVerifier`;
+- `HandoffInventory`, `BoundaryActivationPreflight`, `LegacyContinuityGuard` and `ActivationEvidencePacket`;
+- `ReadinessEvaluator`;
+- the `PayrollSourceSeal` association.
 
-- **Run A, Payroll time:** "N days held out at the cutoff: paid with the next payroll", with the list. Apply is no longer refused for those days.
-- **Run B:** carried lines with their worked dates and source run.
-- **Owed list:** an API for carried days that are still owed: worker, dates, source run, payer, state. The screens are a follow-up.
+Where owed time is listed (status payload, readiness), `held_out` rows show alongside, marked as held out. A spec checks that every reference to the model outside the model goes through `time_changes` or names `held_out` explicitly, so a reader missed later fails CI.
 
-## 3. Proposed PR split
+**Alternative considered.** A separate table would leave today's readers untouched, but it would copy the delivery, deadline, overdue and single-payer rules. The lead asked for the existing tracker. The reader list above is the cost.
 
-| PR | Content | Notes |
+## 5. How held-out time is paid
+
+There is no automatic payment and no cross-run overtime math. The owed entry's path decides:
+
+- **Corrective paycheck** (`corrective_paycheck`): `IssueCorrectivePaycheckService` against the held-out run. The operator adds the worker's held-out hours to that run's item. The recompute uses the run's own workweeks, rates, overtime and multi-rate buckets. That covers pay-rate and pay-basis changes since, terminated workers, and workweeks that span two runs (review P0-3, P0-4, P0-5). Not offered for a contractor (the service refuses them), or when the corrective pay date would fall in a later calendar year than the run's pay date (`validate_same_tax_year!`).
+- **Next regular payroll** (`next_regular_payroll`): a deliberate manual entry on that payroll. It's a custom earning line, which `NativePayApply` doesn't overwrite, and its pay is priced by the operator. It's the path for contractors and for time paid in the next calendar year. The owed entry is delivered when that payroll commits.
+
+Because the debt is per worker, one worker who needs a corrective paycheck never blocks anyone else's payroll (review D3, D4, P0-4).
+
+**Year end.**
+
+- **The rule.** Wages belong to the year of the pay date. December time paid in January is January pay: it goes on the new year's W-2GU, at the new year's tax tables. `YearEnd::W2PayrollItems` already groups by `pay_periods.pay_date`.
+- **Which path.** The corrective path can't cross years, so held-out days from a run paid in December go to:
+  - a corrective paycheck dated by Dec 31; or
+  - the next regular payroll in January.
+- **What people see.** The owed entry and the hold-out screen say which applies. The paystub line for either path shows the worked dates ("Time worked Dec 28–30"): for the corrective paycheck, through its reason and notes; for the manual line, through the earning's description.
+
+## 6. Seals and evidence
+
+**When a run uses version 5.** A run with any hold-out rows, or a correction run whose source run has them, uses evidence version 5. Every other run stays at version 4, whatever the setting. So:
+
+- runs without hold-outs are byte-identical;
+- a hold-out happens only before approval (section 2, item 3), so a run can't be approved at version 4 and committed at version 5;
+- a v5 seal verifies from its stored hold-out scope even after the setting goes back to `off`, because version 5 is chosen by the rows, not the setting.
+
+**What version 5 leaves out of the held-out run's digest:**
+
+- the held-out shifts' rows (shift, breaks, corrections, reviews, work choices, category switches, exceptions);
+- every `DailyTimeRecord` whose contributing shifts are all held out, also left out of `trailing_material_employee_ids` (review P1-1). This mirrors PR 5's converted-history skip. A record with any other contributing shift stays in, so a new manual shift added later on that date still holds the run;
+- a `held_out` section of the digest input listing the hold-out IDs and worker-days, so a hold-out added after a seal is a change (it can't be, but the digest says so).
+
+The hold rule's `native_time_in_window?` ignores held-out worker-days, and confirmation lists don't show them, because they are already owed.
+
+**Compatibility traps** (review P1-2):
+
+- `Evidence#as_of` splits explicitly on 4 and 5. It no longer tests `>= 4`.
+- v5 seals also store `version_4_source_digest`, so `source_digest_as_of` never falls back to `native_time_v1`.
+- `NativePayApply` takes the version from the evidence it computed, not the `EVIDENCE_VERSION` constant.
+- The close verifiers accept version 5. A v5 seal still carries the PR 5 exclusion flag, and `excludes_converted_history?` is unchanged, so the AIRE go-live block can't lift through this version (W-F doc 5.4).
+
+**The preview and apply on the held-out run** (review P1-3):
+
+- `NativeDayProjection`'s held days drop held-out worker-days.
+- `NativeHoursWorksheetPreview` leaves them out of `held_dates_by_ww`, so the workweek isn't `incomplete_workweek_context`. Its overtime is allocated over the days the run pays.
+- `verify_complete_manifest!` doesn't count them.
+- The run pays its remaining days. The corrective recompute later puts the whole workweek right.
+
+**Later runs.** A held-out worker-day on a leading workweek day of the next run is context for that run's overtime, as it is today:
+
+- while unapproved, the next run's workweek is `incomplete_workweek_context`, as today. Approve the time, then run payroll;
+- once approved, the worker-day counts toward the workweek's threshold. That is correct: the hours exist, and the corrective paycheck on the held-out run pays them at regular or overtime according to that run's own share of the week;
+- a later approval after the next run is sealed holds that run through the existing rules.
+
+Nothing is "carried", so there are no payer assignments. Runs where only carried days would appear, and payer schedule matching, don't arise (review P1-3, P1-4, P1-6).
+
+**Correction run of a held-out run.** If the held-out run is voided and corrected, the correction run (`source_pay_period_id`) inherits the hold-out scope for its evidence. The owed entries stay on the original run. A corrective paycheck for them may target the original run or its live correction run. `resolve_target!` accepts both for `held_out` rows only.
+
+## 7. Screens (PR 6b)
+
+- **Payroll time:** the hold-out dialog (section 3) and, after it, "N worker-days held out at the cutoff: owed, pay by <date>".
+- **Pay run source panel (`PayRunSourceFreshness`):** owed held-out entries with path, deadline, overdue and the paying payroll. The link-payroll action is reused.
+- **Time lock settings:** the hint reads from `lock_enforced`.
+- **Help copy:** what holding out does, and the year-end rule.
+
+Don't turn the setting `on` for a real company before 6b is deployed. Held-out time must be visible to the people who owe it (review P2-4).
+
+## 8. PR split
+
+No migration is written until this doc is approved. The stamp will be 20261221210000 or later, after checking `main` and the open PRs.
+
+| PR | Content | Safe alone? |
 |---|---|---|
-| 6a | Setting, migration (carry rows and assignments, RLS, append-only, `DatabaseIntegrity`), held-out detection (2.2), source run seal and evidence version 5 (2.3), hold rule skip | No pay change yet. With enforcement on, A still refuses to apply until 6b lands, so 6a is safe alone |
-| 6b | Payer assignment, owed state, paying run evidence (2.4), carried lines and overtime (2.5), apply no longer refusing carried days | The payment change. Needs a cross-family review |
-| 6c | Screens: Payroll time banners, carried lines, owed list, settings hint | |
+| 6a | Setting; migration (hold-out tables with RLS, append-only triggers, tenant keys, `DatabaseIntegrity`; disposition `origin` columns and checks; `lock_timeout`); hold-out service and endpoint; projection, preview and apply honoring hold-outs; evidence version 5 and the compatibility fixes; `time_changes` scope in every reader; hold rule skip; delete-draft refusal; `lock_enforced` | Yes. With the setting `off` nothing changes. With it `on`, a hold-out records owed entries the existing tracker already lists and enforces |
+| 6b | Screens in section 7, and the paystub worked-dates line | |
+| 6c (optional) | Pre-fill a corrective paycheck from an owed entry: worker, the run, and the held-out hours as a starting point | Only if staff ask for it after the rehearsal |
 
-All three are titled "DO NOT MERGE before the AIRE freeze lifts", and none touches `pay_period_lifecycle_service.rb`. The migration stamp will be 20261221210000 or later, after checking `main` and the open PRs for that stamp.
+All are titled "DO NOT MERGE before the AIRE freeze lifts", and none touches `pay_period_lifecycle_service.rb`. 6a touches frozen files (`payroll_source_freshness.rb`, `native_pay_apply.rb`, `native_hours_worksheet_preview.rb`, `native_day_projection.rb`, and the dispositions table), which is expected for W-F. It needs a cross-family code review.
 
-## 4. Tests (outline)
+## 9. Review findings and where they're handled
 
-- Setting `off`: apply, preview, freshness, seal and status outputs identical to PR 5 for `off`, `remind` and `lock` companies.
-- Held-out: pending, open, returned and denied shifts at the cutoff, plus approval one minute before and one minute after the cutoff; moved and reset cutoffs; projection and apply racing to write carry rows.
-- Seal: a version 5 seal skips held-out shifts, and a later approval doesn't hold A. A version 4 seal still verifies, and `excludes_converted_history?` is unchanged.
-- Payer: next regular run; voided payer means owed again and a new payer; one open assignment; carried day never paid twice (index and apply check).
-- Overtime: 38 paid + 5 carried = 2 regular + 3 overtime; carried across two workweeks; multi-rate refusal; workweek spanning the A/B boundary.
-- Freshness: an approval after the cutoff never holds A; a change to a carried shift holds B once B has a seal.
+| Finding | Where |
+|---|---|
+| D1 decided_at time travel | Live held days, section 3 |
+| D3 / D4 / P0-4 deadlocks, no settlement path | Per-worker owed entries, corrective or manual path, section 5 |
+| D5 refuse at Run A | Section 2, item 5 |
+| P0-1 void, correction run, $0 delivery, partial unique index | No automatic assignment. Existing `delivered?` with manual linking; `corrective_consumed?`. Section 4 |
+| P0-2 already_paid while Run A open | No cross-run math. Section 5 |
+| P0-3 past rates, pay-basis changes | Corrective recompute on the source run. Section 5 |
+| P0-5 overtime math | Same. Contractors take the manual path |
+| P1-1 DailyTimeRecord and trailing material | Section 6 |
+| P1-2 v4/v5 traps, rollback | Section 6 |
+| P1-3 preview workweek block, carried-only workers | Section 6 |
+| P1-4 pay schedule matching | Doesn't arise (no payer matching) |
+| P1-5 6a safe alone | Section 8 |
+| P1-6 two open runs, cascades, Run A void/delete | No assignment. Correction run inherits, draft delete refused. Sections 3 and 6 |
+| P2-1 lock order | Section 3 |
+| P2-2 overnight shifts | Section 3 |
+| P2-3 year end | Section 5 |
+| P2-4 rollout | Section 7 |
+| P3-1 §2.6 wording | W-F doc §2.6 updated |
+| P3-2 hold rule setting | Section 2, item 1 |
 
-## 5. Decisions needed
+## 10. Tests (outline)
 
-| # | Question | Recommendation |
-|---|---|---|
-| D1 | Held-out set taken as of the cutoff, or at apply? | As of the cutoff |
-| D2 | Carry shifts or whole worker-days? | Whole worker-days |
-| D3 | Off-cycle payer in PR 6? | No, next regular run only; reassignment follows |
-| D4 | Multi-rate overtime on carried time? | Refuse, route to corrective paycheck |
-| D5 | Daily overtime policies? | Refuse until designed |
-| — | Build order | 6a, then 6b after this addendum is reviewed |
+- **Setting `off`:** apply, preview, freshness, seal, status and verifier outputs identical to PR 5 for `off`, `remind` and `lock` companies.
+- **Availability:** each condition in section 2, including daily overtime in a leading workweek and an approved run.
+- **Hold-out:**
+  - role matrix, View As and Sign in as refused;
+  - stale manifest;
+  - a worker-day no longer held;
+  - replay and a reused key;
+  - concurrent hold-out and apply.
+- **Seal:**
+  - a v5 seal leaves out held-out shifts and all-held-out records;
+  - later approval doesn't hold the run;
+  - a new manual shift on that date does;
+  - a v4 seal still verifies;
+  - on, then off: the v5 seal still verifies;
+  - `source_digest_as_of` on v5;
+  - `excludes_converted_history?` unchanged.
+- **Preview and apply on the held-out run:** no `incomplete_workweek_context` from held-out days, and overtime over the remaining days.
+- **Owed entries:**
+  - one per worker;
+  - deadline cap;
+  - overdue;
+  - delivered by a committed payer;
+  - voided payer means owed again;
+  - correction run linked by hand, never paid twice;
+  - a corrective paycheck consumed by one plan only;
+  - contractor and cross-year paths refused for corrective.
+- **Readers:** the `time_changes` coverage spec. The verifiers and readiness ignore or list `held_out` rows as designed.
+- **Spanning workweek:** a held-out day approved before the next run is projected counts as that run's leading-day context.
+- **Overnight shift** across the boundary.
+- **Year end:** December run with a January corrective refused; January manual line lands in the new year's W-2GU totals.
+- **Draft delete refused,** and the correction run inherits the hold-out scope.
