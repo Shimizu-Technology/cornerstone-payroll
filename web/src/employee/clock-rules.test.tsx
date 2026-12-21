@@ -497,7 +497,7 @@ describe('switching work on the phone clock with one other job', () => {
     await userEvent.click(switcher.getByRole('button', { name: 'Switch' }));
     await switcher.findByText(/Tap Switch again/);
     // A refused break reads the clock again. Lunch is the only break offered by default (W-B1).
-    await userEvent.click(within(card).getByRole('button', { name: /^Meal break/ }));
+    await userEvent.click(within(card).getByRole('button', { name: /^Lunch/ }));
     expect(await within(card).findByText('Harbor Yard · Prep')).toBeTruthy();
     expect(switcher.queryByRole('heading', { name: /^Switch to/ })).toBeNull();
     expect(switcher.queryByText(/Tap Switch again/)).toBeNull();

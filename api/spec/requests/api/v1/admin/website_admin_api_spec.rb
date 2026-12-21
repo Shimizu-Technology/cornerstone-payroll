@@ -116,6 +116,24 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
         hash_including(tenant_site_id: site_id, storage_key: asset.storage_key))
     end
 
+    it "protects media during a build but releases it when publishing fails before going live" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-release" } }
+      site_id = response.parsed_body.dig("site", "id")
+      asset, release = TenantScope.with_website_org(org_a.id) do
+        site = TenantSite.find(site_id)
+        photo = site.media_assets.create!(organization_id: org_a.id, kind: "photo", alt_text: "Sample",
+          storage_key: "website-media/sample", content_type: "image/webp", byte_size: 5, sha256: "a" * 64)
+        [ photo, site.releases.create!(version_number: 1, status: "building", snapshot: { "media" => [ photo.manifest ] }) ]
+      end
+      path = "#{base_path}/media/#{asset.id}"
+      delete path, headers: headers
+      expect(response).to have_http_status(:conflict)
+      TenantScope.with_website_org(org_a.id) { release.update!(status: "failed") }
+      delete path, headers: headers
+      expect(response).to have_http_status(:no_content)
+    end
+
     it "uploads, previews, edits and protects referenced photos" do
       require "vips"
       headers = sign_in(org_admin_a)
@@ -127,7 +145,7 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
       id = response.parsed_body.dig("media", "id")
       get "#{path}/#{id}/content", headers: headers
       expect(response.media_type).to eq("image/webp")
-      expect(response.headers["Cache-Control"]).to include("private", "max-age=300")
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
       expect(response.headers["X-Content-Type-Options"]).to eq("nosniff")
       patch "#{path}/#{id}", headers: headers, as: :json, params: { alt_text: "<script>" }
       expect(response).to have_http_status(:unprocessable_content)

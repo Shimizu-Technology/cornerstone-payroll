@@ -15,11 +15,14 @@ export interface CutoffNotice {
 }
 
 export interface CutoffHistoryItem {
-  /** Staff only, as are `reason` and `actor_name`: client managers see what changed and when. */
+  /** Staff only. */
   id?: number;
   action: CutoffAction;
   cutoff_at: string;
   previous_cutoff_at: string;
+  /** Who made the change: the Cornerstone firm or the client company's own team. */
+  actor_kind?: 'cornerstone' | 'your_team';
+  /** Staff see both always; client managers only for their own team's changes. */
   reason?: string;
   actor_name?: string;
   created_at: string;

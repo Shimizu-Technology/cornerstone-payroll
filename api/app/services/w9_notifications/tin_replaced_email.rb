@@ -26,7 +26,8 @@ module W9Notifications
             "For your security, this email does not include your taxpayer ID."
         ],
         preheader: "A Form W-9 replaced the taxpayer ID #{brand.name} has on file for you.",
-        ignorable: false
+        ignorable: false,
+        header_subtitle: InviteEmail::HEADER_SUBTITLE
       )
       InviteEmail.deliver_message(company, message.payload(to: email),
         channel: CHANNEL, idempotency_key: "w9-tin-replaced-#{review.id}")

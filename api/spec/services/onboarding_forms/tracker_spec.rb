@@ -4,6 +4,8 @@ require "rails_helper"
 
 RSpec.describe OnboardingForms::Tracker do
   include EmployeeLinkHelpers
+  include W9SpecHelpers
+  include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company, name: "Example Bakery") }
@@ -311,9 +313,11 @@ RSpec.describe OnboardingForms::Tracker do
       expect(row(employee).open_request).to be_present
 
       # Signed in the app, waiting for staff review: still answered, never re-emailed.
-      allow_any_instance_of(described_class).to receive(:pending_w4_review_ids).and_return(Set[employee.id])
+      allow_any_instance_of(described_class).to receive(:pending_w4_reviews).and_return({ employee.id => 4321 })
       expect(row(employee)).to have_attributes(send_block: "Signed, ready to review", default_selected: false,
-        request_line: "Signed, ready to review")
+        request_line: "Signed, ready to review", review_id: 4321, next_action: "Review the signed W-4")
+      # Waiting on staff review, not on the worker.
+      expect(row(employee).awaiting_worker).to be(false)
       travel_to(8.days.from_now) do
         expect(row(employee)).to have_attributes(open_request: nil, default_selected: false)
         plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
@@ -329,7 +333,25 @@ RSpec.describe OnboardingForms::Tracker do
 
       elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
         effective_on: Date.new(2026, 12, 20))
-      expect(row(employee)).to have_attributes(request_line: "Paper received", open_request: nil)
+      expect(row(employee)).to have_attributes(request_line: "Paper received", open_request: nil, awaiting_worker: false,
+        status: "paper_on_file")
+    end
+
+    it "counts a request as waiting on the worker only while it is unanswered and the row isn't done" do
+      send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee)).to have_attributes(awaiting_worker: true, review_id: nil)
+
+      # Cancelled, revoked or refused sends leave a request line but nothing waits on the worker.
+      sent_at = send.sent_at
+      send.update_columns(status: "cancelled", sent_at: nil)
+      expect(row(employee).request_line).to eq("Request cancelled")
+      expect(row(employee).awaiting_worker).to be(false)
+
+      # An earlier app-signed W-4 doesn't close a newer unanswered request.
+      send.update_columns(status: "sent", sent_at: sent_at)
+      allow_any_instance_of(described_class).to receive(:w4_status).and_return([ "signed_in_app", nil ])
+      expect(row(employee)).to have_attributes(status: "signed_in_app", awaiting_worker: true)
     end
 
     it "says a returned W-4 plainly and lets a bulk send ask again" do
@@ -344,6 +366,92 @@ RSpec.describe OnboardingForms::Tracker do
         send_block: nil, default_selected: true)
       plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
       expect(plan[:recipients].map(&:employee_id)).to eq([ employee.id ])
+    end
+
+    describe "#open_w4_request (the employee app's prompt)" do
+      def open_request(employee)
+        described_class.new(company, today: today, employee_ids: [ employee.id ]).open_w4_request(employee.reload)
+      end
+
+      it "names the open request the worker was emailed, reading only that worker" do
+        coworker = create(:employee, company: company, email: "coworker@example.test")
+        OnboardingFormSend.create!(company_id: company.id, employee: coworker, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 1.day.ago, sent_by: staff)
+        expect(open_request(employee)).to be_nil
+
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "redo_requested", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+        expect(open_request(employee)).to have_attributes(wording: "redo_requested", submitted: false,
+          requested_on: 2.days.ago.in_time_zone("Pacific/Guam").to_date)
+
+        # Only this worker's rows are read.
+        send_queries = []
+        callback = ->(*, payload) { send_queries << payload[:sql] if payload[:sql].to_s.include?("onboarding_form_sends") }
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { open_request(employee) }
+        expect(send_queries).not_to be_empty
+        expect(send_queries).to all(match(/"onboarding_form_sends"\."employee_id" (=|IN)/))
+      end
+
+      it "says submitted while the signed W-4 waits for review, and closes once paper arrives" do
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+        # Their signed W-4, waiting for staff review.
+        create(:employee_change_request, company: company, employee: employee, requested_by: staff)
+          .update_columns(request_kind: "w4", status: EmployeeChangeRequest.statuses.fetch("pending"))
+        expect(open_request(employee)).to have_attributes(submitted: true)
+
+        elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
+          effective_on: Date.new(2026, 12, 20))
+        expect(open_request(employee)).to be_nil
+      end
+
+      # Agreed with the staff tracker (#1503): an unanswered optional_update or
+      # redo_requested request is open even when an earlier W-4 is on file,
+      # because only a W-4 received after the request answers it.
+      %w[optional_update redo_requested].each do |wording|
+        it "keeps an unanswered #{wording} request open when an earlier W-4 is on file" do
+          travel_to(5.days.ago) do
+            elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 1), received_on: Date.new(2026, 12, 1),
+              effective_on: Date.new(2026, 12, 1))
+          end
+          OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+            wording: wording, status: "sent", sent_at: 2.days.ago, sent_by: staff)
+
+          expect(open_request(employee)).to have_attributes(wording: wording, submitted: false)
+        end
+      end
+
+      it "shows nothing for a send not yet emailed or past the sign-up link's life" do
+        send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "queued", sent_by: staff)
+        expect(open_request(employee)).to be_nil
+
+        send.update!(status: "sent", sent_at: 15.days.ago)
+        expect(open_request(employee)).to be_nil
+      end
+
+      # Home and the tracker share one rule (w4_request_open?): for the same
+      # worker, Home shows the request exactly when the tracker counts it open.
+      [ 2, 10, 15 ].each do |days|
+        it "agrees with the tracker's Open request for a request sent #{days} days ago" do
+          OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+            wording: "please_complete", status: "sent", sent_at: days.days.ago, sent_by: staff)
+          tracker_open = row(employee).awaiting_worker
+          expect(tracker_open).to be(days < 14)
+          expect(open_request(employee).present?).to eq(tracker_open)
+        end
+      end
+
+      it "agrees with the tracker once a paper W-4 answers a 10-day-old request" do
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "optional_update", status: "sent", sent_at: 10.days.ago, sent_by: staff)
+        expect(open_request(employee)).to have_attributes(wording: "optional_update", submitted: false)
+        expect(row(employee).awaiting_worker).to be(true)
+
+        elect!(employee, source: "paper", signed_on: Date.current, received_on: Date.current, effective_on: Date.current)
+        expect(open_request(employee)).to be_nil
+        expect(row(employee).awaiting_worker).to be(false)
+      end
     end
 
     it "refuses Searched, not found where it wouldn't change the status" do
@@ -374,6 +482,226 @@ RSpec.describe OnboardingForms::Tracker do
         submission.call(tin_type: "ein", line1: "Owner Synthetic", line2: "Harbor Synthetic LLC"))).to be(false)
       expect(tracker.send(:w9_out_of_date?, contractor, submission.call(tin_type: "ein", line1: "Old Synthetic Co"))).to be(true)
       expect(tracker.send(:w9_out_of_date?, contractor, submission.call(tin_type: "ssn", line1: "Harbor Synthetic LLC"))).to be(true)
+    end
+  end
+
+  # Built on real invites, reviews, sends and change requests rather than
+  # stubs: "Open request" means a request still waiting on the worker.
+  describe "waiting on the worker" do
+    let(:contractor) do
+      create(:employee, :contractor, company: company, email: "open.w9@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+    end
+
+    def invite!(delivery_status: "sent", status: "pending", expires_at: 7.days.from_now)
+      EmployeeW9Invite.create!(company: company, employee: contractor, invited_by: staff, recipient_email: contractor.email,
+        email_binding_confirmed_at: Time.current, email_binding_confirmed_by: staff, token_digest: SecureRandom.hex(32),
+        status: "pending", expires_at: 7.days.from_now)
+        .tap do |invite|
+          invite.update_columns(delivery_status: delivery_status, status: status, expires_at: expires_at,
+            revoke_reason: ("cancelled" if status == "revoked"))
+        end
+    end
+
+    def paper_w9_review!(scan: "first")
+      stub_w9_fingerprint_key!
+      enable_w9_digital!(company, staff)
+      enable_signed_form_uploads!(company, staff)
+      file = synthetic_pdf_upload(content: "%PDF-1.4\n% synthetic #{scan} scan\ntrailer\n<<>>\n%%EOF\n")
+      W9PaperUploadService.new(company: company, employee: contractor, actor: staff, file: file,
+        received_on: Date.current, legibility_confirmed: true).call!.review_request
+    end
+
+    def w4_send!(status: "sent", sent_at: 2.days.ago, wording: "please_complete")
+      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: wording, status: status, sent_at: sent_at, sent_by: staff)
+    end
+
+    %w[sent captured delivered delayed].each do |delivery|
+      it "waits on the contractor while an open W-9 link was #{delivery}" do
+        invite!(delivery_status: delivery)
+        expect(row(contractor, form: "w9")).to have_attributes(awaiting_worker: true, review_id: nil,
+          request_line: start_with("W-9 link sent"))
+      end
+    end
+
+    {
+      "unknown" => "W-9 link created, email not confirmed", "skipped" => "W-9 link not emailed",
+      "failed" => "W-9 link email failed", "bounced" => "Bounced", "complained" => "Bounced"
+    }.each do |delivery, line|
+      it "doesn't wait on the contractor when the W-9 email was #{delivery}" do
+        invite!(delivery_status: delivery)
+        expect(row(contractor, form: "w9")).to have_attributes(awaiting_worker: false, request_line: line)
+      end
+    end
+
+    %w[completed revoked expired].each do |status|
+      it "doesn't wait on the contractor once the W-9 link is #{status}" do
+        invite!(status: status)
+        expect(row(contractor, form: "w9")).to have_attributes(awaiting_worker: false, request_line: nil)
+      end
+    end
+
+    it "doesn't wait on the contractor once a pending link's expiry passes" do
+      invite!(expires_at: 1.minute.ago)
+      expect(row(contractor, form: "w9").awaiting_worker).to be(false)
+    end
+
+    it "points a signed W-9 at its review, and stops once it's applied, rejected or quarantined" do
+      invite!
+      review = paper_w9_review!
+      expect(row(contractor, form: "w9")).to have_attributes(status: "ready_to_review", review_id: review.id,
+        awaiting_worker: false, request_line: "Signed, ready to review")
+
+      review.update_columns(status: "applied")
+      expect(row(contractor, form: "w9")).to have_attributes(status: "paper_w9_on_file", review_id: nil, awaiting_worker: false)
+
+      review.update_columns(status: "rejected")
+      expect(row(contractor, form: "w9")).to have_attributes(review_id: nil, status: "missing_tin_on_file")
+
+      review.update_columns(status: "quarantined", quarantined_at: Time.current, quarantined_by_id: staff.id,
+        review_reason_code: "misdirected_recipient")
+      expect(row(contractor, form: "w9")).to have_attributes(review_id: nil, status: "missing_tin_on_file")
+    end
+
+    it "waits on the employee for a sent or queued W-4 request" do
+      w4_send!
+      expect(row(employee)).to have_attributes(awaiting_worker: true, review_id: nil)
+
+      OnboardingFormSend.delete_all
+      w4_send!(status: "queued", sent_at: nil)
+      expect(row(employee).awaiting_worker).to be(true)
+    end
+
+    %w[failed skipped cancelled].each do |status|
+      it "doesn't wait on the employee for a #{status} W-4 send" do
+        w4_send!(status: status, sent_at: (2.days.ago if status == "failed"))
+        expect(row(employee).awaiting_worker).to be(false)
+      end
+    end
+
+    # The worker's sign-up link lives EmployeeAccountLink::INVITE_LIFETIME
+    # (14 days); the 7-day OPEN_REQUEST_FOR window is only the bulk skip.
+    it "waits on the employee while the W-4 invite's link is alive, past the bulk-skip week" do
+      w4_send!(sent_at: 10.days.ago)
+      expect(row(employee)).to have_attributes(awaiting_worker: true, open_request: nil)
+    end
+
+    it "doesn't wait on the employee once the W-4 invite's link has expired" do
+      w4_send!(sent_at: 15.days.ago)
+      expect(row(employee).awaiting_worker).to be(false)
+    end
+
+    it "closes a 10-day-old W-4 request once the employee signs in the app" do
+      w4_send!(sent_at: 10.days.ago)
+      elect!(employee, source: "employee_esigned", signed_on: Date.current, effective_on: Date.current,
+        received_on: Date.current, receipt_method: "employee_esign",
+        employee_w4_signature: e_signed_w4_evidence!(employee, signed_on: Date.current))
+      expect(row(employee).awaiting_worker).to be(false)
+    end
+
+    it "closes a 10-day-old W-4 request once a paper W-4 is received" do
+      w4_send!(sent_at: 10.days.ago)
+      elect!(employee, source: "paper", signed_on: Date.current, received_on: Date.current, effective_on: Date.current)
+      expect(row(employee)).to have_attributes(awaiting_worker: false, request_line: "Paper received")
+    end
+
+    it "lets a bulk send skip only invites from the last 7 days" do
+      w4_send!(sent_at: 6.days.ago)
+      expect(row(employee).open_request).to be_present
+      plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
+      expect(plan[:recipients]).to be_empty
+
+      OnboardingFormSend.delete_all
+      w4_send!(sent_at: 10.days.ago)
+      expect(row(employee)).to have_attributes(open_request: nil, awaiting_worker: true)
+      plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
+      expect(plan[:recipients].map(&:employee_id)).to eq([ employee.id ])
+    end
+
+    it "points a signed W-4 at its pending review, and closes on a returned one" do
+      w4_send!
+      request = create(:employee_change_request, company: company, employee: employee, requested_by: staff)
+      request.update_columns(request_kind: "w4")
+      expect(row(employee)).to have_attributes(review_id: request.id, awaiting_worker: false, request_line: "Signed, ready to review",
+        next_action: "Review the signed W-4")
+
+      request.update_columns(status: EmployeeChangeRequest.statuses.fetch("rejected"), reviewed_at: Time.current,
+        reviewed_by_id: staff.id)
+      expect(row(employee)).to have_attributes(review_id: nil, awaiting_worker: false, request_line: "W-4 returned, send again")
+    end
+
+    # The same decision for the W-9 (Dec 21, AIRE redoes every W-9): a fresh,
+    # delivered link to a contractor with a W-9 on file is open, not done.
+    def applied_paper_w9!
+      paper_w9_review!.tap { |review| review.update_columns(status: "applied") }
+    end
+
+    it "counts a fresh W-9 link as open though a W-9 is on file" do
+      travel_to(2.days.ago) { applied_paper_w9! }
+      expect(row(contractor, form: "w9")).to have_attributes(status: "paper_w9_on_file", awaiting_worker: false)
+
+      invite = invite!(delivery_status: "delivered")
+      expect(row(contractor, form: "w9")).to have_attributes(status: "paper_w9_on_file", awaiting_worker: true,
+        request_line: start_with("W-9 link sent"), review_id: nil)
+
+      # Its email failed: staff's to fix, not open.
+      invite.update_columns(delivery_status: "failed")
+      expect(row(contractor, form: "w9").awaiting_worker).to be(false)
+    end
+
+    it "closes a fresh W-9 link once a new W-9 answers it" do
+      travel_to(2.days.ago) { applied_paper_w9! }
+      invite = travel_to(1.day.ago) { invite!(delivery_status: "delivered") }
+      expect(row(contractor, form: "w9").awaiting_worker).to be(true)
+
+      # A new paper W-9 revokes the link and waits for review.
+      review = paper_w9_review!(scan: "second")
+      expect(invite.reload).to have_attributes(status: "revoked", revoke_reason: "paper_received")
+      expect(row(contractor, form: "w9")).to have_attributes(status: "ready_to_review", review_id: review.id, awaiting_worker: false)
+
+      # Applied: on file and done.
+      review.update_columns(status: "applied")
+      expect(row(contractor, form: "w9")).to have_attributes(status: "paper_w9_on_file", review_id: nil, awaiting_worker: false)
+
+      # Even if the older link were still pending, a W-9 applied after it went out answers it,
+      # and so does one applied as Applied For (TIN pending), as redo_needed reads it.
+      invite.update_columns(status: "pending", revoke_reason: nil)
+      expect(row(contractor, form: "w9")).to have_attributes(request_line: start_with("W-9 link sent"), awaiting_worker: false)
+
+      review.update_columns(status: "applied_for_pending_tin", tin_follow_up_due_on: Date.current + 30)
+      expect(row(contractor, form: "w9")).to have_attributes(status: "applied_for", awaiting_worker: false)
+
+      # A link sent after that Applied For W-9 is open again.
+      travel_to(1.minute.from_now) { invite.update_columns(created_at: Time.current) }
+      expect(row(contractor, form: "w9")).to have_attributes(status: "applied_for", awaiting_worker: true)
+    end
+
+    def earlier_paper_w4!
+      travel_to(2.days.ago) do
+        elect!(employee, source: "paper", signed_on: Date.new(2026, 1, 2), received_on: Date.new(2026, 1, 2),
+          effective_on: Date.new(2026, 1, 2))
+      end
+    end
+
+    # Decision (Dec 21, with #1502's employee Home prompt): an active,
+    # unanswered optional or redo request is open even when an earlier W-4 is
+    # on file. The tracker then doesn't count the row as done.
+    it "counts an unanswered redo request as open though an earlier paper W-4 is on file" do
+      earlier_paper_w4!
+      OnboardingForms::Settings.update!(company: company, actor: staff, redo_all: true)
+      w4_send!(sent_at: 1.hour.ago, wording: "redo_requested")
+      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: true, awaiting_worker: true,
+        request_line: start_with("Sent"))
+    end
+
+    it "counts an unanswered optional update as open though an earlier paper W-4 is on file, until it's answered" do
+      earlier_paper_w4!
+      w4_send!(sent_at: 1.hour.ago, wording: "optional_update")
+      expect(row(employee)).to have_attributes(status: "paper_on_file", redo_needed: false, awaiting_worker: true)
+
+      # A new paper W-4 answers it.
+      elect!(employee, source: "paper", signed_on: Date.current, received_on: Date.current, effective_on: Date.current)
+      expect(row(employee)).to have_attributes(status: "paper_on_file", awaiting_worker: false, request_line: "Paper received")
     end
   end
 

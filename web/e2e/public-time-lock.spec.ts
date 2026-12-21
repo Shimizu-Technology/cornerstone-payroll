@@ -16,7 +16,21 @@ const VIEWPORTS = [
 const EVIDENCE_DIR = '../evidence/time-lock';
 const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
-const cutoff = (canManage: boolean): CutoffWorkspace => ({
+const cutoffHistory = (client: boolean): NonNullable<NonNullable<CutoffWorkspace['cutoff']>['history']> => {
+  const at = { action: 'change' as const, cutoff_at: '2026-12-17T17:00:00+10:00', previous_cutoff_at: '2026-12-17T12:00:00+10:00' };
+  // What the server sends each audience: client managers get Cornerstone, with no name or reason, for the firm's change.
+  return client
+    ? [
+      { ...at, created_at: '2026-12-15T09:00:00+10:00', actor_kind: 'your_team', actor_name: 'Tomas Teamlead', reason: 'Our crew works Saturday' },
+      { ...at, created_at: '2026-12-14T09:00:00+10:00', actor_kind: 'cornerstone' },
+    ]
+    : [
+      { ...at, id: 2, created_at: '2026-12-15T09:00:00+10:00', actor_kind: 'your_team', actor_name: 'Tomas Teamlead', reason: 'Our crew works Saturday' },
+      { ...at, id: 1, created_at: '2026-12-14T09:00:00+10:00', actor_kind: 'cornerstone', actor_name: 'Rina Firmstaff', reason: 'Firm holiday schedule' },
+    ];
+};
+
+const cutoff = (canManage: boolean, client = false): CutoffWorkspace => ({
   enabled: true,
   can_manage: canManage,
   notice: {
@@ -29,18 +43,23 @@ const cutoff = (canManage: boolean): CutoffWorkspace => ({
     notice_version: 0, time_zone: 'Pacific/Guam', pending_approval_count: 2, pending_approval_scope: 'company',
     ...(canManage ? {
       window: { earliest_at: '2026-12-16T10:05:00+10:00', latest_at: '2026-12-18T23:59:00+10:00', lock_now_available_at: '2026-12-16T00:00:00+10:00' },
-      history: [], can_lock_now: true, can_change: true, can_reset: false, unavailable_reason: null,
+      history: cutoffHistory(client), can_lock_now: true, can_change: true, can_reset: false, unavailable_reason: null,
     } : {}),
   },
 });
 
-const locks = (allowed: boolean): TimekeepingPeriodLocksWorkspace => ({
+// Locked dates as the server sends them: staff get every name and reason; a client manager gets
+// "Cornerstone" and no reason for the firm's entries, and names and reasons for their own team's.
+const locks = (allowed: boolean, client = false): TimekeepingPeriodLocksWorkspace => ({
   timezone: 'Pacific/Guam', can_lock: allowed, can_unlock: allowed, can_correct_locked_time: allowed,
   locks: [
-    { id: '15', starts_on: '2026-11-16', ends_on: '2026-11-30', status: 'locked', lock_reason: 'Pay run checked', locked_at: '2026-12-03T10:00:00+10:00',
-      locked_by: 'Demo Owner', unlock_reason: null, unlocked_at: null, unlocked_by: null },
-    { id: '12', starts_on: '2026-11-01', ends_on: '2026-11-15', status: 'unlocked', lock_reason: 'Pay run checked', locked_at: '2026-11-18T10:00:00+10:00',
-      locked_by: 'Demo Owner', unlock_reason: 'Missed punch on Nov 12', unlocked_at: '2026-11-20T09:00:00+10:00', unlocked_by: 'Demo Lead' },
+    { id: '15', starts_on: '2026-11-16', ends_on: '2026-11-30', status: 'locked', lock_reason: client ? null : 'Pay run checked',
+      locked_at: '2026-12-03T10:00:00+10:00', locked_by: client ? 'Cornerstone' : 'Rina Firmstaff', locked_by_kind: 'cornerstone',
+      unlock_reason: null, unlocked_at: null, unlocked_by: null, unlocked_by_kind: null },
+    { id: '12', starts_on: '2026-11-01', ends_on: '2026-11-15', status: 'unlocked', lock_reason: 'Our timesheets are checked',
+      locked_at: '2026-11-18T10:00:00+10:00', locked_by: 'Tomas Teamlead', locked_by_kind: 'your_team',
+      unlock_reason: client ? null : 'Missed punch on Nov 12', unlocked_at: '2026-11-20T09:00:00+10:00',
+      unlocked_by: client ? 'Cornerstone' : 'Rina Firmstaff', unlocked_by_kind: 'cornerstone' },
   ],
 });
 
@@ -54,8 +73,8 @@ async function mockReview(page: Page, { client = false, allowed = true } = {}): 
       shifts: [], cutoff_controls_enabled: true, can_correct_locked_time: allowed, pagination: { next_cursor: null } };
     await route.fulfill(json(response));
   });
-  await page.route(`**/api/v1/${base}/timekeeping_cutoff`, (route) => route.fulfill(json(cutoff(allowed))));
-  await page.route(`**/api/v1/${base}/timekeeping_period_locks`, (route) => route.fulfill(json(locks(allowed))));
+  await page.route(`**/api/v1/${base}/timekeeping_cutoff`, (route) => route.fulfill(json(cutoff(allowed, client))));
+  await page.route(`**/api/v1/${base}/timekeeping_period_locks`, (route) => route.fulfill(json(locks(allowed, client))));
 }
 
 async function capture(target: Locator, name: string, width: number): Promise<void> {
@@ -107,7 +126,9 @@ for (const viewport of VIEWPORTS) {
       await expect(card.getByLabel('Lock from')).toHaveValue('2026-12-01');
       await expect(card.getByLabel('Lock through')).toHaveValue('2026-12-15');
       await card.getByText('History (1)').click();
-      await expect(card.getByText(/Unlocked by Demo Lead on Nov 20, 2026/)).toBeVisible();
+      // Staff keep every name and reason.
+      await expect(card.getByText('Unlocked by Rina Firmstaff on Nov 20, 2026: Missed punch on Nov 12')).toBeVisible();
+      await expect(card.getByText(/by Rina Firmstaff\. Firm holiday schedule/)).toBeVisible();
       await expectTapTargets(card, viewport.width);
       await expectNoSideScroll(page);
       await capture(card, 'staff-lock-form', viewport.width);
@@ -123,6 +144,16 @@ for (const viewport of VIEWPORTS) {
         for (const name of ['Move cutoff', 'Lock dates', 'Unlock Nov 16 – 30, 2026']) {
           await expect(card.getByRole('button', { name })).toHaveCount(allowed ? 1 : 0);
         }
+        // The firm shows as Cornerstone; their own team keeps names and reasons.
+        await expect(card.getByText('Locked by Cornerstone', { exact: true })).toBeVisible();
+        await card.getByText(/^History/).click();
+        await expect(card.getByText('Locked by Tomas Teamlead: Our timesheets are checked')).toBeVisible();
+        await expect(card.getByText('Unlocked by Cornerstone on Nov 20, 2026', { exact: true })).toBeVisible();
+        if (allowed) {
+          await expect(card.getByText(/changed Mon, Dec 14, 9:00 AM by Cornerstone\./)).toBeVisible();
+          await expect(card.getByText(/by Tomas Teamlead\. Our crew works Saturday/)).toBeVisible();
+        }
+        await expect(card.getByText(/Rina Firmstaff|Pay run checked|Missed punch|Firm holiday/)).toHaveCount(0);
         await expectNoSideScroll(page);
         await capture(card, allowed ? 'client-allowed' : 'client-view-only', viewport.width);
       });

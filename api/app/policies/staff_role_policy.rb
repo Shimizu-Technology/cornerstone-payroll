@@ -268,6 +268,7 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/wage_determinations" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/wd_rates" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/deductions" => :manage_client_configuration,
     # Certified hours (CP-1.1) are payroll input, like time tracking imports.
     "api/v1/admin/certified_payroll/time_entries" => :payroll_operations,
     # Worker lifecycle and final-pay rehearsal (p3.11): administrators only,
@@ -294,6 +295,7 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/projects#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/projects#show" => :payroll_operations,
     "api/v1/admin/certified_payroll/classifications#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/deductions#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/wage_determinations#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/wage_determinations#download_document" => :payroll_operations,
     "api/v1/admin/company_credential_types#index" => :payroll_operations,

@@ -248,11 +248,20 @@ export function sectionProblems(sections: WebsiteSection[], pageLabel: string): 
 
 /** Empty optional text is left out, as the API stores it. */
 export function cleanSections(sections: WebsiteSection[]): WebsiteSection[] {
-  const clean = (values: Values): Values => Object.fromEntries(Object.entries(values).filter(([, value]) => value !== '' && value !== undefined));
+  const clean = (values: Values, fields: FieldSpec[]): Values => {
+    const result = { ...values };
+    for (const { key, kind } of fields) {
+      if (kind === 'link' && key !== 'video_url' && key !== 'apply_url' && typeof result[key] === 'string') {
+        result[key] = result[key].trim();
+      }
+    }
+    return Object.fromEntries(Object.entries(result).filter(([, value]) => value !== '' && value !== undefined));
+  };
   return sections.map((section) => {
-    const values = clean(section as unknown as Values);
+    const spec = SECTION_SPECS[section.type];
+    const values = clean(section as unknown as Values, spec.fields);
     if (section.type === 'form_embed' && section.topics) values.topics = cleanTopics(section.topics);
-    if (Array.isArray(values.items)) values.items = (values.items as Values[]).map(clean);
+    if (Array.isArray(values.items)) values.items = (values.items as Values[]).map((item) => clean(item, spec.items?.fields ?? []));
     return values as unknown as WebsiteSection;
   });
 }

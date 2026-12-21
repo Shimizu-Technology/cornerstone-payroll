@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { saveBlob } from '@/lib/save-blob';
 import type { BlobDownload } from '@/services/api';
 import { signedFormUploadsApi } from '@/services/signed-form-uploads';
@@ -414,4 +415,25 @@ it.each([
 
   await screen.findByRole('button', { name: 'Send digital W-9 request' });
   expect(screen.queryAllByText(/reached the wrong person/)).toHaveLength(shown ? 1 : 0);
+});
+
+it('confirms a paper W-9 upload inline and with a toast', async () => {
+  vi.spyOn(contractorW9Api, 'get').mockResolvedValue({ data: buildOverview({ paper_uploads_enabled: true, can_upload_paper: true }) });
+  const upload = vi.spyOn(contractorW9Api, 'uploadPaper').mockResolvedValue({ data: {} } as never);
+  render(
+    <FeedbackProvider>
+      <MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></MemoryRouter>
+    </FeedbackProvider>,
+  );
+  await screen.findByText('Upload signed paper W-9', { selector: 'h4' });
+
+  await userEvent.upload(screen.getByLabelText(/Signed Form W-9 scan/), new File(['%PDF-1.4'], 'w9.pdf', { type: 'application/pdf' }));
+  await userEvent.type(screen.getByLabelText('Date received'), '2026-12-20');
+  await userEvent.click(screen.getByRole('checkbox', { name: /complete and legible/ }));
+  await userEvent.click(screen.getByRole('button', { name: 'Upload signed paper W-9' }));
+
+  await waitFor(() => expect(upload).toHaveBeenCalled());
+  const message = 'Signed paper W-9 uploaded. It is waiting in the W-9 review queue.';
+  // Once inline beside the form, once in the toast that stays in view after the reload.
+  await waitFor(() => expect(screen.getAllByText(message).length).toBeGreaterThanOrEqual(2));
 });

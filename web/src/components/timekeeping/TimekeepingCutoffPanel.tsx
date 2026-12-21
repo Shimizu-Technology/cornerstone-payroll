@@ -81,6 +81,15 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
   const flagKnownRef = useRef(flagKnown);
   flagKnownRef.current = flagKnown;
 
+  // Publish the period in the same render that shows the cutoff.
+  const applyWorkspace = useCallback((next: CutoffWorkspace | null) => {
+    setWorkspace(next);
+    const period = next?.cutoff?.period;
+    onPeriodChange?.(period ? { start_date: period.start_date, end_date: period.end_date } : null);
+  }, [onPeriodChange]);
+
+  useEffect(() => () => onPeriodChange?.(null), [onPeriodChange]);
+
   const load = useCallback(async (silent = false) => {
     if (!enabledRef.current) return;
     const seq = ++loadSeq.current;
@@ -88,18 +97,18 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
     try {
       const next = await cutoffApi.get();
       if (isMounted.current && enabledRef.current && loadSeq.current === seq) {
-        setWorkspace(next);
+        applyWorkspace(next);
         if (!silent) setError('');
       }
     } catch (err) {
       if (!isMounted.current || !enabledRef.current || loadSeq.current !== seq) return;
       // Not visible to this viewer: show nothing.
       if (err instanceof ApiError && err.status === 403) {
-        setWorkspace(null);
+        applyWorkspace(null);
       } else if (err instanceof ApiError && err.status === 404) {
         // Clear stale controls; surface the error only when the API explicitly reported cutoff enabled.
         // Older API responses omit the flag during a web-first deploy, so keep legacy dark-gate 404 silent.
-        setWorkspace(null);
+        applyWorkspace(null);
         setAction(null);
         if (flagKnownRef.current) setError(errorMessage(err));
         else setError('');
@@ -110,7 +119,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
     } finally {
       if (loadSeq.current === seq) loading.current = false;
     }
-  }, [cutoffApi]);
+  }, [applyWorkspace, cutoffApi]);
 
   useEffect(() => {
     enabledRef.current = isEnabled;
@@ -118,13 +127,13 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
     if (!isEnabled) {
       loadSeq.current += 1;
       loading.current = false;
-      setWorkspace(null);
+      applyWorkspace(null);
       setAction(null);
       setError('');
       return;
     }
     void load();
-  }, [isEnabled, flagKnown, load]);
+  }, [applyWorkspace, isEnabled, flagKnown, load]);
 
   // An open cutoff form keeps the cutoff it was based on; the refresh runs once the form closes.
   const seenRefresh = useRef(refreshToken);
@@ -137,12 +146,6 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
     seenRefresh.current = refreshToken;
     void load(true);
   }, [action, isEnabled, load, refreshToken]);
-
-  const periodStart = workspace?.cutoff?.period.start_date;
-  const periodEnd = workspace?.cutoff?.period.end_date;
-  useEffect(() => {
-    onPeriodChange?.(periodStart && periodEnd ? { start_date: periodStart, end_date: periodEnd } : null);
-  }, [onPeriodChange, periodEnd, periodStart]);
 
   // A refresh that started before a save here may carry the old notice or cutoff: ask again instead.
   const restartLoad = () => { if (loading.current) void load(true); };
@@ -225,7 +228,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
       }, postWithStepUp);
       if (!mounted() || !enabledRef.current) return;
       requestId.current = null;
-      setWorkspace(next);
+      applyWorkspace(next);
       restartLoad();
       setSaved(`${ACTION_LABEL[action]} saved. Workers and managers will see the new cutoff.`);
       setAction(null);
@@ -363,9 +366,9 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
                   {cutoff.history.map((item, index) => (
                     <li key={item.id ?? `${item.created_at}:${index}`}>
                       {ACTION_LABEL[item.action]}: {formatCutoffTime(item.cutoff_at, cutoff.time_zone)}
-                      {item.id === undefined
-                        ? `, changed ${formatCutoffTime(item.created_at, cutoff.time_zone)}.`
-                        : ` by ${item.actor_name || 'someone'}. ${item.reason ?? ''}`}
+                      {item.actor_name
+                        ? ` by ${item.actor_name}. ${item.reason ?? ''}`
+                        : `, changed ${formatCutoffTime(item.created_at, cutoff.time_zone)}${item.actor_kind === 'cornerstone' ? ' by Cornerstone' : ''}.`}
                     </li>
                   ))}
                 </ul>

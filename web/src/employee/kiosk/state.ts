@@ -33,6 +33,11 @@ export const GRACE_MS = 5_000;
 export const SUCCESS_UNDO_MS = 10_000;
 export const SUCCESS_MS = 15_000;
 export const SUCCESS_MAX_MS = 60_000;
+/**
+ * How long the post-lunch screen stays up when it offers "Worked during lunch? Tell your manager"
+ * (W-B v2.1): long enough to read it and decide, still inside the 60 s cap.
+ */
+export const SUCCESS_LUNCH_REPORT_MS = 30_000;
 /** The server takes an Undo up to 15 s after the punch; the tablet stops offering it 3 s sooner, counted from the tap. */
 export const UNDO_OFFER_MS = 12_000;
 export const UNCONFIRMED_MS = 60_000;
@@ -242,6 +247,8 @@ export type KioskState =
     nextSession: Session | null;
     /** True when the worker can tap Undo during the immediate 5 s auto-return window. */
     canUndo: boolean;
+    /** The just-ended unpaid lunch the screen offers to report as worked (W-B), its session kept open for it. */
+    lunchReport?: { breakId: string; endedAt: string | null } | null;
     /** Undo hides at this monotonic time, inside the server's 15 s limit however often a tap extends the screen. */
     undoUntil: number | null;
     undoing: boolean;
@@ -350,7 +357,16 @@ export type KioskEvent =
   | { type: 'COMMIT'; now: number; atServerMs?: number | null }
   | { type: 'DROP_COUNTDOWN'; slept: boolean; now: number }
   | { type: 'DELIVERY_ATTEMPT'; actionKey: string }
-  | { type: 'SAVE_OK'; actionKey?: string; result: ActionResult; nextSession?: Session | null; canUndo?: boolean; undoUntil?: number | null; now: number }
+  | {
+    type: 'SAVE_OK';
+    actionKey?: string;
+    result: ActionResult;
+    nextSession?: Session | null;
+    canUndo?: boolean;
+    undoUntil?: number | null;
+    lunchReport?: { breakId: string; endedAt: string | null } | null;
+    now: number;
+  }
   | { type: 'UNDO_START' }
   | { type: 'UNDO_CLOSE'; now: number }
   | { type: 'UNDO_OK'; undoneAction: ActionKind; worker: Partial<KioskWorker>; serverNow?: string | null; now: number }
@@ -916,7 +932,9 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       const nextSession = event.nextSession ?? null;
       const undoUntil = event.undoUntil ?? null;
       const canUndo = event.canUndo === true && session !== null && nextSession === null && (undoUntil === null || event.now < undoUntil);
-      const duration = canUndo ? SUCCESS_UNDO_MS : SUCCESS_MS;
+      const lunchReport = session !== null && nextSession === null ? event.lunchReport ?? null : null;
+      // The optional lunch report gets the longer window, so the auto-clear never races the worker's read.
+      const duration = lunchReport ? SUCCESS_LUNCH_REPORT_MS : canUndo ? SUCCESS_UNDO_MS : SUCCESS_MS;
       return {
         ...model,
         state: {
@@ -927,9 +945,10 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           clearsAt: event.now + duration,
           shownAt: event.now,
           windowMs: duration,
-          keepSession: nextSession !== null || canUndo,
+          keepSession: nextSession !== null || canUndo || lunchReport !== null,
           nextSession,
           canUndo,
+          lunchReport,
           undoUntil: canUndo ? undoUntil : null,
           undoing: false,
           undoError: null,

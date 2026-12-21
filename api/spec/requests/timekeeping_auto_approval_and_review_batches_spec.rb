@@ -1560,4 +1560,110 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response.parsed_body["summary"]).to eq("requested" => 1, "saved" => 0, "replayed" => 1, "refused" => 0)
     end
   end
+
+  # W-B3: Guam minors rule (19 GCA § 11106(d)) and the confirmed-exempt lift of
+  # the adult 5-hour meal flag (22 GCA § 3107(c)) reach auto-approval and the
+  # review list. Synthetic workers only.
+  describe "Guam minors break rule and confirmed exempt meal rule" do
+    def flexible_worker!(first, last, traits: [], dob: nil, profile: nil)
+      employee = TenantScope.with_company(company.id) do
+        create(:employee, *traits, company: company, department: nil, first_name: first, last_name: last,
+          email: "#{first.downcase}.#{last.downcase}@p309.example", date_of_birth: dob)
+      end
+      ENV[DemoOutbound::ENV_KEY] = [ ENV[DemoOutbound::ENV_KEY], employee.email ].join(",")
+      TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: employee, subject_kind: "employee")
+        assignment = TimekeepingWorkerAssignment.create!(
+          company: company, clock_subject: subject, employee: employee, review_group: @front,
+          flexible_hours: true, version: 1, status: "active", assigned_by_user: org_admin, assigned_at: 10.days.ago
+        )
+        TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: @site, is_primary: true)
+        TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: @category)
+        create(:employee_work_profile, employee: employee, effective_on: Date.new(2026, 1, 1), confirmed_by: org_admin, **profile) if profile
+      end
+      user, link = make_worker(employee, "user_wb3_#{first.downcase}")
+      [ employee, user, link ]
+    end
+
+    def worked_shift!(user, link, key, from, to, meal: nil)
+      shift_id = nil
+      travel_to(from) { shift_id = clock_in!(user, link, "#{key}-in") }
+      if meal
+        travel_to(meal.first) do
+          post "/api/v1/employee/clock/breaks/start", params: { action_key: "#{key}-bs", break_type: "unpaid_meal" }.to_json,
+            headers: worker_headers(user, link)
+          expect(response).to have_http_status(:created), response.body
+        end
+        travel_to(meal.last) do
+          post "/api/v1/employee/clock/breaks/end", params: { action_key: "#{key}-be", fully_relieved: true }.to_json,
+            headers: worker_headers(user, link)
+          expect(response).to have_http_status(:ok), response.body
+        end
+      end
+      travel_to(to) { clock_out!(user, link, "#{key}-out") }
+      shift_detail(shift_id)
+    end
+
+    it "auto-approves a confirmed exempt worker's long day without a meal and keeps every other profile flagged" do
+      setup_team!
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 600)
+
+      _, exempt_user, exempt_link = flexible_worker!("Ezra", "Exempt", traits: [ :salary ], profile: {})
+      exempt = worked_shift!(exempt_user, exempt_link, "wb3-exempt", guam.local(2026, 12, 7, 8, 0), guam.local(2026, 12, 7, 16, 30))
+      expect(exempt).to include("current_review_status" => "approved", "auto_approved" => true, "has_exceptions" => false)
+      expect(exempt["policy_summary"]).to include("meal_required" => false, "meal_rule_exempt" => true, "minor_break_missing" => false)
+
+      flagged = {
+        "unconfirmed exempt" => [ "Uma", [ :salary ], { confirmation_status: "needs_confirmation" } ],
+        "needs review" => [ "Nia", [ :salary ], { overtime_status: "needs_review", exemption_category: nil, exemption_reason: nil } ],
+        "hourly nonexempt" => [ "Hale", [], {} ],
+        "no work profile" => [ "Moe", [], nil ]
+      }
+      flagged.each_with_index do |(label, (first, traits, profile)), index|
+        _, user, link = flexible_worker!(first, "Worker", traits: traits, profile: profile)
+        day = 8 + index
+        detail = worked_shift!(user, link, "wb3-#{first.downcase}", guam.local(2026, 12, day, 8, 0), guam.local(2026, 12, day, 14, 0))
+        expect(detail).to include("current_review_status" => "pending", "auto_approved" => false, "has_exceptions" => true), label
+        expect(detail["policy_summary"]).to include("meal_required" => true, "meal_rule_exempt" => false), label
+      end
+    end
+
+    it "keeps a minor past 4 continuous hours in review, and approves 4 hours exactly or a day split by a 30-minute meal" do
+      setup_team!
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 600)
+      _, user, link = flexible_worker!("Kai", "Minor", dob: Date.new(2010, 3, 1), profile: {})
+
+      exact = worked_shift!(user, link, "wb3-kai-4h", guam.local(2026, 12, 7, 9, 0, 0), guam.local(2026, 12, 7, 13, 0, 0))
+      expect(exact).to include("auto_approved" => true, "has_exceptions" => false)
+      expect(exact["policy_summary"]).to include("minor_rule_applies" => true, "minor_break_missing" => false)
+
+      over = worked_shift!(user, link, "wb3-kai-over", guam.local(2026, 12, 9, 9, 0, 0), guam.local(2026, 12, 9, 13, 0, 1))
+      expect(over).to include("current_review_status" => "pending", "auto_approved" => false, "has_exceptions" => true)
+      expect(over["policy_summary"]).to include("minor_break_required" => true, "minor_break_missing" => true,
+        "meal_required" => false)
+
+      # Days apart, so no two shifts form a split shift.
+      split = worked_shift!(user, link, "wb3-kai-split", guam.local(2026, 12, 11, 8, 0), guam.local(2026, 12, 11, 16, 30),
+        meal: [ guam.local(2026, 12, 11, 12, 0), guam.local(2026, 12, 11, 12, 30) ])
+      expect(split).to include("auto_approved" => true, "has_exceptions" => false)
+      expect(split["policy_summary"]).to include("minor_break_required" => true, "minor_break_missing" => false)
+
+      # The review list carries the same flag the supervisor page reads.
+      get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      row = response.parsed_body["shifts"].find { |item| item["id"] == over["id"] }
+      expect(row).to include("has_exceptions" => true)
+      expect(row["policy_summary"]).to include("minor_break_missing" => true)
+    end
+
+    it "keeps the minors rule for a minor with a confirmed exempt profile" do
+      setup_team!
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 600)
+      _, user, link = flexible_worker!("Ivy", "Young", traits: [ :salary ], dob: Date.new(2010, 3, 1), profile: {})
+
+      detail = worked_shift!(user, link, "wb3-ivy", guam.local(2026, 12, 7, 8, 0), guam.local(2026, 12, 7, 14, 0))
+      expect(detail).to include("current_review_status" => "pending", "has_exceptions" => true)
+      expect(detail["policy_summary"]).to include("minor_break_missing" => true, "meal_required" => true, "meal_rule_exempt" => false)
+    end
+  end
 end
