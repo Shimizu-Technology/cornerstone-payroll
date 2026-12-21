@@ -1811,7 +1811,8 @@ module Timekeeping
         exceptions: snapshot[:exceptions],
         related_shifts: snapshot[:all_subject_proxies],
         now: now,
-        extra_exceptions: snapshot[:dated_meal_waivers]
+        extra_exceptions: snapshot[:dated_meal_waivers],
+        **policy_worker_inputs(employee: shift.clock_subject&.employee, policy_facts: snapshot[:policy_facts])
       )
 
       snapshot.merge(decision_current: decision_current, policy_summary: policy_summary)
@@ -2005,6 +2006,21 @@ module Timekeeping
       return CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) unless context
 
       context[:workweeks].map(&:effective_on).min
+    end
+
+    # The worker facts the Guam break rules read: date of birth for the minors
+    # rule (19 GCA § 11106(d)) and the confirmed-exempt flag that lifts the
+    # adult 5-hour meal flag (22 GCA § 3107(c)). Exempt is the same definition
+    # overtime uses (compute_pay_policy_facts): a confirmed work profile marked
+    # exempt on the shift's effective clock-in date. Anything else (unconfirmed,
+    # needs review, nonexempt, contractor, no profile) keeps the meal flag.
+    def policy_worker_inputs(employee:, policy_facts:)
+      profile = policy_facts.is_a?(Hash) ? policy_facts[:work_profile] : nil
+      profile = {} unless profile.is_a?(Hash)
+      {
+        date_of_birth: employee&.date_of_birth,
+        exempt: profile["confirmation_status"] == "confirmed" && profile["overtime_status"] == "exempt"
+      }
     end
 
     def policy_work_profile_for(company_id, employee_id, date)
@@ -3960,13 +3976,16 @@ module Timekeeping
         self.class.effective_shift_proxy_for(other, other_latest)
       end
 
+      employee = shift.clock_subject&.employee
+      worker_inputs = policy_worker_inputs(employee: employee, policy_facts: full_policy_facts)
       full_policy_summary = Timekeeping::PolicyEvaluator.shift_policy_summary(
         shift: effective_proxy,
         breaks: breaks,
         exceptions: exceptions,
         related_shifts: snapshot[:all_subject_proxies],
         extra_exceptions: dated_meal_waivers,
-        now: now
+        now: now,
+        **worker_inputs
       )
       scoped_workday_eval = Timekeeping::PolicyEvaluator.workday_evaluation_for_shift(
         shift: effective_proxy,
@@ -3980,7 +3999,8 @@ module Timekeeping
         exceptions: exceptions.select { |exc| Timekeeping::ReviewVisibility.exception_accessible?(exc, accessible_shift_ids: accessible_shift_ids) },
         related_shifts: accessible_related_proxies,
         extra_exceptions: accessible_dated_waivers,
-        now: now
+        now: now,
+        **worker_inputs
       )
 
       has_inaccessible_day_context = Timekeeping::ReviewVisibility.inaccessible_day_context?(
@@ -4019,7 +4039,6 @@ module Timekeeping
         historical_assignments_by_subject: historical_assignments_by_subject
       )
       group = review_groups_by_id[group_id]
-      employee = shift.clock_subject&.employee
 
       decision_current = decision_covers_current_material?(
         decision: latest_decision,
@@ -4062,6 +4081,7 @@ module Timekeeping
         policy_summary["meal_waiver_pending_employer_attestation"] ||
         policy_summary["split_shift_exceeds_14_hours"] ||
         (policy_summary["meal_required"] && !policy_summary["qualifying_unpaid_meal_taken"] && !policy_summary["meal_waiver_effective"]) ||
+        policy_summary["minor_break_missing"] ||
         full_policy_facts[:overtime_flagged] ||
         full_policy_facts[:midweek_workweek_change]
 

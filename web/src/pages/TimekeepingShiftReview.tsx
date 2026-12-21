@@ -75,6 +75,7 @@ import {
   OT_STATUS_LABEL,
   parseValidBreakMinutes,
   needsReapproval,
+  policyAttentionReasons,
   shiftStatusBadge,
   shiftStatusLabel,
   shiftNeedsAttention,
@@ -2047,6 +2048,7 @@ function TimekeepingShiftReviewContent({
                   const exceptionLabels = Array.from(
                     new Set(shift.exceptions.map((exc) => exceptionTypeLabel(exc.exception_type))),
                   );
+                  const policyReasons = policyAttentionReasons(shift);
 
                   // A per-worker color (status is on the card's badges); a ring marks shifts that need attention.
                   const avatarTone = `${workerAvatarTone(shift.clock_subject_id || name)}${
@@ -2167,8 +2169,18 @@ function TimekeepingShiftReviewContent({
                                     {label}
                                   </Badge>
                                 ))}
+                                {policyReasons.map((reason) => (
+                                  <Badge key={reason.key} variant="warning">
+                                    {reason.label}
+                                  </Badge>
+                                ))}
                                 <AttendanceBadge attendance={shift.attendance} />
                               </div>
+                              {policyReasons.length > 0 && (
+                                <p className="text-xs text-warning-800" data-testid="shift-row-policy-reasons">
+                                  {policyReasons.map((reason) => reason.detail).join(' · ')}
+                                </p>
+                              )}
                               {needsReapproval(shift) && shift.reapproval_reason && (
                                 <p className="text-xs text-warning-800" data-testid="shift-row-reapproval-reason">
                                   {shift.reapproval_reason.summary}

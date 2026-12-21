@@ -222,6 +222,38 @@ export function isBulkApproveEligible(shift: TimekeepingShiftReviewItem): boolea
   return isBulkReviewEligible(shift) && shift.current_review_status === 'pending';
 }
 
+export type PolicyAttentionReason = { key: 'minor_break' | 'missed_meal'; label: string; detail: string };
+
+/**
+ * Why a shift's break rules need a look, in plain words. A minor (under 18) may not work more than
+ * 4 hours in a row without a 30-minute break (19 GCA § 11106(d)), and no waiver clears it. The adult
+ * 5-hour meal flag follows the server's meal_required (already false for confirmed exempt staff) and
+ * stays quiet after a qualifying meal or an effective waiver.
+ */
+export function policyAttentionReasons(shift: Pick<TimekeepingShiftReviewItem, 'policy_summary'>): PolicyAttentionReason[] {
+  const policy = shift.policy_summary ?? {};
+  const reasons: PolicyAttentionReason[] = [];
+  if (policy.minor_break_missing === true) {
+    reasons.push({
+      key: 'minor_break',
+      label: 'Minor break needed',
+      detail: 'Minor break needed (over 4 continuous hours without a 30-min break)',
+    });
+  }
+  // The server already clears meal_required for confirmed exempt staff, so it alone decides.
+  const missedMeal = policy.meal_required === true
+    && policy.qualifying_unpaid_meal_taken !== true
+    && policy.meal_waiver_effective !== true;
+  if (missedMeal) {
+    reasons.push({
+      key: 'missed_meal',
+      label: 'Missed meal break',
+      detail: 'Missed meal break (over 5 hours without a 30-min meal)',
+    });
+  }
+  return reasons;
+}
+
 export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
   const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return (

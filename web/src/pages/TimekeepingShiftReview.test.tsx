@@ -2624,6 +2624,29 @@ describe('TimekeepingShiftReview', () => {
     expect(within(dialog).queryByText(/Work profile:/)).toBeNull();
   });
 
+  it("shows a minor's missing 4-hour break on the row and no missed-meal warning for a confirmed exempt worker", async () => {
+    const minor = buildCleanWaitingShift({
+      has_exceptions: true,
+      policy_summary: { minor_rule_applies: true, minor_break_missing: true, meal_required: false },
+    });
+    const exempt = buildCleanWaitingShift({
+      id: '102',
+      employee: { id: 11, full_name: 'Ben Santos', status: 'active' },
+      policy_summary: { meal_required: false, meal_rule_exempt: true, minor_break_missing: false },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([minor, exempt]));
+
+    render(<TimekeepingShiftReview />);
+
+    const minorRow = await screen.findByTestId(`shift-row-${minor.id}`);
+    expect(within(minorRow).getByText('Minor break needed')).toBeTruthy();
+    expect(within(minorRow).getByTestId('shift-row-policy-reasons').textContent)
+      .toBe('Minor break needed (over 4 continuous hours without a 30-min break)');
+    const exemptRow = screen.getByTestId('shift-row-102');
+    expect(within(exemptRow).queryByText('Missed meal break')).toBeNull();
+    expect(within(exemptRow).queryByTestId('shift-row-policy-reasons')).toBeNull();
+  });
+
   it('says "Needs re-approval" with what changed and which shift caused it when an earlier approval stops covering a shift', async () => {
     const reason = {
       summary:
