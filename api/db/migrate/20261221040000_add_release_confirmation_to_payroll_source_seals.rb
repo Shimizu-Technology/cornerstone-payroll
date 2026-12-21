@@ -9,12 +9,15 @@ require_relative "support/payroll_source_seal_guards"
 class AddReleaseConfirmationToPayrollSourceSeals < ActiveRecord::Migration[8.1]
   ORIGINAL_STAGES = "stage IN ('staff_approval', 'client_approval', 'commit')"
   STAGES = "stage IN ('staff_approval', 'client_approval', 'commit', 'release_confirmation')"
+  # The three columns are all set on a confirmation and all empty on every other stage.
   CONFIRMATION = <<~SQL.squish
-    (stage = 'release_confirmation') =
-      (confirmation_reason IS NOT NULL AND idempotency_key IS NOT NULL AND request_fingerprint IS NOT NULL)
-    AND (confirmation_reason IS NULL OR char_length(btrim(confirmation_reason)) BETWEEN 10 AND 1000)
-    AND (idempotency_key IS NULL OR char_length(idempotency_key) BETWEEN 8 AND 128)
-    AND (request_fingerprint IS NULL OR request_fingerprint ~ '^[0-9a-f]{64}$')
+    (stage = 'release_confirmation'
+      AND confirmation_reason IS NOT NULL AND idempotency_key IS NOT NULL AND request_fingerprint IS NOT NULL
+      AND char_length(btrim(confirmation_reason)) BETWEEN 10 AND 1000
+      AND char_length(idempotency_key) BETWEEN 8 AND 128
+      AND request_fingerprint ~ '^[0-9a-f]{64}$')
+    OR (stage <> 'release_confirmation'
+      AND confirmation_reason IS NULL AND idempotency_key IS NULL AND request_fingerprint IS NULL)
   SQL
 
   def up
