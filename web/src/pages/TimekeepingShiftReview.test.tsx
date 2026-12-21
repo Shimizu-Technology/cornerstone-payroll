@@ -4186,9 +4186,11 @@ describe('TimekeepingShiftReview', () => {
           lock_reason: 'Closed pay week',
           locked_by: 'Admin User',
           locked_at: '2026-12-08T10:00:00+10:00',
+          locked_by_kind: 'cornerstone',
           unlock_reason: null,
           unlocked_at: null,
           unlocked_by: null,
+          unlocked_by_kind: null,
         },
       });
 

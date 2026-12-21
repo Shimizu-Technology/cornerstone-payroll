@@ -224,6 +224,18 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     expect(screen.queryByText(/someone|an admin|undefined/)).toBeNull();
   });
 
+  it('shows a client manager Cornerstone for the firm\'s changes and who and why for their own team\'s', async () => {
+    const base = workspace();
+    const at = { cutoff_at: '2026-12-18T09:00:00+10:00', previous_cutoff_at: '2026-12-17T17:00:00+10:00', created_at: '2026-12-16T10:00:00+10:00' };
+    base.cutoff = { ...base.cutoff!, history: [
+      { action: 'change', actor_kind: 'cornerstone', ...at },
+      { action: 'change', actor_kind: 'your_team', actor_name: 'Tomas Teamlead', reason: 'Our team asked for more time', ...at },
+    ] };
+    render(<TimekeepingCutoffPanel cutoffApi={apiWith(base)} />);
+    expect(await screen.findByText('Move cutoff: Fri, Dec 18, 9:00 AM, changed Wed, Dec 16, 10:00 AM by Cornerstone.')).toBeTruthy();
+    expect(screen.getByText('Move cutoff: Fri, Dec 18, 9:00 AM by Tomas Teamlead. Our team asked for more time')).toBeTruthy();
+  });
+
   it('refreshes after a 409 acknowledgment and never updates after unmount', async () => {
     let resolveFirst: (value: CutoffWorkspace) => void = () => undefined;
     const api = apiWith(workspace());
