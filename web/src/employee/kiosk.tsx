@@ -24,7 +24,8 @@ import { SwitchDeviceDialog } from './kiosk/SwitchDeviceDialog';
 import { TapGuardContext, useTapGuard } from './kiosk/tapGuard';
 import { monotonicNow, useMonotonicTick } from './kiosk/timers';
 import { UnconfirmedScreen } from './kiosk/UnconfirmedScreen';
-import { breakTypesFor, leavingOffered, sessionServerNow, useKioskController, type KioskController } from './kiosk/useKioskController';
+import { breakOptionsOf, breakTypesFor, leavingOffered, sessionServerNow, useKioskController, type KioskController } from './kiosk/useKioskController';
+import { WorkedLunchButton } from './kiosk/WorkedLunchButton';
 import { successContent } from './kiosk/view';
 import { WorkerScreen } from './kiosk/WorkerScreen';
 import { KioskCutoffNotice } from './kiosk/CutoffNotice';
@@ -149,6 +150,12 @@ function KioskBody({
   // questions replace the worker screen, and coming back must not ask again. Keys carry the session
   // token, so the next worker starts clean.
   const [cutoffMemory, setCutoffMemory] = useState<CutoffNoticeMemory>({});
+  // Lunches reported as worked (W-B) stay reported however the screens change: the success
+  // screen, the next PIN entry and the break screens all read this.
+  const [lunchReported, setLunchReported] = useState<Record<string, true>>({});
+  const rememberLunchReport = useCallback((breakId: string) => {
+    setLunchReported((current) => (current[breakId] ? current : { ...current, [breakId]: true }));
+  }, []);
   const sessionToken = state.kind === 'worker' ? state.session.token : null;
   const rememberCutoff = useCallback(
     (key: string, outcome: CutoffNoticeOutcome) => {
@@ -274,7 +281,17 @@ function KioskBody({
       );
 
     case 'worker':
-      return <WorkerViews state={state} controller={controller} now={now} cutoffMemory={cutoffMemory} onCutoffOutcome={rememberCutoff} />;
+      return (
+        <WorkerViews
+          state={state}
+          controller={controller}
+          now={now}
+          cutoffMemory={cutoffMemory}
+          onCutoffOutcome={rememberCutoff}
+          lunchReported={lunchReported}
+          onLunchReported={rememberLunchReport}
+        />
+      );
 
     case 'countdown':
       return (
@@ -345,15 +362,30 @@ function KioskBody({
     case 'success': {
       const session = state.session ?? state.nextSession;
       const name = session?.data.worker.display_name ?? '';
+      const reportable = state.lunchReport && state.session && controller.deviceToken ? state.lunchReport : null;
+      const lunchReport = reportable && state.session && controller.deviceToken ? (
+        <WorkedLunchButton
+          deviceToken={controller.deviceToken}
+          sessionToken={state.session.token}
+          breakId={reportable.breakId}
+          sent={Boolean(lunchReported[reportable.breakId])}
+          onSent={rememberLunchReport}
+          disabled={state.undoing}
+        />
+      ) : null;
+      // Once the worker reported working through this lunch, Undo (back onto lunch) no longer fits.
+      const reportedHere = Boolean(reportable && lunchReported[reportable.breakId]);
       return (
         <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
           <SuccessScreen
-            content={successContent(state.result, state.pending, name, device?.site_name ?? '', config.timezone)}
+            content={successContent(state.result, state.pending, name, device?.site_name ?? '', config.timezone, {
+              mealReliefQuestion: session?.data.worker.meal_relief_question === true,
+            })}
             clearsAt={state.clearsAt}
             windowMs={state.windowMs}
             bumpUntil={state.bumpUntil}
             newShift={state.nextSession !== null}
-            canUndo={state.canUndo}
+            canUndo={state.canUndo && !reportedHere}
             undoing={state.undoing}
             undoError={state.undoError}
             now={now}
@@ -361,6 +393,7 @@ function KioskBody({
             onDone={controller.done}
             onNewShift={controller.newShift}
             onUndo={controller.undo}
+            lunchReport={lunchReport}
           />
         </Frame>
       );
@@ -378,12 +411,16 @@ function WorkerViews({
   now,
   cutoffMemory,
   onCutoffOutcome,
+  lunchReported,
+  onLunchReported,
 }: {
   state: WorkerState;
   controller: KioskController;
   now: number;
   cutoffMemory: CutoffNoticeMemory;
   onCutoffOutcome: (key: string, outcome: CutoffNoticeOutcome) => void;
+  lunchReported: Record<string, true>;
+  onLunchReported: (breakId: string) => void;
 }): ReactElement {
   const { model } = controller;
   const { config } = model;
@@ -401,6 +438,24 @@ function WorkerViews({
       onOutcome={onCutoffOutcome}
     />
   ) : null;
+  // The next PIN entry also offers the newest recent lunch (W-B v2.1), in the notice slot, never band A.
+  const worker = state.session.data.worker;
+  const recentLunch = worker.status !== 'on_break' ? (worker.reportable_lunches ?? [])[0] ?? null : null;
+  const recentLunchStart = recentLunch ? Date.parse(recentLunch.started_at) : Number.NaN;
+  const lunchReport = recentLunch && controller.deviceToken ? (
+    <div className="k-notice" data-kiosk-recent-lunch="">
+      <WorkedLunchButton
+        key={recentLunch.break_id}
+        deviceToken={controller.deviceToken}
+        sessionToken={state.session.token}
+        breakId={recentLunch.break_id}
+        sub={Number.isFinite(recentLunchStart) ? t('actions.workedLunchSub', { time: formatClock(recentLunchStart, config.timezone) }) : null}
+        sent={Boolean(lunchReported[recentLunch.break_id])}
+        onSent={onLunchReported}
+      />
+    </div>
+  ) : null;
+  const breakOptions = breakOptionsOf(worker, config.breakTypes);
   let view: ReactElement;
   switch (state.view) {
     case 'shiftCheck':
@@ -435,6 +490,7 @@ function WorkerViews({
         <BreakTypeScreen
           lengths={state.session.data.worker}
           types={breakTypesFor(state.session.data.worker, config.breakTypes)}
+          options={breakOptions}
           focusSeq={focusSeq}
           onChoose={controller.chooseBreakType}
           onBack={controller.back}
@@ -495,6 +551,8 @@ function WorkerViews({
           serverNow={serverNow}
           timeZone={config.timezone}
           breakTypes={breakTypesFor(state.session.data.worker, config.breakTypes)}
+          breakOptions={breakOptions}
+          lunchReport={lunchReport}
           leaving={leavingOffered(state.session.data.worker)}
           focusSeq={focusSeq}
           onClockIn={controller.clockIn}

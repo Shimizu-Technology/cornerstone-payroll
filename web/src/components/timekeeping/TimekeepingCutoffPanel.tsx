@@ -363,9 +363,9 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0, o
                   {cutoff.history.map((item, index) => (
                     <li key={item.id ?? `${item.created_at}:${index}`}>
                       {ACTION_LABEL[item.action]}: {formatCutoffTime(item.cutoff_at, cutoff.time_zone)}
-                      {item.id === undefined
-                        ? `, changed ${formatCutoffTime(item.created_at, cutoff.time_zone)}.`
-                        : ` by ${item.actor_name || 'someone'}. ${item.reason ?? ''}`}
+                      {item.actor_name
+                        ? ` by ${item.actor_name}. ${item.reason ?? ''}`
+                        : `, changed ${formatCutoffTime(item.created_at, cutoff.time_zone)}${item.actor_kind === 'cornerstone' ? ' by Cornerstone' : ''}.`}
                     </li>
                   ))}
                 </ul>

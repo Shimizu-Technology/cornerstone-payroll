@@ -185,7 +185,7 @@ describe('plain words', () => {
       meal({ id: '73', duration_seconds: 2400, fully_relieved: true, qualifying_unpaid_meal: true, paid: false }),
     ] })]);
     const breaks = within(await screen.findByRole('list', { name: 'Recorded breaks' })).getAllByRole('listitem').map((row) => row.textContent);
-    expect(breaks[0]).toContain('Meal break · 12m (Paid · under 30 min)');
+    expect(breaks[0]).toContain('Lunch · 12m (Paid · under 30 min)');
     expect(breaks[1]).toContain('(Paid · interrupted)');
     expect(breaks[2]).toContain('(Unpaid · 30+ min off duty)');
   });

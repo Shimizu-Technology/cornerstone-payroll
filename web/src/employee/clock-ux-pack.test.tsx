@@ -59,6 +59,8 @@ function clockState(overrides: Record<string, unknown> = {}): Record<string, unk
   return {
     status: 'working',
     can_clock: true,
+    // These cases cover the after-lunch answer, which is asked only where the company turns it on (W-B1).
+    meal_relief_question: true,
     timezone: 'Pacific/Guam',
     server_now: '2026-12-06T10:14:00+10:00',
     local_date: '2026-12-06',
@@ -193,7 +195,7 @@ describe('phone clock UX pack (AP-3)', () => {
     await user.click(within(confirm).getByRole('button', { name: 'End break & clock out now' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ shift_id: '801', end_active_break: true, break_id: '61', fully_relieved: true });
-    expect(await screen.findByText(/Meal break ended and clocked out — saved at/)).toBeTruthy();
+    expect(await screen.findByText(/Lunch ended and clocked out — saved at/)).toBeTruthy();
   });
 
   it('starts on the last used job and offers work chips, falling back to a list over six', async () => {

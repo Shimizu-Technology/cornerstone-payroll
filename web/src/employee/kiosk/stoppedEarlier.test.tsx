@@ -60,6 +60,8 @@ function session(worker: Partial<KioskWorker> = {}): KioskSessionResponse {
       assignment_version: 3,
       allowed_work_categories: [],
       break_types: ['paid_rest', 'unpaid_meal'],
+      // These journeys were written with the after-lunch question on (W-B1 makes it opt-in).
+      meal_relief_question: true,
       minimum_unpaid_meal_minutes: 30,
       stop_earlier: { earliest_stop_at: '2026-12-07T08:00:00.000000+10:00' },
       ...worker,
@@ -284,7 +286,7 @@ describe('I stopped earlier (AP-2b)', () => {
     expect(q('[data-kiosk-action="stoppedEarlier"]')).toBeTruthy();
     await openFromWorker();
     expect(heading()).toBe('When did your break end?');
-    expect(screen.getByText('Your meal break started at 12:00 PM.')).toBeTruthy();
+    expect(screen.getByText('Your lunch started at 12:00 PM.')).toBeTruthy();
     expect(value('break')).toBe('12:30 PM');
     // The break can't end before it started.
     expect(step('hrDown')).toBeTruthy();

@@ -848,7 +848,7 @@ export function PeriodLocksPanel({
             <li key={lock.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <span className="min-w-0">
                 <span className="font-medium text-neutral-900">{formatDateRange(lock.starts_on, lock.ends_on)}</span>
-                <span className="block break-words text-xs text-neutral-600">{lock.lock_reason} · Locked by {lock.locked_by}</span>
+                <span className="block break-words text-xs text-neutral-600">{lock.lock_reason ? `${lock.lock_reason} · ` : ''}Locked by {lock.locked_by ?? 'someone'}</span>
               </span>
               {workspace.can_unlock && (
                 <Button
@@ -879,9 +879,9 @@ export function PeriodLocksPanel({
             {past.map((lock) => (
               <li key={lock.id} className="break-words">
                 <span className="font-medium text-neutral-900">{formatDateRange(lock.starts_on, lock.ends_on)}</span>
-                <span className="block text-xs text-neutral-600">Locked by {lock.locked_by}: {lock.lock_reason}</span>
+                <span className="block text-xs text-neutral-600">Locked by {lock.locked_by ?? 'someone'}{lock.lock_reason ? `: ${lock.lock_reason}` : ''}</span>
                 <span className="block text-xs text-neutral-600">
-                  Unlocked by {lock.unlocked_by}{lock.unlocked_at ? ` on ${formatGuamDate(lock.unlocked_at)}` : ''}: {lock.unlock_reason}
+                  Unlocked by {lock.unlocked_by ?? 'someone'}{lock.unlocked_at ? ` on ${formatGuamDate(lock.unlocked_at)}` : ''}{lock.unlock_reason ? `: ${lock.unlock_reason}` : ''}
                 </span>
               </li>
             ))}

@@ -9631,6 +9631,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_140000) do
     t.datetime "created_at", null: false
     t.string "external_actor_label", limit: 200
     t.bigint "external_carry_record_id"
+    t.string "actor_kind"
     t.index ["actor_user_id"], name: "idx_tk_cutoff_events_actor"
     t.index ["company_id", "request_id"], name: "idx_tk_cutoff_events_request", unique: true
     t.index ["external_carry_record_id"], name: "idx_tk_cutoff_events_carry_record", unique: true, where: "(external_carry_record_id IS NOT NULL)"
@@ -9641,6 +9642,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_140000) do
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_cutoff_events_reason_check"
     t.check_constraint "notice_version >= 1", name: "tk_cutoff_events_notice_version_check"
     t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_cutoff_events_request_check"
+    t.check_constraint "actor_kind IS NULL OR actor_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_cutoff_events_actor_kind_check"
   end
 
   create_table "timekeeping_cutoff_reminder_deliveries", force: :cascade do |t|
@@ -10404,6 +10406,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_140000) do
     t.string "unlock_action_key"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "locked_by_kind"
+    t.string "unlocked_by_kind"
     t.index ["company_id", "action_key"], name: "idx_tk_period_locks_scoped_key", unique: true
     t.index ["company_id", "status", "starts_on", "ends_on"], name: "idx_tk_period_locks_company_range"
     t.index ["company_id", "unlock_action_key"], name: "idx_tk_period_locks_scoped_unlock_key", unique: true, where: "(unlock_action_key IS NOT NULL)"
@@ -10416,6 +10420,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_140000) do
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_period_locks_fingerprint_check"
     t.check_constraint "status::text = 'locked'::text AND unlock_reason IS NULL AND unlocked_by_user_id IS NULL AND unlocked_at IS NULL AND unlock_action_key IS NULL OR status::text = 'unlocked'::text AND unlocked_by_user_id IS NOT NULL AND unlocked_at IS NOT NULL AND unlock_reason IS NOT NULL AND char_length(btrim(unlock_reason)) >= 1 AND char_length(btrim(unlock_reason)) <= 1000 AND unlock_action_key IS NOT NULL AND char_length(btrim(unlock_action_key::text)) >= 1 AND char_length(btrim(unlock_action_key::text)) <= 128", name: "tk_period_locks_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['locked'::character varying, 'unlocked'::character varying]::text[])", name: "tk_period_locks_status_check"
+    t.check_constraint "locked_by_kind IS NULL OR locked_by_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_period_locks_locked_by_kind_check"
+    t.check_constraint "unlocked_by_kind IS NULL OR unlocked_by_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_period_locks_unlocked_by_kind_check"
     t.exclusion_constraint "company_id WITH =, daterange(starts_on, ends_on, '[]'::text) WITH &&", where: "(status)::text = 'locked'::text", using: :gist, name: "tk_period_locks_no_overlap"
   end
 
