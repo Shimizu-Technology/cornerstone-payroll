@@ -37,6 +37,22 @@ describe('curated public Website templates', () => {
     vi.restoreAllMocks();
   });
 
+  it('uses the employer schema fallback, omits blank details and keeps a white hero button on light brands', () => {
+    const data = structuredClone(DEMO_SITES.employer_business);
+    data.canonical_origin = 'https://example.com';
+    data.site.seo_metadata.schema_type = 'Unknown';
+    data.site.branding = { layout_style: 'training_and_tours', primary_color: '#ffffee', address: '  ', contact_phone: '' };
+    data.pages[0].sections = [{ type: 'hero', heading: 'Tours', cta_label: 'Book now', cta_url: '/contact' }];
+    render(<MemoryRouter><PublicWebsite data={data} basePath="" /></MemoryRouter>);
+    const schema = JSON.parse(document.head.querySelector('script[type="application/ld+json"]')!.textContent!);
+    expect(schema['@type']).toBe('LocalBusiness');
+    expect(schema).not.toHaveProperty('address');
+    expect(schema).not.toHaveProperty('telephone');
+    const button = screen.getByRole('link', { name: 'Book now' });
+    expect(button.style.color).toBe('rgb(17, 24, 39)');
+    expect(button.style.backgroundColor).toBe('rgb(255, 255, 255)');
+  });
+
   it.each([
     ['accounting_tax_firm', ['', '/about', '/services', '/resources', '/contact', '/intake/business']],
     ['employer_business', ['', '/about', '/services', '/resources', '/contact']],

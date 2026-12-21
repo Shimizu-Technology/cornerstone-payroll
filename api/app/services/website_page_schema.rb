@@ -77,7 +77,7 @@ module WebsitePageSchema
     "team_roster" => { required: %w[name role], optional: %w[bio credentials group media_asset_id image_url image_alt featured] },
     "photo_gallery" => { required: %w[alt], optional: %w[media_asset_id image_url caption] },
     "feature_list" => { required: %w[title], optional: %w[description] },
-    "service_cards" => { required: %w[title], optional: %w[description media_asset_id image_alt badge price duration cta_label cta_url] },
+    "service_cards" => { required: %w[title], optional: %w[description media_asset_id image_url image_alt badge price duration cta_label cta_url] },
     "jobs_list" => { required: %w[title summary], optional: %w[department location employment_type apply_label apply_url] },
     "resource_links" => { required: %w[title url], optional: %w[description label] },
     "faq_list" => { required: %w[question answer], optional: [] }
@@ -312,7 +312,40 @@ module WebsitePageSchema
       errors
     end
 
-    def default_pages_for(template_key)
+    def training_pages
+      programs = [
+        [ "Trail skills", "Learn to read a map and choose a safe route with a guide.", "$85", "3 hours", "Workshop" ],
+        [ "Lakeside walk", "Follow the shoreline to a quiet spot for a picnic.", "$55", "2 hours", "Guided tour" ],
+        [ "Alpine ascent", "Climb above the tree line for a view of the entire valley.", "$145", "Full day", "Small group" ]
+      ].map do |title, description, price, duration, badge|
+        { title: title, description: description, price: price, duration: duration, badge: badge,
+          cta_label: "Ask about dates", cta_url: "/contact" }
+      end
+      [
+        [ "home", "Home", "/", [
+          { type: "hero", eyebrow: "Field courses & guided tours", heading: "Find your footing in the mountains",
+            subheading: "Build trail skills and explore the valley with a local guide.",
+            cta_label: "Explore programs", cta_url: "/services",
+            secondary_cta_label: "Plan a trip", secondary_cta_url: "/contact" },
+          { type: "service_cards", heading: "Featured programs", items: programs }
+        ] ],
+        [ "services", "Programs", "services", [ { type: "service_cards", heading: "Choose your outing", items: programs } ] ],
+        [ "about", "Team", "about", [ { type: "team_roster", heading: "Your guides", items: [
+          { name: "River", role: "Lead guide", bio: "Leads small groups along the ridge and teaches navigation." },
+          { name: "Sky", role: "Field instructor", bio: "Teaches first-time hikers how to plan a day outdoors." }
+        ] } ] ],
+        [ "contact", "Contact", "contact", [
+          { type: "contact_details", heading: "Call a guide", phones: [ { label: "Bookings", number: "+1 202 555 0142", whatsapp: true } ] },
+          { type: "form_embed", form_kind: "contact", heading: "Plan a trip", topics: [ "Training", "Guided tours" ] }
+        ] ]
+      ].map.with_index do |(key, title, slug, sections), position|
+        { page_key: key, title: title, slug: slug, position: position, visible: true, sections: sections.map(&:deep_stringify_keys) }
+      end
+    end
+
+    def default_pages_for(template_key, layout_style: nil)
+      return training_pages if template_key == "employer_business" && layout_style == "training_and_tours"
+
       is_tax = template_key == "accounting_tax_firm"
       [
         {

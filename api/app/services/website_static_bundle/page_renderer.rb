@@ -35,6 +35,7 @@ class WebsiteStaticBundle
     attr_reader :colors
 
     def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:, format: FORMAT, media: nil)
+      @modern = format >= 5
       @directory = format >= 4
       @media_enabled = format >= 3
       @media = Array(media).index_by { |asset| asset["id"] }
@@ -50,8 +51,13 @@ class WebsiteStaticBundle
       @form_endpoint = form_endpoint
       @year = generated_at.to_s[0, 4].presence
       @site_name = text(@branding["display_name"]).presence || site.fetch("site_host_label")
-      @colors = self.class.site_colors(@branding["primary_color"], @branding["accent_color"], TEMPLATE_DEFAULTS.fetch(@template))
+      fallback = tours? ? { primary: "#0f2942", accent: "#c2410c" } : TEMPLATE_DEFAULTS.fetch(@template)
+      @colors = self.class.site_colors(@branding["primary_color"], @branding["accent_color"], fallback)
       @form_counter = 0
+    end
+
+    def tours?
+      @modern && @template == "employer_business" && @branding["layout_style"] == "training_and_tours"
     end
 
     def business_inquiry?
@@ -159,11 +165,56 @@ class WebsiteStaticBundle
       title == @site_name ? @site_name : "#{title} | #{@site_name}"
     end
 
+    def analytics_tags
+      provider, id = @seo.values_at("analytics_provider", "analytics_id")
+      return unless TenantSite.analytics_valid?(provider, id)
+
+      case provider
+      when "plausible"
+        %(<script defer data-domain="#{id}" src="https://plausible.io/js/script.js"></script>)
+      when "cloudflare_web_analytics"
+        %(<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"#{id}"}'></script>)
+      when "ga4"
+        %(<script async src="https://www.googletagmanager.com/gtag/js?id=#{id}"></script>\n<script defer src="/assets/analytics.js" data-ga-id="#{id}"></script>)
+      end
+    end
+
+    def sharing_tags(title, description, image)
+      icon = @media.dig(@seo["favicon_media_asset_id"], "bundle_path")
+      icon ||= @seo["favicon_url"] if TenantSite.favicon_url?(@seo["favicon_url"])
+      card = @seo["twitter_card"].presence_in(TenantSite::CARDS) || (image ? "summary_large_image" : "summary")
+      [
+        icon && %(<link rel="icon" href="#{h(icon)}">),
+        %(<meta property="og:site_name" content="#{h(@site_name)}">),
+        %(<meta name="twitter:card" content="#{card}">),
+        %(<meta name="twitter:title" content="#{h(title)}">),
+        description && %(<meta name="twitter:description" content="#{h(description)}">),
+        image && %(<meta name="twitter:image" content="#{h(image)}">),
+        %(<script type="application/ld+json">#{structured_data(description, image)}</script>),
+        analytics_tags
+      ].compact
+    end
+
+    def structured_data(description, image)
+      type = @seo["schema_type"].presence_in(TenantSite::SCHEMA_TYPES) || (business_inquiry? ? "AccountingService" : "LocalBusiness")
+      logo = @media.dig(@branding["logo_media_asset_id"], "bundle_path")
+      logo_url = logo ? "#{@canonical_origin}#{logo}" : @branding["logo_url"]
+      profiles = Array(@branding["social_links"]).filter_map { |link| link["url"] if WebsitePageSchema.social_link?(link) }
+      data = {
+        "@context" => "https://schema.org", "@type" => type, name: @site_name, url: "#{@canonical_origin}/",
+        description: description, image: image, logo: (logo_url if WebsitePageSchema.valid_https_url?(logo_url)),
+        telephone: @branding["contact_phone"], email: @branding["contact_email"], address: @branding["address"],
+        openingHours: @branding["business_hours"], sameAs: profiles
+      }
+      ERB::Util.json_escape(JSON.generate(data.compact_blank))
+    end
+
     def document(title:, description:, path:, current_path:, main:, robots: nil)
       robots ||= "noindex, nofollow" if @seo["robots_index"] == false
       og_image = WebsitePageSchema.valid_https_url?(@seo["og_image_url"]) ? @seo["og_image_url"] : nil
       path_for_share = @media.dig(@seo["og_image_media_asset_id"], "bundle_path")
       og_image = "#{@canonical_origin}#{path_for_share}" if path_for_share
+      description = description.presence || @branding["tagline"].presence || @site_name if @modern && path
       head = [
         %(<meta charset="utf-8">),
         %(<meta name="viewport" content="width=device-width, initial-scale=1">),
@@ -180,6 +231,7 @@ class WebsiteStaticBundle
         %(<link rel="stylesheet" href="/assets/site.css">),
         %(<script src="/assets/site.js" defer></script>)
       ].compact
+      head.concat(sharing_tags(title, description, og_image)) if @modern
       <<~HTML
         <!doctype html>
         <html lang="en" class="no-js">
@@ -208,6 +260,7 @@ class WebsiteStaticBundle
         site: @site.slice("site_host_label", "template_key", "branding", "seo_metadata"),
         pages: @pages.map { |page| page.slice(*fields).merge("visible" => true) }
       }
+      data[:canonical_origin] = @canonical_origin if @modern
       if @media_enabled
         data[:media] = @media.values.map do |item|
           { id: item["id"], kind: item["kind"], alt_text: item["alt_text"], src: item["bundle_path"] }
@@ -353,7 +406,11 @@ class WebsiteStaticBundle
       members = section.fetch("items").map do |item|
         group = %(<small>#{h(item["group"])}</small>) if item["group"].present?
         details = %w[role credentials bio].filter_map { |key| %(<p>#{h(item[key])}</p>) if item[key].present? }.join
-        %(<article class="#{'featured' if item['featured']}">#{visual(item, lazy: true)}<div>#{group}<h3>#{h(item["name"])}</h3>#{details}</div></article>)
+        portrait = visual(item, lazy: true)
+        if tours? && portrait.empty?
+          portrait = %(<span class="monogram" aria-hidden="true">#{h(text(item["name"]).first)}</span>)
+        end
+        %(<article class="#{'featured' if item['featured']}">#{portrait}<div>#{group}<h3>#{h(item["name"])}</h3>#{details}</div></article>)
       end
       %(<section class="section"><div class="wrap">#{section_heading(section)}<div class="team">#{members.join}</div></div></section>)
     end
