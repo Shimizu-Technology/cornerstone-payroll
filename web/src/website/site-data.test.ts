@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEMO_SITES } from './demo-sites';
-import { contrastRatio, findPage, readEmbeddedSiteData, safeEmailHref, safeHttpsUrl, safeLink, safePhoneHref, siteColors } from './site-data';
+import { contrastRatio, findPage, navigationPages, readEmbeddedSiteData, safeEmailHref, safeHttpsUrl, safeLink, safePhoneHref, siteColors } from './site-data';
 
 describe('public Website site data', () => {
+  it('keeps unlisted custom pages reachable and hidden ones unpublished', () => {
+    const site = DEMO_SITES.employer_business;
+    const page = { ...site.pages[0], page_key: 'custom-1', slug: 'join-us', show_in_nav: false };
+    const data = { ...site, pages: [...site.pages, page] };
+    expect(findPage(data, '/join-us/')).toBe(page);
+    expect(navigationPages(data)).not.toContain(page);
+    page.visible = false;
+    expect(findPage(data, '/join-us/')).toBeUndefined();
+  });
+
   afterEach(() => document.getElementById('tenant-site-data')?.remove());
 
   const embed = (text: string, type = 'application/json'): void => {

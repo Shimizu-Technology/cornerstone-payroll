@@ -95,6 +95,33 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
   describe "Organization Website Admin API" do
     let(:base_path) { "/api/v1/admin/organizations/#{org_a.id}/website" }
 
+    it "adds, renames, reorders and deletes only custom pages, counting hidden pages too" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "harbor-finch" } }
+      expect(response).to have_http_status(:created)
+      7.times do |i|
+        put "#{base_path}/pages/custom-#{i}", headers: headers, as: :json, params: {
+          page: { title: "Course #{i}", slug: "course-#{i}", visible: false, position: i + 5 }
+        }
+        expect(response).to have_http_status(:created), response.body
+      end
+      put "#{base_path}/pages/extra", headers: headers, as: :json, params: { page: { title: "Extra", slug: "extra" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{base_path}/pages/custom-0", headers: headers, as: :json, params: {
+        page: { title: "Jobs", slug: "jobs", position: 1, show_in_nav: false, visible: true }
+      }
+      expect(response.parsed_body.fetch("page")).to include("slug" => "jobs", "position" => 1, "show_in_nav" => false)
+      patch "#{base_path}/pages/home", headers: headers, as: :json, params: { delete_page: true }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{base_path}/pages/custom-0", headers: headers, as: :json, params: { delete_page: true }
+      expect(response).to have_http_status(:no_content)
+      get base_path, headers: headers
+      expect(response.parsed_body["pages"].size).to eq(11)
+      TenantScope.with_website_org(org_a.id) do
+        expect(WebsiteAuditLog.where(action: "tenant_site_page#delete")).to exist
+      end
+    end
+
     it "returns the configured platform domain so the site address can be previewed before the site exists" do
       headers = sign_in(org_admin_a)
       previous = ENV.fetch("TENANT_SITES_BASE_DOMAIN", nil)
@@ -249,6 +276,18 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
       expect(response).to have_http_status(:created), response.body
       expect(response.parsed_body.dig("site", "company_id")).to eq(company_a1.id)
 
+      path = "#{company_a1_path}/pages/openings"
+      put path, headers: headers, as: :json, params: { page: { title: "Jobs", slug: "api" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      put path, headers: headers, as: :json, params: { page: { title: "Jobs", slug: "join-us" } }
+      expect(response).to have_http_status(:created)
+      patch path, headers: headers, as: :json, params: {
+        page: { sections: [ { type: "jobs_list", items: [ { title: "Trainer", summary: "<script>bad()</script>" } ] } ] }
+      }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{company_a2_path}/pages/openings", headers: headers, as: :json, params: { delete_page: true }
+      expect(response).to have_http_status(:forbidden)
+
       post "#{company_a1_path}/domains", headers: headers, as: :json, params: { hostname: "client-one-biz.example.test" }
       expect(response).to have_http_status(:created)
 
@@ -267,6 +306,9 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
       viewer_headers = sign_in(client_viewer_a1)
       get company_a1_path, headers: viewer_headers
       expect(response).to have_http_status(:ok)
+      patch path, headers: viewer_headers, as: :json, params: { delete_page: true }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("client_view_only")
       patch company_a1_path, headers: viewer_headers, as: :json, params: { site: { branding: { display_name: "Blocked" } } }
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body.fetch("code")).to eq("client_view_only")

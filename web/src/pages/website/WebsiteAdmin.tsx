@@ -183,7 +183,7 @@ function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: Website
     ? { kind: 'ready', overview: { ...current.overview, site: next, pages: pages ?? current.overview.pages } }
     : current);
   const setPage = (page: WebsiteAdminPage) => setState((current) => current.kind === 'ready'
-    ? { kind: 'ready', overview: { ...current.overview, pages: current.overview.pages.map((item) => (item.page_key === page.page_key ? page : item)) } }
+    ? { kind: 'ready', overview: { ...current.overview, pages: [...current.overview.pages.filter((item) => item.page_key !== page.page_key), page] } }
     : current);
   const panelBoundary = (child: ReactElement) => (
     <TaxPanelErrorBoundary resetKey={`${tab}-${attempt}`} title="This part of the website settings ran into a problem. Nothing was lost.">{child}</TaxPanelErrorBoundary>
@@ -267,6 +267,9 @@ function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: Website
             readOnly={readOnly}
             onSiteSaved={(next) => setSite(next)}
             onPageSaved={setPage}
+            onPageDeleted={(key) => setState((current) => current.kind === 'ready'
+              ? { ...current, overview: { ...current.overview, pages: current.overview.pages.filter((item) => item.page_key !== key) } }
+              : current)}
           />
         )
         : <Alert tone="info">Create the website in <Link to={hrefFor('address')} className="font-semibold underline underline-offset-4">Address & publishing</Link> first.</Alert>)}

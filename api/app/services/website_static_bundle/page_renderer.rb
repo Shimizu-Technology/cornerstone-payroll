@@ -37,7 +37,7 @@ class WebsiteStaticBundle
 
     def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:)
       @site = site
-      @pages = pages.sort_by { |page| [ page["position"].to_i, page["page_key"].to_s ] }
+      @pages = pages.each_with_index.sort_by { |page, index| [ page["position"].to_i, index ] }.map(&:first)
       @branding = site.fetch("branding", {}).to_h
       @seo = site.fetch("seo_metadata", {}).to_h
       @template = site.fetch("template_key")
@@ -197,7 +197,7 @@ class WebsiteStaticBundle
     def embedded_site_data
       data = {
         site: @site.slice("site_host_label", "template_key", "branding", "seo_metadata"),
-        pages: @pages.map { |page| page.slice("page_key", "title", "slug", "seo_title", "seo_description", "sections", "position").merge("visible" => true) }
+        pages: @pages.map { |page| page.slice("page_key", "title", "slug", "seo_title", "seo_description", "sections", "position", "show_in_nav").merge("visible" => true) }
       }
       ERB::Util.json_escape(JSON.generate(data))
     end
@@ -205,11 +205,7 @@ class WebsiteStaticBundle
     def header_html(current_path)
       logo_url = WebsitePageSchema.valid_https_url?(@branding["logo_url"]) ? @branding["logo_url"] : nil
       brand = logo_url ? %(<img src="#{h(logo_url)}" alt="" class="logo" width="40" height="40">) : ""
-      links = @pages.map do |page|
-        path = page_path(page)
-        current = path == current_path ? %( aria-current="page") : ""
-        %(<li><a href="#{h(path)}"#{current}>#{h(page['title'])}</a></li>)
-      end
+      links = navigation_links(current_path)
       tagline = text(@branding["tagline"]).presence
       <<~HTML.chomp
         <header class="site-header">
@@ -222,12 +218,23 @@ class WebsiteStaticBundle
       HTML
     end
 
+    def navigation_links(current_path)
+      @pages.filter_map do |page|
+        next if page["show_in_nav"] == false
+
+        path = page_path(page)
+        current = path == current_path ? %( aria-current="page") : ""
+        %(<li><a href="#{h(path)}"#{current}>#{h(page['title'])}</a></li>)
+      end
+    end
+
     def footer_html
       facts = contact_facts(@branding)
       year = @year ? "&copy; #{h(@year)} " : ""
       <<~HTML.chomp
         <footer class="site-footer">
         <div class="wrap">
+        #{%(<nav aria-label="Footer"><ul>#{navigation_links(nil).join}</ul></nav>) if @pages.any? { |page| page["show_in_nav"] != false && WebsitePageSchema.custom_key?(page["page_key"]) }}
         <p class="footer-name">#{h(@site_name)}</p>
         #{facts.empty? ? '' : %(<ul class="facts">#{facts.join}</ul>)}
         <p class="small">#{year}#{h(@site_name)}</p>
@@ -259,7 +266,7 @@ class WebsiteStaticBundle
       case section["type"]
       when "hero" then hero(section, primary_heading)
       when "rich_text" then rich_text(section)
-      when "feature_list", "service_cards", "resource_links" then card_list(section)
+      when "feature_list", "service_cards", "jobs_list", "resource_links" then card_list(section)
       when "faq_list" then faq_list(section)
       when "contact_details" then contact_details(section)
       when "cta_banner" then cta_banner(section)
@@ -308,15 +315,24 @@ class WebsiteStaticBundle
       items = Array(section["items"]).select { |item| item.is_a?(Hash) }
       cards = items.map do |item|
         card = +%(<li class="card">)
-        card << %(<span class="badge">#{h(item['badge'])}</span>) if text(item["badge"]).present?
+        job = section["type"] == "jobs_list"
+        badge = job ? %w[department location employment_type].filter_map { |key| text(item[key]).presence }.join(" · ") : item["badge"]
+        card << %(<span class="badge">#{h(badge)}</span>) if text(badge).present?
         title = text(item["title"])
         resource = section["type"] == "resource_links" ? link_html(item["url"], title, "card-title-link") : nil
         card << (resource ? %(<h3>#{resource}</h3>) : %(<h3>#{h(title)}</h3>))
-        card << "<p>#{h(item['description'])}</p>" if text(item["description"]).present?
+        details = %w[price duration].filter_map { |key| text(item[key]).presence }.join(" · ")
+        card << "<p><strong>#{h(details)}</strong></p>" if details.present?
+        description = text(item[job ? "summary" : "description"])
+        card << "<p>#{h(description)}</p>" if description.present?
         if (label = text(item["label"])).present? && section["type"] == "resource_links"
           card << %(<p class="small">#{h(label)}</p>)
         end
-        cta = link_html(item["cta_url"], item["cta_label"], "text-link")
+        cta = if job
+          link_html(item["apply_url"], text(item["apply_label"]).presence || "Apply", "text-link")
+        else
+          link_html(item["cta_url"], item["cta_label"], "text-link")
+        end
         card << "<p>#{cta}</p>" if cta
         card << "</li>"
       end
@@ -370,7 +386,7 @@ class WebsiteStaticBundle
         #{heading_html}#{intro}
         <div class="form-nojs">#{fallback_html('To send us a message, call or email the office:')}</div>
         <form class="site-form" data-form-kind="#{h(kind)}"#{labelled_by} novalidate>
-        <p class="notice" id="#{id.call('reminder')}" role="note"><strong>#{h(SENSITIVE_REMINDER)}</strong> We'll ask for those securely if we need them.</p>
+        #{%(<p class="notice" id="#{id.call('reminder')}" role="note"><strong>#{h(SENSITIVE_REMINDER)}</strong> We'll ask for those securely if we need them.</p>) if business_inquiry?}
         <div class="form-error" data-state="unavailable" tabindex="-1" role="alert" hidden>
         <p><strong>We couldn't send your message right now.</strong></p>
         #{fallback_html('Your answers are still here, so you can try again in a few minutes, or reach us directly:')}
@@ -383,7 +399,7 @@ class WebsiteStaticBundle
         </form>
         <div class="form-success" data-state="received" tabindex="-1" role="status" hidden>
         <p><strong>Thanks! Your message was sent.</strong> We'll be in touch soon.</p>
-        <p class="small" data-sensitive-note hidden>For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message.</p>
+        <p class="small" data-sensitive-note hidden>#{business_inquiry? ? "For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message." : "We removed sensitive numbers before saving your message."}</p>
         </div>
         </div></section>
       HTML
@@ -436,7 +452,7 @@ class WebsiteStaticBundle
       req = required.include?("message")
       parts << <<~HTML.chomp
         <div class="field wide"><label for="#{id.call('message')}">#{h(message_label)}#{req ? '' : ' <span class="optional">(optional)</span>'}</label>
-        <textarea id="#{id.call('message')}" name="message" rows="5" maxlength="5000"#{req ? ' required aria-required="true"' : ''} aria-describedby="#{id.call('reminder')} #{id.call('message')}-error"></textarea>
+        <textarea id="#{id.call('message')}" name="message" rows="5" maxlength="5000"#{req ? ' required aria-required="true"' : ''} aria-describedby="#{business_inquiry? ? "#{id.call('reminder')} " : ''}#{id.call('message')}-error"></textarea>
         <p class="field-error" id="#{id.call('message')}-error" data-error-for="message"></p></div>
       HTML
       if kind == "business_tax_inquiry"

@@ -95,6 +95,9 @@ function ItemGrid({ section, ctx }: { section: Extract<WebsiteSection, { type: '
                 {!cards && <CheckCircle2 aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" style={{ color: ctx.colors.accent }} />}
                 <span className="min-w-0">{item.title}</span>
               </h3>
+              {cards && (item.price || item.duration) && (
+                <p className="mt-2 font-semibold" style={{ color: ctx.colors.ink }}>{[item.price, item.duration].filter(Boolean).join(' · ')}</p>
+              )}
               {item.description && <p className="mt-2 text-slate-700">{item.description}</p>}
               {cards && item.cta_label && (
                 <SiteLink url={item.cta_url} ctx={ctx} className="mt-auto inline-flex min-h-11 items-center gap-1 pt-4 font-semibold underline-offset-4 hover:underline" style={{ color: ctx.colors.ink }}>
@@ -246,6 +249,18 @@ export function Section({ section, ctx }: { section: WebsiteSection; ctx: Sectio
           </div>
         </section>
       );
+    case 'jobs_list':
+      return <ItemGrid ctx={ctx} section={{
+        ...section,
+        type: 'service_cards',
+        items: section.items.map((job) => ({
+          title: job.title,
+          description: job.summary,
+          badge: [job.department, job.location, job.employment_type].filter(Boolean).join(' · '),
+          cta_url: job.apply_url,
+          cta_label: job.apply_url ? job.apply_label || 'Apply' : undefined,
+        })),
+      }} />;
     case 'feature_list':
     case 'service_cards': return <ItemGrid section={section} ctx={ctx} />;
     case 'resource_links': return <ResourceLinks section={section} ctx={ctx} />;

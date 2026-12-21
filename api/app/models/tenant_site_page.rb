@@ -2,6 +2,7 @@
 
 class TenantSitePage < ApplicationRecord
   PAGE_KEYS = WebsitePageSchema::PAGE_KEYS
+  MAX_PAGES_PER_SITE = WebsitePageSchema::MAX_PAGES_PER_SITE
   SLUG_PATTERN = /\A(?:\/|[a-z0-9]+(?:-[a-z0-9]+)*)\z/
 
   belongs_to :tenant_site
@@ -11,7 +12,9 @@ class TenantSitePage < ApplicationRecord
   before_validation :sync_scope_from_site, on: :create
   before_validation :normalize_fields
 
-  validates :page_key, inclusion: { in: PAGE_KEYS }, uniqueness: { scope: :tenant_site_id }
+  validate :valid_route
+  validate :allocate_page_slot, on: :create
+  validates :page_key, uniqueness: { scope: :tenant_site_id }
   validates :title, presence: true, length: { maximum: 200 }
   validates :slug, presence: true, length: { maximum: 100 }, format: { with: SLUG_PATTERN },
     uniqueness: { scope: :tenant_site_id }
@@ -26,6 +29,25 @@ class TenantSitePage < ApplicationRecord
 
   private
 
+  def valid_route
+    return if PAGE_KEYS.include?(page_key)
+
+    errors.add(:page_key, "is invalid or reserved") unless WebsitePageSchema.custom_key?(page_key)
+    errors.add(:slug, "is invalid or reserved") unless WebsitePageSchema.custom_slug?(slug)
+  end
+
+  def allocate_page_slot
+    return unless tenant_site_id
+
+    used = TenantSitePage.where(tenant_site_id: tenant_site_id).pluck(:page_key, :page_slot).map do |key, slot|
+      slot || PAGE_KEYS.index(key) + 1
+    end
+    available = (1..MAX_PAGES_PER_SITE).to_a - used
+    preferred = PAGE_KEYS.index(page_key)&.succ
+    self.page_slot = available.include?(preferred) ? nil : available.last
+    errors.add(:base, "A site can have at most #{MAX_PAGES_PER_SITE} pages") if available.empty?
+  end
+
   def sync_scope_from_site
     return unless tenant_site
 
@@ -35,7 +57,7 @@ class TenantSitePage < ApplicationRecord
 
   def normalize_fields
     self.title = title.strip if title.is_a?(String)
-    self.slug = slug.strip.downcase if slug.is_a?(String)
+    self.slug = slug.strip.downcase if PAGE_KEYS.include?(page_key) && slug.is_a?(String)
     self.seo_title = seo_title.strip.presence if seo_title.is_a?(String)
     self.seo_description = seo_description.strip.presence if seo_description.is_a?(String)
     self.sections = [] if sections.nil?

@@ -46,9 +46,27 @@ export const SECTION_SPECS: Record<SectionType, { label: string; fields: FieldSp
       fields: [
         { key: 'title', label: 'Title', kind: 'text', required: true },
         { key: 'description', label: 'Description', kind: 'long' },
+        { key: 'price', label: 'Price', kind: 'text', max: 60 },
+        { key: 'duration', label: 'Duration', kind: 'text', max: 60 },
         { key: 'badge', label: 'Small label', kind: 'text' },
         { key: 'cta_label', label: 'Button text', kind: 'text' },
         { key: 'cta_url', label: 'Button link', kind: 'link' },
+      ],
+    },
+  },
+  jobs_list: {
+    label: 'Job openings',
+    fields: [{ key: 'heading', label: 'Heading', kind: 'text' }, { key: 'intro', label: 'Introduction', kind: 'long' }],
+    items: {
+      label: 'Job',
+      fields: [
+        { key: 'title', label: 'Job title', kind: 'text', required: true },
+        { key: 'department', label: 'Department', kind: 'text' },
+        { key: 'location', label: 'Location', kind: 'text' },
+        { key: 'employment_type', label: 'Employment type', kind: 'text' },
+        { key: 'summary', label: 'Summary', kind: 'long', required: true },
+        { key: 'apply_label', label: 'Apply button text', kind: 'text' },
+        { key: 'apply_url', label: 'Application link', kind: 'link' },
       ],
     },
   },

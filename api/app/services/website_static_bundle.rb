@@ -66,6 +66,17 @@ class WebsiteStaticBundle
 
     # /portal belongs to the portal redirect, so a page there is left out.
     @pages = Array(@snapshot.fetch("pages")).reject { |page| @portal_url && page["slug"].to_s.casecmp?("portal") }
+    raise Invalid, "Too many pages" if @pages.size > WebsitePageSchema::MAX_PAGES_PER_SITE
+    @pages.each do |page|
+      next if WebsitePageSchema::PAGE_KEYS.include?(page["page_key"])
+
+      unless WebsitePageSchema.custom_key?(page["page_key"]) && WebsitePageSchema.custom_slug?(page["slug"])
+        raise Invalid, "Invalid custom page address"
+      end
+
+      errors = WebsitePageSchema.validate_sections(page["sections"], template_key: @site["template_key"], page_key: page["page_key"])
+      raise Invalid, "Invalid custom page content" if errors.any?
+    end
     raise Invalid, "The release has no pages to publish" if @pages.empty?
   end
 

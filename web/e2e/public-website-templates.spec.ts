@@ -101,7 +101,7 @@ for (const width of [390, 1280]) {
         await route.fulfill({ status: 201, json: { status: 'received', reference: 'ref-2', sensitive_data_removed: false } });
       });
       await page.goto('/website-preview/employer_business/services');
-      await expect(page.getByText(SENSITIVE_REMINDER)).toBeVisible();
+      await expect(page.getByText(SENSITIVE_REMINDER)).toHaveCount(0);
 
       await page.getByRole('textbox', { name: /Your name/ }).fill('Lee Synthetic');
       await page.getByRole('textbox', { name: /^Email/ }).fill('lee@example.test');

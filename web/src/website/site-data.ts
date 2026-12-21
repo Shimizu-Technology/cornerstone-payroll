@@ -32,6 +32,10 @@ export function readEmbeddedSiteData(doc: Document = document): WebsiteSiteData 
   }
 }
 
+export function navigationPages(data: WebsiteSiteData): WebsitePage[] {
+  return visiblePages(data).filter((page) => page.show_in_nav !== false);
+}
+
 export function visiblePages(data: WebsiteSiteData): WebsitePage[] {
   return data.pages.filter((page) => page.visible).sort((a, b) => a.position - b.position);
 }

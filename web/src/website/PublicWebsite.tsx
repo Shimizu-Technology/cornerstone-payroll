@@ -1,10 +1,11 @@
 import { useEffect, useId, useState, type ReactElement } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { Menu, X } from 'lucide-react';
+import { CORE_PAGE_KEYS } from './types';
 import { FallbackContact } from './InquiryForm';
 import { PersonalTaxIntake } from './PersonalTaxIntake';
 import { FormSection, Section, type SectionContext } from './sections';
-import { BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, visiblePages } from './site-data';
+import { BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, navigationPages } from './site-data';
 import type { WebsiteSiteData, WebsiteTemplateKey } from './types';
 
 const TEMPLATE_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
@@ -85,7 +86,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   const sentenceName = officeName ?? siteName;
   const hasFooterContact = Boolean(branding.contact_phone || branding.contact_email || branding.address || branding.business_hours);
   const ctx: SectionContext = { basePath, branding, siteName: sentenceName, colors, template: site.template_key, pagePath: `/${normalizedSubPath}` };
-  const pages = visiblePages(data);
+  const pages = navigationPages(data);
   const homePath = basePath || '/';
 
   let content: ReactElement;
@@ -162,6 +163,11 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
             </div>
           )}
         </div>
+        {pages.some((item) => !CORE_PAGE_KEYS.includes(item.page_key)) && (
+          <nav aria-label="Footer" className="mx-auto mt-4 flex max-w-6xl flex-wrap gap-x-5">
+            {pages.map((item) => <Link key={item.page_key} className="inline-flex min-h-11 items-center font-semibold underline" to={pagePath(basePath, item)}>{item.title}</Link>)}
+          </nav>
+        )}
         <p className="mx-auto mt-8 max-w-6xl text-sm text-slate-600">© {new Date().getFullYear()} {siteName}</p>
       </footer>}
     </div>

@@ -5,13 +5,14 @@ import { Segmented, TaxDialog } from '@/components/tax/TaxFormParts';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
 import { cleanSections, httpsUrlProblem, sectionProblems } from '@/lib/website-sections';
 import {
-  compact, editorStateFrom, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_COLOR_DEFAULTS, TEMPLATE_LABELS,
+  compact, editorStateFrom, MAX_PAGES_PER_SITE, slugProblem, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_COLOR_DEFAULTS, TEMPLATE_LABELS,
   usableDraft, websiteDraftKey, websiteDraftStamp, websiteErrorMessage, type WebsiteDraft, type WebsiteEditorPage, type WebsiteEditorState,
 } from '@/lib/website-admin';
 import { websiteAdminApi, type WebsiteAdminPage, type WebsiteAdminSite, type WebsiteScope } from '@/services/website-admin';
@@ -20,8 +21,8 @@ import type { WebsiteBranding, WebsitePageKey, WebsiteSeoMetadata, WebsiteTempla
 import { SectionListEditor } from './SectionEditor';
 import { WebsitePreview, type PreviewWidth } from './WebsitePreview';
 
-function pageKeyFrom(value: string | null): WebsitePageKey {
-  return PAGE_KEYS.includes(value as WebsitePageKey) ? value as WebsitePageKey : 'home';
+function pageLabel(item: WebsiteEditorPage): string {
+  return PAGE_KEYS.includes(item.page_key) ? PAGE_LABELS[item.page_key] : item.title || 'New page';
 }
 
 interface WebsiteEditorProps {
@@ -31,6 +32,7 @@ interface WebsiteEditorProps {
   pages: WebsiteAdminPage[];
   readOnly: boolean;
   onSiteSaved: (site: WebsiteAdminSite) => void;
+  onPageDeleted: (key: string) => void;
   onPageSaved: (page: WebsiteAdminPage) => void;
 }
 
@@ -39,10 +41,10 @@ interface WebsiteEditorProps {
  * real template previewed beside them. Unsaved changes are kept for this
  * browser tab, so Back or a reload never loses them.
  */
-export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSaved, onPageSaved }: WebsiteEditorProps): ReactElement {
+export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSaved, onPageSaved, onPageDeleted }: WebsiteEditorProps): ReactElement {
   const ids = useId();
   const [params, setParams] = useSearchParams();
-  const pageKey = pageKeyFrom(params.get('page'));
+  const pageKey = params.get('page') || 'home';
   const previewWidth: PreviewWidth = params.get('view') === 'phone' ? 'phone' : 'desktop';
   const saved = useMemo(() => editorStateFrom(site, pages), [site, pages]);
   const draftKey = websiteDraftKey(scopeKey);
@@ -53,7 +55,8 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   const [restoredNotice, setRestoredNotice] = useState(() => Boolean(restored && !sameJson(restored.state, saved)));
   // Stale when anyone saved the site or any page after this draft began.
   const staleDraft = restoredNotice && restored?.base_stamp !== stamp;
-  const [previewPath, setPreviewPath] = useState('/');
+  const [previewPath, setPreviewPath] = useState(() => pathFor(state.pages, pageKey));
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [failure, setFailure] = useState<string>();
   const [savedMessage, setSavedMessage] = useState<string>();
@@ -79,6 +82,50 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   };
 
   const page = state.pages.find((item) => item.page_key === pageKey) ?? state.pages[0];
+  const options = state.pages.map((item) => ({ value: item.page_key, label: pageLabel(item) }));
+  const selectPage = (key: string) => {
+    setParam('page', key);
+    setPreviewPath(pathFor(state.pages, key));
+  };
+  const custom = page && !PAGE_KEYS.includes(page.page_key);
+  const index = state.pages.indexOf(page);
+  const addPage = () => {
+    const key = `page-${crypto.randomUUID()}`;
+    let number = 1;
+    while (state.pages.some((item) => item.slug === `new-page-${number}`)) number++;
+    const slug = `new-page-${number}`;
+    const next = {
+      page_key: key, title: 'New page', slug, seo_title: '', seo_description: '', sections: [],
+      position: (state.pages.at(-1)?.position ?? -1) + 1, visible: true, show_in_nav: true,
+    };
+    setState({ ...state, pages: [...state.pages, next] });
+    setParam('page', key);
+    setPreviewPath(`/${slug}`);
+  };
+  const move = (delta: number) => {
+    const ordered = [...state.pages];
+    ordered.splice(index, 1);
+    ordered.splice(index + delta, 0, page);
+    setState({ ...state, pages: ordered.map((item, position) => ({ ...item, position })) });
+  };
+  const removePage = () => runSingle(async () => {
+    if (!custom) return;
+    setConfirmDelete(false);
+    try {
+      if (saved.pages.some((item) => item.page_key === page.page_key)) {
+        await websiteAdminApi.deletePage(scope, page.page_key);
+        onPageDeleted(page.page_key);
+      }
+      setState({ ...state, pages: state.pages.filter((item) => item !== page) });
+      setParam('page', null);
+      setPreviewPath('/');
+      setProblems([]);
+      setFailure(undefined);
+      setSavedMessage('Page removed. Publish to update your live site.');
+    } catch (error) {
+      setFailure(websiteErrorMessage(error, 'The page could not be deleted.'));
+    }
+  });
   const updatePage = (patch: Partial<WebsiteEditorPage>) =>
     setState((current) => ({ ...current, pages: current.pages.map((item) => (item.page_key === page?.page_key ? { ...item, ...patch } : item)) }));
   const setBranding = (patch: Partial<WebsiteBranding>) => setState((current) => ({ ...current, branding: { ...current.branding, ...patch } }));
@@ -93,12 +140,17 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   const save = () => runSingle(async () => {
     setFailure(undefined);
     setSavedMessage(undefined);
-    const found = state.pages.flatMap((item) => sectionProblems(item.sections, PAGE_LABELS[item.page_key]));
+    const found = state.pages.flatMap((item) => sectionProblems(item.sections, pageLabel(item)));
     if (primary && !isHexColor(primary)) found.unshift('Brand color: enter a color like #1d3a5f, or leave it empty.');
     if (accent && !isHexColor(accent)) found.unshift('Accent color: enter a color like #a16207, or leave it empty.');
     if (httpsUrlProblem(state.branding.logo_url)) found.unshift(`Logo web address: ${httpsUrlProblem(state.branding.logo_url)}`);
     if (httpsUrlProblem(state.seo_metadata.og_image_url)) found.unshift(`Picture for shared links: ${httpsUrlProblem(state.seo_metadata.og_image_url)}`);
-    state.pages.forEach((item) => { if (!item.title.trim()) found.push(`${PAGE_LABELS[item.page_key]}: enter a page title.`); });
+    state.pages.forEach((item) => { if (!item.title.trim()) found.push(`${pageLabel(item)}: enter a page title.`); });
+    for (const item of state.pages) {
+      if (PAGE_KEYS.includes(item.page_key)) continue;
+      const problem = slugProblem(item.slug, state.pages, item.page_key);
+      if (problem) found.push(`${item.title}: ${problem}`);
+    }
     setProblems(found);
     if (found.length > 0) return;
 
@@ -116,11 +168,12 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             sections: cleanSections(item.sections),
             position: item.position,
             visible: item.visible,
+            show_in_nav: item.show_in_nav ?? true,
           });
           onPageSaved(next);
           setState((current) => ({ ...current, pages: current.pages.map((entry) => (entry.page_key === next.page_key ? editorStateFrom(site, [next]).pages[0] : entry)) }));
         } catch (error) {
-          setFailure(`${PAGE_LABELS[item.page_key]} page: ${websiteErrorMessage(error, 'The page couldn’t be saved.')} Your other changes are still here.`);
+          setFailure(`${pageLabel(item)} page: ${websiteErrorMessage(error, 'The page couldn’t be saved.')} Your other changes are still here.`);
           return false;
         }
       }
@@ -155,6 +208,8 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
 
   const discard = () => {
     setState(saved);
+    setParam('page', null);
+    setPreviewPath('/');
     setProblems([]);
     setFailure(undefined);
     setRestoredNotice(false);
@@ -224,21 +279,37 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             </label>
           </section>
 
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-neutral-700">{state.pages.length} of {MAX_PAGES_PER_SITE} pages{state.pages.length >= MAX_PAGES_PER_SITE && ' · Limit reached'}</p>
+            <Button type="button" variant="outline" disabled={locked || state.pages.length >= MAX_PAGES_PER_SITE} onClick={addPage}>Add page</Button>
+          </div>
           {page && (
-            <section aria-labelledby={`${ids}-pages`} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+            <section key={page.page_key} aria-labelledby={`${ids}-pages`} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
               <h3 id={`${ids}-pages`} className="text-base font-bold text-neutral-950">Pages</h3>
-              <Segmented<WebsitePageKey>
-                label="Page to edit"
-                value={page.page_key}
-                onChange={(key) => { setParam('page', key); setPreviewPath(pathFor(state.pages, key)); }}
-                options={state.pages.map((item) => ({ value: item.page_key, label: PAGE_LABELS[item.page_key] }))}
-              />
+              {state.pages.some((item) => !PAGE_KEYS.includes(item.page_key))
+                ? <Select label="Page to edit" value={page.page_key} onChange={(event) => selectPage(event.target.value)} options={options} />
+                : <Segmented label="Page to edit" value={page.page_key} onChange={selectPage} options={options} />}
               <div className="grid gap-3 sm:grid-cols-2">
                 <Input label="Page name in the menu" value={page.title} maxLength={200} disabled={locked} onChange={(event) => updatePage({ title: event.target.value })} />
-                <Input label="Page address" value={page.slug === '/' ? '/' : `/${page.slug}`} disabled readOnly helperText="Set by the template." />
+                {custom ? <Input label="Page address" value={page.slug} maxLength={60} disabled={locked}
+                  autoCapitalize="none" spellCheck={false}
+                  helperText={slugProblem(page.slug, state.pages, page.page_key) ?? `/${page.slug}/`}
+                  onChange={(event) => { updatePage({ slug: event.target.value }); setPreviewPath(`/${event.target.value}`); }} />
+                  : <Input label="Page address" value={page.slug === '/' ? '/' : `/${page.slug}`} disabled readOnly helperText="Set by the template." />}
                 <Input label="Search title for this page (optional)" value={page.seo_title} maxLength={200} disabled={locked} onChange={(event) => updatePage({ seo_title: event.target.value })} />
                 <Input label="Search description for this page (optional)" value={page.seo_description} maxLength={500} disabled={locked} onChange={(event) => updatePage({ seo_description: event.target.value })} />
               </div>
+              {custom && <>
+                <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
+                  <input type="checkbox" className="h-5 w-5" checked={page.show_in_nav !== false} disabled={locked} onChange={(event) => updatePage({ show_in_nav: event.target.checked })} />
+                  Show in navigation
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" disabled={locked || index === 0} onClick={() => move(-1)}>Move earlier</Button>
+                  <Button type="button" variant="outline" disabled={locked || index === state.pages.length - 1} onClick={() => move(1)}>Move later</Button>
+                  <Button type="button" variant="ghost" disabled={locked} onClick={() => setConfirmDelete(true)}>Delete page</Button>
+                </div>
+              </>}
               {page.page_key !== 'home' && (
                 <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">
                   <input type="checkbox" className="h-5 w-5 rounded border-neutral-300" checked={page.visible} disabled={locked} onChange={(event) => updatePage({ visible: event.target.checked })} />
@@ -286,6 +357,14 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
         </div>
       )}
 
+      <TaxDialog open={confirmDelete} onOpenChange={setConfirmDelete} title="Delete this page?"
+        description="This removes the page from your saved draft immediately. You can’t undo it."
+        footer={<>
+          <Button type="button" variant="ghost" onClick={() => setConfirmDelete(false)}>Keep page</Button>
+          <Button type="button" variant="danger" disabled={locked} onClick={() => { void removePage(); }}>Confirm deletion</Button>
+        </>}>
+        <p className="break-words">{page?.title} will stay on the live site until you publish again.</p>
+      </TaxDialog>
       <TaxDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}

@@ -14,7 +14,7 @@ import { WebsiteAdmin } from './WebsiteAdmin';
 
 const mocks = vi.hoisted(() => ({
   website: {
-    overview: vi.fn(), saveSite: vi.fn(), savePage: vi.fn(), publishing: vi.fn(), releases: vi.fn(), publish: vi.fn(), rollback: vi.fn(),
+    overview: vi.fn(), saveSite: vi.fn(), savePage: vi.fn(), deletePage: vi.fn(), publishing: vi.fn(), releases: vi.fn(), publish: vi.fn(), rollback: vi.fn(),
     domains: vi.fn(), addDomain: vi.fn(), verifyDomain: vi.fn(), removeDomain: vi.fn(),
     submissions: vi.fn(), updateSubmission: vi.fn(), purgeSubmission: vi.fn(),
   },
@@ -299,6 +299,41 @@ describe('WebsiteAdmin address and publishing', () => {
 });
 
 describe('WebsiteAdmin pages, brand and preview', () => {
+  it('adds, checks, moves and removes custom pages without removing template pages', async () => {
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=content');
+    await user.click(await screen.findByRole('button', { name: 'Add page' }));
+    const address = screen.getByLabelText(/Page address/);
+    await user.clear(address);
+    await user.type(address, 'admin');
+    expect(screen.getByText('This address is reserved.')).toBeTruthy();
+    await user.clear(address);
+    await user.type(address, 'courses');
+    await user.click(screen.getByLabelText('Show in navigation'));
+    await user.click(screen.getByRole('button', { name: 'Move earlier' }));
+    expect(screen.getByText('/courses/')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Delete page' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm deletion' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete page' })).toBeNull());
+    expect(mocks.website.deletePage).not.toHaveBeenCalled();
+  });
+
+  it('counts hidden pages at the limit and frees a slot after confirmed deletion', async () => {
+    const user = userEvent.setup();
+    const custom = Array.from({ length: 7 }, (_, index) => ({
+      ...pages()[1], id: 30 + index, page_key: `page-${index}`, title: `Class ${index}`, slug: `class-${index}`, position: 5 + index, visible: false,
+    }));
+    mocks.website.overview.mockResolvedValue(overview({ pages: [...pages(), ...custom] }));
+    renderAt('/settings/website?tab=content&page=page-6');
+    expect(await screen.findByText(/12 of 12 pages/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add page' }).hasAttribute('disabled')).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Delete page' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm deletion' }));
+    expect(await screen.findByText(/11 of 12 pages/)).toBeTruthy();
+    expect(mocks.website.deletePage).toHaveBeenCalledWith(expect.anything(), 'page-6');
+    expect(screen.getByRole('button', { name: 'Add page' }).hasAttribute('disabled')).toBe(false);
+  });
+
   it('previews unsaved edits, keeps them across a reload, and saves only what changed', async () => {
     mocks.website.savePage.mockImplementation(async (_scope, pageKey, input) => ({ page: { ...pages().find((item) => item.page_key === pageKey)!, ...input } }));
     const user = userEvent.setup();

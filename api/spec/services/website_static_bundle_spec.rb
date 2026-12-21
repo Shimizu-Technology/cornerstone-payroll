@@ -51,6 +51,38 @@ RSpec.describe WebsiteStaticBundle do
 
   subject(:bundle) { described_class.build(snapshot) }
 
+  it "publishes custom routes, menu links, service details and jobs without tax prompts" do
+    snapshot["site"]["template_key"] = "employer_business"
+    pages << { "page_key" => "custom-1", "title" => "Opportunities", "slug" => "join-us", "position" => 2,
+      "sections" => [
+        { "type" => "service_cards", "items" => [ { "title" => "Training", "price" => "$195", "duration" => "2 days" } ] },
+        { "type" => "jobs_list", "items" => [ { "title" => "Instructor", "summary" => "Teach classes", "apply_url" => "/contact" } ] },
+        { "type" => "form_embed", "form_kind" => "interest" }
+      ] }
+    pages.last["show_in_nav"] = true
+    pages[1]["show_in_nav"] = false
+    html = bundle.files.fetch("/join-us/index.html")
+    expect(html).to include("$195 · 2 days", "<h3>Instructor</h3>", "Teach classes", ">Apply</a>")
+    expect(html).not_to include("Social Security", "-reminder")
+    expect(bundle.files.fetch("/contact/index.html")).not_to include("Social Security")
+    expect(bundle.files.fetch("/sitemap.xml")).to include("/join-us/")
+    expect(html.scan(%r{<nav.*?</nav>}m)).to all(include('href="/join-us/"'))
+    expect(html.scan(%r{<nav.*?</nav>}m).join).not_to include('href="/contact/"')
+  end
+
+  it "rejects custom route collisions and raw markup even in a damaged snapshot" do
+    custom = { "page_key" => "custom-1", "title" => "Jobs", "slug" => "admin", "sections" => [] }
+    pages << custom
+    expect { described_class.build(snapshot) }.to raise_error(WebsiteStaticBundle::Invalid, /address/)
+    custom["slug"] = "jobs"
+    custom["sections"] = [ { "type" => "rich_text", "body" => "<script>bad()</script>" } ]
+    expect { described_class.build(snapshot) }.to raise_error(WebsiteStaticBundle::Invalid, /content/)
+  end
+
+  it "retains the reminder on accounting sites" do
+    expect(bundle.files.fetch("/contact/index.html")).to include("Social Security")
+  end
+
   it "builds every page, SEO file, asset, and host file" do
     expect(bundle.files.keys).to contain_exactly(
       "/index.html", "/contact/index.html", "/intake/business/index.html", "/404.html", "/portal/index.html",
