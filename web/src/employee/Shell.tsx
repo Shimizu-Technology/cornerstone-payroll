@@ -254,7 +254,7 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
             You're offline
           </div>
         )}
-        {switchFailure && <div className="emp-offline-bar" role="alert">We couldn’t clear this employer’s W-4 draft. Try switching employers again.</div>}
+        {switchFailure && <div className="emp-offline-bar" role="alert">We couldn’t clear this employer’s <span className="emp-nowrap">W-4</span> draft. Try switching employers again.</div>}
       </div>
       <main id="emp-main" className="emp-main">
         <div className="emp-container">{children}</div>

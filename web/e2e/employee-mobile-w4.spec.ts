@@ -241,6 +241,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
 
     if (scenario === 'new hire') await page.reload();
     await checkScreen(page, 'Confirm it’s you');
+    await expect(page.getByText("Confirm it’s you with the code sent to your phone or email (or your passkey) to open the signing page.", { exact: false })).toBeVisible();
     await page.getByRole('button', { name: 'Confirm it’s you' }).click();
     await page.getByTestId('dev-preview-step-up').getByRole('button', { name: 'Confirm' }).click();
 

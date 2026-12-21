@@ -21,6 +21,7 @@ import {
 import { today } from './config';
 import { Amount, HideAmountsToggle } from './HideAmounts';
 import { JobLine } from './job';
+import { DeliveryNotice } from './deliveryNotice';
 import { DeliveryHomeCards } from './paperless';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData, type DataState } from './useEmployeeData';
@@ -317,6 +318,8 @@ export function HomeTab(): ReactElement {
   const stubsOn = session.info.features.stubs;
   return (
     <Page title={name ? `Hi, ${name}` : 'Welcome'}>
+      {/* Go paperless sends the worker to the top of Home: its confirmation shows here, in view. */}
+      <DeliveryNotice />
       <JobLine />
       <FormerNotice />
       <NextPayday />

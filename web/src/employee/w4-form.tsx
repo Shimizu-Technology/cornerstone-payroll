@@ -3,6 +3,7 @@ import { Navigate, useLocation } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
 import { useEmployeeAuth, useReadySession } from './contexts';
 import { DeliveryNotice } from './deliveryNotice';
+import { keepFormNames } from './formNames';
 import { focusHeadingOnNextScreen } from './focus';
 import { longDate } from './format';
 import { Card, EmpButton, EmpButtonLink, Field, FormMessage, Page, SkeletonRows } from './ui';
@@ -88,7 +89,7 @@ function YesNo({ field, label, value, onChange }: {
   field: string; label: string; value: boolean | null | undefined; onChange: (value: boolean) => void;
 }): ReactElement {
   return <fieldset className="space-y-2">
-    <legend className="font-semibold">{label}</legend>
+    <legend className="font-semibold">{keepFormNames(label)}</legend>
     {[true, false].map((answer) => <label key={String(answer)} className="flex min-h-11 items-center gap-3">
       <input type="radio" name={field} required checked={value === answer} onChange={() => onChange(answer)} />
       {answer ? 'Yes' : 'No'}
@@ -138,7 +139,7 @@ function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
       </label>
       <p>{official(copy.jobs.end)}</p>
       {nra && <>
-        <p>Under {official('Notice 1392')}, Step 2 is for your own jobs only, not a spouse’s job. If you use Step 2(b), “Nonresident Alien” goes on only one Form W-4. If you use Step 2(c), which is for two jobs only, it goes only on the form for your highest paying job. Otherwise, it goes on your Form W-4.</p>
+        <p>Under {official('Notice 1392')}, Step 2 is for your own jobs only, not a spouse’s job. If you use Step 2(b), “Nonresident Alien” goes on only one Form <span className="emp-nowrap">W-4</span>. If you use Step 2(c), which is for two jobs only, it goes only on the form for your highest paying job. Otherwise, it goes on your Form <span className="emp-nowrap">W-4</span>.</p>
         <YesNo field="nra_notation" label="Should “Nonresident Alien” appear on this Form W-4?"
           value={typeof entries.nra_notation === 'boolean' ? entries.nra_notation : null}
           onChange={(checked) => setEntry('nra_notation', checked)} />
@@ -284,7 +285,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   </>;
 
   if (!edition) return <Page title="Online W-4 unavailable" before={before}>
-    <p>You can give your employer a paper Form W-4.</p>
+    <p>You can give your employer a paper Form <span className="emp-nowrap">W-4</span>.</p>
   </Page>;
 
   if (!initial.ssn_on_file || errorCode === 'w4_ssn_missing') return <Page title={headings.identity} before={before}>
@@ -294,11 +295,11 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   return (
     <Page title={heading} key={screen} before={before}>
       <div className="space-y-1">
-        <p className="emp-lead">{state.link.companyName} · {edition.year} Form W-4</p>
+        <p className="emp-lead">{state.link.companyName} · {edition.year} Form <span className="emp-nowrap">W-4</span></p>
         {index >= 0 && <p className="text-sm text-neutral-700">Page {index + 1} of {W4_STEPS.length}</p>}
       </div>
       {receipt && <Card><div className="space-y-4">
-        <p>Received {longDate(receipt.received_on)}. Cornerstone is reviewing your W-4.</p>
+        <p>Received {longDate(receipt.received_on)}. Cornerstone is reviewing your <span className="emp-nowrap">W-4</span>.</p>
         {receipt.expected_pay_date && <p>Cornerstone usually applies it to the payroll paid {longDate(receipt.expected_pay_date)}.</p>}
         <p>{receipt.apply_by_pay_date ? `It should apply no later than the payroll paid ${longDate(receipt.apply_by_pay_date)}.` :
           `It should apply no later than the first payroll paid on or after ${longDate(receipt.due_on)}.`}</p>
@@ -310,8 +311,8 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
           {draftChanged && <EmpButton variant="secondary" onClick={reopen}>Reload draft</EmpButton>}
           <fieldset disabled={busy} className="min-w-0 space-y-5">
             {screen === 'identity' && <>
-              <p>You can give your employer a paper Form W-4. <a href={edition.source_url} className="emp-link-inline" target="_blank" rel="noreferrer">View the official IRS form</a>.</p>
-              <p>Guam employers use the federal Form W-4 for Guam income tax withholding.</p>
+              <p>You can give your employer a paper Form <span className="emp-nowrap">W-4</span>. <a href={edition.source_url} className="emp-link-inline" target="_blank" rel="noreferrer">View the official IRS form</a>.</p>
+              <p>Guam employers use the federal Form <span className="emp-nowrap">W-4</span> for Guam income tax withholding.</p>
               <p>Name on record: <strong>{initial.legal_name}</strong></p>
               {!draft && initial.editions.length > 1 && <label className="block font-semibold" htmlFor="w4-year">
                 Form year <select id="w4-year" className="emp-input" value={year} onChange={(event) => setYear(Number(event.target.value))}>
@@ -332,7 +333,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
               {!nra && <label className="flex min-h-11 items-start gap-3">
                 <input className="mt-1.5" type="checkbox" checked={entries.exempt_intent === true}
                   onChange={(event) => setEntry('exempt_intent', event.target.checked)} />
-                I plan to claim exemption from withholding. Form W-4 allows this only if you had no federal income tax liability last year and expect none this year; the “Exempt from withholding” step shows the full conditions.
+                I plan to claim exemption from withholding. Form <span className="emp-nowrap">W-4</span> allows this only if you had no federal income tax liability last year and expect none this year; the “Exempt from withholding” step shows the full conditions.
               </label>}
             </>}
             {referenceStep && <W4AnswerFields screen={referenceStep} year={edition.year} copy={edition.text} entries={entries} setEntry={setEntry} />}
@@ -340,7 +341,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
               <W4Selections entries={preview?.entries ?? entries} ssnLast4={preview?.ssn_last4} />
               <p>Next, we’ll save your selections and ask you to confirm your identity.</p>
             </>}
-            {screen === 'confirm' && <p>Your draft is saved. Confirm with your second sign-in factor to open the signing page.</p>}
+            {screen === 'confirm' && <p>Your draft is saved. Confirm it’s you with the code sent to your phone or email (or your passkey) to open the signing page.</p>}
             {screen === 'sign' && confirmation && <>
               <p>Name on record: <strong>{confirmation.legal_name}</strong></p>
               <W4Selections entries={confirmation.review.entries} ssnLast4={confirmation.review.ssn_last4} />
