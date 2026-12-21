@@ -75,7 +75,10 @@ function neverReceivedDetail(counts: FormsTracker['counts']): string {
   const searchedLine = searched === 1
     ? 'For 1 of them, a search found no paper W-4, and Cornerstone staff decide that withholding case by case.'
     : `For ${searched} of them, a search found no paper W-4, and Cornerstone staff decide their withholding case by case.`;
-  return `These employees have no W-4 on record. ${searchedLine} The others haven't turned one in yet. ${closing}`;
+  const restLine = total - searched === 1
+    ? "The other employee hasn't turned one in yet."
+    : "The others haven't turned one in yet.";
+  return `These employees have no W-4 on record. ${searchedLine} ${restLine} ${closing}`;
 }
 
 function statusVariant(row: FormsTrackerRow): 'success' | 'warning' | 'danger' | 'info' | 'default' {

@@ -103,7 +103,7 @@ describe('FormsTrackerPage', () => {
   it.each([
     [0, /no W-4 on record yet, for example new hires who haven't turned one in\. Send a W-4 invite or record their paper W-4\./, /no paper was found/],
     [2, /no W-4 on record, and no paper was found\. Cornerstone staff decide their withholding case by case\./, /new hires/],
-    [1, /For 1 of them, a search found no paper W-4.*The others haven't turned one in yet\./, /and no paper was found/],
+    [1, /For 1 of them, a search found no paper W-4.*The other employee hasn't turned one in yet\./, /and no paper was found|The others/],
   ])('words the No W-4 ever received card for %i searched of 2', async (searched, shown, hidden) => {
     const base = tracker();
     api.get.mockResolvedValue({ data: { ...base, counts: { ...base.counts, never_received_searched: searched } } });
