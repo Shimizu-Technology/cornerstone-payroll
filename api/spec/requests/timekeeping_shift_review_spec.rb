@@ -1489,6 +1489,79 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response.parsed_body.dig("shift", "policy_summary", "workday_worked_seconds")).to eq(7200)
   end
 
+  it "keeps a minor's 4-hour break flag across review groups without showing the out-of-group span length" do
+    ctx = setup_groups_and_shifts!
+    minor = create(:employee, company: company, department: nil, first_name: "Kai", last_name: "Student",
+      employment_type: "hourly", date_of_birth: Date.new(2010, 3, 1))
+    north_shift = nil
+
+    TenantScope.with_company(company.id) do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      subject = TimekeepingClockSubject.create!(company: company, employee: minor, subject_kind: "employee")
+      site = TimekeepingSite.find(ctx[:site_id])
+      cat = TimekeepingWorkCategory.find(ctx[:category_id])
+      assignment = TimekeepingWorkerAssignment.create!(
+        company: company, clock_subject: subject, employee: minor, review_group_id: ctx[:north_group_id], version: 1,
+        status: "active", assigned_by_user: org_admin, assigned_at: Time.zone.parse("2026-11-28 00:00:00 +10:00").utc
+      )
+      TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: site)
+      TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: cat)
+      worker = create(:user, role: :portal_employee, organization: organization, company: company, name: "Kai Student",
+        email: "maya.cross@demo-clock.example", clerk_id: "user_rev_kai_student")
+      link = EmployeeAccountLink.create!(user: worker, company: company, employee: minor, status: "active")
+
+      make_shift = lambda do |in_str, out_str, group_id, key|
+        s_in = Time.zone.parse(in_str).utc
+        s_out = Time.zone.parse(out_str).utc
+        day = PayrollBusinessClock.date_for(s_in)
+        row = TimekeepingShift.create!(
+          company: company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: s_in, clocked_out_at: s_out, clock_in_work_date: day, clock_out_work_date: day,
+          workweek_started_on: day - day.wday.days, timezone: "Pacific/Guam",
+          worked_seconds: TimekeepingShift.rounded_interval_seconds(s_in, s_out)
+        )
+        punch = TimekeepingPunch.create!(
+          company: company, clock_subject: subject, employee: minor, shift: row, module_switch: activation, actor_user: worker,
+          employee_account_link: link, punch_type: "clock_in", capture_channel: "phone", occurred_at: s_in, work_date: day,
+          workweek_started_on: day - day.wday.days, timezone: "Pacific/Guam", client_action_key: "wb3-minor-#{key}"
+        )
+        TimekeepingWorkChoiceRecord.create!(
+          company: company, clock_subject: subject, employee: minor, shift: row, punch: punch, punch_type: "clock_in",
+          module_switch: activation, worker_assignment: assignment, assignment_version: assignment.version, site: site,
+          work_category: cat, review_group_id: group_id, capture_channel: "phone", actor_user: worker, employee_account_link: link,
+          site_name_snapshot: site.name, work_category_name_snapshot: cat.name, recorded_at: s_in, work_date: day,
+          timezone: "Pacific/Guam", client_action_key: punch.client_action_key
+        )
+        row
+      end
+
+      # 2h30m in South (out of scope for Manager North), a 15-minute gap, then 2h30m in North.
+      make_shift.call("2026-12-04 08:00:00 +10:00", "2026-12-04 10:30:00 +10:00", ctx[:south_group_id], "s1")
+      north_shift = make_shift.call("2026-12-04 10:45:00 +10:00", "2026-12-04 13:15:00 +10:00", ctx[:north_group_id], "n1")
+    end
+
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift.id}", headers: staff_headers(manager_north)
+    expect(response).to have_http_status(:ok), response.body
+    detail = response.parsed_body["shift"]
+    expect(detail["has_exceptions"]).to be(true)
+    expect(detail["policy_summary"]).to include(
+      "minor_rule_applies" => true, "minor_break_required" => true, "minor_break_missing" => true,
+      "minor_longest_continuous_work_seconds" => 9_000,
+      "visibility_scope" => "review_group_scoped", "includes_out_of_scope_shifts" => true
+    )
+    expect(response.body).not_to include("18900")
+
+    # Manager South also reviews North, so it sees both shifts and the full span.
+    post "/api/v1/admin/timekeeping_assignments/review_groups/#{ctx[:north_group_id]}/reviewers",
+      params: { user_id: manager_south.id }.to_json, headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:created), response.body
+    get "/api/v1/admin/timekeeping_reviews/shifts/#{north_shift.id}", headers: staff_headers(manager_south)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("shift", "policy_summary")).to include(
+      "minor_break_missing" => true, "minor_longest_continuous_work_seconds" => 18_900
+    )
+  end
+
   it "enforces effective-interval attestation context, versioned split-shift re-attestation, cross-date unpaid break guards, neighbor-OT concurrency tokens, and fractional duration bounds" do
     # Pin deterministic Guam date (Dec 7, in week starting Sun Dec 6) so shift_a + neighbor
     # reliably contribute to the 2026-12-06 workweek alongside the Dec 12 overnight shift.

@@ -17,7 +17,8 @@ vi.mock('@/services/timekeeping-period-locks', () => ({
 
 const lock = (over: Partial<TimekeepingPeriodLock> = {}): TimekeepingPeriodLock => ({
   id: '15', starts_on: '2026-11-16', ends_on: '2026-11-30', status: 'locked', lock_reason: 'Pay run checked',
-  locked_at: '2026-12-01T10:00:00+10:00', locked_by: 'Demo Admin', unlock_reason: null, unlocked_at: null, unlocked_by: null, ...over,
+  locked_at: '2026-12-01T10:00:00+10:00', locked_by: 'Demo Admin', locked_by_kind: 'cornerstone', unlock_reason: null, unlocked_at: null,
+  unlocked_by: null, unlocked_by_kind: null, ...over,
 });
 const locks = (over: Partial<TimekeepingPeriodLocksWorkspace> = {}): TimekeepingPeriodLocksWorkspace => ({
   timezone: 'Pacific/Guam', can_lock: true, can_unlock: true, can_correct_locked_time: true, locks: [], ...over,
@@ -154,6 +155,22 @@ describe('TimeLockPanel (W-D)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Nov 16 – 30, 2026')).toBeTruthy();
     expect(screen.queryByText('Locked dates couldn’t be loaded.')).toBeNull();
+  });
+
+  it('shows a client manager Cornerstone for the firm and names and reasons for their own team', async () => {
+    vi.mocked(clientTimekeepingPeriodLocksApi.list).mockResolvedValue(locks({ locks: [
+      lock({ locked_by: 'Cornerstone', lock_reason: null }),
+      lock({ id: '16', starts_on: '2026-11-01', ends_on: '2026-11-15', locked_by: 'Tomas Teamlead', locked_by_kind: 'your_team',
+        lock_reason: 'Our timesheets are checked', status: 'unlocked', unlocked_by: 'Cornerstone', unlocked_by_kind: 'cornerstone',
+        unlock_reason: null, unlocked_at: '2026-11-20T09:00:00+10:00' }),
+    ] }));
+    render(<TimeLockPanel audience="client" showLocks onLocksChanged={vi.fn()} />);
+
+    const active = await screen.findByRole('list', { name: 'Locked dates' });
+    expect(within(active).getByText('Locked by Cornerstone').textContent).toBe('Locked by Cornerstone');
+    expect(screen.getByText('Locked by Tomas Teamlead: Our timesheets are checked')).toBeTruthy();
+    expect(screen.getByText('Unlocked by Cornerstone on Nov 20, 2026')).toBeTruthy();
+    expect(screen.queryByText(/null|undefined|someone|·/)).toBeNull();
   });
 
   it('a client manager without permission sees what is locked but no controls', async () => {
