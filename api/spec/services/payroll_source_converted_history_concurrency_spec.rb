@@ -109,7 +109,7 @@ RSpec.describe "Converted history concurrency", :postgres_concurrency, type: :se
       expect(conversion.join(0.2)).to be_nil
     ensure
       release << true
-      [ manager, conversion ].compact.each { |thread| Timeout.timeout(20) { thread.join } }
+      join_or_kill!(manager, conversion)
     end
 
     outcomes = 2.times.map { results.pop }
@@ -147,7 +147,7 @@ RSpec.describe "Converted history concurrency", :postgres_concurrency, type: :se
       expect(manager.join(0.2)).to be_nil
     ensure
       resume << true
-      [ conversion, manager ].compact.each { |thread| Timeout.timeout(20) { thread.join } }
+      join_or_kill!(conversion, manager)
     end
 
     outcomes = 2.times.map { results.pop }
@@ -187,7 +187,7 @@ RSpec.describe "Converted history concurrency", :postgres_concurrency, type: :se
       expect(conversion.join(0.2)).to be_nil
     ensure
       release << true
-      [ writer, conversion ].compact.each { |thread| Timeout.timeout(20) { thread.join } }
+      join_or_kill!(writer, conversion)
     end
 
     outcomes = 2.times.map { results.pop }
@@ -235,12 +235,26 @@ RSpec.describe "Converted history concurrency", :postgres_concurrency, type: :se
       expect(conversion.join(0.2)).to be_nil
     ensure
       resume << true
-      [ preview, conversion ].compact.each { |thread| Timeout.timeout(20) { thread.join } }
+      join_or_kill!(preview, conversion)
     end
 
     outcomes = 2.times.map { results.pop }
     expect(outcomes.map(&:first)).to all(eq(:ok)), outcomes.inspect
     expect(in_company { TimekeepingClockSubject.where(company_id: company.id, employee_id: employee.id).count }).to eq(1)
+  end
+
+  # Joins every thread on its own deadline, so one hung thread can't leave
+  # another running. Any thread still alive is killed before cleanup! runs,
+  # because it could still hold a connection, a lock or a row cleanup deletes.
+  def join_or_kill!(*threads)
+    stalled = threads.compact.reject do |thread|
+      thread.join(20)
+    rescue StandardError
+      # The example reads each thread's outcome from its results queue.
+      !thread.alive?
+    end
+    stalled.each { |thread| thread.kill.join(5) }
+    raise "Concurrency spec thread did not finish within 20 seconds" if stalled.any?
   end
 
   def wait_for_database_lock!(backend_pid)
