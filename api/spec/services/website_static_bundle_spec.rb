@@ -79,6 +79,8 @@ RSpec.describe WebsiteStaticBundle do
   it "publishes format 2 with responsive menus and tax-only reminders, and rejects unknown formats" do
     expect(described_class::FORMAT).to eq(3)
     current = described_class.build(historical.merge("format" => 2))
+    # Captured from the format 2 renderer at 8e8b40004.
+    expect(current.sha256).to eq("78ea695f339ab4a49b3bb1db5cd5660204b27d31e978ecdbc2e9a99e457fa4b7")
     expect(current.files.fetch("/assets/site.css")).to include(".nav-wide ul{flex-wrap:nowrap")
     expect(current.files.fetch("/contact/index.html")).not_to include("Social Security")
     expect { described_class.build(historical.merge("format" => 99)) }.to raise_error(WebsiteStaticBundle::Invalid, /Unsupported/)
