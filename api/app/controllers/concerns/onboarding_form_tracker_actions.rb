@@ -190,6 +190,7 @@ module OnboardingFormTrackerActions
       masked_email: (OnboardingForms::Batch.mask_email(row.employee.email) if row.has_email),
       app_state: row.app_state, no_email: row.no_email_pile, never_received: row.never_received,
       redo_needed: row.redo_needed, send_block: row.send_block, open_request_on: row.open_request&.iso8601,
+      awaiting_worker: row.awaiting_worker, review_id: row.review_id,
       default_selected: row.default_selected, wording: row.wording, search: row.search && search_payload(row.search)
     )
   end
@@ -211,7 +212,8 @@ module OnboardingFormTrackerActions
       no_email: rows.count(&:no_email_pile),
       never_received: w4.count(&:never_received),
       redo_needed: rows.count(&:redo_needed),
-      open_request: rows.count { |row| row.open_request || row.request_line.present? }
+      # Only requests still waiting on the worker: not ones answered, closed, or on file.
+      open_request: rows.count(&:awaiting_worker)
     }
   end
 

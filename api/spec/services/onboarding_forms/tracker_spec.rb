@@ -311,9 +311,11 @@ RSpec.describe OnboardingForms::Tracker do
       expect(row(employee).open_request).to be_present
 
       # Signed in the app, waiting for staff review: still answered, never re-emailed.
-      allow_any_instance_of(described_class).to receive(:pending_w4_review_ids).and_return(Set[employee.id])
+      allow_any_instance_of(described_class).to receive(:pending_w4_reviews).and_return({ employee.id => 4321 })
       expect(row(employee)).to have_attributes(send_block: "Signed, ready to review", default_selected: false,
-        request_line: "Signed, ready to review")
+        request_line: "Signed, ready to review", review_id: 4321, next_action: "Review the signed W-4")
+      # Waiting on staff review, not on the worker.
+      expect(row(employee).awaiting_worker).to be(false)
       travel_to(8.days.from_now) do
         expect(row(employee)).to have_attributes(open_request: nil, default_selected: false)
         plan = OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ])
@@ -329,7 +331,25 @@ RSpec.describe OnboardingForms::Tracker do
 
       elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
         effective_on: Date.new(2026, 12, 20))
-      expect(row(employee)).to have_attributes(request_line: "Paper received", open_request: nil)
+      expect(row(employee)).to have_attributes(request_line: "Paper received", open_request: nil, awaiting_worker: false,
+        status: "paper_on_file")
+    end
+
+    it "counts a request as waiting on the worker only while it is unanswered and the row isn't done" do
+      send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+        wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      expect(row(employee)).to have_attributes(awaiting_worker: true, review_id: nil)
+
+      # Cancelled, revoked or refused sends leave a request line but nothing waits on the worker.
+      sent_at = send.sent_at
+      send.update_columns(status: "cancelled", sent_at: nil)
+      expect(row(employee).request_line).to eq("Request cancelled")
+      expect(row(employee).awaiting_worker).to be(false)
+
+      # A done row is never also an open request, even with a fresh send out.
+      send.update_columns(status: "sent", sent_at: sent_at)
+      allow_any_instance_of(described_class).to receive(:w4_status).and_return([ "signed_in_app", nil ])
+      expect(row(employee)).to have_attributes(status: "signed_in_app", awaiting_worker: false)
     end
 
     it "says a returned W-4 plainly and lets a bulk send ask again" do
@@ -419,6 +439,22 @@ RSpec.describe OnboardingForms::Tracker do
     it "reads the legacy W-9 on file tick as Marked on file, scan missing" do
       contractor.update_columns(w9_on_file: true)
       expect(row(contractor, form: "w9").status).to eq("marked_on_file")
+    end
+
+    it "waits on the contractor only while a W-9 link is out and unanswered" do
+      invite = Struct.new(:created_at, :delivery_status).new(1.day.ago, "sent")
+      allow_any_instance_of(described_class).to receive(:open_w9_invites).and_return({ contractor.id => invite })
+      expect(row(contractor, form: "w9")).to have_attributes(request_line: start_with("W-9 link sent"), awaiting_worker: true,
+        review_id: nil)
+
+      invite.delivery_status = EmployeeW9Invite::FINAL_DELIVERY_STATUSES.first
+      expect(row(contractor, form: "w9")).to have_attributes(request_line: "Bounced", awaiting_worker: false)
+
+      invite.delivery_status = "sent"
+      pending = Struct.new(:id, :pending?).new(9876, true)
+      allow_any_instance_of(described_class).to receive(:pending_w9_review).and_return(pending)
+      expect(row(contractor, form: "w9")).to have_attributes(status: "ready_to_review", request_line: "Signed, ready to review",
+        awaiting_worker: false, review_id: 9876)
     end
 
     it "lists only active W-2 employees for the W-4 and contractors for the W-9" do

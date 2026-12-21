@@ -55,6 +55,33 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
     allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
   end
 
+  describe "open requests" do
+    it "counts only requests still waiting on the worker, never a paper received or a W-4 awaiting review" do
+      waiting, papered, reviewing = workers(3, prefix: "open")
+      [ waiting, papered, reviewing ].each do |employee|
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      end
+      EmployeeW4Election.create!(
+        EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(
+          company: company, employee: papered, effective_on: Date.current, w4_signed_on: Date.current,
+          received_on: Date.current, source: "paper", reason: "Synthetic tracker fixture"
+        )
+      )
+      review = create(:employee_change_request, company: company, employee: reviewing, requested_by: staff)
+      review.update_columns(request_kind: "w4")
+
+      get base(staff), headers: headers(staff)
+      expect(response).to have_http_status(:ok)
+      rows = data["rows"].index_by { |row| row["employee_id"] }
+      expect(rows[waiting.id]).to include("awaiting_worker" => true, "review_id" => nil)
+      expect(rows[papered.id]).to include("request_line" => "Paper received", "status" => "paper_on_file", "awaiting_worker" => false)
+      expect(rows[reviewing.id]).to include("request_line" => "Signed, ready to review", "awaiting_worker" => false,
+        "review_id" => review.id)
+      expect(data.dig("counts", "open_request")).to eq(1)
+    end
+  end
+
   describe "Sign in as" do
     let(:act) { { act: { "sub" => "user_support_agent" } } }
 

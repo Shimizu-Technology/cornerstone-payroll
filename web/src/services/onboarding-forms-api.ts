@@ -10,7 +10,7 @@ export interface FormsTrackerRow {
   status_label: string;
   due_on: string | null;
   next_action?: string | null;
-  /** The open request, if any: Sent Dec 3, Signed up, W-4 not started, Signed, ready to review, Paper received… */
+  /** The latest request's state, open or not: Sent Dec 3, Signed, ready to review, Paper received, Request cancelled… */
   request_line?: string | null;
   has_email?: boolean;
   masked_email?: string | null;
@@ -24,6 +24,10 @@ export interface FormsTrackerRow {
   /** Why this person can't be sent an emailed request now. */
   send_block?: string | null;
   open_request_on?: string | null;
+  /** A request is out and still waiting on the worker (not answered, closed, or on file). */
+  awaiting_worker?: boolean;
+  /** The signed W-4 or W-9 waiting for review, for the review screen. */
+  review_id?: number | null;
   default_selected?: boolean;
   wording?: 'please_complete' | 'optional_update' | 'redo_requested' | 'exempt_renewal' | null;
   search?: { id: number; reason: string; recorded_at: string; recorded_by: string } | null;

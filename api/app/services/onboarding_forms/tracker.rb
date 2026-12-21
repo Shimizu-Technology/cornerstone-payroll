@@ -35,6 +35,9 @@ module OnboardingForms
       "missing_no_tin" => "Missing — no TIN"
     }.freeze
     W4_MISSING = %w[missing missing_no_paper_found missing_exempt_expired].freeze
+    # A current form is on file: the row is done, never also an open request.
+    W4_DONE = %w[signed_in_app paper_on_file].freeze
+    W9_DONE = %w[signed_electronically paper_w9_on_file].freeze
     W9_MISSING = %w[missing_tin_on_file missing_no_tin out_of_date].freeze
     IMPORTED_SOURCES = %w[legacy_profile quickbooks_history].freeze
     # The W-9 TIN types that match the profile's 1099 TIN type (an ITIN files as an SSN).
@@ -45,6 +48,7 @@ module OnboardingForms
     NEXT_ACTIONS = {
       "keyed_scan_missing" => "Upload the scan",
       "on_file_elsewhere" => "Upload the paper, or mark Searched, not found",
+      "w4_ready_to_review" => "Review the signed W-4",
       "missing" => "Send W-4 invite, print a code, sign in person, or upload paper",
       "missing_no_paper_found" => "Send W-4 invite, print a code, sign in person, or upload paper",
       "missing_exempt_expired" => "Send W-4 invite. A new W-4 is needed to claim exempt again.",
@@ -64,7 +68,7 @@ module OnboardingForms
 
     Row = Data.define(:employee, :form, :status, :status_label, :due_on, :next_action, :request_line, :has_email,
       :app_state, :no_email_pile, :never_received, :redo_needed, :search, :send_block, :default_selected, :wording,
-      :last_send, :open_request) do
+      :last_send, :open_request, :awaiting_worker, :review_id) do
       def missing?
         form == "w4" ? W4_MISSING.include?(status) : W9_MISSING.include?(status)
       end
@@ -124,6 +128,7 @@ module OnboardingForms
       send = last_send(employee)
       block = w4_send_block(employee, status)
       open_since = open_request_on(employee, send)
+      review_id = pending_w4_reviews[employee.id]
       wording = if W4_MISSING.include?(status) then "please_complete"
       elsif status == "exempt_renew" then "exempt_renewal"
       elsif redo_needed then "redo_requested"
@@ -131,11 +136,13 @@ module OnboardingForms
       end
       Row.new(
         employee: employee, form: "w4", status: status, status_label: W4_STATUSES.fetch(status), due_on: due_on,
-        next_action: NEXT_ACTIONS[status], request_line: w4_request_line(employee, send), has_email: email?(employee),
+        next_action: review_id ? NEXT_ACTIONS["w4_ready_to_review"] : NEXT_ACTIONS[status],
+        request_line: w4_request_line(employee, send), has_email: email?(employee),
         app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: never,
         redo_needed: redo_needed, search: search, send_block: block,
         default_selected: block.nil? && open_since.nil? && (W4_MISSING.include?(status) || status == "exempt_renew" || redo_needed),
-        wording: wording, last_send: send, open_request: open_since
+        wording: wording, last_send: send, open_request: open_since,
+        awaiting_worker: open_since.present? && review_id.nil? && !W4_DONE.include?(status), review_id: review_id
       )
     end
 
@@ -205,7 +212,7 @@ module OnboardingForms
       return "Set by a tax agency letter" if status == "set_by_agency"
       # Their signed W-4 is waiting for staff review: asking again would
       # re-email someone who already answered. Not selected, not batched.
-      return PENDING_REVIEW if pending_w4_review_ids.include?(employee.id)
+      return PENDING_REVIEW if pending_w4_reviews.key?(employee.id)
 
       contact_block(employee) || app_block(employee)
     end
@@ -233,7 +240,7 @@ module OnboardingForms
     end
 
     def w4_request_line(employee, send)
-      return PENDING_REVIEW if pending_w4_review_ids.include?(employee.id)
+      return PENDING_REVIEW if pending_w4_reviews.key?(employee.id)
 
       paper = w4_paper_received_at(employee)
       return "Paper received" if send&.sent_at && paper && paper >= send.sent_at
@@ -295,7 +302,7 @@ module OnboardingForms
         redo_needed: redo_needed, search: search,
         # W-9 sending stays on the employee page until MVP-2.
         send_block: "W-9 requests are sent from the employee page", default_selected: false, wording: nil, last_send: nil,
-        open_request: nil
+        open_request: nil, awaiting_worker: w9_awaiting_worker?(employee, pending, status), review_id: pending&.id
       )
     end
 
@@ -346,6 +353,15 @@ module OnboardingForms
       names = [ line1 ]
       names << submission.payload["line2_business_name"] if employee.business_contractor?
       names.compact_blank.none? { |name| W9ReviewIdentity.normalize(name) == W9ReviewIdentity.normalize(payee) }
+    end
+
+    # A W-9 link is out and the contractor hasn't answered it: nothing signed
+    # is waiting for review, no W-9 is on file, and the email didn't bounce.
+    def w9_awaiting_worker?(employee, pending, status)
+      return false if pending || W9_DONE.include?(status)
+
+      invite = open_w9_invites[employee.id]
+      invite.present? && !EmployeeW9Invite::FINAL_DELIVERY_STATUSES.include?(invite.delivery_status)
     end
 
     def w9_request_line(employee, pending)
@@ -497,9 +513,10 @@ module OnboardingForms
       (w4_uploads[employee.id] || []).map(&:last).max
     end
 
-    def pending_w4_review_ids
-      @pending_w4_review_ids ||= EmployeeChangeRequest.for_company(company.id).pending
-        .where(request_kind: "w4").distinct.pluck(:employee_id).to_set
+    # Employee id => their newest pending W-4 review (the one the review screen opens).
+    def pending_w4_reviews
+      @pending_w4_reviews ||= EmployeeChangeRequest.for_company(company.id).pending
+        .where(request_kind: "w4").group(:employee_id).maximum(:id)
     end
 
     # Same rule as EmployeeW9Invite.blocking_delivery_for, for every row in one query.

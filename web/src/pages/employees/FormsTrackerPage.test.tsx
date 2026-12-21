@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FormsTracker, FormsTrackerRow } from '@/services/onboarding-forms-api';
 
-const auth = vi.hoisted(() => ({ isClient: true, viewOnly: false }));
+const auth = vi.hoisted(() => ({ isClient: true, viewOnly: false, capabilities: [] as string[] }));
 const api = vi.hoisted(() => ({
   get: vi.fn(),
   preview: vi.fn(),
@@ -18,7 +18,9 @@ const api = vi.hoisted(() => ({
 }));
 const stepUp = vi.hoisted(() => ({ send: vi.fn() }));
 
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClient: auth.isClient, user: { id: 1 } }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
+  isClient: auth.isClient, user: { id: 1 }, hasCapability: (capability: string) => auth.capabilities.includes(capability),
+}) }));
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({ activeCompanyId: 7, activeCompany: { id: 7, name: 'Harbor Synthetic Co' } }),
 }));
@@ -76,6 +78,7 @@ describe('FormsTrackerPage', () => {
     vi.clearAllMocks();
     auth.isClient = true;
     auth.viewOnly = false;
+    auth.capabilities = [];
   });
   afterEach(cleanup);
 
@@ -307,5 +310,63 @@ describe('FormsTrackerPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
     await waitFor(() => expect(api.updateSetting).toHaveBeenCalledWith(true));
     expect(await screen.findByText('2 selected for a W-4 invite')).toBeTruthy();
+  });
+
+  it('counts only requests still waiting on the worker, never a done row', async () => {
+    api.get.mockResolvedValue({ data: tracker({ rows: [
+      row({ request_line: 'Sent Dec 18', open_request_on: '2026-12-18', awaiting_worker: true, default_selected: false }),
+      row({ employee_id: 2, name: 'Blake Synthetic', status: 'paper_on_file', status_label: 'Paper on file', never_received: false,
+        request_line: 'Paper received', awaiting_worker: false, default_selected: false }),
+      row({ employee_id: 3, name: 'Casey Synthetic', request_line: 'Request cancelled', awaiting_worker: false }),
+      row({ employee_id: 5, name: 'Emery Synthetic', request_line: 'Signed, ready to review', send_block: 'Signed, ready to review',
+        open_request_on: '2026-12-18', awaiting_worker: false, review_id: 41, default_selected: false }),
+      // A stale or inconsistent payload: a done row is still never open.
+      row({ employee_id: 6, name: 'Finley Synthetic', status: 'signed_in_app', status_label: 'Signed in the app', never_received: false,
+        request_line: 'Sent Dec 18', open_request_on: '2026-12-18', awaiting_worker: true, default_selected: false }),
+    ] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    const chips = screen.getByTestId('forms-filter-chips');
+    expect(within(chips).getByRole('tab', { name: /Open request\s*1/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Done\s*2/ })).toBeTruthy();
+    await userEvent.click(within(chips).getByRole('tab', { name: /Open request/ }));
+    expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
+    expect(screen.getByText('Avery Synthetic')).toBeTruthy();
+  });
+
+  it('opens a signed W-4 or W-9 in its review screen instead of asking for paper', async () => {
+    auth.isClient = false;
+    auth.capabilities = ['payroll_operations'];
+    api.get.mockResolvedValue({ data: tracker({ rows: [
+      row({ status: 'on_file_elsewhere', status_label: 'On file elsewhere — find or upload the paper', never_received: false,
+        next_action: 'Review the signed W-4', request_line: 'Signed, ready to review', send_block: 'Signed, ready to review',
+        review_id: 41, default_selected: false }),
+      row({ employee_id: 4, name: 'Drew Synthetic Contractor', form: 'w9', status: 'ready_to_review', status_label: 'Ready to review',
+        never_received: false, next_action: 'Review', request_line: 'Signed, ready to review', review_id: 52, default_selected: false,
+        wording: null, send_block: 'W-9 requests are sent from the employee page' }),
+    ] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    expect(screen.queryByText('On file elsewhere — find or upload the paper')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Review W-4' }).getAttribute('href')).toBe('/companies/7/employees/w4-reviews/41');
+    expect(screen.getByRole('link', { name: 'Review W-9' }).getAttribute('href')).toBe('/companies/7/employees/w9-reviews/52');
+    // W-9 rows have no W-4 invite checkbox; the bar still counts W-4 invites only.
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.queryByLabelText('Select Drew Synthetic Contractor for a W-4 invite')).toBeNull();
+  });
+
+  it('hides the review action from staff without payroll operations', async () => {
+    auth.isClient = false;
+    api.get.mockResolvedValue({ data: tracker({ rows: [
+      row({ request_line: 'Signed, ready to review', send_block: 'Signed, ready to review', review_id: 41, default_selected: false }),
+    ] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    expect(screen.queryByRole('link', { name: 'Review W-4' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
   });
 });

@@ -53,13 +53,20 @@ export function AddressValue({ employee }: { employee: ContactEmployee }): React
 
 // Email invites need a unique address, so keep saying so after the row
 // closes: from the save's warning, or the row's status after a reload.
-export function SharedEmailNote({ employee, warnings }: { employee: ContactEmployee; warnings: EmployeeContactWarning[] }): ReactElement | null {
+export function SharedEmailNote({ employee, warnings, contractor = false }: {
+  employee: ContactEmployee; warnings: EmployeeContactWarning[];
+  /** A 1099 contractor: no app invite, so say who shares it without the employee wording. */
+  contractor?: boolean;
+}): ReactElement | null {
   const warning = warnings.find((item) => item.code === 'shared_company_email');
   if (!employee.email?.trim() || (!warning && employee.contact_details_status?.email_issue !== 'shared_with_coworker')) return null;
+  const text = contractor
+    ? 'Another worker at this company uses this email. Family members may share one.'
+    : warning?.message ?? 'Another employee uses this email. Email invites need a unique address.';
   return (
     <span role="status" className="mt-1 flex items-start gap-1 text-xs text-warning-800">
       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-700" aria-hidden="true" />
-      <span>{warning?.message ?? 'Another employee uses this email. Email invites need a unique address.'}</span>
+      <span>{text}</span>
     </span>
   );
 }
