@@ -1,0 +1,116 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# W-F section 4: the print queue and the checks list send the hold's code
+# next to the hold sentence, so the print dialog can choose its words by code.
+# The field is additive: with the setting off, every sentence stays today's.
+RSpec.describe "Payroll time hold codes on the check lists", type: :request do
+  include PayrollSourceFreshnessFixture
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:organization) { create(:organization) }
+  let(:company) { native_company!(organization: organization) }
+  let(:admin) { create(:user, company: company, organization: organization, role: "admin", name: "Avery Admin") }
+  let(:employee) { native_employee!(company) }
+  let(:activation) { native_activation!(company, admin) }
+
+  around do |example|
+    previous = ENV.fetch(PayrollSourceFreshness::HOLD_RULE_ENV, nil)
+    example.run
+  ensure
+    previous.nil? ? ENV.delete(PayrollSourceFreshness::HOLD_RULE_ENV) : ENV[PayrollSourceFreshness::HOLD_RULE_ENV] = previous
+  end
+
+  before do
+    ensure_verified_test_tax_years(2026)
+    travel_to Time.find_zone!("Pacific/Guam").local(2026, 11, 18, 9)
+    allow_any_instance_of(ApplicationController).to receive(:current_user) { admin }
+    allow_any_instance_of(ApplicationController).to receive(:current_company_id).and_return(company.id)
+  end
+
+  def with_rule(mode)
+    ENV[PayrollSourceFreshness::HOLD_RULE_ENV] = mode
+    yield
+  end
+
+  def committed_run!
+    calculated_native_period!(company: company, employee: employee, actor: admin).tap do |run|
+      TenantScope.with_company(company.id) do
+        lifecycle(run, admin).approve!
+        lifecycle(run.reload, admin).commit!
+      end
+    end.reload
+  end
+
+  def shift!(date)
+    native_shift!(company: company, subject: clock_subject!(company, employee), activation: activation, work_date: date)
+  end
+
+  # [sentence, code] from the print queue and from the checks list (checks and deposits alike).
+  def lists(period)
+    get "/api/v1/admin/pay_periods/#{period.id}/check_print_queue"
+    expect(response).to have_http_status(:ok), response.body
+    queued = response.parsed_body.fetch("items").select { |row| row["source_type"] == "payroll_item" }
+    get "/api/v1/admin/pay_periods/#{period.id}/checks"
+    expect(response).to have_http_status(:ok), response.body
+    listed = response.parsed_body.fetch("checks") + response.parsed_body.fetch("direct_deposit_items")
+    {
+      queue: queued.map { |row| [ row["disabled_reason"], row["hold_code"] ] }.uniq,
+      checks: listed.map { |row| [ row["source_payment_blocker"], row["source_payment_hold_code"] ] }.uniq
+    }
+  end
+
+  def expect_lists(period, sentence, code)
+    expect(lists(period)).to eq(queue: [ [ sentence, code ] ], checks: [ [ sentence, code ] ])
+  end
+
+  it "sends no code and no sentence when nothing holds the run" do
+    period = committed_run!
+    %w[off on].each { |mode| with_rule(mode) { expect_lists(period, nil, nil) } }
+  end
+
+  it "keeps today's unsealed sentence with the setting off and adds its code; the new rule sends unconfirmed" do
+    period = committed_run!
+    shift!(Date.new(2026, 11, 10))
+
+    %w[off shadow].each do |mode|
+      with_rule(mode) do
+        expect(PayrollSourceFreshness.release_blocker(period)).to eq(PayrollSourceFreshness::UNSEALED_RELEASE_MESSAGE)
+        expect_lists(period, PayrollSourceFreshness::UNSEALED_RELEASE_MESSAGE, "payroll_source_unsealed")
+      end
+    end
+    with_rule("on") do
+      expect_lists(period, PayrollSourceFreshness::UNCONFIRMED_RELEASE_MESSAGE, "payroll_source_unconfirmed")
+    end
+  end
+
+  it "sends payroll_source_changed for a sealed run whose time changed, the same sentence in every mode" do
+    shift!(Date.new(2026, 11, 5))
+    period = committed_run!
+    shift!(Date.new(2026, 11, 10))
+
+    %w[off on].each do |mode|
+      with_rule(mode) { expect_lists(period, PayrollSourceFreshness::STALE_RELEASE_MESSAGE, "payroll_source_changed") }
+    end
+  end
+
+  it "sends payroll_source_missing_seal under the new rule for a run paid from native time with no seal" do
+    period = committed_run!
+    TenantScope.with_company(company.id) do
+      period.payroll_items.update_all(timekeeping_source: Timekeeping::NativePayApply::TIMEKEEPING_SOURCE)
+    end
+    clock_subject!(company, employee)
+
+    with_rule("off") { expect_lists(period, PayrollSourceFreshness::UNSEALED_RELEASE_MESSAGE, "payroll_source_unsealed") }
+    with_rule("on") { expect_lists(period, PayrollSourceFreshness::MISSING_SEAL_RELEASE_MESSAGE, "payroll_source_missing_seal") }
+  end
+
+  it "sends no code when a connected time-tracking blocker is the sentence" do
+    period = committed_run!
+    shift!(Date.new(2026, 11, 10))
+    allow(TimeTracking::FinancialCorrectionService).to receive(:payment_blocker).and_return("A connected time correction is pending.")
+
+    with_rule("on") { expect_lists(period, "A connected time correction is pending.", nil) }
+  end
+end

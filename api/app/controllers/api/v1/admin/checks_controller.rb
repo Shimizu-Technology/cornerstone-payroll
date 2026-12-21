@@ -72,6 +72,7 @@ module Api
             direct_deposit_items: deposit_items.map do |item|
               { id: item.id, employee_id: item.employee_id, employee_name: item.employee.full_name, net_pay: item.net_pay.to_f,
                 source_payment_blocker: source_payment_blocker(item),
+                source_payment_hold_code: source_payment_hold_code(item),
                 payment_cancellation_sync: PaymentCancellationSyncState.for(item),
                 payment_confirmation: item.direct_deposit_payment_confirmation && {
                   settled_on: item.direct_deposit_payment_confirmation.settled_on.iso8601,
@@ -1031,11 +1032,23 @@ module Api
           blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item)
           return blocker if blocker || item.voided?
 
-          @source_freshness_blockers ||= {}
-          unless @source_freshness_blockers.key?(item.pay_period_id)
-            @source_freshness_blockers[item.pay_period_id] = PayrollSourceFreshness.release_blocker(item.pay_period)
+          source_freshness_hold(item)&.fetch(:message)
+        end
+
+        # The code of the native-time hold behind source_payment_blocker (W-F
+        # 4), or nil when that sentence isn't from it.
+        def source_payment_hold_code(item)
+          return if item.voided? || TimeTracking::FinancialCorrectionService.payment_blocker(item)
+
+          source_freshness_hold(item)&.fetch(:code)
+        end
+
+        def source_freshness_hold(item)
+          @source_freshness_holds ||= {}
+          unless @source_freshness_holds.key?(item.pay_period_id)
+            @source_freshness_holds[item.pay_period_id] = PayrollSourceFreshness.release_hold(item.pay_period)
           end
-          @source_freshness_blockers[item.pay_period_id]
+          @source_freshness_holds[item.pay_period_id]
         end
 
         def check_item_json(item)
@@ -1051,6 +1064,7 @@ module Api
             gross_pay: item.gross_pay,
             check_status: item.check_status,
             source_payment_blocker: source_payment_blocker(item),
+            source_payment_hold_code: source_payment_hold_code(item),
             reconciliation_status: CheckReconciliationStatus.for(item),
             payment_cancellation_sync: PaymentCancellationSyncState.for(item),
             aire_linked: item.time_tracking_entry_allocations.any?,

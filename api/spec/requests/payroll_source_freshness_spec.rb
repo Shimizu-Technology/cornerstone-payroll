@@ -175,7 +175,8 @@ RSpec.describe "Admin payroll source freshness (p2.10 / #849)", type: :request d
 
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("source_freshness")).to eq("applies" => false, "state" => "not_applicable",
-      "accepted_corrections_awaiting_delivery" => [], "awaiting_delivery_count" => 0)
+      "accepted_corrections_awaiting_delivery" => [], "awaiting_delivery_count" => 0,
+      "hold_rule" => PayrollSourceFreshness.hold_rule)
   end
 
   it "records the chosen paying payroll and offers it as an eligible target" do

@@ -264,20 +264,41 @@ RSpec.describe PayrollSourceFreshness do
       expect(PayrollSourceSeal.where(pay_period_id: period.id).pluck(:stage)).to eq([ "commit" ])
     end
 
-    it "refuses commit in both modes when time is on its dates" do
+    it "refuses commit in both modes when time is on its dates, with its own code under the new rule only" do
       period = calculated_native_period!(company: company, employee: employee, actor: admin)
       approve!(period)
       shift!(clock_subject!(company, employee), Date.new(2026, 11, 10))
 
-      %w[off on].each do |mode|
+      { "off" => "payroll_source_unsealed", "shadow" => "payroll_source_unsealed",
+        "on" => described_class::APPROVAL_TIME_CODE }.each do |mode, code|
         with_rule(mode) do
           expect { commit!(period) }.to raise_error(PayPeriodLifecycleService::CommitConflict) { |e|
-            expect(e.code).to eq("payroll_source_unsealed")
+            expect(e.code).to eq(code)
+            expect(e.message).to eq(mode == "on" ? described_class::APPROVAL_TIME_MESSAGE : described_class::UNSEALED_MESSAGE)
           }
         end
       end
       status = with_rule("on") { in_company { described_class.new(period.reload).status_payload } }
-      expect(status).to include("state" => "unsealed", "code" => "payroll_source_unsealed", "commit_allowed" => false)
+      expect(status).to include("state" => "unsealed", "code" => described_class::APPROVAL_TIME_CODE,
+        "message" => described_class::APPROVAL_TIME_MESSAGE, "commit_allowed" => false, "hold_rule" => "on")
+      # With the setting off the status is today's, word for word.
+      status = with_rule("off") { in_company { described_class.new(period.reload).status_payload } }
+      expect(status).to include("state" => "unsealed", "code" => "payroll_source_unsealed",
+        "message" => described_class::UNSEALED_MESSAGE, "commit_allowed" => false, "hold_rule" => "off")
+    end
+
+    it "names the setting in every status payload, applicable or not" do
+      period = calculated_native_period!(company: company, employee: employee, actor: admin)
+      approve!(period)
+      %w[off shadow on].each do |mode|
+        status = with_rule(mode) { in_company { described_class.new(period.reload).status_payload } }
+        expect(status).to include("hold_rule" => mode)
+      end
+      clock_subject!(company, employee)
+      %w[off shadow on].each do |mode|
+        status = with_rule(mode) { in_company { described_class.new(period.reload).status_payload } }
+        expect(status).to include("applies" => true, "hold_rule" => mode)
+      end
     end
   end
 
@@ -719,7 +740,7 @@ RSpec.describe PayrollSourceFreshness do
         period = approved_without_staff_seal!
         shift!(clock_subject!(company, employee), Date.new(2026, 11, 10))
 
-        expect(verify_client_approval(period, "on")).to eq("payroll_source_unsealed")
+        expect(verify_client_approval(period, "on")).to eq(described_class::APPROVAL_TIME_CODE)
         expect(verify_client_approval(period, "off")).to eq("payroll_source_unsealed")
       end
     end
