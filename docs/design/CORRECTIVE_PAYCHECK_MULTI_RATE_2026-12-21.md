@@ -1,10 +1,10 @@
 # Corrective paychecks for multi-rate workers
 
-**Status:** Revision 3, after the cross-family re-review of revision 2 (`16bd903`, NEEDS_CHANGES). Design only: no code or migration in this PR. Frozen files can be built from Jan 2 but merge only after AIRE's Jan 1–15 payroll commits (target Jan 16). Step 2 (per-day segments) is the first frozen-file merge after that, and must be in before AIRE's native cutover (about Feb 1).
+**Status:** Revision 4, after the cross-family re-review of revision 3 (`b6b0331`, NEEDS_CHANGES). Design only: no code or migration in this PR. Frozen files can be built from Jan 2 but merge only after AIRE's Jan 1–15 payroll commits (target Jan 16). Step 2 (per-day segments) is the first frozen-file merge after that, and must be in before AIRE's native cutover (about Feb 1).
 **Date:** Dec 21 2026
 **Follows:** the follow-up logged on #1500 ("Corrective paychecks don't support multi-rate (non-certified) workers or workers with no original item") and finding P0-1 of the second PR 6 review (`TIMEKEEPING_WF_PR6_CUTOFF_ENFORCEMENT_2026-12-21.md`).
 
-Line references are to `origin/main` at `6bb0f5985`; payroll and timekeeping files are unchanged on `fcb54cd4a`. Paths are relative to `api/` unless they start with `docs/`.
+Line references are to `origin/main` at `62b2d42bb`. Paths are relative to `api/` unless they start with `docs/`.
 
 ## Scope
 
@@ -20,20 +20,19 @@ Line references are to `origin/main` at `6bb0f5985`; payroll and timekeeping fil
 |---|---|---|
 | 1 (`f286b0c`) | NEEDS_CHANGES: 6 P0s | — |
 | 2 (`16bd903`) | NEEDS_CHANGES: 3 P0s, 6 P1s, 3 P2s | Persisted per-day segments, in-memory reprice token, earnings deltas, off-cycle run, `void!` bug recorded |
-| 3 (this) | — | Scope cut to workers with an original item (below); off-cycle run deferred. Every other finding is fixed as follows. |
+| 3 (`b6b0331`) | NEEDS_CHANGES: 1 P0, 5 P1s, 4 P2s, 3 P3s. Verified: scope cut, 778.115 arithmetic, QOC target, year boundary, deadlock safety, freeze calendar. | Scope cut to workers with an original item; off-cycle run deferred; live neighbor discovery |
+| 4 (this) | — | Every revision 3 finding is fixed as follows. |
 
-| Revision 2 finding | Fixed in |
+| Revision 3 finding | Fixed in |
 |---|---|
-| P0-1: neighbor days came only from `boundary_workweek_revisions` | §4.4: live neighbor discovery, with the 0-OT-at-cutoff example worked through |
-| P0-2: off-cycle run lifecycle, dedupe and migration | Deferred section |
-| P0-3: QOC mixed delta and target | §8: the input is always the absolute lineage target; three cases shown |
-| P1-1, P1-2, P1-6: withholding, delivery target, close verifier for the off-cycle run | Deferred section |
-| P1-3: `with_reprice` coverage, single-rate rewrites, ledger versions | §4.5 |
-| P1-4: AIRE code-keyed categories, `unplaced_unpaid_seconds`, the fields overtime allocation needs | §4.3 |
-| P1-5: late-day validation, non-hours corrections, leave buckets, idempotency, lock order | §4.1, §4.2, §4.7 |
-| P2-1: merge timing and file inventory | Status line, §13 |
-| P2-2: W-2GU wording | §8, §14 |
-| P2-3: line references | Throughout |
+| P0-1: neighbor discovery missed `calculated` and `approved` runs, matched allocations by record instead of date, skipped the live-run rules, missed correction-run and manual-hours neighbors; `NativePayApply` and `FinalPayRehearsal` couldn't see a supplemental's late days | §4.1 rule 5, §4.4 (four sources, item check), §4.8 (late days count as paid), §13 step 3 |
+| P1-1: step 2 needs the frozen preview to expose per-day segments and exact overtime inputs; neighbors need persisted segments | §4.3 (what the preview exposes, `exact_seconds` encoding, manifest digest unchanged), §4.4 rule 4, §13 step 2 |
+| P1-2: the `void!` fix as written would block voiding a supplemental and single-paycheck reversals | §11 |
+| P1-3: `command_id` needs a stored request digest, checked before the review digest | §4.6, §4.7 |
+| P1-4: `day_shares` and the `correction: nil` trap | §4.3, §13 step 1b |
+| P1-5: tenant-scoped lock, exact-revision matching, cleared records, uncounted and denied shifts, neighbor straight time, replay replacement | §4.1, §4.4, §4.7, §6 |
+| P2: `with_reprice` call site and buckets; scalar overrides; controller; concurrency test wording | §4.5, §4.1, §13 step 3, §14 |
+| P3: line references | §4.3, §4.4, §10 |
 
 ## 1. The gap today
 
@@ -52,7 +51,7 @@ Without exact cents, `HourlyPayrollCalculator#calculate_multi_rate_gross_pay` pr
 | Stored | Where | Enough to reprice a workweek? |
 |---|---|---|
 | Rate buckets for the period, with `regular_pay`, `overtime_pay`, `exact_rate` | `custom_columns_data["wage_rate_hours"]` (`app/services/timekeeping/native_pay_apply.rb:850-855`, assigned at 878) | No: period totals |
-| Per day: regular and overtime hours | `payroll_time_allocations` (`db/schema.rb:7132-7146`; written at `native_pay_apply.rb:901-908`) | No: no rate |
+| Per day: regular and overtime hours | `payroll_time_allocations` (`db/schema.rb:7140-7154`; written at `native_pay_apply.rb:901-908`) | No: no rate |
 | Per day: record id, revision, hours | Application evidence `lines[].days` (`native_pay_apply.rb:914-932`, stored at 386-398) | No: no rate split |
 | Neighbor days in the preview's context | `evidence["boundary_workweek_revisions"]` (`native_pay_apply.rb:396`; built at `native_hours_worksheet_preview.rb:573-585`) | Incomplete (§4.4) |
 | `rate_segments`, per workweek per rate | Preview only (`build_rate_segments`, `native_hours_worksheet_preview.rb:899-912`) | Not persisted |
@@ -86,13 +85,20 @@ Non-goals:
 { "command_id": "6f1c…", "late_days": [ { "daily_time_record_id": 812, "revision": 3 } ] }
 ```
 
-- **Client segments are stripped.** Any `segments`, hours, rates, `wage_rate_hours` or bucket cents in the request are removed before validation. They never reach pricing or the review digest. The preview shows the split the service derives itself. Bucket totals in `custom_columns_data["wage_rate_hours"]` stay rejected (`issue_corrective_paycheck_service.rb:341-345`).
+- **Client-derived pricing is stripped; scalar overrides are rejected.**
+  - Stripped before validation: client `segments`, per-rate cents and derived bucket hours. They never reach pricing or the review digest. The preview shows the split the service derives itself.
+  - **Rejected, not stripped:** a changed `hours_worked`, `overtime_hours`, `holiday_hours`, `pto_hours` or `pay_rate`, the same way changed `wage_rate_hours` is rejected today (`issue_corrective_paycheck_service.rb:341-345`). On a multi-rate original, hours change only through `late_days`. Silently dropping a typed hours or rate edit would turn it into a no-op or an unintended non-hours correction. An unchanged value (equal to the effective value) passes.
 - **Each late day must pass all of these, checked at preview and again under the issue locks (§4.7):**
-  1. The record belongs to `original_pay_period.company_id` and the item's `employee_id`.
+  1. The record belongs to `original_pay_period.company_id` and the item's `employee_id`. Under the locks, the row is read with both in the `WHERE` clause (§4.7), so a client-supplied id can't touch another tenant's row.
   2. `source == "native_clock"` and `ledger_key == "native_clock"` (`DailyTimeRecord::NATIVE_CLOCK_SOURCE`, `NATIVE_CLOCK_LEDGER_KEY`, `app/models/daily_time_record.rb:4-5`).
-  3. It is the current approved revision (`DailyTimeRecord.current`, `daily_time_record.rb:35`), at exactly the named revision (Q1).
+  3. It is the current approved revision (`DailyTimeRecord.current`, `daily_time_record.rb:35`), at exactly the named revision (Q1). A **0-hour cleared** current revision is allowed only when it supersedes a paid day (a removal).
   4. `work_date` is inside `original_pay_period.start_date..end_date`, and no date repeats in the list.
-  5. The date isn't already paid on another live run. That means no `PayrollTimeAllocation` for the record on any item in a committed or draft run that isn't voided. It also means the date isn't in the `late_days` of another active supplemental for the same original, and isn't on the original's own allocations unless the record supersedes the paid revision.
+  5. **The date isn't paid on another live run.** Matched by `(company_id, employee_id, work_date)`, the way `NativePayApply#verify_not_on_another_run!` does (`app/services/timekeeping/native_pay_apply.rb:757-786`), never by record id. A revised record (revision 2) for a date whose revision 1 is allocated elsewhere is therefore caught. The query uses that method's live-run rules: any `PayPeriod` status except `retired_history` (draft, calculated, approved or committed; `app/models/pay_period.rb:153`), `payroll_items.payroll_reversed_at IS NULL`, `parallel_run = false`, and for a voided run, only while `live_correction_holder` (801-818) finds a live correction run still holding a paycheck for the worker. The original's own allocations and the active supplementals' late days are handled by rule 6, not here.
+  6. **Superseding is by `work_date`, and only by a newer revision.** A late day may supersede:
+     - the original's own allocation for that date, when the named revision is newer than the paid one;
+     - an earlier **active** supplemental's late day for that date, when the named revision is newer than that late day's revision.
+
+     In both cases the replay **replaces** that date's day (§6). The same or an older revision is refused as already paid.
 - **Non-hours corrections** (empty `late_days`) are allowed on a multi-rate original: for example, a tax-setup or deduction change. Every workweek reprices from the persisted segments with no hour changes, and the equality check in §4.3 must reproduce the original to the cent.
 - **Holiday and PTO buckets** stay as saved. Their hours and cents keep the rate they were saved at, as `rate_plan` already does (`native_pay_apply.rb:569-570`). They aren't part of the overtime base, and the target carries them unchanged.
 
@@ -110,14 +116,27 @@ The preview refuses, with a reason the operator can act on, unless all of these 
 **Step 2 of §13 persists**, on each `NativeTimePayApplication#evidence` line, for each paid day:
 - **Day identity:** `daily_time_record_id`, `revision`, `work_date`, `workweek_started_on`.
 - **The inputs `Timekeeping::PolicyEvaluator.allocate_workweek_overtime` takes** (`app/services/timekeeping/policy_evaluator.rb:243-268`): `exact_seconds`, `reported_seconds` and `exempt` for the day, plus the workweek's `weekly_threshold_seconds` and `daily_threshold_seconds`.
-- **Its day-level outputs:** `regular_seconds`, `overtime_seconds`, `daily_overtime_seconds`, `weekly_overtime_seconds`. These are day-level, as the preview carries them (`native_hours_worksheet_preview.rb:394-398`); they aren't per rate.
-- **Each contributing shift:** `shift_id`, the pinned `correction_id` and `correction_revision` (`native_day_projection.rb:673-674`).
+  - `exact_seconds` is a `Rational` (built at `native_hours_worksheet_preview.rb:335`). It's stored exactly, as a `"numerator/denominator"` string (for example `"28801/1"`), and read back with `Rational(string)`. It is never stored as a float or decimal.
+- **Its day-level outputs:** `regular_seconds`, `overtime_seconds`, `daily_overtime_seconds`, `weekly_overtime_seconds`. These are day-level, as the preview carries them (`native_hours_worksheet_preview.rb:370-374`, and in the days payload at 494-498); they aren't per rate.
+- **Each contributing shift:** `shift_id`, the pinned `correction_id` and `correction_revision` (`native_day_projection.rb:673-674`). A `correction_id` of nil means the shift had no correction when it was paid, and is stored as nil.
 - **Per rate for the day:** `employee_wage_rate_id`, `rate`, `label`, `work_category_id`, the category name **and code** used to match it, and `worked_seconds`, `regular_seconds`, `overtime_seconds`. This is the per-rate share computed at `native_hours_worksheet_preview.rb:764-783`, where per-rate overtime is a share of the day's overtime.
 
 It also persists each workweek's `workweek_rate_calculations` row, as evidence for review only.
 
+**What the frozen preview has to expose (step 2).** `NativeHoursWorksheetPreview#preview` doesn't return these today, so step 2 changes it as well as `native_pay_apply.rb`:
+- the per-day, per-rate split (`resolved_by_ww`), which today is dropped after workweek aggregation (769-782, 899);
+- the category behind each rate share: `work_category_id`, name and code. `category_rate_shares` collapses by `rate.id` and drops them (1458-1459);
+- `exact_seconds` (encoded as above) and `exempt` for each day, which `days_payload` omits (481-498).
+
+**The manifest digest doesn't change.** The new fields go in the employee payload and into `NativeTimePayApplication#evidence`, **outside** `manifest_employee_evidence` (639-646). So `manifest_digest` (192-204) and `MANIFEST_VERSION` (5, line 28) stay as they are. An approval taken before step 2 deploys still matches at apply, and the `native_manifest_digest` already on a `PayrollSourceSeal` doesn't churn.
+
+This is safe because the segments are derived in the same preview run from inputs the digest already covers: the revisions and their projection fingerprints, the rates and the pay preview. The equality check below rejects any persisted segments that don't reproduce the saved buckets to the cent.
+
 **Late days** are priced from the named revisions with the same code, but pinned:
-- **Correction.** `CategorySwitches.segments`, `unpaid_intervals` and `unplaced_unpaid_seconds` (178, 244, 266) take the correction the revision's `contributing_shifts[].correction_id` names, instead of `shift.corrections.max_by`. Step 1 adds that parameter; the preview keeps calling the current form.
+- **Correction.** All four `CategorySwitches` entry points take a `correction:` parameter and pass it down: `day_shares` (229), which the preview calls (1442) and which itself calls `unpaid_intervals` (231) and `segments` (232); `segments` (176, max_by at 178), which calls `unpaid_intervals` (204); `unpaid_intervals` (243-244); and `unplaced_unpaid_seconds` (265-266), which calls `unpaid_intervals` (273).
+  - **The default is a sentinel, `correction: :latest`,** which keeps today's `shift.corrections.max_by` behavior for the existing preview.
+  - **`correction: nil` means "no correction".** It pins a shift that was paid uncorrected, so a later correction isn't read. A pinned id loads that exact correction row and refuses if it's missing.
+  - Step 1b adds the parameter. The preview keeps calling the default form.
 - **Category.** AIRE's mappings match a category by **code** first (`TimeTracking::CategoryRateMatcher#call`, `app/services/time_tracking/category_rate_matcher.rb:26-31`). Switches snapshot only the category name, so a late day resolves the category by the switch's `work_category_id`, and reads its code from that category row. It's only accepted when the row's current name equals the switch's snapshot name. A category renamed since the shift was recorded is refused ("this category changed after the shift was recorded; use a correction run"), never matched by today's name.
 
 **Equality check.** Repricing the original's days from their persisted segments must reproduce the saved buckets to the cent. Otherwise the preview refuses.
@@ -130,16 +149,37 @@ A workweek can span the original period and a neighbor. `boundary_workweek_revis
 
 `Timekeeping::LaterWorkweekDays` (`app/services/timekeeping/later_workweek_days.rb:13-16`) confirms the general rule: later hours change earlier days' pay only through the weighted rate, and only when the earlier days already hold overtime. But a late day **earlier** in the week can move overtime onto **later** days in another run.
 
-**Discovery.** For each touched workweek (`ww_start..ww_end`), the service reads the dates outside `original_pay_period.start_date..end_date` live, under the locks of §4.7, from three sources:
-1. `PayrollTimeAllocation` rows for the employee on any item in a committed or draft run that isn't voided, including active supplementals' late days;
-2. `DailyTimeRecord.current` native-clock records for the employee;
-3. `TimekeepingShift` rows for the employee touching those dates (open, pending review or unprojected).
+**Discovery.** For each touched workweek (`ww_start..ww_end`), the service reads the dates outside `original_pay_period.start_date..end_date` live, under the locks of §4.7, from four sources. "Live run" below means the rules of §4.1 rule 5: any status but `retired_history`, not reversed, not a parallel run, and a voided run only through `live_correction_holder`.
+1. **Allocations.** `PayrollTimeAllocation.native_clock` rows matched by `(company_id, employee_id, work_date)` on items in live runs of **every** status (draft, calculated, approved, committed). Each carries its exact `(daily_time_record_id, revision)`.
+2. **Late days on active supplementals** of any original for this employee, read from `multi_rate.late_days` (§4.8). A supplemental can't write allocations (`app/models/payroll_time_allocation.rb:34-40` requires `hours_source_key == "payroll_time"`), so this is the only record of them.
+3. **Current records and shifts.**
+   - `DailyTimeRecord.current.native_clock` records for the employee on those dates. A **0-hour cleared** record that doesn't supersede a paid allocation is ignored: nothing was paid and nothing is owed.
+   - Shifts from `PayrollSourceFreshness.shifts_touching_dates` (`app/services/payroll_source_freshness.rb:144-156`) for the employee's clock subject. Shifts in `TimekeepingShift::UNCOUNTED_STATUSES` (`undone`, `withdrawn`; `app/models/timekeeping_shift.rb:9`) are excluded, and so are completed shifts whose current settled decision is `denied`, as `NativePayApply#denied_only_employee_ids` treats them (`native_pay_apply.rb:457-475`).
+4. **Paychecks.** Live `PayrollItem` rows for the employee on any **other** `PayPeriod` whose dates overlap `ww_start..ww_end`: not voided, not reversed (`payroll_reversed_at IS NULL`), not a parallel run, not `retired_history`. This catches pay that sources 1–3 can't see.
+   - A void-and-redo correction run doesn't copy `PayrollTimeAllocation` rows (`pay_period_correction_service.rb:339-343`).
+   - Manual or imported hours have no native allocation.
+   - A single-rate corrective paycheck carries no `multi_rate.late_days`.
 
 **Rules.**
-1. Reprice the whole workweek with every discovered day.
-2. **Refuse** if any day outside the original period would change its overtime seconds, or the premium owed on its overtime. That includes a nonzero change of the kind the preview records as `prior_period_ot_true_up` (`native_hours_worksheet_preview.rb:1039-1044`, reported as `weighted_rate_boundary_true_up` at 1361-1378). The refusal names the neighbor run or the unpaid days.
-3. **Refuse** if any discovered day is on a draft run, or is a current record or shift not yet paid anywhere. Pay or settle those first.
-4. Otherwise (no neighbor days, or neighbor days whose overtime and premium don't move) the correction proceeds.
+1. **Refuse** if source 4 finds an overlapping neighbor paycheck that is any of these:
+   - on an uncommitted run (`draft`, `calculated` or `approved`);
+   - on a correction run (`correction_status` present);
+   - carrying hours that aren't applied native Payroll time (`hours_source_key != "payroll_time"`, or any manual or imported hours);
+   - with a supplemental that has no `multi_rate` block;
+   - missing persisted step-2 segments (a run applied before step 2, or legacy AIRE history).
+
+   The refusal names the run and says to use a correction run.
+2. **Refuse** if any discovered day sits on an uncommitted run, or is a current record or shift not yet paid anywhere. Pay or settle those first.
+3. **Refuse** on a revision mismatch. Each neighbor day is matched by its exact `(daily_time_record_id, revision)` against the live allocation or active late day that paid it. Example: a neighbor date corrected to revision 2 after Period 2 paid revision 1 is refused, because repricing would use time that wasn't paid.
+4. **Neighbor pricing reads persisted segments only.** A committed neighbor's days are priced from its step-2 per-day segments, never from `PayrollTimeAllocation`, which has no rates. Rule 1 has already refused any neighbor without them.
+5. Reprice the whole workweek with every discovered day.
+6. **Refuse if any neighbor day's pay would move.** That covers:
+   - its overtime seconds;
+   - the premium owed on its overtime, including a nonzero change of the kind the preview records as `prior_period_ot_true_up` (computed at `native_hours_worksheet_preview.rb:981-992`, put in the payload at 1039-1044, reported as `weighted_rate_boundary_true_up` at 1361-1378);
+   - **its period gross pay.** The cumulative straight-time rounding at 960 can move a neighbor's straight time by a cent even when its overtime doesn't move.
+
+   The refusal names the neighbor run.
+7. Otherwise the correction proceeds: either there are no neighbor days, or none of their pay moves.
 
 **Worked example: overtime moves onto a neighbor that had none at cutoff.** The workweek runs Jan 12–18. Period 1 (Jan 1–15) pays 32 h at $20 on Jan 12–15. At Period 1's cutoff the week had no overtime, and Jan 16–18 weren't worked yet, so Period 1's `boundary_workweek_revisions` holds no Jan 16–18 entries. Period 2 (Jan 16–31) later commits 16 h at $30 on Jan 16–17: the week's 48 h put 8 h of overtime on Period 2's days.
 
@@ -150,7 +190,7 @@ A workweek can span the original period and a neighbor. `boundary_workweek_revis
 
 The week now owes $1,462.86 against $1,213.33 paid, so $249.53 more. Only $160.00 of that is on Period 1's days. The other $89.53 is premium on Period 2's days, whose overtime went from 8 h to 16 h.
 
-Revision 2 read only `boundary_workweek_revisions`. It would have seen no neighbor, paid $160.00, and left Period 2 $89.53 short. Revision 3 finds Jan 16–17 through Period 2's `PayrollTimeAllocation` rows, sees their overtime change, and refuses, naming Period 2.
+Revision 2 read only `boundary_workweek_revisions`. It would have seen no neighbor, paid $160.00, and left Period 2 $89.53 short. Revision 4 finds Jan 16–17 through Period 2's `PayrollTimeAllocation` rows (matched by date on a committed run carrying step-2 segments), sees their overtime change, and refuses, naming Period 2.
 
 ### 4.5 Pricing trust: in-memory only
 
@@ -159,9 +199,9 @@ The temporary items `build_and_calculate_item` creates (`issue_corrective_payche
 **`Timekeeping::NativeExactPay.with_reprice(item, buckets) { … }`:**
 - **Thread-local, with cleanup.** The registry lives in `Thread.current` (fiber-safe through `ActiveSupport::IsolatedExecutionState`), keyed by the item object's identity. An `ensure` clears it, so nothing persists or leaks across requests.
 - **`honored(item)`** checks the registry first. For a registered item it asserts that `item.wage_rate_hours` equals the registered buckets exactly, and that every bucket passes `complete?` (`native_exact_pay.rb:185-191`), `unique_rates?` and `priced_at_saved_rate?`. Only then does it return exact cents. A mismatch raises.
-- **Coverage.** It wraps **both** temporary items:
-  - the corrected target (`corrected_item`, 488-495);
-  - `recalculated_original_item` (518-520). That one is reached through `original_reporting_value` (904-909) whenever a reporting field on the original is nil, notably `qualified_overtime_compensation`.
+- **Call site.** `build_and_calculate_item` constructs `temp` itself (705-775), so the wrap goes **inside** it, around the `PayrollCalculator.for(...).calculate` call (766). It doesn't go around the callers at 488-495 and 518-520, where `temp` doesn't exist yet. The caller passes the buckets in, and each temporary item gets its own:
+  - the corrected target (`corrected_item`, 488-495) gets the repriced **target** buckets;
+  - `recalculated_original_item` (518-520) gets the **original's** saved buckets, `original_item.wage_rate_hours`. It is never given the target buckets. That item is reached through `original_reporting_value` (904-909) whenever a reporting field on the original is nil, notably `qualified_overtime_compensation`.
 - **Bypasses the single-rate rewrites.** For a multi-rate original, `effective_inputs` (620-624) and `build_and_calculate_item` (748-751) skip `single_rate_columns`, and use the absolute buckets from §4.3 instead.
 
 **Earnings-based deltas.** The supplemental stores no buckets. The target's `payroll_item_earnings` carry one regular and one overtime row per rate label, priced in exact cents. `CorrectivePayrollComponents#earning_rows` stores the signed delta per `[category, label]` (`app/services/corrective_payroll_components.rb:85-100`). Negative earning hours are allowed only when `PayrollItem#signed_correction_components?` holds (`app/models/payroll_item.rb:702-706`; `app/models/payroll_item_earning.rb:23`), and that requires `component_ledger_version == 1`. `CorrectivePayrollComponents` also refuses an active supplemental without it (`corrective_payroll_components.rb:12-17`).
@@ -172,29 +212,51 @@ The temporary items `build_and_calculate_item` creates (`issue_corrective_payche
 - **`"component_ledger_version" => 1` and `"catch_up_ledger_version" => 1`**, as `create_corrective_item!` writes them today (`issue_corrective_paycheck_service.rb:994-995`);
 - `input_adjustments` (630-642).
 
-It adds an evidence-only `multi_rate` block, never read for pricing:
-- `command_id`;
-- `late_days` (record ids and revisions);
+It adds a `multi_rate` block:
+- `command_id` and `request_digest` (§4.7);
+- `late_days`: for each, `daily_time_record_id`, `revision` and `work_date`. These are read by the replay (§6) and the double-pay guards (§4.8);
+- the derived segments for the late days, in the §4.3 shape, so a later correction or neighbor discovery prices them without rebuilding;
 - the derived segments digest;
-- per touched workweek: before and after weighted rate, straight time, overtime seconds, FLSA weekly overtime seconds, premium, and the neighbor discovery result.
+- per touched workweek, as evidence only: before and after weighted rate, straight time, overtime seconds, FLSA weekly overtime seconds, premium, and the neighbor discovery result.
 
 ### 4.7 Idempotency, lock order and re-checks
 
-- **Idempotency.** `issue!` takes a `command_id` (UUID). Under the original period's `FOR UPDATE` lock (224), which already serializes issuers for an original, the service looks for an active supplemental of this original whose `multi_rate.command_id` matches. If it exists with the same request digest, it returns that supplemental. If the digest differs, it refuses. A retry never issues twice, and no column or index is needed.
+- **Idempotency.**
+  - **What `issue!` takes.** A `command_id` (UUID), plus a `request_digest`. That's a SHA-256 of the canonical request: `original_pay_period_id`, `employee_id`, `pay_date`, `reason`, `notes`, the normalized `corrected_inputs`, the sorted `late_days`, and `expected_review_digest`. It **never** uses `review_digest` (661-682), which changes once an earlier supplemental joins `active_correctives`.
+  - **When the lookup runs.** First, right after the original period (224) and item (235-241) are locked, and **before** `validate_for_issue!`, `validate_review_digest!`, `zero_change?` (262-266) and the late-day re-validation. Otherwise a retry would hit `StalePreviewError` against its own first issue.
+  - **Where it looks.** **Every** supplemental of this original, voided ones included, for a matching `multi_rate.command_id`:
+    - active, with the same `request_digest`: return that supplemental, unchanged;
+    - active, with a different digest: refuse;
+    - voided: refuse ("this request was issued and later voided; start a new correction"), never re-issue under the same id.
+  - **Why no index is needed.** The original period's `FOR UPDATE` lock already serializes issuers for an original, so no column or index is needed.
 - **Lock order**, extending today's:
   1. `ModuleSwitch.with_open_locks` (216-220);
   2. the original `PayPeriod` (224);
   3. the original item (235-241);
   4. its earnings, deductions and field entries (244-246);
   5. prior supplemental periods and correction items (249-251);
-  6. **new:** the employee's `TimekeepingClockSubject` row `FOR UPDATE`, which serializes against clock writes and shift review for that worker;
-  7. **new:** the late-day `DailyTimeRecord` rows and the neighbor `PayrollTimeAllocation` rows, `FOR SHARE`, ordered by id.
+  6. **new:** the employee's `TimekeepingClockSubject` row `FOR UPDATE`. Clock writes already block earlier, on the `Company FOR UPDATE` that `ModuleSwitch.with_open_locks` holds, because they take `Company FOR SHARE` first (`app/services/timekeeping/phone_clock.rb:1494`). The subject lock is kept as defense in depth;
+  7. **new:** the late-day `DailyTimeRecord` rows and the neighbor `PayrollTimeAllocation` rows, `FOR SHARE`, ordered by id. Both queries are scoped to `company_id: locked_original.company_id, employee_id: @employee.id` as well as the ids, so a client-supplied `daily_time_record_id` from another tenant or worker matches nothing and is refused before any lock is taken.
 - **Re-checks under the locks:**
   - every §4.1 late-day rule;
   - §4.2 eligibility;
   - the §4.4 discovery and refusal;
   - `review_digest` (661-682), which now also covers `late_days`, the segments digest and the workweek summary;
   - `zero_change?` (916, raised at 266).
+
+  The idempotency lookup runs before all of these.
+
+### 4.8 Late days count as paid everywhere
+
+A supplemental can't hold `PayrollTimeAllocation` rows: `payroll_time_allocation.rb:34-40` requires the item's `hours_source_key == "payroll_time"`. Its late days live only in `multi_rate.late_days`. Two existing guards read only allocations, so without a change an overlapping run could pay a late day a second time:
+- **`NativePayApply#verify_not_on_another_run!`** (`native_pay_apply.rb:757-786`). Applying Payroll time to another run (a later regular run, or a W-F §2.6 cutoff-carry run) checks allocations by `(company, employee, work_date)` only.
+- **`Timekeeping::FinalPayRehearsal#paid_record_ids`** (`app/services/timekeeping/final_pay_rehearsal.rb:578-590`). The final-pay rehearsal treats the day as unpaid.
+
+Step 3 changes both to treat a late day on an **active** supplemental as claimed. Active means not voided, not reversed, not a parallel run, not `retired_history`, and the same lineage rule as `live_correction_holder` for a voided original.
+- `verify_not_on_another_run!` adds those `(employee, work_date)` pairs to its clash rows, naming the supplemental's run.
+- `paid_record_ids` adds their `daily_time_record_id`s.
+
+A voided supplemental releases its days, as a reversed paycheck does today. Both changes ride in step 3 (§13). `native_pay_apply.rb` is frozen; `final_pay_rehearsal.rb` isn't, but ships with it so the two guards agree.
 
 ## 5. Worked example
 
@@ -253,10 +315,17 @@ Adding hours never lowers a workweek's total: past 40 h, total due = straight ti
 ## 6. Multiple corrections
 
 `effective_inputs` (591-628) replays the active supplementals. For multi-rate, the replay works on days:
-1. Start from the original's persisted segments.
-2. Add each earlier supplemental's `late_days`, in id order.
-3. Add this correction's days.
+1. Start from the original's persisted segments, one day per `work_date`.
+2. Apply each earlier active supplemental's `late_days`, in id order, priced from that supplemental's stored late-day segments (§4.6).
+3. Apply this correction's days, priced from the pinned revisions (§4.3).
 4. Reprice every touched workweek from scratch.
+
+**Applying a late day replaces by `work_date`.**
+- A new date is added.
+- A date the original or an earlier supplemental already paid is **replaced** by the newer revision, never added on top. §4.1 rule 6 allows this only for a newer revision.
+- A 0-hour cleared revision replaces the day with zero hours, which is how a removal works.
+
+So a second supplemental may supersede an earlier active supplemental's late day, but only with a newer revision of that date's record. The earlier supplemental stays issued, and the second one's delta reverses its share.
 5. The delta is the target's earnings minus the original's plus the earlier supplementals' earnings rows (§4.5).
 
 The second correction picks up the first's retro change, and nothing compounds. A voided supplemental drops out of `active_correctives` (`financially_reportable`, `reportable_committed`, 579-580), and its days drop out with it.
@@ -286,7 +355,7 @@ Rules:
 
 ## 10. Contractors
 
-Contractors stay refused (`issue_corrective_paycheck_service.rb:328-331`). They're paid straight time (`"contractor_straight_time"`, `native_hours_worksheet_preview.rb:1014-1015`; `app/services/contractor_payroll_calculator.rb:70-78`).
+Contractors stay refused (`issue_corrective_paycheck_service.rb:328-331`). They're paid straight time (`"contractor_straight_time"`, `native_hours_worksheet_preview.rb:1014-1015`; hourly straight time at `app/services/contractor_payroll_calculator.rb:56-68`, multi-rate recording at 89-99).
 
 ## 11. Voids and correction-run lineage
 
@@ -296,9 +365,33 @@ Contractors stay refused (`issue_corrective_paycheck_service.rb:328-331`). They'
 
 ### Separate bug on main: void! doesn't block originals with supplementals
 
-`PayPeriodCorrectionService.void!` (`app/services/pay_period_correction_service.rb:44`) calls `PayrollRevisionPaymentPreflight#ensure_eligible!` without `reopen:` (71). The "supplemental paycheck corrections" blocker only runs under `if reopen` (`app/services/payroll_revision_payment_preflight.rb:72-79`); reopen passes `reopen: true` (277). So voiding an original with committed supplementals isn't blocked.
+`PayPeriodCorrectionService.void!` (`app/services/pay_period_correction_service.rb:44`) calls `PayrollRevisionPaymentPreflight#ensure_eligible!` without `reopen:` (71). The "supplemental paycheck corrections" blocker only runs under `if reopen` (`app/services/payroll_revision_payment_preflight.rb:72-79`); reopen passes `reopen: true` (283). So voiding an original with committed supplementals isn't blocked.
 
-Fix (Q3) in its own small PR: run that blocker for void too, and add a spec that voids an original with a committed supplemental and expects the blocker. `pay_period_correction_service.rb` isn't on the frozen list but is in AIRE's payroll path, so it merges after Jan 2.
+**Fix (Q3), in its own small PR.** Don't reuse the reopen line (79) as it stands. Its two halves would regress voids that work today:
+- `employee_items.any?(&:correction_entry?)` would block voiding **a supplemental itself**. Today that's the way to undo a wrong supplemental (`pay_period.rb:707-711`), and specs rely on it (`spec/services/issue_corrective_paycheck_service_spec.rb`).
+- `supplemental_pay_periods.exists?` also matches **voided** supplementals, so an original could never be voided again after its supplementals were voided.
+- `PayrollRevisionPaymentPreflight` also serves `ReversePaycheckService` for one paycheck (`payroll_item:`, `@single_paycheck`; `reverse_paycheck_service.rb:54`). A period-wide check there would block reversing worker B's paycheck because worker A has a supplemental.
+
+The void-only blocker is:
+
+```ruby
+if void && !@single_paycheck && !pay_period.supplemental? &&
+   pay_period.supplemental_pay_periods.reportable_committed.exists?
+  blockers << "This payroll has supplemental paycheck corrections; void those first"
+end
+```
+
+- `void:` is a new keyword that `void!` passes (71).
+- `reportable_committed` matches what `ReversePaycheckService` checks (`reverse_paycheck_service.rb:44`).
+- Reopen keeps its existing line unchanged.
+
+Specs:
+- voiding an original with a committed supplemental is blocked;
+- voiding a supplemental itself still works;
+- voiding an original whose only supplementals are voided still works;
+- reversing one paycheck in a period where another worker has a supplemental still works.
+
+`pay_period_correction_service.rb` and `payroll_revision_payment_preflight.rb` aren't on the frozen list but are in AIRE's payroll path, so this merges after Jan 2.
 
 ## 12. Guards in other services
 
@@ -311,11 +404,11 @@ A multi-rate supplemental needs no new guard elsewhere:
 | Step | What | Files | Frozen? | Merge |
 |---|---|---|---|---|
 | 1a | `Timekeeping::WorkweekRegularRate`: pure 778.115 pricing and per-rate apportionment, with parity specs on the preview's fixtures. Not yet called by the preview. | New `app/services/timekeeping/workweek_regular_rate.rb` | No | After Jan 2 |
-| 1b | Pinned-correction parameter on `segments`, `unpaid_intervals`, `unplaced_unpaid_seconds`. Current callers are unchanged. | `app/services/timekeeping/category_switches.rb` (178, 244, 266) | No | After Jan 2 |
+| 1b | `correction:` parameter, default `:latest`, on `day_shares`, `segments`, `unpaid_intervals` and `unplaced_unpaid_seconds`, threaded through their internal calls (§4.3). Current callers are unchanged. | `app/services/timekeeping/category_switches.rb` (176-178, 204, 229-232, 243-244, 265-273) | No | After Jan 2 |
 | 1c | The preview calls `WorkweekRegularRate`, with no behavior change and parity specs | `native_hours_worksheet_preview.rb` (764-783, 933-1057) | **Yes** | Merge-ready by Jan 16; merges after AIRE's Jan 1–15 payroll commits |
-| 2 | Persist per-day segments (§4.3) on application evidence lines | `native_pay_apply.rb` (386-398, 850-855, 914-932) | **Yes** | First frozen-file merge after Jan 16; **must be in before AIRE's native cutover (about Feb 1)** |
-| 3 | The multi-rate corrective: §4.1–§4.7, QOC target, specs | `issue_corrective_paycheck_service.rb` (**frozen**); `native_exact_pay.rb` (`with_reprice`; not frozen); `payroll_item.rb` (**frozen**: no change expected, since `signed_correction_components?` at 702-706 already covers it; listed in case specs show otherwise); `corrective_payroll_components.rb` (specs only); frontend corrective dialog | Partly | After step 2 |
-| Separate | `void!` supplemental blocker (§11) | `pay_period_correction_service.rb`, `payroll_revision_payment_preflight.rb` | No (AIRE path) | After Jan 2 |
+| 2 | Persist per-day segments (§4.3) on application evidence lines. The preview exposes the per-day per-rate split, category id, name and code, and exact `exact_seconds` and `exempt`, outside `manifest_employee_evidence` (digest and `MANIFEST_VERSION` unchanged). | `native_hours_worksheet_preview.rb` (**frozen**: 335, 481-498, 639-646, 769-782, 1458-1459); `native_pay_apply.rb` (**frozen**: 386-398, 850-855, 914-932) | **Yes** | First frozen-file merge after Jan 16; **must be in before AIRE's native cutover (about Feb 1)** |
+| 3 | The multi-rate corrective: §4.1–§4.8, QOC target, specs | `issue_corrective_paycheck_service.rb` (**frozen**); `native_pay_apply.rb` (**frozen**: `verify_not_on_another_run!` reads active late days, §4.8); `timekeeping/final_pay_rehearsal.rb` (`paid_record_ids`, §4.8; not frozen); `native_exact_pay.rb` (`with_reprice`; not frozen); `api/v1/admin/pay_periods_controller.rb` (permit and forward `late_days` and `command_id` in the corrective preview and issue actions, 1085-1138; not frozen); `payroll_item.rb` (**frozen**: no change expected, since `signed_correction_components?` at 702-706 already covers it; listed in case specs show otherwise); `corrective_payroll_components.rb` (specs only); frontend corrective dialog | Partly | After step 2 |
+| Separate | `void!` supplemental blocker (§11): a void-only check, skipped for a supplemental itself and for a single paycheck, counting only `reportable_committed` supplementals | `pay_period_correction_service.rb`, `payroll_revision_payment_preflight.rb` | No (AIRE path) | After Jan 2 |
 
 The frozen list is in `docs/design/TIMEKEEPING_WF_HOLD_RULE_AND_SEALS_2026-12-21.md` §7. No step needs a migration.
 
@@ -325,16 +418,36 @@ These are unchanged: `hourly_payroll_calculator.rb`, `w2_gu_aggregator.rb`, `nat
 
 **Pricing**
 - Case A in both overtime placements, and Case B, to the cent, through preview and issue, including the negative regular earnings row.
-- The §4.4 example: refused, naming Period 2. A spanning week whose neighbor's overtime and premium don't move passes.
-- Mutation checks: flat × 1.5, skipping the retro piece, `shift.corrections.max_by` instead of the pinned correction, and reading only `boundary_workweek_revisions` each make a spec fail.
+- The §4.4 example: refused, naming Period 2. A spanning week whose neighbor's overtime, premium and period gross don't move passes.
+- Neighbor discovery refuses each of these:
+  - a neighbor on a `calculated` or `approved` run;
+  - a neighbor on a correction run with no allocations;
+  - a neighbor with manual or imported hours;
+  - a neighbor with a single-rate supplemental;
+  - a neighbor applied before step 2;
+  - a neighbor date at revision 2 when revision 1 was paid;
+  - a one-cent neighbor straight-time shift.
+- Neighbor discovery ignores a 0-hour cleared record that supersedes nothing, an `undone` or `withdrawn` shift, and a settled denied shift.
+- Mutation checks: flat × 1.5, skipping the retro piece, `shift.corrections.max_by` instead of the pinned correction, `correction: nil` reading the latest correction, reading only `boundary_workweek_revisions`, and matching allocations by record id instead of date each make a spec fail.
 
 **Inputs**
 - A later correction, or a renamed category, leaves the original's persisted segments and the correction's pricing unchanged. A late day whose category was renamed is refused.
 - An AIRE code-keyed mapping prices a late day correctly.
-- Client segments are stripped.
+- Client segments are stripped. A changed `hours_worked`, `overtime_hours`, `holiday_hours`, `pto_hours` or `pay_rate` is refused.
+- `exact_seconds` round-trips exactly through the stored `"num/den"` string, and the preview's `manifest_digest` is the same before and after step 2.
 - Late-day validation:
-  - refused: wrong company or employee, a non-native source or ledger, a superseded revision, a duplicate date, a date outside the period, a date already allocated on another live run;
-  - allowed: a non-hours correction on a multi-rate original, and holiday or PTO buckets carried through.
+  - refused:
+    - wrong company or employee, with no row locked;
+    - a non-native source or ledger;
+    - a superseded revision;
+    - a duplicate date or a date outside the period;
+    - a date allocated on another live run of any status (draft, calculated, approved, committed), matched by date for a revised record;
+    - the same or an older revision of an already-paid date;
+  - allowed:
+    - a newer revision superseding the original's day or an earlier supplemental's late day, replaced by `work_date` in the replay;
+    - a 0-hour cleared revision as a removal;
+    - a non-hours correction on a multi-rate original;
+    - holiday or PTO buckets carried through.
 
 **Refusals**
 - Bonus, service charge, custom earning, taxable adjustment or earning field entry with overtime present.
@@ -342,14 +455,18 @@ These are unchanged: `hourly_payroll_calculator.rb`, `w2_gu_aggregator.rb`, `nat
 - A paycheck applied before step 2.
 
 **Trust**
-- `with_reprice` covers `recalculated_original_item` when the original's QOC is nil.
+- `with_reprice` covers `recalculated_original_item` when the original's QOC is nil, using the original's buckets, and `corrected_item` using the target buckets.
 - `honored` refuses a registered item whose buckets differ.
 - The registry is empty after the block, including after an exception.
 
 **Concurrency and idempotency**
-- A replay with the same `command_id` returns the same supplemental, and a different digest is refused.
+- A retry with the same `command_id` and `request_digest` returns the same supplemental, even after it changed `active_correctives` and the review digest. A different request digest is refused. A `command_id` from a voided supplemental is refused.
 - Two concurrent issues for the same original serialize; the second gets a stale review.
-- A clock write during issue waits on the clock subject lock.
+- A clock write and an issue for the same worker serialize. The test asserts the order of commits, not which lock the wait happens on.
+
+**Double pay (§4.8)**
+- `NativePayApply` refuses to apply Payroll time for a date that is an active supplemental's late day, and allows it once that supplemental is voided.
+- `FinalPayRehearsal#paid_record_ids` includes an active supplemental's late-day records.
 
 **Ledger and QOC**
 - `component_ledger_version` and `catch_up_ledger_version` stay 1.
@@ -358,6 +475,9 @@ These are unchanged: `hourly_payroll_calculator.rb`, `w2_gu_aggregator.rb`, `nat
 
 **Separate PR**
 - `void!` on an original with a committed supplemental is blocked.
+- Voiding a supplemental itself still works.
+- Voiding an original whose supplementals are all voided still works.
+- Reversing one paycheck while another worker in the period has a supplemental still works.
 
 ## 15. Review answers recorded
 
