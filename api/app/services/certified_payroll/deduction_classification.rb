@@ -46,7 +46,9 @@ module CertifiedPayroll
     def record_authorization!(company:, actor:, employee_deduction_id:, on_file_on:, revalidate: nil)
       date = parse_date(on_file_on)
       Setup.with_open_switch!(company, revalidate: revalidate) do |locked, switch|
-        deduction = EmployeeDeduction.where(company_id: locked.id).lock.find(employee_deduction_id)
+        deduction = EmployeeDeduction.where(company_id: locked.id)
+          .where(deduction_type_id: DeductionType.where(company_id: locked.id).where.not(category: "employer_contribution").select(:id))
+          .lock.find(employee_deduction_id)
         if date && date > Time.current.in_time_zone(PayrollWageWarnings::CERTIFIED_TIME_ZONE).to_date
           raise Setup::Invalid, "The authorization date can't be in the future."
         end

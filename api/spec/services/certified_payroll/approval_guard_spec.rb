@@ -112,6 +112,9 @@ RSpec.describe "Certified payroll approval guard and warnings (CP-1.4)" do
       expect(late.fetch(:message)).to eq("Project PROJ-A: the certified payroll report for this payroll was due June 26, 2026, 7 days after payday (29 CFR 3.4(a)).")
       # The key doesn't change as days pass, so one review covers it.
       expect(late.fetch(:key)).to eq(deadline.call("2026-06-24 08:00").fetch(:key))
+      # A parallel run reports nothing, so it gets no reminder.
+      run.update_columns(parallel_run: true)
+      expect(deadline.call("2026-06-27 08:00")).to be_nil
     end
   end
 end

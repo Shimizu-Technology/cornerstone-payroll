@@ -12,6 +12,8 @@ class PayrollWageWarnings
   # Days before a certified report's due date that the reminder appears.
   CERTIFIED_DEADLINE_WARNING_DAYS = 3
   CERTIFIED_TIME_ZONE = "Pacific/Guam"
+  # Where each regime's report due date comes from (the rule sets' source citations).
+  CERTIFIED_DEADLINE_CITATIONS = { "federal_dbra" => "29 CFR 3.4(a)", "govguam_ch55" => "5 GCA § 55108" }.freeze
   MINIMUM_WAGES = Rails.application.config_for(:guam_minimum_wages).to_h
     .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
   # When a salary's covered hours or overtime status are unknown, a salary
@@ -206,20 +208,29 @@ class PayrollWageWarnings
   # lines used. Shown from CERTIFIED_DEADLINE_WARNING_DAYS before the due date,
   # and once it has passed, per project at the earliest due date.
   def certified_deadline_warnings(lines)
+    # A voided or parallel run reports nothing.
+    return [] if @period.correction_status == "voided" || @period.parallel_run?
+
     rule_sets = CertifiedPayrollRuleSet.where(id: lines.flat_map { |line| Array(line.regime_floors).filter_map { |floor| floor["rule_set_id"] } }.uniq)
       .index_by(&:id)
     today = Time.current.in_time_zone(CERTIFIED_TIME_ZONE).to_date
     lines.group_by(&:project_code).sort_by { |code, _| code.to_s }.filter_map do |code, project_lines|
-      days = project_lines.flat_map { |line| Array(line.regime_floors).filter_map { |floor| rule_sets[floor["rule_set_id"]]&.params&.dig("certified_report_due_days_after_payday") } }.min
-      next unless days
+      terms = project_lines.flat_map { |line| Array(line.regime_floors) }.filter_map do |floor|
+        days = rule_sets[floor["rule_set_id"]]&.params&.dig("certified_report_due_days_after_payday")
+        [ days.to_i, floor["regime_key"] ] if days
+      end.uniq
+      next if terms.empty?
 
-      due = @period.pay_date + days.to_i
+      days = terms.map(&:first).min
+      due = @period.pay_date + days
       next if today < due - CERTIFIED_DEADLINE_WARNING_DAYS
 
+      # Cite the regimes that set the earliest due date.
+      cites = terms.select { |term_days, _| term_days == days }.map { |_, regime| CERTIFIED_DEADLINE_CITATIONS.fetch(regime, regime) }.uniq.sort
       timing = today > due ? "was due" : "is due"
       warning(CERTIFIED_DEADLINE, [ @period.start_date, @period.end_date, @period.pay_date, code, due ],
         "Project #{code}: the certified payroll report for this payroll #{timing} #{CertifiedPayroll::LongDate.call(due)}, " \
-        "#{days} days after payday (29 CFR 3.4(a)).")
+        "#{days} days after payday (#{cites.join('; ')}).")
     end
   end
 

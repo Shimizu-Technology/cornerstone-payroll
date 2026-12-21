@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_21_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_21_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1608,7 +1608,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_120000) do
     t.index ["company_id"], name: "index_deduction_types_on_company_id"
     t.check_constraint "copeland_category::text <> 'dol_approved_3_6'::text OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_dol_reference_check"
     t.check_constraint "copeland_category::text = ANY (ARRAY['statutory'::character varying, 'permitted_3_5'::character varying, 'dol_approved_3_6'::character varying, 'restricted'::character varying, 'unclassified'::character varying]::text[])", name: "deduction_types_copeland_category_check"
-    t.check_constraint "dol_approval_expires_on IS NULL OR dol_approval_reference IS NOT NULL", name: "deduction_types_copeland_expiry_check"
+    t.check_constraint "dol_approval_expires_on IS NULL OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_expiry_check"
   end
 
   create_table "delivery_consents", force: :cascade do |t|

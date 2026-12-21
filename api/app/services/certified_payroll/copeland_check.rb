@@ -52,22 +52,45 @@ module CertifiedPayroll
     end
 
     # Covered cash pay above the required wage, which is all a DOL-approved
-    # restricted deduction may take (29 CFR 3.5, 531.35). Per covered line and
-    # each of its floors: (applied basic + cash fringe) - (WD base + WD fringe
-    # - plan credit applied), per hour; the line's room is the smallest of
-    # those, times hours worked; the total is floored to the cent. Straight
-    # time only, and a line with a floor that carries no base (the H-2B layer
-    # until CP-4.3) adds nothing, so this never overstates the room.
+    # restricted deduction may take (29 CFR 3.5, 531.35). The required cash per
+    # hour is the least the resolver could pay and still meet every layer at
+    # once (SPEC §5.1; 29 CFR 5.31; 29 CFR 4.177(a)(1)), with credit = the
+    # plan credit applied to the line, counted against each floor's fringe
+    # only up to that fringe:
+    #   min_basic   = max(every floor base, the higher of the Guam and federal minimum wage)
+    #   no_offset   = max over floors that don't let excess cash offset fringe of max(fringe - credit, 0)
+    #   offset_each = for floors that do, base + max(fringe - credit, 0)
+    #   required    = max(min_basic + no_offset, *offset_each)
+    # Basic above min_basic counts toward an offset floor's fringe but never a
+    # no-offset floor's, so the no-offset fringe stacks on min_basic. The room
+    # per hour is (applied basic + cash fringe) - required, times regular
+    # hours only (a deduction can't reach overtime pay, 29 CFR 531.37), summed
+    # and floored to the cent. A line with a floor that carries no base (the
+    # H-2B layer until CP-4.3) or a work date with no minimum wage on file adds
+    # nothing, so this never overstates the room.
     def restricted_headroom
       @lines.sum(ZERO) do |line|
-        floors = Array(line.regime_floors)
-        next ZERO if floors.empty? || floors.any? { |floor| floor["base"].nil? }
+        required = required_cash_rate(line)
+        next ZERO unless required
 
-        paid = line.applied_basic_rate.to_d + line.applied_cash_fringe_rate.to_d
-        credit = line.applied_wd_fringe_credit.to_d
-        excess = floors.map { |floor| paid - (BigDecimal(floor["base"].to_s) + BigDecimal(floor["fringe"].to_s) - credit) }.min
-        excess.positive? ? excess * line.hours_worked.to_d : ZERO
+        excess = line.applied_basic_rate.to_d + line.applied_cash_fringe_rate.to_d - required
+        excess.positive? ? excess * line.regular_hours.to_d : ZERO
       end.floor(2)
+    end
+
+    def required_cash_rate(line)
+      floors = Array(line.regime_floors)
+      return if floors.empty? || floors.any? { |floor| floor["base"].nil? || floor["fringe"].nil? }
+
+      minimum = PayrollWageWarnings.effective_floor_on(line.work_date)
+      return unless minimum
+
+      credit = line.applied_wd_fringe_credit.to_d
+      net_fringe = ->(floor) { [ BigDecimal(floor["fringe"].to_s) - credit, ZERO ].max }
+      min_basic = ([ minimum ] + floors.map { |floor| BigDecimal(floor["base"].to_s) }).max
+      offset, no_offset = floors.partition { |floor| floor["excess_cash_offsets_fringe_allowed"] == true }
+      stacked = min_basic + (no_offset.map(&net_fringe).max || ZERO)
+      ([ stacked ] + offset.map { |floor| BigDecimal(floor["base"].to_s) + net_fringe.call(floor) }).max
     end
 
     private
@@ -77,7 +100,10 @@ module CertifiedPayroll
       [ "worksheet loan amount", ->(item) { item.loan_deduction.to_d } ],
       [ "payroll adjustment deduction", ->(item) { item.pre_tax_payroll_adjustments_total.to_d + item.post_tax_payroll_adjustments_total.to_d } ],
       [ "custom deduction", ->(item) { item.custom_deductions_total.to_d } ],
-      [ "insurance amount", ->(item) { item.payroll_item_deductions.any? ? ZERO : item.insurance_payment.to_d } ]
+      [ "insurance amount", ->(item) { item.payroll_item_deductions.any? ? ZERO : item.insurance_payment.to_d } ],
+      # With no itemized rows the calculator deducts loan_payment as a lump
+      # (PayrollCalculator#calculate_totals); the worksheet amount is listed above.
+      [ "loan payment", ->(item) { item.payroll_item_deductions.any? ? ZERO : [ item.loan_payment.to_d - item.loan_deduction.to_d, ZERO ].max } ]
     ].freeze
     private_constant :UNTYPED
 
@@ -135,9 +161,16 @@ module CertifiedPayroll
     end
 
     def authorization_problem(type, label)
-      on_file = EmployeeDeduction.where(employee_id: @item.employee_id, deduction_type_id: type.id)
-        .pick(:written_authorization_on_file_on)
+      deduction = EmployeeDeduction.where(employee_id: @item.employee_id, deduction_type_id: type.id).first
+      on_file = deduction&.written_authorization_on_file_on
       return if on_file && on_file <= @pay_date
+
+      unless deduction
+        # A payroll-field deduction has no employee deduction row to record the
+        # date on yet (follow-up), so it can't pass.
+        return "#{@name}: #{label} needs the worker's written authorization on file (29 CFR 3.5), but it comes from a " \
+          "payroll field, where Payroll can't record that date yet. Set it up as an employee deduction, or remove it from this paycheck."
+      end
 
       "#{@name}: #{label} needs the worker's written authorization on file before it can come out of covered pay " \
         "(29 CFR 3.5). Record the date it was signed on the certified payroll Deductions page."
@@ -174,13 +207,23 @@ module CertifiedPayroll
         return "#{prefix}'s opening balance #{money(loan.opening_balance)} is more than the #{money(loan.original_amount)} lent, " \
           "which would collect interest or fees from covered pay (29 CFR 3.5(b)). Correct the loan before approving."
       end
+      # A raise that was itself reversed, and the adjustment a payroll void or
+      # reversal writes to put back a payroll payment (EmployeeLoan#
+      # reverse_payroll_payment!: same loan, same amount), lend nothing new.
+      reversed = LoanTransaction.where(employee_loan_id: loan.id).where.not(reverses_transaction_id: nil).select(:reverses_transaction_id)
       raised = LoanTransaction.where(employee_loan_id: loan.id, transaction_type: "adjustment")
-        .where("balance_after > balance_before")
-        .where.not(id: LoanTransaction.where.not(reverses_transaction_id: nil).select(:reverses_transaction_id))
-      return unless raised.exists?
+        .where("balance_after > balance_before").where.not(id: reversed).to_a
+        .reject { |adjustment| payroll_payment_reversal?(adjustment) }
+      return if raised.empty?
 
       "#{prefix}'s balance was raised by an adjustment, which would collect interest or fees from covered pay " \
         "(29 CFR 3.5(b)). Reverse the adjustment, or record added money lent as an addition."
+    end
+
+    def payroll_payment_reversal?(adjustment)
+      payment = adjustment.reverses_transaction
+      adjustment.source == "payroll" && payment.present? && payment.employee_loan_id == adjustment.employee_loan_id && payment.transaction_type == "payment" &&
+        payment.source == "payroll" && payment.amount.to_d == adjustment.amount.to_d
     end
 
     def money(amount)

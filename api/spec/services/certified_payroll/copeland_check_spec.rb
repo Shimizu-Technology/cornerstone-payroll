@@ -85,6 +85,16 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
       expect(run.reload).to be_approved
     end
 
+    it "blocks a lump loan payment with no itemized deduction behind it (review P2)" do
+      certified_entries!(run, worker, admin, covered_week)
+      # The calculator rewrites loan_payment, so a lump amount appears only on
+      # saved legacy rows; write one directly.
+      item = certified_calculate!(run, worker)
+      item.update_columns(loan_payment: 30)
+      expect(item.payroll_item_deductions.count).to eq(0)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /Joaquin Cruz's paycheck has a loan payment that isn't a deduction type/)
+    end
+
     it "blocks a deduction amount that isn't a deduction type (built-in retirement)" do
       worker.update!(retirement_rate: 0.04)
       expect_blocked(/Joaquin Cruz's paycheck has a built-in retirement that isn't a deduction type.*\(29 CFR 3\.5\)/)
@@ -183,8 +193,139 @@ RSpec.describe "Certified payroll Copeland Act guard (CP-1.4b)" do
       expect(run.reload).to be_approved
     end
 
+    # Review P1-3: a void writes an adjustment that raises the balance and
+    # reverses the payroll payment (EmployeeLoan#reverse_payroll_payment!).
+    # That puts back money already lent, so the 0% loan stays allowed.
+    it "keeps a loan allowed after a payroll void puts its payment back" do
+      loan = loan!
+      calculate_and_approve!
+      certified_commit!(run, admin)
+      expect(loan.reload.current_balance.to_d).to eq(BigDecimal("450.00"))
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: run.reload,
+        actor: admin, reason: "Synthetic void", acknowledge_later_runs: true)
+      reversal = LoanTransaction.find_by!(employee_loan: loan, transaction_type: "adjustment")
+      expect([ reversal.balance_before.to_d, reversal.balance_after.to_d, reversal.source ]).to eq([ BigDecimal("450"), BigDecimal("500"), "payroll" ])
+
+      next_week = weekly_run!(company, "2026-06-14", "2026-06-20", "2026-06-26")
+      certified_entries!(next_week, worker, admin, (15..19).map { |day| [ format("2026-06-%02d", day), 8, j2.fetch(:project), j2.fetch(:carpenter) ] })
+      certified_calculate!(next_week, worker)
+      certified_approve!(next_week, admin)
+      expect(next_week.reload).to be_approved
+    end
+
+    it "still blocks a raise that only claims to reverse a payment of another amount" do
+      loan = loan!
+      payment = LoanTransaction.create!(employee_loan: loan, transaction_type: "payment", amount: 50, balance_before: 500, balance_after: 450,
+        transaction_date: Date.new(2026, 6, 2), source: "manual")
+      LoanTransaction.create!(employee_loan: loan, transaction_type: "adjustment", amount: 75, balance_before: 450, balance_after: 525,
+        transaction_date: Date.new(2026, 6, 3), source: "payroll", reverses_transaction: payment, notes: "Not a payroll reversal")
+      expect_blocked(/Pay advance's balance was raised by an adjustment/)
+    end
+
     it "blocks a loan deduction with no tracked balance" do
       expect_blocked(/Pay advance is a loan repayment without a tracked balance.*\(29 CFR 3\.5\(b\)\)/)
+    end
+  end
+
+  describe "room for restricted deductions (review P1-1, P1-2)" do
+    let(:approved) { deduction_type!("Uniforms", copeland_category: "restricted", dol_approval_reference: "WHD-3.6-0002") }
+
+    def check_for(item)
+      CertifiedPayroll::CopelandCheck.new(item: item, chain: [ item ], lines: PayrollItemCertifiedLine.where(payroll_item: item).to_a,
+        pay_date: run.pay_date, name: worker.full_name)
+    end
+
+    # J2 at 20.00 for 45 hours (9 a day, June 8-12): 40 regular, 5 overtime.
+    # The room counts regular hours only (29 CFR 531.37): 1.27 x 40 = 50.80,
+    # not 1.27 x 45 = 57.15.
+    it "counts regular hours only, never overtime" do
+      deduct!(approved, BigDecimal("50.81"))
+      certified_entries!(run, worker, admin, (8..12).map { |day| [ format("2026-06-%02d", day), 9, j2.fetch(:project), j2.fetch(:carpenter) ] })
+      item = certified_calculate!(run, worker)
+      lines = PayrollItemCertifiedLine.where(payroll_item: item).to_a
+      expect(lines.sum { |line| line.regular_hours.to_d }).to eq(40)
+      expect(lines.sum { |line| line.overtime_hours.to_d }).to eq(5)
+      expect(check_for(item).restricted_headroom).to eq(BigDecimal("50.80"))
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /total 50\.81, more than the 50\.80/)
+    end
+
+    # Golden j1_layered_regimes layers: federal_dbra 16.00 + 2.00 (excess cash
+    # offsets fringe) and govguam_5gca_5801 15.00 + 4.50 (it doesn't), no plan
+    # credit. Required cash = max(16.00 + 4.50, 16.00 + 2.00) = 20.50 an hour.
+    context "with the j1 layered regimes" do
+      let(:project) do
+        CertifiedPayrollProject.create!(company: company, code: "PROJ-J", name: "Project J", contractor_role: "prime", created_by: admin)
+      end
+      let(:carpenter) { certified_classification!(company, admin, "CARP-J", "Carpenter") }
+
+      before do
+        dbra = certified_layer!(project, admin, regime_key: "federal_dbra")
+        certified_rate!(certified_wd!(dbra, admin, number: "GU20260098", modification: "0", effective_on: Date.new(2026, 1, 1)), carpenter, admin,
+          basic: "16.00", fringe: "2.00")
+        gca = certified_layer!(project, admin, regime_key: "govguam_5gca_5801")
+        certified_rate!(certified_wd!(gca, admin, number: "GU20260001", modification: "0", effective_on: Date.new(2026, 1, 1)), carpenter, admin,
+          basic: "15.00", fringe: "4.50")
+        certified_entries!(run, worker, admin, (8..12).map { |day| [ format("2026-06-%02d", day), 8, project, carpenter ] })
+      end
+
+      context "at a 15.00 base" do
+        let(:worker_rate) { 15 }
+
+        # Paid 16.00 basic + 4.50 cash = 20.50, exactly the required 20.50: no room.
+        it "has no room" do
+          item = certified_calculate!(run, worker)
+          line = PayrollItemCertifiedLine.where(payroll_item: item).first
+          expect([ line.applied_basic_rate.to_d, line.applied_cash_fringe_rate.to_d ]).to eq([ BigDecimal("16"), BigDecimal("4.5") ])
+          expect(check_for(item).restricted_headroom).to eq(BigDecimal("0.00"))
+        end
+      end
+
+      context "at an 18.00 base" do
+        let(:worker_rate) { 18 }
+
+        # Paid 18.00 + 4.50 = 22.50; room (22.50 - 20.50) x 40 = 80.00.
+        it "has 80.00 of room, so 80.00 passes and 80.01 blocks" do
+          deduction = deduct!(approved, BigDecimal("80.01"))
+          item = certified_calculate!(run, worker)
+          expect(check_for(item).restricted_headroom).to eq(BigDecimal("80.00"))
+          expect { certified_approve!(run, admin) }.to raise_error(gate_error, /total 80\.01, more than the 80\.00/)
+          deduction.update!(amount: BigDecimal("80.00"))
+          certified_calculate!(run, worker)
+          certified_approve!(run, admin)
+          expect(run.reload).to be_approved
+        end
+      end
+    end
+
+    # Plan credit can't be applied in the calculation yet (CP-3.1), so this
+    # checks the formula on a line built by hand. Same layers, credit 3.00:
+    # net fringe DBRA max(2.00 - 3.00, 0) = 0, 5801 max(4.50 - 3.00, 0) = 1.50.
+    # Required = max(16.00 + 1.50, 16.00 + 0) = 17.50. The credit never
+    # lowers the basic floor.
+    it "counts a plan credit against each floor's fringe only up to that fringe" do
+      floors = [
+        { "regime_key" => "federal_dbra", "base" => "16.0000", "fringe" => "2.0000", "excess_cash_offsets_fringe_allowed" => true },
+        { "regime_key" => "govguam_5gca_5801", "base" => "15.0000", "fringe" => "4.5000", "excess_cash_offsets_fringe_allowed" => false }
+      ]
+      line = ->(basic, cash) {
+        PayrollItemCertifiedLine.new(regime_floors: floors, work_date: Date.new(2026, 6, 8), applied_basic_rate: basic,
+          applied_cash_fringe_rate: cash, applied_wd_fringe_credit: "3.00", hours_worked: 40, regular_hours: 40, overtime_hours: 0)
+      }
+      check = ->(lines) { CertifiedPayroll::CopelandCheck.new(item: nil, chain: [], lines: lines, pay_date: run.pay_date, name: "Spec") }
+      expect(check.call([ line.call("16.00", "1.50") ]).required_cash_rate(line.call("16.00", "1.50"))).to eq(BigDecimal("17.50"))
+      expect(check.call([ line.call("16.00", "1.50") ]).restricted_headroom).to eq(BigDecimal("0.00"))
+      # 18.00 + 1.50 = 19.50; (19.50 - 17.50) x 40 = 80.00.
+      expect(check.call([ line.call("18.00", "1.50") ]).restricted_headroom).to eq(BigDecimal("80.00"))
+    end
+
+    it "never lets the required basic fall below the minimum wage" do
+      floors = [ { "regime_key" => "federal_dbra", "base" => "5.0000", "fringe" => "0.0000", "excess_cash_offsets_fringe_allowed" => true } ]
+      line = PayrollItemCertifiedLine.new(regime_floors: floors, work_date: Date.new(2026, 6, 8), applied_basic_rate: "10.00",
+        applied_cash_fringe_rate: "0", applied_wd_fringe_credit: "0", hours_worked: 10, regular_hours: 10, overtime_hours: 0)
+      minimum = PayrollWageWarnings.effective_floor_on(Date.new(2026, 6, 8))
+      check = CertifiedPayroll::CopelandCheck.new(item: nil, chain: [], lines: [ line ], pay_date: run.pay_date, name: "Spec")
+      expect(check.required_cash_rate(line)).to eq(minimum)
+      expect(check.restricted_headroom).to eq(([ BigDecimal("10") - minimum, 0 ].max * 10).floor(2))
     end
   end
 

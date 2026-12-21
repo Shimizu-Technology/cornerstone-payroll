@@ -303,8 +303,10 @@ module CertifiedPayroll
     def rate_problem(item)
       rebuilt_lines(item)
       nil
-    rescue RateResolver::MissingRate, RateResolver::AmbiguousRate, RateResolver::MissingRule => e
+    rescue RateResolver::MissingRate, RateResolver::AmbiguousRate => e
       "#{e.message}. Fix the rate on the project's wage determination, then recalculate this payroll."
+    rescue RateResolver::MissingRule => e
+      "#{e.message}. The certified payroll rule library has no version for that date; contact Cornerstone support."
     rescue RateResolver::Error, CalculationError, ArgumentError
       nil
     end

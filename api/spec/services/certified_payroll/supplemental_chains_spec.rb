@@ -62,4 +62,18 @@ RSpec.describe "Certified payroll supplemental chains (CP-1.3a §10 E5, E7)" do
     certified_commit!(certified_private_run!(6, 8..12), admin)
     expect { void!(positive) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /negative hours on the June 7–8 payroll/)
   end
+
+  it "re-checks the parent's corrected paycheck when a supplemental is voided, and rolls the void back on a block (CP-1.4b review)" do
+    original = ordinary_run!(10)
+    supplemental = correct!(original, 12)
+    parent = PayrollItem.find_by!(pay_period: original, employee: worker)
+    checked = []
+    allow_any_instance_of(CertifiedPayroll::FinalGate).to receive(:check_corrected_paycheck!) do |_gate, item|
+      checked << item.id
+      raise PayPeriodCorrectionService::InvalidStateError, "Joaquin Cruz: blocked for the spec"
+    end
+    expect { void!(supplemental) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, "Joaquin Cruz: blocked for the spec")
+    expect(checked).to eq([ parent.id ])
+    expect(supplemental.reload.correction_status).not_to eq("voided")
+  end
 end

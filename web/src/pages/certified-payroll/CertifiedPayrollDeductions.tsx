@@ -97,7 +97,8 @@ export function CertifiedPayrollDeductions() {
               <ul className="space-y-4">
                 {types.map((type) => (
                   <li key={type.id}>
-                    <DeductionCard companyId={companyId} type={type} canManage={data.can_manage} onSaved={reload} />
+                    {/* Keyed on the saved values, so a reload resets the form to what the server holds. */}
+                    <DeductionCard key={JSON.stringify(type)} companyId={companyId} type={type} canManage={data.can_manage} onSaved={reload} />
                   </li>
                 ))}
               </ul>
