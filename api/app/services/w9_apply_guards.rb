@@ -75,7 +75,9 @@ module W9ApplyGuards
   # Another contractor at this company whose 1099 TIN has these digits.
   def duplicate_worker(employee, digits)
     Rails.logger.silence do
-      Employee.where(company_id: employee.company_id, employment_type: "contractor").where.not(id: employee.id)
+      # An unsaved copy (a client-managed edit's candidate) is its original record, never a duplicate of it.
+      own_id = employee.id || employee.intake_original_employee&.id
+      Employee.where(company_id: employee.company_id, employment_type: "contractor").where.not(id: own_id)
         .where("ssn_encrypted IS NOT NULL OR contractor_ein IS NOT NULL")
         .find_each.find { |other| other.form_1099_tin&.dig(:digits) == digits }
     end

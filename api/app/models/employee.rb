@@ -1113,8 +1113,7 @@ class Employee < ApplicationRecord
   # The message names the other record, never the taxpayer ID.
   def contractor_tin_not_duplicated
     return unless contractor? && company_id
-    return unless new_record? || will_save_change_to_ssn_encrypted? || will_save_change_to_contractor_ein? ||
-      will_save_change_to_employment_type? || will_save_change_to_contractor_type?
+    return unless contractor_tin_check_due?
 
     tin = form_1099_tin
     return unless tin && (other = W9ApplyGuards.duplicate_worker(self, tin[:digits]))
@@ -1122,6 +1121,21 @@ class Employee < ApplicationRecord
     errors.add(tin[:type] == "EIN" ? :contractor_ein : :ssn,
       "This taxpayer ID is already on file for #{W9ApplyGuards.worker_label(other)}. " \
       "Open that record instead, or correct the taxpayer ID.")
+  end
+
+  # On a new record, or when the TIN, worker type or approval state changes.
+  # An unsaved copy of a record (a client-managed edit's candidate) counts as
+  # a change only when its TIN fields differ from the original's, so records
+  # that already share a TIN can still be edited otherwise.
+  def contractor_tin_check_due?
+    original = intake_original_employee if new_record? && intake_original_employee&.persisted?
+    if original
+      return %w[ssn_encrypted contractor_ein employment_type contractor_type].any? { |field| self[field] != original[field] }
+    end
+
+    new_record? || will_save_change_to_ssn_encrypted? || will_save_change_to_contractor_ein? ||
+      will_save_change_to_employment_type? || will_save_change_to_contractor_type? ||
+      will_save_change_to_portal_pending_approval?
   end
 
   def previous_employee_transition_is_valid

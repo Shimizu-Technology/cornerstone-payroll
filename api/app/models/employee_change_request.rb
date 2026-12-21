@@ -479,6 +479,8 @@ class EmployeeChangeRequest < ApplicationRecord
 
     requested_pay_rate = safe_attrs.key?(:pay_rate) ? safe_attrs.delete(:pay_rate) : EmployeeCompensationChangeService::UNCHANGED
     basis = safe_attrs.extract!(*EmployeeCompensationChangeService::BASIS_ATTRIBUTES.map(&:to_sym))
+    # A contractor's TIN another contractor record here already has is refused (F8).
+    employee.check_duplicate_contractor_tin = true
     employee.update!(safe_attrs) if safe_attrs.present?
     if payment_delivery_method_requested
       EmployeePaymentDefaultService.new(
