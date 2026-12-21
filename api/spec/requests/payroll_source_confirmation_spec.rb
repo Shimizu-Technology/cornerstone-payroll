@@ -113,6 +113,36 @@ RSpec.describe "Payroll time confirmation", type: :request do
     end
   end
 
+  describe "the worker list (3.2)" do
+    it "shows corrected counted hours, review status, and paid hours from rate buckets" do
+      shift = shift!(employee, Date.new(2026, 11, 10))
+      shift!(former, Date.new(2026, 11, 12))
+      undone = native_shift!(company: company, subject: clock_subject!(company, employee), activation: activation,
+        work_date: Date.new(2026, 11, 11), status: "working")
+      correction = apply_shift_correction!(company: company, shift: shift, activation: activation, actor: admin, worked_hours: 6)
+      TenantScope.with_company(company.id) do
+        undone.update_columns(status: "undone", undone_at: undone.clocked_in_at + 10.seconds, undone_action_key: "spec-undo",
+          clocked_out_at: undone.clocked_in_at, clock_out_work_date: undone.clock_in_work_date, worked_seconds: 0)
+        TimekeepingShiftReviewDecision.create!(
+          company: company, clock_subject: shift.clock_subject, employee_id: employee.id, shift: shift,
+          module_switch: activation, review_group: correction.review_group, actor_user: admin, decision_number: 1,
+          target_source_revision: 1, review_status: "approved", overtime_authorization_status: "not_applicable",
+          compensable_worked_seconds: 6 * 3600, reason: "Checked against the schedule", action_key: "spec-approve-1",
+          request_fingerprint: "a" * 64, decided_at: Time.current, shift_correction: correction
+        )
+        period.payroll_items.find_by!(employee_id: employee.id).update_columns(
+          custom_columns_data: { "wage_rate_hours" => [ { "label" => "Base", "regular_hours" => "38", "overtime_hours" => "3.5" } ] }
+        )
+      end
+
+      workers = status.fetch("confirmation_workers").index_by { |row| row["employee_id"] }
+      expect(workers.fetch(employee.id)).to include("clocked_hours" => "6.0", "shift_statuses" => { "approved" => 1 },
+        "paid_hours" => "41.5")
+      expect(workers.fetch(former.id)).to include("clocked_hours" => "8.0", "shift_statuses" => { "pending" => 1 },
+        "paid_hours" => "0.0")
+    end
+  end
+
   describe "the setting" do
     it "answers 404 unless PAYROLL_SOURCE_HOLD_RULE is on" do
       time_on_dates!
@@ -256,10 +286,13 @@ RSpec.describe "Payroll time confirmation", type: :request do
     it "replays the same request, and refuses a reused key with a different request" do
       confirm!({ employee => "already_paid", former => "already_paid" }, key: "same-key-123")
       first_id = response.parsed_body["confirmation_id"]
+      audit_rows = AuditLog.where("action LIKE ?", "%confirm%").count
       confirm!({ employee => "already_paid", former => "already_paid" }, key: "same-key-123",
         digest: PayrollSourceSeal.find(first_id).evidence["reviewed_source_digest"])
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body).to include("confirmation_id" => first_id, "replayed" => true)
+      # A replay writes no audit row of its own.
+      expect(AuditLog.where("action LIKE ?", "%confirm%").count).to eq(audit_rows)
 
       confirm!({ employee => "already_paid", former => "still_owed" }, key: "same-key-123",
         digest: PayrollSourceSeal.find(first_id).evidence["reviewed_source_digest"])
@@ -293,6 +326,21 @@ RSpec.describe "Payroll time confirmation", type: :request do
       expect([ response.status, response.parsed_body["code"] ]).to eq([ 422, "invalid_decisions" ])
       confirm!({ employee => "already_paid", former => "already_paid" }, reason: "too short")
       expect([ response.status, response.parsed_body["code"] ]).to eq([ 422, "invalid_reason" ])
+      expect(PayrollSourceSeal.where(pay_period_id: period.id)).to be_empty
+    end
+
+    it "refuses malformed decisions with invalid_decisions, not a server error" do
+      base = { expected_source_digest: status.fetch("expected_source_digest"), reason: "Checked the timesheets against the paid hours" }
+      [
+        [ 1, "already_paid" ],
+        [ [ employee.id, "already_paid" ] ],
+        { employee_id: employee.id, decision: "already_paid" },
+        "already_paid",
+        [ { employee_id: { "nested" => 1 }, decision: "already_paid" } ]
+      ].each_with_index do |decisions, index|
+        post url, params: base.merge(idempotency_key: "malformed-#{index}-key", decisions: decisions), as: :json
+        expect([ response.status, response.parsed_body["code"] ]).to eq([ 422, "invalid_decisions" ]), decisions.inspect
+      end
       expect(PayrollSourceSeal.where(pay_period_id: period.id)).to be_empty
     end
 

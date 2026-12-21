@@ -56,6 +56,8 @@ module Api
             reason: params.require(:reason),
             idempotency_key: params.require(:idempotency_key)
           )
+          # A replay records nothing new; the first request's audit row stands.
+          skip_default_audit_log! if replayed
           render json: {
             confirmation_id: seal.id,
             replayed: replayed,
@@ -108,7 +110,7 @@ module Api
         # Someone who may not confirm is refused before being asked to step up.
         def require_confirmation_step_up!
           unless StaffRolePolicy.allowed?(current_user, :confirm_payroll_time_source)
-            return render json: { error: "Organization Admin access is required to confirm payroll time.", code: "forbidden" },
+            return render json: { error: StaffRolePolicy.error_message(:confirm_payroll_time_source), code: "forbidden" },
               status: :forbidden
           end
 
