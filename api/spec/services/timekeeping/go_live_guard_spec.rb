@@ -83,9 +83,18 @@ RSpec.describe Timekeeping::GoLiveGuard do
       expect(described_class.blocker(company)).to be_nil
     end
 
-    it "counts a voided committed run without a seal, and says it was voided" do
+    # W-F PR 4: only with PAYROLL_SOURCE_HOLD_RULE off. With it on a voided
+    # run pays nobody and is left out (go_live_guard_hold_rule_spec.rb).
+    it "counts a voided committed run without a seal with the setting off, says it was voided, and leaves it out with it on" do
       run!(correction_status: "voided", voided_at: Time.current, void_reason: "Wrong week")
       expect(described_class.blocker(company)).to include("regular payroll paid Nov 13, 2026 (committed, voided)")
+
+      previous = ENV.fetch(PayrollSourceFreshness::HOLD_RULE_ENV, nil)
+      ENV[PayrollSourceFreshness::HOLD_RULE_ENV] = "on"
+      expect(described_class.unsealed_runs(company)).to be_empty
+      expect(described_class.blocker(company)).to be_nil
+    ensure
+      previous.nil? ? ENV.delete(PayrollSourceFreshness::HOLD_RULE_ENV) : ENV[PayrollSourceFreshness::HOLD_RULE_ENV] = previous
     end
 
     it "names five runs and counts the rest" do

@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
 import { useCompany } from '@/contexts/CompanyContext';
 import { announceRemittanceQueueChange } from '@/hooks/useRemittanceQueueAvailability';
-import { companyPackagePath } from '@/lib/routes';
+import { companyPackagePath, payRunPath } from '@/lib/routes';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
@@ -246,6 +246,15 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                         : `Not in ${planOwner(item)} (${neededModules(item)}). It can still be turned on because the plan isn’t enforced yet.`}
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
+                    {!status.practice_copy && !item.on && item.activation_blocker && (item.activation_blocker_runs ?? []).length > 0 && (
+                      <ul className="space-y-1 text-sm" aria-label="Pay runs to review">
+                        {item.activation_blocker_runs!.map(run => <li key={run.id} className="min-w-0">
+                          <AppLink to={payRunPath(companyId, run.id)} className="inline-flex min-h-11 items-center break-words font-medium text-primary-700 underline sm:min-h-0">
+                            Review {run.label}
+                          </AppLink>
+                        </li>)}
+                      </ul>
+                    )}
                     {!status.practice_copy && item.key === 'hr.policies' && (
                       <p className="text-sm">
                         <AppLink to={`/companies/${companyId}/policies`} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">

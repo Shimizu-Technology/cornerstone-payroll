@@ -85,10 +85,12 @@ module ExternalWorkforceHistory
 
         activation = CompanyModuleSwitch.open.where(company_id: company.id, key: Gate::SWITCH_KEY).lock("FOR SHARE").first
         raise ModuleSwitch::Off, "Phone clock is switched off for this company." unless activation
-        # Conversion creates clock subjects, which would put earlier payroll
-        # without a time seal on a payment hold (Timekeeping::GoLiveGuard).
-        if (blocker = Timekeeping::GoLiveGuard.blocker(company))
-          raise Error.new("earlier_payroll_unsealed", blocker, status: :conflict)
+        # Conversion creates clock subjects and converted shifts. It stays
+        # refused for a real company until converted history is kept apart
+        # from clock time (W-F PR 5), and while earlier payroll would go on a
+        # payment hold (Timekeeping::GoLiveGuard).
+        if (refusal = Timekeeping::GoLiveGuard.blocking(company))
+          raise Error.new(*refusal, status: :conflict)
         end
 
         run = begin_run!(company, actor, snapshot, locked, first: first)

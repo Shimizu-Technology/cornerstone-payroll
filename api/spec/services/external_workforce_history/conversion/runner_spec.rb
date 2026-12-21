@@ -100,6 +100,17 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
     subjects = -> { in_company.call { TimekeepingClockSubject.where(company_id: company.id).count } }
     before = subjects.call
 
+    # W-F PR 4: a real company with an AIRE snapshot is refused first because
+    # converted history isn't kept apart from clock time yet (W-F PR 5).
+    expect { convert_ready! }.to raise_error(ExternalWorkforceHistory::Error) { |error|
+      expect(error.code).to eq(Timekeeping::GoLiveGuard::AIRE_CODE)
+      expect(error.status).to eq(:conflict)
+      expect(error.message).to eq(Timekeeping::GoLiveGuard::AIRE_MESSAGE)
+    }
+    expect(subjects.call).to eq(before)
+
+    # Once PR 5 lifts that, the earlier-payroll blocker still refuses.
+    allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(true)
     expect { convert_ready! }.to raise_error(ExternalWorkforceHistory::Error) { |error|
       expect(error.code).to eq("earlier_payroll_unsealed")
       expect(error.status).to eq(:conflict)
