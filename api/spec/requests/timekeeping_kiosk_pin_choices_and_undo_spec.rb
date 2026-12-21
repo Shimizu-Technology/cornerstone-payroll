@@ -115,6 +115,7 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
         authorize: ->(_locked) { admin }
       )
     end
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def admin_headers

@@ -6,7 +6,12 @@ class TimekeepingShiftException < ApplicationRecord
   REVIEW_TYPES = %w[long_break_review stale_shift_review late_delivery_review].freeze
   KIOSK_ONLY_REVIEW_TYPES = %w[stale_shift_review late_delivery_review].freeze
   REVIEW_ACTION_KINDS = %w[clock_in clock_out break_start break_end break_end_clock_out].freeze
-  EXCEPTION_TYPES = (%w[meal_waiver split_shift_emergency] + REVIEW_TYPES).freeze
+  # A worker's "I worked during lunch" report (W-B safety valve, 29 CFR
+  # 785.19), from the phone or the kiosk, one per break. Append-only: the
+  # supervisor resolves it with a shift correction that marks the lunch paid.
+  MEAL_INTERRUPTION_REPORT = "meal_interruption_report"
+  KIOSK_TYPES = (REVIEW_TYPES + [ MEAL_INTERRUPTION_REPORT ]).freeze
+  EXCEPTION_TYPES = (%w[meal_waiver split_shift_emergency] + REVIEW_TYPES + [ MEAL_INTERRUPTION_REPORT ]).freeze
   AUTHORITY_KINDS = %w[worker_report employer_attestation].freeze
   CAPTURE_CHANNELS = %w[phone manual_recovery employer_review kiosk].freeze
   POSITIVE_ID = /\A[1-9][0-9]*\z/
@@ -88,7 +93,7 @@ class TimekeepingShiftException < ApplicationRecord
     end
 
     if capture_channel == "kiosk"
-      errors.add(:exception_type, "must be a review exception at the kiosk") unless review?
+      errors.add(:exception_type, "must be a review exception at the kiosk") unless KIOSK_TYPES.include?(exception_type)
       errors.add(:actor_user, "must be blank for kiosk exceptions") if actor_user_id.present?
       errors.add(:employee_account_link, "must be blank for kiosk exceptions") if employee_account_link_id.present?
     else
@@ -115,6 +120,20 @@ class TimekeepingShiftException < ApplicationRecord
       end
     end
     review_requirements_met if review?
+    meal_interruption_requirements_met if exception_type == MEAL_INTERRUPTION_REPORT
+  end
+
+  # Mirrors timekeeping_shift_exceptions_meal_report_check.
+  def meal_interruption_requirements_met
+    errors.add(:authority_kind, "must be worker_report for a lunch report") unless worker_report?
+    errors.add(:capture_channel, "must be phone or kiosk for a lunch report") unless %w[phone kiosk].include?(capture_channel)
+    errors.add(:employee, "must be present for a lunch report") if employee_id.blank?
+    errors.add(:related_shift, "must be blank for a lunch report") if related_shift_id.present?
+    %i[worker_consented employer_consented extraordinary_emergency].each do |flag|
+      errors.add(flag, "must be false for a lunch report") if public_send(:"#{flag}?")
+    end
+    data = metadata.is_a?(Hash) ? metadata : {}
+    errors.add(:metadata, "must name the break for a lunch report") unless data["break_id"].to_s.match?(POSITIVE_ID)
   end
 
   # A review exception is never a consent or an emergency: one worker, one shift.

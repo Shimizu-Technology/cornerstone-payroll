@@ -6,7 +6,8 @@ class TimekeepingBreak < ApplicationRecord
   STATUSES = %w[active completed undone].freeze
   QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60
 
-  attr_readonly :minimum_unpaid_meal_seconds
+  # Start-time snapshots: what the break was started as never changes.
+  attr_readonly :minimum_unpaid_meal_seconds, :company_break_type_id, :break_type_label
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"
@@ -17,6 +18,7 @@ class TimekeepingBreak < ApplicationRecord
   belongs_to :employee_account_link, optional: true
   belongs_to :kiosk_device, class_name: "TimekeepingKioskDevice", optional: true
   belongs_to :kiosk_session, class_name: "TimekeepingKioskSession", optional: true
+  belongs_to :company_break_type, class_name: "TimekeepingBreakType", optional: true
 
   scope :active, -> { where(status: "active") }
   scope :completed, -> { where(status: "completed") }
@@ -38,6 +40,8 @@ class TimekeepingBreak < ApplicationRecord
   validates :start_action_key, length: { maximum: 128 }
   validates :end_action_key, length: { maximum: 128 }, allow_nil: true
   validates :notes, length: { maximum: 500 }, allow_nil: true
+  validates :break_type_label, length: { maximum: 80 }, allow_nil: true
+  validates :break_type_label, presence: true, if: -> { company_break_type_id.present? }
   validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
   validates :actor_user, presence: true, unless: -> { capture_channel == "kiosk" }
   validates :kiosk_device, :kiosk_session, :employee, presence: true, if: -> { capture_channel == "kiosk" }
@@ -129,6 +133,9 @@ class TimekeepingBreak < ApplicationRecord
     end
     if shift && (shift.company_id != company_id || shift.clock_subject_id != clock_subject_id)
       errors.add(:shift, "must belong to the same company and clock subject")
+    end
+    if company_break_type && company_id && company_break_type.company_id != company_id
+      errors.add(:company_break_type, "must belong to the same company")
     end
     if module_switch && company_id && module_switch.company_id != company_id
       errors.add(:module_switch, "must belong to the same company")

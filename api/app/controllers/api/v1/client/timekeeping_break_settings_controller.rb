@@ -22,6 +22,19 @@ module Api
           )
         end
 
+        # Company-defined break types (W-B): the whole list, versioned with
+        # the policy.
+        def break_types
+          skip_default_audit_log!
+          input = request.request_parameters
+          render json: Timekeeping::PolicySettings.update_break_types!(
+            company: current_company,
+            break_types: input["break_types"],
+            expected_version: input["expected_version"],
+            authorize: write_authorizer
+          )
+        end
+
         private
 
         # The base also admits paused companies for kiosk safety actions.

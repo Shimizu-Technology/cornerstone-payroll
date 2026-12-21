@@ -28,6 +28,22 @@ module Api
           ))
         end
 
+        # Company-defined break types (W-B): the whole list, versioned with
+        # the policy.
+        def break_types
+          skip_default_audit_log!
+          input = request.request_parameters
+          Timekeeping::PolicySettings.update_break_types!(
+            company: current_company,
+            break_types: input["break_types"],
+            expected_version: input["expected_version"],
+            authorize: write_authorizer
+          )
+          render json: with_manage_flag(
+            Timekeeping::PolicySettings.payload(Timekeeping::PolicySettings.for(current_company), company: current_company)
+          )
+        end
+
         # approved: false withdraws a recorded approval.
         def wording_approval
           skip_default_audit_log!
@@ -53,7 +69,12 @@ module Api
         # as turning a module on (manage_organization); managers can read it.
         def with_manage_flag(payload)
           can_manage = StaffRolePolicy.allowed?(current_user, :manage_organization, company: current_company)
-          payload.deep_merge(kiosk_wording: { can_manage: can_manage }, break_types: Timekeeping::PolicySettings.break_types_for(current_company))
+          payload.deep_merge(
+            kiosk_wording: { can_manage: can_manage },
+            break_types: Timekeeping::PolicySettings.break_types_for(current_company),
+            break_options: Timekeeping::BreakTypes.options(current_company).map(&:as_json),
+            custom_break_types: Timekeeping::BreakTypes.custom?(current_company)
+          )
         end
 
         def write_authorizer

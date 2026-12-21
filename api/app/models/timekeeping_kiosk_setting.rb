@@ -4,7 +4,7 @@
 # without a row read the defaults through Timekeeping::KioskSettings.for.
 class TimekeepingKioskSetting < ApplicationRecord
   IDENTIFICATION_MODES = %w[pin_only worker_code_and_pin].freeze
-  BREAK_TYPES = %w[paid_rest unpaid_meal].freeze # Default offerings for companies without settings.
+  BREAK_TYPES = %w[unpaid_meal].freeze # Default offering (lunch only) for companies without settings.
   PIN_LENGTH = 6
   PAIRING_DURATION_OPTIONS = [ 30, 90, 180, 365 ].freeze
   DEFAULT_PAIRING_DURATION_DAYS = 90

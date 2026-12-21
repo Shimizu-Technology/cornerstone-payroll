@@ -95,6 +95,7 @@ module TimekeepingTeamViewsActions
       shift_id: input["shift_id"],
       action_key: input["action_key"],
       break_type: input["break_type"],
+      company_break_type_id: input["company_break_type_id"],
       started_at: input["started_at"],
       reason: input["reason"],
       notes: input["notes"],

@@ -35,7 +35,10 @@ class TimekeepingPolicySetting < ApplicationRecord
     "stale_shift_post_schedule_hours" => 3,
     "unscheduled_long_shift_hours" => 12,
     "late_delivery_review_seconds" => 120,
-    "meal_pay_reporting_mode" => "separate"
+    "meal_pay_reporting_mode" => "separate",
+    # Off: a lunch of at least its minimum counts as unpaid with no question
+    # (company policy), and the worker can still report working through it.
+    "meal_relief_question" => false
   }.freeze
   SETTING_FIELDS = DEFAULTS.keys.freeze
   # Not in SETTING_FIELDS on purpose: only Timekeeping::CutoffMode changes it,
@@ -51,6 +54,7 @@ class TimekeepingPolicySetting < ApplicationRecord
   validates :long_break_pay_policy, inclusion: { in: LONG_BREAK_PAY_POLICIES }
   validates :time_cutoff_mode, inclusion: { in: TIME_CUTOFF_MODES }
   validates :meal_pay_reporting_mode, inclusion: { in: MEAL_PAY_REPORTING_MODES }
+  validates :meal_relief_question, inclusion: { in: [ true, false ] }
   BOUNDS.each do |field, range|
     validates field, numericality: { only_integer: true, in: range }
   end

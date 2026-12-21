@@ -33,6 +33,8 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
   end
 
   before do
+    # Written for the opt-in mode: rest and lunch offered, relief asked (W-B1).
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
     allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
       .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
     EmployeeAppSwitch::Enforcement.reset_cache!
@@ -86,7 +88,7 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
   end
 
   it "shares the configured options and records a 35-minute lunch as paid under a 45-minute minimum" do
-    TimekeepingPolicySetting.create!(company: company, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 45)
+    BreakPolicyHelpers.policy_settings!(company, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 45)
     get "/api/v1/employee/clock", headers: auth_headers
     expect(response.parsed_body).to include("break_types" => %w[paid_rest unpaid_meal], "rest_break_minutes" => 10,
       "minimum_unpaid_meal_minutes" => 45)
@@ -105,7 +107,7 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
   end
 
   it "applies the same threshold to recovered lunch records and simulated totals" do
-    TimekeepingPolicySetting.create!(company: company, minimum_unpaid_meal_minutes: 45)
+    BreakPolicyHelpers.policy_settings!(company, minimum_unpaid_meal_minutes: 45)
     travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
       post "/api/v1/employee/clock/recoveries", params: {
         action_key: "recovered-lunch", recovery_kind: "outage_shift", recovery_source: "outage", reason: "Network outage prevented clock-in",
@@ -120,7 +122,7 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
 
   describe "breaks in an overnight shift (paid rest, qualifying unpaid meal, short non-qualifying meal, and on-duty meal)" do
     it "records paid rest, qualifying 30m unpaid meal, and on-duty meal across Guam midnight with accurate worked and break totals" do
-      TimekeepingKioskSetting.create!(company: company, break_types: TimekeepingBreak::BREAK_TYPES)
+      TimekeepingKioskSetting.find_by!(company_id: company.id).update!(break_types: TimekeepingBreak::BREAK_TYPES)
       # Overnight shift in Pacific/Guam: Dec 5 21:00 ChST -> Dec 6 06:00 ChST (9h elapsed = 32,400s)
       # Paid rest: 15m (900s) -> paid, included in worked_seconds
       # Qualifying unpaid meal: 30m (1,800s) -> unpaid, deducted from worked_seconds

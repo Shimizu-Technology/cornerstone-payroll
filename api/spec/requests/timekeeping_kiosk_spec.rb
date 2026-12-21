@@ -57,6 +57,7 @@ RSpec.describe "Shared site kiosk", type: :request do
     allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
     allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
     allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def enable_phone_clock!(target_company = company)

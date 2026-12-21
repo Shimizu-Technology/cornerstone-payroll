@@ -103,7 +103,7 @@ describe('TimekeepingPolicySettingsCard', () => {
     expect(paid.checked).toBe(true);
     expect(unpaid.disabled).toBe(true);
     expect(screen.getByText(`Not available yet. ${UNAVAILABLE}`)).toBeTruthy();
-    expect(screen.getByText(/How breaks are paid under FLSA and Guam rules/)).toBeTruthy();
+    expect(screen.getByText(/How breaks are paid under federal and Guam rules/)).toBeTruthy();
     expect((screen.getByRole('radio', { name: /Separate lines \(default\)/ }) as HTMLInputElement).checked).toBe(true);
   });
 

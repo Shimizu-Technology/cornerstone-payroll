@@ -60,6 +60,7 @@ RSpec.describe "Kiosk work category switch", type: :request do
     assign!(schedule: nil)
     @device = pair_kiosk!("Counter Tablet")
     @pin = assign_pin!(employee)
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def in_company(&block)
