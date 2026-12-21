@@ -931,16 +931,24 @@ class PayrollSourceFreshness
   private
 
   def normalize_decisions!(decisions)
-    rows = decisions.respond_to?(:to_unsafe_h) ? decisions.to_unsafe_h.values : decisions
-    rows = Array(rows).map { |row| row.respond_to?(:to_unsafe_h) ? row.to_unsafe_h : row }
+    invalid = ConfirmationError.new("invalid_decisions", "Choose already paid or still owed once for each worker.")
+    decisions = decisions.to_unsafe_h if decisions.respond_to?(:to_unsafe_h)
+    # A list of rows, or form-style rows keyed by index ("0" => {...}).
+    rows = case decisions
+    when Array then decisions
+    when Hash then decisions.values
+    else raise invalid
+    end
     chosen = {}
     rows.each do |row|
-      row = row.to_h.stringify_keys if row.respond_to?(:to_h)
+      row = row.to_unsafe_h if row.respond_to?(:to_unsafe_h)
+      raise invalid unless row.is_a?(Hash)
+
+      row = row.stringify_keys
       employee_id = Integer(row["employee_id"].to_s, 10, exception: false)
       decision = row["decision"].to_s
-      unless employee_id && CONFIRMATION_DECISIONS.include?(decision) && !chosen.key?(employee_id)
-        raise ConfirmationError.new("invalid_decisions", "Choose already paid or still owed once for each worker.")
-      end
+      raise invalid unless employee_id && CONFIRMATION_DECISIONS.include?(decision) && !chosen.key?(employee_id)
+
       chosen[employee_id] = decision
     end
     raise ConfirmationError.new("invalid_decisions", "Choose already paid or still owed for each worker.") if chosen.empty?
@@ -1010,25 +1018,57 @@ class PayrollSourceFreshness
     return [] if ids.empty?
 
     shift_ids = current.entries.filter_map { |row| row["key"].delete_prefix("shift:").to_i if row["kind"] == "shift" }
-    shifts = TimekeepingShift.where(company_id: pay_period.company_id, id: shift_ids)
-      .joins(:clock_subject).pluck("timekeeping_clock_subjects.employee_id", :worked_seconds, :status)
+    shifts = confirmation_shift_rows(shift_ids)
     paid = PayrollItem.where(pay_period_id: pay_period.id, employee_id: ids)
-      .pluck(:employee_id, :hours_worked, :overtime_hours, :holiday_hours, :pto_hours)
+      .pluck(:employee_id, :hours_worked, :overtime_hours, :holiday_hours, :pto_hours, :custom_columns_data)
       .group_by(&:first)
     ids.map do |employee_id|
       rows = current.entries.select { |row| row["employee_id"] == employee_id }
-      own = shifts.select { |row| row.first == employee_id }
+      own = shifts.select { |row| row[:employee_id] == employee_id }
+      counted = own.reject { |row| TimekeepingShift::UNCOUNTED_STATUSES.include?(row[:status]) }
       {
         "employee_id" => employee_id,
         "employee_name" => employee_names[employee_id],
         "work_dates" => rows.filter_map { |row| row["work_date"] }.uniq.sort,
-        "clocked_hours" => (own.sum { |row| row[1].to_i } / 3600r).round(2).to_d.to_s("F"),
-        "shift_statuses" => own.map(&:last).tally.sort.to_h,
+        "clocked_hours" => (counted.sum { |row| row[:worked_seconds].to_i } / 3600r).round(2).to_d.to_s("F"),
+        "shift_statuses" => counted.map { |row| row[:review_status] }.tally.sort.to_h,
         "on_this_payroll" => paid.key?(employee_id),
-        "paid_hours" => paid.fetch(employee_id, []).sum(BigDecimal("0")) { |row| row[1..].sum(BigDecimal("0"), &:to_d) }.to_s("F"),
+        "paid_hours" => paid.fetch(employee_id, []).sum(BigDecimal("0")) { |row| paid_item_hours(row) }.to_s("F"),
         "entry_count" => rows.size
       }
     end
+  end
+
+  # Each shift's employee, status, worked seconds after its latest applied
+  # correction, and review status from its latest decision (pending when none).
+  def confirmation_shift_rows(shift_ids)
+    company_id = pay_period.company_id
+    shifts = TimekeepingShift.where(company_id: company_id, id: shift_ids)
+      .joins(:clock_subject).pluck(:id, "timekeeping_clock_subjects.employee_id", :worked_seconds, :status)
+    corrected = TimekeepingShiftCorrection.where(company_id: company_id, shift_id: shift_ids)
+      .order(:shift_id, :revision_number, :id).pluck(:shift_id, :corrected_worked_seconds).to_h
+    reviewed = TimekeepingShiftReviewDecision.where(company_id: company_id, shift_id: shift_ids)
+      .order(:shift_id, :decision_number, :id).pluck(:shift_id, :review_status).to_h
+    shifts.map do |id, employee_id, worked_seconds, status|
+      { employee_id: employee_id, status: status, worked_seconds: corrected.fetch(id, worked_seconds),
+        review_status: reviewed.fetch(id, "pending") }
+    end
+  end
+
+  # A paycheck's hours: its regular, overtime, holiday and PTO totals, or its
+  # rate buckets' hours when those are larger (2.3). The buckets normally
+  # repeat the totals, so taking the larger never counts hours twice.
+  def paid_item_hours(row)
+    totals = row[1..4].sum(BigDecimal("0")) { |hours| hours.to_d }
+    data = row[5].is_a?(Hash) ? row[5] : {}
+    buckets = Array(data["wage_rate_hours"]).sum(BigDecimal("0")) do |bucket|
+      next BigDecimal("0") unless bucket.is_a?(Hash)
+
+      NO_HOURS_BUCKET_KEYS.sum(BigDecimal("0")) do |key|
+        BigDecimal(bucket[key].presence&.to_s || "0", exception: false) || BigDecimal("0")
+      end
+    end
+    [ totals, buckets ].max
   end
 
   def present_confirmation(seal)

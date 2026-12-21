@@ -14,7 +14,7 @@ class AddReleaseConfirmationToPayrollSourceSeals < ActiveRecord::Migration[8.1]
     (stage = 'release_confirmation'
       AND confirmation_reason IS NOT NULL AND idempotency_key IS NOT NULL AND request_fingerprint IS NOT NULL
       AND char_length(btrim(confirmation_reason)) BETWEEN 10 AND 1000
-      AND char_length(idempotency_key) BETWEEN 8 AND 128
+      AND idempotency_key ~ '^[A-Za-z0-9_:-]{8,128}$'
       AND request_fingerprint ~ '^[0-9a-f]{64}$')
     OR (stage <> 'release_confirmation'
       AND confirmation_reason IS NULL AND idempotency_key IS NULL AND request_fingerprint IS NULL)
