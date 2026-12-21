@@ -267,6 +267,8 @@ export function shouldEnableAnalytics(options: AnalyticsGateOptions = {}): boole
     local ||
     inSupport ||
     isAssistedW4Path(currentPath) ||
+    // The W-9 link page carries a bearer token and runs no analytics.
+    isW9LinkPath(currentPath) ||
     // Visitors to a client's public website are never tracked (#988).
     isPublicWebsitePath(currentPath) ||
     !explicitlyEnabled ||
@@ -829,7 +831,8 @@ function capture(event: string): void {
     isPostHogEnabled &&
     !import.meta.env.DEV &&
     !stoppedForAssistedW4 &&
-    !(typeof window !== 'undefined' && isAssistedW4Path(window.location?.pathname ?? ''))
+    !(typeof window !== 'undefined' && isAssistedW4Path(window.location?.pathname ?? '')) &&
+    !(typeof window !== 'undefined' && isW9LinkPath(window.location?.pathname ?? ''))
   ) {
     posthog.capture(event);
   }

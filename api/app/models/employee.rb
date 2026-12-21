@@ -217,9 +217,11 @@ class Employee < ApplicationRecord
   validate :portal_pending_employee_is_inactive
   validate :w9_intake_row_is_inert, if: :w9_intake_pending?
   validate :test_workspace_source_employee_is_valid
-  # Set by the create and update APIs: refuse a contractor whose taxpayer ID
-  # another contractor record at this company already has. Imports and copied
-  # histories don't set it; Apply and year-end still check those.
+  # Set by every live write (staff and client create and update, approvals,
+  # bulk import, W-2/1099 transitions): refuse a contractor whose taxpayer ID
+  # another contractor record at this company already has. Copied histories
+  # (QuickBooks bootstrap, go-live transfer, migration promotion) don't set
+  # it; Apply and year-end still check those.
   attr_accessor :check_duplicate_contractor_tin
   validate :contractor_tin_not_duplicated, if: :check_duplicate_contractor_tin
 
@@ -1018,6 +1020,14 @@ class Employee < ApplicationRecord
     end
   end
 
+  # For writes that set the worker type or TIN without validations (an
+  # approved create's compensation basis lands through update_columns): check
+  # the saved record as it now stands, and raise when it duplicates another.
+  def refuse_duplicate_contractor_tin!
+    add_duplicate_contractor_tin_error
+    raise ActiveRecord::RecordInvalid, self if errors.any?
+  end
+
   private
 
   def address_excludes_taxpayer_ids
@@ -1112,8 +1122,13 @@ class Employee < ApplicationRecord
   # Compares the decrypted digits in memory (W9ApplyGuards.duplicate_worker).
   # The message names the other record, never the taxpayer ID.
   def contractor_tin_not_duplicated
-    return unless contractor? && company_id
     return unless contractor_tin_check_due?
+
+    add_duplicate_contractor_tin_error
+  end
+
+  def add_duplicate_contractor_tin_error
+    return unless contractor? && company_id
 
     tin = form_1099_tin
     return unless tin && (other = W9ApplyGuards.duplicate_worker(self, tin[:digits]))

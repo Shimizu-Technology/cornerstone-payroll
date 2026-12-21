@@ -460,6 +460,7 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   def apply_proposed_changes!(actor:, effective_on:)
+    first_classification = request_kind == "create" && employee.portal_pending_approval?
     attrs = effective_proposed_changes
     wage_rates = attrs.delete(:wage_rates)
     validate_supported_change_keys!(attrs.keys)
@@ -497,6 +498,9 @@ class EmployeeChangeRequest < ApplicationRecord
       reason: "Approved client employee change request ##{id}", election_received: election_received
     ).call! if w4_attrs.present?
 
+    # A pending hire was saved with the default W-2 type and has no pay history,
+    # so approving its create sets its classification for the first time.
+    employee.allow_tax_classification_change = true if first_classification
     EmployeeCompensationChangeService.new(
       employee: employee,
       actor: actor,
@@ -508,6 +512,9 @@ class EmployeeChangeRequest < ApplicationRecord
       reject_scheduled_conflict: true,
       wage_rates: wage_rates.presence
     ).call!
+    # The basis (employment type) lands without validations, so an approved
+    # contractor create is checked here against its final type and TIN (F8).
+    Employee.find(employee.id).refuse_duplicate_contractor_tin!
   end
 
   def effective_proposed_changes

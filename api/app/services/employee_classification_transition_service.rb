@@ -26,6 +26,8 @@ class EmployeeClassificationTransitionService
       contact_result = validate_contact_details!(new_employee)
       apply_validated_contact_details!(new_employee, contact_result)
       EmployeeIntakePolicy.prepare!(new_employee, actor: actor) unless new_employee.readiness_gate_enforced?
+      # The 1099 successor's TIN must not be another contractor record's (F8).
+      new_employee.check_duplicate_contractor_tin = true
       new_employee.save!
       create_w4_election!(new_employee)
       create_primary_wage_rate!(new_employee)

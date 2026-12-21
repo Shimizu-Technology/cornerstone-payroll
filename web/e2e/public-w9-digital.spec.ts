@@ -17,13 +17,19 @@ for (const width of [390, 1280]) {
     let previewCalled = 0;
     let signCalled = 0;
     let sendCalled = 0;
+    let authMeCalled = 0;
 
-    await page.route('**/api/v1/auth/me', (route) => signedIn
-      ? route.fulfill({ json: { user: {
-        id: 41, name: 'Casey Synthetic', email: 'casey@example.test', role: 'portal_employee',
-        organization_id: 1, company_id: 1, capabilities: [],
-      } } })
-      : route.fulfill({ status: 401, json: { error: 'Not signed in' } }));
+    // Signed in at 1280px, signed out at 390px: the page works the same either
+    // way, because it runs on the link's token alone and never asks who is signed in.
+    await page.route('**/api/v1/auth/me', (route) => {
+      authMeCalled += 1;
+      return signedIn
+        ? route.fulfill({ json: { user: {
+          id: 41, name: 'Casey Synthetic', email: 'casey@example.test', role: 'portal_employee',
+          organization_id: 1, company_id: 1, capabilities: [],
+        } } })
+        : route.fulfill({ status: 401, json: { error: 'Not signed in' } });
+    });
 
     await page.route(/\/api\/v1\/public\/w9_invites(?:\/.*)?$/, async (route) => {
       const request = route.request();
@@ -155,10 +161,9 @@ for (const width of [390, 1280]) {
       return route.fulfill({ status: 404, json: { error: 'Not found' } });
     });
 
-    const authResponse = page.waitForResponse('**/api/v1/auth/me');
     await page.goto('/w9#t=tok-w9-demo');
-    expect((await authResponse).status()).toBe(signedIn ? 200 : 401);
     await expect(page.getByRole('button', { name: 'Send code' })).toBeVisible();
+    expect(authMeCalled).toBe(0);
     expect(new URL(page.url()).hash).toBe('');
     expect(sendCalled).toBe(0);
     await expect(page.locator('body')).not.toContainText('Harbor Synthetic Co');
@@ -231,6 +236,7 @@ for (const width of [390, 1280]) {
     await expect(page.locator('body')).not.toContainText(SYNTHETIC_ITIN);
     expect(previewCalled).toBe(2);
     expect(signCalled).toBe(2);
+    expect(authMeCalled).toBe(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 
