@@ -19,7 +19,8 @@
 # Late deadline: the pay date of the earliest later regular payroll that is not
 # committed and pays after today; with none, the original payday stepped
 # forward by the period length until it is at least MINIMUM_LEAD_DAYS after
-# today.
+# today, and at least one period when the payroll that set the original payday
+# is already committed (that payroll can no longer pay the time).
 #
 # Calendar dates and timestamps are compared separately. "Today" is the Guam
 # business date of `as_of`. Which later payrolls count uses the raw `as_of`
@@ -112,6 +113,7 @@ class PayrollLatePlanDeadline
     floor = today + MINIMUM_LEAD_DAYS
     date = original_payday
     steps = date < floor ? ((floor - date).to_i + period_days - 1) / period_days : 0
+    steps = [ steps, 1 ].max if original_payroll_committed?
     date + (period_days * steps).days
   end
 end

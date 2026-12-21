@@ -435,7 +435,8 @@ class PayrollSourceFreshness
   # The confirmation that clears a committed run with no commit seal, if any.
   # PR 2 adds the stage to the table; until then none can exist.
   def release_confirmation_seal
-    PayrollSourceSeal.where(pay_period_id: pay_period.id, stage: CONFIRMATION_STAGE).order(id: :desc).first
+    PayrollSourceSeal.where(company_id: pay_period.company_id, pay_period_id: pay_period.id, stage: CONFIRMATION_STAGE)
+      .order(id: :desc).first
   end
 
   def evidence(lock: false, subjects: nil)
@@ -675,7 +676,7 @@ class PayrollSourceFreshness
     applied_current = current
     current = current.as_of(seal_version(seal)) if seal
     state, code, message = status_for(seal, current, stage, hold_code: hold_code)
-    deadline = plan_deadline
+    deadline = plan_deadline(seal)
     # Payroll time that lost its authorization, or no longer matches what was
     # applied, blocks commit with the same decision the locked commit makes.
     applied_problem = (applied_time_problem(current: applied_current) if pay_period.approved? && !pay_period.committed?)
@@ -1091,7 +1092,8 @@ class PayrollSourceFreshness
   end
 
   def commit_seal
-    PayrollSourceSeal.where(pay_period_id: pay_period.id, stage: "commit").order(id: :desc).first
+    PayrollSourceSeal.where(company_id: pay_period.company_id, pay_period_id: pay_period.id, stage: "commit")
+      .order(id: :desc).first
   end
 
   def verify_against!(seal, stage:, allow_disposition:)
@@ -1128,6 +1130,10 @@ class PayrollSourceFreshness
       if rule_on?
         return [ "unsealed", hold_code, HOLD_MESSAGES.fetch(hold_code) ] if pay_period.committed?
         return [ "unsealed", "payroll_source_unsealed", UNSEALED_MESSAGE ] if approval_unsealed_blocked?
+        # A required client approval still pending: commit waits for it.
+        if client_approval_required? && !current_review_package&.approved?
+          return [ "awaiting_client_approval", nil, "Waiting for client approval of this payroll." ]
+        end
 
         return [ "fresh", nil, pays_no_hours? ? NO_HOURS_MESSAGE : NO_TIME_MESSAGE ]
       end

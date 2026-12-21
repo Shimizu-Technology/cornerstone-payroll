@@ -464,6 +464,15 @@ RSpec.describe PayrollSourceFreshness do
       expect(deadline(period, confirmed: true).latest).to eq(Date.new(2026, 12, 18))
     end
 
+    it "steps a confirmed run at least one period past a committed next payroll when no later payroll exists (row 2)" do
+      period = in_company { create(:pay_period, company: company, start_date: Date.new(2026, 11, 4), end_date: Date.new(2026, 11, 17), pay_date: Date.new(2026, 11, 20)) }
+      regular_run!(Date.new(2026, 11, 18), Date.new(2026, 12, 1), Date.new(2026, 12, 4), status: "committed")
+
+      # Dec 4 is far enough out, but its payroll is committed and can't pay the time.
+      expect(deadline(period).latest).to eq(Date.new(2026, 12, 4))
+      expect(deadline(period, confirmed: true).latest).to eq(Date.new(2026, 12, 18))
+    end
+
     it "judges later payrolls as of the given time, in Guam" do
       period = in_company { create(:pay_period, company: company, start_date: Date.new(2026, 10, 1), end_date: Date.new(2026, 10, 14), pay_date: Date.new(2026, 10, 17)) }
       regular_run!(Date.new(2026, 10, 15), Date.new(2026, 10, 28), Date.new(2026, 10, 31), status: "committed")
@@ -558,6 +567,161 @@ RSpec.describe PayrollSourceFreshness do
       expect(JSON.generate(report)).not_to include(employee.last_name)
       expect([ PayrollSourceSeal.count, AuditLog.count, PayPeriod.where(company_id: company.id).maximum(:updated_at) ])
         .to eq(counts_before)
+    end
+  end
+
+  describe "review follow-ups" do
+    it "counts a current native_clock daily record with worked hours as time in the window, with no shift" do
+      period = unsealed_committed_run!
+      clock_subject!(company, employee)
+      expect(release_decisions(period, "on")).to include(clear)
+
+      TenantScope.as_system(reason: "spec") do
+        create(:daily_time_record, employee: employee, company: company, work_date: Date.new(2026, 11, 10),
+          source: DailyTimeRecord::NATIVE_CLOCK_SOURCE, ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY,
+          actual_worked_hours: 4, scheduled_hours: 0, projection_fingerprint: "c" * 64)
+      end
+      expect(TimekeepingShift.where(company_id: company.id)).to be_empty
+      expect(release_decisions(period, "on")).to include(held("payroll_source_unconfirmed"))
+    end
+
+    it "narrows a final paycheck run to the workers on it" do
+      former = native_employee!(company, first_name: "Former", last_name: "Worker")
+      period = unsealed_committed_run!
+      period.update_columns(run_purpose: "final")
+      shift!(clock_subject!(company, former), Date.new(2026, 11, 10))
+
+      in_company do
+        freshness = described_class.new(period.reload, hold_rule: "on")
+        expect(freshness.release_scope.pluck(:id)).to match_array(freshness.send(:subjects_scope).pluck(:id))
+      end
+      expect(release_decisions(period, "on")).to include(clear)
+
+      shift!(clock_subject!(company, employee), Date.new(2026, 11, 10))
+      expect(release_decisions(period, "on")).to include(held("payroll_source_unconfirmed"))
+    end
+
+    it "applies the same rule to a voided run" do
+      period = unsealed_committed_run!
+      period.update_columns(correction_status: "voided")
+      shift!(clock_subject!(company, employee), Date.new(2026, 11, 10))
+
+      expect(release_decisions(period, "off")).to include(held("payroll_source_unsealed"))
+      expect(release_decisions(period, "on")).to include(held("payroll_source_unconfirmed"))
+    end
+
+    it "does not hold one company's run for the same worker's time in another company" do
+      period = unsealed_committed_run!
+      other = native_company!(organization: organization, test_workspace_manifest: {
+        "version" => 1, "purpose" => "demo", "demo_fixture_key" => "native-freshness-second"
+      })
+      other_admin = create(:user, company: other, organization: organization, role: "admin", name: "Avery Admin")
+      twin = native_employee!(other)
+      native_shift!(company: other, subject: clock_subject!(other, twin), activation: native_activation!(other, other_admin),
+        work_date: Date.new(2026, 11, 10))
+
+      expect(release_decisions(period, "on")).to include(clear)
+      clock_subject!(company, employee)
+      expect(release_decisions(period, "on")).to include(clear)
+    end
+
+    it "still refuses commit of a sealed run that pays no hours when its payable revision changed" do
+      clock_subject!(company, employee)
+      period = in_company do
+        run = create(:pay_period, company: company, start_date: PayrollSourceFreshnessFixture::PERIOD_START,
+          end_date: PayrollSourceFreshnessFixture::PERIOD_END, pay_date: PayrollSourceFreshnessFixture::PAY_DATE,
+          status: "draft", run_purpose: "bonus")
+        item = run.payroll_items.create!(company: company, employee: employee, employment_type: employee.employment_type,
+          pay_rate: employee.pay_rate, hours_worked: 0, bonus: 500, payment_delivery_method: "paper_check")
+        item.calculate!
+        run.update!(status: "calculated", calculated_at: Time.current, calculated_by_id: admin.id)
+        run
+      end
+      approve!(period)
+      expect(PayrollSourceSeal.where(pay_period_id: period.id, stage: "staff_approval")).to exist
+      # A recalculation after approval, without going through approval again.
+      period.update_columns(calculated_at: period.reload.calculated_at + 1.minute)
+
+      with_rule("on") do
+        expect { commit!(period) }.to raise_error(PayPeriodLifecycleService::CommitConflict) { |e|
+          expect(e.code).to eq("payroll_revision_changed")
+        }
+        status = in_company { described_class.new(period.reload).status_payload }
+        expect(status).to include("state" => "stale", "code" => "payroll_revision_changed", "commit_allowed" => false)
+      end
+    end
+
+    describe "client approval under the new rule" do
+      around do |example|
+        saved = ENV[DemoOutbound::ENV_KEY]
+        ENV[DemoOutbound::ENV_KEY] = "casey.client@hold-rule.example"
+        example.run
+      ensure
+        ENV[DemoOutbound::ENV_KEY] = saved
+      end
+
+      before { company.update!(client_payroll_approval_required: true) }
+
+      let(:client_user) do
+        create(:user, company: company, organization: organization, role: "client", name: "Casey Client",
+          email: "casey.client@hold-rule.example").tap do |user|
+          CompanyAssignment.create!(user: user, company: company, granted_by: admin)
+        end
+      end
+
+      def client_approve!(period)
+        in_company do
+          package = period.reload.payroll_review_packages.current.first
+          PayrollReview::RevisionService.new(pay_period: period, actor: client_user).approve!(
+            approver: client_user, recorded_by: client_user, method: "client_portal",
+            acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT, revision_id: package.id
+          )
+        end
+      end
+
+      # Approved before anyone had a clock subject: no staff seal.
+      def approved_without_staff_seal!
+        period = calculated_native_period!(company: company, employee: employee, actor: admin)
+        approve!(period)
+        expect(PayrollSourceSeal.where(pay_period_id: period.id)).to be_empty
+        clock_subject!(company, employee)
+        period.reload
+      end
+
+      def verify_client_approval(period, mode)
+        with_rule(mode) { in_company { described_class.new(period.reload).verify_for_client_approval! } }
+        nil
+      rescue PayrollSourceFreshness::StaleError => e
+        e.code
+      end
+
+      it "waits for the client, not commit, while approval is pending and there is no staff seal" do
+        period = approved_without_staff_seal!
+
+        status = with_rule("on") { in_company { described_class.new(period.reload).status_payload } }
+        expect(status).to include("state" => "awaiting_client_approval", "code" => nil, "commit_allowed" => false,
+          "message" => "Waiting for client approval of this payroll.")
+      end
+
+      it "allows client approval and then commit when nobody has time on the dates" do
+        period = approved_without_staff_seal!
+        expect(verify_client_approval(period, "off")).to eq("payroll_source_unsealed")
+        expect(verify_client_approval(period, "on")).to be_nil
+
+        with_rule("on") { client_approve! period }
+        status = with_rule("on") { in_company { described_class.new(period.reload).status_payload } }
+        expect(status).to include("state" => "fresh", "commit_allowed" => true)
+        with_rule("on") { commit!(period) }
+        expect(period.reload).to be_committed
+      end
+
+      it "refuses client approval when time is on the dates" do
+        period = approved_without_staff_seal!
+        shift!(clock_subject!(company, employee), Date.new(2026, 11, 10))
+
+        expect(verify_client_approval(period, "on")).to eq("payroll_source_unsealed")
+        expect(verify_client_approval(period, "off")).to eq("payroll_source_unsealed")
+      end
     end
   end
 end
