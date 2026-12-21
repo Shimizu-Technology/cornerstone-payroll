@@ -1097,8 +1097,12 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     }
   };
 
+  const printerVersion = run?.printer_profile_lock_version == null ? null : run.printer_profile_lock_version + 1;
+  const printerSnapshot = run && `${run.printer_profile_name || 'Legacy calibration'}${printerVersion ? ` · version ${printerVersion}` : ''}`;
+  const canPrint = Boolean(run && previewUrl && artifactVerified && ['prepared', 'confirmed'].includes(run.confirmation_state));
+
   const print = (): void => {
-    if (!run || !previewUrl || !artifactVerified || !['prepared', 'confirmed'].includes(run.confirmation_state)) return;
+    if (!canPrint || !previewUrl) return;
     // Open the original verified file; the canvas is for inspection, not stock printing.
     window.open(previewUrl, '_blank', 'noopener,noreferrer');
   };
@@ -1129,12 +1133,18 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   return (
     <>
       <Dialog open={open} onOpenChange={(nextOpen) => nextOpen ? onOpenChange(true) : requestClose()} dismissOnEscape={!savingNumbers}>
-        <DialogContent className="dialog-wide flex h-[calc(100dvh-2rem)] max-h-[calc(100dvh-2rem)] min-w-0 flex-col overflow-hidden p-0 sm:h-[94dvh] sm:max-h-[94dvh]">
-          <DialogHeader className="border-b border-neutral-800 bg-neutral-950 px-4 py-4 text-white sm:px-6 sm:py-5">
-            <div ref={headerRef} className="flex items-start justify-between gap-5 pr-8">
-              <div>
+        <DialogContent className="dialog-wide flex h-[calc(100dvh-2rem)] max-h-none! min-w-0 flex-col overflow-clip! p-0! sm:h-[calc(100dvh-5rem)]">
+          <DialogHeader className="shrink-0 border-b border-neutral-800 bg-neutral-950 px-4 py-4 text-white sm:px-6 sm:py-5">
+            <div ref={headerRef} className="flex items-start justify-center gap-5 sm:justify-between">
+              <div className="min-w-0">
                 <DialogTitle className="text-xl text-white">Print checks</DialogTitle>
-                <DialogDescription className="mt-1 max-w-3xl text-neutral-300">Generate and save an exact package. That prepares the selected checks; print the saved PDF when ready.</DialogDescription>
+                <DialogDescription className="mt-1 max-w-3xl text-neutral-300">
+                  {canPrint && run ? (
+                    <span role="status" className="block wrap-anywhere">
+                      <strong className="text-emerald-300">Saved package verified</strong> · #{run.id} · {printerSnapshot}
+                    </span>
+                  ) : 'Generate and save an exact package. That prepares the selected checks; print the saved PDF when ready.'}
+                </DialogDescription>
               </div>
               {queue && <div className="hidden shrink-0 text-xs font-medium text-neutral-300 sm:block">{STOCK_WORDS[queue.meta.check_stock_type] ?? 'Check paper'}</div>}
             </div>
@@ -1142,9 +1152,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
           <p aria-live="polite" className="sr-only">{announcement}</p>
           {initialLoading ? <CheckPrintWorkspaceSkeleton /> : (
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <div className="grid min-w-0 lg:grid-cols-[minmax(0,1fr)_390px]">
-                <section className="min-w-0 border-r border-neutral-200 p-4 sm:p-5 lg:p-6">
+            <div className="min-h-0 flex-1 overflow-y-auto lg:overflow-clip">
+              <div className="grid min-w-0 lg:h-full lg:grid-rows-1 lg:grid-cols-[minmax(0,1fr)_390px]">
+                <section className="min-w-0 border-neutral-200 p-4 sm:p-5 lg:overflow-y-auto lg:border-r lg:p-6">
                   {releaseHolds.reasons.length > 0 && (
                     <div role="alert" aria-labelledby="check-print-hold-title" className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
                       <div className="flex items-start gap-3">
@@ -1315,7 +1325,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                   </div>
                 </section>
 
-                <aside className="min-w-0 space-y-4 bg-neutral-50 p-4 sm:p-5 lg:sticky lg:top-0 lg:self-start">
+                <aside className="min-w-0 space-y-4 bg-neutral-50 p-4 sm:p-5 lg:overflow-y-auto">
                   {generation && <OperationStatusPanel generation={generation} showLongRunningHint={showLongRunningHint} onRetry={() => void generate()} retryBlockedReason={generateBlockedReason} />}
 
                   <section ref={printerRegionRef} tabIndex={-1} aria-label="Printer" aria-busy={printerWorking} className={`focus:outline-none ${`rounded-2xl border bg-white p-4 ${printingPaused ? 'border-neutral-200' : !run && !printerName ? 'border-amber-300' : run ? 'border-neutral-200' : 'border-blue-300 ring-1 ring-blue-100'}`}`}>
@@ -1328,7 +1338,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                         {printerSwitchStatus}
                       </>
                     ) : run ? (
-                      <div className="mt-2"><p className="font-semibold text-neutral-950">{run.printer_profile_name || 'Legacy company calibration'}</p><p className="mt-1 text-xs leading-5 text-neutral-500">Package snapshot{run.printer_profile_lock_version !== null ? ` · profile version ${run.printer_profile_lock_version}` : ''}. Later profile edits do not change this PDF.</p></div>
+                      <div className="mt-2"><p className="font-semibold text-neutral-950">{run.printer_profile_name || 'Legacy company calibration'}</p><p className="mt-1 text-xs leading-5 text-neutral-500">Package snapshot{printerVersion ? ` · profile version ${printerVersion}` : ''}. Later profile edits do not change this PDF.</p></div>
                     ) : (
                       <>
                         <p className="mt-2 text-lg font-bold text-neutral-950" data-testid="selected-printer">{printerName ?? 'No printer chosen yet'}</p>
@@ -1357,11 +1367,11 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                     <section className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
                       <div className="border-b border-neutral-100 p-4">
                         <div className="flex items-start justify-between gap-3"><div><div className="font-semibold text-neutral-950">Package #{run.id}</div><div className="mt-1 text-xs text-neutral-500">Generated {formatGuamDateTime(run.generated_at)} {run.created_by_name ? `by ${run.created_by_name}` : ''}</div></div>{packageBadge(run)}</div>
-                        <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-xs"><div><dt className="text-neutral-500">Checks</dt><dd className="mt-0.5 font-semibold text-neutral-900">{run.selected_count} · {packageRange}</dd></div><div><dt className="text-neutral-500">Total</dt><dd className="mt-0.5 font-semibold text-neutral-900">{formatCurrency(packageTotal)}</dd></div><div className="col-span-2"><dt className="text-neutral-500">Printer snapshot</dt><dd className="mt-0.5 font-semibold text-neutral-900">{run.printer_profile_name || 'Legacy calibration'}{run.printer_profile_lock_version !== null ? ` · version ${run.printer_profile_lock_version}` : ''}</dd></div></dl>
+                        <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-xs"><div><dt className="text-neutral-500">Checks</dt><dd className="mt-0.5 font-semibold text-neutral-900">{run.selected_count} · {packageRange}</dd></div><div><dt className="text-neutral-500">Total</dt><dd className="mt-0.5 font-semibold text-neutral-900">{formatCurrency(packageTotal)}</dd></div><div className="col-span-2"><dt className="text-neutral-500">Printer snapshot</dt><dd className="mt-0.5 font-semibold text-neutral-900">{printerSnapshot}</dd></div></dl>
                       </div>
                       {open && previewBlob ? <div><div className="flex justify-end border-b border-neutral-100 p-2"><Button size="sm" variant="secondary" onClick={() => setPreviewExpanded(true)} className="gap-1.5 max-sm:min-h-[44px]"><Maximize2 className="h-3.5 w-3.5" /> Enlarge</Button></div><PdfDocumentView blob={previewBlob} className="h-96 flex-none" /></div> : <div><PdfPreviewPlaceholder loading={busyAction === 'preview'} />{busyAction !== 'preview' && <div className="border-b border-neutral-100 p-3 text-center"><Button size="sm" variant="outline" onClick={() => void loadPreview(run)}>Retry preview</Button></div>}</div>}
                       <div className="border-t border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-950"><span className="font-semibold">Printer setup:</span> Open the original saved PDF to print. Letter paper, Actual Size / 100% scale, headers and footers off. Never use Fit or Shrink. Download it if your browser cannot open the PDF.</div>
-                      <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2"><Button onClick={print} disabled={!previewUrl || !artifactVerified || !['prepared', 'confirmed'].includes(run.confirmation_state)}>Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()}>Download</Button></div>
+                      <div className="flex justify-end p-4"><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()}>Download</Button></div>
                       {['prepared', 'confirmed'].includes(run.confirmation_state) && (
                         <div className="border-t border-neutral-100 px-4 py-4 text-sm">
                           <p className="font-semibold text-neutral-950">What to do next</p>
@@ -1392,7 +1402,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             </div>
           )}
 
-          <DialogFooter className="shrink-0 border-t border-neutral-200 bg-white px-4 py-3 sm:px-6 sm:py-4">
+          <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:space-x-0 sm:px-6 sm:py-4">
             {generationActive && <p className="mr-auto self-center text-xs text-neutral-500">Safe to close — generation will continue in the background.</p>}
             {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="mr-auto self-center text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
             {!run && !generationActive && !generateHeld && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : printerName ? <>Printer: <strong>{printerName}</strong></> : <span className="font-medium text-amber-800">Choose a printer first</span>}</p>}
@@ -1401,6 +1411,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             {generationActive && <Button loading loadingLabel="Generating package…">Generating package…</Button>}
             {run && run.confirmation_state !== 'outdated' && <Button variant="outline" onClick={() => void prepareNewPackage(false)} disabled={packageBusy} className="gap-2"><Plus className="h-4 w-4" />Create another package</Button>}
             {run?.confirmation_state === 'outdated' && <Button onClick={() => void prepareNewPackage(true)} disabled={packageBusy}>Generate replacement package</Button>}
+            {run && <Button onClick={print} disabled={!canPrint}>Open saved PDF to print</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1412,7 +1423,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         <DialogContent className="dialog-wide flex h-[94dvh] max-h-[94dvh] flex-col overflow-hidden p-0">
           <DialogHeader className="border-b border-neutral-800 bg-neutral-950 px-6 py-4 text-white"><div className="flex items-center justify-between gap-6 pr-8"><div className="min-w-0"><DialogTitle className="text-lg text-white">Inspect package #{run?.id}</DialogTitle><DialogDescription className="mt-1 flex items-center gap-1.5 text-neutral-300"><ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />Saved package verified · Print this PDF when ready.</DialogDescription></div><div className="hidden shrink-0 items-center gap-2 text-xs text-neutral-400 sm:flex"><CheckCircle2 className="h-4 w-4 text-emerald-400" />{run?.selected_count} CHECK{run?.selected_count === 1 ? '' : 'S'}</div></div></DialogHeader>
           {open && previewBlob && <PdfDocumentView blob={previewBlob} />}
-          <DialogFooter className="border-t border-neutral-200 bg-white px-6 py-4"><Button variant="outline" onClick={() => setPreviewExpanded(false)}>Return to package</Button><Button variant="outline" onClick={print} disabled={!previewUrl || !artifactVerified || !run || !['prepared', 'confirmed'].includes(run.confirmation_state)} className="gap-2"><Printer className="h-4 w-4" />Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()} className="gap-2"><Download className="h-4 w-4" />Download</Button></DialogFooter>
+          <DialogFooter className="border-t border-neutral-200 bg-white px-6 py-4"><Button variant="outline" onClick={() => setPreviewExpanded(false)}>Return to package</Button><Button variant="outline" onClick={print} disabled={!canPrint} className="gap-2"><Printer className="h-4 w-4" />Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()} className="gap-2"><Download className="h-4 w-4" />Download</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </>

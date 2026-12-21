@@ -200,6 +200,37 @@ describe('UnifiedCheckPrintDialog', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([[0, ' · version 1'], [2, ' · version 3'], [null, '']] as const)(
+    'shows the saved printer revision for lock version %s',
+    async (version, suffix) => {
+      apiMocks.printRuns.mockResolvedValue({ check_print_runs: [{ ...generatedRun, printer_profile_lock_version: version }] });
+      renderDialog();
+      const snapshot = await screen.findByText('Printer snapshot');
+      expect(snapshot.nextElementSibling?.textContent).toBe(`Payroll Room Printer${suffix}`);
+      expect(screen.getByText(/^Package snapshot/).textContent).toBe(
+        `Package snapshot${suffix.replace('version', 'profile version')}. Later profile edits do not change this PDF.`
+      );
+    }
+  );
+
+  it('bounds both desktop columns between fixed controls and stacks them in one mobile scroller', async () => {
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun] });
+    renderDialog();
+    const sidebar = (await screen.findByText('Saved package history')).closest('aside')!;
+    const grid = sidebar.parentElement!;
+    const body = grid.parentElement!;
+    expect(screen.getByRole('dialog').classList.contains('overflow-clip!')).toBe(true);
+    expect(body.classList.contains('overflow-y-auto')).toBe(true);
+    expect(body.classList.contains('lg:overflow-clip')).toBe(true);
+    expect(grid.classList.contains('lg:h-full')).toBe(true);
+    expect(grid.children).toHaveLength(2);
+    for (const column of grid.children) {
+      expect(column.classList.contains('lg:overflow-y-auto')).toBe(true);
+    }
+    expect(screen.getByText('Print checks').closest('.shrink-0')).toBeTruthy();
+    expect(body.nextElementSibling?.classList.contains('shrink-0')).toBe(true);
+  });
+
   it('moves keyboard focus inside the dialog as it opens, and keeps it there when loading finishes', async () => {
     const opener = document.createElement('button');
     document.body.appendChild(opener);
@@ -704,11 +735,19 @@ describe('UnifiedCheckPrintDialog', () => {
         completed_at: new Date().toISOString(),
       },
     });
+    const preview = deferred<{ blob: Blob }>();
+    apiMocks.printRunPdf.mockReturnValueOnce(preview.promise);
     renderDialog();
 
     await user.click(await screen.findByRole('button', { name: 'Generate and save package' }));
 
     expect(await screen.findByText('Package #42')).toBeTruthy();
+    const print = screen.getByRole('button', { name: 'Open saved PDF to print' }) as HTMLButtonElement;
+    expect(print.disabled).toBe(true);
+    expect(screen.queryByText('Saved package verified')).toBeNull();
+    preview.resolve({ blob: new Blob(['%PDF']) });
+    expect(await screen.findByText('Saved package verified')).toBeTruthy();
+    expect(print.disabled).toBe(false);
     expect(apiMocks.printRunPdf).toHaveBeenCalledWith(42);
     expect(screen.queryByRole('button', { name: 'Confirm printed correctly' })).toBeNull();
   });
