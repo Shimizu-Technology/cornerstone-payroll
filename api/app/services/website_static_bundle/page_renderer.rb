@@ -9,7 +9,7 @@ class WebsiteStaticBundle
   # React templates from #988 (web/src/website). Each tenant value goes
   # through #h, and each link through #safe_link, #safe_email_href, or
   # #safe_phone_href, so authored content can never become markup, a script,
-  # or a link out of the site other than an https:// URL.
+  # or an unchecked destination.
   class PageRenderer
     TEMPLATE_DEFAULTS = {
       "accounting_tax_firm" => { primary: "#1d3a5f", accent: "#a16207" },
@@ -18,7 +18,6 @@ class WebsiteStaticBundle
     WHITE = "#ffffff"
     NEAR_BLACK = "#111827"
     RELATIVE_URL = %r{\A/(?!/)[A-Za-z0-9\-._~/?#=&%]*\z}
-    EMAIL_ADDRESS = %r{\A[^@\s<>?&#:/\\]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,63}\z}i
     SENSITIVE_REMINDER = "Please don't include Social Security numbers, EINs, or bank account numbers."
     ENTITY_TYPES = [
       [ "sole_proprietor", "Sole proprietor" ], [ "llc", "LLC" ], [ "s_corp", "S corporation" ], [ "c_corp", "C corporation" ],
@@ -35,9 +34,12 @@ class WebsiteStaticBundle
 
     attr_reader :colors
 
-    def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:)
+    def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:, format: FORMAT)
       @site = site
-      @pages = pages.sort_by { |page| [ page["position"].to_i, page["page_key"].to_s ] }
+      @legacy = format == 1
+      @pages = pages.each_with_index.sort_by do |page, index|
+        [ page["position"].to_i, @legacy ? page["page_key"].to_s : index ]
+      end.map(&:first)
       @branding = site.fetch("branding", {}).to_h
       @seo = site.fetch("seo_metadata", {}).to_h
       @template = site.fetch("template_key")
@@ -195,9 +197,11 @@ class WebsiteStaticBundle
     # The #988 site data contract, for a future client-side template. JSON
     # escaping keeps "</script>" and HTML-significant characters inert.
     def embedded_site_data
+      fields = %w[page_key title slug seo_title seo_description sections position]
+      fields << "show_in_nav" unless @legacy
       data = {
         site: @site.slice("site_host_label", "template_key", "branding", "seo_metadata"),
-        pages: @pages.map { |page| page.slice("page_key", "title", "slug", "seo_title", "seo_description", "sections", "position").merge("visible" => true) }
+        pages: @pages.map { |page| page.slice(*fields).merge("visible" => true) }
       }
       ERB::Util.json_escape(JSON.generate(data))
     end
@@ -205,11 +209,7 @@ class WebsiteStaticBundle
     def header_html(current_path)
       logo_url = WebsitePageSchema.valid_https_url?(@branding["logo_url"]) ? @branding["logo_url"] : nil
       brand = logo_url ? %(<img src="#{h(logo_url)}" alt="" class="logo" width="40" height="40">) : ""
-      links = @pages.map do |page|
-        path = page_path(page)
-        current = path == current_path ? %( aria-current="page") : ""
-        %(<li><a href="#{h(path)}"#{current}>#{h(page['title'])}</a></li>)
-      end
+      links = navigation_links(current_path)
       tagline = text(@branding["tagline"]).presence
       <<~HTML.chomp
         <header class="site-header">
@@ -222,15 +222,31 @@ class WebsiteStaticBundle
       HTML
     end
 
+    def navigation_links(current_path)
+      @pages.filter_map do |page|
+        next if !@legacy && page["show_in_nav"] == false
+
+        path = page_path(page)
+        current = path == current_path ? %( aria-current="page") : ""
+        %(<li><a href="#{h(path)}"#{current}>#{h(page['title'])}</a></li>)
+      end
+    end
+
     def footer_html
       facts = contact_facts(@branding)
+      details = []
+      details << %(<ul class="facts">#{facts.join}</ul>) if facts.any?
+      details << "" if @legacy && facts.empty?
+      if !@legacy && @pages.any? { |page| page["show_in_nav"] != false && WebsitePageSchema.custom_key?(page["page_key"]) }
+        details << %(<nav aria-label="Footer"><ul>#{navigation_links(nil).join}</ul></nav>)
+      end
       year = @year ? "&copy; #{h(@year)} " : ""
+      details << %(<p class="small">#{year}#{h(@site_name)}</p>)
       <<~HTML.chomp
         <footer class="site-footer">
         <div class="wrap">
         <p class="footer-name">#{h(@site_name)}</p>
-        #{facts.empty? ? '' : %(<ul class="facts">#{facts.join}</ul>)}
-        <p class="small">#{year}#{h(@site_name)}</p>
+        #{details.join("\n")}
         </div>
         </footer>
       HTML
@@ -260,6 +276,7 @@ class WebsiteStaticBundle
       when "hero" then hero(section, primary_heading)
       when "rich_text" then rich_text(section)
       when "feature_list", "service_cards", "resource_links" then card_list(section)
+      when "jobs_list" then @legacy ? "" : card_list(section)
       when "faq_list" then faq_list(section)
       when "contact_details" then contact_details(section)
       when "cta_banner" then cta_banner(section)
@@ -308,15 +325,24 @@ class WebsiteStaticBundle
       items = Array(section["items"]).select { |item| item.is_a?(Hash) }
       cards = items.map do |item|
         card = +%(<li class="card">)
-        card << %(<span class="badge">#{h(item['badge'])}</span>) if text(item["badge"]).present?
+        job = section["type"] == "jobs_list"
+        badge = job ? %w[department location employment_type].filter_map { |key| text(item[key]).presence }.join(" · ") : item["badge"]
+        card << %(<span class="badge">#{h(badge)}</span>) if text(badge).present?
         title = text(item["title"])
         resource = section["type"] == "resource_links" ? link_html(item["url"], title, "card-title-link") : nil
         card << (resource ? %(<h3>#{resource}</h3>) : %(<h3>#{h(title)}</h3>))
-        card << "<p>#{h(item['description'])}</p>" if text(item["description"]).present?
+        details = %w[price duration].filter_map { |key| text(item[key]).presence }.join(" · ")
+        card << "<p><strong>#{h(details)}</strong></p>" if !@legacy && details.present?
+        description = item[job ? "summary" : "description"]
+        card << "<p>#{h(@legacy ? description : text(description))}</p>" if text(description).present?
         if (label = text(item["label"])).present? && section["type"] == "resource_links"
           card << %(<p class="small">#{h(label)}</p>)
         end
-        cta = link_html(item["cta_url"], item["cta_label"], "text-link")
+        cta = if job
+          link_html(item["apply_url"], text(item["apply_label"]).presence || "Apply", "text-link", application: true)
+        else
+          link_html(item["cta_url"], item["cta_label"], "text-link")
+        end
         card << "<p>#{cta}</p>" if cta
         card << "</li>"
       end
@@ -353,6 +379,10 @@ class WebsiteStaticBundle
       out << "</div></div></section>"
     end
 
+    def sensitive_reminder?
+      @legacy || business_inquiry?
+    end
+
     def form_section(section)
       kind = section["form_kind"]
       return "" unless SUBMIT_LABELS.key?(kind)
@@ -370,7 +400,7 @@ class WebsiteStaticBundle
         #{heading_html}#{intro}
         <div class="form-nojs">#{fallback_html('To send us a message, call or email the office:')}</div>
         <form class="site-form" data-form-kind="#{h(kind)}"#{labelled_by} novalidate>
-        <p class="notice" id="#{id.call('reminder')}" role="note"><strong>#{h(SENSITIVE_REMINDER)}</strong> We'll ask for those securely if we need them.</p>
+        #{%(<p class="notice" id="#{id.call('reminder')}" role="note"><strong>#{h(SENSITIVE_REMINDER)}</strong> We'll ask for those securely if we need them.</p>) if sensitive_reminder?}
         <div class="form-error" data-state="unavailable" tabindex="-1" role="alert" hidden>
         <p><strong>We couldn't send your message right now.</strong></p>
         #{fallback_html('Your answers are still here, so you can try again in a few minutes, or reach us directly:')}
@@ -383,7 +413,7 @@ class WebsiteStaticBundle
         </form>
         <div class="form-success" data-state="received" tabindex="-1" role="status" hidden>
         <p><strong>Thanks! Your message was sent.</strong> We'll be in touch soon.</p>
-        <p class="small" data-sensitive-note hidden>For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message.</p>
+        <p class="small" data-sensitive-note hidden>#{sensitive_reminder? ? "For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message." : "We removed sensitive numbers before saving your message."}</p>
         </div>
         </div></section>
       HTML
@@ -436,7 +466,7 @@ class WebsiteStaticBundle
       req = required.include?("message")
       parts << <<~HTML.chomp
         <div class="field wide"><label for="#{id.call('message')}">#{h(message_label)}#{req ? '' : ' <span class="optional">(optional)</span>'}</label>
-        <textarea id="#{id.call('message')}" name="message" rows="5" maxlength="5000"#{req ? ' required aria-required="true"' : ''} aria-describedby="#{id.call('reminder')} #{id.call('message')}-error"></textarea>
+        <textarea id="#{id.call('message')}" name="message" rows="5" maxlength="5000"#{req ? ' required aria-required="true"' : ''} aria-describedby="#{sensitive_reminder? ? "#{id.call('reminder')} " : ''}#{id.call('message')}-error"></textarea>
         <p class="field-error" id="#{id.call('message')}-error" data-error-for="message"></p></div>
       HTML
       if kind == "business_tax_inquiry"
@@ -451,11 +481,13 @@ class WebsiteStaticBundle
     end
 
     # An anchor for a checked link with a label, or nil (render nothing).
-    def link_html(url, label, css_class)
+    def link_html(url, label, css_class, application: false)
       label = text(label)
       return nil if label.empty?
 
-      href, external = safe_link(url)
+      return nil if application && !WebsitePageSchema.valid_application_url?(url)
+
+      href, external = application && url.start_with?("mailto:") ? [ url, false ] : safe_link(url)
       return nil unless href
 
       rel = external ? %( target="_blank" rel="noopener noreferrer") : ""
@@ -507,7 +539,7 @@ class WebsiteStaticBundle
 
     def safe_email_href(email)
       value = text(email)
-      EMAIL_ADDRESS.match?(value) ? "mailto:#{value}" : nil
+      WebsitePageSchema::EMAIL_ADDRESS.match?(value) ? "mailto:#{value}" : nil
     end
 
     def safe_phone_href(phone)

@@ -32,6 +32,10 @@ export function readEmbeddedSiteData(doc: Document = document): WebsiteSiteData 
   }
 }
 
+export function navigationPages(data: WebsiteSiteData): WebsitePage[] {
+  return visiblePages(data).filter((page) => page.show_in_nav !== false);
+}
+
 export function visiblePages(data: WebsiteSiteData): WebsitePage[] {
   return data.pages.filter((page) => page.visible).sort((a, b) => a.position - b.position);
 }
@@ -107,6 +111,26 @@ export function safeHttpsUrl(url: string | undefined): string | null {
 }
 
 const EMAIL_ADDRESS = /^[^@\s<>?&#:/\\]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,63}$/i;
+
+/** Only job applications can open a single mailbox, without headers or escapes. */
+export function safeApplicationLink(url: string | undefined, basePath: string): SafeLink | { kind: 'email'; href: string } | null {
+  if (!url || url.length > 500 || /[\s\p{Cc}]/u.test(url)) return null;
+  if (url.startsWith('mailto:')) {
+    const address = url.slice(7);
+    if (!EMAIL_ADDRESS.test(address) || !/^[a-z0-9_+'-]+(?:\.[a-z0-9_+'-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(address) || /[@.]-|-\./.test(address)) return null;
+    return { kind: 'email', href: url };
+  }
+  if (!url.startsWith('/') && !/^https:\/\//i.test(url)) return null;
+  try {
+    for (const part of url.split(/[?#]/, 1)[0].split('/')) {
+      const segment = decodeURIComponent(part);
+      if (segment === '..' || /[/\\\p{Cc}]/u.test(segment)) return null;
+    }
+  } catch {
+    return null;
+  }
+  return safeLink(url, basePath);
+}
 
 /** mailto: for a plain email address, or null (render the text without a link). */
 export function safeEmailHref(email: string | undefined): string | null {

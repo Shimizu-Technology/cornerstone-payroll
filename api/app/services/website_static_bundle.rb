@@ -20,7 +20,9 @@ require "json"
 # snapshot always yields the same files and sha256. Every tenant-authored
 # value is HTML-escaped, and links pass the same checks as the React templates.
 class WebsiteStaticBundle
-  FORMAT = 1
+  # Rollback verifies the original bytes, including CSS and whitespace.
+  FORMAT = 2
+  SUPPORTED_FORMATS = [ 1, 2 ].freeze
   # The sitemap protocol's XML namespace identifier (not a host we contact).
   SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
   BUSINESS_INQUIRY_PATH = "/intake/business/"
@@ -53,7 +55,8 @@ class WebsiteStaticBundle
 
   def initialize(snapshot)
     @snapshot = snapshot.to_h.deep_stringify_keys
-    raise Invalid, "Unsupported snapshot format" unless @snapshot["format"] == FORMAT
+    @format = @snapshot["format"]
+    raise Invalid, "Unsupported snapshot format" unless SUPPORTED_FORMATS.include?(@format)
 
     @site = @snapshot.fetch("site")
     @hosts = @snapshot.fetch("hosts")
@@ -67,6 +70,7 @@ class WebsiteStaticBundle
     # /portal belongs to the portal redirect, so a page there is left out.
     @pages = Array(@snapshot.fetch("pages")).reject { |page| @portal_url && page["slug"].to_s.casecmp?("portal") }
     raise Invalid, "The release has no pages to publish" if @pages.empty?
+    validate_custom_pages! unless @format == 1
   end
 
   def build
@@ -77,8 +81,23 @@ class WebsiteStaticBundle
 
   private
 
+  def validate_custom_pages!
+    raise Invalid, "Too many pages" if @pages.size > WebsitePageSchema::MAX_PAGES_PER_SITE
+    @pages.each do |page|
+      next if WebsitePageSchema::PAGE_KEYS.include?(page["page_key"])
+
+      unless WebsitePageSchema.custom_key?(page["page_key"]) && WebsitePageSchema.custom_slug?(page["slug"])
+        raise Invalid, "Invalid custom page address"
+      end
+
+      errors = WebsitePageSchema.validate_sections(page["sections"], template_key: @site["template_key"], page_key: page["page_key"])
+      raise Invalid, "Invalid custom page content" if errors.any?
+    end
+  end
+
   def build_files
     renderer = PageRenderer.new(
+      format: @format,
       site: @site,
       pages: @pages,
       canonical_origin: canonical_origin,
@@ -91,7 +110,7 @@ class WebsiteStaticBundle
       files[file_path(BUSINESS_INQUIRY_PATH)] = renderer.business_inquiry_html
     end
     files["/404.html"] = renderer.not_found_html
-    files["/assets/site.css"] = Assets.stylesheet(renderer.colors)
+    files["/assets/site.css"] = Assets.stylesheet(renderer.colors, format: @format)
     files["/assets/site.js"] = Assets::SCRIPT
     files["/sitemap.xml"] = sitemap(renderer)
     files["/robots.txt"] = robots
