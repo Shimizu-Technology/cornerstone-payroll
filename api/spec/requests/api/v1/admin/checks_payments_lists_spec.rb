@@ -117,11 +117,10 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
-    it "files a payment with no payment date under the Guam day it was saved, like the register" do
-      # 08:30 on Dec 21 in Guam is 22:30 UTC on Dec 20.
-      early = travel_to(Time.utc(2026, 12, 20, 22, 30)) do
-        payment(payable_to: "Early Bird Co", check_type: "vendor", check_number: "3600", amount: 5, payment_date: nil)
-      end
+    # 08:30 on Dec 21 in Guam is 22:30 UTC on Dec 20. The whole example, setup included, runs then.
+    it "files a payment with no payment date under the Guam day it was saved, like the register",
+      frozen_at: Time.utc(2026, 12, 20, 22, 30) do
+      early = payment(payable_to: "Early Bird Co", check_type: "vendor", check_number: "3600", amount: 5, payment_date: nil)
       late = payment(payable_to: "Late Co", check_type: "vendor", check_number: "3601", amount: 5, payment_date: Date.new(2026, 12, 20))
 
       expect(list(from: "2026-12-21", to: "2026-12-21").fetch("non_employee_checks").pluck("id")).to eq([ early.id ])
@@ -247,8 +246,8 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
       expect(printed_by(check)).to eq("Example Printer")
     end
 
-    it "never credits a later reprint's log with an unrecorded first print" do
-      travel_to(Time.zone.parse("2026-12-01 09:00")) { check.mark_printed! }
+    it "never credits a later reprint's log with an unrecorded first print", frozen_at: Time.utc(2026, 12, 1, 9) do
+      check.mark_printed!
       # An older reprint's request log, an hour later.
       legacy_print_log(check, at: Time.zone.parse("2026-12-01 10:00"))
       # A reprint recorded since prints log their actor.

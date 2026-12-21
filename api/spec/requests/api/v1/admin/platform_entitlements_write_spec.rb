@@ -184,7 +184,9 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
   end
 
   describe "PATCH /api/v1/admin/organizations/:id/entitlements" do
-    it "supports immediate-effective Guam today updates, multiple same-day versions, prior-day closing, atomic client_limit sync, and insert-only audit entries" do
+    # Setup runs at the first instant below (2026-12-07 in Guam), before every edit.
+    it "supports immediate-effective Guam today updates, multiple same-day versions, prior-day closing, atomic client_limit sync, and insert-only audit entries",
+      frozen_at: Time.utc(2026, 12, 6, 15, 0) do
       travel_to Time.utc(2026, 12, 6, 15, 0) do # 2026-12-07 in Guam
         patch org_path,
           params: {
@@ -264,30 +266,30 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       end
     end
 
-    it "rejects backdated, future-dated, or invalid effective_on and missing/blank/over-500 reasons" do
-      travel_to Time.utc(2026, 12, 6, 15, 0) do # 2026-12-07 Guam
-        [ "2026-12-06", "2026-12-08", "not-a-date" ].each do |bad_date|
-          patch org_path,
-            params: { effective_on: bad_date, enforcement_mode: "advisory", reason: "Bad date" },
-            headers: step_up_headers, as: :json
-          expect(response).to have_http_status(:unprocessable_entity), bad_date
-        end
+    # The whole example, setup included, runs on 2026-12-07 Guam.
+    it "rejects backdated, future-dated, or invalid effective_on and missing/blank/over-500 reasons",
+      frozen_at: Time.utc(2026, 12, 6, 15, 0) do
+      [ "2026-12-06", "2026-12-08", "not-a-date" ].each do |bad_date|
+        patch org_path,
+          params: { effective_on: bad_date, enforcement_mode: "advisory", reason: "Bad date" },
+          headers: step_up_headers, as: :json
+        expect(response).to have_http_status(:unprocessable_entity), bad_date
+      end
 
-        [ nil, "", "   ", "x" * 501 ].each do |bad_reason|
-          patch org_path,
-            params: { enforcement_mode: "advisory", reason: bad_reason },
-            headers: step_up_headers, as: :json
-          expect(response).to have_http_status(:unprocessable_entity)
-          expect(response.parsed_body["code"]).to eq("invalid_reason")
-        end
+      [ nil, "", "   ", "x" * 501 ].each do |bad_reason|
+        patch org_path,
+          params: { enforcement_mode: "advisory", reason: bad_reason },
+          headers: step_up_headers, as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_reason")
+      end
 
-        [ true, false ].each do |dry_run|
-          patch org_path,
-            params: { limits: { client_limit: 2_147_483_648 }, reason: "Over int4 max", dry_run: dry_run },
-            headers: step_up_headers, as: :json
-          expect(response).to have_http_status(:unprocessable_entity), "dry_run=#{dry_run}: #{response.body}"
-          expect(response.parsed_body["code"]).to eq("invalid_entitlement")
-        end
+      [ true, false ].each do |dry_run|
+        patch org_path,
+          params: { limits: { client_limit: 2_147_483_648 }, reason: "Over int4 max", dry_run: dry_run },
+          headers: step_up_headers, as: :json
+        expect(response).to have_http_status(:unprocessable_entity), "dry_run=#{dry_run}: #{response.body}"
+        expect(response.parsed_body["code"]).to eq("invalid_entitlement")
       end
     end
 
@@ -510,7 +512,9 @@ RSpec.describe "Platform entitlement write APIs, dry-run conflict preview & step
       expect(response.parsed_body).to include("can_apply" => true)
     end
 
-    it "counts active seasonal seats on Guam calendar when previewing staff_seat_limit conflicts" do
+    # Setup runs at the first instant below, before both previews.
+    it "counts active seasonal seats on Guam calendar when previewing staff_seat_limit conflicts",
+      frozen_at: Time.utc(2026, 12, 6, 13, 59) do
       3.times { create(:user, company: company, role: :manager) }
 
       travel_to Time.utc(2026, 12, 6, 13, 59) do # Dec 6 Guam -> seasonal boost active (2 + 2 = 4 >= 3)
