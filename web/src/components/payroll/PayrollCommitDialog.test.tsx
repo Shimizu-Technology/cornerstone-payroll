@@ -58,11 +58,15 @@ describe('Payroll commit confirmation', () => {
 
     it('shows the plain words when commit is refused with the code', async () => {
       const state = props();
-      state.onConfirm.mockRejectedValue(new ApiError(AFTER_APPROVAL, 409, undefined, { code: 'payroll_source_time_after_approval' }));
+      // A different server sentence: the dialog's own words must come from the code.
+      state.onConfirm.mockRejectedValue(new ApiError('Commit refused: native time is newer than the approval.', 409, undefined, { code: 'payroll_source_time_after_approval' }));
       render(<PayrollCommitDialog {...state} />);
       await loaded();
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
+      const confirm = screen.getByRole('button', { name: 'Confirm commit' });
+      fireEvent.click(confirm);
       expect((await screen.findByRole('alert')).textContent).toBe(AFTER_APPROVAL);
+      expect(screen.queryByText('Commit refused: native time is newer than the approval.')).toBeNull();
+      expect(confirm).toHaveProperty('disabled', true);
     });
 
     it.each(['off', 'shadow'] as const)('keeps today’s words for payroll_source_unsealed with the rule %s', async (mode) => {

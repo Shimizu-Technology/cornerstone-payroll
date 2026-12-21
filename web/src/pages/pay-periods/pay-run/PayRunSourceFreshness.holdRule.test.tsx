@@ -359,10 +359,15 @@ describe('Confirm time dialog', () => {
     expect(within(dialog).getAllByRole('radio').every((radio) => !(radio as HTMLInputElement).checked)).toBe(true);
   });
 
-  it('closes and shows the record when someone else confirmed first', async () => {
-    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed }).mockResolvedValue({ source_freshness: confirmed });
+  it('closes, tells the page, and shows the record when someone else confirmed first', async () => {
+    // The reload waits, so the dialog has to close on the answer itself, not
+    // because the confirmed payload no longer allows confirming.
+    let finishReload!: (value: unknown) => void;
+    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishReload = resolve; }));
     apiMocks.confirmPayrollTime.mockRejectedValue(apiError('Time for this payroll was already confirmed. Reload to see the decision.', 409, 'payroll_time_already_confirmed'));
-    renderPanel({ canConfirmTime: true });
+    const onChanged = vi.fn();
+    renderPanel({ canConfirmTime: true, onChanged });
     const dialog = await openDialog();
 
     answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
@@ -371,6 +376,12 @@ describe('Confirm time dialog', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Were these hours already paid?' })).toBeNull());
+    expect(apiMocks.sourceFreshness).toHaveBeenCalledTimes(2);
+    expect(finishReload).toBeTypeOf('function');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Time confirmed by Orla Admin/)).toBeNull();
+
+    finishReload({ source_freshness: confirmed });
     expect(await screen.findByText(/Time confirmed by Orla Admin on Nov 20, 2026/)).toBeTruthy();
   });
 
