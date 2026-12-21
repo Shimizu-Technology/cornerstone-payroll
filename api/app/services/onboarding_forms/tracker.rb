@@ -364,14 +364,15 @@ module OnboardingForms
     # with an earlier W-9 on file (a redo) is open until it's answered; the
     # tracker then doesn't count the row as done. Signing completes the link
     # and a paper upload revokes it (W9Routes.close_others!); a W-9 applied
-    # since the link went out also answers it.
+    # (or applied as Applied For) since the link went out also answers it.
     def w9_awaiting_worker?(employee, pending, review)
       return false if pending
 
       invite = open_w9_invites[employee.id]
       return false unless invite && W9_DELIVERED.include?(invite.delivery_status)
 
-      !(review&.status == "applied" && review.submission.created_at >= invite.created_at)
+      # Applied, or applied as Applied For (TIN pending), as redo_needed reads it.
+      !(review && %w[applied applied_for_pending_tin].include?(review.status) && review.submission.created_at >= invite.created_at)
     end
 
     def w9_request_line(employee, pending)

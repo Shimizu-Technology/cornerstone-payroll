@@ -542,9 +542,17 @@ RSpec.describe OnboardingForms::Tracker do
       review.update_columns(status: "applied")
       expect(row(contractor, form: "w9")).to have_attributes(status: "paper_w9_on_file", review_id: nil, awaiting_worker: false)
 
-      # Even if the older link were still pending, a W-9 applied after it went out answers it.
+      # Even if the older link were still pending, a W-9 applied after it went out answers it,
+      # and so does one applied as Applied For (TIN pending), as redo_needed reads it.
       invite.update_columns(status: "pending", revoke_reason: nil)
       expect(row(contractor, form: "w9")).to have_attributes(request_line: start_with("W-9 link sent"), awaiting_worker: false)
+
+      review.update_columns(status: "applied_for_pending_tin", tin_follow_up_due_on: Date.current + 30)
+      expect(row(contractor, form: "w9")).to have_attributes(status: "applied_for", awaiting_worker: false)
+
+      # A link sent after that Applied For W-9 is open again.
+      travel_to(1.minute.from_now) { invite.update_columns(created_at: Time.current) }
+      expect(row(contractor, form: "w9")).to have_attributes(status: "applied_for", awaiting_worker: true)
     end
 
     def earlier_paper_w4!

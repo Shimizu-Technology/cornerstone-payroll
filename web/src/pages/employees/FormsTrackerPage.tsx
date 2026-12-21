@@ -32,7 +32,7 @@ import {
 // The forms tracker (onboarding spec v6 §3, §4). Staff and client managers
 // run it; client viewers read it. Withholding never changes from here.
 
-type Filter = 'all' | 'w4' | 'w9' | 'missing' | 'elsewhere' | 'never' | 'redo' | 'no_email' | 'open' | 'done';
+type Filter = 'all' | 'w4' | 'w9' | 'missing' | 'elsewhere' | 'never' | 'redo' | 'no_email' | 'open' | 'review' | 'done';
 
 const DONE = new Set(['signed_in_app', 'paper_on_file', 'signed_electronically', 'paper_w9_on_file']);
 const MISSING = new Set(['missing', 'missing_no_paper_found', 'missing_exempt_expired', 'missing_tin_on_file', 'missing_no_tin', 'out_of_date']);
@@ -67,9 +67,13 @@ function statusVariant(row: FormsTrackerRow): 'success' | 'warning' | 'danger' |
   return 'default';
 }
 
-/** A current form is on file and no newer request is still waiting on the worker. */
+/**
+ * A current form is on file, no newer request is still waiting on the worker,
+ * and no newer signed form is waiting for staff review (a W-4 keeps the status
+ * of the election in effect until its review is applied).
+ */
 function isDone(row: FormsTrackerRow): boolean {
-  return DONE.has(row.status) && !row.awaiting_worker;
+  return DONE.has(row.status) && !row.awaiting_worker && !awaitingReview(row);
 }
 
 /** A signed W-4 or W-9 is waiting for review: open it, there's no paper to find. */
@@ -96,6 +100,7 @@ function matches(row: FormsTrackerRow, filter: Filter): boolean {
     // finished ones (Paper received, Signed, ready to review, Request cancelled).
     // An open optional or redo request outranks an earlier form on file.
     case 'open': return Boolean(row.awaiting_worker);
+    case 'review': return awaitingReview(row);
     case 'done': return isDone(row);
     default: return true;
   }
@@ -205,6 +210,8 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
     { value: 'redo', label: 'Needs new form', count: tracker.counts.redo_needed, hide: !tracker.setting.redo_all || viewOnly },
     { value: 'no_email', label: 'No email', count: tracker.counts.no_email, hide: viewOnly },
     { value: 'open', label: 'Open request', count: rows.filter((row) => matches(row, 'open')).length, hide: viewOnly },
+    // Viewers get no review ids, so this stays hidden and their Done count is unchanged.
+    { value: 'review', label: 'Ready to review', count: rows.filter(awaitingReview).length, hide: viewOnly },
     { value: 'done', label: 'Done', count: rows.filter(isDone).length },
   ] : [];
 
@@ -374,6 +381,8 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, c
   const reviewing = awaitingReview(row);
   // A W-4 awaiting review reads as that, not as the paper prompt of the election in effect.
   const statusLabel = reviewing && row.form === 'w4' ? PENDING_REVIEW : row.status_label;
+  // Someone who can't open the review screen isn't told to review.
+  const nextAction = reviewing && !canReview ? 'Waiting for staff review' : row.next_action;
   const reviewHref = row.review_id
     ? (row.form === 'w4' ? w4ReviewsPath(companyId, row.review_id) : w9ReviewsPath(companyId, row.review_id))
     : null;
@@ -410,7 +419,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, c
           <div className="space-y-0.5 text-sm text-neutral-700">
             {row.request_line && row.request_line !== statusLabel && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
             {row.search && <p className="text-neutral-600">Searched, not found {formatDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
-            {row.next_action && <p className="text-neutral-600">{row.next_action}</p>}
+            {nextAction && <p className="text-neutral-600">{nextAction}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
             {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
             {row.form === 'w4' && row.send_block && row.send_block !== row.request_line && <p className="text-amber-800">{row.send_block}</p>}
@@ -418,7 +427,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, c
         )}
         {!viewOnly && (
           <div className="flex flex-wrap gap-2 pt-1">
-            {canSend && row.form === 'w4' && !row.send_block && (!DONE.has(row.status) || row.redo_needed) && (
+            {canSend && row.form === 'w4' && !row.send_block && (!isDone(row) || row.redo_needed) && (
               <Button size="sm" variant="secondary" onClick={onSend}>{row.open_request_on ? 'Send again' : 'Send W-4 invite'}</Button>
             )}
             {canReview && reviewHref && (

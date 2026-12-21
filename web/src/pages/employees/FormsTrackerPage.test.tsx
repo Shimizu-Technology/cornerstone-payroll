@@ -388,6 +388,54 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByRole('link', { name: /^Review W-/ })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
+    // Not told to review what they can't open.
+    expect(screen.getAllByText('Waiting for staff review')).toHaveLength(2);
+    expect(screen.queryByText('Review the signed W-4')).toBeNull();
+    expect(screen.queryByText(/^Review$/)).toBeNull();
+  });
+
+  it('keeps a signed W-4 awaiting review out of Done, though an earlier W-4 is on file, and lists it under Ready to review', async () => {
+    const reviewing = { never_received: false, request_line: 'Signed, ready to review', send_block: 'Signed, ready to review',
+      next_action: 'Review the signed W-4', default_selected: false, wording: 'optional_update' as const };
+    api.get.mockResolvedValue({ data: tracker({ permissions: { ...reviewer, can_review_w4: true, can_review_w9: true }, rows: [
+      row({ ...reviewing, status: 'paper_on_file', status_label: 'Paper on file', review_id: 41 }),
+      row({ ...reviewing, employee_id: 2, name: 'Blake Synthetic', status: 'signed_in_app', status_label: 'Signed in the app', review_id: 42 }),
+      row({ employee_id: 3, name: 'Casey Synthetic', status: 'paper_on_file', status_label: 'Paper on file', never_received: false,
+        default_selected: false }),
+    ] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    const chips = screen.getByTestId('forms-filter-chips');
+    expect(within(chips).getByRole('tab', { name: /Done\s*1/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Ready to review\s*2/ })).toBeTruthy();
+
+    await userEvent.click(within(chips).getByRole('tab', { name: /Done/ }));
+    expect(screen.getAllByTestId('forms-row')).toHaveLength(1);
+    expect(screen.getByText('Casey Synthetic')).toBeTruthy();
+
+    await userEvent.click(within(chips).getByRole('tab', { name: /Ready to review/ }));
+    const listed = screen.getAllByTestId('forms-row');
+    expect(listed).toHaveLength(2);
+    for (const item of listed) {
+      expect(within(item).getByText('Signed, ready to review')).toBeTruthy();
+      expect(within(item).getByRole('link', { name: 'Review W-4' })).toBeTruthy();
+    }
+  });
+
+  it('offers Send again for an open optional request though an earlier W-4 is on file', async () => {
+    api.get.mockResolvedValue({ data: tracker({ rows: [
+      row({ status: 'paper_on_file', status_label: 'Paper on file', never_received: false, wording: 'optional_update',
+        request_line: 'Sent Dec 18', open_request_on: '2026-12-18', awaiting_worker: true, default_selected: false }),
+      row({ employee_id: 3, name: 'Casey Synthetic', status: 'paper_on_file', status_label: 'Paper on file', never_received: false,
+        default_selected: false }),
+    ] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    const open = screen.getAllByTestId('forms-row').find((item) => item.textContent?.includes('Avery Synthetic'))!;
+    expect(within(open).getByRole('button', { name: 'Send again' })).toBeTruthy();
+    // Done with nothing open: no send.
+    const done = screen.getAllByTestId('forms-row').find((item) => item.textContent?.includes('Casey Synthetic'))!;
+    expect(within(done).queryByRole('button', { name: /Send/ })).toBeNull();
   });
 
   it('lets a staff accountant who cannot send invites still review, with no send controls', async () => {
