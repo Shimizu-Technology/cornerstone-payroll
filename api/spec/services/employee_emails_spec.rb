@@ -221,13 +221,17 @@ RSpec.describe "Employee emails" do
       html[%r{font-weight:700;color:#0f172a;">Harbor Finch Kitchen</div>\s*<div[^>]*>(.*?)</div>}m, 1]
     end
 
-    it "labels contractor mail Form W-9, not Employee app, and leaves employee mail as it was" do
+    it "labels W-9 mail (contractor mail and the quarantine notice) Form W-9, not Employee app, and leaves employee mail as it was" do
       described_class.deliver_invite(invite: w9_invite, token: "synthetic-token")
       described_class.deliver_otp(invite: w9_invite, code: "123456")
       described_class.deliver_receipt(company: company, email: "contractor@example.net", received_on: Date.new(2026, 12, 2), submission_id: 9)
       W9Notifications::TinReplacedEmail.deliver(company: company, to: "contractor@example.net", review: Struct.new(:id).new(11))
+      # The quarantine notice goes to the company's admins; it is W-9 mail too.
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
+      allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
+      W9Notifications::QuarantinedEmail.deliver(company: company, to: "admin@example.net", idempotency_key: "w9-quarantined-synthetic")
 
-      expect(sent.size).to eq(4)
+      expect(sent.size).to eq(5)
       sent.each do |payload|
         expect(subtitle_of(payload[:html])).to eq("Form W-9")
         expect(payload[:html]).not_to include("Employee app")

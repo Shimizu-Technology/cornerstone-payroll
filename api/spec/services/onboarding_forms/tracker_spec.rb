@@ -361,19 +361,42 @@ RSpec.describe OnboardingForms::Tracker do
           wording: "redo_requested", status: "sent", sent_at: 2.days.ago, sent_by: staff)
         expect(open_request(employee)).to have_attributes(wording: "redo_requested", submitted: false,
           requested_on: 2.days.ago.in_time_zone("Pacific/Guam").to_date)
-        tracker = described_class.new(company, today: today, employee_ids: [ employee.id ])
-        expect(tracker.send(:sends).keys).to eq([ employee.id ])
+
+        # Only this worker's rows are read.
+        send_queries = []
+        callback = ->(*, payload) { send_queries << payload[:sql] if payload[:sql].to_s.include?("onboarding_form_sends") }
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { open_request(employee) }
+        expect(send_queries).not_to be_empty
+        expect(send_queries).to all(match(/"onboarding_form_sends"\."employee_id" (=|IN)/))
       end
 
       it "says submitted while the signed W-4 waits for review, and closes once paper arrives" do
         OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
           wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
-        allow_any_instance_of(described_class).to receive(:pending_w4_review_ids).and_return(Set[employee.id])
+        # Their signed W-4, waiting for staff review.
+        create(:employee_change_request, company: company, employee: employee, requested_by: staff)
+          .update_columns(request_kind: "w4", status: EmployeeChangeRequest.statuses.fetch("pending"))
         expect(open_request(employee)).to have_attributes(submitted: true)
 
         elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 20), received_on: Date.new(2026, 12, 20),
           effective_on: Date.new(2026, 12, 20))
         expect(open_request(employee)).to be_nil
+      end
+
+      # Agreed with the staff tracker (#1503): an unanswered optional_update or
+      # redo_requested request is open even when an earlier W-4 is on file,
+      # because only a W-4 received after the request answers it.
+      %w[optional_update redo_requested].each do |wording|
+        it "keeps an unanswered #{wording} request open when an earlier W-4 is on file" do
+          travel_to(5.days.ago) do
+            elect!(employee, source: "paper", signed_on: Date.new(2026, 12, 1), received_on: Date.new(2026, 12, 1),
+              effective_on: Date.new(2026, 12, 1))
+          end
+          OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+            wording: wording, status: "sent", sent_at: 2.days.ago, sent_by: staff)
+
+          expect(open_request(employee)).to have_attributes(wording: wording, submitted: false)
+        end
       end
 
       it "shows nothing for a send not yet emailed or older than the open window" do

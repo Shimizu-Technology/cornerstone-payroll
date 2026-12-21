@@ -483,4 +483,21 @@ RSpec.describe "Pre-engagement contractors and W-9 requests" do
       end
     end
   end
+
+  describe "adding a contractor whose email another record uses" do
+    before { slice2_gates_on!(company, admin) }
+
+    it "warns that another worker, not another employee, uses the address" do
+      in_company { create(:employee, company: company, first_name: "Same", last_name: "Household", email: "shared.household@example.test") }
+
+      result = TenantScope.with_company(company.id) do
+        W9IntakeContractors::Create.call!(company: company, actor: admin, attrs: {
+          first_name: "Sample", last_name: "Payee", email: "shared.household@example.test", contractor_type: "individual"
+        })
+      end
+
+      expect(result.warnings.map { |warning| warning[:message] })
+        .to eq([ "Another worker at this company already uses this email address. Family members may share one, but email invites require a unique address." ])
+    end
+  end
 end
