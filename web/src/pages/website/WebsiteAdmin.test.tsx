@@ -341,6 +341,38 @@ describe('WebsiteAdmin pages, brand and preview', () => {
     expect(mocks.website.savePage).not.toHaveBeenCalled();
   });
 
+  it.each([204, 404])('deletes a page after a lost save response (delete returns %i)', async (status) => {
+    const user = userEvent.setup();
+    mocks.website.savePage.mockRejectedValueOnce(new Error('Connection lost'));
+    if (status === 404) mocks.website.deletePage.mockRejectedValueOnce(new ApiError('Not found', 404));
+    else mocks.website.deletePage.mockResolvedValueOnce(undefined);
+    renderAt('/settings/website?tab=content');
+    await user.click(await screen.findByRole('button', { name: 'Add page' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/Your other changes are still here/)).toBeTruthy();
+    const key = mocks.website.savePage.mock.calls[0][1];
+    await user.click(screen.getByRole('button', { name: 'Delete page' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm deletion' }));
+    expect(await screen.findByText('Everything is saved.')).toBeTruthy();
+    expect(mocks.website.deletePage).toHaveBeenCalledWith(expect.anything(), key);
+    expect(screen.queryByText(/Your other changes are still here/)).toBeNull();
+  });
+
+  it('keeps equal-position pages in order when an existing page is saved', async () => {
+    const user = userEvent.setup();
+    const about = pages()[1];
+    const custom = { ...about, id: 30, page_key: 'courses', title: 'Courses', slug: 'courses' };
+    mocks.website.overview.mockResolvedValue(overview({ pages: [pages()[0], about, custom] }));
+    mocks.website.savePage.mockImplementation(async (_scope, _key, input) => ({ page: { ...about, ...input } }));
+    renderAt('/settings/website?tab=content&page=about');
+    await user.type(await screen.findByLabelText('Page name in the menu'), ' us');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Everything is saved.')).toBeTruthy();
+    expect(mocks.website.savePage.mock.calls[0][1]).toBe('about');
+    expect([...((screen.getByLabelText('Page to edit') as HTMLSelectElement).options)].map((option) => option.value))
+      .toEqual(['home', 'about', 'courses']);
+  });
+
   it('counts hidden pages at the limit and frees a slot after confirmed deletion', async () => {
     const user = userEvent.setup();
     const custom = Array.from({ length: 7 }, (_, index) => ({

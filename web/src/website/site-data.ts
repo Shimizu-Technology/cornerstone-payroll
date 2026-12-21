@@ -120,7 +120,7 @@ export function safeApplicationLink(url: string | undefined, basePath: string): 
     if (!EMAIL_ADDRESS.test(address) || !/^[a-z0-9_+'-]+(?:\.[a-z0-9_+'-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(address) || /[@.]-|-\./.test(address)) return null;
     return { kind: 'email', href: url };
   }
-  if (!url.startsWith('/') && !url.startsWith('https://')) return null;
+  if (!url.startsWith('/') && !/^https:\/\//i.test(url)) return null;
   try {
     for (const part of url.split(/[?#]/, 1)[0].split('/')) {
       const segment = decodeURIComponent(part);

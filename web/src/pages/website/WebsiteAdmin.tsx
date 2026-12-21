@@ -182,9 +182,15 @@ function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: Website
   const setSite = (next: WebsiteAdminSite, pages?: WebsiteAdminPage[] | null) => setState((current) => current.kind === 'ready'
     ? { kind: 'ready', overview: { ...current.overview, site: next, pages: pages ?? current.overview.pages } }
     : current);
-  const setPage = (page: WebsiteAdminPage) => setState((current) => current.kind === 'ready'
-    ? { kind: 'ready', overview: { ...current.overview, pages: [...current.overview.pages.filter((item) => item.page_key !== page.page_key), page] } }
-    : current);
+  const setPage = (page: WebsiteAdminPage) => setState((current) => {
+    if (current.kind !== 'ready') return current;
+    // The editor uses the original order to break ties between equal positions.
+    const pages = [...current.overview.pages];
+    const index = pages.findIndex((item) => item.page_key === page.page_key);
+    if (index === -1) pages.push(page);
+    else pages[index] = page;
+    return { ...current, overview: { ...current.overview, pages } };
+  });
   const panelBoundary = (child: ReactElement) => (
     <TaxPanelErrorBoundary resetKey={`${tab}-${attempt}`} title="This part of the website settings ran into a problem. Nothing was lost.">{child}</TaxPanelErrorBoundary>
   );
