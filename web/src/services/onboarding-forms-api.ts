@@ -60,7 +60,11 @@ export interface FormsTracker {
   w4_form_year: number | null;
   max_batch_size: number;
   daily_remaining?: number; // Not sent to viewers.
-  permissions: { view_only: boolean; can_send: boolean; can_record_search: boolean; can_change_setting: boolean; can_print_codes: boolean; staff: boolean };
+  permissions: {
+    view_only: boolean; can_send: boolean; can_record_search: boolean; can_change_setting: boolean; can_print_codes: boolean; staff: boolean;
+    /** The W-4 and W-9 review screens open for this person (the server applies the screens' own checks). */
+    can_review_w4?: boolean; can_review_w9?: boolean;
+  };
 }
 
 export interface FormsBatchPreview {

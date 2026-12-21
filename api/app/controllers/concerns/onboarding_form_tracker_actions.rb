@@ -149,6 +149,26 @@ module OnboardingFormTrackerActions
     current_user.client? && current_user.client_viewer?
   end
 
+  REVIEW_FORMS = {
+    w4: { switch: W4PaperEntryService::KEY, action: :review_w4 },
+    w9: { switch: W9Digital::KEY, action: :review_w9 }
+  }.freeze
+
+  # The same checks as the review controllers' index and show. Staff:
+  # Admin::W4ReviewsController / Admin::W9ReviewsController (the form's
+  # switch and payroll operations), never under Sign in as. Client managers:
+  # ClientFormReviewAccess (the form's switch, then ClientManagerPolicy, which
+  # covers the release gate, the client portal, practice copies, View As and
+  # the per-form manager setting). Viewers never review.
+  def can_review?(form)
+    rule = REVIEW_FORMS.fetch(form)
+    return false if viewer? || impersonated?
+    return false unless ModuleSwitch.on?(current_company, rule[:switch])
+    return ClientManagerPolicy.allowed?(current_user, rule[:action], company: current_company) if current_user.client?
+
+    StaffRolePolicy.allowed?(current_user, :payroll_operations)
+  end
+
   def can_send?
     !viewer? && !impersonated? && EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
   end
@@ -174,6 +194,10 @@ module OnboardingFormTrackerActions
         can_record_search: can_send?,
         can_change_setting: can_send?,
         can_print_codes: !impersonated? && EmployeeLinks.staff_management_allowed?(current_user, current_company),
+        # Whether the W-4 and W-9 review screens will open for this person, so
+        # a row's Review button never leads to a 403 or 404.
+        can_review_w4: can_review?(:w4),
+        can_review_w9: can_review?(:w9),
         staff: staff?
       }
     }.tap { |payload| payload.delete(:daily_remaining) if viewer? }

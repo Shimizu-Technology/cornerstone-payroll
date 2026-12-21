@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FormsTracker, FormsTrackerRow } from '@/services/onboarding-forms-api';
 
-const auth = vi.hoisted(() => ({ isClient: true, viewOnly: false, capabilities: [] as string[] }));
+const auth = vi.hoisted(() => ({ isClient: true, viewOnly: false }));
 const api = vi.hoisted(() => ({
   get: vi.fn(),
   preview: vi.fn(),
@@ -18,9 +18,7 @@ const api = vi.hoisted(() => ({
 }));
 const stepUp = vi.hoisted(() => ({ send: vi.fn() }));
 
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  isClient: auth.isClient, user: { id: 1 }, hasCapability: (capability: string) => auth.capabilities.includes(capability),
-}) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClient: auth.isClient, user: { id: 1 } }) }));
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({ activeCompanyId: 7, activeCompany: { id: 7, name: 'Harbor Synthetic Co' } }),
 }));
@@ -69,6 +67,10 @@ function tracker(overrides: Partial<FormsTracker> = {}): FormsTracker {
   };
 }
 
+const reviewer: FormsTracker['permissions'] = {
+  view_only: false, can_send: true, can_record_search: true, can_change_setting: true, can_print_codes: false, staff: false,
+};
+
 function renderPage() {
   return render(<MemoryRouter><FormsTrackerPage /></MemoryRouter>);
 }
@@ -78,7 +80,6 @@ describe('FormsTrackerPage', () => {
     vi.clearAllMocks();
     auth.isClient = true;
     auth.viewOnly = false;
-    auth.capabilities = [];
   });
   afterEach(cleanup);
 
@@ -337,8 +338,7 @@ describe('FormsTrackerPage', () => {
 
   it('opens a signed W-4 or W-9 in its review screen instead of asking for paper', async () => {
     auth.isClient = false;
-    auth.capabilities = ['payroll_operations'];
-    api.get.mockResolvedValue({ data: tracker({ rows: [
+    api.get.mockResolvedValue({ data: tracker({ permissions: { ...reviewer, can_review_w4: true, can_review_w9: true }, rows: [
       row({ status: 'on_file_elsewhere', status_label: 'On file elsewhere — find or upload the paper', never_received: false,
         next_action: 'Review the signed W-4', request_line: 'Signed, ready to review', send_block: 'Signed, ready to review',
         review_id: 41, default_selected: false }),
@@ -359,14 +359,63 @@ describe('FormsTrackerPage', () => {
     expect(screen.queryByLabelText('Select Drew Synthetic Contractor for a W-4 invite')).toBeNull();
   });
 
-  it('hides the review action from staff without payroll operations', async () => {
+  const signedRows = () => [
+    row({ status: 'on_file_elsewhere', status_label: 'On file elsewhere — find or upload the paper', never_received: false,
+      next_action: 'Review the signed W-4', request_line: 'Signed, ready to review', send_block: 'Signed, ready to review',
+      review_id: 41, default_selected: false }),
+    row({ employee_id: 4, name: 'Drew Synthetic Contractor', form: 'w9', status: 'ready_to_review', status_label: 'Ready to review',
+      never_received: false, next_action: 'Review', request_line: 'Signed, ready to review', review_id: 52, default_selected: false,
+      wording: null, send_block: 'W-9 requests are sent from the employee page' }),
+  ];
+
+  it('shows Review only for the forms the server says this person can review', async () => {
+    // A client manager whose company turned W-9 review off for managers.
+    api.get.mockResolvedValue({ data: tracker({ permissions: { ...reviewer, can_review_w4: true, can_review_w9: false }, rows: signedRows() }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    expect(screen.getByRole('link', { name: 'Review W-4' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Review W-9' })).toBeNull();
+  });
+
+  it('shows no Review while the client gate is off, and still no paper prompt for a signed form', async () => {
+    api.get.mockResolvedValue({ data: tracker({ permissions: { ...reviewer, can_review_w4: false, can_review_w9: false }, rows: signedRows() }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    expect(screen.queryByRole('link', { name: /^Review W-/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Searched, not found' })).toBeNull();
+  });
+
+  it('lets a staff accountant who cannot send invites still review, with no send controls', async () => {
     auth.isClient = false;
-    api.get.mockResolvedValue({ data: tracker({ rows: [
-      row({ request_line: 'Signed, ready to review', send_block: 'Signed, ready to review', review_id: 41, default_selected: false }),
+    api.get.mockResolvedValue({ data: tracker({
+      permissions: { view_only: false, can_send: false, can_record_search: false, can_change_setting: false, can_print_codes: false,
+        staff: true, can_review_w4: true, can_review_w9: true },
+      rows: [...signedRows(), row({ employee_id: 9, name: 'Finley Synthetic' })],
+    }) });
+    renderPage();
+    await screen.findByText('Finley Synthetic');
+    expect(screen.getByRole('link', { name: 'Review W-4' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Review W-9' })).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Send W-4 invite|Send again/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
+    expect(screen.queryByText(/selected for a W-4 invite/)).toBeNull();
+    // Not a view-only session: names still open the worker's page.
+    expect(screen.getByRole('link', { name: 'Finley Synthetic' })).toBeTruthy();
+  });
+
+  it('keeps a done W-4 with a fresh redo invite out of Open request, under Needs new form and Done', async () => {
+    api.get.mockResolvedValue({ data: tracker({ setting: { redo_all: true, redo_all_since: '2026-12-01' }, rows: [
+      row({ status: 'paper_on_file', status_label: 'Paper on file', never_received: false, redo_needed: true, wording: 'redo_requested',
+        request_line: 'Sent Dec 20', open_request_on: '2026-12-20', awaiting_worker: false, default_selected: false }),
     ] }) });
     renderPage();
     await screen.findByText('Avery Synthetic');
-    expect(screen.queryByRole('link', { name: 'Review W-4' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Upload paper' })).toBeNull();
+    const chips = screen.getByTestId('forms-filter-chips');
+    expect(within(chips).getByRole('tab', { name: /Open request\s*0/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Needs new form\s*/ })).toBeTruthy();
+    expect(within(chips).getByRole('tab', { name: /Done\s*1/ })).toBeTruthy();
+    expect(screen.getByText('New form requested')).toBeTruthy();
   });
 });

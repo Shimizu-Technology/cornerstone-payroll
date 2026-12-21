@@ -108,8 +108,6 @@ export function FormsTrackerPage(): ReactElement {
 function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }: {
   companyId: number; companyName: string; audience: FormsAudience; viewOnlyHint: boolean;
 }): ReactElement {
-  const { hasCapability } = useAuth();
-  const isClientAudience = audience === 'client';
   const api = useMemo(() => onboardingFormsApi(companyId, audience), [companyId, audience]);
   const [tracker, setTracker] = useState<FormsTracker | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -152,8 +150,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   // A client viewer, or a session that can't write (Sign in as, View As): no write controls at all.
   const viewOnly = viewOnlyHint || Boolean(permissions?.view_only);
   const canSend = Boolean(permissions?.can_send) && !viewOnly;
-  // The review screens: client managers, or staff with payroll operations (FormReviewRoute).
-  const canReview = !viewOnly && (isClientAudience || hasCapability('payroll_operations'));
+  // The server mirrors the review screens' own checks (module switch, client
+  // gate and manager setting, staff payroll operations), so Review never 403s.
+  const canReview = { w4: Boolean(permissions?.can_review_w4) && !viewOnly, w9: Boolean(permissions?.can_review_w9) && !viewOnly };
   const rows = useMemo(() => tracker?.rows ?? [], [tracker]);
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -312,9 +311,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                   <ul className="divide-y divide-neutral-200" aria-label="Workers and their forms">
                     {shown.map((row) => (
                       <TrackerRow key={`${row.form}:${row.employee_id}`} row={row} companyId={companyId}
-                        viewOnly={viewOnly || !permissions?.can_send} canSend={canSend}
+                        viewOnly={viewOnly} canSend={canSend}
                         canSearch={Boolean(permissions?.can_record_search) && !viewOnly}
-                        canReview={canReview}
+                        canReview={canReview[row.form]}
                         canPrintCodes={Boolean(permissions?.can_print_codes)}
                         selected={selected.has(row.employee_id)} onToggle={() => toggle(row)}
                         onSend={() => setDialog({ kind: 'send', row })} onSearch={() => setDialog({ kind: 'search', row })} />
@@ -423,11 +422,11 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, c
             {canSearch && !reviewing && SEARCHABLE[row.form].has(row.status) && (
               <Button size="sm" variant="outline" onClick={onSearch}>Searched, not found</Button>
             )}
-            {!DONE.has(row.status) && row.status !== 'ready_to_review' && !reviewing && (
+            {canSend && !DONE.has(row.status) && row.status !== 'ready_to_review' && !reviewing && (
               <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
                 to={employeePath(companyId, row.employee_id, 'documents')}>Upload paper</Link>
             )}
-            {row.no_email && row.form === 'w4' && (
+            {canSend && row.no_email && row.form === 'w4' && (
               <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
                 to={employeePath(companyId, row.employee_id)}>{canPrintCodes ? 'Sign in person or print a code' : 'Sign in person or add email'}</Link>
             )}
