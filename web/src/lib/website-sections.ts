@@ -1,3 +1,4 @@
+import { safeApplicationLink } from '@/website/site-data';
 import type { WebsiteSection } from '@/website/types';
 
 // Mirrors WebsitePageSchema::SECTION_FIELDS and ITEM_FIELDS on the API: every
@@ -135,8 +136,9 @@ function httpsUrlOk(value: string): boolean {
   }
 }
 
-export function linkProblem(value: string): string | null {
+export function linkProblem(value: string, field?: string): string | null {
   if (!value) return null;
+  if (field === 'apply_url') return safeApplicationLink(value, '') ? null : 'Use https://, a site path like /contact or mailto: followed by one email address.';
   if (LINK.test(value) && (value.startsWith('/') || httpsUrlOk(value))) return null;
   return 'Use a link that starts with https:// or a page path like /contact.';
 }
@@ -170,7 +172,10 @@ export function sectionProblems(sections: WebsiteSection[], pageLabel: string): 
         for (const field of spec.items!.fields) {
           const value = text(item, field.key).trim();
           if (field.required && !value) problems.push(`${where}, ${spec.items!.label.toLowerCase()} ${itemIndex + 1}: fill in ${field.label.toLowerCase()}.`);
-          if (field.kind === 'link' && linkProblem(value)) problems.push(`${where}, ${spec.items!.label.toLowerCase()} ${itemIndex + 1}: ${field.label.toLowerCase()} must start with https:// or /.`);
+          if (field.key === 'apply_url') {
+            const problem = linkProblem(text(item, field.key), field.key);
+            if (problem) problems.push(`${where}, job ${itemIndex + 1}: ${problem}`);
+          } else if (field.kind === 'link' && linkProblem(value)) problems.push(`${where}, ${spec.items!.label.toLowerCase()} ${itemIndex + 1}: ${field.label.toLowerCase()} must start with https:// or /.`);
         }
       });
     }

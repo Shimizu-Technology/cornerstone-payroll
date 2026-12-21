@@ -2,7 +2,7 @@
 
 class ExtendWebsitePages < ActiveRecord::Migration[8.1]
   CORE = %w[home about services resource contact].freeze
-  RESERVED = %w[api admin app clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview].freeze
+  RESERVED = %w[api admin app payroll tax clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview].freeze
   MAX_PAGES_PER_SITE = 12
 
   def up

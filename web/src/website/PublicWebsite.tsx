@@ -150,7 +150,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
         ? <KioskHeader siteName={siteName} logoUrl={branding.logo_url} colors={colors} />
         : <SiteHeader siteName={siteName} logoUrl={branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} navLabel={preview ? 'Website preview menu' : 'Main'} />}
       {preview ? <div className="flex-1">{content}</div> : <main id="site-main" tabIndex={-1} className="flex-1 outline-none">{content}</main>}
-      {!kiosk && <footer className="border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
+      {!kiosk && <footer className="@container border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
         <div className="mx-auto grid max-w-6xl gap-8 sm:grid-cols-2">
           <div className="min-w-0">
             <p className="text-lg font-semibold">{siteName}</p>
@@ -164,7 +164,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
           )}
         </div>
         {pages.some((item) => !CORE_PAGE_KEYS.includes(item.page_key)) && (
-          <nav aria-label="Footer" className="mx-auto mt-4 flex max-w-6xl flex-wrap gap-x-5">
+          <nav aria-label="Footer" className="mx-auto mt-4 grid max-w-6xl grid-cols-2 gap-x-4 gap-y-2 @[40rem]:flex @[40rem]:flex-wrap @[40rem]:gap-x-5">
             {pages.map((item) => <Link key={item.page_key} className="inline-flex min-h-11 items-center font-semibold underline" to={pagePath(basePath, item)}>{item.title}</Link>)}
           </nav>
         )}
@@ -219,19 +219,19 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive, na
   if (pages.length === 0) return <KioskHeader siteName={siteName} logoUrl={logoUrl} colors={colors} />;
 
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <header className="@container sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
       {/* The name keeps at least 12rem (or the full width); a menu that doesn't fit beside it moves to its own line. */}
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 sm:px-6">
         <Link to={homePath} className="flex min-h-11 min-w-[min(12rem,100%)] items-center gap-3 text-lg font-semibold" style={{ color: colors.ink }}>
           {safeLogo && <img src={safeLogo} alt="" className="h-9 w-9 shrink-0 rounded object-contain" />}
           <span className="truncate">{siteName}</span>
         </Link>
-        <nav aria-label={navLabel} className="hidden md:block">
-          <ul className="flex flex-wrap items-center gap-1">{navLinks}</ul>
+        <nav aria-label={navLabel} className="hidden min-w-0 max-w-full @[48rem]:block">
+          <ul data-scroll-row className="flex items-center gap-1 overflow-x-auto whitespace-nowrap">{navLinks}</ul>
         </nav>
         <button
           type="button"
-          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-300 md:hidden"
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-300 @[48rem]:hidden"
           aria-expanded={open}
           aria-controls={menuId}
           onClick={() => setOpen((value) => !value)}
@@ -240,7 +240,7 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive, na
           <span className="sr-only">{open ? 'Close menu' : 'Open menu'}</span>
         </button>
       </div>
-      <nav id={menuId} aria-label={navLabel} hidden={!open} className="border-t border-slate-200 px-4 py-2 md:hidden">
+      <nav id={menuId} aria-label={navLabel} hidden={!open} className="border-t border-slate-200 px-4 py-2 @[48rem]:hidden">
         <ul className="flex flex-col" onClick={() => setOpen(false)}>{navLinks}</ul>
       </nav>
     </header>

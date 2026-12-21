@@ -13,8 +13,17 @@ const release = (overrides: Partial<WebsiteRelease>): WebsiteRelease => ({
 describe('website admin helpers', () => {
   it('checks custom addresses and job application links', () => {
     expect(slugProblem('summer-classes', [], 'custom')).toBeUndefined();
-    for (const slug of ['admin', 'contact', 'a', 'A-Z', 'a--b', 'x'.repeat(61)]) expect(slugProblem(slug, [], 'custom')).toBeTruthy();
+    for (const slug of ['admin', 'payroll', 'tax', 'contact', 'a', 'A-Z', 'a--b', 'x'.repeat(61)]) expect(slugProblem(slug, [], 'custom')).toBeTruthy();
     expect(sectionProblems([{ type: 'jobs_list', items: [{ title: 'Trainer', summary: 'Teach', apply_url: 'javascript:bad' }] }], 'Jobs')).toHaveLength(1);
+  });
+
+  it('allows a single mailbox only on job applications', () => {
+    const valid = 'mailto:jobs+training@example.test';
+    expect(linkProblem(valid, 'apply_url')).toBeNull();
+    expect(linkProblem(valid)).toBeTruthy();
+    for (const bad of ['mailto:user@example.com?subject=x', 'mailto: jobs@example.test', 'mailto:jobs%0a@example.test',
+      'mailto:jobs@example.test\r\n', 'mailto:a,b@example.test', 'http://example.test', '//example.test', '/a/../b',
+      '/%2e%2e/x', 'javascript:x', 'data:x', 'vbscript:x']) expect(linkProblem(bad, 'apply_url')).toBeTruthy();
   });
 
   it('builds the platform address only from a valid label and the configured domain', () => {

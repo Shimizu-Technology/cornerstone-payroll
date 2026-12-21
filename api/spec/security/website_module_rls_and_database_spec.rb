@@ -116,7 +116,10 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
     enforce_as_runtime_role!
     page = TenantScope.with_website_company(org_a.id, company_a1.id) do
       custom = sites[:company_a1].pages.create!(page_key: "courses", title: "Courses", slug: "courses")
-      refused(/tenant_site_pages_page_key_check/) { custom.update_columns(slug: "admin") }
+      %w[admin payroll tax].each do |reserved|
+        refused(/tenant_site_pages_page_key_check/) { custom.update_columns(slug: reserved) }
+        refused(/tenant_site_pages_page_key_check/) { custom.update_columns(page_key: reserved) }
+      end
       refused(/tenant_site_pages_page_key_check/) { custom.update_columns(page_slot: 13) }
       refused(/idx_tenant_site_pages_slot/) { custom.update_columns(page_slot: 1) }
       custom

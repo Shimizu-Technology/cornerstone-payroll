@@ -99,6 +99,10 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
       headers = sign_in(org_admin_a)
       put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "harbor-finch" } }
       expect(response).to have_http_status(:created)
+      %i[show_in_nav visible].each do |field|
+        patch "#{base_path}/pages/home", headers: headers, as: :json, params: { page: { field => nil } }
+        expect(response).to have_http_status(:unprocessable_content), response.body
+      end
       7.times do |i|
         put "#{base_path}/pages/custom-#{i}", headers: headers, as: :json, params: {
           page: { title: "Course #{i}", slug: "course-#{i}", visible: false, position: i + 5 }

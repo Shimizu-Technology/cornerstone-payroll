@@ -346,6 +346,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.reload();
       const preview = page.getByTestId('website-preview-frame');
       await expect(preview.getByText('Workshop instructor')).toBeVisible();
+      await expect(preview.getByRole('button', { name: 'Open menu' })).toBeVisible();
       await expect(preview.getByText(/Social Security/)).toHaveCount(0);
       await expectNoSidewaysScroll(page);
       const evidence = process.env.WEBSITE_EVIDENCE;
@@ -369,6 +370,11 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
           const script = document.createElement('script');
           script.id = 'tenant-site-data';
           script.type = 'application/json';
+          if (location.search === '?limit=12') {
+            for (let i = 6; i < 12; i++) {
+              data.pages.push({ page_key: `class-${i}`, slug: `class-${i}`, title: `Workshop series ${i}`, visible: true, position: i, sections: [] });
+            }
+          }
           script.textContent = JSON.stringify(data);
           document.head.appendChild(script);
         });
@@ -382,6 +388,17 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       if (evidence && viewport.width <= 1280) await page.screenshot({ path: `${evidence}/public-${viewport.width}.png`, fullPage: true });
       await page.getByRole('button', { name: 'Send message' }).scrollIntoViewIfNeeded();
       await capture('contact', 'Send message');
+
+      for (const count of [6, 12]) {
+        if (count === 12) await page.goto('/website-preview/employer_business/workshops?limit=12');
+        const links = mobile
+          ? page.getByRole('navigation', { name: 'Footer' }).getByRole('link')
+          : page.getByRole('navigation', { name: 'Main' }).getByRole('link');
+        await expect(links).toHaveCount(count);
+        const rows = await links.evaluateAll((items) => new Set(items.map((item) => item.getBoundingClientRect().top)).size);
+        expect(rows).toBe(mobile ? count / 2 : 1);
+        await expectNoSidewaysScroll(page);
+      }
     });
 
     test('a firm admin sets up, publishes, rolls back, connects a domain, works leads and turns publishing off', async ({ page }) => {

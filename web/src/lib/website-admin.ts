@@ -33,7 +33,8 @@ export const TEMPLATE_LABELS: Record<WebsiteTemplateKey, string> = {
 };
 
 export const MAX_PAGES_PER_SITE = 12;
-const reserved = new Set('api admin app clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview resources'.split(' '));
+// Mirror WebsitePageSchema::RESERVED and the migration. The core Resources page also owns /resources.
+const reserved = new Set('api admin app payroll tax clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview resources'.split(' '));
 
 export function slugProblem(slug: string, pages: WebsiteEditorPage[], key: string): string | undefined {
   if (slug.length < 2 || slug.length > 60 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return 'Use 2–60 lowercase letters or numbers, separated by single hyphens.';

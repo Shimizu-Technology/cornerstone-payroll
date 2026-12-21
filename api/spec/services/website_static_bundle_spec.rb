@@ -70,6 +70,22 @@ RSpec.describe WebsiteStaticBundle do
     expect(html.scan(%r{<nav.*?</nav>}m).join).not_to include('href="/contact/"')
   end
 
+  it "omits empty footer lines when the template has no custom menu or contact facts" do
+    snapshot["site"]["branding"] = {}
+    footer = bundle.files.fetch("/index.html")[%r{<footer.*?</footer>}m]
+    expect(footer).not_to include("\n\n", 'aria-label="Footer"')
+  end
+
+  it "places custom navigation after contact facts and renders a checked job mailbox" do
+    pages << { "page_key" => "jobs", "slug" => "jobs", "title" => "Jobs", "sections" => [
+      { "type" => "jobs_list", "items" => [ { "title" => "Instructor", "summary" => "Teach classes",
+        "apply_label" => "  ", "apply_url" => "mailto:jobs@example.test" } ] }
+    ] }
+    html = bundle.files.fetch("/jobs/index.html")
+    expect(html).to include('href="mailto:jobs@example.test">Apply</a>')
+    expect(html).to match(/<footer.*footer-name.*class="facts".*aria-label="Footer"/m)
+  end
+
   it "rejects custom route collisions and raw markup even in a damaged snapshot" do
     custom = { "page_key" => "custom-1", "title" => "Jobs", "slug" => "admin", "sections" => [] }
     pages << custom

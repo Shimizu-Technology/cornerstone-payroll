@@ -15,6 +15,7 @@ class TenantSitePage < ApplicationRecord
   validate :valid_route
   validate :allocate_page_slot, on: :create
   validates :page_key, uniqueness: { scope: :tenant_site_id }
+  validates :show_in_nav, :visible, inclusion: { in: [ true, false ] }
   validates :title, presence: true, length: { maximum: 200 }
   validates :slug, presence: true, length: { maximum: 100 }, format: { with: SLUG_PATTERN },
     uniqueness: { scope: :tenant_site_id }

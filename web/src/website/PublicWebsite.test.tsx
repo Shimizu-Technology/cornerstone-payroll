@@ -84,9 +84,10 @@ describe('curated public Website templates', () => {
     data.pages.push({
       page_key: 'custom-1', title: 'Workshops', slug: 'workshops', position: 5, visible: true, show_in_nav: true,
       sections: [
-        { type: 'service_cards', items: [{ title: 'First aid', price: '$195', duration: '90 minutes' }] },
+        { type: 'service_cards', items: [{ title: 'First aid', price: '$195', duration: '90 minutes' }, { title: 'Practice', price: '  ', duration: ' 2 days ' }] },
         { type: 'jobs_list', items: [
           { title: 'Trainer', summary: 'Teach workshops', apply_url: '/contact' },
+          { title: 'Coach', summary: 'Coach students', location: ' Campus ', department: ' ', apply_url: 'mailto:jobs@example.test', apply_label: '   ' },
           { title: 'Assistant', summary: 'Support classes', apply_url: 'javascript:bad', apply_label: 'Invalid' },
         ] },
       ],
@@ -98,7 +99,9 @@ describe('curated public Website templates', () => {
     );
     expect(screen.getByText('$195 · 90 minutes')).toBeTruthy();
     expect(screen.getByText('Teach workshops')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Apply' }).getAttribute('href')).toBe('/x/contact');
+    expect(screen.getByText('2 days')).toBeTruthy();
+    expect(screen.getByText('Campus')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Apply' }).map((link) => link.getAttribute('href'))).toEqual(['/x/contact', 'mailto:jobs@example.test']);
     expect(screen.queryByRole('link', { name: 'Invalid' })).toBeNull();
     for (const name of ['Main', 'Footer']) {
       expect(within(screen.getByRole('navigation', { name })).getByRole('link', { name: 'Workshops' })).toBeTruthy();

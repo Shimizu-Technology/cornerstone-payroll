@@ -102,7 +102,9 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     setParam('page', key);
     setPreviewPath(`/${slug}`);
   };
+  const canMoveEarlier = index > 0 && state.pages[index - 1].page_key !== 'home';
   const move = (delta: number) => {
+    if (delta < 0 && !canMoveEarlier) return;
     const ordered = [...state.pages];
     ordered.splice(index, 1);
     ordered.splice(index + delta, 0, page);
@@ -149,7 +151,11 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     for (const item of state.pages) {
       if (PAGE_KEYS.includes(item.page_key)) continue;
       const problem = slugProblem(item.slug, state.pages, item.page_key);
-      if (problem) found.push(`${item.title}: ${problem}`);
+      if (problem) found.push(`${pageLabel(item)}: ${problem}`);
+      // Each page saves separately. Detect address swaps before writing any pages.
+      else if (saved.pages.some((other) => other.page_key !== item.page_key && other.slug === item.slug)) {
+        found.push(`${pageLabel(item)}: /${item.slug} is still saved on another page. Give that page a temporary address and save it first.`);
+      }
     }
     setProblems(found);
     if (found.length > 0) return;
@@ -293,7 +299,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
                 <Input label="Page name in the menu" value={page.title} maxLength={200} disabled={locked} onChange={(event) => updatePage({ title: event.target.value })} />
                 {custom ? <Input label="Page address" value={page.slug} maxLength={60} disabled={locked}
                   autoCapitalize="none" spellCheck={false}
-                  helperText={slugProblem(page.slug, state.pages, page.page_key) ?? `/${page.slug}/`}
+                  error={slugProblem(page.slug, state.pages, page.page_key)} helperText={`/${page.slug}/`}
                   onChange={(event) => { updatePage({ slug: event.target.value }); setPreviewPath(`/${event.target.value}`); }} />
                   : <Input label="Page address" value={page.slug === '/' ? '/' : `/${page.slug}`} disabled readOnly helperText="Set by the template." />}
                 <Input label="Search title for this page (optional)" value={page.seo_title} maxLength={200} disabled={locked} onChange={(event) => updatePage({ seo_title: event.target.value })} />
@@ -301,11 +307,11 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               </div>
               {custom && <>
                 <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
-                  <input type="checkbox" className="h-5 w-5" checked={page.show_in_nav !== false} disabled={locked} onChange={(event) => updatePage({ show_in_nav: event.target.checked })} />
+                  <input type="checkbox" className="h-5 w-5" checked={page.show_in_nav !== false} disabled={locked || !page.visible} onChange={(event) => updatePage({ show_in_nav: event.target.checked })} />
                   Show in navigation
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  <Button type="button" variant="outline" disabled={locked || index === 0} onClick={() => move(-1)}>Move earlier</Button>
+                  <Button type="button" variant="outline" disabled={locked || !canMoveEarlier} onClick={() => move(-1)}>Move earlier</Button>
                   <Button type="button" variant="outline" disabled={locked || index === state.pages.length - 1} onClick={() => move(1)}>Move later</Button>
                   <Button type="button" variant="ghost" disabled={locked} onClick={() => setConfirmDelete(true)}>Delete page</Button>
                 </div>

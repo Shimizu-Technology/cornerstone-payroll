@@ -307,6 +307,7 @@ describe('WebsiteAdmin pages, brand and preview', () => {
     await user.clear(address);
     await user.type(address, 'admin');
     expect(screen.getByText('This address is reserved.')).toBeTruthy();
+    expect(address.getAttribute('aria-invalid')).toBe('true');
     await user.clear(address);
     await user.type(address, 'courses');
     await user.click(screen.getByLabelText('Show in navigation'));
@@ -316,6 +317,28 @@ describe('WebsiteAdmin pages, brand and preview', () => {
     await user.click(screen.getByRole('button', { name: 'Confirm deletion' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete page' })).toBeNull());
     expect(mocks.website.deletePage).not.toHaveBeenCalled();
+  });
+
+  it('pins Home, disables hidden menu controls, and catches swapped addresses before any writes', async () => {
+    const user = userEvent.setup();
+    const custom = ['courses', 'workshops'].map((slug, index) => ({
+      ...pages()[1], id: 30 + index, page_key: `page-${index}`, title: slug, slug, position: 1 + index,
+    }));
+    mocks.website.overview.mockResolvedValue(overview({ pages: [pages()[0], ...custom] }));
+    renderAt('/settings/website?tab=content&page=page-0');
+    expect((await screen.findByRole('button', { name: 'Move earlier' })).hasAttribute('disabled')).toBe(true);
+    await user.click(screen.getByLabelText('Show this page on the site'));
+    expect(screen.getByLabelText('Show in navigation').hasAttribute('disabled')).toBe(true);
+    const address = screen.getByLabelText('Page address');
+    await user.clear(address);
+    await user.type(address, 'workshops');
+    await user.selectOptions(screen.getByLabelText('Page to edit'), 'page-1');
+    const next = screen.getByLabelText('Page address');
+    await user.clear(next);
+    await user.type(next, 'courses');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/courses: .*temporary address/)).toBeTruthy();
+    expect(mocks.website.savePage).not.toHaveBeenCalled();
   });
 
   it('counts hidden pages at the limit and frees a slot after confirmed deletion', async () => {

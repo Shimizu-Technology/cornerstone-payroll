@@ -9,7 +9,7 @@ class WebsiteStaticBundle
   # React templates from #988 (web/src/website). Each tenant value goes
   # through #h, and each link through #safe_link, #safe_email_href, or
   # #safe_phone_href, so authored content can never become markup, a script,
-  # or a link out of the site other than an https:// URL.
+  # or an unchecked destination.
   class PageRenderer
     TEMPLATE_DEFAULTS = {
       "accounting_tax_firm" => { primary: "#1d3a5f", accent: "#a16207" },
@@ -18,7 +18,6 @@ class WebsiteStaticBundle
     WHITE = "#ffffff"
     NEAR_BLACK = "#111827"
     RELATIVE_URL = %r{\A/(?!/)[A-Za-z0-9\-._~/?#=&%]*\z}
-    EMAIL_ADDRESS = %r{\A[^@\s<>?&#:/\\]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,63}\z}i
     SENSITIVE_REMINDER = "Please don't include Social Security numbers, EINs, or bank account numbers."
     ENTITY_TYPES = [
       [ "sole_proprietor", "Sole proprietor" ], [ "llc", "LLC" ], [ "s_corp", "S corporation" ], [ "c_corp", "C corporation" ],
@@ -230,14 +229,18 @@ class WebsiteStaticBundle
 
     def footer_html
       facts = contact_facts(@branding)
+      details = []
+      details << %(<ul class="facts">#{facts.join}</ul>) if facts.any?
+      if @pages.any? { |page| page["show_in_nav"] != false && WebsitePageSchema.custom_key?(page["page_key"]) }
+        details << %(<nav aria-label="Footer"><ul>#{navigation_links(nil).join}</ul></nav>)
+      end
       year = @year ? "&copy; #{h(@year)} " : ""
+      details << %(<p class="small">#{year}#{h(@site_name)}</p>)
       <<~HTML.chomp
         <footer class="site-footer">
         <div class="wrap">
-        #{%(<nav aria-label="Footer"><ul>#{navigation_links(nil).join}</ul></nav>) if @pages.any? { |page| page["show_in_nav"] != false && WebsitePageSchema.custom_key?(page["page_key"]) }}
         <p class="footer-name">#{h(@site_name)}</p>
-        #{facts.empty? ? '' : %(<ul class="facts">#{facts.join}</ul>)}
-        <p class="small">#{year}#{h(@site_name)}</p>
+        #{details.join("\n")}
         </div>
         </footer>
       HTML
@@ -329,7 +332,7 @@ class WebsiteStaticBundle
           card << %(<p class="small">#{h(label)}</p>)
         end
         cta = if job
-          link_html(item["apply_url"], text(item["apply_label"]).presence || "Apply", "text-link")
+          link_html(item["apply_url"], text(item["apply_label"]).presence || "Apply", "text-link", application: true)
         else
           link_html(item["cta_url"], item["cta_label"], "text-link")
         end
@@ -467,11 +470,13 @@ class WebsiteStaticBundle
     end
 
     # An anchor for a checked link with a label, or nil (render nothing).
-    def link_html(url, label, css_class)
+    def link_html(url, label, css_class, application: false)
       label = text(label)
       return nil if label.empty?
 
-      href, external = safe_link(url)
+      return nil if application && !WebsitePageSchema.valid_application_url?(url)
+
+      href, external = application && url.start_with?("mailto:") ? [ url, false ] : safe_link(url)
       return nil unless href
 
       rel = external ? %( target="_blank" rel="noopener noreferrer") : ""
@@ -523,7 +528,7 @@ class WebsiteStaticBundle
 
     def safe_email_href(email)
       value = text(email)
-      EMAIL_ADDRESS.match?(value) ? "mailto:#{value}" : nil
+      WebsitePageSchema::EMAIL_ADDRESS.match?(value) ? "mailto:#{value}" : nil
     end
 
     def safe_phone_href(phone)
