@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { Download, FileUp, Send } from 'lucide-react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -44,6 +45,7 @@ export function ContractorW9Section({
   onEmployeeChanged,
 }: ContractorW9SectionProps) {
   const scans = useScanDownload(audience, companyId);
+  const { notify } = useFeedback();
   const [overview, setOverview] = useState<ContractorW9Overview>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -148,7 +150,12 @@ export function ContractorW9Section({
       setNotes('');
       setLegible(false);
       if (fileRef.current) fileRef.current.value = '';
-      setUploadMessage('Signed paper Form W-9 uploaded and queued for Cornerstone review.');
+      const uploaded = audience === 'staff'
+        ? 'Signed paper W-9 uploaded. It is waiting in the W-9 review queue.'
+        : 'Signed paper W-9 uploaded and queued for Cornerstone review.';
+      setUploadMessage(uploaded);
+      // Also a toast: the reload below can move the page away from the inline note.
+      notify({ tone: 'success', message: uploaded });
       await load();
     } catch (err) {
       setUploadError(msg(err));

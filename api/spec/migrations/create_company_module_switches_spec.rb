@@ -60,6 +60,7 @@ require Rails.root.join("db/migrate/20261212195350_create_certified_payroll_wage
 require Rails.root.join("db/migrate/20261213035046_create_certified_payroll_time_entries")
 require Rails.root.join("db/migrate/20261214120000_create_payroll_item_certified_lines")
 require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
+require Rails.root.join("db/migrate/20261221030000_record_time_lock_actor_kinds")
 require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
 require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tables")
 require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
@@ -135,6 +136,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         # p4.04's native ID columns and work line guard sit on the work lines.
         work_line_native_ids = AddNativeIdsToPayrollCrosswalkTables.new
         work_line_native_ids.suppress_messages { work_line_native_ids.down }
+        # The recorded actor kinds and the period lock guard that keeps them sit on the period locks and cutoff events.
+        lock_actor_kinds = RecordTimeLockActorKinds.new
+        lock_actor_kinds.suppress_messages { lock_actor_kinds.down }
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         cutoff_tables = CreateTimekeepingCutoffTables.new
         cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
@@ -314,6 +318,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         cutoff_carry.suppress_messages { cutoff_carry.up }
         fence_tables.suppress_messages { fence_tables.up }
         rehearsal_tables.suppress_messages { rehearsal_tables.up }
+        lock_actor_kinds.suppress_messages { lock_actor_kinds.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }

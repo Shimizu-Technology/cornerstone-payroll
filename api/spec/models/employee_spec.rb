@@ -697,4 +697,27 @@ RSpec.describe Employee, type: :model do
       expect(totals[:social_security_taxable_total]).to eq(1_000.0)
     end
   end
+
+  describe "#refuse_duplicate_contractor_tin!" do
+    let(:company) { create(:company) }
+
+    it "raises naming the other contractor record, never the TIN" do
+      existing = create(:employee, :business_contractor, company: company, contractor_ein: "98-0000991")
+      payee = create(:employee, :business_contractor, company: company, contractor_ein: "98-0000992")
+      payee.update_columns(contractor_ein: Employee.find(existing.id).contractor_ein)
+
+      expect { Employee.find(payee.id).refuse_duplicate_contractor_tin! }.to raise_error(ActiveRecord::RecordInvalid) { |error|
+        message = error.record.errors[:contractor_ein].join
+        expect(message).to include("record ##{existing.id}")
+        expect(message).not_to include("0000991")
+      }
+    end
+
+    it "passes a contractor whose TIN is its own" do
+      create(:employee, :business_contractor, company: company, contractor_ein: "98-0000993")
+      payee = create(:employee, :business_contractor, company: company, contractor_ein: "98-0000994")
+
+      expect { Employee.find(payee.id).refuse_duplicate_contractor_tin! }.not_to raise_error
+    end
+  end
 end

@@ -148,6 +148,48 @@ RSpec.describe "Employee W-4 signing", type: :request do
         expect_signing_closed("module_switched_off", status: :not_found)
       end
 
+      it "lists an open W-4 request on the app context until it is answered" do
+        ceremony
+        get "/api/v1/employee/context", headers: headers
+        expect(response.parsed_body.dig("features", "w4_drafts")).to be(true)
+        expect(response.parsed_body).not_to have_key("w4_request")
+
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "optional_update", status: "sent", sent_at: 1.day.ago, sent_by: admin)
+        get "/api/v1/employee/context", headers: headers
+        expect(response.parsed_body.fetch("w4_request")).to eq(
+          "state" => "open", "wording" => "optional_update", "requested_on" => "2026-06-20"
+        )
+
+        create(:employee_change_request, company: company, employee: employee, requested_by: admin)
+          .update_columns(request_kind: "w4", status: EmployeeChangeRequest.statuses.fetch("rejected"),
+            reviewed_at: Time.current, reviewed_by_id: admin.id)
+        get "/api/v1/employee/context", headers: headers
+        expect(response.parsed_body).not_to have_key("w4_request")
+      end
+
+      # Same rule as the tracker's Open request count: open while the sign-up
+      # link lives (14 days), past the 7-day bulk-skip window.
+      it "keeps a 10-day-old W-4 request on the app context, and never fails on a queued or failed send" do
+        ceremony
+        send = OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 10.days.ago, sent_by: admin)
+        get "/api/v1/employee/context", headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.fetch("w4_request")).to include("state" => "open", "wording" => "please_complete")
+
+        send.update_columns(sent_at: 15.days.ago)
+        get "/api/v1/employee/context", headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).not_to have_key("w4_request")
+
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "queued", sent_at: nil, sent_by: admin)
+        get "/api/v1/employee/context", headers: headers
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).not_to have_key("w4_request")
+      end
+
       it "closes the entry point and signing APIs when the DRT answer is missing" do
         ceremony
         allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return(nil)

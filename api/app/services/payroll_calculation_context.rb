@@ -118,6 +118,15 @@ class PayrollCalculationContext
       PayrollReadinessPolicy.fingerprint_scoped?(employee: employee, pay_period: pay_period)
     end
 
+    # Columns kept out of the stored setup fingerprints (intake and paycheck
+    # input), so adding them changed no recorded fingerprint, and recording
+    # them later doesn't make a calculated payroll stale: they don't change
+    # pay. The worker's Copeland written-authorization date is paperwork
+    # evidence the certified payroll gate reads directly (CP-1.4b).
+    FINGERPRINT_EXCLUDED_COLUMNS = {
+      "EmployeeDeduction" => %w[written_authorization_on_file_on]
+    }.freeze
+
     # Canonical SHA-256 fingerprint of live period-resolved calculation inputs
     # for readiness_gate_enforced employees and client_managed companies.
     # Deliberately excludes employee_loans (which mutate on commit of other runs
@@ -240,7 +249,7 @@ class PayrollCalculationContext
         pay_rate hire_date intake_payroll_eligible_from contractor_type default_custom_earnings default_payroll_adjustments
       ]
       stable_rows = lambda do |association|
-        columns = %w[created_at updated_at]
+        columns = %w[created_at updated_at] + FINGERPRINT_EXCLUDED_COLUMNS.fetch(association.klass.name, [])
         columns << "company_id" if association.klass < CompanyFromParent
         association.reorder(:id).map { |row| row.attributes.except(*columns) }
       end
@@ -340,7 +349,7 @@ class PayrollCalculationContext
     end
 
     def stable_rows_for(records, klass:)
-      columns = %w[created_at updated_at]
+      columns = %w[created_at updated_at] + FINGERPRINT_EXCLUDED_COLUMNS.fetch(klass.name, [])
       columns << "company_id" if klass < CompanyFromParent
       records.map { |row| row.attributes.except(*columns) }
     end

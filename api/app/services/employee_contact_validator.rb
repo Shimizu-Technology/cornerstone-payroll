@@ -324,7 +324,8 @@ class EmployeeContactValidator
       shared_warning = result.warnings.find { |warning| warning[:code] == "shared_company_email" }
       if shared_warning
         result.errors[:email] ||= []
-        result.errors[:email] << "is used by another employee at this company and cannot be used for an email invite"
+        noun = shared_warning[:message].to_s.start_with?("Another worker") ? "worker" : "employee"
+        result.errors[:email] << "is used by another #{noun} at this company and cannot be used for an email invite"
       end
 
       result
@@ -425,7 +426,7 @@ class EmployeeContactValidator
             warnings << {
               code: "shared_company_email",
               field: "email",
-              message: "Another employee at this company already uses this email address. Family members may share one, but email invites require a unique address.",
+              message: "Another #{coworker_noun(normalized_email)} at this company already uses this email address. Family members may share one, but email invites require a unique address.",
               matching_employee_count: coworker_count
             }
           end
@@ -648,11 +649,26 @@ class EmployeeContactValidator
     login_user.organization_id == @company.organization_id || login_user.super_admin?
   end
 
+  # "employee" when this record and every record sharing the address are W-2
+  # employees; "worker" when any of them is a 1099 contractor, who isn't one.
+  def coworker_noun(normalized_email)
+    @coworker_nouns ||= {}
+    @coworker_nouns[normalized_email] ||= begin
+      contractor = @employee&.contractor? || same_company_coworker_scope(normalized_email).where(employment_type: "contractor").exists?
+      contractor ? "worker" : "employee"
+    end
+  end
+
   def same_company_coworker_email_count(normalized_email)
     return 0 if @company.blank?
 
+    same_company_coworker_scope(normalized_email).count
+  end
+
+  def same_company_coworker_scope(normalized_email)
+    return Employee.none if @company.blank?
+
     scope = Employee.where(company_id: @company.id).where(self.class.normalized_email_node.eq(normalized_email))
-    scope = scope.where.not(id: @exclude_employee_ids) if @exclude_employee_ids.any?
-    scope.count
+    @exclude_employee_ids.any? ? scope.where.not(id: @exclude_employee_ids) : scope
   end
 end

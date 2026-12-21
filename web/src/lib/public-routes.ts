@@ -5,10 +5,18 @@ const PUBLIC_PATHS = new Set(['/', '/login', '/invite', '/privacy', '/terms', '/
 export function isPublicPath(pathname: string): boolean {
   // React Router also matches "/privacy/", so ignore a trailing slash.
   const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
-  if (normalized === '/w9' || normalized.startsWith('/w9/')) return true;
   // Where a Payroll invitation lands, naming the invited login.
   if (/^\/login\/invite\/[1-9]\d*$/.test(normalized)) return true;
   return PUBLIC_PATHS.has(normalized);
+}
+
+/**
+ * The contractor's W-9 link page. It mounts outside the staff app so nothing a
+ * staff browser remembers (a signed-in account or an active company) can
+ * remount it and drop the one-time token it took from the link.
+ */
+export function isPublicW9Path(pathname: string): boolean {
+  return pathname.replace(/\/+$/, '') === '/w9';
 }
 
 /** Public Personal Tax Intake and Business Tax Inquiry at a site's root (#991). */

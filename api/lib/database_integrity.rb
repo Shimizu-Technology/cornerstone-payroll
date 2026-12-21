@@ -197,7 +197,7 @@ module DatabaseIntegrity
       TimekeepingStaffTimeHistoryGuards.schema_sql +
       TimekeepingTimeAuthorityGuards.schema_sql +
       TimekeepingScheduleBoardGuards.schema_sql +
-      TimekeepingPeriodLockGuards.schema_sql +
+      TimekeepingPeriodLockGuards.schema_sql(with_actor_kinds: true) +
       TimekeepingLockGrantGuards.schema_sql +
       TimekeepingLeaveRequestGuards.schema_sql +
       PayrollSourceSealGuards.schema_sql +

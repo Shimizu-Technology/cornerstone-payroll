@@ -63,7 +63,6 @@ module Api::V1::Admin::Website::MediaActions
 
     bytes = WebsiteMediaStorage.load(asset.manifest)
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Cache-Control"] = "private, max-age=300"
     send_data bytes, type: asset.content_type, disposition: "inline"
   rescue WebsiteStaticBundle::Invalid
     head :not_found

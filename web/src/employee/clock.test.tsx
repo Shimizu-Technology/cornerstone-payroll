@@ -791,7 +791,7 @@ describe('employee phone clock UI', () => {
         await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
         await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
         const reload = screen.getByRole('button', { name: 'Reload list' });
-        expect(reload.className).toContain('min-h-11');
+        expect(reload.className).toContain('emp-btn-sm');
         await user.click(reload);
 
         // While the read is in flight the clock is still there, with the worker's picks.
@@ -1397,20 +1397,21 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<EmployeeApp />);
-    const paidRestBtn = await screen.findByRole('button', { name: 'Rest break 20 min · Paid' });
-    expect(screen.getByRole('button', { name: 'Meal break Unpaid if 45+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    const paidRestBtn = await screen.findByRole('button', { name: 'Short break · paid' });
+    expect(screen.getByRole('button', { name: 'Lunch · unpaid' })).toBeTruthy();
+    expect(screen.getByTestId('clock-break-hint').textContent).toBe('Short break: 20 min. Lunch: 45+ min; shorter counts as paid.');
     expect(screen.queryByRole('button', { name: /On-duty meal/ })).toBeNull();
     await userEvent.click(paidRestBtn);
 
-    expect(await screen.findByText(/Paid rest started at Dec 5, 2026/)).toBeTruthy();
+    expect(await screen.findByText(/Short break started at Dec 5, 2026/)).toBeTruthy();
     expect(screen.getByTestId('clock-status-chip').textContent).toBe('On break');
 
     const endBreakBtn = await screen.findByRole('button', { name: 'End break' });
     await userEvent.click(endBreakBtn);
 
-    expect(await screen.findByText(/Paid rest ended \(15m\) · counted as paid work time/)).toBeTruthy();
+    expect(await screen.findByText(/Short break ended \(15m\) · counted as paid work time/)).toBeTruthy();
     expect(screen.getByTestId('clock-status-chip').textContent).toMatch(/^Clocked in at \d{1,2}:\d{2} [AP]M$/);
-    expect(screen.getAllByText(/Paid rest 15m/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Short break 15m/).length).toBeGreaterThanOrEqual(1);
   });
 
   it('says a long break is paid for now and lists its review as sent to the manager', async () => {
@@ -1469,7 +1470,7 @@ describe('employee phone clock UI', () => {
     render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'End break' }));
 
-    expect(await screen.findByText(/Paid rest ended \(40m\) · paid for now\. Your manager will check it\./)).toBeTruthy();
+    expect(await screen.findByText(/Short break ended \(40m\) · paid for now\. Your manager will check it\./)).toBeTruthy();
     expect(screen.getAllByText('Long break').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Sent to your manager to check').length).toBeGreaterThanOrEqual(1);
   });
@@ -1600,11 +1601,11 @@ describe('employee phone clock UI', () => {
       await act(async () => { resumeHistory(); });
       expect(submitted).toHaveLength(1);
     }
+    // With the after-lunch question off (the default) no answer is sent: the company's lunch policy applies (W-B1).
     expect(submitted[0]?.breaks).toEqual([{
       break_type: 'unpaid_meal',
       started_at: '2026-12-06T02:00:00+10:00',
       ended_at: '2026-12-06T02:30:00+10:00',
-      fully_relieved: false,
     }]);
 
     const shiftsList = await screen.findByRole('list', { name: 'Recent shifts' });
@@ -1808,6 +1809,8 @@ describe('employee phone clock UI', () => {
       'GET /employee/clock': () => Response.json({
         status: currentShift ? 'on_break' : 'clocked_out',
         can_clock: true,
+        // The relief checkboxes show only where the company asks (W-B1).
+        meal_relief_question: true,
         timezone: 'Pacific/Guam',
         server_now: '2026-12-06T12:20:00+10:00',
         local_date: '2026-12-06',
@@ -2256,6 +2259,7 @@ describe('employee phone clock UI', () => {
         status: 'clocked_out',
         can_clock: true,
         break_types: ['paid_rest', 'unpaid_meal'],
+        meal_relief_question: true,
         minimum_unpaid_meal_minutes: 30,
         timezone: 'Pacific/Guam',
         server_now: '2026-12-06T09:00:00+10:00',

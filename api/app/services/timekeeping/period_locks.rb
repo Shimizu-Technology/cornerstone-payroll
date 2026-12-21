@@ -81,15 +81,28 @@ module Timekeeping
         }
       end
 
-      def serialize(lock)
+      # A lock as this audience may see it. Staff get every name and reason;
+      # anyone else gets "Cornerstone" and no reason for the firm's own
+      # changes, and names and reasons only from their company's team. Which
+      # side made each change is the kind recorded with it
+      # (Timekeeping::ActorVisibility).
+      def serialize(lock, audience:)
+        unlocked = lock.unlocked_by_user_id.present? || lock.unlocked_at.present?
+        locked_detail = ActorVisibility.detail_visible?(audience, lock.locked_by_kind)
+        unlocked_detail = ActorVisibility.detail_visible?(audience, lock.unlocked_by_kind)
         serialize_brief(lock).merge(
           "status" => lock.status,
-          "lock_reason" => lock.lock_reason,
+          "lock_reason" => locked_detail ? lock.lock_reason : nil,
           "locked_at" => format_instant(lock.locked_at),
-          "locked_by" => actor_name(lock.locked_by_user),
-          "unlock_reason" => lock.unlock_reason,
+          "locked_by" => locked_detail ? actor_name(lock.locked_by_user) : ActorVisibility::CORNERSTONE_LABEL,
+          "locked_by_kind" => ActorVisibility.stored(lock.locked_by_kind),
+          "unlock_reason" => unlocked_detail ? lock.unlock_reason : nil,
           "unlocked_at" => format_instant(lock.unlocked_at),
-          "unlocked_by" => lock.unlocked_by_user && actor_name(lock.unlocked_by_user)
+          "unlocked_by" => if !unlocked then nil
+                           elsif unlocked_detail then lock.unlocked_by_user && actor_name(lock.unlocked_by_user)
+                           else ActorVisibility::CORNERSTONE_LABEL
+                           end,
+          "unlocked_by_kind" => unlocked ? ActorVisibility.stored(lock.unlocked_by_kind) : nil
         )
       end
 
@@ -120,7 +133,7 @@ module Timekeeping
         "can_lock" => allowed,
         "can_unlock" => allowed,
         "can_correct_locked_time" => allowed,
-        "locks" => locks.map { |lock| self.class.serialize(lock) }
+        "locks" => present(locks)
       }
     end
 
@@ -148,7 +161,7 @@ module Timekeeping
             raise ConflictError.new("action_key_conflict", "This action key was already used for a different lock.")
           end
 
-          next Result.new(status_code: 200, payload: { "lock" => self.class.serialize(existing) }, replayed: true)
+          next Result.new(status_code: 200, payload: { "lock" => present([ existing ]).first }, replayed: true)
         end
 
         overlapping = self.class.covering_lock(company_id: locked_company.id, from: from, to: to)
@@ -167,14 +180,14 @@ module Timekeeping
         now = Time.current.floor(6)
         lock = TimekeepingPeriodLock.create!(
           company: locked_company, starts_on: from, ends_on: to, status: "locked", lock_reason: normalized_reason,
-          locked_by_user: fresh_actor, locked_at: now, action_key: key, request_fingerprint: fingerprint
+          locked_by_user: fresh_actor, locked_by_kind: ActorVisibility.kind_for_write(audience: @audience, user: fresh_actor), locked_at: now, action_key: key, request_fingerprint: fingerprint
         )
         AuditLog.record!(
           user: fresh_actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
           action: "timekeeping_period_lock#lock", record_type: "TimekeepingPeriodLock", record_id: lock.id,
           metadata: { starts_on: from.iso8601, ends_on: to.iso8601, reason: normalized_reason, authority: basis.metadata }
         )
-        Result.new(status_code: 201, payload: { "lock" => self.class.serialize(lock) }, replayed: false)
+        Result.new(status_code: 201, payload: { "lock" => present([ lock ]).first }, replayed: false)
       end
     rescue ActiveRecord::RecordNotUnique, ActiveRecord::StatementInvalid => error
       raise unless error.is_a?(ActiveRecord::RecordNotUnique) || error.cause.is_a?(PG::ExclusionViolation)
@@ -197,21 +210,22 @@ module Timekeeping
         unless lock.locked?
           if lock.unlock_action_key.present? && ActiveSupport::SecurityUtils.secure_compare(lock.unlock_action_key, key) &&
               lock.unlocked_by_user_id == fresh_actor.id && lock.unlock_reason == normalized_reason
-            next Result.new(status_code: 200, payload: { "lock" => self.class.serialize(lock) }, replayed: true)
+            next Result.new(status_code: 200, payload: { "lock" => present([ lock ]).first }, replayed: true)
           end
 
           raise ConflictError.new("period_already_unlocked", "This period was already unlocked. Refresh to see who unlocked it.",
-            details: { "lock" => self.class.serialize(lock) })
+            details: { "lock" => present([ lock ]).first })
         end
 
         lock.update!(status: "unlocked", unlock_reason: normalized_reason, unlocked_by_user: fresh_actor,
+          unlocked_by_kind: ActorVisibility.kind_for_write(audience: @audience, user: fresh_actor),
           unlocked_at: Time.current.floor(6), unlock_action_key: key)
         AuditLog.record!(
           user: fresh_actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
           action: "timekeeping_period_lock#unlock", record_type: "TimekeepingPeriodLock", record_id: lock.id,
           metadata: { starts_on: lock.starts_on.iso8601, ends_on: lock.ends_on.iso8601, reason: normalized_reason, authority: basis.metadata }
         )
-        Result.new(status_code: 200, payload: { "lock" => self.class.serialize(lock) }, replayed: false)
+        Result.new(status_code: 200, payload: { "lock" => present([ lock ]).first }, replayed: false)
       end
     rescue ActiveRecord::RecordNotUnique
       raise ConflictError.new("action_key_conflict", "This action key was already used. Refresh and try again.")
@@ -275,6 +289,11 @@ module Timekeeping
       Date.iso8601(text)
     rescue ArgumentError, Date::Error
       raise ValidationError.new("invalid_period", "Enter the #{label} date as YYYY-MM-DD.")
+    end
+
+    # Locks as this service's audience may see them.
+    def present(locks)
+      locks.map { |lock| self.class.serialize(lock, audience: @audience) }
     end
   end
 end

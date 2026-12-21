@@ -8,6 +8,7 @@ import { DeliveryNotice } from './deliveryNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { formatMoney, longDate, pdfDownloadLabel } from './format';
 import { Card, Chip, EmpButton, EmpButtonLink, FormMessage, LoadProblem, Page, SkeletonRows } from './ui';
+import { keepFormNames } from './formNames';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
 import type { W4Entries, W4History, W4PaperCopy, W4SignatureHistory } from './w4-contracts';
 
@@ -135,7 +136,7 @@ function W4HistoryCards(): ReactElement {
         </EmpButtonLink>}
         {signingOpen && summary.has_draft && (discard === 'confirm' || discard === 'working' || discard === 'failed'
           ? <div className="space-y-2">
-            <p>Discard your saved W-4 draft?</p>
+            <p>Discard your saved <span className="emp-nowrap">W-4</span> draft?</p>
             {discard === 'failed' && <FormMessage tone="bad">Couldn’t discard your draft. Try again.</FormMessage>}
             <div className="flex flex-wrap gap-2">
               <EmpButton variant="secondary" disabled={discard === 'working'} onClick={() => void discardDraft()}>
@@ -146,21 +147,21 @@ function W4HistoryCards(): ReactElement {
           </div>
           : <EmpButton variant="quiet" onClick={() => setDiscard('confirm')}>Discard draft</EmpButton>)}
         {discard === 'done' && <FormMessage tone="good">Draft discarded.</FormMessage>}
-        {!readOnly && <p className="text-neutral-700">You can give your employer a paper Form W-4.</p>}
+        {!readOnly && <p className="text-neutral-700">You can give your employer a paper Form <span className="emp-nowrap">W-4</span>.</p>}
       </div>
     </Card>
     <Card title="W-4 history">
-      {copies.length === 0 ? <p>You don’t have any W-4 copies here yet.</p> : <ul className="divide-y divide-neutral-200">
+      {copies.length === 0 ? <p>You don’t have any <span className="emp-nowrap">W-4</span> copies here yet.</p> : <ul className="divide-y divide-neutral-200">
         {copies.map((copy) => <li key={copy.key} className="space-y-2 py-3 first:pt-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-bold">{copy.year ? `${copy.year} W-4` : 'W-4'} · {copy.paper ? 'Paper scan' : 'Electronically signed'}</h3>
+            <h3 className="font-bold">{keepFormNames(copy.year ? `${copy.year} W-4` : 'W-4')} · {copy.paper ? 'Paper scan' : 'Electronically signed'}</h3>
             {copy.paper?.replaced_by_upload_id && <Chip tone="neutral">Replaced scan</Chip>}
             {copy.review && <Chip tone={copy.review.status === 'invalid' ? 'bad' : 'neutral'}>{reviewLabels[copy.review.status]}</Chip>}
           </div>
           <p className="text-neutral-700">Received {longDate(copy.received_on)}</p>
           {copy.review?.status === 'invalid' && <p>
-            We couldn’t use the W-4 you signed on {longDate(copy.received_on)}: {copy.review.rejection_reason}. Your withholding hasn’t changed.
-            {!readOnly && ' Please sign a new one or give your manager a paper W-4.'}
+            We couldn’t use the <span className="emp-nowrap">W-4</span> you signed on {longDate(copy.received_on)}: {copy.review.rejection_reason}. Your withholding hasn’t changed.
+            {!readOnly && keepFormNames(' Please sign a new one or give your manager a paper W-4.')}
           </p>}
           <W4Download id={copy.id} receivedOn={copy.received_on} year={copy.year} paper={copy.paper} />
         </li>)}

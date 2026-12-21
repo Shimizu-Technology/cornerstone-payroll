@@ -2218,3 +2218,8 @@ select.emp-input {
 .emp-stop-check[data-check-kind="long"] {
   background: #fffbeb;
 }
+
+/* A form name ("W-4") never breaks at its hyphen (formNames.tsx). */
+.emp-nowrap {
+  white-space: nowrap;
+}

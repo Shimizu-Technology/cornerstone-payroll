@@ -1,7 +1,7 @@
 /** @vitest-environment node */
 import { describe, expect, it } from 'vitest';
 import {
-  parseClockException, parseContext, parseHelpContacts, parseProfile, parseStatementDetail, parseStatementPage, parseStatementSummary, parseTaxForms, signUpUrlFrom,
+  parseClockBreakOptions, parseClockException, parseLunchReport, parseReportableLunches, parseContext, parseHelpContacts, parseProfile, parseStatementDetail, parseStatementPage, parseStatementSummary, parseTaxForms, signUpUrlFrom,
 } from './contracts';
 import { addressLines, comparisonLine, formatHours, formatMoney, paymentStatus } from './format';
 import { birthDate, normalizeCode } from './signupState';
@@ -303,5 +303,30 @@ describe('parseContext terms', () => {
   it('drops terms with an unsafe address, so nothing is asked from a bad payload', () => {
     expect(parseContext({ terms: { version: 'v1', title: 'Terms', terms_url: 'javascript:alert(1)', privacy_url: '/privacy', accepted: false } }).terms)
       .toBeUndefined();
+  });
+});
+
+describe('break options and lunch reports (W-B2)', () => {
+  it('falls back to the built-in Short break and Lunch when no break_options came', () => {
+    const options = parseClockBreakOptions(undefined, ['unpaid_meal', 'paid_rest'], { restBreakMinutes: 10, minimumUnpaidMealMinutes: 30 });
+    expect(options.map((o) => [o.name, o.kind, o.companyBreakTypeId])).toEqual([['Short break', 'paid_rest', null], ['Lunch', 'unpaid_meal', null]]);
+  });
+
+  it('keeps the server order and ids of company break types, dropping unknown kinds', () => {
+    const options = parseClockBreakOptions([
+      { id: '7', company_break_type_id: '7', built_in_key: null, name: 'Smoke break', kind: 'paid_rest', paid: true, expected_minutes: 10, minimum_unpaid_minutes: null },
+      { id: 'x', company_break_type_id: 'x', name: 'Odd', kind: 'nap' },
+      { id: 'built_in:unpaid_meal', company_break_type_id: null, built_in_key: 'unpaid_meal', name: 'Lunch', kind: 'unpaid_meal', paid: false, minimum_unpaid_minutes: 30 },
+    ], ['paid_rest']);
+    expect(options.map((o) => [o.id, o.companyBreakTypeId, o.name])).toEqual([['7', '7', 'Smoke break'], ['built_in:unpaid_meal', null, 'Lunch']]);
+  });
+
+  it('parses reportable lunches and a saved report', () => {
+    expect(parseReportableLunches([
+      { break_id: 91, shift_id: 802, label: 'Lunch', started_at: '2026-12-05T12:00:00+10:00', ended_at: '2026-12-05T12:30:00+10:00', duration_seconds: 1800 },
+      { break_id: null },
+    ])).toHaveLength(1);
+    expect(parseLunchReport({ lunch_report: { id: 5, shift_id: 802, break_id: 91, recorded_at: '2026-12-06T10:14:00+10:00', capture_channel: 'phone', status: 'waiting_for_manager' } }))
+      .toEqual({ id: '5', shiftId: '802', breakId: '91', recordedAt: '2026-12-06T10:14:00+10:00' });
   });
 });

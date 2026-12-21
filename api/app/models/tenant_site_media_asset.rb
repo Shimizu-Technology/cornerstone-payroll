@@ -46,7 +46,10 @@ class TenantSiteMediaAsset < ApplicationRecord
     site.pages.pluck(:slug, :sections).each { |slug, sections| sources["Page /#{slug.delete_prefix('/')}"] = sections }
     refs = Hash.new { |hash, id| hash[id] = [] }
     sources.each { |name, data| references_in(data).each { |id, _| refs[id] << name } }
-    site.releases.where("snapshot -> 'media' <> '[]'::jsonb").pluck(:version_number, Arel.sql("snapshot -> 'media'")).each do |version, entries|
+    releases = site.releases.where(status: "building").or(
+      site.releases.where(status: WebsiteReleaseService::ROLLBACK_SOURCES).where.not(published_at: nil)
+    )
+    releases.where("snapshot -> 'media' <> '[]'::jsonb").pluck(:version_number, Arel.sql("snapshot -> 'media'")).each do |version, entries|
       entries.each { |entry| refs[entry["id"]] << "Release #{version}" }
     end
     refs

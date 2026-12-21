@@ -299,6 +299,8 @@ function sessionFor(state: MockState) {
       assignment_version: 3,
       allowed_work_categories: CATEGORIES,
       break_types: ['paid_rest', 'unpaid_meal'],
+      // These journeys were written with the after-lunch question on (W-B1 makes it opt-in).
+      meal_relief_question: true,
       hours_summary: {
         today_date: '2026-12-07',
         week_start_date: '2026-12-06',

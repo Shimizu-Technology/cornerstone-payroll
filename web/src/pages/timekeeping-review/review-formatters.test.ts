@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TimekeepingShiftReviewItem } from '@/services/timekeeping-reviews';
 import {
+  breakName,
   formatBreakLabel,
   formatBreakMinutesInput,
   formatShiftBreakSummary,
@@ -8,7 +9,10 @@ import {
   isBreakInputChanged,
   isBulkApproveEligible,
   isBulkReviewEligible,
+  policyAttentionReasons,
+  shiftExceptionBadgeLabels,
   stillClockedInNames,
+  waitingLunchReportCount,
   wholeBreakMinutes,
   workerAvatarTone,
   workerInitials,
@@ -18,14 +22,14 @@ describe('recorded meal minimum', () => {
   const lunch = { break_type: 'unpaid_meal', paid: true, duration_seconds: 2699, qualifying_unpaid_meal: false, minimum_unpaid_meal_seconds: 2700 };
 
   it('uses the original minimum and never rounds a short meal up to it in the summary', () => {
-    expect(formatBreakLabel(lunch)).toBe('Meal break · Paid (under 45 min)');
+    expect(formatBreakLabel(lunch)).toBe('Lunch · Paid (under 45 min)');
     const shift = {
       effective: { corrected: false },
       breaks: [{ ...lunch, status: 'completed', ended_at: '2026-12-13T08:44:59Z' }],
     } as TimekeepingShiftReviewItem;
-    expect(formatShiftBreakSummary(shift)).toBe('Meal break · Paid (under 45 min, 44m)');
-    expect(formatBreakLabel({ ...lunch, duration_seconds: 2700 })).toBe('Meal break · Paid');
-    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: undefined, duration_seconds: 1799 })).toBe('Meal break · Paid (under 30 min)');
+    expect(formatShiftBreakSummary(shift)).toBe('Lunch · Paid (under 45 min, 44m)');
+    expect(formatBreakLabel({ ...lunch, duration_seconds: 2700 })).toBe('Lunch · Paid');
+    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: undefined, duration_seconds: 1799 })).toBe('Lunch · Paid (under 30 min)');
   });
 });
 
@@ -70,18 +74,18 @@ describe('break minutes match the phone and the time clock', () => {
 
   it('shows 31 min 40 sec as 31m, recorded or corrected', () => {
     expect(wholeBreakMinutes(1900)).toBe('31');
-    expect(formatShiftBreakSummary(lunch(1900))).toBe('Meal break · Unpaid · Qualifying unpaid meal (31m)');
+    expect(formatShiftBreakSummary(lunch(1900))).toBe('Lunch · Unpaid · Qualifying unpaid meal (31m)');
     expect(formatShiftBreakSummary(corrected(1900, 0))).toBe('31m unpaid meal');
     expect(formatShiftBreakSummary(corrected(1900, 1199))).toBe('31m unpaid meal · 19m paid breaks');
   });
 
   it('shows a break under a minute as < 1m instead of 0m or nothing', () => {
-    expect(formatShiftBreakSummary(lunch(40))).toBe('Meal break · Unpaid · Qualifying unpaid meal (< 1m)');
+    expect(formatShiftBreakSummary(lunch(40))).toBe('Lunch · Unpaid · Qualifying unpaid meal (< 1m)');
     expect(formatShiftBreakSummary(corrected(40, 0))).toBe('< 1m unpaid meal');
     expect(formatShiftBreakSummary(corrected(0, 40))).toBe('< 1m paid breaks');
     const short = lunch(40);
     short.breaks[0].paid = true;
-    expect(formatShiftBreakSummary(short)).toBe('Meal break · Paid (under 30 min, < 1m)');
+    expect(formatShiftBreakSummary(short)).toBe('Lunch · Paid (under 30 min, < 1m)');
     expect(wholeBreakMinutes(59.9)).toBe('< 1');
     expect(wholeBreakMinutes(60)).toBe('1');
     expect(wholeBreakMinutes(0)).toBe('0');
@@ -156,5 +160,90 @@ describe('still clocked in names (row 19)', () => {
     expect(stillClockedInNames(['Ana Cruz', 'Ben Santos', 'Cal Reyes', 'Dee Lim'], 4)).toBe('Ana Cruz, Ben Santos, Cal Reyes and 1 other');
     // The server's open count can include people on other pages.
     expect(stillClockedInNames(['Ana Cruz'], 3)).toBe('Ana Cruz and 2 others');
+  });
+});
+
+describe('policyAttentionReasons', () => {
+  const shift = (policy: Record<string, unknown>) => ({ policy_summary: policy }) as Pick<TimekeepingShiftReviewItem, 'policy_summary'>;
+
+  it("says a minor's break is needed after 4 continuous hours, even with a meal waiver", () => {
+    expect(policyAttentionReasons(shift({ minor_break_missing: true, meal_waiver_effective: true }))).toEqual([
+      { key: 'minor_break', label: 'Minor break needed', detail: 'Minor break needed (over 4 continuous hours without a 30-min break)' },
+    ]);
+  });
+
+  it('flags a missed meal for nonexempt staff and stays quiet for confirmed exempt staff', () => {
+    expect(policyAttentionReasons(shift({ meal_required: true })).map((r) => r.label)).toEqual(['Missed meal break']);
+    expect(policyAttentionReasons(shift({ meal_required: false, meal_rule_exempt: true }))).toEqual([]);
+    // meal_required alone decides: a shift that is only partly exempt (into an 18th birthday) still shows it.
+    expect(policyAttentionReasons(shift({ meal_required: true, meal_rule_exempt: true })).map((r) => r.label))
+      .toEqual(['Missed meal break']);
+    expect(policyAttentionReasons(shift({ meal_required: true, qualifying_unpaid_meal_taken: true }))).toEqual([]);
+    expect(policyAttentionReasons(shift({ meal_required: true, meal_waiver_effective: true }))).toEqual([]);
+    expect(policyAttentionReasons(shift({}))).toEqual([]);
+  });
+
+  it('lists both when a minor also passes 5 hours without a meal', () => {
+    expect(policyAttentionReasons(shift({ minor_break_missing: true, meal_required: true })).map((r) => r.key))
+      .toEqual(['minor_break', 'missed_meal']);
+  });
+});
+
+describe('break names match the worker\'s Phone and Kiosk (WG-Fix-2)', () => {
+  it('says Lunch and Short break, never Meal break or Rest break', () => {
+    expect(breakName({ break_type: 'unpaid_meal' })).toBe('Lunch');
+    expect(breakName({ break_type: 'paid_rest' })).toBe('Short break');
+    expect(breakName({ break_type: 'on_duty_meal' })).toBe('On-duty meal');
+    const rest = { break_type: 'paid_rest', paid: true, duration_seconds: 600, qualifying_unpaid_meal: false };
+    expect(formatBreakLabel(rest)).toBe('Short break · Paid');
+    expect(formatBreakLabel({ ...rest, break_type: 'unpaid_meal', paid: false, qualifying_unpaid_meal: true })).toBe('Lunch · Unpaid · Qualifying unpaid meal');
+  });
+
+  it("uses the company's own name for the break when it has one", () => {
+    expect(breakName({ break_type: 'unpaid_meal', break_type_label: 'Dinner' })).toBe('Dinner');
+    expect(breakName({ break_type: 'paid_rest', break_type_label: '  ' })).toBe('Short break');
+    expect(formatBreakLabel({ break_type: 'unpaid_meal', break_type_label: 'Dinner', paid: false, duration_seconds: 2700, qualifying_unpaid_meal: true }))
+      .toBe('Dinner · Unpaid · Qualifying unpaid meal');
+  });
+});
+
+describe('"Worked during lunch" badge (WG-Fix-2)', () => {
+  const report = (id: string) => ({ id, exception_type: 'meal_interruption_report' as const });
+  const source = (breakId: string, reportId: string, markedPaid: boolean) => ({
+    break_id: breakId,
+    label: 'Lunch',
+    started_at: '2026-12-05T12:00:00+10:00',
+    ended_at: '2026-12-05T12:30:00+10:00',
+    duration_seconds: 1800,
+    marked_paid: markedPaid,
+    worker_report: { id: reportId, recorded_at: '2026-12-05T17:00:00+10:00', capture_channel: 'phone', status: markedPaid ? 'resolved_paid' as const : 'waiting' as const },
+  });
+  const shiftWith = (paid: [boolean, boolean], extra: { id: string; exception_type: string }[] = []) => ({
+    exceptions: [report('e1'), report('e2'), ...extra],
+    lunch_paid_sources: [source('b1', 'e1', paid[0]), source('b2', 'e2', paid[1])],
+    breaks: [],
+    effective: {},
+  }) as unknown as TimekeepingShiftReviewItem;
+
+  it('shows one badge with the count for two waiting reports, never two pills', () => {
+    const shift = shiftWith([false, false], [{ id: 'e3', exception_type: 'long_break_review' }, { id: 'e4', exception_type: 'long_break_review' }]);
+    expect(waitingLunchReportCount(shift)).toBe(2);
+    expect(shiftExceptionBadgeLabels(shift)).toEqual(['Worked during lunch (2)', 'Long break']);
+  });
+
+  it('counts down as lunches are marked paid and clears once all are paid', () => {
+    expect(shiftExceptionBadgeLabels(shiftWith([true, false]))).toEqual(['Worked during lunch']);
+    expect(waitingLunchReportCount(shiftWith([true, true]))).toBe(0);
+    expect(shiftExceptionBadgeLabels(shiftWith([true, true]))).toEqual([]);
+  });
+
+  it('clears an older payload once every finished unpaid lunch is marked worked', () => {
+    const legacy = (worked: string[]) => ({
+      exceptions: [report('e1'), report('e2')],
+      breaks: [{ id: 'b1', break_type: 'unpaid_meal', status: 'completed', paid: false }],
+      effective: { worked_meal_break_ids: worked },
+    }) as unknown as TimekeepingShiftReviewItem;
+    expect(shiftExceptionBadgeLabels(legacy([]))).toEqual(['Worked during lunch (2)']);
+    expect(shiftExceptionBadgeLabels(legacy(['b1']))).toEqual([]);
   });
 });

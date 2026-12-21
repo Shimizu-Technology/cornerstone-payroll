@@ -43,13 +43,6 @@ export default defineConfig([
       'src/pages/timekeeping-kiosks/**/*.{ts,tsx}',
       'src/components/timekeeping/**/*.{ts,tsx}',
     ],
-    ignores: [
-      // TODO(W-B): the clock screen and kiosk belong to the breaks workstream (W-B), which moves
-      // them onto the shared sizes; drop these two lines when that lands.
-      'src/employee/clock.tsx',
-      'src/employee/kiosk.tsx',
-      'src/employee/kiosk/**',
-    ],
     plugins: {
       'cornerstone-ui': { rules: { 'no-adhoc-button-classes': noAdhocButtonClasses } },
     },

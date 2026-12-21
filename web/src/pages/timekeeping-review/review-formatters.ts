@@ -8,6 +8,7 @@ import type {
   TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
 import { sameLocalSecond } from '@/lib/long-break-correction';
+import { breakDisplayName, BUILT_IN_BREAK_NAMES } from '@/lib/timekeeping-break-names';
 
 export const QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60;
 
@@ -40,6 +41,7 @@ export const REVIEW_EXCEPTION_LABELS: Record<string, string> = {
   late_delivery_review: 'Late delivery',
   meal_waiver: 'Meal waiver',
   split_shift_emergency: 'Split-shift emergency',
+  meal_interruption_report: 'Worked during lunch',
 };
 
 export const AUTHORITY_KIND_LABELS: Record<string, string> = {
@@ -53,13 +55,13 @@ export const ENTRY_SOURCE_LABEL: Record<string, string> = {
   manual_recovery: 'Manager entry',
 };
 
-export const BREAK_TYPE_WORDS: Record<string, string> = {
-  unpaid_meal: 'Meal break',
-  meal: 'Meal break',
-  on_duty_meal: 'On-duty meal',
-  paid_rest: 'Rest break',
-  rest: 'Rest break',
-};
+/** The built-in break names the worker's Phone and Kiosk use (WG-Fix-2), so reviewers read the same words. */
+export const BREAK_TYPE_WORDS = BUILT_IN_BREAK_NAMES;
+
+/** A break's name: the company's configured name when it has one, else the built-in word. */
+export function breakName(shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'break_type_label'>): string {
+  return breakDisplayName(shiftBreak.break_type, shiftBreak.break_type_label, humanizeStatus(shiftBreak.break_type));
+}
 
 export function reviewStatusLabel(status: string): string {
   return REVIEW_STATUS_LABEL[status as ShiftReviewStatus] ?? humanizeStatus(status);
@@ -81,6 +83,58 @@ export function shiftStatusBadge(shift: TimekeepingShiftReviewItem): 'info' | 's
 
 export function exceptionTypeLabel(type: TimekeepingShiftExceptionItem['exception_type']): string {
   return REVIEW_EXCEPTION_LABELS[type] ?? humanizeStatus(type);
+}
+
+/**
+ * How many of the shift's "I worked during lunch" reports still wait for a reviewer. A report whose
+ * lunch was marked paid is done. With W-B1's `lunch_paid_sources` each report is tied to its lunch,
+ * and one that no longer matches an unpaid lunch has nothing left to pay. An older payload can't tie
+ * a report to a lunch, so its reports wait until every finished unpaid lunch is marked paid.
+ */
+export function waitingLunchReportCount(
+  shift: Pick<TimekeepingShiftReviewItem, 'exceptions' | 'lunch_paid_sources' | 'breaks' | 'effective'>,
+): number {
+  const reports = shift.exceptions.filter((exc) => exc.exception_type === 'meal_interruption_report');
+  if (reports.length === 0) return 0;
+  if (shift.lunch_paid_sources) {
+    const waitingIds = new Set(
+      shift.lunch_paid_sources
+        .filter((source) => !source.marked_paid && source.worker_report?.status === 'waiting')
+        .map((source) => source.worker_report?.id),
+    );
+    return reports.filter((exc) => waitingIds.has(exc.id)).length;
+  }
+  const worked = new Set(shift.effective.worked_meal_break_ids ?? []);
+  const unpaidLunchLeft = shift.breaks.some(
+    (brk) => brk.break_type === 'unpaid_meal' && brk.status === 'completed' && !brk.paid && !worked.has(brk.id),
+  );
+  return unpaidLunchLeft ? reports.length : 0;
+}
+
+/**
+ * The exception badges for a shift: one per kind, never two identical pills. "Worked during lunch"
+ * counts only the reports still waiting ("Worked during lunch (2)" for more than one) and goes away
+ * once every reported lunch is marked paid.
+ */
+export function shiftExceptionBadgeLabels(
+  shift: Pick<TimekeepingShiftReviewItem, 'exceptions' | 'lunch_paid_sources' | 'breaks' | 'effective'>,
+): string[] {
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const exc of shift.exceptions) {
+    if (seen.has(exc.exception_type)) continue;
+    seen.add(exc.exception_type);
+    if (exc.exception_type === 'meal_interruption_report') {
+      const waiting = waitingLunchReportCount(shift);
+      if (waiting === 0) continue;
+      const label = exceptionTypeLabel(exc.exception_type);
+      labels.push(waiting > 1 ? `${label} (${waiting})` : label);
+      continue;
+    }
+    const label = exceptionTypeLabel(exc.exception_type);
+    if (!labels.includes(label)) labels.push(label);
+  }
+  return labels;
 }
 
 export function authorityKindLabel(kind: string): string {
@@ -221,6 +275,38 @@ export function isBulkApproveEligible(shift: TimekeepingShiftReviewItem): boolea
   return isBulkReviewEligible(shift) && shift.current_review_status === 'pending';
 }
 
+export type PolicyAttentionReason = { key: 'minor_break' | 'missed_meal'; label: string; detail: string };
+
+/**
+ * Why a shift's break rules need a look, in plain words. A minor (under 18) may not work more than
+ * 4 hours in a row without a 30-minute break (19 GCA § 11106(d)), and no waiver clears it. The adult
+ * 5-hour meal flag follows the server's meal_required (already false for confirmed exempt staff) and
+ * stays quiet after a qualifying meal or an effective waiver.
+ */
+export function policyAttentionReasons(shift: Pick<TimekeepingShiftReviewItem, 'policy_summary'>): PolicyAttentionReason[] {
+  const policy = shift.policy_summary ?? {};
+  const reasons: PolicyAttentionReason[] = [];
+  if (policy.minor_break_missing === true) {
+    reasons.push({
+      key: 'minor_break',
+      label: 'Minor break needed',
+      detail: 'Minor break needed (over 4 continuous hours without a 30-min break)',
+    });
+  }
+  // The server already clears meal_required for confirmed exempt staff, so it alone decides.
+  const missedMeal = policy.meal_required === true
+    && policy.qualifying_unpaid_meal_taken !== true
+    && policy.meal_waiver_effective !== true;
+  if (missedMeal) {
+    reasons.push({
+      key: 'missed_meal',
+      label: 'Missed meal break',
+      detail: 'Missed meal break (over 5 hours without a 30-min meal)',
+    });
+  }
+  return reasons;
+}
+
 export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
   const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return (
@@ -241,29 +327,24 @@ export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean 
  * never read as "Unpaid Meal · Paid", while preserving qualifying unpaid meal detail).
  */
 export function formatBreakLabel(
-  shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal' | 'minimum_unpaid_meal_seconds'>,
+  shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal' | 'minimum_unpaid_meal_seconds' | 'break_type_label'>,
 ): string {
   const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
   const type = shiftBreak.break_type;
+  const name = breakName(shiftBreak);
   const isMeal = type === 'unpaid_meal' || type === 'meal';
   if (isMeal) {
     if (shiftBreak.paid) {
       if (shiftBreak.duration_seconds !== null && shiftBreak.duration_seconds < minimum) {
-        return `Meal break · Paid (under ${minimum / 60} min)`;
+        return `${name} · Paid (under ${minimum / 60} min)`;
       }
-      return 'Meal break · Paid';
+      return `${name} · Paid`;
     }
     return shiftBreak.qualifying_unpaid_meal
-      ? 'Meal break · Unpaid · Qualifying unpaid meal'
-      : 'Meal break · Unpaid';
+      ? `${name} · Unpaid · Qualifying unpaid meal`
+      : `${name} · Unpaid`;
   }
-  if (type === 'on_duty_meal') {
-    return shiftBreak.paid ? 'On-duty meal · Paid' : 'On-duty meal · Unpaid';
-  }
-  if (type === 'paid_rest' || type === 'rest') {
-    return shiftBreak.paid ? 'Rest break · Paid' : 'Rest break · Unpaid';
-  }
-  return `${humanizeStatus(type)} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;
+  return `${name} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;
 }
 
 /**
@@ -285,7 +366,7 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
       const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
       const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
       if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < minimum) {
-        return `Meal break · Paid (under ${minimum / 60} min, ${wholeBreakMinutes(seconds)}m)`;
+        return `${breakName(shiftBreak)} · Paid (under ${minimum / 60} min, ${wholeBreakMinutes(seconds)}m)`;
       }
       return seconds > 0 ? `${formatBreakLabel(shiftBreak)} (${wholeBreakMinutes(seconds)}m)` : formatBreakLabel(shiftBreak);
     });

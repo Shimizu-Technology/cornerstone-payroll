@@ -1597,11 +1597,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
     t.string "reporting_group"
     t.string "sub_category"
     t.datetime "updated_at", null: false
+    t.string "copeland_category", limit: 40, default: "unclassified", null: false
+    t.boolean "written_authorization_required", default: false, null: false
+    t.string "dol_approval_reference", limit: 200
+    t.date "dol_approval_expires_on"
     t.index ["category"], name: "index_deduction_types_on_category"
     t.index ["company_id", "name"], name: "index_deduction_types_on_company_id_and_name", unique: true
     t.index ["company_id", "reporting_group"], name: "idx_deduction_types_company_reporting_group"
     t.index ["company_id", "sub_category"], name: "index_deduction_types_on_company_id_and_sub_category"
     t.index ["company_id"], name: "index_deduction_types_on_company_id"
+    t.check_constraint "copeland_category::text <> 'dol_approved_3_6'::text OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_dol_reference_check"
+    t.check_constraint "copeland_category::text = ANY (ARRAY['statutory'::character varying, 'permitted_3_5'::character varying, 'dol_approved_3_6'::character varying, 'restricted'::character varying, 'unclassified'::character varying]::text[])", name: "deduction_types_copeland_category_check"
+    t.check_constraint "dol_approval_expires_on IS NULL OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_expiry_check"
   end
 
   create_table "delivery_consents", force: :cascade do |t|
@@ -2135,6 +2142,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
     t.boolean "is_percentage", default: false
     t.datetime "updated_at", null: false
     t.bigint "company_id", null: false
+    t.date "written_authorization_on_file_on"
     t.index ["company_id", "employee_id"], name: "index_employee_deductions_on_company_id_and_employee_id"
     t.index ["deduction_type_id"], name: "index_employee_deductions_on_deduction_type_id"
     t.index ["employee_id", "deduction_type_id"], name: "idx_employee_deductions_unique", unique: true
@@ -9632,6 +9640,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
     t.datetime "created_at", null: false
     t.string "external_actor_label", limit: 200
     t.bigint "external_carry_record_id"
+    t.string "actor_kind"
     t.index ["actor_user_id"], name: "idx_tk_cutoff_events_actor"
     t.index ["company_id", "request_id"], name: "idx_tk_cutoff_events_request", unique: true
     t.index ["external_carry_record_id"], name: "idx_tk_cutoff_events_carry_record", unique: true, where: "(external_carry_record_id IS NOT NULL)"
@@ -9642,6 +9651,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_cutoff_events_reason_check"
     t.check_constraint "notice_version >= 1", name: "tk_cutoff_events_notice_version_check"
     t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_cutoff_events_request_check"
+    t.check_constraint "actor_kind IS NULL OR actor_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_cutoff_events_actor_kind_check"
   end
 
   create_table "timekeeping_cutoff_reminder_deliveries", force: :cascade do |t|
@@ -10405,6 +10415,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
     t.string "unlock_action_key"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "locked_by_kind"
+    t.string "unlocked_by_kind"
     t.index ["company_id", "action_key"], name: "idx_tk_period_locks_scoped_key", unique: true
     t.index ["company_id", "status", "starts_on", "ends_on"], name: "idx_tk_period_locks_company_range"
     t.index ["company_id", "unlock_action_key"], name: "idx_tk_period_locks_scoped_unlock_key", unique: true, where: "(unlock_action_key IS NOT NULL)"
@@ -10417,6 +10429,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_period_locks_fingerprint_check"
     t.check_constraint "status::text = 'locked'::text AND unlock_reason IS NULL AND unlocked_by_user_id IS NULL AND unlocked_at IS NULL AND unlock_action_key IS NULL OR status::text = 'unlocked'::text AND unlocked_by_user_id IS NOT NULL AND unlocked_at IS NOT NULL AND unlock_reason IS NOT NULL AND char_length(btrim(unlock_reason)) >= 1 AND char_length(btrim(unlock_reason)) <= 1000 AND unlock_action_key IS NOT NULL AND char_length(btrim(unlock_action_key::text)) >= 1 AND char_length(btrim(unlock_action_key::text)) <= 128", name: "tk_period_locks_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['locked'::character varying, 'unlocked'::character varying]::text[])", name: "tk_period_locks_status_check"
+    t.check_constraint "locked_by_kind IS NULL OR locked_by_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_period_locks_locked_by_kind_check"
+    t.check_constraint "unlocked_by_kind IS NULL OR unlocked_by_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_period_locks_unlocked_by_kind_check"
     t.exclusion_constraint "company_id WITH =, daterange(starts_on, ends_on, '[]'::text) WITH &&", where: "(status)::text = 'locked'::text", using: :gist, name: "tk_period_locks_no_overlap"
   end
 

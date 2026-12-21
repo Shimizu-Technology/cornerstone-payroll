@@ -247,4 +247,40 @@ RSpec.describe EmployeeClassificationTransitionService, type: :service do
       expect(error.result.errors[:email]).to eq([ EmployeeContactValidator::LOGIN_NAME_MISMATCH_ERROR ])
     }
   end
+
+  describe "a 1099 successor whose taxpayer ID another contractor has (F8)" do
+    let(:w2_worker) do
+      create(:employee, :hourly, company: company, ssn_encrypted: "900-70-0001", hire_date: Date.new(2024, 1, 1),
+        address_line1: "100 Coral Way", city: "Tamuning", state: "GU", zip: "96913")
+    end
+    let(:to_business) do
+      {
+        employment_type: "contractor", contractor_type: "business", contractor_pay_type: "flat_fee",
+        business_name: "Synthetic Successor LLC", effective_date: Date.current.iso8601,
+        reason: "Worker moves to 1099", pay_rate: 400
+      }
+    end
+
+    it "refuses the successor, keeps the W-2 record active, and names the other record without the TIN" do
+      existing = create(:employee, :business_contractor, company: company, contractor_ein: "98-0000961")
+
+      expect {
+        described_class.new(employee: w2_worker, attributes: to_business.merge(contractor_ein: "98-0000961"), actor: super_admin).call
+      }.to raise_error(ActiveRecord::RecordInvalid) { |error|
+        message = error.record.errors[:contractor_ein].join
+        expect(message).to include("record ##{existing.id}")
+        expect(message).not_to include("0000961")
+      }
+      expect(w2_worker.reload).to be_active
+      expect(w2_worker.next_employee).to be_nil
+    end
+
+    it "creates the successor when its taxpayer ID is its own" do
+      create(:employee, :business_contractor, company: company, contractor_ein: "98-0000962")
+
+      result = described_class.new(employee: w2_worker, attributes: to_business.merge(contractor_ein: "98-0000963"), actor: super_admin).call
+
+      expect(result.new_employee).to have_attributes(employment_type: "contractor", contractor_type: "business")
+    end
+  end
 end
