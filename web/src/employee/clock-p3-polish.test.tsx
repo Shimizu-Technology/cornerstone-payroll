@@ -96,19 +96,34 @@ afterEach(() => {
 describe('the badge on a finished shift', () => {
   it.each([
     ['logged work still pending', logged({ review_status: 'pending' }), 'Waiting for approval'],
-    ['logged work sent back', logged({ review_status: 'needs_correction' }), 'Waiting for approval'],
+    ['logged work sent back', logged({ review_status: 'needs_correction' }), 'Needs correction'],
     ['approved logged work', logged({ review_status: 'approved' }), 'Approved'],
     ['logged work turned down', logged({ review_status: 'denied' }), 'Not approved'],
-    ['an ordinary punched shift', shift({ review_status: 'pending' }), 'Saved'],
+    ['a freshly completed phone shift', shift({ review_status: 'pending' }), 'Waiting for approval'],
     ['a server that does not say', logged(), 'Saved'],
   ])('%s', async (_name, row, label) => {
     show([row]);
     const list = await screen.findByRole('list', { name: 'Recent shifts' });
     expect(within(list).getByText(label)).toBeTruthy();
-    for (const other of ['Waiting for approval', 'Approved', 'Not approved', 'Saved'].filter((text) => text !== label)) {
+    for (const other of ['Waiting for approval', 'Approved', 'Not approved', 'Needs correction', 'Saved'].filter((text) => text !== label)) {
       expect(within(list).queryByText(other)).toBeNull();
     }
   });
+});
+
+it('uses the company name in both the break total and the saved break', async () => {
+  show([shift({
+    break_totals: { unpaid_break_seconds: 1800 },
+    breaks: [{
+      id: '91', status: 'completed', break_type: 'unpaid_meal', break_type_label: 'Midday pause',
+      started_at: '2026-12-05T11:00:00+10:00', ended_at: '2026-12-05T11:30:00+10:00',
+      start_work_date: '2026-12-05', workweek_started_on: '2026-11-29', duration_seconds: 1800,
+      qualifying_unpaid_meal: true, meal_relief_source: 'company_policy',
+    }],
+  })]);
+  const list = within(await screen.findByRole('list', { name: 'Recent shifts' }));
+  expect(list.getByTestId('shift-break-totals').textContent).toBe('Midday pause (unpaid) 30m');
+  expect(list.getByText(/Midday pause · 30m/)).toBeTruthy();
 });
 
 describe('the long-day badge', () => {

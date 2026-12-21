@@ -1087,6 +1087,12 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 
   /* A notice and the cutoff card together: closer together, so "Got it" is never cut off. */
   .k-wk-actions > .k-info:has([data-kiosk-notice]):has([data-kiosk-cutoff]) .k-notice { margin-top: 6px; }
+  /* Make room for the approval count when both notices are present. */
+  .k-wk-actions > .k-info:has([data-kiosk-approval]):has([data-kiosk-notice]):has([data-kiosk-cutoff]) {
+    .k-status { margin-top: 4px; padding-block: 4px; }
+    .k-metrics { margin-top: 4px; }
+    .k-metric { padding-block: 4px; }
+  }
   /* With a notice or the cutoff card, the left column keeps its compact size so both always fit. */
   .k-wk-actions > .k-info:not(:has(.k-notice)) .k-hi { font-size: calc(var(--k-fs-title) * 1.2); }
   .k-wk-actions > .k-info:not(:has(.k-notice)) .k-detail { margin-top: 14px; font-size: var(--k-fs-btn); }

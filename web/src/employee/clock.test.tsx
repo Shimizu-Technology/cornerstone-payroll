@@ -1411,7 +1411,7 @@ describe('employee phone clock UI', () => {
 
     expect(await screen.findByText(/Short break ended \(15m\) · counted as paid work time/)).toBeTruthy();
     expect(screen.getByTestId('clock-status-chip').textContent).toMatch(/^Clocked in at \d{1,2}:\d{2} [AP]M$/);
-    expect(screen.getAllByText(/Paid rest 15m/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Short break 15m/).length).toBeGreaterThanOrEqual(1);
   });
 
   it('says a long break is paid for now and lists its review as sent to the manager', async () => {
