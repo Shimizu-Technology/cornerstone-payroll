@@ -8,7 +8,7 @@ module Api
 
         before_action :require_clock_access!
         before_action :require_clock_rules_available!, only: :switch_category
-        before_action :require_active_clock_worker!, only: %i[clock_in clock_out switch_category start_break end_break record_exception recover]
+        before_action :require_active_clock_worker!, only: %i[clock_in clock_out switch_category start_break end_break record_exception recover report_worked_lunch]
 
         rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
         rescue_from Timekeeping::PhoneClock::AuthorizationError, with: :render_unavailable
@@ -66,8 +66,23 @@ module Api
           result = phone_clock.start_break!(
             action_key: extract_action_key!,
             break_type: input["break_type"],
+            company_break_type_id: input["company_break_type_id"],
             shift_id: input["shift_id"],
             notes: input["notes"]
+          )
+          skip_default_audit_log!
+          response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+          render json: result.payload, status: result.status_code
+        end
+
+        # "I worked during lunch" (W-B): an append-only report for the
+        # supervisor on a finished unpaid lunch.
+        def report_worked_lunch
+          input = request.request_parameters
+          result = phone_clock.report_worked_meal!(
+            action_key: extract_action_key!,
+            break_id: input["break_id"],
+            note: input["note"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed

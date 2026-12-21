@@ -545,6 +545,12 @@ The migration stages the company policy and mirrors the existing enforcement pha
 | `onboarding_form_sends` | `company`. One row per W-4 request sent or queued (bulk or one person), with channel, wording and status. Composite foreign keys keep the employee, batch and account link in the same company. |
 | `employee_form_searches` | `company`. Append-only "searched, not found" records for a missing paper W-4 or W-9 (trigger `employee_form_searches_append_only`). Written by `OnboardingForms::PaperSearch`; read by the tracker. No taxpayer IDs. |
 
+### Company break types (W-B1)
+
+| Table | Callers and scope |
+| --- | --- |
+| `timekeeping_break_types` | `company`. A company's own break types (name, kind, paid, length, unpaid minimum; unpaid only for a meal of 30+ minutes, checked in the database). Staff (`Admin::TimekeepingPolicySettingsController`, the staff kiosks page) and client managers (`Client::TimekeepingBreakSettingsController`) save them through `Timekeeping::BreakTypes.save!` under the policy-setting lock and version; archived, never deleted. Read in the company context by the phone clock (`EmployeePortal::ClockController`), the kiosk (`Kiosk::KiosksController`, inside `TenantScope.with_company` for the paired device's company) and staff-assisted entry, which snapshot a type's kind, minimum and name onto the break at break start. `timekeeping_breaks.company_break_type_id` references it through the composite `(id, company_id)` key. |
+
 ### Withholding letters and follow-up (W4-5)
 
 | Table | Callers and scope |

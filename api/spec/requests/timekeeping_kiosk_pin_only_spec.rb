@@ -132,7 +132,7 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
     it "reads PIN only for a new company and worker number + PIN once it has more than 100 active credentials" do
       settings = TenantScope.with_company(company.id) { Timekeeping::KioskSettings.for(company) }
       expect(settings).to have_attributes(identification_mode: "pin_only", pin_length: 6, persisted: false,
-        break_types: %w[paid_rest unpaid_meal])
+        break_types: %w[unpaid_meal])
       expect(Timekeeping::KioskSettings::PIN_ONLY_LIMIT).to eq(100)
 
       seed_active_credentials!(101)
@@ -146,7 +146,7 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       device = pair_kiosk!("Front")
       expect(device[:pair]).to include(
         "identification" => { "mode" => "pin_only", "pin_length" => 6 },
-        "break_types" => %w[paid_rest unpaid_meal],
+        "break_types" => %w[unpaid_meal],
         "phone_clock_allowed" => true
       )
       expect(Time.iso8601(device[:pair].fetch("renew_by"))).to eq(Time.iso8601(device[:pair].dig("device", "expires_at")))
@@ -178,7 +178,7 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       sign_in_pin(device, pin)
       expect(response).to have_http_status(:created)
       expect(response.parsed_body.dig("worker", "display_name")).to eq("Ana C.")
-      expect(response.parsed_body.dig("worker", "break_types")).to eq(%w[paid_rest unpaid_meal])
+      expect(response.parsed_body.dig("worker", "break_types")).to eq(%w[unpaid_meal])
       expect(request.filtered_parameters["pin"]).to eq("[FILTERED]")
     end
 

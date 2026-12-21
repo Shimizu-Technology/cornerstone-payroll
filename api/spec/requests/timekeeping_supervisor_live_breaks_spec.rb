@@ -95,6 +95,7 @@ RSpec.describe "Supervisor live break start/end (AP-4)", type: :request do
       EmployeeAccountLink.create!(company: company, employee: rita_emp, user: reviewer, status: "active", activated_at: 5.days.ago)
     end
     travel_to(guam.local(2026, 12, 7, 10, 0, 0))
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def staff_headers(user, **claims)

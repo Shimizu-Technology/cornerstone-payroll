@@ -1899,7 +1899,7 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     minimumUnpaidMealMinutes: Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30),
     breakTypes: Array.isArray(body.break_types)
       ? (['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const).filter((type) => list(body.break_types, 'break_types').includes(type))
-      : ['paid_rest', 'unpaid_meal'],
+      : ['unpaid_meal'],
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
     observedAtMs: Date.now(),
