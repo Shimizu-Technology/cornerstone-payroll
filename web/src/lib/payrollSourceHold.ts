@@ -8,8 +8,8 @@
 export type PayrollSourceHoldCode = 'payroll_source_unconfirmed' | 'payroll_source_missing_seal';
 
 // The server's exact sentences (PayrollSourceFreshness UNCONFIRMED_RELEASE_MESSAGE
-// and MISSING_SEAL_RELEASE_MESSAGE). The print queue and the checks list send
-// only the sentence, so it picks the code there. An explicit code wins.
+// and MISSING_SEAL_RELEASE_MESSAGE), for a response from an API older than
+// hold_code / source_payment_hold_code.
 const SERVER_MESSAGES: Record<string, PayrollSourceHoldCode> = {
   "Time clock hours were recorded for dates this payroll covers, but they weren't part of it when it was committed. An Organization Admin needs to check whether those hours were already paid before payment is released.":
     'payroll_source_unconfirmed',
@@ -17,10 +17,17 @@ const SERVER_MESSAGES: Record<string, PayrollSourceHoldCode> = {
     'payroll_source_missing_seal',
 };
 
+// The code decides whenever the API sent one (null included: then it isn't a
+// W-F hold). Only a response without the field falls back to the sentence.
 export function payrollSourceHoldCode(message?: string | null, code?: string | null): PayrollSourceHoldCode | undefined {
-  if (code === 'payroll_source_unconfirmed' || code === 'payroll_source_missing_seal') return code;
+  if (code !== undefined) return code === 'payroll_source_unconfirmed' || code === 'payroll_source_missing_seal' ? code : undefined;
   return message ? SERVER_MESSAGES[message] : undefined;
 }
+
+// Under the rule, an approved run whose time came in after approval can't be
+// committed or client-approved until it's approved again.
+export const TIME_AFTER_APPROVAL_CODE = 'payroll_source_time_after_approval';
+export const TIME_AFTER_APPROVAL = 'Time was recorded for this payroll after it was approved. Unapprove it, recalculate, and approve it again.';
 
 export const SOURCE_HOLD_TITLE = 'Printing is paused for this payroll';
 

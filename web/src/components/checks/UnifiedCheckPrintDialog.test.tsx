@@ -509,6 +509,46 @@ describe('UnifiedCheckPrintDialog', () => {
         expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
       });
 
+      it('chooses the words by hold_code, not the sentence', async () => {
+        const reworded = 'Payment waits for an Organization Admin to review this payroll’s time clock hours.';
+        apiMocks.printQueue.mockResolvedValue(queueOf([
+          paycheck(7, reworded, { hold_code: 'payroll_source_unconfirmed' }),
+          paycheck(8, reworded, { hold_code: 'payroll_source_unconfirmed' }),
+        ]));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+        expectHeldButtons(UNCONFIRMED_BODY, TITLE, 'Select all checks (0 of 2 can print)');
+        expect(screen.queryByText(reworded)).toBeNull();
+      });
+
+      it('trusts a null hold_code over matching words', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNCONFIRMED, { hold_code: null })]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+        expect(screen.queryByText(TITLE)).toBeNull();
+        expect(screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 1 paycheck' })).toBeTruthy();
+      });
+
+      it('keeps today’s words when the code is payroll_source_unsealed (rule off)', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([
+          paycheck(7, UNSEALED, { hold_code: 'payroll_source_unsealed' }),
+          paycheck(8, UNSEALED, { hold_code: 'payroll_source_unsealed' }),
+        ]));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+        const banner = expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
+        expect(within(banner).getByText(`Payroll's note: ${UNSEALED}`)).toBeTruthy();
+        expect(screen.queryByText(TITLE)).toBeNull();
+      });
+
+      it('keeps today’s words when the code is payroll_source_changed', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, STALE, { hold_code: 'payroll_source_changed' })]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+        const banner = screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 1 paycheck' });
+        expect(within(banner).getByText(`Payroll's note: ${STALE}`)).toBeTruthy();
+      });
+
       it('keeps today’s words for the unsealed hold, which only exists with the rule off', async () => {
         authMocks.capabilities = new Set(['confirm_payroll_time_source']);
         apiMocks.printQueue.mockResolvedValue(heldQueue(UNSEALED));

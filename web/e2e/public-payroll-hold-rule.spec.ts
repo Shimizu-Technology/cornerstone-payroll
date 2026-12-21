@@ -31,18 +31,19 @@ const printerProfile = {
   created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z',
 };
 
-function paycheck(id: number, payee: string, reason: string | null) {
+function paycheck(id: number, payee: string, reason: string | null, holdCode: string | null = null) {
   return {
     key: `payroll_item:${id}`, source_type: 'payroll_item', source_id: id, check_number: String(5100 + id), payee, amount: 612.4 + id,
     kind: 'employee', kind_label: 'Employee check', status: 'unprinted', print_count: 0, printed_at: null, prepared_at: null,
-    eligible: reason === null, disabled_reason: reason,
+    eligible: reason === null, disabled_reason: reason, hold_code: holdCode,
   };
 }
 
-function queueWith(reason: string) {
+// The print queue sends hold_code next to each held paycheck's sentence.
+function queueWith(reason: string, holdCode: string) {
   const items = [
-    paycheck(1, 'Quill Moonfield', reason),
-    paycheck(2, 'Zephyr Ashgrove', reason),
+    paycheck(1, 'Quill Moonfield', reason, holdCode),
+    paycheck(2, 'Zephyr Ashgrove', reason, holdCode),
     { ...paycheck(3, 'Juniper Tidewell Lantern Supply', null), key: 'non_employee_check:3', source_type: 'non_employee_check', kind: 'non_employee', kind_label: 'Non-employee check' },
   ];
   return {
@@ -55,6 +56,7 @@ function queueWith(reason: string) {
 }
 
 const base = {
+  hold_rule: 'on',
   applies: true, state: 'unsealed', stage: 'commit', stage_label: 'commit', commit_allowed: false, release_allowed: false,
   disposition_allowed: false, confirm_allowed: false, original_payday_passed: false, expected_source_digest: 'c'.repeat(64),
   today: '2026-11-20', latest_deliver_by: '2026-12-04', paying_paths: [{ key: 'next_regular_payroll', label: 'Next regular payroll' }],
@@ -79,7 +81,7 @@ const confirmed = {
   message: "Time for this payroll was confirmed and hasn't changed since.", confirmation,
 };
 const missingSeal = { ...base, code: 'payroll_source_missing_seal', message: MISSING_SEAL };
-const offUnsealed = { ...base, code: 'payroll_source_unsealed', message: UNSEALED };
+const offUnsealed = { ...base, hold_rule: 'off', code: 'payroll_source_unsealed', message: UNSEALED };
 
 async function json(route: Route, body: unknown, status = 200): Promise<void> {
   await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -95,7 +97,7 @@ async function mockApi(page: Page, role: Role, options: { queue?: unknown; fresh
     const path = new URL(request.url()).pathname;
     if (path.endsWith('/auth/me')) return json(route, { user: users[role] });
     if (path.endsWith('/companies')) return json(route, { companies: [{ id: 1, name: 'Harbor Finch Demo', active: true }], can_switch_company: false, current_company_id: 1 });
-    if (path.endsWith('/pay_periods/703/check_print_queue')) return json(route, options.queue ?? queueWith(UNCONFIRMED));
+    if (path.endsWith('/pay_periods/703/check_print_queue')) return json(route, options.queue ?? queueWith(UNCONFIRMED, 'payroll_source_unconfirmed'));
     if (path.endsWith('/pay_periods/703/check_print_runs')) return json(route, { check_print_runs: [] });
     if (path.endsWith('/pay_periods/703/check_print_generations/active')) return json(route, { check_print_generation: null });
     if (path.endsWith('/admin/printer_profiles')) return json(route, { printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 });
@@ -153,7 +155,8 @@ for (const width of [390, 1280]) {
       await expect(review).toBeVisible();
       // Uniform buttons: the same height as the dialog's own actions.
       const generate = dialog.getByRole('button', { name: 'Generate and save package' });
-      expect((await review.boundingBox())!.height).toBe((await generate.boundingBox())!.height);
+      // Measured once the dialog has settled (it fades and scales in).
+      await expect.poll(async () => (await review.boundingBox())!.height - (await generate.boundingBox())!.height).toBe(0);
       await expectNoSidewaysScroll(page);
       await snap(page, 'print-dialog-unconfirmed-org-admin', width);
     });
@@ -170,7 +173,7 @@ for (const width of [390, 1280]) {
     });
 
     test('print dialog: a missing time record goes to support', async ({ page }) => {
-      await mockApi(page, 'org_admin', { queue: queueWith(MISSING_SEAL), freshness: missingSeal });
+      await mockApi(page, 'org_admin', { queue: queueWith(MISSING_SEAL, 'payroll_source_missing_seal'), freshness: missingSeal });
       await mount(page, 'print');
       const banner = page.getByRole('dialog', { name: 'Print checks' }).getByRole('alert', { name: 'Printing is paused for this payroll' });
       await expect(banner).toContainText("Contact support with this pay run's pay date. Admins can't clear this one.");
@@ -180,7 +183,7 @@ for (const width of [390, 1280]) {
     });
 
     test('print dialog: with the rule off, today’s hold words stay', async ({ page }) => {
-      await mockApi(page, 'org_admin', { queue: queueWith(UNSEALED), freshness: offUnsealed });
+      await mockApi(page, 'org_admin', { queue: queueWith(UNSEALED, 'payroll_source_unsealed'), freshness: offUnsealed });
       await mount(page, 'print');
       const dialog = page.getByRole('dialog', { name: 'Print checks' });
       await expect(dialog.getByRole('alert', { name: 'Printing is paused: payment is on hold for 2 paychecks' })).toBeVisible();
@@ -209,7 +212,7 @@ for (const width of [390, 1280]) {
       const confirm = dialog.getByRole('button', { name: 'Confirm time' });
       const cancel = dialog.getByRole('button', { name: 'Cancel' });
       // Uniform buttons: the two actions share a height.
-      expect((await confirm.boundingBox())!.height).toBe((await cancel.boundingBox())!.height);
+      await expect.poll(async () => (await confirm.boundingBox())!.height - (await cancel.boundingBox())!.height).toBe(0);
       await confirm.click();
 
       await expect(dialog).toBeHidden();

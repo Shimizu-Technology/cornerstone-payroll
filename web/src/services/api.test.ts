@@ -724,6 +724,12 @@ describe('actionable API errors', () => {
       expect(apiErrorMessage({ code, error: 'Specific next step.' }, 409)).toBe('Specific next step.');
     }
   });
+  it('keeps W-F payment hold and time confirmation conflicts free of the generic reload advice', () => {
+    for (const code of ['payroll_source_unconfirmed', 'payroll_source_missing_seal', 'payroll_source_changed_again',
+      'payroll_time_already_confirmed', 'idempotency_key_reused', 'payroll_source_time_after_approval']) {
+      expect(apiErrorMessage({ code, error: 'Specific next step.' }, 409)).toBe('Specific next step.');
+    }
+  });
   it('retains validation details with readable field labels and deduplicates messages', () => {
     expect(apiErrorMessage({ error: 'Validation failed', errors: ['Validation failed'], details: { prior_year_fica_wages: ['must be verified'], plan_source_reference: ['is required'] } }, 422))
       .toBe('Validation failed; Prior-year Social Security wages: must be verified; Plan document or administrator reference: is required');

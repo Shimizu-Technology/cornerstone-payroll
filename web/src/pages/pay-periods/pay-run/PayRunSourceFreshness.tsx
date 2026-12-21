@@ -280,9 +280,11 @@ function FreshnessStatus({ freshness, committed, placement, canConfirmTime, onRe
       </p>
     );
   }
-  // A change after an admin confirmed the time. Confirmations exist only
-  // with the hold rule on, so with it off this branch never runs.
-  if (committed && freshness.state === 'stale' && freshness.stage === 'release_confirmation') {
+  // Time changed after commit, with the hold rule on, or on a run whose time
+  // an admin confirmed (which only happens with it on). Off and shadow keep
+  // today's words.
+  if (committed && freshness.state === 'stale' && freshness.code === 'payroll_source_changed'
+      && (freshness.hold_rule === 'on' || freshness.stage === 'release_confirmation')) {
     return (
       <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm text-danger-900">
         <p className="flex items-center gap-2 font-semibold">
@@ -398,9 +400,10 @@ function LateCorrectionForm({ freshness, payPeriod, committed, onRecorded, onCon
   const targets = eligibleTargets(freshness, path, deliverBy);
   const selectedTarget = targets.find((target) => String(target.id) === targetId);
   // The original payday passed and the server allows a later date (W-F late
-  // deadline). With the hold rule off the latest date stays the passed
-  // payday, so this stays hidden.
-  const alreadyLate = freshness.original_payday_passed === true && !!freshness.today && !!freshness.latest_deliver_by
+  // deadline): with the hold rule on, or on a confirmed run. Off and shadow
+  // keep the passed payday as the latest date, so this stays hidden.
+  const alreadyLate = (freshness.hold_rule === 'on' || freshness.stage === 'release_confirmation')
+    && freshness.original_payday_passed === true && !!freshness.today && !!freshness.latest_deliver_by
     && freshness.latest_deliver_by >= freshness.today;
 
   useEffect(() => {
