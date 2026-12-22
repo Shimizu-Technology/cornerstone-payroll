@@ -43,7 +43,10 @@ module OnboardingForms
     Exclusion = Data.define(:employee_id, :name, :reason, :reason_code)
     # What a client reads for a refusal made as a staff member.
     REFUSED_FOR_CLIENT = "This invite couldn't be sent. Ask Cornerstone why."
-    Recipient = Data.define(:employee_id, :name, :masked_email, :wording, :status_label)
+    # route: "link" or "app" for a W-4 (Tracker#w4_route); nil for a W-9.
+    Recipient = Data.define(:employee_id, :name, :masked_email, :wording, :status_label, :route) do
+      def initialize(route: nil, **rest) = super
+    end
 
     # What a batch for these people would do, without sending anything.
     def preview(company:, actor:, employee_ids:, tracker: Tracker.new(company, staff: actor.staff_member?), form_kind: "w4")
@@ -71,7 +74,8 @@ module OnboardingForms
             reason: row.send_block || already_asked(row.open_request), reason_code: code)
         else
           recipients << Recipient.new(employee_id: id, name: row.employee.display_name,
-            masked_email: mask_email(row.employee.email), wording: row.wording, status_label: row.status_label)
+            masked_email: mask_email(row.employee.email), wording: row.wording, status_label: row.status_label,
+            route: tracker.w4_route(row.employee))
         end
       end
       { recipients: recipients, excluded: excluded, max_size: MAX_SIZE, daily_remaining: daily_remaining(company),

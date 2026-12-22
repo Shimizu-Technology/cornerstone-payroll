@@ -293,4 +293,25 @@ describe('PublicW9SignPage', () => {
     });
     expect(screen.getByText(/Applied For \(awaiting taxpayer ID\)/i)).toBeTruthy();
   });
+  it('takes the signer back to the step with the field the preview refused', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW9Api.preview).mockRejectedValue(new ApiError(
+      'Enter a valid Social Security Number (XXX-XX-XXXX).', 422, undefined,
+      { error: 'Enter a valid Social Security Number (XXX-XX-XXXX).', details: { tin: ['Enter a valid Social Security Number (XXX-XX-XXXX).'] } },
+    ));
+    renderPage();
+    await verifyEmail(user);
+
+    await screen.findByText(/Step 1: Name & Federal Tax Classification/i);
+    await user.click(screen.getByRole('button', { name: /Continue to Address & TIN/i }));
+    await screen.findByLabelText('TIN type');
+    await user.selectOptions(screen.getByLabelText('TIN type'), 'applied_for');
+    await fillAddress(user);
+    await user.click(screen.getByRole('button', { name: /Continue to Part II Certification/i }));
+    await user.click(screen.getByLabelText(/Yes — I am a U.S. citizen/i));
+    await user.click(screen.getByRole('button', { name: /Review & Sign Form W-9/i }));
+
+    expect(await screen.findByText(/Step 2: Address & Part I Taxpayer Identification Number/i)).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Enter a valid Social Security Number');
+  });
 });

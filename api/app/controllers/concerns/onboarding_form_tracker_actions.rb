@@ -194,7 +194,7 @@ module OnboardingFormTrackerActions
     w4_link_enabled = OnboardingForms::W4Delivery.link_enabled?(current_company, setting: setting)
     {
       company_id: current_company.id,
-      rows: rows.map { |row| row_payload(row) },
+      rows: rows.map { |row| row_payload(row, tracker) },
       counts: viewer? ? viewer_counts(rows) : counts(rows),
       setting: setting_payload(setting),
       batch: latest && OnboardingForms::Batch.payload(latest, for_staff: staff?),
@@ -228,7 +228,7 @@ module OnboardingFormTrackerActions
   end
 
   # Viewers get names, the form, its status and due date (spec v6 §3.5).
-  def row_payload(row)
+  def row_payload(row, tracker)
     base = { employee_id: row.employee.id, name: row.employee.display_name, form: row.form, status: row.status,
       status_label: row.status_label, due_on: row.due_on&.iso8601 }
     return base if viewer?
@@ -239,7 +239,8 @@ module OnboardingFormTrackerActions
       app_state: row.app_state, no_email: row.no_email_pile, never_received: row.never_received,
       redo_needed: row.redo_needed, send_block: row.send_block, open_request_on: row.open_request&.iso8601,
       awaiting_worker: row.awaiting_worker, review_id: row.review_id,
-      default_selected: row.default_selected, wording: row.wording, search: row.search && search_payload(row.search)
+      default_selected: row.default_selected, wording: row.wording, search: row.search && search_payload(row.search),
+      w4_route: (tracker.w4_route(row.employee) if row.form == "w4")
     )
   end
 

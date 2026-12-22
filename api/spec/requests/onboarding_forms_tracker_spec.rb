@@ -652,6 +652,42 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
     end
   end
 
+  describe "how a W-4 invite reaches each person" do
+    let(:org_admin) { create(:user, company: company, organization: company.organization, role: :org_admin, clerk_id: "user_forms_route_admin") }
+
+    def open_w4_link!
+      W4CeremonyVersion.create!(company: company, version: "synthetic-approved", text: W4EmployeeSigning::DRAFT_TEXT,
+        status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic test approval")
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT answer")
+      enable_w4_review!(company, org_admin)
+    end
+
+    it "says the app until the emailed link is open, then the link, in the rows and the bulk review" do
+      worker = workers(1).first
+
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["rows"].find { |row| row["employee_id"] == worker.id }["w4_route"]).to eq("app")
+
+      open_w4_link!
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["w4_link_enabled"]).to be(true)
+      expect(data["rows"].find { |row| row["employee_id"] == worker.id }["w4_route"]).to eq("link")
+
+      post "#{base(manager)}/preview", headers: headers(manager), params: { employee_ids: [ worker.id ] }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(data["recipients"].map { |row| row.slice("employee_id", "route") }).to eq([ { "employee_id" => worker.id, "route" => "link" } ])
+    end
+
+    it "keeps the route off W-9 rows" do
+      contractor = create(:employee, :contractor, company: company, email: "tracker.route@example.test",
+        ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["rows"].find { |row| row["employee_id"] == contractor.id }["w4_route"]).to be_nil
+    end
+  end
+
   describe "the company setting" do
     it "lets a client manager ask everyone for a new form, and preselects people with an election in effect" do
       employee = create(:employee, company: company, email: "redo@example.test")

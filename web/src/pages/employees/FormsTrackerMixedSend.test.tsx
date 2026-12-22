@@ -1,0 +1,175 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FormsTracker, FormsTrackerRow } from '@/services/onboarding-forms-api';
+
+const api = vi.hoisted(() => ({
+  get: vi.fn(),
+  preview: vi.fn(),
+  previewW9: vi.fn(),
+  batch: vi.fn(),
+  cancelBatch: vi.fn(),
+  sendW4Invite: vi.fn(),
+  recordSearch: vi.fn(),
+  updateSetting: vi.fn(),
+  blankForms: vi.fn(),
+}));
+const stepUp = vi.hoisted(() => ({ send: vi.fn() }));
+
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClient: true, user: { id: 1 } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({ activeCompanyId: 7, activeCompany: { id: 7, name: 'Harbor Synthetic Co' } }),
+}));
+vi.mock('@/hooks/useClientViewOnly', () => ({ useClientViewOnly: () => false }));
+vi.mock('@/hooks/useLiveRefresh', () => ({ useLiveRefresh: vi.fn() }));
+vi.mock('@/lib/useStepUpRequest', () => ({
+  useStepUpRequest: () => stepUp.send,
+  stepUpErrorMessage: (body: unknown, fallback: string) => (body as { error?: string } | null)?.error ?? fallback,
+}));
+vi.mock('@/lib/useOptionalStepUpRequest', () => ({ useOptionalStepUpRequest: () => stepUp.send }));
+vi.mock('@/services/onboarding-forms-api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/onboarding-forms-api')>()),
+  onboardingFormsApi: () => api,
+}));
+
+const { FormsTrackerPage } = await import('./FormsTrackerPage');
+
+function row(overrides: Partial<FormsTrackerRow>): FormsTrackerRow {
+  return {
+    employee_id: 1, name: 'Avery Synthetic', form: 'w4', status: 'missing', status_label: 'Missing',
+    due_on: null, next_action: null, request_line: null, has_email: true,
+    masked_email: 'a••••@example.test', app_state: 'not_invited', no_email: false, never_received: false, redo_needed: false,
+    send_block: null, open_request_on: null, default_selected: true, wording: 'please_complete', search: null, w4_route: 'link',
+    ...overrides,
+  };
+}
+
+function tracker(overrides: Partial<FormsTracker> = {}): FormsTracker {
+  const rows = [
+    row({}),
+    row({ employee_id: 2, name: 'Jordan Synthetic', masked_email: 'j••••@example.test', w4_route: 'app' }),
+    row({ employee_id: 11, name: 'Reese Synthetic Contractor', form: 'w9', status: 'missing_no_tin', status_label: 'Missing — no TIN',
+      masked_email: 'r••••@example.test', wording: 'w9_required', w4_route: null }),
+  ];
+  return {
+    company_id: 7, rows,
+    counts: { w4: 2, w9: 1, missing: 3, no_email: 0, never_received: 0, redo_needed: 0, open_request: 0, by_status: {} },
+    setting: { redo_all: false, redo_all_since: null }, batch: null, app_enabled: false, online_w4_open: true, w4_link_enabled: true,
+    w4_form_year: 2027, max_batch_size: 50, daily_remaining: 200, daily_remaining_w9: 200, w9_unavailable: null,
+    permissions: { view_only: false, can_send: true, can_send_w9: true, can_record_search: true, can_change_setting: true,
+      can_print_codes: false, staff: false },
+    ...overrides,
+  };
+}
+
+const w4Preview = {
+  recipients: [
+    { employee_id: 1, name: 'Avery Synthetic', masked_email: 'a••••@example.test', wording: 'please_complete', status_label: 'Missing', route: 'link' },
+    { employee_id: 2, name: 'Jordan Synthetic', masked_email: 'j••••@example.test', wording: 'please_complete', status_label: 'Missing', route: 'app' },
+  ],
+  excluded: [], max_size: 50, daily_remaining: 200, form_kind: 'w4',
+};
+const w9Preview = {
+  recipients: [
+    { employee_id: 11, name: 'Reese Synthetic Contractor', masked_email: 'r••••@example.test', wording: 'w9_required', status_label: 'Missing — no TIN' },
+  ],
+  excluded: [{ employee_id: 13, name: 'Quinn Synthetic Contractor', reason: 'Add email first' }],
+  max_size: 50, daily_remaining: 200, form_kind: 'w9', email_confirmation_required: true, confirmation_key: 'b'.repeat(64),
+};
+
+function renderPage() {
+  return render(<MemoryRouter><FormsTrackerPage /></MemoryRouter>);
+}
+
+async function openMixedReview() {
+  const user = userEvent.setup();
+  renderPage();
+  await screen.findByText('Reese Synthetic Contractor');
+  await user.click(screen.getByRole('button', { name: 'Select missing W-9s (1)' }));
+  await user.click(screen.getByRole('button', { name: 'Review and send 3 invites' }));
+  const dialog = await screen.findByRole('dialog');
+  await within(dialog).findByText('W-4 for employees (2)');
+  return { user, dialog };
+}
+
+describe('FormsTrackerPage sending W-4s and W-9s together', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.get.mockResolvedValue({ data: tracker() });
+    api.preview.mockResolvedValue({ data: w4Preview });
+    api.previewW9.mockResolvedValue({ data: w9Preview });
+  });
+  afterEach(cleanup);
+
+  it('offers one review for a mixed selection in place of the two single-form buttons', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Reese Synthetic Contractor');
+    expect(screen.getByRole('button', { name: 'Review and send W-4 invites' })).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Select missing W-9s (1)' }));
+    expect(screen.getByRole('button', { name: 'Review and send 3 invites' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Review and send W-4 invites' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review and send W-9 invites' })).toBeNull();
+  });
+
+  it('says who gets an emailed link and who uses the app, and needs the W-9 email check', async () => {
+    const { dialog } = await openMixedReview();
+    expect(api.preview).toHaveBeenCalledWith([1, 2]);
+    expect(api.previewW9).toHaveBeenCalledWith([11]);
+    expect(within(dialog).getByText('a••••@example.test · Emailed link')).toBeTruthy();
+    expect(within(dialog).getByText('j••••@example.test · Employee app')).toBeTruthy();
+    expect(within(dialog).getByText('W-9 for contractors (1)')).toBeTruthy();
+    expect(within(dialog).getByText('Add email first')).toBeTruthy();
+    expect((within(dialog).getByRole('button', { name: 'Send 3 invites' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('starts the W-4s, waits for them to finish, then starts the W-9s with the preview key', async () => {
+    stepUp.send
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { id: 21, status: 'running' } }), { status: 202 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { id: 22, status: 'running' } }), { status: 202 }));
+    api.batch.mockResolvedValueOnce({ data: { id: 21, status: 'running' } }).mockResolvedValue({ data: { id: 21, status: 'finished' } });
+    const { user, dialog } = await openMixedReview();
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Send 3 invites' }));
+
+    expect(await screen.findByText('Sending 2 W-4 invites and 1 W-9 invite. This page updates as they go out.', undefined, { timeout: 8000 }))
+      .toBeTruthy();
+    expect(stepUp.send).toHaveBeenNthCalledWith(1, expect.objectContaining({ employee_ids: [1, 2] }));
+    expect(stepUp.send.mock.calls[0][0]).not.toHaveProperty('form_kind');
+    expect(api.batch).toHaveBeenCalledWith(21);
+    expect(stepUp.send).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      employee_ids: [11], form_kind: 'w9', email_binding_confirmed: true, confirmation_key: 'b'.repeat(64),
+    }));
+  }, 15_000);
+
+  it('sends nothing more when the W-4 start is refused', async () => {
+    stepUp.send.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Too many invites today.' }), { status: 422 }));
+    const { user, dialog } = await openMixedReview();
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Send 3 invites' }));
+
+    expect(await within(dialog).findByText('Too many invites today. Nothing was sent.')).toBeTruthy();
+    expect(stepUp.send).toHaveBeenCalledTimes(1);
+    expect(api.batch).not.toHaveBeenCalled();
+  });
+
+  it('says the W-4s went out when the W-9 start is refused', async () => {
+    stepUp.send
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { id: 21, status: 'running' } }), { status: 202 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'The list changed.' }), { status: 422 }));
+    api.batch.mockResolvedValue({ data: { id: 21, status: 'finished' } });
+    const { user, dialog } = await openMixedReview();
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Send 3 invites' }));
+
+    await waitFor(() => expect(within(dialog).getByText(/The W-4 invites went out\. The W-9 invites did not start: The list changed\./))
+      .toBeTruthy(), { timeout: 8000 });
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toBeTruthy();
+  }, 15_000);
+});

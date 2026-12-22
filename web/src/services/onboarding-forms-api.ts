@@ -30,6 +30,8 @@ export interface FormsTrackerRow {
   review_id?: number | null;
   default_selected?: boolean;
   wording?: 'please_complete' | 'optional_update' | 'redo_requested' | 'exempt_renewal' | 'w9_required' | null;
+  /** W-4 rows: how an invite would reach them now, an emailed one-time link or the employee app. */
+  w4_route?: 'link' | 'app' | null;
   search?: { id: number; reason: string; recorded_at: string; recorded_by: string } | null;
 }
 
@@ -78,7 +80,11 @@ export interface FormsTracker {
 }
 
 export interface FormsBatchPreview {
-  recipients: Array<{ employee_id: number; name: string; masked_email: string; wording: FormsTrackerRow['wording']; status_label: string }>;
+  recipients: Array<{
+    employee_id: number; name: string; masked_email: string; wording: FormsTrackerRow['wording']; status_label: string;
+    /** W-4 only: an emailed one-time link, or an invite to the employee app. */
+    route?: 'link' | 'app' | null;
+  }>;
   excluded: Array<{ employee_id: number; name: string; reason: string }>;
   max_size: number;
   daily_remaining: number;

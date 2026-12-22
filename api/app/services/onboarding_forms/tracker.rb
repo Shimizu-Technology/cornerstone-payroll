@@ -122,6 +122,13 @@ module OnboardingForms
       @app_enabled ||= EmployeeAccountLink.new(company: company).portal_enabled?
     end
 
+    # How a W-4 invite would reach this employee now: "link" (an emailed W-4
+    # link they sign without a login) or "app" (the employee app). The send
+    # dialogs say which, so a sender knows what the worker gets.
+    def w4_route(employee)
+      link_route?(employee) ? "link" : "app"
+    end
+
     private
 
     def employees
