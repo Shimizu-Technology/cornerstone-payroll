@@ -48,6 +48,9 @@ RSpec.describe AddTaxFormToEmployeeDocuments do
     yield
   ensure
     connection.execute("RESET ROLE")
+    # The migration's system steps set system mode for the transaction; inside
+    # this example's one transaction it would carry into the next call.
+    connection.execute("SELECT set_config('app.rls_mode', '', true)")
   end
 
   # A row written before the column existed, in the company's own scope.
