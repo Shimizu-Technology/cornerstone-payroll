@@ -122,6 +122,7 @@ class TaxReturnBulkUpdate
     @selection = selection
     @run_id = run_id
     @row_guard = row_guard
+    @moved = []
   end
 
   # Applies the change to each ID in order and returns the results. Yields
@@ -129,6 +130,11 @@ class TaxReturnBulkUpdate
   # Pass `results` to collect into the caller's own array: each row's result
   # is appended as soon as that row commits, so a run that stops part way
   # still shows which returns changed.
+  #
+  # Client status emails for moved returns (TaxReturns::StageNotice) are
+  # recorded in batches after those returns commit: at each progress
+  # checkpoint and once more at the end, even when the run stops part way,
+  # so every return that did move gets the email a single move would send.
   def run(ids, every: 25, results: [])
     ids.each_with_index do |id, index|
       result = apply_one(id)
@@ -136,11 +142,17 @@ class TaxReturnBulkUpdate
       # a long run of refusals still reads as alive and still stops if fenced.
       @row_guard&.call if result.outcome == "failed"
       results << result
-      yield(index + 1, results) if block_given? && ((index + 1) % every).zero?
+      next unless ((index + 1) % every).zero?
+
+      send_stage_notices
+      yield(index + 1, results) if block_given?
     end
+    send_stage_notices
     yield(ids.size, results) if block_given?
     record_summary(results)
     results
+  ensure
+    send_stage_notices
   end
 
   def self.tally(results)
@@ -214,15 +226,28 @@ class TaxReturnBulkUpdate
   end
 
   # Called once for each return this run moved to a new stage, after that
-  # return's change has committed, with the stage it left. It does nothing
-  # yet: client stage notices (TaxReturns::StageNotice, #1533) hook in here.
-  # A failure is reported and never stops the batch or undoes the move.
+  # return's change has committed, with the stage it left: queues it for the
+  # next batch of client status emails.
   def after_stage_moved(tax_return, previous_stage_id)
-    nil
+    @moved << [ tax_return, previous_stage_id ]
+  end
+
+  # Records the client status emails for the returns moved since the last
+  # batch, with TaxReturns::StageNotice.enqueue_for_many (one locked read per
+  # chunk; a return no longer in the stage records nothing). It runs in its
+  # own savepoint: a failure is reported and never stops the batch or undoes
+  # a move.
+  def send_stage_notices
+    return if @moved.empty?
+
+    moves = @moved
+    @moved = []
+    TaxReturn.transaction(requires_new: true) do
+      TaxReturns::StageNotice.enqueue_for_many(moves, to: value, actor: actor)
+    end
   rescue StandardError => error
     Rails.error.report(error, handled: true, severity: :error,
-      context: { event: "tax_return_bulk_after_stage_moved_failed", tax_return_id: tax_return&.id,
-        previous_stage_id: previous_stage_id })
+      context: { event: "tax_return_bulk_stage_notices_failed", bulk_run_id: @run_id, returns: moves&.size })
   end
 
   # The stage the return will be in, locked FOR SHARE so an admin can't

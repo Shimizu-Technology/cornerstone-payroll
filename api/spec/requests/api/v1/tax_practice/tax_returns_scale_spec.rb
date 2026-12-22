@@ -210,6 +210,34 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       expect(moved.to_h).to eq(first.id => stages.fetch("in_preparation").id, third.id => nil)
     end
 
+    it "records the client status email for each return a bulk move actually moved, as a single move does" do
+      in_review = stages.fetch("in_review")
+      as_tax_staff(organization) { TaxWorkflowStage.where(id: in_review.id).update_all(notify_client: true) }
+      already_there = return!(client_a, tax_year: 2023, tax_workflow_stage_id: in_review.id)
+      batches = []
+      allow(TaxReturns::StageNotice).to receive(:enqueue_for_many).and_wrap_original do |original, moves, **kwargs|
+        batches << moves.map { |tax_return, from| [ tax_return.id, from ] }
+        original.call(moves, **kwargs)
+      end
+
+      body = bulk!(bulk_action: "move_stage", value: in_review.id, ids: [ first.id, already_there.id, third.id, 999_999_999 ])
+      expect(body.dig("run", "changed")).to eq(2)
+
+      # One batch, with each moved return and the stage it left; nothing for the unchanged or missing ones.
+      expect(batches).to eq([ [ [ first.id, stages.fetch("in_preparation").id ], [ third.id, nil ] ] ])
+      notified = as_tax_staff(organization) do
+        TaxPracticeNotification.where(kind: TaxReturns::StageNotice::KIND).pluck(:tax_return_id)
+      end
+      expect(notified).to contain_exactly(first.id, third.id)
+    end
+
+    it "keeps the moves when recording the client emails fails" do
+      allow(TaxReturns::StageNotice).to receive(:enqueue_for_many).and_raise(ActiveRecord::StatementInvalid, "notices down")
+      body = bulk!(bulk_action: "move_stage", value: stages.fetch("in_review").id, ids: [ first.id, third.id ])
+      expect(body.fetch("run")).to include("status" => "done", "changed" => 2)
+      expect([ first, third ].map { |row| reload_return(row.id).tax_workflow_stage_id }).to all(eq(stages.fetch("in_review").id))
+    end
+
     it "marks the 8879 signature requested, leaving signed returns alone" do
       before_count = tax_audit_entries.size
       body = bulk!(bulk_action: "request_signature", ids: [ first.id, signed.id ])
