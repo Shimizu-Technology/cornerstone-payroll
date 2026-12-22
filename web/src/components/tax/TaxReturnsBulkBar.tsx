@@ -28,6 +28,8 @@ export interface TaxReturnsBulkBarProps {
   busy: boolean;
   /** True while the list is reloading: nothing can be applied to rows that are about to change. */
   disabled?: boolean;
+  /** Why the bar is locked, shown above the controls. */
+  notice?: string;
   progress?: { processed: number; total: number };
   stages: TaxWorkflowStage[];
   people: TaxPersonReference[];
@@ -42,7 +44,7 @@ export interface TaxReturnsBulkBarProps {
  * sticks to the bottom of the screen, so it stays in reach on a phone.
  */
 export function TaxReturnsBulkBar({
-  selectedCount, totalMatching, pageFullySelected, allMatching, busy, disabled = false, progress, stages, people, userId,
+  selectedCount, totalMatching, pageFullySelected, allMatching, busy, disabled = false, notice, progress, stages, people, userId,
   onSelectAllMatching, onClear, onApply,
 }: TaxReturnsBulkBarProps): ReactElement {
   const [action, setAction] = useState<TaxBulkAction | ''>('');
@@ -88,6 +90,7 @@ export function TaxReturnsBulkBar({
         <p className="text-sm font-semibold text-neutral-950" role="status" aria-live="polite">
           {progress ? `Working… ${progress.processed} of ${progress.total} done` : countLabel}
         </p>
+        {notice && !progress && <p className="w-full text-sm text-neutral-700 sm:order-last">{notice}</p>}
         <div className="flex flex-wrap items-center gap-1">
           {canSelectAll && (
             totalMatching <= TAX_BULK_MAX ? (

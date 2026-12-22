@@ -8563,6 +8563,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_130000) do
     t.timestamptz "finished_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.index ["organization_id", "requested_by_id"], name: "idx_tax_return_bulk_runs_one_active_per_requester", unique: true, where: "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]))"
     t.index ["organization_id", "requested_by_id", "created_at"], name: "idx_tax_return_bulk_runs_org_requester"
     t.index ["public_id"], name: "idx_tax_return_bulk_runs_public_id", unique: true
     t.check_constraint "(status::text = ANY (ARRAY['done'::character varying, 'failed'::character varying]::text[])) = (finished_at IS NOT NULL)", name: "tax_return_bulk_runs_finished_check"

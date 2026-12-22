@@ -90,8 +90,11 @@ module Api
           value = TaxReturnBulkUpdate.normalize_value!(action, params[:value], tax_organization)
           ids, selection = bulk_ids
           return if performed?
+          active = TaxReturnBulkRun.active_for(tax_organization, current_user)
+          return refuse_active_bulk_run(active) if active
 
           run = create_bulk_run!(action, value, selection, ids)
+          return refuse_active_bulk_run(TaxReturnBulkRun.active_for(tax_organization, current_user)) unless run
           return run_bulk_inline(run) if ids.size <= TaxReturnBulkUpdate::INLINE_LIMIT
 
           begin
@@ -381,9 +384,19 @@ module Api
           [ [], selection ]
         end
 
-        # The run and its audit entry, together or not at all.
+        # One unfinished run per person: a second request (or a double tap)
+        # waits for the first, and gets its token to check on it.
+        def refuse_active_bulk_run(active)
+          record_tax_audit!("mutation", outcome: "denied", http_status: 409, reason: "Bulk change already running",
+            resource_type: "TaxReturnBulkRun", resource_id: active&.id, metadata: { code: "bulk_run_active" })
+          render json: { error: "Your last change to several returns is still running. Check on it before starting another.",
+            code: "bulk_run_active", run: active&.payload }.compact, status: :conflict
+        end
+
+        # The run and its audit entry, together or not at all. Nil when another
+        # request started this person's run first (the unique active-run index).
         def create_bulk_run!(action, value, selection, ids)
-          TaxReturnBulkRun.transaction do
+          TaxReturnBulkRun.transaction(requires_new: true) do
             run = TaxReturnBulkRun.create!(organization: tax_organization, requested_by: current_user, bulk_action: action,
               value: value, selection: selection, return_ids: ids, total: ids.size,
               expected_total: (ids.size if selection == "filter"), status: "queued")
@@ -392,6 +405,10 @@ module Api
               filters: (applied_bulk_filters if selection == "filter") }.compact)
             run
           end
+        rescue ActiveRecord::RecordNotUnique => error
+          raise unless error.message.include?("idx_tax_return_bulk_runs_one_active_per_requester")
+
+          nil
         end
 
         # Runs the change now. Whatever happens once returns start changing,

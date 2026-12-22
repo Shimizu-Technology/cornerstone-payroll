@@ -60,6 +60,10 @@ class CreateTaxReturnBulkRuns < ActiveRecord::Migration[8.1]
 
     add_index TABLE, :public_id, unique: true, name: "idx_#{TABLE}_public_id"
     add_index TABLE, %i[organization_id requested_by_id created_at], name: "idx_#{TABLE}_org_requester"
+    # One unfinished run per person per organization: a second one waits for
+    # the first to end (TaxReturnsController#bulk answers 409 bulk_run_active).
+    add_index TABLE, %i[organization_id requested_by_id], unique: true, where: "status IN ('queued', 'running')",
+      name: "idx_#{TABLE}_one_active_per_requester"
     add_foreign_key TABLE, :users, column: %i[requested_by_id organization_id], primary_key: %i[id organization_id],
       name: "fk_#{TABLE}_requested_by_tenant", on_delete: :restrict
 

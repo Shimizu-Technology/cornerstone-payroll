@@ -319,6 +319,36 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
         expect(response).to have_http_status(:not_found)
       end
 
+      it "refuses a second change while the person's first is unfinished, and lets it through once that ends" do
+        ids = many.map(&:id)
+        first_run = bulk!(bulk_action: "set_priority", value: "urgent", ids: ids).dig("run", "token")
+        body = bulk!(bulk_action: "set_priority", value: "high", ids: [ first.id ])
+        expect(response).to have_http_status(:conflict)
+        expect(body).to include("code" => "bulk_run_active")
+        expect(body.fetch("run")).to include("token" => first_run, "status" => "queued")
+        expect(reload_return(first.id).priority).to eq("normal")
+        expect(as_tax_staff(organization) { TaxReturnBulkRun.count }).to eq(1)
+
+        # A colleague's own change isn't held up by someone else's run.
+        bulk!(reviewer, bulk_action: "set_priority", value: "high", ids: [ signed.id ])
+        expect(response).to have_http_status(:ok)
+
+        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+        bulk!(bulk_action: "set_priority", value: "high", ids: [ first.id ])
+        expect(response).to have_http_status(:ok)
+        expect(reload_return(first.id).priority).to eq("high")
+      end
+
+      it "closes a run whose worker went quiet, so it stops blocking new changes" do
+        token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
+        as_tax_staff(organization) do
+          TaxReturnBulkRun.where(public_id: token).update_all(updated_at: (TaxReturnBulkRun::STALE_AFTER + 1.minute).ago)
+        end
+        bulk!(bulk_action: "set_priority", value: "high", ids: [ first.id ])
+        expect(response).to have_http_status(:ok)
+        expect(stored_run(token)).to have_attributes(status: "failed", error_code: "stopped")
+      end
+
       it "records the request with the run, before any return changes" do
         before_count = tax_audit_entries.size
         body = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id))

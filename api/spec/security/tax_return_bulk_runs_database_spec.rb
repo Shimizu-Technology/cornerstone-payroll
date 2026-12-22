@@ -51,7 +51,17 @@ RSpec.describe "Tax return bulk runs database guards", :rls do
     end
   end
 
-  context "under the runtime role" do
+  it "allows one unfinished run per person and organization" do
+    run!(org_a, staff_a)
+    expect { connection.transaction(requires_new: true) { run!(org_a, staff_a) } }
+      .to raise_error(ActiveRecord::RecordNotUnique, /one_active_per_requester/)
+    TenantScope.with_tax_staff(org_a.id) do
+      TaxReturnBulkRun.where(organization_id: org_a.id).update_all(status: "done", finished_at: Time.current)
+    end
+    expect { run!(org_a, staff_a) }.not_to raise_error
+  end
+
+    context "under the runtime role" do
     before { enforce_as_runtime_role! }
 
     it "shows each organization only its own runs, and Payroll scopes none" do

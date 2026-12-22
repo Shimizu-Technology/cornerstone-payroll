@@ -403,9 +403,46 @@ describe('Returns pipeline', () => {
 
     expect(await screen.findByText(/We couldn’t confirm the result\. It may still be running in the background/, undefined, { timeout: 4000 })).toBeTruthy();
     expect(screen.queryByText(/Nothing was changed/)).toBeNull();
+    // The first run may still be going: no second change can start, and the report stays.
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    await userEvent.click(within(table).getByLabelText(/^Select Queued 1 /));
+    const lockedBar = screen.getByRole('region', { name: 'Change selected returns' });
+    expect(within(lockedBar).getByText('Check on your earlier change before starting another.')).toBeTruthy();
+    expect((within(lockedBar).getByLabelText('Change') as HTMLSelectElement).disabled).toBe(true);
+    expect(mocks.api.bulkUpdateReturns).toHaveBeenCalledTimes(1);
+
     await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(await screen.findByText('Set priority to Urgent: 1240 changed.')).toBeTruthy();
+    // Once the check shows it ended, changes can start again.
+    const freeBar = screen.getByRole('region', { name: 'Change selected returns' });
+    await waitFor(() => expect((within(freeBar).getByLabelText('Change') as HTMLSelectElement).disabled).toBe(false));
+    expect(within(freeBar).queryByText('Check on your earlier change before starting another.')).toBeNull();
     expect(mocks.api.getBulkRun).toHaveBeenLastCalledWith('b'.repeat(32), expect.any(AbortSignal));
+  });
+
+  it('holds new changes while the server says an earlier one is still running', async () => {
+    mocks.api.listReturns.mockResolvedValue({ items: [summary({ id: 71, client_display_name: 'First Taxpayer' })], page: 1, perPage: 50, total: 1 });
+    mocks.api.bulkUpdateReturns.mockRejectedValue(new ApiError('Still running', 409, undefined, {
+      code: 'bulk_run_active',
+      run: { token: 'c'.repeat(32), status: 'running', bulk_action: 'set_priority', total: 300, processed: 50, changed: 50, unchanged: 0, failed: 0, results: [] },
+    }));
+    mocks.api.getBulkRun.mockResolvedValue({
+      token: 'c'.repeat(32), status: 'done', bulk_action: 'set_priority', total: 300, processed: 300, changed: 300, unchanged: 0, failed: 0, results: [], remaining_ids: [],
+    });
+    renderList('/tax/returns');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText(/^Select First Taxpayer 2026/));
+    const bar = screen.getByRole('region', { name: 'Change selected returns' });
+    await userEvent.selectOptions(within(bar).getByLabelText('Change'), 'set_priority');
+    await userEvent.selectOptions(within(bar).getByLabelText('Priority'), 'urgent');
+    await userEvent.click(within(bar).getByRole('button', { name: 'Apply to 1' }));
+
+    expect(await screen.findByText(/Your earlier change to several returns is still running/)).toBeTruthy();
+    expect(within(bar).getByRole('button', { name: 'Apply to 1' }).hasAttribute('disabled')).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText('Your earlier change: 300 changed.')).toBeTruthy();
+    expect(mocks.api.getBulkRun).toHaveBeenCalledWith('c'.repeat(32), expect.any(AbortSignal));
+    expect(mocks.api.bulkUpdateReturns).toHaveBeenCalledTimes(1);
   });
 
   it('says Nothing was changed only when the server refused the change', async () => {
@@ -476,6 +513,8 @@ describe('Returns pipeline', () => {
       expect(secondPreparer.disabled).toBe(true);
     });
 
+    // The server's stage-1 list no longer has the moved return.
+    serverNowHas(summary({ id: 72, client_display_name: 'Second Taxpayer', stage: { id: 1, name: 'In Preparation', color: null, is_terminal: false }, reviewed_by: { id: 4, name: 'Example Checker' } }));
     finishMove({ ...summary({ id: 71, client_display_name: 'First Taxpayer' }), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
     await movePromise;
 

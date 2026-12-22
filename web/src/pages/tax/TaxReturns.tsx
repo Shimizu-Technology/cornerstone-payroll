@@ -167,6 +167,9 @@ export function TaxReturns(): ReactElement {
   const [bulkConfirm, setBulkConfirm] = useState<{ action: TaxBulkAction; value: string | number | null; label: string; open: boolean }>();
   const [bulkReport, setBulkReport] = useState<BulkReport>();
   const [selectionHint, setSelectionHint] = useState<string>();
+  // The last change we started but couldn't see finish. No new change starts
+  // until a check shows it ended: the server allows one at a time per person.
+  const [unfinishedRun, setUnfinishedRun] = useState<{ token: string; label: string }>();
   // Stops polling a queued change when the page closes.
   const pollRef = useRef<AbortController | null>(null);
   useEffect(() => () => pollRef.current?.abort(), []);
@@ -366,7 +369,7 @@ export function TaxReturns(): ReactElement {
   }
 
   function requestBulk(action: TaxBulkAction, value: string | number | null, label: string): void {
-    if (selectionLocked) return;
+    if (selectionLocked || unfinishedRun) return;
     setBulkReport(undefined);
     // Changing every matching return always asks first; so does a big page selection.
     if (allMatching || selectedIds.size > 10) {
@@ -404,7 +407,7 @@ export function TaxReturns(): ReactElement {
   }
 
   async function runBulk(action: TaxBulkAction, value: string | number | null, label: string): Promise<void> {
-    if (bulkBusy) return;
+    if (bulkBusy || unfinishedRun) return;
     const names = new Map((result?.items ?? []).map((item) => [item.id, `${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`]));
     const selection: TaxBulkSelection = allMatching
       ? { filters: serverFilters, expected_total: totalMatching }
@@ -426,13 +429,15 @@ export function TaxReturns(): ReactElement {
       setAttempt((current) => current + 1);
     } catch (error) {
       if (controller.signal.aborted) return;
+      const activeRun = error instanceof ApiError && errorCode(error) === 'bulk_run_active'
+        ? (error.data as { run?: TaxBulkRun } | undefined)?.run
+        : undefined;
       if (accepted?.token) {
         // The change was accepted and may still be running: keep its token.
-        setBulkReport({
-          tone: 'info', failures: [], pendingToken: accepted.token, label,
-          message: 'We couldn’t confirm the result. It may still be running in the background. Check again in a moment, or check the returns list.',
-        });
+        holdUnfinished(accepted.token, label, 'We couldn’t confirm the result. It may still be running in the background. Check again in a moment, or check the returns list.');
         clearSelection();
+      } else if (activeRun?.token) {
+        holdUnfinished(activeRun.token, 'Your earlier change', 'Your earlier change to several returns is still running. Check on it before starting another. Nothing new was changed.');
       } else if (errorCode(error) === 'bulk_selection_changed') {
         setBulkReport({ tone: 'error', message: 'The list changed while you were choosing. Check the new count and try again. Nothing was changed.', failures: [] });
         setAllMatching(false);
@@ -452,6 +457,11 @@ export function TaxReturns(): ReactElement {
     }
   }
 
+  function holdUnfinished(token: string, label: string, message: string): void {
+    setUnfinishedRun({ token, label });
+    setBulkReport({ tone: 'info', failures: [], pendingToken: token, label, message });
+  }
+
   async function checkPendingRun(token: string, label: string): Promise<void> {
     pollRef.current?.abort();
     const controller = new AbortController();
@@ -460,14 +470,12 @@ export function TaxReturns(): ReactElement {
     try {
       const run = await waitForRun(await taxPracticeApi.getBulkRun(token, controller.signal), controller.signal);
       if (controller.signal.aborted) return;
+      setUnfinishedRun(undefined);
       reportRun(run, label, new Map((result?.items ?? []).map((item) => [item.id, `${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`])));
       setAttempt((current) => current + 1);
     } catch {
       if (controller.signal.aborted) return;
-      setBulkReport({
-        tone: 'info', failures: [], pendingToken: token, label,
-        message: 'We still couldn’t confirm the result. Check the returns list, or try again in a moment.',
-      });
+      holdUnfinished(token, label, 'We still couldn’t confirm the result. Check the returns list, or try again in a moment.');
     } finally {
       if (!controller.signal.aborted) {
         setBulkBusy(false);
@@ -780,7 +788,9 @@ export function TaxReturns(): ReactElement {
                     Check again
                   </Button>
                 )}
-                <Button type="button" variant="ghost" onClick={() => setBulkReport(undefined)}>Dismiss</Button>
+                {!bulkReport.pendingToken && (
+                  <Button type="button" variant="ghost" onClick={() => setBulkReport(undefined)}>Dismiss</Button>
+                )}
               </span>
             </div>
             {bulkReport.failures.length > 0 && (
@@ -1039,7 +1049,8 @@ export function TaxReturns(): ReactElement {
                 pageFullySelected={pageFullySelected}
                 allMatching={allMatching}
                 busy={bulkBusy}
-                disabled={loading}
+                disabled={loading || Boolean(unfinishedRun)}
+                notice={unfinishedRun ? 'Check on your earlier change before starting another.' : undefined}
                 progress={bulkProgress}
                 stages={stages}
                 people={staffPeople}
