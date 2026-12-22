@@ -553,7 +553,7 @@ export const NOTIFICATION_KIND_LABELS: Record<string, string> = {
 };
 
 export const NOTIFICATION_STATUS_LABELS: Record<string, string> = {
-  pending: 'Waiting', sent: 'Sent', failed: 'Failed', read: 'Read', dismissed: 'Dismissed',
+  pending: 'Waiting', sent: 'Sent', failed: 'Failed', read: 'Read', dismissed: 'Dismissed', skipped: 'Not sent',
 };
 
 export const NOTIFICATION_CHANNEL_LABELS: Record<string, string> = { in_app: 'In Tax Practice', email: 'Email', manual: 'Handled by hand' };

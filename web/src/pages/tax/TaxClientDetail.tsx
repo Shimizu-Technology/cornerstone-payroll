@@ -316,7 +316,7 @@ export function TaxClientDetail(): ReactElement {
               {!business && <DetailItem label="Spouse" value={client.spouse_name || 'None on file'} />}
               <DetailItem label="Email" value={client.email || 'None on file'} />
               <DetailItem label="Phone" value={client.phone || 'None on file'} />
-              <DetailItem label="Return updates" value={client.notification_preference === 'email' ? 'By email' : 'None'} />
+              <DetailItem label="Status emails" value={client.notification_preference === 'email' ? 'Emailed when a return moves' : 'Don’t email this client'} />
               <DetailItem label="Mailing address" value={<span className="whitespace-pre-line">{client.mailing_address || 'None on file'}</span>} />
               <DetailItem label="New client this year" value={yesNo(client.is_new_client)} />
               <DetailItem label="Last year’s return on file" value={yesNo(client.has_prior_year_return)} />

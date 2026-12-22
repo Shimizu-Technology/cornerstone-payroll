@@ -193,6 +193,7 @@ class ProductionReadiness
       checks.concat(tax_document_configuration_checks)
     end
     checks << process_role_check if RlsConfiguration.mode(env) == "raise"
+    checks << cloudflare_ranges_freshness_check
     checks
   end
 
@@ -209,6 +210,16 @@ class ProductionReadiness
       passed: explicit,
       advisory: true,
       detail: explicit ? env["APP_PROCESS_ROLE"] : "Set APP_PROCESS_ROLE on this service: employee_web on the employee service, payroll_web or all on the payroll web service and worker"
+    )
+  end
+
+  def cloudflare_ranges_freshness_check
+    fresh = !CloudflareIpRanges.stale?
+    Check.new(
+      name: "vendored Cloudflare edge ranges were reviewed recently",
+      passed: fresh,
+      advisory: true,
+      detail: fresh ? "reviewed #{CloudflareIpRanges::REVIEWED_ON}" : "Compare api/lib/cloudflare_ip_ranges.rb with cloudflare.com/ips and update REVIEWED_ON"
     )
   end
 
@@ -403,6 +414,7 @@ class ProductionReadiness
       check("Solid Cable is the effective cable adapter") { cable_adapter == "solid_cable" },
       mfa_check("MFA enforcement has instance-bound evidence") { mfa_attestation_recorded? },
       check("effective trusted proxies reject arbitrary public clients") { trusted_proxies_are_bounded? },
+      check("vendored Cloudflare edge ranges are bounded public networks") { cloudflare_ranges_are_bounded? },
       check("shared rate-limit store is configured for split or multi-worker web") do
         shared_required = env.fetch("WEB_CONCURRENCY", "1").to_i > 1 ||
           env.fetch("APP_PROCESS_ROLE", ProcessRole::ALL) != ProcessRole::ALL
@@ -565,6 +577,23 @@ class ProductionReadiness
   def trusted_proxies_are_bounded?
     proxies = config.action_dispatch.trusted_proxies.presence || ActionDispatch::RemoteIp::TRUSTED_PROXIES
     proxies.present? && proxies.all? { |proxy| private_proxy_network?(proxy) }
+  end
+
+  # The Cloudflare list only identifies the one edge hop Render appends
+  # (CanonicalProxyHeaders). Each range must be a public network no broader
+  # than Cloudflare publishes, so a bad edit cannot widen it to everyone.
+  def cloudflare_ranges_are_bounded?
+    networks = CloudflareIpRanges::NETWORKS
+    networks.present? && networks.all? do |network|
+      max_width = network.ipv4? ? 12 : 28
+      network.prefix >= max_width && PRIVATE_PROXY_NETWORKS.none? { |private_network| overlaps?(network, private_network) }
+    end
+  end
+
+  # Two CIDRs of one family overlap exactly when one contains the other's start.
+  def overlaps?(network, other)
+    network.family == other.family &&
+      (network.include?(other.to_range.first) || other.include?(network.to_range.first))
   end
 
   def private_proxy_network?(proxy)

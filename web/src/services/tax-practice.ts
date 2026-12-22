@@ -336,6 +336,42 @@ export interface TaxIncomeSource {
   updated_at: string;
 }
 
+export type TaxClientEmailStatus = 'pending' | 'sent' | 'failed' | 'skipped';
+
+/** One automatic client status email for a return. Never carries the client's address. */
+export interface TaxClientEmail {
+  id: number;
+  status: TaxClientEmailStatus;
+  subject: string;
+  skip_reason: string | null;
+  skip_label: string | null;
+  failure_reason: string | null;
+  attempts: number;
+  stage_id: number | null;
+  sent_to_portal: boolean | null;
+  created_by_id: number | null;
+  deliver_after: string | null;
+  sent_at: string | null;
+  skipped_at: string | null;
+  created_at: string;
+}
+
+export interface TaxClientEmailState {
+  client_emails: TaxClientEmail[];
+  client_emails_off: boolean;
+  client_wants_email: boolean;
+  client_has_email: boolean;
+}
+
+/** What moving a return to a stage would email the client. */
+export interface TaxClientEmailPreview {
+  will_email: boolean;
+  subject: string | null;
+  skip_reason: string | null;
+  skip_label: string | null;
+  hold_minutes: number | null;
+}
+
 export interface TaxWorkflowEvent {
   id: number;
   event_type: string;
@@ -617,9 +653,23 @@ export const taxPracticeApi = {
   updateReturn: (id: number, input: TaxReturnInput) =>
     api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input }).then((response) => response.return),
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
-  transitionReturn: (id: number, stageId: number) =>
-    api.post<{ return: TaxReturnDetail; previous_stage_id: number | null }>(`${returnPath(id)}/transition`, { tax_workflow_stage_id: stageId })
-      .then((response) => response.return),
+  transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean } = {}) =>
+    taxPracticeApi.moveReturn(id, stageId, options).then((response) => response.return),
+  /** Moves a return and says what client email the move queued, if any. */
+  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean } = {}) =>
+    api.post<{ return: TaxReturnDetail; previous_stage_id: number | null; client_email?: TaxClientEmail | null }>(
+      `${returnPath(id)}/transition`,
+      { tax_workflow_stage_id: stageId, ...(options.skipClientEmail ? { skip_client_email: true } : {}) },
+    ),
+  listClientEmails: (returnId: number, signal?: AbortSignal) =>
+    api.get<TaxClientEmailState>(`${returnPath(returnId)}/client_emails`, undefined, { signal }),
+  previewClientEmail: (returnId: number, stageId: number, signal?: AbortSignal) =>
+    api.get<{ preview: TaxClientEmailPreview }>(`${returnPath(returnId)}/client_emails/preview`, { tax_workflow_stage_id: stageId }, { signal })
+      .then((response) => response?.preview ?? null),
+  skipClientEmail: (returnId: number, emailId: number) =>
+    api.post<{ email: TaxClientEmail }>(`${returnPath(returnId)}/client_emails/${emailId}/skip`, {}).then((response) => response.email),
+  setClientEmailsOff: (returnId: number, off: boolean) =>
+    api.patch<TaxClientEmailState>(`${returnPath(returnId)}/client_emails/settings`, { client_emails_off: off }),
   listReturnEvents: (id: number, signal?: AbortSignal) =>
     api.get<{ events: TaxWorkflowEvent[] }>(`${returnPath(id)}/events`, undefined, { signal }).then((response) => response.events),
 
