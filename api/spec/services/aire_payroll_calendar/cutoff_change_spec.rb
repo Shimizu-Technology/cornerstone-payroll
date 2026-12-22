@@ -284,8 +284,8 @@ RSpec.describe AirePayrollCalendar::CutoffChange do
         ActiveSupport::Notifications.unsubscribe(subscriber)
       end
 
-      pay_period_lock = statements.index { |sql| sql.match?(/FROM "pay_periods".*FOR (NO KEY )?UPDATE/m) }
-      source_lock = statements.index { |sql| sql.match?(/FROM "time_tracking_sources".*FOR (NO KEY )?UPDATE/m) }
+      pay_period_lock = statements.index { |sql| sql.match?(/FROM "pay_periods".*FOR NO KEY UPDATE/m) }
+      source_lock = statements.index { |sql| sql.match?(/FROM "time_tracking_sources".*FOR NO KEY UPDATE/m) }
       first_publication_read = statements.index { |sql| sql.include?(%(FROM "aire_payroll_calendar_publications")) }
       expect([ pay_period_lock, source_lock, first_publication_read ]).to all(be_present)
       expect(pay_period_lock).to be < source_lock

@@ -130,4 +130,55 @@ RSpec.describe "AIRE lock reopen endpoints", type: :request do
     expect(publication.reload).to have_attributes(delivery_status: "delivered", next_delivery_attempt_at: nil)
     expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!).with(publication.id)
   end
+
+  describe "round 5: lock changes never deadlock with previews or late hours" do
+    def lock_statements
+      statements = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| statements << payload[:sql] }
+      yield
+      locks = statements.grep(/FOR (NO KEY )?UPDATE/)
+      # From the override's company lock on: the sign-in activity before_action
+      # locks the user in its own transaction, committed before the action runs.
+      locks.drop(locks.index { |sql| sql.match?(/FROM "companies"/) } || locks.length)
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+    end
+
+    # AdminOverrideService takes the company, acting user and pay period before
+    # the source; a FOR UPDATE on any of them blocks the foreign key checks a
+    # preview or late-hours run makes while it holds the source.
+    def expect_no_key_update_locks(statements)
+      %w[companies users pay_periods time_tracking_sources].each do |table|
+        on_table = statements.select { |sql| sql.match?(/FROM "#{table}"/) }
+        expect(on_table).not_to be_empty, "no lock on #{table}"
+        expect(on_table).to all(include("FOR NO KEY UPDATE")), "#{table}: #{on_table.join("\n")}"
+      end
+    end
+
+    it "takes the company, user, pay period and source FOR NO KEY UPDATE when reopening" do
+      statements = lock_statements { post "#{base}/reopen_lock", params: reopen_params, as: :json }
+      expect(response).to have_http_status(:created)
+      expect_no_key_update_locks(statements)
+    end
+
+    it "takes the company, user, pay period and source FOR NO KEY UPDATE when changing the lock time" do
+      AirePayrollCutoffOverride.delete_all
+      statements = lock_statements do
+        post "#{base}/change_cutoff", params: { lock_action: "change", cutoff_at: guam.local(2026, 10, 27, 17).iso8601,
+          reason: "Give managers more time to approve shifts", request_id: SecureRandom.uuid }, as: :json
+      end
+      expect(statements.grep(/FROM "time_tracking_sources"/)).not_to be_empty, response.body
+      expect_no_key_update_locks(statements)
+    end
+
+    it "answers 503 try again, not 500, when Postgres breaks a deadlock" do
+      allow_any_instance_of(AirePayrollCalendar::LockReopen).to receive(:call)
+        .and_raise(ActiveRecord::Deadlocked, "PG::TRDeadlockDetected: deadlock detected")
+      post "#{base}/reopen_lock", params: reopen_params, as: :json
+      expect(response).to have_http_status(:service_unavailable)
+      expect(response.headers["Retry-After"]).to eq("2")
+      expect(response.parsed_body.fetch("error")).to eq("Payroll is busy with another change to this pay period. Try again in a moment.")
+      expect(AirePayrollCutoffOverride.where(action: "reopen")).to be_empty
+    end
+  end
 end

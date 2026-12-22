@@ -5,6 +5,7 @@ module Api
     module Admin
       class AirePayrollCalendarsController < BaseController
         include PeriodOwnershipFenceRefusals
+        include LockContentionResponses
         include ConnectedPayrollControl
         include RecentVerification
         UUID_FORMAT = /\A\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\z/
@@ -86,7 +87,8 @@ module Api
           result = AdminOverrideService.perform!(company: @pay_period.company, subject: @pay_period, actor: current_user,
             capability: :manage_time_tracking_lock, action: "aire_cutoff_change", reason: params[:reason],
             impersonated: impersonated_session?, client_managers: true, skip_record: ->(change) { change.idempotent },
-            snapshot: -> { cutoff_snapshot }) do |actor, reason|
+            snapshot: -> { cutoff_snapshot },
+            row_lock: AirePayrollCalendar::Delivery::ROW_LOCK) do |actor, reason|
             AirePayrollCalendar::CutoffChange.new(
               pay_period: @pay_period, action: params[:lock_action], cutoff_at: params[:cutoff_at], reason: reason,
               actor: actor, request_id: params[:request_id].to_s.match?(UUID_FORMAT) ? params[:request_id] : nil
@@ -110,7 +112,8 @@ module Api
           result = AdminOverrideService.perform!(company: @pay_period.company, subject: @pay_period, actor: current_user,
             capability: :manage_time_tracking_lock, action: "aire_lock_reopen", reason: params[:reason],
             impersonated: impersonated_session?, client_managers: true, skip_record: ->(reopen) { reopen.idempotent },
-            snapshot: -> { cutoff_snapshot }) do |actor, reason|
+            snapshot: -> { cutoff_snapshot },
+            row_lock: AirePayrollCalendar::Delivery::ROW_LOCK) do |actor, reason|
             AirePayrollCalendar::LockReopen.new(
               pay_period: @pay_period, cutoff_at: params[:cutoff_at], reason: reason, actor: actor,
               expected_payroll_batch_id: params[:expected_payroll_batch_id],

@@ -5,6 +5,7 @@ module Api
     module Admin
       class AirePayrollCockpitsController < BaseController
         include PeriodOwnershipFenceRefusals
+        include LockContentionResponses
         include ConnectedPayrollControl
         before_action :require_connected_payroll!
         before_action :set_pay_period_and_source
