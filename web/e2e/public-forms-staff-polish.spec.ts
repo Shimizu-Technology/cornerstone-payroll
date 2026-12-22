@@ -173,13 +173,13 @@ for (const width of [390, 1280]) {
       await shot(page, '02-open-requests', width);
     });
 
-    test('a contractor profile uses contractor wording, with no Employee app card', async ({ page }) => {
+    test('a contractor profile uses contractor wording and shows the Employee app card, like an employee', async ({ page }) => {
       await mockApi(page);
       await page.goto(`/companies/${companyId}/employees/${contractorId}/overview`);
       await expect(page.getByRole('link', { name: 'Edit contractor' })).toBeVisible();
       await expect(page.getByText('Another worker at this company uses this email.')).toBeVisible();
       await expect(page.getByText('Contractor #32')).toBeVisible();
-      await expect(page.locator('main').getByText('Employee app', { exact: true })).toHaveCount(0);
+      await expect(page.locator('main').getByText('Employee app', { exact: true }).first()).toBeVisible();
       await shot(page, '03-contractor-profile', width, false);
     });
 

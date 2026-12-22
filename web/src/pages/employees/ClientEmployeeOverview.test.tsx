@@ -103,11 +103,10 @@ describe('ClientEmployeeOverview', () => {
     await waitFor(() => expect(screen.queryByTestId('w9-intake-panel')).toBeNull());
     expect(engage).toHaveBeenCalledWith(1, 'client', 2, expect.objectContaining({ tin: '900-55-1234', tin_type: 'ssn' }));
     expect(await screen.findByText('$500.00 / period')).toBeTruthy();
-    // A 1099 contractor: contractor wording, and no Employee app card (or its read).
+    // A 1099 contractor: contractor wording, and an Employee app card like any employee's.
     expect(screen.getByRole('link', { name: 'Edit contractor' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Edit employee' })).toBeNull();
-    expect(screen.queryByText('Employee app')).toBeNull();
-    expect(appLoads()).toBe(0);
+    await waitFor(() => expect(appLoads()).toBeGreaterThan(0));
     state.mockRestore();
   });
 

@@ -18,6 +18,7 @@ const FILTERS: [Filter, string][] = [
   ['all', 'Everyone'],
   ['needs_attention', 'Needs attention'],
   ['not_invited', 'Not invited'],
+  ['needs_info', 'Needs info'],
   ['invited', 'Invited, waiting'],
   ['set_up', 'Set up'],
   ['missing_email', 'Missing email'],
@@ -29,10 +30,15 @@ const BADGES: Record<PersonState, { label: string; variant: 'success' | 'warning
   set_up: { label: 'Set up', variant: 'success' },
   invited: { label: 'Invited, waiting', variant: 'info' },
   not_invited: { label: 'Not invited', variant: 'default' },
+  needs_info: { label: 'Needs info', variant: 'warning' },
   missing_email: { label: 'Missing email', variant: 'warning' },
   locked: { label: 'Locked out', variant: 'danger' },
   turned_off: { label: 'Turned off', variant: 'outline' },
 };
+
+// A state this page doesn't know yet (a newer API with an older page still
+// open): a plain badge, no detail line, and no filter count, instead of a crash.
+const UNKNOWN_BADGE = { label: 'See their record', variant: 'default' } as const;
 
 const EMAIL_PROBLEMS: Record<NonNullable<RolloutPerson['email_problem']>, string> = {
   missing: 'No email on file. Add one to invite them.',
@@ -52,6 +58,8 @@ function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: 
       const problem = person.email_problem ? EMAIL_PROBLEMS[person.email_problem] : null;
       return problem && audience === 'client' && canManage ? `${problem} Or ask Cornerstone for a printed code.` : problem;
     }
+    case 'needs_info':
+      return person.needs_info_reason || 'Some details are missing. Open their record to add them.';
     case 'locked':
       return `Too many wrong sign-up tries. ${canManage ? 'Open their record to unlock it.' : 'A manager can unlock it from their record.'}`;
     case 'turned_off': return 'Their app access is turned off.';
@@ -65,6 +73,8 @@ function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: 
       return person.invite_expired
         ? `Invite expired ${formatEmployeeAppDate(person.invite_expires_at)}. Resend it.`
         : `Invite sent. Waiting for them to set up. Expires ${formatEmployeeAppDate(person.invite_expires_at)}.`;
+    default:
+      return null;
   }
 }
 
@@ -99,7 +109,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
     const result = Object.fromEntries(FILTERS.map(([key]) => [key, 0])) as Record<Filter, number>;
     for (const person of people) {
       result.all += 1;
-      result[person.state] += 1;
+      if (Object.hasOwn(BADGES, person.state)) result[person.state] += 1;
       if (person.needs_attention) result.needs_attention += 1;
     }
     return result;
@@ -258,7 +268,7 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, selectable, c
   notice: string | null;
   onSaved: (text: string) => void;
 }) {
-  const badge = BADGES[person.state];
+  const badge = (Object.hasOwn(BADGES, person.state) ? BADGES[person.state] : undefined) ?? UNKNOWN_BADGE;
   const note = detail(person, audience, canEdit);
   return (
     <li className={`flex gap-1 py-1 pr-3 ${selectable ? '' : 'pl-3'} ${checked ? 'bg-primary-50' : ''}`}>

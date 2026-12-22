@@ -224,12 +224,18 @@ describe('EmployeeTimeClockCard', () => {
       expect(line).not.toContain('My info → Time clock PIN');
     });
 
-    it('tells a contractor\'s staff to set the PIN here, not to use an Employee app card contractors don\'t have', async () => {
+    it('shows a contractor the real app status and the same PIN choices as an employee', async () => {
+      const contractor = { ...employee, employment_type: 'contractor' } as Employee;
       hubWorkspace('not_invited');
-      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={{ ...employee, employment_type: 'contractor' } as Employee} enabled canEdit /></MemoryRouter></FeedbackProvider>);
-      const line = (await screen.findByTestId('time-clock-app-readiness')).textContent ?? '';
-      expect(line).toBe("Employee app: Not used. Contractors don't get the employee app, so set their PIN here.");
-      expect(line).not.toContain('Employee app card');
+      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={contractor} enabled canEdit /></MemoryRouter></FeedbackProvider>);
+      expect((await screen.findByTestId('time-clock-app-readiness')).textContent).toContain('Not invited. Kiosk only for now');
+      cleanup();
+      hubWorkspace('active');
+      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={contractor} enabled canEdit /></MemoryRouter></FeedbackProvider>);
+      expect((await screen.findByTestId('time-clock-app-readiness')).textContent).toContain('My info → Time clock PIN');
+      expect((screen.getByLabelText('Let them set it in the app') as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByLabelText("I'll type one")).toBeTruthy();
+      expect(screen.getByLabelText('Generate one')).toBeTruthy();
     });
 
     it('shows no app readiness line when the server sends no status, and makes no extra app request', async () => {

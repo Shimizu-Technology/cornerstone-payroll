@@ -367,7 +367,9 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
   return (
     <Card title="Home address">
       <div className="space-y-4">
-        <p className="emp-hint">Used for paychecks, W-2s and other tax and work documents.</p>
+        <p className="emp-hint">{state.info.workerType === '1099'
+          ? 'Used for payments, your 1099-NEC and other tax and work documents.'
+          : 'Used for paychecks, W-2s and other tax and work documents.'}</p>
         {mode === 'view' && <SavedNotice notice={notice} />}
         {mode === 'new' && <AddressForm initial={profile.address ? { ...profile.address } : EMPTY_ADDRESS} onSaved={onSaved} onClose={() => setMode('view')} />}
         {mode === 'edit' && pending && <AddressForm initial={pending.requested} requestId={pending.id} onSaved={onSaved} onClose={() => setMode('view')} />}
@@ -402,7 +404,9 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
               <AddressBlock address={profile.address} />
               {request?.status === 'approved' && (
                 <FormMessage tone="good">
-                  {request.decidedAt ? `Your new address was approved on ${longDate(request.decidedAt)}.` : 'Your new address was approved.'} {state.info.w2Delivery === 'mailed' ? 'Your W-2 will be mailed here.' : 'This is the address on file for your W-2.'}
+                  {request.decidedAt ? `Your new address was approved on ${longDate(request.decidedAt)}.` : 'Your new address was approved.'} {state.info.workerType === '1099'
+                    ? 'This is the address on file for your tax documents.'
+                    : state.info.w2Delivery === 'mailed' ? 'Your W-2 will be mailed here.' : 'This is the address on file for your W-2.'}
                   {request.decisionNote && <p className="mt-1 whitespace-pre-wrap break-words">{request.decisionNote}</p>}
                 </FormMessage>
               )}
@@ -807,7 +811,7 @@ export function KioskPinCard(): ReactElement | null {
 }
 
 function ProfileCards(): ReactElement {
-  const { readOnly, isFormer, isViewOnly } = useReadySession();
+  const { readOnly, isFormer, isViewOnly, state: session } = useReadySession();
   const brand = useBrand();
   const { state, reload, update } = useEmployeeData<EmployeeProfile>('profile', (api, linkId, signal) => api.profile(linkId, signal));
   const [saved, setSaved] = useState<{ card: 'contact' | 'address' | 'emergency'; message: string } | null>(null);
@@ -828,7 +832,7 @@ function ProfileCards(): ReactElement {
       {/* A view-only look at a former employee shows what they'd see; the banner already says it's view only. */}
       {isFormer && (
         <div className="emp-notice-inline emp-span-all" role="note">
-          <p className="text-neutral-700">Your details can't be changed here after your job ends. If you move, tell {brand.isFallback ? 'your employer' : brand.name} so your W-2 reaches you.</p>
+          <p className="text-neutral-700">Your details can't be changed here after your job ends. If you move, tell {brand.isFallback ? 'your employer' : brand.name} so your {session.info.workerType === '1099' ? '1099-NEC' : 'W-2'} reaches you.</p>
         </div>
       )}
       {isViewOnly && !isFormer && (
@@ -859,6 +863,8 @@ export function MyInfoTab(): ReactElement {
           </Card>
         )}
         {state.info.features.deliveryConsent && (
+          // The server lists W-2GU for a 1099 contractor only when a consent from
+          // their months as an employee remains (StatusPresenter.kinds_for).
           <DeliveryConsentSection kinds={['pay_statements', 'w2gu']} />
         )}
       </div>

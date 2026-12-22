@@ -23,7 +23,14 @@ class W9InviteService
   CreateResult = Data.define(:invite, :raw_token, :delivery_status)
   OtpVerifyResult = Data.define(:invite, :session_token)
 
-  def self.create!(company:, employee:, actor:, recipient_email:, email_binding_confirmed:, ip_address: nil, user_agent: nil, &revalidate_write_access)
+  # on_created: called with the new invite inside the transaction that creates
+  # it, before any email (a bulk send records it there). Raising rolls the
+  # invite back, so nothing is emailed.
+  # skip_if_open: refuse (code "w9_link_open") instead of replacing a link
+  # that is still open, decided under the employee lock. A bulk send never
+  # closes a newer single link.
+  def self.create!(company:, employee:, actor:, recipient_email:, email_binding_confirmed:, ip_address: nil, user_agent: nil,
+    on_created: nil, skip_if_open: false, &revalidate_write_access)
     Current.prevent_view_as_side_effects!
     raise ModuleSwitch::Off, "Digital W-9 is not enabled for this company" unless ModuleSwitch.on?(company, W9Digital::KEY)
     raise Error.new("Digital W-9 invites apply only to 1099 contractors.", field: :employee_id) unless employee.contractor?
@@ -72,6 +79,9 @@ class W9InviteService
           code: "recipient_delivery_blocked"
         )
       end
+      if skip_if_open && EmployeeW9Invite.where(company_id: company.id, employee_id: employee.id).active_pending.exists?
+        raise Error.new("A W-9 link is already open for this contractor.", field: :employee_id, code: "w9_link_open")
+      end
       ModuleSwitch.with_open!(company, W9Digital::KEY) do
         W9Routes.close_others!(employee: employee, reason: "reissued", actor: actor, at: now)
 
@@ -112,6 +122,7 @@ class W9InviteService
           }
         )
         request = OnboardingFormRequests.record_w9_sent!(employee: employee, invite: invite, actor: actor, at: now)
+        on_created&.call(invite)
       end
     end
 
@@ -287,10 +298,17 @@ class W9InviteService
   def self.lock_inviter!(company, user)
     actor = User.lock.find_by(id: user&.id)
     company.company_assignments.where(user_id: actor&.id).lock.load
-    return actor if actor&.payroll_access_allowed? && actor.can_access_company?(company.id) &&
-      (actor.client? ? !actor.client_viewer? : StaffRolePolicy.allowed?(actor, :payroll_operations, company: company))
+    return actor if inviter_allowed?(actor, company)
 
     raise AccessDenied, "You do not have permission to send Form W-9 invites."
   end
   private_class_method :lock_inviter!
+
+  # Who may send a Form W-9 invite: a client manager of the company, or staff
+  # with payroll operations. Never a client viewer.
+  def self.inviter_allowed?(actor, company)
+    return false unless actor.is_a?(User) && actor.payroll_access_allowed? && actor.can_access_company?(company.id)
+
+    actor.client? ? !actor.client_viewer? : StaffRolePolicy.allowed?(actor, :payroll_operations, company: company)
+  end
 end
