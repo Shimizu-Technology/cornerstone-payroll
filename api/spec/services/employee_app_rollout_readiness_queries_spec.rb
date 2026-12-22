@@ -43,6 +43,6 @@ RSpec.describe EmployeeAppRollout, type: :model do
     expected = many.to_h do |employee|
       [ employee.id, TenantScope.with_company(company.id) { EmployeeLinks::InviteEligibility.blocker(employee.reload) } ]
     end.compact
-    expect(many_blockers).to eq(expected.compact)
+    expect(many_blockers).to eq(expected)
   end
 end

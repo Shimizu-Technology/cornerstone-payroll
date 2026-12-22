@@ -337,14 +337,19 @@ module OnboardingForms
       status, due_on = w9_status(employee, pending, review)
       redo_needed = setting.redo_all? && !(review && %w[applied applied_for_pending_tin].include?(review.status) &&
         review.submission.created_at >= setting.redo_all_since)
+      send = last_w9_send(employee)
+      # Bulk W-9 invites (W9Batch): why this contractor can't get one now.
+      block = W9Batch.send_block(employee: employee, status: status, pending_review: pending, redo_needed: redo_needed,
+        contact_block: contact_block(employee), unavailable: w9_unavailable)
+      open_since = w9_open_request_on(employee, send)
       Row.new(
         employee: employee, form: "w9", status: status, status_label: W9_STATUSES.fetch(status), due_on: due_on,
-        next_action: NEXT_ACTIONS[status], request_line: w9_request_line(employee, pending), has_email: email?(employee),
+        next_action: w9_next_action(status, block, open_since), request_line: w9_request_line(employee, pending, send, review), has_email: email?(employee),
         app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: false,
-        redo_needed: redo_needed, search: search,
-        # W-9 sending stays on the employee page until MVP-2.
-        send_block: "W-9 requests are sent from the employee page", default_selected: false, wording: nil, last_send: nil,
-        open_request: nil, awaiting_worker: w9_awaiting_worker?(employee, pending, review), review_id: pending&.id
+        redo_needed: redo_needed, search: search, send_block: block,
+        default_selected: block.nil? && open_since.nil? && (W9_MISSING.include?(status) || redo_needed),
+        wording: W9Batch::WORDING, last_send: send, open_request: open_since,
+        awaiting_worker: send&.status == "queued" || w9_awaiting_worker?(employee, pending, review), review_id: pending&.id
       )
     end
 
@@ -415,10 +420,19 @@ module OnboardingForms
       !(review && %w[applied applied_for_pending_tin].include?(review.status) && review.submission.created_at >= invite.created_at)
     end
 
-    def w9_request_line(employee, pending)
+    def w9_request_line(employee, pending, send = nil, review = nil)
       return "Signed, ready to review" if pending
 
       invite = open_w9_invites[employee.id]
+      # A bulk send newer than the open link (or still going out, or a cancel
+      # still closing the link it sent) says how it went, unless a newer
+      # request (another W-9 link) or W-9 applied since has taken its place.
+      closing = invite && send&.employee_w9_invite_id == invite.id && Batch::REVOKE_OWED.include?(send.status)
+      if send && send.status != "sent" &&
+          (send.status == "queued" || closing || ((invite.nil? || send.created_at > invite.created_at) && !w9_send_superseded?(send, review)))
+        line = w9_send_line(send)
+        return line if line
+      end
       return unless invite
 
       day = invite.created_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
@@ -428,6 +442,71 @@ module OnboardingForms
       return "W-9 link created, email not confirmed" unless W9_DELIVERED.include?(invite.delivery_status)
 
       "W-9 link sent #{day}"
+    end
+
+    def w9_next_action(status, block, open_since)
+      return NEXT_ACTIONS[status] unless block.nil? && open_since.nil? && W9_MISSING.include?(status)
+
+      "Send a W-9 invite, or upload a paper W-9.#{' Blocks 1099s.' if status == 'missing_no_tin'}"
+    end
+
+    # A W-9 link other than this send's own was created after it, or a W-9
+    # was applied from a submission made after it.
+    def w9_send_superseded?(send, review)
+      return true if review && review.submission.created_at > send.created_at
+
+      (w9_invite_times[send.employee_id] || []).any? do |id, created_at|
+        id != send.employee_w9_invite_id && created_at > send.created_at
+      end
+    end
+
+    # Employee id => [[invite id, created_at], ...] for every W-9 link, any status.
+    def w9_invite_times
+      @w9_invite_times ||= only_listed(EmployeeW9Invite.where(company_id: company.id), :employee_id)
+        .pluck(:employee_id, :id, :created_at).group_by(&:first).transform_values { |rows| rows.map { |row| row.drop(1) } }
+    end
+
+    def w9_send_line(send)
+      day = (send.sent_at || send.created_at).in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
+      # The cancel's close read from the link as it is now (W9Batch.live_status).
+      case Batch.live_status(send, invites: revoke_owed_invites)
+      when "queued" then "Sending…"
+      when "failed" then "W-9 link couldn't be sent"
+      when "skipped" then "W-9 link not sent (#{(@staff && send.staff_message.presence) || send.message.presence || 'skipped'})"
+      when "cancelled" then "Request cancelled"
+      when "revoked" then "W-9 link closed #{day}"
+      when "revoke_pending" then "Batch cancelled. Closing this W-9 link; it retries on its own."
+      when "revoke_failed" then "Batch cancelled, but this W-9 link couldn't be closed. Send a new one from the employee page to replace it."
+      end
+    end
+
+    # The Guam date of an open W-9 request (a bulk send going out, or a W-9
+    # link that is still open), or nil. Bulk skips these.
+    def w9_open_request_on(employee, send)
+      return PayrollBusinessClock.today if send&.status == "queued"
+
+      invite = open_w9_invites[employee.id]
+      invite&.created_at&.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE)&.to_date
+    end
+
+    def w9_unavailable
+      @w9_unavailable = [ W9Batch.unavailable_reason(company) ] unless defined?(@w9_unavailable)
+      @w9_unavailable.first
+    end
+
+    def last_w9_send(employee)
+      w9_sends[employee.id]
+    end
+
+    # W-9 links behind the latest W-9 sends' owed closes, loaded once for every row.
+    def revoke_owed_invites
+      @revoke_owed_invites ||= W9Batch.revoke_owed_invites(w9_sends.values)
+    end
+
+    def w9_sends
+      @w9_sends ||= only_listed(OnboardingFormSend.where(company_id: company.id, form_kind: "w9"), :employee_id)
+        .select("DISTINCT ON (employee_id) onboarding_form_sends.*")
+        .reorder(:employee_id, created_at: :desc, id: :desc).index_by(&:employee_id)
     end
 
     # ---------- shared ----------

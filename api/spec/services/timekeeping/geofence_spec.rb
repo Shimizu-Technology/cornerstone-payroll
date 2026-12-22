@@ -45,6 +45,24 @@ RSpec.describe Timekeeping::Geofence do
         .to have_attributes(result: "outside", decision: "blocked")
     end
 
+    it "widens the radius by the company's accuracy allowance, from 0 up to 250 m" do
+      # 150 m radius; the reading is 330 m away and claims 200 m accuracy.
+      far_edge = reading("latitude" => 13.4745 + (330 / 111_195.0), "accuracy_meters" => 200)
+      allowance = ->(meters) { TimekeepingLocationPolicy.new(enforcement: "require", unavailable_action: "block", accuracy_allowance_meters: meters) }
+
+      expect(described_class.evaluate(policy: allowance.call(100), sites: [ site ], reading: far_edge))
+        .to have_attributes(result: "outside", decision: "blocked")
+      expect(described_class.evaluate(policy: allowance.call(200), sites: [ site ], reading: far_edge))
+        .to have_attributes(result: "inside", decision: "allowed")
+      # The reading's own accuracy still bounds the slack: 250 allowed, 200 claimed.
+      expect(described_class.evaluate(policy: allowance.call(250), sites: [ site ], reading: reading("latitude" => 13.4745 + (360 / 111_195.0), "accuracy_meters" => 200)))
+        .to have_attributes(result: "outside")
+      # 0 checks the bare radius.
+      edge = reading("latitude" => 13.4745 + (160 / 111_195.0), "accuracy_meters" => 50)
+      expect(described_class.evaluate(policy: allowance.call(0), sites: [ site ], reading: edge)).to have_attributes(result: "outside")
+      expect(described_class.evaluate(policy: allowance.call(100), sites: [ site ], reading: edge)).to have_attributes(result: "inside")
+    end
+
     it "decides each outcome from the policy deterministically" do
       outside = reading("latitude" => 13.49)
       cases = {

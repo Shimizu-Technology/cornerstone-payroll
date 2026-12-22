@@ -171,6 +171,57 @@ describe('a contractor in the employee app', () => {
     expect(screen.queryByText(/W-2/)).toBeNull();
   });
 
+  // A W-2GU consent from months as an employee (StatusPresenter.kinds_for
+  // lists it only then): its status and Withdraw show, never a consent or
+  // keep-paper form, which the API would refuse.
+  function consentItem(kind: 'pay_statements' | 'w2gu', status: 'not_consented' | 'consented' | 'withdrawn') {
+    const title = kind === 'w2gu' ? 'Electronic Form W-2GU Delivery Consent' : 'Electronic Pay Statement Delivery Consent';
+    return {
+      kind, status,
+      active_consent: status === 'consented'
+        ? { id: 12, disclosure_version: 'v1', disclosure_digest: 'b'.repeat(64), given_at: '2026-05-01T10:00:00Z',
+          method: 'employee_portal_pdf_verified', matches_current_disclosure: true }
+        : null,
+      last_withdrawn_at: status === 'withdrawn' ? '2026-11-25T11:15:00Z' : null,
+      disclosure: { version: 'v1', title, text: 'Paper copy unless you consent.', digest: 'b'.repeat(64),
+        published_at: '2026-01-01T00:00:00Z', draft_marker: false },
+      requires_access_proof: kind === 'w2gu', email_notice_locked_on: false, paper_continues: true, electronic_only_ready: false,
+    };
+  }
+
+  async function myInfoWithConsents(consents: unknown[]): Promise<void> {
+    window.history.pushState({}, '', '/my-info');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/delivery_consents': () => Response.json({ paper_delivery_continues: true, consents }),
+    }));
+    render(<EmployeeApp />);
+    await screen.findByRole('region', { name: 'Electronic pay statements' });
+  }
+
+  it('shows a leftover W-2GU consent with Withdraw, but no consent form', async () => {
+    await myInfoWithConsents([consentItem('pay_statements', 'not_consented'), consentItem('w2gu', 'consented')]);
+    const card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
+    expect(within(card).getByRole('button', { name: 'Switch back to paper (withdraw consent)' })).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'Consent to electronic Form W-2GU' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /Keep paper/ })).toBeNull();
+    // Pay statements still offer the form, as for anyone.
+    expect(within(screen.getByRole('region', { name: 'Electronic pay statements' })).getByRole('button', { name: /Keep paper/ })).toBeTruthy();
+  });
+
+  it('shows a withdrawn leftover W-2GU consent as withdrawn, with no form to consent again', async () => {
+    await myInfoWithConsents([consentItem('pay_statements', 'not_consented'), consentItem('w2gu', 'withdrawn')]);
+    const card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
+    expect(within(card).getByText(/You withdrew electronic consent on/)).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'Consent to electronic Form W-2GU' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /Keep paper/ })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Switch back to paper (withdraw consent)' })).toBeNull();
+  });
+
+  it('shows no W-2GU card to a contractor with no W-2GU record', async () => {
+    await myInfoWithConsents([consentItem('pay_statements', 'not_consented')]);
+    expect(screen.queryByRole('region', { name: 'Electronic Form W-2GU' })).toBeNull();
+  });
+
   it('keeps the W-2 wording for an employee', async () => {
     window.history.pushState({}, '', '/pay/701');
     vi.stubGlobal('fetch', routes('w2', {

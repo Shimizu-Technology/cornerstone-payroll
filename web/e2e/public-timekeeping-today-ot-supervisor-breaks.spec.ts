@@ -318,7 +318,7 @@ test('TimekeepingTeam supervisor live break controls have 44px+ targets, lunch r
   await page.screenshot({ path: testInfo.outputPath('team-end-lunch-modal-390.png'), fullPage: true });
 
   await dialog.getByRole('button', { name: 'End break' }).click();
-  await expect(page.getByText(/Ended lunch break for Cora Lim/)).toBeVisible();
+  await expect(page.getByText(/Ended lunch for Cora Lim/)).toBeVisible();
   expect(endPayload).toMatchObject({
     employee_id: 77,
     shift_id: '502',
