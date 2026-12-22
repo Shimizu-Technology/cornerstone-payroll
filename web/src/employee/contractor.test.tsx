@@ -116,6 +116,24 @@ describe('a contractor in the employee app', () => {
     expect(calledPaths(fetchMock)).not.toContain('/employee/tax_forms');
   });
 
+  it('says My info uses the address for a 1099-NEC, not a W-2', async () => {
+    window.history.pushState({}, '', '/my-info');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/context': () => Response.json({
+        first_name: 'Casey', status: 'active', worker_type: '1099', w2_delivery: 'mailed',
+        features: { stubs: true, tax_forms: true, profile_requests: true, delivery_consent: true },
+      }),
+      '/employee/profile': () => Response.json({
+        legal_name: 'Casey Synthetic', email: 'casey@example.net', email_verified: true, phone: null, phone_confirmed: false,
+        address: { address_line1: '100 Example Rd', address_line2: null, city: 'Tamuning', state: 'GU', zip: '96913' },
+        payment_method: 'direct_deposit', emergency_contacts: [], address_request: null, other_request_pending: false,
+      }),
+    }));
+    render(<EmployeeApp />);
+    expect(await screen.findByText('Used for payments, your 1099-NEC and other tax and work documents.')).toBeTruthy();
+    expect(screen.queryByText(/W-2/)).toBeNull();
+  });
+
   it('keeps the W-2 wording for an employee', async () => {
     window.history.pushState({}, '', '/pay/701');
     vi.stubGlobal('fetch', routes('w2', {

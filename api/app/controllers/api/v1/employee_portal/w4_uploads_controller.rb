@@ -58,6 +58,8 @@ module Api
 
         def require_w4_uploads_access!
           company = employee_access_context.company
+          # A 1099 contractor has no W-4 to upload.
+          return head :not_found unless employee_access_context.employee.w2_employee?
           unless ModuleSwitch.on?(company, W4PaperEntryService::KEY) && ModuleSwitch.on?(company, EmployeeSignedFormUpload::SWITCH_KEY)
             return render json: { code: "module_switched_off" }, status: :not_found
           end

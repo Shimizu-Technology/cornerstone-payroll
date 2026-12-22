@@ -21,25 +21,30 @@ module EmployeeLinks
       end
     end
 
+    # What sign-up checks, plus an email: a person's date of birth and 9-digit
+    # SSN, or a business contractor's 9-digit EIN (Verify).
     def self.activation_prerequisites(employee)
-      today = PayrollBusinessClock.today
       missing = []
-      dob = employee.date_of_birth
-      missing << "date_of_birth" unless dob.present? && dob.year >= 1900 && dob < today
-      missing << "ssn" unless employee.valid_filing_ssn?
+      if employee.business_contractor?
+        missing << "ein" unless employee.contractor_ein.to_s.gsub(/\D/, "").length == 9
+      else
+        dob = employee.date_of_birth
+        missing << "date_of_birth" unless dob.present? && dob.year >= 1900 && dob < PayrollBusinessClock.today
+        missing << "ssn" unless employee.valid_filing_ssn?
+      end
       missing << "email" unless EmployeeLinks.email_format?(employee.email)
 
       PrerequisiteResult.new(eligible: missing.empty?, missing: missing)
     end
 
+    # The same rule as blocker: with full readiness, exactly whether the
+    # invite would go through; without it, the sign-up details plus, under
+    # the readiness gate, an email (Milestone 5 self-onboarding).
     def self.eligible?(employee, require_full_readiness: true)
-      return true unless employee.readiness_gate_enforced?
+      return blocker(employee).nil? if require_full_readiness
+      return false if identity_blocker(employee)
 
-      if require_full_readiness
-        EmployeeReadinessEvaluator.ready?(employee)
-      else
-        activation_prerequisites(employee).eligible?
-      end
+      !employee.readiness_gate_enforced? || activation_prerequisites(employee).eligible?
     end
 
     # Why this person can't be invited yet, as one plain sentence, or nil.
@@ -77,9 +82,7 @@ module EmployeeLinks
     # with date of birth and SSN last 4.
     def self.identity_blocker(employee)
       if employee.business_contractor?
-        return if employee.contractor_ein.to_s.gsub(/\D/, "").length == 9
-
-        return BUSINESS_EIN_MESSAGE
+        return activation_prerequisites(employee).missing.include?("ein") ? BUSINESS_EIN_MESSAGE : nil
       end
 
       missing = activation_prerequisites(employee).missing - [ "email" ]

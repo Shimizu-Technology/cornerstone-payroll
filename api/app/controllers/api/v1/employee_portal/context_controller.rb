@@ -19,8 +19,8 @@ module Api
           features = CompanyFeatures.for(employee_access_context.company)
           open_features = FEATURES.index_with { |feature| feature_open?(features, feature) }
           contractor = employee_access_context.employee.contractor?
-          # A 1099 contractor has no W-4: no withholding screen or W-4 tasks.
-          if !contractor && W4EmployeeSigning.history_open?(employee_access_context)
+          # Closed for a 1099 contractor, who has no W-4 (history_open?).
+          if W4EmployeeSigning.history_open?(employee_access_context)
             open_features[:withholding] = true
             open_features[:w4_drafts] = true if !impersonated_session? && W4EmployeeSigning.signing_open?(@employee_link)
           end

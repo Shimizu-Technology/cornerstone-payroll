@@ -120,6 +120,16 @@ RSpec.describe "Contractors in the employee app", type: :request do
       expect(response.parsed_body).to include("worker_type" => "1099")
     end
 
+    it "takes the EIN typed with spaces or a spaced dash" do
+      [ "12 3456789", " 12 - 3456789 " ].each_with_index do |typed, index|
+        other = create(:employee, :business_contractor, company: company, business_name: "Typed EIN #{index} LLC",
+          email: "typed#{index}@example.net", contractor_ein: format("%02d-3456789", 20 + index))
+        invite = invite!(other, actor: staff)
+        post_activation({ token: invite.token, ein: typed.sub("12", (20 + index).to_s), email: other.email })
+        expect_sign_up_started
+      end
+    end
+
     it "counts a wrong EIN like any wrong detail, and locks the invite for 24 hours after five" do
       invite = invite!(business, actor: staff)
       4.times { expect(business_attempt(invite, "123456780")).to eq(generic) }

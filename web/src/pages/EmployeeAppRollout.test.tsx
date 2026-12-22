@@ -111,6 +111,20 @@ describe('Employee app rollout', () => {
     expect(list.getByText(/Add the business's 9-digit EIN/)).toBeTruthy();
   });
 
+  it('shows a state from a newer API as a plain badge instead of crashing, and leaves it out of the filter counts', async () => {
+    const future = person(30, 'Future Worker', { state: 'some_new_state' as RolloutPerson['state'], can_invite: false });
+    mocks.get.mockResolvedValue({ data: { ...rollout, can_print_codes: false, people: [person(21, 'Sample One'), future] } });
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    const list = within(await screen.findByRole('list', { name: 'Employees' }));
+    const row = within(list.getByText('Future Worker').closest('li')!);
+    expect(row.getByText('See their record')).toBeTruthy();
+    const filters = within(screen.getByRole('group', { name: 'Show only' }));
+    expect(filters.getByRole('button', { name: /Everyone/ }).textContent).toBe('Everyone 2');
+    expect(filters.getByRole('button', { name: /Not invited/ }).textContent).toBe('Not invited 1');
+    expect(filters.getAllByRole('button').every((chip) => !/NaN/.test(chip.textContent ?? ''))).toBe(true);
+  });
+
   it('invites everyone not yet invited after a confirm with the count, then shows live progress', async () => {
     mocks.get.mockResolvedValue({ data: { ...rollout, people } });
     mocks.post.mockResolvedValue({ data: batch() });

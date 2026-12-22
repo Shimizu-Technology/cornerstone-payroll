@@ -91,7 +91,7 @@ function IdentityFields({ draft, setDraft, problems, token }: { draft: IdentityD
           hint="All 9 digits, as on your W-9. The dash is optional."
           inputMode="numeric"
           autoComplete="off"
-          maxLength={10}
+          maxLength={16}
           value={draft.ein.length > 2 ? `${draft.ein.slice(0, 2)}-${draft.ein.slice(2)}` : draft.ein}
           onChange={(event) => setDraft({ ...draft, ein: event.target.value.replace(/\D/g, '').slice(0, 9) })}
           error={problems.ein}

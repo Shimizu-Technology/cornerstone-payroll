@@ -63,6 +63,8 @@ export interface PrintedInvite {
   expires_at: string;
   /** The company lets employees sign up with a phone number instead of an email. */
   phone_sign_in?: boolean;
+  /** What sign-up asks for: a business's EIN, or date of birth and SSN last 4. Older responses omit it. */
+  identity_check?: 'ein' | 'dob_ssn';
 }
 
 export interface InviteOutcome {

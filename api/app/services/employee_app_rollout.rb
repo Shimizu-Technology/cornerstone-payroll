@@ -90,7 +90,9 @@ class EmployeeAppRollout
         review_email = email_ready && login_emails.include?(email) &&
           !EmployeeContactValidator.validate_for_invite(employee, company: @company, actor: actor).valid?
         if blocker
-          counts[:needs_info] += 1
+          # Counted only where the person list says Needs info: turned-off
+          # access shows as Turned off (person), not as needing details.
+          counts[:needs_info] += 1 unless turned_off_access?(access)
         else
           candidate_rows << row.slice(:id, :name, :email).merge(email_ready: email_ready && !review_email, email_review_required: review_email)
           counts[:ready_to_invite] += 1 if email_ready && !review_email
@@ -132,7 +134,7 @@ class EmployeeAppRollout
     when :locked then :locked
     when :invited then :invited
     when :active then login_active == false ? :turned_off : :set_up
-    when :revoked then access.revoked_reason == "invite_expired" ? nil : :turned_off
+    when :revoked then turned_off_access?(access) ? :turned_off : nil
     end
     state ||= if blocker then :needs_info
     elsif email_ready then :not_invited
@@ -156,10 +158,23 @@ class EmployeeAppRollout
 
   private
 
+  # Access someone turned off, as opposed to an invite that expired unused.
+  def turned_off_access?(access)
+    access.present? && status_of(access) == :revoked && access.revoked_reason != "invite_expired"
+  end
+
   # Why each of these people can't be invited yet, by employee id, from the
   # same rule the invite uses. Ready-to-pay checks run as one batch.
+  # The readiness check reads each person's pay rates, compensation history,
+  # W-4s and withholding letters; they are loaded for everyone at once here
+  # (as the client Employees list does), so the check costs the same number
+  # of queries for 5 people or 500.
+  READINESS_PRELOADS = %i[employee_wage_rates employee_wage_rate_versions employee_compensation_changes
+    employee_w4_elections employee_withholding_letters].freeze
+
   def invite_blockers(candidates)
     gated = candidates.select(&:readiness_gate_enforced?)
+    ActiveRecord::Associations::Preloader.new(records: gated, associations: READINESS_PRELOADS).call if gated.any?
     readiness = gated.any? ? EmployeeReadinessEvaluator.evaluate_batch(gated, company: @company) : {}
     candidates.each_with_object({}) do |employee, result|
       reason = EmployeeLinks::InviteEligibility.blocker(employee, readiness: readiness[employee.id])

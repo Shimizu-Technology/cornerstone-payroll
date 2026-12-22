@@ -38,8 +38,10 @@ module EmployeeLinks
     ALERT_LOCK_NAMESPACE = 450_402
     DOB_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
     SSN4_PATTERN = /\A\d{4}\z/
-    # A 9-digit EIN, with or without its usual dash.
-    EIN_PATTERN = /\A\d{2}-?\d{7}\z/
+    # A 9-digit EIN once spaces and dashes are taken out ("12-3456789",
+    # "12 3456789", " 12 - 3456789 ").
+    EIN_PATTERN = /\A\d{9}\z/
+    EIN_INPUT_MAX = 32
     # Compared against when no link matches, so a miss does the same work.
     DUMMY_SECRET = "0000-00-00|0000"
 
@@ -123,7 +125,8 @@ module EmployeeLinks
     # can't send both and have either one count.
     def supplied_secret
       unless @ein.nil?
-        ein = @ein.is_a?(String) && EIN_PATTERN.match?(@ein.strip) ? @ein.strip.delete("-") : "x"
+        digits = @ein.is_a?(String) && @ein.length <= EIN_INPUT_MAX ? @ein.gsub(/[\s-]/, "") : ""
+        ein = EIN_PATTERN.match?(digits) ? digits : "x"
         return "ein:#{ein}"
       end
 

@@ -654,6 +654,12 @@ RSpec.describe "Employee app rollout administration", type: :request do
       no_ein = create(:employee, :business_contractor, company: company, first_name: "Robin", email: "books@example.test")
       no_ein.update_columns(contractor_ein: nil)
       business = create(:employee, :business_contractor, company: company, first_name: "Jordan", email: "jordan@example.test")
+      # Turned off and missing a date of birth: shown as Turned off, so not
+      # counted under Needs info either.
+      turned_off = create(:employee, company: company, first_name: "Riley", email: "riley@example.test", phone: "671-555-0105")
+      turned_off.update_columns(date_of_birth: nil)
+      EmployeeAccountLink.create!(company: company, employee: turned_off, status: "revoked", revoked_at: 1.day.ago,
+        revoked_reason: "Left the restaurant")
 
       [ staff, client ].each do |actor|
         get rollout_path(actor), headers: headers(actor)
@@ -671,6 +677,8 @@ RSpec.describe "Employee app rollout administration", type: :request do
           "needs_info_reason" => EmployeeLinks::InviteEligibility::BUSINESS_EIN_MESSAGE)
         expect(people.fetch(business.id)).to include("state" => "not_invited", "can_invite" => true, "needs_info_reason" => nil)
         expect(people.fetch(employee.id)).to include("state" => "not_invited", "can_invite" => true)
+        expect(people.fetch(turned_off.id)).to include("state" => "turned_off", "needs_info_reason" => nil)
+        expect(data["people"].count { |row| row["state"] == "needs_info" }).to eq(data.dig("counts", "needs_info"))
       end
 
       # The invite says the same thing.

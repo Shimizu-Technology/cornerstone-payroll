@@ -36,6 +36,10 @@ const BADGES: Record<PersonState, { label: string; variant: 'success' | 'warning
   turned_off: { label: 'Turned off', variant: 'outline' },
 };
 
+// A state this page doesn't know yet (a newer API with an older page still
+// open): a plain badge, no detail line, and no filter count, instead of a crash.
+const UNKNOWN_BADGE = { label: 'See their record', variant: 'default' } as const;
+
 const EMAIL_PROBLEMS: Record<NonNullable<RolloutPerson['email_problem']>, string> = {
   missing: 'No email on file. Add one to invite them.',
   invalid: 'This email isn’t valid. Fix it to invite them.',
@@ -69,6 +73,8 @@ function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: 
       return person.invite_expired
         ? `Invite expired ${formatEmployeeAppDate(person.invite_expires_at)}. Resend it.`
         : `Invite sent. Waiting for them to set up. Expires ${formatEmployeeAppDate(person.invite_expires_at)}.`;
+    default:
+      return null;
   }
 }
 
@@ -103,7 +109,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
     const result = Object.fromEntries(FILTERS.map(([key]) => [key, 0])) as Record<Filter, number>;
     for (const person of people) {
       result.all += 1;
-      result[person.state] += 1;
+      if (Object.hasOwn(BADGES, person.state)) result[person.state] += 1;
       if (person.needs_attention) result.needs_attention += 1;
     }
     return result;
@@ -262,7 +268,7 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, selectable, c
   notice: string | null;
   onSaved: (text: string) => void;
 }) {
-  const badge = BADGES[person.state];
+  const badge = (Object.hasOwn(BADGES, person.state) ? BADGES[person.state] : undefined) ?? UNKNOWN_BADGE;
   const note = detail(person, audience, canEdit);
   return (
     <li className={`flex gap-1 py-1 pr-3 ${selectable ? '' : 'pl-3'} ${checked ? 'bg-primary-50' : ''}`}>
