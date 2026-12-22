@@ -1,38 +1,62 @@
-# Time clock: one-page guide for workers
+# New time clock: one-page guide for workers
 
-Your company uses one or both of these: the **phone clock** in the employee app, and a **shared time clock** (a tablet at work). Times are Guam time (ChST). Your manager checks your time before it counts toward pay.
+**When it starts.** You switch to the new time clock at **12:00 AM on Saturday, January 16, 2027** (Guam time). If the date moves, it will be **Monday, February 1, 2027**, and your supervisor will tell you. Until then, keep using the old clock.
 
-## Phone clock (employee app → Clock)
+**One rule.** From the start date, clock in and out **only** on the new clock: the **phone app** or the **office tablet**. Never use the old clock again, and never clock in on both.
 
-**Clock in.** If you work at more than one site or job, pick a **Site** and a **Work category** (both optional, but choose both or neither). With six or fewer categories you tap one; with more you pick from a list. Returning workers start with their last job picked ("Your last job is picked. Tap another to change it."). On your first shift, your primary (or only) site is picked for you (plus your work category if you only have one), and your primary site is marked **(Primary)**.
+**Mostly the same as before.** Same work categories (Admin Duties, Aircraft Maintenance, Flight Hours, Ground Instruction, Other, Solo), in the same A to Z order. Your supervisor still approves your time.
 
-**While you work.** The timer shows **time worked** on this shift, less any unpaid lunch. To change jobs, choose a category under **Switch work category** and tap **Switch work**. You can switch once you've worked at least a minute on the current job. At companies with clock rules on, **Recent shifts** shows the full switched-work trail (for example, `Prep line → Dish station` and the time you changed work).
+## What's different
 
-**Breaks.** Tap **Rest break** (paid), **Lunch break** (unpaid if you take the full off-duty time, paid if shorter) or **On-duty meal** (paid, you stay on duty). On a lunch break, tick the box only if you were completely off duty. When you're done, tap **End break**. At the end of the day, **End break & clock out** does both together.
+| Before | Now |
+|---|---|
+| Your old kiosk PIN | A **new 6-digit PIN**, on a slip from the office. Your old PIN won't work |
+| Start break / End break | **Lunch**, then **Clock back in** (phone) or **Back to work** (tablet) |
+| Log time | **Log completed work** |
+| Tablet saves right away | The tablet **counts to 5**, then saves. **Undo** shows after |
 
-**Clock out.** Every phone clock-out (including **End break & clock out**) opens a quick confirmation before ending your shift—with an extra amber warning if your shift is under an hour or open more than 12 hours:
-- **Clock out now** (or **End break & clock out now**) if the time is right.
-- **I stopped earlier** if you forgot to clock out. Enter the date and time you really stopped and a reason, then **Save recovered time**. It can't be before your clock-in, your last switch or a break you recorded, and your manager reviews it.
-- **Keep working** (or **Stay on break**) to change nothing.
+## Office tablet
 
-**Forgot to clock in?** Use **Log completed work**: date, start, end (it can end the next day), an optional note, then **Send for approval**. A logged entry can be up to 24 hours and can't end in the future. It counts toward pay only after your manager approves it.
+1. Type your **6-digit PIN** and tap **Continue**. If the wrong name shows, tap **This isn't me**.
+2. **Clock in.** Your usual job is already picked. Tap another to change it, then tap **Clock in**.
+3. **The tablet counts to 5, then saves.** Tapped the wrong thing? Tap **Cancel**. You can walk away; it still saves. After it saves, **Undo** shows for about 10 seconds.
+4. **Lunch.** Tap **Lunch** when you stop to eat. When you're back, enter your PIN and tap **Back to work**. Leaving for the day from lunch? Tap **Go home**.
+5. **Switch work.** Tap **Switch work**, tap the job, then **Switch**. You stay clocked in. You need at least one minute on the current job first.
+6. **Clock out.** Tap **Clock out**. Forgot to clock out earlier? Tap **I stopped earlier** and set the time you really stopped.
+7. Tap **Done** or **Exit**. If you walk away, the tablet asks "Still here?" and then signs you out.
 
-**Fix or take back an entry** (under your recent shifts):
-- **Withdraw** removes a finished entry you logged yourself from your hours and the review queue. Give a reason, then **Withdraw entry**. It stays in your history as Withdrawn. You can't withdraw an entry once a manager has reviewed or corrected it, or once its period is locked or exported.
-- **Request change** asks for different times or break minutes on a completed shift that isn't approved or denied yet. Give a reason, then **Send request**. Your shift stays as it is until a reviewer approves the change. One open request per shift.
+The tablet also shows how many of your shifts are **waiting for approval**.
 
-**Skipped meal or emergency long day.** If you and your employer agreed to skip a meal (6-hour day or less), or an emergency caused a split shift over 14 hours, tap **Add a skipped-meal or long-day note** under **Recent shifts**. Pick what it's about, fill in what happened and who agreed (or a reference), then tap **Save note**.
+## Phone app
 
-## Shared time clock (tablet)
+1. Open the app and tap **Clock**.
+2. **Clock in.** Your last job is already picked. Tap another to change it, then tap **Clock in**. If your company checks location, the app checks it once when you clock in, never after.
+3. **Lunch.** Tap **Lunch**. When you're back, tap **Clock back in**. Started lunch by mistake? Tap **Undo**.
+4. **Switch work.** Under **Switch work category**, pick the job, then confirm **Switch to ...?**. You stay clocked in.
+5. **Clock out.** Tap **Clock out**. The app asks "Clock out now?":
+   - **Clock out now** if the time is right.
+   - **I stopped earlier** if you forgot. Enter the time you really stopped and a reason.
+   - **Keep working** to change nothing.
+6. **Recent shifts** shows each shift as **Waiting for approval**, **Approved** or **Needs correction**.
 
-**Sign in.** Enter your PIN (or your worker number and then your PIN, depending on how your company set it up) and tap **Continue**. Forgot your PIN? Ask your manager for a new one. Tap **This isn't me** if the wrong name shows.
+**Can't clock in because of location?** Tap **Record the time I worked**, or use the office tablet.
 
-**Clock in, breaks and going home.** Tap **Rest break**, **Meal break** or **On-duty meal** to start a break; **Back to work** to end it; **Go home** to end your break and clock out. Each tap waits 5 seconds first (tap **Cancel** to stop). Afterwards the screen shows **Undo** for about 10 seconds in case you tapped the wrong thing.
+## CFIs: logging hours after a flight
 
-**Switch work.** Tap **Switch work**, then the job you're on now. You need at least one minute on the current job first.
+1. In the phone app, open **Clock**, then **Log completed work** (this used to be **Log time**).
+2. Enter the date, start and end time, your work category, any breaks, and a short note if you like (student, aircraft or lesson).
+3. Tap **Send for approval**. It shows **Waiting for approval** until your supervisor approves it.
+4. Made a mistake before it's approved? Tap **Request change**, or **Withdraw** it and log it again.
 
-**I stopped earlier.** If you're still clocked in but stopped working earlier, tap **I stopped earlier**. If you were on a break, set when the break ended first. Then set when you stopped with the −/+ buttons and tap **Save stop time**. Your manager will check it.
+## Lunch and pay
 
-**Pay stub.** Tap **Pay stub** (Email it to me) to ask the office to email your pay stub to the email on your record. The tablet only says your request was sent. It never shows a pay date, an amount or your address. You can ask up to 3 times in 24 hours.
+- A lunch of **30 minutes or more** is unpaid. A shorter lunch is paid.
+- **Worked during lunch?** On the phone, tap **I worked during lunch** on that shift. On the tablet, tap **Worked during lunch? Tell your manager**. That lunch gets paid once your supervisor checks it.
 
-**Done.** Tap **Done** or **Exit** when you finish. If you walk away, the tablet asks "Still here?" before it signs you out.
+## Problems
+
+- **Forgot your PIN, or locked out?** Ask your supervisor for a new PIN.
+- **Tablet says something didn't save?** Tell your supervisor right away. They can add the time.
+- **Forgot to clock in?** Use **Log completed work** on the phone, or ask your supervisor to record it.
+- **Overnight shift on the start date?** Clock out on the old clock at 11:59 PM, then clock in on the new one at 12:00 AM.
+- Never share your PIN or your sign-in code.

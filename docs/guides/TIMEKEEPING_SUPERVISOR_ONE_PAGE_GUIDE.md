@@ -1,27 +1,58 @@
-# Timekeeping: one-page guide for supervisors and managers
+# New time clock: one-page guide for supervisors
 
-**Who sees what.** A **time supervisor** works in the supervisor workspace: Today, Review shifts, Leave requests, Team hours, Activity, Time clock PINs, Pay stubs, Roles & access and Location rules. A supervisor sees only the workers in their own review groups, and never acts on their own record. The **Team** page (live break and work-switch fixes) and **Lock all time clocks** belong to Payroll staff and the client's timekeeping manager. Some tabs show only when your company has them turned on.
+**When it starts.** Workers switch to the new time clock at **12:00 AM on Saturday, January 16, 2027** (Guam time). If the date moves, it will be **Monday, February 1, 2027**. Until then, workers keep using the old clock, and you keep approving there.
 
-## Today
+**One rule.** From the start date, every clock-in, clock-out and hand-entered shift goes only into the new system. Never tell a worker to use the old clock "just for today". Time worked before the start date stays in the old clock.
 
-**Today attention** lists what needs you, with a count on each row ("All clear" when nothing does). Overtime shows as **{n}h projected OT**, the overtime the open shifts are on track for. **Review shifts** takes you straight to the waiting shifts.
+**Who approves.** Review groups are **CFI**, **Maintenance** and **Administration**. The **CFI approver** approves CFIs; the **operations approver** approves everyone else. As client managers, both of you can see all three groups.
 
-## Team and time clocks (Payroll staff and client timekeeping managers)
+## What's different for you
 
-- **Team** shows each worker's live status. If a worker forgot a break or a job change, use **Start break**, **End break**, **Switch work** (then **Record switch**) or **Clock out** for them. Each needs a reason, and each is recorded under your name.
-- **Lock all time clocks** (Time-clock kiosks page) stops every tablet from taking sign-ins right away and signs out anyone signed in. It needs a reason. Only **Unlock all time clocks** reopens them. Supervisors can't do this; ask an administrator.
+| Before | Now |
+|---|---|
+| Approvals page | Time › **Today**, then **Review shifts** |
+| You could approve your own time | **You can't approve your own time.** Approve each other's |
+| "Approve all for this person" | Filter to the person, tick the box at the top, **Approve N** |
+| Deny | **Send back for a fix** with a reason |
+| Every break unpaid | A lunch under 30 minutes is **paid**. Short breaks are paid |
+| Reset a PIN on the person's page | Time › Kiosks › **PIN help** › **New PIN** (6 digits, shows once) |
 
-## Review shifts
+## Every day (about 5 minutes)
 
-- **Approve one shift.** After you approve, **Undo** stays open for 15 minutes (**Undo**, then **Confirm undo**). Only approvals can be undone.
-- **Bulk review.** Select up to 100 shifts, then **Approve {n}** or **Send back {n}** with a reason. Where review batches are on, it's all or nothing: if any shift can't be saved, none are. Otherwise the ones that can't be saved are skipped and the rest go through.
-- **Change requests from workers.** **Approve change** then **Apply change** turns the worker's request into a correction; the shift still needs your approval afterwards. **Reject** then **Reject change** needs a reason.
-- **Cutoff passed vs. a locked period.** After the payroll cutoff you can still review, edit and approve shifts, and workers can still clock in and out. A **locked period** is different: clocking, breaks, time recovery, corrections and review decisions for it are refused until an administrator or the client manager unlocks it.
+1. **Today** lists what needs you. **All clear** means nothing does.
+2. **Review shifts.**
+   - **Approve** a shift that looks right. **Undo** stays open for 15 minutes.
+   - **Approve many:** tick shifts (up to 100), then **Approve N**. If one can't be saved, none are, and you'll see why.
+   - **Send back for a fix** needs a short reason the worker will see.
+3. **Check these first:**
+   - **Forgot to clock out.** A shift left open is closed for review and is never approved on its own. Confirm the real stop time.
+   - **Long break.** It stays paid until you check the real time in the **Fix** drawer.
+   - **Lunch under 30 minutes, or "Worked during lunch".** It stays paid. Don't take the time off.
+   - **Hours alerts** (over 8 in a day, over 40 in a week) are only alerts. Overtime is always paid.
+   - **Location flag.** The phone's location was weak or missing. Confirm the worker was on site.
+4. **CFI hours logged after a flight** arrive as **Logged completed work** and always wait for you. Check the date, times and category, then approve.
+5. **Change requests.** **Approve change**, then **Apply change**, then approve the shift. Or **Reject** with a reason.
 
-## Pay stubs (blind delivery)
+## Fixing or adding time
 
-You never see a pay stub, an amount, the link or the worker's email address. You see names, pay dates and delivery status only.
+- **Fix a shift:** open it, tap **Fix**, change the times, category or breaks, and give a short reason (for example, "Left at 5:00 PM per flight log"). The original punches stay in the history.
+- **Add time for a worker** (forgot to clock in, tablet was down): Time › **Team**, then **Record work** on their row.
+- **Forgot a lunch or a job change:** on **Team**, use **Start break**, **End break**, **Switch work** or **Clock out** for them. Each needs a reason and is saved under your name.
 
-- **Send.** **Choose pay stub** for a worker, then **Send** next to the pay date. The link goes only to the email on that worker's record. Each link works 3 times for 72 hours, a worker can get up to 10 links a day, and the same stub can go out 3 times a day. A worker with **No email on file** needs one added to their record first.
-- **Requests from the time clock.** When a worker asks at the tablet, **Send** fulfils the request. If you handled it another way (a printed copy, say), **Close** it with a reason. Nothing is sent and your reason is kept.
-- **Revoke a link.** In the worker's **Recent links**, an **Active** link has **Revoke link**. Say why (for example "sent to the wrong person") and confirm. The link stops opening right away and shows **Revoked**. You can send a new one. Expired, used-up or failed links can't be revoked; they already don't work.
+## Tablet and PINs
+
+- **Forgot PIN or locked out:** Time › Kiosks › **PIN help**, find the worker, **Unlock** or **New PIN**. The 6-digit PIN shows once; hand the slip to the worker, then close it.
+- **Tablet paused** after many wrong PINs: **Unlock** it on Time › Kiosks.
+- **"Didn't save" list:** check it daily and add any missing punch in Review shifts.
+- **Lost or broken tablet:** **Revoke** it right away, then pair a new one.
+
+## Before each payroll cutoff
+
+Clear every waiting or flagged shift in **Review shifts**. After the cutoff you can still approve; once the dates are **locked**, only an administrator can unlock them.
+
+## The week before the switch
+
+- Hand each tablet worker their **new 6-digit PIN slip** in person. Their old PIN won't work.
+- Show each CFI **Log completed work** on their phone once.
+- Remind everyone: **Lunch** replaces Start break, and the tablet **counts to 5** before it saves.
+- **Split workweek.** Jan 16 is a Saturday, so the workweek Sun Jan 10 – Sat Jan 16 is split between the two clocks. Old-clock hours from Jan 10–15 count toward the 40-hour overtime threshold for Jan 16. (With the Feb 1 date, the split week is Sun Jan 31 – Sat Feb 6.)
