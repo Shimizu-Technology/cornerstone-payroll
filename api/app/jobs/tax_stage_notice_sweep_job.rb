@@ -1,0 +1,29 @@
+# frozen_string_literal: true
+
+# Recovery sweep for client status emails (TaxReturns::StageNotice) whose
+# delivery job was lost: every waiting notice past its hold and retry time
+# by more than GRACE gets a fresh TaxStageNoticeDeliveryJob. A notice is
+# never sent twice: delivery re-reads it under a lock, and Resend's
+# idempotency key covers a send whose outcome was lost.
+class TaxStageNoticeSweepJob < ApplicationJob
+  queue_as :default
+
+  GRACE = 10.minutes
+  BATCH_SIZE = 200
+
+  def perform(now: Time.current)
+    RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
+
+    cutoff = now - GRACE
+    due = TenantScope.as_tax_system(reason: "Find client status emails whose delivery job was lost", actor: self.class.name,
+      action: "tax_stage_notice_sweep", metadata: { due_before: cutoff.utc.iso8601, limit: BATCH_SIZE }) do
+      TaxPracticeNotification.where(status: "pending", kind: TaxReturns::StageNotice::KIND)
+        .where("dedupe_key LIKE ?", "#{TaxReturns::StageNotice::DEDUPE_PREFIX}%")
+        .where(deliver_after: ...cutoff)
+        .where("next_attempt_at IS NULL OR next_attempt_at < ?", cutoff)
+        .order(:deliver_after, :id).limit(BATCH_SIZE).pluck(:organization_id, :id)
+    end
+    due.each { |organization_id, id| TaxStageNoticeDeliveryJob.perform_later(organization_id, id) }
+    due.size
+  end
+end

@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type ReactElement } from 'react';
-import { ArrowRightLeft, ClipboardCheck, PenLine } from 'lucide-react';
+import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { ArrowRightLeft, ClipboardCheck, Mail, PenLine } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -13,10 +13,10 @@ import {
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import {
-  taxPracticeApi, type TaxOutcomeStatus, type TaxPersonReference, type TaxReturnDetail, type TaxReturnFilingStatus,
-  type TaxSignatureStatus, type TaxWorkflowStage,
+  taxPracticeApi, type TaxClientEmailPreview, type TaxOutcomeStatus, type TaxPersonReference, type TaxReturnDetail,
+  type TaxReturnFilingStatus, type TaxSignatureStatus, type TaxWorkflowStage,
 } from '@/services/tax-practice';
-import { DetailItem } from './TaxFormParts';
+import { CheckboxRow, DetailItem } from './TaxFormParts';
 import { PersonSelect } from './TaxPickers';
 import { useTaxPractice } from './TaxPracticeContext';
 import { useReturnDraft } from './useReturnDraft';
@@ -46,6 +46,42 @@ function SignatureNeeded({ status, onMark, busy }: { status?: TaxSignatureStatus
   );
 }
 
+interface EmailPreviewState { stageId: number; preview?: TaxClientEmailPreview; failed?: boolean }
+
+/** Before a move to a stage that emails the client: what goes out, and a way to skip this one. */
+function ClientEmailNotice({ state, emailClient, onChange, disabled }: {
+  state?: EmailPreviewState; emailClient: boolean; onChange: (value: boolean) => void; disabled: boolean;
+}): ReactElement {
+  const box = 'mt-3 rounded-xl border px-3.5 py-3 text-sm';
+  if (!state || (!state.preview && !state.failed)) {
+    return <p className="mt-3 text-sm text-neutral-600" role="status">Checking whether the client will be emailed…</p>;
+  }
+  const preview = state.preview;
+  if (preview && !preview.will_email) {
+    return (
+      <p className={`${box} border-neutral-200 bg-neutral-50 text-neutral-700`} data-testid="client-email-notice">
+        <Mail aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-3px] text-neutral-500" />
+        The client won’t be emailed: {preview.skip_label ?? 'email is off for this client'}.
+      </p>
+    );
+  }
+  return (
+    <div className={`${box} border-primary-200 bg-primary-50/50 text-neutral-800`} data-testid="client-email-notice">
+      <p className="font-medium text-neutral-950">
+        <Mail aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-3px] text-primary-700" />
+        {preview?.subject ? <>The client will be emailed: <span className="break-words">‘{preview.subject}’</span></> : 'This stage emails the client.'}
+      </p>
+      <CheckboxRow
+        label="Email the client"
+        hint={`It goes out in ${preview?.hold_minutes ?? 5} minutes. If you move the return again before then, only the latest email goes.`}
+        checked={emailClient}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </div>
+  );
+}
+
 /** Where the return is in the practice's workflow, and moving it on. */
 interface StagePanelProps extends PanelProps {
   stages: TaxWorkflowStage[];
@@ -69,6 +105,22 @@ export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFail
   const needsSignature = Boolean(targetStage?.requires_signature_before_entry && !signatureComplete(taxReturn.signature_status));
   const inReviewStage = stages.find((stage) => stage.is_active && isInReviewStage(stage));
   const canSendForReview = Boolean(inReviewStage && taxReturn.stage?.id !== inReviewStage.id && !taxReturn.stage?.is_terminal);
+  const [emailPreview, setEmailPreview] = useState<EmailPreviewState>();
+  const [emailClient, setEmailClient] = useState(true);
+  const emailingStageId = targetStage?.notify_client ? targetStage.id : undefined;
+  const currentPreview = emailPreview?.stageId === emailingStageId ? emailPreview : undefined;
+  const willEmail = Boolean(emailingStageId && (currentPreview?.preview?.will_email || currentPreview?.failed));
+
+  useEffect(() => {
+    setEmailClient(true);
+    if (!emailingStageId) return;
+    const controller = new AbortController();
+    setEmailPreview({ stageId: emailingStageId });
+    taxPracticeApi.previewClientEmail(taxReturn.id, emailingStageId, controller.signal)
+      .then((preview) => { if (!controller.signal.aborted) setEmailPreview({ stageId: emailingStageId, preview }); })
+      .catch(() => { if (!controller.signal.aborted) setEmailPreview({ stageId: emailingStageId, failed: true }); });
+    return () => controller.abort();
+  }, [taxReturn.id, emailingStageId]);
 
   async function move(): Promise<void> {
     if (!targetStage) return;
@@ -77,11 +129,17 @@ export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFail
       setSignatureRefused(false);
       setNotice(undefined);
       try {
-        const saved = await taxPracticeApi.transitionReturn(taxReturn.id, targetStage.id);
+        const skipEmail = willEmail && !emailClient;
+        const saved = skipEmail
+          ? await taxPracticeApi.transitionReturn(taxReturn.id, targetStage.id, { skipClientEmail: true })
+          : await taxPracticeApi.transitionReturn(taxReturn.id, targetStage.id);
         onSaved(saved);
         setTarget('');
         setPickingReviewer(false);
-        setNotice(`Moved to ${targetStage.name}.${saved.signature_status === 'requested' && taxReturn.signature_status !== 'requested' ? ' A signature request was recorded.' : ''}`);
+        const signatureNote = saved.signature_status === 'requested' && taxReturn.signature_status !== 'requested' ? ' A signature request was recorded.' : '';
+        const emailNote = skipEmail ? ' The client wasn’t emailed.'
+          : currentPreview?.preview?.will_email ? ` The client will be emailed in ${currentPreview.preview.hold_minutes ?? 5} minutes.` : '';
+        setNotice(`Moved to ${targetStage.name}.${signatureNote}${emailNote}`);
       } catch (error) {
         if (errorCode(error) === SIGNATURE_REFUSAL) setSignatureRefused(true);
         else setFailure(`${validationMessage(error, 'The return couldn’t be moved.')} It stayed where it was.`);
@@ -222,6 +280,9 @@ export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFail
             </div>
           </div>
         </div>
+      )}
+      {emailingStageId && (
+        <ClientEmailNotice state={currentPreview} emailClient={emailClient} onChange={setEmailClient} disabled={busy} />
       )}
       {needsSignature && !signatureRefused && (
         <p className="mt-2 text-sm text-warning-900">

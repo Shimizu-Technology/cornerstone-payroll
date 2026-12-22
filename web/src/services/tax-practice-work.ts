@@ -364,6 +364,8 @@ export interface TaxPracticeSettings {
   firm_name: string | null;
   firm_address: string | null;
   firm_phone: string | null;
+  /** Office hours, shown with the phone in client emails when there's no portal link. */
+  firm_hours: string | null;
   firm_email: string | null;
   pdf_footer_text: string | null;
   transmittal_instructions: string | null;
@@ -445,7 +447,7 @@ export interface TaxComplianceTemplatesResponse {
 export type PracticeNotificationKind =
   | 'general' | 'transmittal_sent' | 'transmittal_acknowledged' | 'return_update' | 'document_request' | 'reminder';
 export type PracticeNotificationChannel = 'email' | 'in_app' | 'manual';
-export type PracticeNotificationStatus = 'pending' | 'sent' | 'failed' | 'read' | 'dismissed';
+export type PracticeNotificationStatus = 'pending' | 'sent' | 'failed' | 'read' | 'dismissed' | 'skipped';
 
 export interface PracticeNotification {
   id: number;

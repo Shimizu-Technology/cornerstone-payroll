@@ -78,6 +78,13 @@ production:
     queue: default
     schedule: every 10 minutes
 
+  # Re-enqueues Tax client status emails whose delivery job was lost
+  # (TaxReturns::StageNotice). Each email normally has its own delayed job.
+  sweep_tax_stage_notices:
+    class: TaxStageNoticeSweepJob
+    queue: default
+    schedule: every 15 minutes
+
   # Sends notices to an employee's previous email that are still pending.
   retry_employee_email_change_notices:
     class: SendEmployeeEmailChangeNoticeJob

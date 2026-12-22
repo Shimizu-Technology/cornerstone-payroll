@@ -149,10 +149,23 @@ module Api
           return if performed?
 
           tax_audit("read", resource: @tax_return, metadata: { already_in_stage: true }) if unchanged
-          render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id }
+          client_email = client_email_after_move(previous_stage_id) unless unchanged
+          render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id, client_email: client_email }
         end
 
         private
+
+        # The client status email for the move (TaxReturns::StageNotice), or
+        # nil. skip_client_email: true records it as skipped by staff. The
+        # move is already saved, so a failure here is reported, not raised.
+        def client_email_after_move(previous_stage_id)
+          notice = TaxReturns::StageNotice.enqueue_for(@tax_return, from: previous_stage_id, to: @tax_return.stage,
+            actor: current_user, skip: ActiveModel::Type::Boolean.new.cast(params[:skip_client_email]) == true)
+          notice && TaxReturns::StageNotice.payload(notice)
+        rescue StandardError => error
+          Rails.error.report(error, handled: true, context: { tax_return_id: @tax_return.id, area: "tax_stage_notice" })
+          nil
+        end
 
         def set_tax_return
           @tax_return = find_tax_record!(TaxReturn, params[:id])

@@ -13,6 +13,7 @@ import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
+import { TaxReturnClientEmails } from '@/components/tax/TaxReturnClientEmails';
 import { TaxReturnFees } from '@/components/tax/TaxReturnFees';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
@@ -178,6 +179,11 @@ export function TaxReturnDetail(): ReactElement {
             stagesFailed={stagesFailed}
             onRetryStages={() => setStagesAttempt((value) => value + 1)}
             onSaved={saved}
+          />
+          <TaxReturnClientEmails
+            key={`${taxReturn.id}:${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}`}
+            returnId={taxReturn.id}
+            clientHref={taxClientPath(taxReturn.tax_client_id)}
           />
           <TaxReturnFilingPanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnOutcomePanel taxReturn={taxReturn} onSaved={saved} />

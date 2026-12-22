@@ -23,13 +23,13 @@ import {
 } from '@/services/tax-practice-work';
 
 interface SettingsDraft {
-  transmittal_prefix: string; firm_name: string; firm_address: string; firm_phone: string; firm_email: string; pdf_footer_text: string;
+  transmittal_prefix: string; firm_name: string; firm_address: string; firm_phone: string; firm_hours: string; firm_email: string; pdf_footer_text: string;
   transmittal_instructions: string; default_tax_year: string; notify_on_transmittal_sent: boolean; notify_on_transmittal_acknowledged: boolean;
 }
 
 const fromSettings = (settings: Settings | undefined): SettingsDraft => ({
   transmittal_prefix: settings?.transmittal_prefix ?? 'TR', firm_name: settings?.firm_name ?? '', firm_address: settings?.firm_address ?? '',
-  firm_phone: settings?.firm_phone ?? '', firm_email: settings?.firm_email ?? '', pdf_footer_text: settings?.pdf_footer_text ?? '',
+  firm_phone: settings?.firm_phone ?? '', firm_hours: settings?.firm_hours ?? '', firm_email: settings?.firm_email ?? '', pdf_footer_text: settings?.pdf_footer_text ?? '',
   transmittal_instructions: settings?.transmittal_instructions ?? '', default_tax_year: settings?.default_tax_year ? String(settings.default_tax_year) : '',
   notify_on_transmittal_sent: settings?.notify_on_transmittal_sent ?? false,
   notify_on_transmittal_acknowledged: settings?.notify_on_transmittal_acknowledged ?? false,
@@ -51,7 +51,7 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: (set
     if (year !== null && !(Number.isInteger(year) && year >= 1990 && year <= 2100)) return setFailure('The default tax year must be from 1990 to 2100.');
     const input: TaxPracticeSettingsInput = {
       transmittal_prefix: prefix, firm_name: draft.firm_name.trim() || null, firm_address: draft.firm_address.trim() || null,
-      firm_phone: draft.firm_phone.trim() || null, firm_email: draft.firm_email.trim() || null, pdf_footer_text: draft.pdf_footer_text.trim() || null,
+      firm_phone: draft.firm_phone.trim() || null, firm_hours: draft.firm_hours.trim() || null, firm_email: draft.firm_email.trim() || null, pdf_footer_text: draft.pdf_footer_text.trim() || null,
       transmittal_instructions: draft.transmittal_instructions.trim() || null, default_tax_year: year,
       notify_on_transmittal_sent: draft.notify_on_transmittal_sent, notify_on_transmittal_acknowledged: draft.notify_on_transmittal_acknowledged,
     };
@@ -79,12 +79,13 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: (set
           <Input label="Default tax year (optional)" type="number" inputMode="numeric" min={1990} max={2100} value={draft.default_tax_year} onChange={(event) => edit({ default_tax_year: event.target.value })} />
         </div>
       </FieldGroup>
-      <FieldGroup title="Firm details on Tax PDFs">
+      <FieldGroup title="Firm details on Tax PDFs and client emails">
         <p className="text-sm text-neutral-600">Blank fields fall back to your organization’s name{settings.firm_display_name ? ` (${settings.firm_display_name})` : ''}.</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <Input label="Firm name" maxLength={200} value={draft.firm_name} onChange={(event) => edit({ firm_name: event.target.value })} />
           <Input label="Phone" maxLength={40} value={draft.firm_phone} onChange={(event) => edit({ firm_phone: event.target.value })} />
           <Input label="Email" type="email" maxLength={320} value={draft.firm_email} onChange={(event) => edit({ firm_email: event.target.value })} />
+          <Input label="Office hours" maxLength={200} value={draft.firm_hours} placeholder="Mon–Fri, 8am to 5pm" onChange={(event) => edit({ firm_hours: event.target.value })} helperText="Client emails show the phone and hours when the client has no portal." />
         </div>
         <div className="space-y-1.5">
           <label htmlFor="tax-settings-address" className={FIELD_LABEL}>Address</label>
@@ -109,7 +110,7 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: (set
 }
 
 const STATUS_VARIANT: Record<PracticeNotificationStatus, 'default' | 'info' | 'success' | 'danger' | 'warning'> = {
-  pending: 'warning', sent: 'info', failed: 'danger', read: 'success', dismissed: 'default',
+  pending: 'warning', sent: 'info', failed: 'danger', read: 'success', dismissed: 'default', skipped: 'default',
 };
 
 function NotificationDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (item: PracticeNotification) => void }): ReactElement {

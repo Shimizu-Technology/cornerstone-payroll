@@ -4,19 +4,23 @@
 # in-app note, a manual follow-up, or an email the firm sent or means to send,
 # optionally about a tax client, one of the client's returns or transmittals.
 #
-# This slice records notifications; it delivers no email. Recording an email
-# notification as sent for a demo organization passes DemoOutbound first, so
-# a demo never claims to have reached an address outside its allow-list.
+# Staff-recorded notifications deliver no email. A client status email
+# (kind return_update with a dedupe_key, TaxReturns::StageNotice) is sent by
+# TaxStageNoticeDeliveryJob once deliver_after passes, or skipped with a
+# skip_reason. Recording an email notification as sent for a demo
+# organization passes DemoOutbound first, so a demo never claims to have
+# reached an address outside its allow-list.
 class TaxPracticeNotification < ApplicationRecord
   include TaxPracticeRecord
 
   KINDS = %w[general transmittal_sent transmittal_acknowledged return_update document_request reminder].freeze
   CHANNELS = %w[email in_app manual].freeze
-  STATUSES = %w[pending sent failed read dismissed].freeze
+  STATUSES = %w[pending sent failed read dismissed skipped].freeze
   TRANSITIONS = {
-    "pending" => %w[sent failed read dismissed], "sent" => %w[read dismissed], "failed" => %w[pending dismissed],
-    "read" => %w[dismissed], "dismissed" => []
+    "pending" => %w[sent failed read dismissed skipped], "sent" => %w[read dismissed], "failed" => %w[pending dismissed skipped],
+    "read" => %w[dismissed], "dismissed" => [], "skipped" => []
   }.freeze
+  REASON_FORMAT = /\A[a-z][a-z0-9_]{0,59}\z/
   EMAIL_FORMAT = TaxPracticeSetting::EMAIL_FORMAT
   METADATA_KEY = /\A[a-z][a-z0-9_]{0,39}\z/
   MAX_METADATA_KEYS = 20
@@ -44,7 +48,12 @@ class TaxPracticeNotification < ApplicationRecord
   validates :body_preview, length: { maximum: 2_000 }
   validates :failure_reason, length: { maximum: 200 }
   validates :recipient_email, length: { maximum: 320 }, format: { with: EMAIL_FORMAT }, allow_nil: true
-  validates :recipient_email, presence: { message: "is required for an email notification" }, if: -> { channel == "email" }
+  validates :recipient_email, presence: { message: "is required for an email notification" },
+    if: -> { channel == "email" && status != "skipped" }
+  validates :skip_reason, presence: true, format: { with: REASON_FORMAT }, if: -> { status == "skipped" }
+  validates :skip_reason, absence: true, unless: -> { status == "skipped" }
+  validates :attempts, numericality: { only_integer: true, in: 0..100 }
+  validates :dedupe_key, length: { in: 1..120 }, allow_nil: true
   validate { parent_in_same_organization(:tax_client) }
   validate :references_match_client
   validate :metadata_valid
@@ -99,6 +108,7 @@ class TaxPracticeNotification < ApplicationRecord
     self.sent_at ||= now if status == "sent"
     self.read_at ||= now if status == "read"
     self.dismissed_at ||= now if status == "dismissed"
+    self.skipped_at ||= now if status == "skipped"
   end
 
   # The composite foreign keys refuse a mismatch in SQL; records outside the

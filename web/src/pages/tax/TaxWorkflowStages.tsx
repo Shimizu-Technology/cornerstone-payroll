@@ -48,7 +48,7 @@ function StageFlags({ stage }: { stage: TaxWorkflowStage }): ReactElement {
       {stage.requests_signature_on_entry && <Badge variant="info">Asks for a signature</Badge>}
       {stage.is_terminal && <Badge variant="success">Final stage</Badge>}
       {stage.portal_action_kind !== 'none' && <Badge variant="outline">{PORTAL_ACTION_LABELS[stage.portal_action_kind]}</Badge>}
-      {stage.notify_client && <Badge variant="outline">Tells the client</Badge>}
+      {stage.notify_client && <Badge variant="outline">Emails the client</Badge>}
     </span>
   );
 }
@@ -182,7 +182,8 @@ function StageDialog({ stage, nextPosition, onClose, onSaved }: StageDialogProps
             onChange={(value) => update({ is_terminal: value })}
           />
           <CheckboxRow
-            label="Tell the client when their return enters"
+            label="Email the client when their return enters"
+            hint="Best for steps the client acts on or wants to hear about. Staff can skip one email when they move a return."
             checked={form.notify_client}
             onChange={(value) => update({ notify_client: value })}
           />
