@@ -45,7 +45,7 @@
 
 ## Fixing or adding time
 
-- **Fix a shift:** open it, tap **Fix**, change the times, category or breaks, and give a short reason (for example, "Left at 5:00 PM per flight log"). The original punches stay in the history.
+- **Fix a shift:** tap **Fix** (or **Review**) on the shift, change the times or breaks, and give a short reason (for example, "Left at 5:00 PM per flight log"). The original punches stay in the history. Fix can't change a shift's work category. For hours a worker logged by hand, ask them to **Withdraw** it and log it again before you approve; otherwise tell Cornerstone.
 - **Add time for a worker** (forgot to clock in, tablet was down): **Who's working**, then **Record work** on their row.
 - **Forgot a lunch or a job change:** on **Who's working**, use **Start break**, **End break**, **Switch work** or **Clock out** for them. Each needs a reason and is saved under your name.
 
@@ -55,7 +55,7 @@
 - **Workers keep their current PINs** (being built before launch). Each old PIN works the first time the worker uses the new tablet. A worker who never uses the tablet can set a PIN in the app.
 - **Forgot PIN or locked out:** **Time-clock kiosks › Time clock PINs**, find the worker, **Unlock** or **New PIN**. A new PIN shows once; give it to the worker in person, then tap **Done**.
 - **Tablet paused** after many wrong PINs: unlock it in the **Time clocks** tab.
-- **"Didn't save" list:** check it daily. Add missing time on **Who's working › Record work**; fix an existing shift in **Review shifts**.
+- **"Didn't save" list:** check it daily. Add missing time on **Who's working › Record work**; fix an existing shift in **Review shifts**. Then tap **Mark handled** on the Didn't save list.
 - **Lost or broken tablet:** **Revoke kiosk** right away, then pair a new one.
 
 ## Before each payroll cutoff

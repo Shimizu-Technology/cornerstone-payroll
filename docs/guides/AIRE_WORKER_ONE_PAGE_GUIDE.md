@@ -26,7 +26,9 @@
 2. **Clock in.** If you have one job, tap **Clock in**. If you have more than one, tap your job; that clocks you in.
 3. **The tablet counts to 5, then saves.** Tapped the wrong thing? Tap **Cancel**. In a hurry? Tap **Clock in now** or **Clock out now**. You can walk away; it still saves. After it saves, **Undo** shows for about 10 seconds.
 4. **Lunch.** Tap **Lunch** when you stop to eat. When you're back, type your PIN and tap **Back to work**. Leaving for the day from lunch? Tap **Go home**.
-5. **Switch work.** Tap **Switch work**, tap the job, then **Switch**. You stay clocked in. You need at least one minute on the current job first.
+5. **Switch work.** You stay clocked in. You need at least one minute on the current job first; until then the tablet shows a short countdown.
+   - One other job: tap **Switch to** that job, then **Switch**.
+   - Two or more: tap **Switch work**, then tap the new job. That saves right away.
 6. **Clock out.** Tap **Clock out**. Forgot to clock out earlier? Tap **I stopped earlier** and set the time you really stopped. Your supervisor checks it.
 7. Tap **Done** or **Exit**. If you walk away, the tablet asks "Still here?" and then signs you out.
 

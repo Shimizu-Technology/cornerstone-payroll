@@ -29,7 +29,7 @@ Written Dec 22, 2026. Goal: when AIRE moves from its own time clock (the AIRE Se
 | Supervisor approval, bulk approve | Close match; no "approve all for this person" button | Low | Search for the person, tick the header box, **Approve selected** | Yes |
 | Approving your own time | AIRE lets managers approve their own time; Payroll blocks it on main | Medium until the setting ships | **Self-approval on for both approvers** (being built, on before launch): optional, and every self-approval is audited (2.8) | No. Self-approval setting is being built (optional, audited) |
 | Worker sees "waiting for approval" | Now matches (fixed Dec 21, #1509) | Low | None | n/a |
-| Lunch / Short break names | Fixed for workers and Review shifts (#1509, #1510); Who's working page, Record work and the Fix drawer in #1522 (merging) | Low | See section 4 | n/a |
+| Lunch / Short break names | Fixed for workers and Review shifts (#1509, #1510); Who's working page, Record work and the Fix drawer pending in #1522 | Low | See section 4 | n/a |
 | Kiosk timeouts | Payroll waits longer | Low | None | Fixed |
 
 ## 2. Step by step
@@ -99,9 +99,9 @@ Workers won't mind; supervisors may notice slightly higher hours. **Fix:** keep 
 
 | Step | AIRE today | Payroll |
 |---|---|---|
-| Kiosk | Choose a work type, tap **Switch work**, confirm "Switch work to X?" | **Switch work**, tap the job, confirm "Switch to X?", **Switch**. "You're now working on X. You are still clocked in." |
+| Kiosk | Choose a work type, tap **Switch work**, confirm "Switch work to X?" | One other job: **Switch to X**, then confirm "Switch to X?" with **Switch** (or Cancel). Two or more: **Switch work**, then tap the job tile, which saves right away (no confirmation). Then "You're now working on X. You are still clocked in." (`WorkerScreen.tsx`, `SwitchWorkScreen.tsx`) |
 | Phone | "Switch category..." drop-down | One other job: **Switch to X**, then confirm "Switch to X?". Two or more: pick the job under **Switch work category**, then tap **Switch work** (no confirmation) |
-| One-minute minimum | "That was less than a minute, so no shift was saved... wait a minute before clocking out or switching work." | "A job change needs at least one minute of work first." with a seconds countdown |
+| One-minute minimum | "That was less than a minute, so no shift was saved... wait a minute before clocking out or switching work." | Phone: "A job change needs at least one minute of work first." with a seconds countdown. Kiosk: the choices wait with a countdown ("You can switch in a moment") |
 
 **Same rule on both.** AIRE ends the old entry and starts a new one; Payroll keeps one shift with switches inside it. The worker does the same thing. **Fix:** none. Brief: "Switch work in place. Don't clock out and back in."
 
@@ -136,6 +136,8 @@ Workers won't mind; supervisors may notice slightly higher hours. **Fix:** keep 
 | Approve many | Select shifts, then "Approve N ordinary shifts?", or **Approve N shifts for** one person | Select up to 100 (a header box selects every eligible shift on the page), then **Approve selected**. All or nothing only when review batches are on (the page then says "all or nothing"); otherwise shifts that can't be saved are skipped |
 | Send back | **Deny shift** with a reason | **Needs a fix** or **Deny** in the shift's drawer, or **Send back for a fix** for selected shifts, with a reason |
 | Who sees what | Approval groups: CFI, Ops / Maintenance | Review groups: CFI, Maintenance, Administration. The approvers are client managers, so they see all three, from **Review shifts** and **Who's working** |
+
+**Gap: changing a finished shift's category.** The Fix drawer (`ShiftFixDrawer.tsx`, `ShiftReview#correct_shift!`) edits times and breaks only. **Record switch** on Who's working records a switch inside a shift at a given time, but nothing changes an existing shift's work category, and a worker's **Request change** carries times and breaks only (`EmployeeEntryChanges`). Workaround: for a worker entry, the worker withdraws it and logs it again before approval; for a clocked shift there is none today. Raise with the product owner if AIRE approvers recategorize often.
 
 **Bulk approve.** Payroll has no "approve all for this person" button. Filter Review shifts to the person (search by name), tick the header box, then **Approve selected**. **Risk: low.** Brief only.
 
@@ -179,7 +181,7 @@ AIRE: after 30 seconds without a tap, a 10-second warning, then the name clears;
 |---|---|
 | Phone shows "Saved" for a shift waiting for approval | Fixed Dec 21 (#1509) |
 | Kiosk never shows how many shifts are waiting | Fixed Dec 21 (#1509) |
-| Workers see "Lunch / Short break", supervisors see "Meal / Rest" | Workers and Review shifts / Today fixed Dec 21 (#1509, #1510). The Team page's break messages and break names, the Record work break list, and the Fix drawer's "Unpaid meal (minutes)" still said Meal / Rest. Fixed in the separate wording PR, #1522 (merging) |
+| Workers see "Lunch / Short break", supervisors see "Meal / Rest" | Workers and Review shifts / Today fixed Dec 21 (#1509, #1510). The **Who's working** page's break messages and break names, the Record work break list, and the Fix drawer's "Unpaid meal (minutes)" still say Meal / Rest on main. Pending in #1522 |
 
 None of these needs a frozen file. Left as is: the payroll hours worksheet ("Paid rest", "Unpaid meal"), which is a payroll-staff view next to frozen pay files, and the break settings card, where the legal explanation uses "rest break" and "meal" on purpose.
 
