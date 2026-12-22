@@ -41,7 +41,7 @@ RSpec.describe InstallLegacyTaxRedirectLookup, :ddl do
     end
   end
 
-  it "keeps the Payroll, Tax and Website counts and adds the eleventh isolated function (EXPECT_RLS=330, Tax=26, Website=7, ISO_FUNCS=11)" do
+  it "keeps the Payroll, Tax and Website counts and adds the eleventh isolated function (EXPECT_RLS=330, Tax=27, Website=7, ISO_FUNCS=11)" do
     expect([ RlsTables::PROTECTED_TABLES.size, RlsTables::RLS_TAX_PROTECTED_TABLES.size, RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size,
       RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size ]).to eq([ 330, 27, 7, 11 ])
   end

@@ -58,7 +58,7 @@ RSpec.describe "Tax intake submissions database guards", :rls do
     connection.select_values("SELECT id FROM #{table} ORDER BY id")
   end
 
-  it "registers the table as an isolated Tax table (EXPECT_RLS=270, Tax=26, Website=7, ISO_FUNCS=11)" do
+  it "registers the table as an isolated Tax table (EXPECT_RLS=270, Tax=27, Website=7, ISO_FUNCS=11)" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_intake_submissions")
     expect(RlsTables::PROTECTED_TABLES.size).to eq(330)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(27)
