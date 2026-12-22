@@ -1329,6 +1329,8 @@ Rails.application.routes.draw do
         post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
         post "timekeeping_staff_time_history/items/bulk_accept_unassigned", to: "timekeeping_staff_time_history#bulk_accept_unassigned"
         concerns :company_timekeeping
+        # Staff only: deletes a company's stored AIRE kiosk PINs (never on /client).
+        post "timekeeping_kiosks/legacy_pins/expire", to: "timekeeping_kiosks#expire_legacy_pins"
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
         post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"

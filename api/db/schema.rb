@@ -10262,6 +10262,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_110000) do
     t.index ["id", "company_id"], name: "idx_tk_kiosk_leaving_tenant_key", unique: true
   end
 
+  create_table "timekeeping_kiosk_legacy_pins", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "source", null: false
+    t.string "source_user_id", null: false
+    t.string "pin_digest", null: false
+    t.string "lookup_hash", null: false
+    t.datetime "expires_at", null: false
+    t.bigint "imported_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "employee_id"], name: "idx_tk_kiosk_legacy_pins_employee", unique: true
+    t.index ["company_id", "expires_at"], name: "idx_tk_kiosk_legacy_pins_expiry"
+    t.index ["company_id", "lookup_hash"], name: "idx_tk_kiosk_legacy_pins_lookup", unique: true
+    t.index ["company_id", "source", "source_user_id"], name: "idx_tk_kiosk_legacy_pins_source_user", unique: true
+    t.index ["employee_id"], name: "idx_tk_kiosk_legacy_pins_employee_fk"
+    t.index ["imported_by_user_id"], name: "idx_tk_kiosk_legacy_pins_importer"
+    t.check_constraint "char_length(btrim(source_user_id::text)) >= 1 AND char_length(btrim(source_user_id::text)) <= 64", name: "tk_kiosk_legacy_pins_source_user_check"
+    t.check_constraint "lookup_hash::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_legacy_pins_lookup_check"
+    t.check_constraint "pin_digest::text ~ '^\\$2[aby]\\$(0[4-9]|1[0-5])\\$[./A-Za-z0-9]{53}$'::text", name: "tk_kiosk_legacy_pins_digest_check"
+    t.check_constraint "source::text = 'aire_services'::text", name: "tk_kiosk_legacy_pins_source_check"
+  end
+
   create_table "timekeeping_kiosk_lock_events", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "kiosk_device_id"
@@ -10346,7 +10369,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_110000) do
     t.check_constraint "break_types <@ ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying, 'on_duty_meal'::character varying]", name: "tk_kiosk_settings_break_types_check"
     t.check_constraint "identification_mode::text = ANY (ARRAY['pin_only'::character varying::text, 'worker_code_and_pin'::character varying::text])", name: "tk_kiosk_settings_mode_check"
     t.check_constraint "pairing_duration_days = ANY (ARRAY[30, 90, 180, 365])", name: "tk_kiosk_settings_pairing_duration_days_check"
-    t.check_constraint "pin_length = 6", name: "tk_kiosk_settings_pin_length_check"
+    t.check_constraint "pin_length >= 4 AND pin_length <= 6", name: "tk_kiosk_settings_pin_length_check"
   end
 
   create_table "timekeeping_kiosk_worker_credentials", force: :cascade do |t|
@@ -10368,6 +10391,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_110000) do
     t.string "pin_lookup_digest"
     t.integer "pin_lookup_key_version", limit: 2
     t.boolean "pin_self_set_pending", default: false, null: false
+    t.boolean "legacy_pin_carried_over", default: false, null: false
+    t.integer "pin_digits", limit: 2
     t.index "company_id, lower(btrim((worker_code)::text))", name: "idx_tk_kiosk_creds_company_code", unique: true
     t.index ["company_id", "clock_subject_id"], name: "idx_tk_kiosk_creds_company_subject", unique: true
     t.index ["company_id", "employee_id"], name: "idx_tk_kiosk_creds_company_employee", unique: true
@@ -10377,6 +10402,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_110000) do
     t.index ["id", "company_id"], name: "idx_tk_kiosk_creds_tenant_key", unique: true
     t.check_constraint "char_length(pin_verifier::text) >= 32 AND char_length(pin_verifier::text) <= 255", name: "tk_kiosk_creds_verifier_check"
     t.check_constraint "failed_attempts >= 0", name: "tk_kiosk_creds_failed_attempts_check"
+    t.check_constraint "pin_digits IS NULL OR pin_digits >= 4 AND pin_digits <= 8", name: "tk_kiosk_credentials_pin_digits_check"
     t.check_constraint "pin_lookup_digest IS NULL AND pin_lookup_key_version IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_key_version IS NOT NULL", name: "tk_kiosk_creds_lookup_version_check"
     t.check_constraint "pin_lookup_digest IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_creds_lookup_digest_check"
     t.check_constraint "pin_lookup_key_version IS NULL OR pin_lookup_key_version IS NOT NULL AND pin_lookup_key_version >= 1", name: "tk_kiosk_creds_lookup_version_min_check"
@@ -13588,6 +13614,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_110000) do
   add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_action_intents", column: ["intent_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_leaving_intent", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_leaving_device", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_sessions", column: ["kiosk_session_id", "company_id", "kiosk_device_id", "clock_subject_id"], primary_key: ["id", "company_id", "kiosk_device_id", "clock_subject_id"], name: "fk_tk_kiosk_leaving_session", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_legacy_pins", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_legacy_pins", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_legacy_pins_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_legacy_pins", "users", column: "imported_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_lock_events_device", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "users", column: "actor_user_id", on_delete: :restrict

@@ -15,7 +15,9 @@ export interface KioskDeviceInfo {
 // they're optional here so the tablet keeps working against a server that
 // hasn't shipped them yet (then it falls back to worker number + PIN).
 export type KioskIdentification =
-  | { mode: 'pin_only'; pin_length: number }
+  // pin_min and pin_max come only while AIRE PINs (4 to 8 digits) can sign in;
+  // then the PIN length varies and the worker taps Continue.
+  | { mode: 'pin_only'; pin_length: number; pin_min?: number; pin_max?: number }
   | {
     mode: 'worker_code_and_pin';
     pin_min: number;

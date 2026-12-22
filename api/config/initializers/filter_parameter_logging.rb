@@ -183,6 +183,8 @@ SCOPED_SENSITIVE_AMOUNT_QUERY_PATTERN = /(?:(?:\A(?:#{SENSITIVE_AMOUNT_PARENTS.j
 
 Rails.application.config.filter_parameters += [
   :override_reason, :client_approval_disable_reason,
+  # AIRE kiosk PIN carry-over: bcrypt digests, HMAC lookup hashes and the key.
+  :pin_digest, :lookup_hash, :kiosk_pin_digest, :kiosk_pin_lookup_hash, :aire_legacy_pin_lookup_key,
   :passw, :email, :secret, :token, :ticket, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
   :invite_nonce, :code, :state, :birth, :upload, :tin_fingerprint, :tin_encrypted, :review_notes, :w4_original_location, :w4_entries, :typed_name, :launch_grant, /\Afiles?\z/i,
   /\Anote\z/,
