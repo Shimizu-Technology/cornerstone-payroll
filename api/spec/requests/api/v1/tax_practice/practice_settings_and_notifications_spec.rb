@@ -319,5 +319,22 @@ RSpec.describe "Api::V1::TaxPractice settings and notifications", type: :request
       expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 404, organization_id: other_org.id)
       expect(as_tax_staff(organization) { TaxPracticeNotification.find(body.fetch("id")).status }).to eq("pending")
     end
+
+    it "leaves automatic client status emails out: they are listed and stopped on the return page" do
+      staff_note = create_notification!
+      stage_notice = as_tax_staff(organization) do
+        TaxPracticeNotification.create!(organization: organization, tax_client: client, tax_return: tax_return,
+          kind: "return_update", channel: "email", status: "pending", recipient_email: "avery.sample@example.test",
+          subject: "We received your documents", deliver_after: 5.minutes.from_now, dedupe_key: "stage-entry-999")
+      end
+      get notifications_path, headers: tax_sign_in(admin)
+      expect(response.parsed_body.fetch("notifications").pluck("id")).to eq([ staff_note.fetch("id") ])
+
+      get "#{notifications_path}/#{stage_notice.id}", headers: tax_sign_in(admin)
+      expect(response).to have_http_status(:not_found)
+      post "#{notifications_path}/#{stage_notice.id}/dismiss", headers: tax_sign_in(admin)
+      expect(response).to have_http_status(:not_found)
+      expect(as_tax_staff(organization) { TaxPracticeNotification.find(stage_notice.id).status }).to eq("pending")
+    end
   end
 end

@@ -9,6 +9,10 @@
 # - requests_signature_on_entry: entering asks the client to sign.
 # - is_terminal: entering completes the return.
 # - portal_action_kind: the action the Tax Client Portal shows (Phase 3).
+# - notify_client: entering emails the client (TaxReturns::StageNotice). The
+#   defaults email for the steps a client acts on or wants to hear about
+#   (received, more needed, ready to sign, filing, ready); in-progress steps
+#   never do.
 #
 # Stages are deactivated, never deleted, so returns keep their history.
 class TaxWorkflowStage < ApplicationRecord
@@ -24,7 +28,7 @@ class TaxWorkflowStage < ApplicationRecord
   # stage keeps its platform_default_key, so seeding again adds only the
   # defaults the organization has never had, whatever it renamed.
   PLATFORM_DEFAULTS = [
-    { platform_default_key: "intake_received", name: "Intake Received", color: "#6B7280",
+    { platform_default_key: "intake_received", name: "Intake Received", color: "#6B7280", notify_client: true,
       description: "The client's intake has been received." },
     { platform_default_key: "documents_pending", name: "Documents Pending", color: "#F59E0B", notify_client: true,
       portal_action_kind: "documents_needed", description: "Waiting for the client's documents." },
@@ -35,7 +39,7 @@ class TaxWorkflowStage < ApplicationRecord
       requests_signature_on_entry: true, portal_action_kind: "ready_to_sign",
       description: "The return is ready for the client's signature." },
     { platform_default_key: "filing", name: "Filing", color: "#06B6D4", requires_signature_before_entry: true,
-      description: "The return is being filed with Guam DRT or the IRS." },
+      notify_client: true, description: "The return is being filed with Guam DRT or the IRS." },
     { platform_default_key: "ready_for_pickup", name: "Ready for Pickup", color: "#22C55E", notify_client: true,
       requires_signature_before_entry: true, portal_action_kind: "ready_for_pickup",
       description: "The return is complete and ready for the client." },

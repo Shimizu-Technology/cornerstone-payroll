@@ -195,6 +195,14 @@ Rails.application.routes.draw do
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
             post :sync_payment
           end
+          # Automatic client status emails (TaxReturns::StageNotice).
+          resources :client_emails, controller: "tax_return_client_emails", only: :index do
+            collection do
+              get :preview
+              patch :settings
+            end
+            member { post :skip }
+          end
         end
         # The Tax audit log viewer and export, Tax admins only (#981).
         resources :audit_logs, only: :index do

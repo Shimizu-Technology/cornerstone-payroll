@@ -13,6 +13,7 @@ import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
+import { TaxReturnClientEmails } from '@/components/tax/TaxReturnClientEmails';
 import { TaxReturnFees } from '@/components/tax/TaxReturnFees';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
@@ -179,6 +180,17 @@ export function TaxReturnDetail(): ReactElement {
             onRetryStages={() => setStagesAttempt((value) => value + 1)}
             onSaved={saved}
           />
+          {/* Its own boundary: a problem in the email history never hides the Stage panel above it. */}
+          <TaxPanelErrorBoundary
+            resetKey={`${taxReturn.id}:${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}`}
+            title="Client emails couldn’t be shown. Nothing was lost."
+          >
+            <TaxReturnClientEmails
+              key={`${taxReturn.id}:${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}`}
+              returnId={taxReturn.id}
+              clientHref={taxClientPath(taxReturn.tax_client_id)}
+            />
+          </TaxPanelErrorBoundary>
           <TaxReturnFilingPanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnOutcomePanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnFacts taxReturn={taxReturn} people={staffPeople} onSaved={saved} />
