@@ -383,7 +383,7 @@ describe('#5 Request change keeps a 31m 40s unpaid break exact', () => {
     await user.clear(start);
     await user.type(start, '14:05');
     await user.type(within(form).getByLabelText('Reason'), 'Started at 2:05');
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ clocked_in_at: '2026-12-05T14:05:00+10:00', unpaid_break_minutes: null });
   });
@@ -395,7 +395,7 @@ describe('#5 Request change keeps a 31m 40s unpaid break exact', () => {
     await user.clear(breakField);
     await user.type(breakField, '30');
     await user.type(within(form).getByLabelText('Reason'), 'Lunch was 30 minutes');
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ unpaid_break_minutes: 30 });
   });

@@ -9,8 +9,10 @@ module Timekeeping
   module Geofence
     EARTH_RADIUS_METERS = 6_371_008.8
     # Phone accuracy widens the fence a little, so an honest reading at the
-    # edge of the site is not refused. Capped so a vague reading can't pass.
-    MAX_ACCURACY_ALLOWANCE_METERS = 100
+    # edge of the site is not refused. Capped so a vague reading can't pass:
+    # by the company's policy (accuracy_allowance_meters, 0 to 250 m), or by
+    # this default when a policy doesn't say.
+    MAX_ACCURACY_ALLOWANCE_METERS = TimekeepingLocationPolicy::DEFAULT_ACCURACY_ALLOWANCE_METERS
     # A reading vaguer than this can't place someone at a site at all.
     MAX_USABLE_ACCURACY_METERS = 500
     # Cell-tower and IP readings can claim tens or hundreds of kilometers.
@@ -94,7 +96,7 @@ module Timekeeping
           distance_meters: nil, accuracy_meters: nil, **base)
       end
 
-      result, reason, site, distance, accuracy = locate(pinned, reading)
+      result, reason, site, distance, accuracy = locate(pinned, reading, allowance_cap: allowance_cap_for(policy))
       Evaluation.new(result: result, decision: decide(policy, result), reason: reason, site: site,
         distance_meters: distance, accuracy_meters: accuracy, **base)
     end
@@ -107,7 +109,12 @@ module Timekeeping
       EARTH_RADIUS_METERS * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
     end
 
-    def locate(pinned, reading)
+    def allowance_cap_for(policy)
+      cap = policy.respond_to?(:accuracy_allowance_meters) ? policy.accuracy_allowance_meters : nil
+      cap.is_a?(Integer) ? cap.clamp(0, TimekeepingLocationPolicy::MAX_ACCURACY_ALLOWANCE_METERS) : MAX_ACCURACY_ALLOWANCE_METERS
+    end
+
+    def locate(pinned, reading, allowance_cap: MAX_ACCURACY_ALLOWANCE_METERS)
       return [ "unavailable", "not_sent", nil, nil, nil ] if reading.nil?
       return [ "refused", nil, nil, nil, nil ] if reading.status == "refused"
       return [ "unavailable", reading.reason, nil, nil, nil ] if reading.status == "unavailable"
@@ -115,7 +122,7 @@ module Timekeeping
         return [ "unavailable", "low_accuracy", nil, nil, reading.accuracy_meters ]
       end
 
-      allowance = [ reading.accuracy_meters, MAX_ACCURACY_ALLOWANCE_METERS ].min
+      allowance = [ reading.accuracy_meters, allowance_cap ].min
       measured = pinned.map do |site|
         [ site, distance_meters(reading.latitude, reading.longitude, site.latitude.to_f, site.longitude.to_f) ]
       end
