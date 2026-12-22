@@ -24,6 +24,19 @@ module Timekeeping
 
     Segment = Data.define(:category_id, :category_name, :started_at, :ended_at, :worked_seconds)
 
+    # Which of a shift's corrections the pricing reads (`correction:` on
+    # #segments, #day_shares, #unpaid_intervals and #unplaced_unpaid_seconds):
+    # - LATEST (the default): the shift's latest correction, if any, as every
+    #   caller has always read it;
+    # - nil: none, for a shift that was paid uncorrected, so a correction
+    #   made since isn't read;
+    # - a correction id: exactly that correction of this shift, for a day
+    #   paid with it (docs/design/CORRECTIVE_PAYCHECK_MULTI_RATE_2026-12-21.md
+    #   §4.3). PinnedCorrectionMissing if the shift has no such correction.
+    LATEST = :latest
+
+    class PinnedCorrectionMissing < StandardError; end
+
     module_function
 
     AUDIT_ACTIONS = {
@@ -167,15 +180,16 @@ module Timekeeping
       choice ? [ choice.work_category_id, choice.work_category_name_snapshot ] : [ nil, nil ]
     end
 
-    # Segments over the shift's effective interval (its latest correction, if
-    # any). A switch a correction moved outside the interval drops out; one
+    # Segments over the shift's effective interval: its correction, if any,
+    # as `correction:` picks it (LATEST above). A switch a correction moved outside the interval drops out; one
     # at or before the corrected start sets the starting category. Hours are
     # each segment's time less the unpaid time inside it (unpaid_intervals,
     # so a correction's own meal intervals count too), scaled so the segments
     # add up to the shift's worked seconds exactly.
-    def segments(shift, now:)
+    def segments(shift, now:, correction: LATEST)
+      pin = correction
       switches = loaded_switches(shift)
-      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+      correction = effective_correction(shift, pin)
       start = correction&.corrected_clocked_in_at || shift.clocked_in_at
       finish = correction&.corrected_clocked_out_at || shift.clocked_out_at || now
       finish = start if finish < start
@@ -201,7 +215,7 @@ module Timekeeping
       end
       pieces << [ current, cursor, finish ]
 
-      unpaid = unpaid_intervals(shift)
+      unpaid = unpaid_intervals(shift, correction: pin)
       weights = pieces.map do |_category, from, to|
         overlap = unpaid.sum { |started, ended| [ [ to, ended ].min - [ from, started ].max, 0 ].max }
         # Milliseconds, so the shares below divide in whole numbers.
@@ -226,10 +240,11 @@ module Timekeeping
     # (as Timekeeping::ShiftReview evaluates it), clipped to the corrected
     # times. Returns [[category_id, category_name, weight]] with weights in
     # milliseconds; the caller splits the day's compensable seconds by them.
-    def day_shares(shift, work_date:, now:)
+    # `correction:` picks the correction read (LATEST above).
+    def day_shares(shift, work_date:, now:, correction: LATEST)
       day_start, day_end = Timekeeping::PolicyEvaluator.guam_day_bounds(work_date)
-      unpaid = unpaid_intervals(shift)
-      segments(shift, now: now).filter_map do |segment|
+      unpaid = unpaid_intervals(shift, correction: correction)
+      segments(shift, now: now, correction: correction).filter_map do |segment|
         from = [ segment.started_at, day_start ].max
         to = [ segment.ended_at || now, day_end ].min
         next unless to > from
@@ -240,8 +255,8 @@ module Timekeeping
     end
 
     # [started_at, ended_at] of the shift's unpaid time.
-    def unpaid_intervals(shift)
-      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+    def unpaid_intervals(shift, correction: LATEST)
+      correction = effective_correction(shift, correction)
       breaks = shift.breaks.select { |brk| brk.completed? && brk.paid == false }
       return breaks.map { |brk| [ brk.started_at, brk.ended_at ] } unless correction
 
@@ -262,15 +277,16 @@ module Timekeeping
     # seconds and its placed unpaid time. Which category lost those minutes
     # is unknown, so a caller pricing categories at different rates holds
     # rather than prorating them. Zero without a correction.
-    def unplaced_unpaid_seconds(shift)
-      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+    def unplaced_unpaid_seconds(shift, correction: LATEST)
+      pin = correction
+      correction = effective_correction(shift, pin)
       return 0 unless correction
 
       start = correction.corrected_clocked_in_at
       finish = [ correction.corrected_clocked_out_at || start, start ].max
       placed = 0
       reach = start
-      unpaid_intervals(shift).sort.each do |from, to|
+      unpaid_intervals(shift, correction: pin).sort.each do |from, to|
         from = [ from, reach ].max
         next unless to > from
 
@@ -278,6 +294,17 @@ module Timekeeping
         reach = to
       end
       [ ((finish - start) - placed).round - correction.corrected_worked_seconds.to_i, 0 ].max
+    end
+
+    # The correction `correction:` names (LATEST above): the latest by
+    # revision then id, none, or the shift's correction with that id.
+    def effective_correction(shift, correction)
+      return shift.corrections.max_by { |row| [ row.revision_number, row.id ] } if correction == LATEST
+      return nil if correction.nil?
+      raise ArgumentError, "correction must be :latest, nil or a correction id, got #{correction.inspect}" unless correction.is_a?(Integer)
+
+      shift.corrections.to_a.find { |row| row.id == correction } ||
+        raise(PinnedCorrectionMissing, "Shift #{shift.id} has no correction #{correction}")
     end
 
     # Whole seconds in proportion to the weights; the last segment with any
