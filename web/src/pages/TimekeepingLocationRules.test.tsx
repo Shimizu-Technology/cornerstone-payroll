@@ -343,6 +343,39 @@ describe('TimekeepingLocationRules', () => {
     expect(screen.queryByLabelText('GPS accuracy allowance (meters)')).toBeNull();
   });
 
+  it('does not count an allowance edit left in the hidden field once the check is back off', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
+      accuracy_allowance_bounds: { min_meters: 0, max_meters: 250, default_meters: 100 },
+      policy: { enforcement: 'off', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Off.', updated_at: null, updated_by_name: null },
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: pinned }],
+    }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('radio', { name: /Flag for review/ }));
+    fireEvent.change(screen.getByLabelText('GPS accuracy allowance (meters)'), { target: { value: '200' } });
+    fireEvent.click(screen.getByRole('radio', { name: /^Off/ }));
+    expect(screen.queryByLabelText('GPS accuracy allowance (meters)')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('turns the check off without sending a hidden allowance edit, and says it saved', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
+      accuracy_allowance_bounds: { min_meters: 0, max_meters: 250, default_meters: 100 },
+      policy: { enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Require.', updated_at: null, updated_by_name: null },
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: pinned }],
+    }));
+    vi.mocked(timekeepingLocationRulesApi.updatePolicy).mockResolvedValue({
+      policy: { enforcement: 'off', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Off.', updated_at: null, updated_by_name: null },
+    });
+    renderPage();
+
+    fireEvent.change(await screen.findByLabelText('GPS accuracy allowance (meters)'), { target: { value: '200' } });
+    fireEvent.click(screen.getByRole('radio', { name: /^Off/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+    expect(await screen.findByText('Policy saved.')).toBeTruthy();
+    expect(timekeepingLocationRulesApi.updatePolicy).toHaveBeenCalledWith({ enforcement: 'off', unavailable_action: 'block' });
+  });
+
   it('is read only for a Sign in as session and never offers changes', async () => {
     vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
       can_manage: false,

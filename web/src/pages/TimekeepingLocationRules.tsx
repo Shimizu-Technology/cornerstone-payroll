@@ -80,11 +80,13 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
   const allowanceText = allowance.trim();
   const allowanceValue = /^\d{1,3}$/.test(allowanceText) ? Number(allowanceText) : null;
   const allowanceInvalid = allowanceValue === null || allowanceValue < allowanceBounds.min_meters || allowanceValue > allowanceBounds.max_meters;
-  const allowanceChanged = !allowanceInvalid && allowanceValue !== savedAllowance;
+  // The allowance shows, and counts, only while a location check is on: an
+  // edit left in the hidden field is neither a change nor sent.
+  const allowanceShown = enforcement !== 'off';
+  const allowanceChanged = allowanceShown && !allowanceInvalid && allowanceValue !== savedAllowance;
   const changed = enforcement !== rules.policy.enforcement || unavailable !== rules.policy.unavailable_action || allowanceChanged;
   const needsPin = enforcement !== 'off' && !hasPin;
-  // The allowance shows, and counts, only while a location check is on.
-  const allowanceBlocks = enforcement !== 'off' && allowanceInvalid;
+  const allowanceBlocks = allowanceShown && allowanceInvalid;
   const selectionRef = useRef({ enforcement, unavailable, allowance: allowanceValue });
   selectionRef.current = { enforcement, unavailable, allowance: allowanceValue };
 
@@ -107,7 +109,10 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
       });
       onApply(rules.company_id, (current) => ({ ...current, policy }));
       const latest = selectionRef.current;
-      const allowanceMatches = policy.accuracy_allowance_meters === undefined || policy.accuracy_allowance_meters === latest.allowance;
+      // With the check off the allowance is hidden, so it can't disagree with what's shown.
+      const allowanceMatches = latest.enforcement === 'off'
+        || policy.accuracy_allowance_meters === undefined
+        || policy.accuracy_allowance_meters === latest.allowance;
       if (policy.enforcement === latest.enforcement && policy.unavailable_action === latest.unavailable && allowanceMatches) {
         setSaved(true);
       }

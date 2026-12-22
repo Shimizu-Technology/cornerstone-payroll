@@ -89,6 +89,21 @@ async function mockRoutes(page: Page): Promise<{ policyBodies: unknown[] }> {
   return { policyBodies };
 }
 
+// The whole page from the top. At desktop widths the app scrolls inside <main>,
+// which a fullPage capture can't see past, so the viewport grows to fit it first.
+async function captureWholePage(page: Page, path: string): Promise<void> {
+  const viewport = page.viewportSize()!;
+  const height = await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    const mains = Array.from(document.querySelectorAll('main'));
+    mains.forEach((main) => main.scrollTo(0, 0));
+    return Math.max(document.documentElement.scrollHeight, ...mains.map((main) => main.getBoundingClientRect().top + main.scrollHeight));
+  });
+  await page.setViewportSize({ width: viewport.width, height: Math.max(viewport.height, Math.ceil(height)) });
+  await page.screenshot({ path, fullPage: true });
+  await page.setViewportSize(viewport);
+}
+
 async function expectNoSidewaysScroll(page: Page): Promise<void> {
   const { scrollWidth, innerWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }));
   expect(scrollWidth).toBeLessThanOrEqual(innerWidth);
@@ -118,9 +133,7 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
       expect(policyBodies.at(-1)).toEqual({ enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 250 });
       await expect(field).toHaveValue('250');
       if (screenshotDir) {
-        // Full-page captures from the top, so the sticky header doesn't cover the form.
-        await page.evaluate(() => window.scrollTo(0, 0));
-        await page.screenshot({ path: `${screenshotDir}/${vp.width}-location-accuracy-allowance.png`, fullPage: true });
+        await captureWholePage(page, `${screenshotDir}/${vp.width}-location-accuracy-allowance.png`);
       }
     });
 
@@ -138,8 +151,7 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
       expect(graceBox?.width ?? 0).toBeGreaterThan(60);
       await expectNoSidewaysScroll(page);
       if (screenshotDir) {
-        await page.evaluate(() => window.scrollTo(0, 0));
-        await page.screenshot({ path: `${screenshotDir}/${vp.width}-clock-rules-always-review.png`, fullPage: true });
+        await captureWholePage(page, `${screenshotDir}/${vp.width}-clock-rules-always-review.png`);
       }
     });
   });
