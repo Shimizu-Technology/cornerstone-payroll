@@ -76,7 +76,7 @@ class PayrollRevisionPaymentPreflight
     # supplemental still pays its workers. A supplemental itself, a single
     # paycheck reversal (held by its own check) and reopen (below) are not.
     if !reopen && !@single_paycheck && !pay_period.supplemental? &&
-        pay_period.supplemental_pay_periods.reportable_committed.exists?
+        pay_period.supplemental_pay_periods.reportable_committed.where(company_id: pay_period.company_id).exists?
       blockers << SUPPLEMENTAL_VOID_BLOCKER
     end
     if reopen
