@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Lock, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { W4Selections } from '@/employee/withholding';
-import { W4_STEPS, w4AmountInCents, w4CreditsHeading, w4PageLayout, type W4Copy, type W4Entries, type W4Review, type W4Step } from '@/employee/w4-contracts';
+import { W4_STEPS, w4CreditsHeading, type W4Entries, type W4Review, type W4Step } from '@/employee/w4-contracts';
 import { IrsText, W4References } from '@/employee/w4-worksheets';
+import { StepFields, TextInputField, YesNoField } from '@/employee/w4-standalone-fields';
+import { applyW4Entry, IDENTITY_FIELDS, textValue } from '@/employee/w4-standalone-entries';
 import { longDate } from '@/employee/format';
 import { stopAnalyticsForAssistedW4 } from '@/lib/analytics';
 import {
@@ -32,30 +34,6 @@ const HEADINGS: Record<AssistedScreen, string> = {
   ended: 'Session ended',
 };
 
-const IDENTITY_FIELDS = [
-  ['first_name', 'First name', true],
-  ['middle_initial', 'Middle initial', false],
-  ['last_name', 'Last name', true],
-  ['address_line1', 'Mailing address', true],
-  ['address_line2', 'Apartment or unit', false],
-  ['city', 'City or town', true],
-  ['state', 'State or territory', true],
-  ['zip', 'ZIP code', true],
-] as const;
-
-const AMOUNT_FIELDS = {
-  credits: [
-    ['step3_children_credit', 'Step 3(a) · Qualifying children amount'],
-    ['step3_other_dependents_credit', 'Step 3(b) · Other dependents amount'],
-    ['w4_dependent_credit', 'Step 3 · Total credits'],
-  ],
-  adjustments: [
-    ['w4_step4a_other_income', 'Step 4(a) · Other income'],
-    ['w4_step4b_deductions', 'Step 4(b) · Deductions'],
-    ['additional_withholding', 'Step 4(c) · Extra withholding per pay period'],
-  ],
-} as const;
-
 const RECEIPT_AUTO_CLOSE_SECONDS = 60;
 
 interface SignPayload {
@@ -66,243 +44,6 @@ interface SignPayload {
   assisted_notice: string;
 }
 
-function textValue(values: W4Entries, field: string): string {
-  const value = values[field];
-  return typeof value === 'string' ? value : '';
-}
-
-function dependentCredits(entries: W4Entries): number {
-  return (w4AmountInCents(textValue(entries, 'step3_children_credit')) ?? 0)
-    + (w4AmountInCents(textValue(entries, 'step3_other_dependents_credit')) ?? 0);
-}
-
-function YesNoField({
-  field,
-  label,
-  value,
-  onChange,
-}: {
-  field: string;
-  label: string;
-  value: boolean | null | undefined;
-  onChange: (answer: boolean) => void;
-}): ReactElement {
-  return (
-    <fieldset className="space-y-2">
-      <legend className="text-sm font-semibold text-neutral-900">{label}</legend>
-      {[true, false].map((answer) => (
-        <label key={String(answer)} className="flex min-h-11 cursor-pointer items-center gap-3 text-base text-neutral-900">
-          <input
-            type="radio"
-            name={field}
-            required
-            checked={value === answer}
-            onChange={() => onChange(answer)}
-            className="h-4 w-4"
-          />
-          <span>{answer ? 'Yes' : 'No'}</span>
-        </label>
-      ))}
-    </fieldset>
-  );
-}
-
-function TextInputField({
-  id,
-  label,
-  value,
-  onChange,
-  required = false,
-  disabled = false,
-  type = 'text',
-  inputMode,
-  maxLength,
-  pattern,
-  hint,
-  invalid = false,
-  inputRef,
-}: {
-  id: string;
-  label: string;
-  value?: string;
-  onChange?: (value: string) => void;
-  required?: boolean;
-  disabled?: boolean;
-  type?: 'text' | 'password';
-  inputMode?: 'numeric' | 'decimal' | 'text';
-  maxLength?: number;
-  pattern?: string;
-  hint?: ReactElement | string;
-  invalid?: boolean;
-  inputRef?: React.RefObject<HTMLInputElement | null>;
-}): ReactElement {
-  const hintId = hint ? `${id}-hint` : undefined;
-  return (
-    <div className="space-y-1.5">
-      <label htmlFor={id} className="block text-sm font-semibold text-neutral-900">
-        {label}
-      </label>
-      <input
-        ref={inputRef}
-        id={id}
-        type={type}
-        required={required}
-        disabled={disabled}
-        inputMode={inputMode}
-        maxLength={maxLength}
-        pattern={pattern}
-        autoComplete="off"
-        autoCorrect="off"
-        autoCapitalize="off"
-        spellCheck={false}
-        aria-describedby={hintId}
-        aria-invalid={invalid || undefined}
-        value={value}
-        onChange={onChange ? (event) => onChange(event.target.value) : undefined}
-        className="block min-h-11 w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-base text-neutral-950 focus:border-primary-600 focus:outline-none focus:ring-2 focus:ring-primary-500/30 disabled:bg-neutral-100 disabled:text-neutral-500"
-      />
-      {hint && (
-        <p id={hintId} className="text-sm text-neutral-600">
-          {hint}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function StepFields({
-  screen,
-  year,
-  copy,
-  entries,
-  setEntry,
-}: {
-  screen: 'filing' | 'jobs' | 'credits' | 'adjustments' | 'exempt';
-  year: number;
-  copy: W4Copy;
-  entries: W4Entries;
-  setEntry: (key: string, value: string | boolean) => void;
-}): ReactElement {
-  const nra = entries.nonresident_alien === true;
-  const exempt = entries.exempt_intent === true;
-  const pages = w4PageLayout(year);
-  const official = (text: string): ReactElement => <IrsText text={text} nra={nra} pages={pages} />;
-
-  if (screen === 'exempt') {
-    return (
-      <div className="space-y-4">
-        <p className="text-base leading-6 text-neutral-800">{official(copy.exempt)}</p>
-        {nra ? (
-          <p className="text-base font-medium text-neutral-900">Notice 1392 says, “Do not claim that you are exempt.”</p>
-        ) : (
-          <YesNoField
-            field="withholding_exempt"
-            label="Do you claim exemption from withholding?"
-            value={entries.withholding_exempt === true ? true : entries.withholding_exempt === false ? false : null}
-            onChange={(checked) => setEntry('withholding_exempt', checked)}
-          />
-        )}
-        <p className="text-sm text-neutral-600">Claiming exemption clears Steps 1(c) through 4.</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-4">
-      {exempt && <p className="rounded-xl bg-neutral-100 px-3.5 py-2.5 text-sm text-neutral-700">These entries are blank when you claim exemption.</p>}
-      {screen === 'filing' && (
-        <>
-          <fieldset className="space-y-2.5" disabled={exempt || nra}>
-            <legend className="text-sm font-semibold text-neutral-900">Filing status</legend>
-            {Object.entries(copy.filing.options).map(([value, label]) => (
-              <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 text-base text-neutral-900">
-                <input
-                  type="radio"
-                  name="filing_status"
-                  required
-                  value={value}
-                  checked={entries.filing_status === value}
-                  onChange={() => setEntry('filing_status', value)}
-                  className="mt-1.5 h-4 w-4 shrink-0"
-                />
-                <span>{label}</span>
-              </label>
-            ))}
-          </fieldset>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.filing.caution)}</p>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.filing.tip)}</p>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.filing.skip)}</p>
-          {nra && (
-            <p className="text-sm font-medium text-neutral-900">
-              Notice 1392 requires Single or Married filing separately, regardless of your actual filing status.
-            </p>
-          )}
-        </>
-      )}
-      {screen === 'jobs' && (
-        <>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.jobs.intro)}</p>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.jobs.a)}</p>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.jobs.b)}</p>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.jobs.c)}</p>
-          <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base font-semibold text-neutral-900">
-            <input
-              type="checkbox"
-              checked={entries.w4_step2_multiple_jobs === true}
-              disabled={exempt}
-              onChange={(event) => setEntry('w4_step2_multiple_jobs', event.target.checked)}
-              className="h-4 w-4"
-            />
-            <span>Check the box in Step 2(c)</span>
-          </label>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.jobs.end)}</p>
-          {nra && (
-            <>
-              <p className="text-sm leading-6 text-neutral-700">
-                Under {official('Notice 1392')}, Step 2 is for your own jobs only, not a spouse’s job. If you use Step 2(b), “Nonresident Alien” goes on only one Form W-4. If you use Step 2(c), which is for two jobs only, it goes only on the form for your highest paying job. Otherwise, it goes on your Form W-4.
-              </p>
-              <YesNoField
-                field="nra_notation"
-                label="Should “Nonresident Alien” appear on this Form W-4?"
-                value={typeof entries.nra_notation === 'boolean' ? entries.nra_notation : null}
-                onChange={(checked) => setEntry('nra_notation', checked)}
-              />
-            </>
-          )}
-        </>
-      )}
-      {screen === 'credits' && (
-        <>
-          <p className="text-sm leading-6 text-neutral-700">{official(copy.credits.intro)}</p>
-          {nra && (
-            <p className="text-sm leading-6 text-neutral-700">
-              See {official('Notice 1392')} for which nonresident aliens may claim credits in Step 3. Cornerstone reviews entries you make here.
-            </p>
-          )}
-        </>
-      )}
-      {screen === 'adjustments' && nra && (
-        <p className="text-sm leading-6 text-neutral-700">
-          {official('Notice 1392')} explains limits on itemized deductions that may apply to you.
-        </p>
-      )}
-      {(screen === 'credits' || screen === 'adjustments') && AMOUNT_FIELDS[screen].map(([key, label]) => (
-        <TextInputField
-          key={key}
-          id={`assisted-w4-${key}`}
-          label={label}
-          hint={official(copy[screen][key])}
-          inputMode="decimal"
-          maxLength={11}
-          pattern={'[0-9]{1,8}(\\.[0-9]{1,2})?'}
-          disabled={exempt}
-          value={textValue(entries, key)}
-          onChange={(value) => setEntry(key, value)}
-        />
-      ))}
-    </div>
-  );
-}
 
 export function AssistedW4SignPage(): ReactElement {
   const [screen, setScreen] = useState<AssistedScreen>('verifying');
@@ -534,23 +275,7 @@ export function AssistedW4SignPage(): ReactElement {
   }, [screen]);
 
   function setEntry(key: string, value: string | boolean): void {
-    setEntries((old) => {
-      const updated = { ...old, [key]: value };
-      if (key === 'w4_dependent_credit') return { ...updated, step3_total_manual: true };
-      if (key !== 'step3_children_credit' && key !== 'step3_other_dependents_credit') return updated;
-
-      const savedTotal = w4AmountInCents(textValue(old, 'w4_dependent_credit'));
-      const manual = typeof old.step3_total_manual === 'boolean'
-        ? old.step3_total_manual
-        : savedTotal !== null && savedTotal !== dependentCredits(old);
-      const total = dependentCredits(updated);
-      const hasComponent = textValue(updated, 'step3_children_credit') || textValue(updated, 'step3_other_dependents_credit');
-      return {
-        ...updated,
-        step3_total_manual: manual,
-        w4_dependent_credit: manual ? old.w4_dependent_credit : hasComponent ? (total / 100).toFixed(2) : '',
-      };
-    });
+    setEntries((old) => applyW4Entry(old, key, value));
   }
 
   function handleStepError(caught: unknown): void {

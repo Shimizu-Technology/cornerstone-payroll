@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { supportToken } from './support/grant';
 import { isAssistedW4Path } from './lib/analytics';
-import { isPublicW9Path, isPublicWebsitePath } from './lib/public-routes';
+import { isPublicFormLinkPath, isPublicWebsitePath } from './lib/public-routes';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { initSentry } from './lib/sentry';
 import { clientSubdomainHost } from './lib/tenant-subdomain';
@@ -20,7 +20,7 @@ const assistedW4Route = isAssistedW4Path(window.location.pathname);
 // A client's public website never installs the staff app's service worker.
 const publicWebsiteRoute = isPublicWebsitePath(window.location.pathname);
 // A contractor's W-9 link page installs nothing: the contractor has no account here.
-const publicW9Route = isPublicW9Path(window.location.pathname);
+const publicFormLinkRoute = isPublicFormLinkPath(window.location.pathname);
 // A Tax Client Portal host keeps no offline cache of taxpayer pages.
 const portalHost = taxPortalHost(window.location, import.meta.env.DEV);
 
@@ -33,7 +33,7 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>
 );
 
-if (!tenantHost && !portalHost && !supportToken && !assistedW4Route && !publicWebsiteRoute && !publicW9Route && 'serviceWorker' in navigator && !import.meta.env.DEV) {
+if (!tenantHost && !portalHost && !supportToken && !assistedW4Route && !publicWebsiteRoute && !publicFormLinkRoute && 'serviceWorker' in navigator && !import.meta.env.DEV) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js')

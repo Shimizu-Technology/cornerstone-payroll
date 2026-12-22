@@ -19,6 +19,19 @@ export function isPublicW9Path(pathname: string): boolean {
   return pathname.replace(/\/+$/, '') === '/w9';
 }
 
+/**
+ * A W-2 employee's emailed W-4 link page, isolated the same way as the W-9
+ * link page (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md).
+ */
+export function isPublicW4Path(pathname: string): boolean {
+  return pathname.replace(/\/+$/, '') === '/w4';
+}
+
+/** An emailed form link page (W-9 or W-4): no service worker or analytics. */
+export function isPublicFormLinkPath(pathname: string): boolean {
+  return isPublicW9Path(pathname) || isPublicW4Path(pathname);
+}
+
 /** Public Personal Tax Intake and Business Tax Inquiry at a site's root (#991). */
 export function isPublicIntakePath(pathname: string): boolean {
   return pathname === '/intake' || pathname.startsWith('/intake/');

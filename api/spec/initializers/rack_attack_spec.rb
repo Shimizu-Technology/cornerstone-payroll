@@ -162,6 +162,67 @@ RSpec.describe Rack::Attack do
     end
   end
 
+  describe "W-4 link rate limits" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:client) { Rack::MockRequest.new(described_class.new(->(_env) { [ 200, {}, [ "ok" ] ] })) }
+
+    around do |example|
+      freeze_time do
+        described_class.cache.store.clear
+        example.run
+      ensure
+        described_class.cache.store.clear
+      end
+    end
+
+    def w4_post(action, ip:, link: "a" * 43, session: "b" * 43)
+      client.post("/api/v1/public/w4_invites/#{action}", "REMOTE_ADDR" => ip,
+        "HTTP_X_W4_LINK_SESSION" => link, "HTTP_X_W4_SESSION_TOKEN" => session)
+    end
+
+    %w[send_otp verify_otp].each do |action|
+      it "limits #{action} by link session across networks and by IP across sessions" do
+        session_limit = described_class.throttles.fetch("w4link/#{action}_session").limit
+        ip_limit = described_class.throttles.fetch("w4link/#{action}_ip").limit
+        session_limit.times { |i| expect(w4_post(action, ip: "203.0.113.#{i + 1}").status).to eq(200) }
+        expect(w4_post(action, ip: "198.51.100.1").status).to eq(429)
+        ip_limit.times do |i|
+          link = Digest::SHA256.base64digest("fixture-#{i}").tr("+/", "-_").delete("=")
+          expect(w4_post(action, ip: "192.0.2.12", link: link).status).to eq(200)
+        end
+        expect(w4_post(action, ip: "192.0.2.12", link: "c" * 43).status).to eq(429)
+      end
+    end
+
+    %w[exchange not_meant_for_me].each do |action|
+      it "limits #{action} by IP" do
+        described_class.throttles.fetch("w4link/#{action}_ip").limit.times do
+          expect(w4_post(action, ip: "192.0.2.12").status).to eq(200)
+        end
+        expect(w4_post(action, ip: "192.0.2.12").status).to eq(429)
+        expect(w4_post(action, ip: "192.0.2.13").status).to eq(200)
+      end
+    end
+
+    it "limits the form pages per signing session across networks, and per IP" do
+      session_limit = described_class.throttles.fetch("w4link/form_session").limit
+      session_limit.times { |i| expect(w4_post(%w[draft save_step confirm sign][i % 4], ip: "203.0.113.#{i + 1}").status).to eq(200) }
+      expect(w4_post("sign", ip: "198.51.100.1").status).to eq(429)
+      expect(w4_post("sign", ip: "198.51.100.1", session: "d" * 43).status).to eq(200)
+
+      described_class.cache.store.clear
+      ip_limit = described_class.throttles.fetch("w4link/form_ip").limit
+      ip_limit.times { |i| expect(w4_post("save_step", ip: "192.0.2.40", session: Digest::SHA256.hexdigest(i.to_s)[0, 43]).status).to eq(200) }
+      expect(w4_post("save_step", ip: "192.0.2.40", session: "e" * 43).status).to eq(429)
+    end
+
+    it "leaves the W-9 link's limits apart" do
+      described_class.throttles.fetch("w4link/exchange_ip").limit.times { w4_post("exchange", ip: "192.0.2.12") }
+      expect(client.post("/api/v1/public/w9_invites/exchange", "REMOTE_ADDR" => "192.0.2.12").status).to eq(200)
+    end
+  end
+
   describe "AIRE worker statement throttles" do
     let(:app) { described_class.new(lambda { |_env| [ 200, { "Content-Type" => "text/plain" }, [ "ok" ] ] }) }
     let(:worker) { "6f1c1d3e-9a4b-4c2d-8e7f-0a1b2c3d4e5f" }

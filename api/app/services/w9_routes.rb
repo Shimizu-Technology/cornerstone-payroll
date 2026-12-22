@@ -47,7 +47,8 @@ module W9Routes
   end
 
   # Takes the lock the caller must already hold. It never waits, so a caller
-  # that skipped it fails instead of locking rows in the wrong order.
+  # that skipped it fails instead of locking rows in the wrong order. W4Routes
+  # uses it too.
   def require_employee_lock!(employee)
     raise EmployeeNotLocked, "Lock the employee in a transaction first" unless Employee.connection.transaction_open?
 
@@ -55,7 +56,6 @@ module W9Routes
   rescue ActiveRecord::LockWaitTimeout
     raise EmployeeNotLocked, "Another transaction holds this employee's lock"
   end
-  private_class_method :require_employee_lock!
 
   def close!(employee, invites:, links:, requests:, reason:, actor:, at:)
     raise ArgumentError, "Unknown W-9 link close reason: #{reason}" unless EmployeeW9Invite::REVOKE_REASONS.include?(reason)

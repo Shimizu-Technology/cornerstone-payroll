@@ -479,6 +479,19 @@ RSpec.describe ProductionReadiness do
     expect(report.checks.length).to eq(27)
   end
 
+  it "checks payroll_web mounts the emailed W-4 link routes on fixed paths, as it does the W-9 ones" do
+    name = "payroll_web: employee W-4 link routes are mounted on fixed paths"
+    env["APP_PROCESS_ROLE"] = "payroll_web"
+    env["RACK_ATTACK_REDIS_URL"] = "rediss://cache.example:6379"
+    allow(readiness).to receive(:process_role).and_return(-> { ProcessRole::PAYROLL_WEB })
+    paths = ProcessRole::PUBLIC_W9_ROUTES + ProcessRole::PUBLIC_W4_ROUTES
+    allow(readiness).to receive(:route_paths).and_return(-> { paths })
+    expect(readiness.run(live: false).failures.map(&:name)).not_to include(name)
+
+    paths = ProcessRole::PUBLIC_W9_ROUTES + ProcessRole::PUBLIC_W4_ROUTES - [ "/api/v1/public/w4_invites/sign" ]
+    expect(readiness.run(live: false).failures.map(&:name)).to include(name)
+  end
+
   it "warns when a process runs the RLS guard in raise mode on the default process role" do
     name = "APP_PROCESS_ROLE is set where the RLS guard runs in raise mode"
     expect(readiness.run(live: false).checks.map(&:name)).not_to include(name)

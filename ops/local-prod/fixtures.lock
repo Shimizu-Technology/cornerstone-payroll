@@ -79,6 +79,7 @@ code - api/app/models/company_workweek.rb
 code - api/app/models/company_ytd_total.rb
 code - api/app/models/concerns/company_from_parent.rb
 code - api/app/models/concerns/effective_dated_compensation_version.rb
+code - api/app/models/concerns/emailed_form_link.rb
 code - api/app/models/concerns/entitlement_versioning.rb
 code - api/app/models/concerns/payroll_adjustable.rb
 code - api/app/models/concerns/payroll_reporting_groups.rb
@@ -108,6 +109,7 @@ code - api/app/models/employee_status_event.rb
 code - api/app/models/employee_terms_version.rb
 code - api/app/models/employee_verification_item.rb
 code - api/app/models/employee_w4_election.rb
+code - api/app/models/employee_w4_invite.rb
 code - api/app/models/employee_w4_signature.rb
 code - api/app/models/employee_wage_rate.rb
 code - api/app/models/employee_wage_rate_version.rb
@@ -389,10 +391,13 @@ code - api/app/services/w4_employee_entries.rb
 code - api/app/services/w4_employee_signing.rb
 code - api/app/services/w4_form_edition.rb
 code - api/app/services/w4_hr_tasks.rb
+code - api/app/services/w4_link_rules.rb
 code - api/app/services/w4_paper_entry_service.rb
 code - api/app/services/w4_pending_review.rb
+code - api/app/services/w4_routes.rb
 code - api/app/services/w4_withholding_letter_timeline.rb
 code - api/app/services/w9_digital.rb
+code - api/app/services/w9_routes.rb
 code - api/app/services/worksheet_1a.rb
 code - api/lib/local_prod/fixture_manifest.rb
 code - api/lib/local_prod/synthetic_seed.rb

@@ -275,9 +275,14 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 can give you a paper W-4 until signing opens.
               </Alert>
             )}
-            {!viewOnly && !tracker.app_enabled && (
+            {!viewOnly && !tracker.app_enabled && (tracker.w4_link_enabled ? (
+              <Alert tone="info">
+                The employee app isn't turned on for this company, so W-4 invites go out as an emailed link. Workers open it,
+                confirm a code sent to their email, and sign without an app login.
+              </Alert>
+            ) : (
               <Alert tone="warning">The employee app isn't turned on for this company, so W-4 invites can't go out. Use paper for now.</Alert>
-            )}
+            ))}
 
             {canSendW9 && tracker.w9_unavailable && tracker.counts.w9 > 0 && (
               <Alert tone="info">W-9 invites can't go out from here yet. {tracker.w9_unavailable}</Alert>
@@ -386,7 +391,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {selected.size > 0 && <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear</Button>}
-                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !tracker.app_enabled}
+                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !(tracker.app_enabled || tracker.w4_link_enabled)}
                     onClick={() => setDialog({ kind: 'preview' })}>
                     <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-4 invites
                   </Button>
@@ -656,7 +661,8 @@ function SendOneDialog({ row, api, onClose, onDone }: {
         <DialogHeader>
           <DialogTitle>Send W-4 invite to {row.name}?</DialogTitle>
           <DialogDescription>
-            It goes to the email on file, {row.masked_email}. After they sign up, the app opens their W-4.
+            It goes to the email on file, {row.masked_email}. It opens their W-4 in the employee app, or on a one-time link they
+            confirm with a code sent to that email.
             {row.open_request_on ? ' Their earlier link stops working.' : ''}
           </DialogDescription>
         </DialogHeader>
@@ -769,7 +775,8 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
         <DialogHeader>
           <DialogTitle>Review W-4 invites</DialogTitle>
           <DialogDescription>
-            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4 after sign-up.
+            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4 in the employee app, or on a
+            one-time link the worker confirms with a code sent to that email.
             You'll confirm it's you before they go out.
           </DialogDescription>
         </DialogHeader>

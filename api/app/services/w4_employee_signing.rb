@@ -57,11 +57,11 @@ class W4EmployeeSigning
 
   def draft_state
     verify_signer!
-    current = self.class.offered_drafts(link).first
+    current = offered_drafts.first
     {
       legal_name: entry_rules.safe_prefill("legal_name", employee.legal_name).to_s,
       ssn_on_file: employee.ssn_encrypted.present?,
-      suggested_entries: suggested_entries,
+      suggested_entries: shown_suggestions,
       editions: W4FormEdition.offered_on.map { |edition| { year: edition.year, source_url: edition.source_url, text: edition.employee_text } },
       draft: serialize_draft(current)
     }
@@ -69,7 +69,7 @@ class W4EmployeeSigning
 
   def save_step!(step:, year:, draft_id:, entries:, ssn:, payload_sha256:)
     result = with_locked_link do |company|
-      draft = draft_id.present? ? drafts.unexpired.lock.first : self.class.offered_drafts(link).lock.first
+      draft = draft_id.present? ? drafts.unexpired.lock.first : offered_drafts.lock.first
       if draft_id.present?
         require_draft!(draft, draft_id)
       elsif draft
@@ -141,7 +141,7 @@ class W4EmployeeSigning
 
   def sign!(draft_id:, entries:, payload_sha256:, ceremony_id:, ceremony_digest:, typed_name:, ip_address:, user_agent:)
     Current.prevent_view_as_side_effects!
-    company = link.company
+    company = employee.company
     verify_signer!
     verify_factor!(Time.current)
     received_on = PayrollBusinessClock.today
@@ -160,7 +160,7 @@ class W4EmployeeSigning
     # A savepoint lets cleanup query safely after any failed INSERT, even
     # if the caller already opened a transaction.
     EmployeeW4Signature.transaction(requires_new: true) do
-      W4ReviewSubmission.signed!(employee: employee, actor: user, link: link) do
+      W4ReviewSubmission.signed!(employee: employee, actor: submission_actor, link: link, keep_invite: signing_invite) do
         company = employee.company
         verify_locked_link!(company)
         now = Time.current
@@ -173,7 +173,7 @@ class W4EmployeeSigning
           conflict!("w4_draft_changed", "The signing date changed. Reopen Withholding to continue.")
         end
         signature = EmployeeW4Signature.create!(
-          company: company, employee: employee, user: user, employee_account_link: link, ceremony_version: ceremony,
+          company: company, employee: employee, **signer_attributes, ceremony_version: ceremony,
           form_year: edition.year, form_template_sha256: edition.template_sha256, payload: payload, typed_name: signer_name,
           ssn_matched_record: true, signed_at: now, received_on: received_on, ip_address: ip_address,
           user_agent: user_agent.to_s.scrub.truncate(1024), session_ref_sha256: session_hash,
@@ -182,9 +182,10 @@ class W4EmployeeSigning
           renderer_version: W4OfficialPdf::VERSION
         )
         draft.destroy!
-        AuditLog.record!(user: user, company_id: company.id, action: "employee_w4#signed",
+        AuditLog.record!(**audit_signer, company_id: company.id, action: "employee_w4#signed",
           record_type: "EmployeeW4Signature", record_id: signature.id, event_category: "compliance",
-          metadata: { employee_id: employee.id, employee_account_link_id: link.id, payload_sha256: signature.payload_sha256 })
+          metadata: { employee_id: employee.id, **signer_metadata, payload_sha256: signature.payload_sha256 })
+        after_signed!(signature, now, ip_address: ip_address, user_agent: user_agent)
         signature
       end
     end
@@ -197,9 +198,55 @@ class W4EmployeeSigning
 
   attr_reader :link, :employee, :user, :claims, :entry_rules
 
+  # ---- The signer. W4LinkSigning (an emailed W-4 link) overrides these. ----
+
+  def offered_drafts
+    drafts.unexpired.where(form_year: W4FormEdition.offered_on.map(&:year))
+  end
+
+  # What draft_state suggests before a draft exists.
+  def shown_suggestions
+    suggested_entries
+  end
+
+  def gate_mode
+    W4GoLiveGates::SELF_SERVICE
+  end
+
+  def submission_actor
+    user
+  end
+
+  # The emailed link this signature completes, if any.
+  def signing_invite
+    nil
+  end
+
+  def signer_attributes
+    { user: user, employee_account_link: link }
+  end
+
+  def signer_metadata
+    { employee_account_link_id: link.id }
+  end
+
+  # Who the audit names as signer: the signed-in login.
+  def audit_signer
+    { user: user }
+  end
+
+  def after_signed!(_signature, _now, ip_address:, user_agent:); end
+
+  # Where wrong SSN tries are counted.
+  def ssn_attempt_subject
+    [ "EmployeeAccountLink", link.id ]
+  end
+
+  # ---- end of the signer hooks ----
+
   def with_locked_link
     EmployeeW4Draft.transaction do
-      company = Company.lock.find(link.company_id)
+      company = Company.lock.find(employee.company_id)
       employee.lock!
       ModuleSwitch.with_open!(company, KEY) do
         verify_locked_link!(company)
@@ -271,7 +318,7 @@ class W4EmployeeSigning
 
   def ensure_ceremony!(company, create_demo_draft: false, edition: nil)
     ceremony = W4GoLiveGates.for(company).ceremony_for(
-      W4GoLiveGates::SELF_SERVICE,
+      gate_mode,
       create_demo_draft: create_demo_draft,
       edition: edition
     )
@@ -290,7 +337,8 @@ class W4EmployeeSigning
   end
 
   def verify_ssn_attempt(draft, ssn)
-    if AuditLog.where(company_id: link.company_id, action: SSN_MISMATCH_ACTION, record_type: "EmployeeAccountLink", record_id: link.id)
+    record_type, record_id = ssn_attempt_subject
+    if AuditLog.where(company_id: employee.company_id, action: SSN_MISMATCH_ACTION, record_type: record_type, record_id: record_id)
         .where("created_at > ?", 24.hours.ago).limit(SSN_ATTEMPT_LIMIT).count >= SSN_ATTEMPT_LIMIT
       raise Error.new("w4_ssn_attempt_limit", "We couldn't verify your SSN. Ask your manager for a paper W-4.",
         status: :too_many_requests)
@@ -302,8 +350,8 @@ class W4EmployeeSigning
   rescue Error => error
     raise unless error.code == "w4_ssn_mismatch"
 
-    AuditLog.record!(user: user, company_id: link.company_id, action: SSN_MISMATCH_ACTION,
-      record_type: "EmployeeAccountLink", record_id: link.id, event_category: "security", metadata: { employee_id: employee.id })
+    AuditLog.record!(**audit_signer, company_id: employee.company_id, action: SSN_MISMATCH_ACTION,
+      record_type: record_type, record_id: record_id, event_category: "security", metadata: { employee_id: employee.id })
     error
   end
 
@@ -426,12 +474,12 @@ class W4EmployeeSigning
   end
 
   def reconcile_upload!(key)
-    return if EmployeeW4Signature.where(company_id: link.company_id, pdf_storage_key: key).exists?
+    return if EmployeeW4Signature.where(company_id: employee.company_id, pdf_storage_key: key).exists?
 
     storage.delete(key)
   rescue StandardError => error
     begin
-      PortalUploadCleanup.find_or_create_by!(company_id: link.company_id, file_key: key)
+      PortalUploadCleanup.find_or_create_by!(company_id: employee.company_id, file_key: key)
     rescue StandardError => persistence_error
       Rails.logger.error("W-4 copy cleanup intent failed: #{persistence_error.class.name}")
     end
