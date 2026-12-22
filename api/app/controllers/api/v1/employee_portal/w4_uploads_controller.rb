@@ -86,6 +86,7 @@ module Api
           ActiveRecord::Base.uncached do
             context = refreshed_document_access_context
             next false unless context
+            next false unless context.employee.w2_employee?
             next false unless CompanyFeatures.for(context.company).employee_portal_feature?(:tax_forms)
             next false unless ModuleSwitch.on?(context.company, EmployeeSignedFormUpload::SWITCH_KEY)
             next false unless ModuleSwitch.on?(context.company, W4PaperEntryService::KEY)
