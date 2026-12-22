@@ -50,8 +50,8 @@ function leftOutAtStart(batch: FormsBatch, reviewed: Set<number>): Missed[] {
     .map((row) => ({ name: row.name, why: `left out: ${row.reason}` }));
 }
 
-/** Who a finished W-4 batch didn't reach: failed or skipped sends, and anyone left out at the start. */
-function w4Missed(batch: FormsBatch, reviewed: Set<number>): Missed[] {
+/** Who a finished batch didn't reach: failed or skipped sends, and anyone left out at the start. */
+function batchMissed(batch: FormsBatch, reviewed: Set<number>): Missed[] {
   const failed = (batch.results ?? []).filter((row) => row.status === 'failed' || row.status === 'skipped')
     .map((row) => ({ name: row.name, why: row.status === 'failed' ? 'failed' : 'skipped' }));
   return [...failed, ...leftOutAtStart(batch, reviewed)];
@@ -205,13 +205,22 @@ export function SendFormsDialog({
     return caught instanceof ApiError || caught instanceof Error ? caught.message : fallback;
   }
 
+  /** Reload the tracker behind the dialog. A failure there must not turn into a second, different message here. */
+  function refreshTracker() {
+    try {
+      onRefresh?.();
+    } catch {
+      // The tracker reloads on its own when the dialog closes.
+    }
+  }
+
   /** A start with no clear answer: say so, offer the same request again, and refresh the tracker. */
   function unclear(kind: Kind, why: string, before = '') {
     hadUnknown.current[kind] = true;
     setError(`${before}We couldn't tell whether the ${kind} invites started: ${why} `
       + 'Try again sends the same request, so nobody gets a second invite. Or close this and check the tracker.');
     setPhase('unknown');
-    onRefresh?.();
+    refreshTracker();
   }
 
   /**
@@ -222,7 +231,7 @@ export function SendFormsDialog({
     setError(`${before}We still can't confirm whether the ${kind} invites started. Trying again was refused: ${why} `
       + 'Check the tracker before sending these again. Try again is safe: it sends the same request, so nobody gets a second invite.');
     setPhase('unknown');
-    onRefresh?.();
+    refreshTracker();
   }
 
   /** What an ended W-4 batch means for the rest of the send. */
@@ -238,7 +247,7 @@ export function SendFormsDialog({
           + 'Close this and check the tracker to see what went out, then send the W-9s.'
         : 'The W-4 invites stopped without finishing. Close this and check the tracker to see what went out.' };
     }
-    const missing = w4Missed(batch, reviewed);
+    const missing = batchMissed(batch, reviewed);
     const sent = batch.counts?.sent ?? (w4Count - missing.length);
     return { outcome: { sent, missing, finished: true, said: missing.length > 0
       ? `${plural(sent, 'W-4 invite')} went out. Not sent: ${nameList(missing)}.` : `${plural(sent, 'W-4 invite')} went out.` } };
@@ -254,6 +263,10 @@ export function SendFormsDialog({
     // A W-4 batch that already finished on an earlier attempt is kept: Try again only retries the W-9s.
     let w4: W4Outcome | null = w4Done.current;
     const reviewedOut = new Set(w4Preview.excluded.map((row) => row.employee_id));
+    // Which start is in progress, so an unexpected failure is reported against the right kind.
+    let activeKind: Kind = 'W-4';
+    // How many W-9 invites are going out: the batch's own count once it has started.
+    let w9Sending = w9Count;
     try {
       if (w4Count > 0 && !w4) {
         setPhase('w4');
@@ -314,6 +327,7 @@ export function SendFormsDialog({
       }
       const before = w4 ? `${w4.said} ` : '';
       if (!notice && w9Count > 0) {
+        activeKind = 'W-9';
         setPhase('w9');
         const result = await start({
           employee_ids: w9Preview.recipients.map((row) => row.employee_id),
@@ -337,8 +351,11 @@ export function SendFormsDialog({
           } else {
             setError(`${why} Nothing was sent.`);
             setPhase('review');
-            // The list changed or the review expired: check the new list and its addresses again.
+            // The list changed or the review expired: check the new list and its addresses again. The next send is a
+            // new request for a new list, so it gets a new key.
             if (result.status === 422) {
+              w9Key.current = newRequestKey();
+              hadUnknown.current['W-9'] = false;
               setConfirmed(false);
               setW9Preview(null);
               setReloadingW9(true);
@@ -347,9 +364,27 @@ export function SendFormsDialog({
           }
           return;
         }
+        // A replayed request can come back already ended: say what the W-9 batch did, not that it is sending.
+        const w9Batch = result.batch;
+        if (w9Batch.status === 'cancelled') {
+          notice = { tone: 'warning',
+            text: `${before}The W-9 invites were cancelled after ${plural(w9Batch.counts?.sent ?? 0, 'W-9 invite')} went out.` };
+        } else if (w9Batch.status === 'finished') {
+          const missing = batchMissed(w9Batch, new Set(w9Preview.excluded.map((row) => row.employee_id)));
+          const sent = w9Batch.counts?.sent ?? (w9Count - missing.length);
+          const said = missing.length > 0
+            ? `${plural(sent, 'W-9 invite')} went out. Not sent: ${nameList(missing)}.` : `${plural(sent, 'W-9 invite')} went out.`;
+          notice = { tone: missing.length > 0 || (w4?.missing.length ?? 0) > 0 ? 'warning' : 'success', text: `${before}${said}` };
+        } else if (w9Batch.status !== 'running') {
+          setError(`${before}The W-9 invites stopped without finishing. Close this and check the tracker to see what went out.`);
+          setPhase('done');
+          return;
+        } else {
+          w9Sending = w9Batch.counts?.selected ?? w9Count;
+        }
       }
       if (!notice) {
-        const w9Part = w9Count > 0 ? plural(w9Count, 'W-9 invite') : null;
+        const w9Part = w9Count > 0 ? plural(w9Sending, 'W-9 invite') : null;
         if (w4 && (w4.missing.length > 0 || (w4.finished && !w9Part))) {
           notice = { tone: w4.missing.length > 0 ? 'warning' : 'success',
             text: `${w9Part ? `Sending ${w9Part}. ` : ''}${w4.said}${w9Part || !w4.finished ? ' This page updates as they go out.' : ''}` };
@@ -362,7 +397,7 @@ export function SendFormsDialog({
       setPhase('done');
     } catch (caught) {
       if (!mounted.current) return;
-      unclear(w4 ? 'W-9' : 'W-4', caughtMessage(caught, 'Something went wrong.'), w4 ? `${w4.said} ` : '');
+      unclear(activeKind, caughtMessage(caught, 'Something went wrong.'), activeKind === 'W-9' && w4 ? `${w4.said} ` : '');
       return;
     } finally {
       inFlight.current = false;

@@ -165,6 +165,10 @@ describe('SendFormsDialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Send 1 invite' }));
     await waitFor(() => expect(onFinished).toHaveBeenCalled());
     expect(stepUp.send).toHaveBeenLastCalledWith(expect.objectContaining({ confirmation_key: 'c'.repeat(64) }));
+    // A new list is a new request: the refused key is not reused.
+    const keys = keysSent();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
   });
 
   it('shows what is left today and refuses before sending anything when either kind is over it', async () => {
@@ -499,6 +503,74 @@ describe('SendFormsDialog', () => {
     expect(stepUp.send).toHaveBeenCalledTimes(1);
     expect(onFinished).not.toHaveBeenCalled();
     expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  const w9Batch = (status: FormsBatch['status'], counts: Partial<FormsBatch['counts']> = {}, results: FormsBatch['results'] = []) =>
+    new Response(JSON.stringify({ data: { ...batch(status, { selected: 1, sent: 1, ...counts }, results).data, id: 22, form_kind: 'w9' } }),
+      { status: 200 });
+
+  async function dropW9ThenRetry(retry: Response) {
+    stepUp.send
+      .mockResolvedValueOnce(started(21))
+      .mockRejectedValueOnce(new Error('The connection was interrupted.'))
+      .mockResolvedValueOnce(retry);
+    api.batch.mockResolvedValue(batch('finished'));
+    const rendered = renderDialog();
+    const dialog = await confirmAndSend(rendered.user);
+    await within(dialog).findByText(/We couldn't tell whether the W-9 invites started/);
+    await rendered.user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+    return { ...rendered, dialog };
+  }
+
+  it('says who a W-9 retry missed when it comes back already finished, not that it is sending', async () => {
+    const { onFinished } = await dropW9ThenRetry(w9Batch('finished', { sent: 0, failed: 1 }, [
+      { employee_id: 11, name: 'Reese Synthetic Contractor', status: 'failed', message: 'Mailbox full' },
+    ]));
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'warning',
+      text: '2 W-4 invites went out. 0 W-9 invites went out. Not sent: Reese Synthetic Contractor (failed).' }));
+    expect(stepUp.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a clean finished W-9 retry as sent, on a W-9-only send', async () => {
+    api.preview.mockResolvedValue({ data: empty('w4') });
+    stepUp.send.mockResolvedValueOnce(new Response('{}', { status: 503 })).mockResolvedValueOnce(w9Batch('finished'));
+    const { onFinished, user } = renderDialog({ w4: [] });
+    const dialog = await confirmAndSend(user, 'Send 1 invite');
+    await within(dialog).findByText(/^We couldn't tell whether the W-9 invites started/);
+    await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'success', text: '1 W-9 invite went out.' }));
+    const keys = keysSent();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('warns when a W-9 retry comes back cancelled, keeping what the W-4s did', async () => {
+    const { onFinished } = await dropW9ThenRetry(w9Batch('cancelled', { sent: 0, cancelled: 1 }));
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'warning',
+      text: '2 W-4 invites went out. The W-9 invites were cancelled after 0 W-9 invites went out.' }));
+  });
+
+  it('shows an error, not a success, when a W-9 retry comes back in a status it does not know', async () => {
+    const { dialog, onFinished } = await dropW9ThenRetry(w9Batch('stalled' as FormsBatch['status']));
+
+    expect(await within(dialog).findByText(
+      '2 W-4 invites went out. The W-9 invites stopped without finishing. Close this and check the tracker to see what went out.',
+    )).toBeTruthy();
+    expect(onFinished).not.toHaveBeenCalled();
+    expect(within(dialog).queryByRole('button', { name: /Send|Try again/ })).toBeNull();
+  });
+
+  it('reports an unexpected failure during a W-9-only send against the W-9s', async () => {
+    api.preview.mockResolvedValue({ data: empty('w4') });
+    // A reply that breaks while it is read, after the request went out.
+    stepUp.send.mockResolvedValueOnce({ ok: true, status: 202,
+      json: async () => ({ get data() { throw new Error('The reply could not be read.'); } }) });
+    const { user } = renderDialog({ w4: [] });
+    const dialog = await confirmAndSend(user, 'Send 1 invite');
+
+    expect(await within(dialog).findByText(/^We couldn't tell whether the W-9 invites started: The reply could not be read\./)).toBeTruthy();
   });
 
   it('asks to keep the window open only when both kinds go out', async () => {
