@@ -57,11 +57,13 @@ module OnboardingForms
       form_request = W4Request.for(row.wording, company: company,
         exempt_deadline: (row.due_on if row.wording == "exempt_renewal"))
       link = EmployeeAppRollout.new(company).latest_access(@employee)
-      channel, result = if W4Delivery.route_for(@employee, link: link) == :link
-        deliver_link(company, form_request)
-      else
+      channel, result = deliver_link(company, form_request) if W4Delivery.route_for(@employee, link: link) == :link
+      # The app route, also when the worker's app login activated after the
+      # link route was chosen (deliver_link rechecks under the lock).
+      unless channel
+        link = EmployeeAppRollout.new(company).latest_access(@employee.reload)
         close_open_links!(company)
-        deliver(link, form_request)
+        channel, result = deliver(link, form_request)
       end
       record!(channel: channel, wording: row.wording, link: result[:link], invite: result[:invite], email_status: result[:email_status])
     rescue AlreadyTaken
@@ -153,20 +155,27 @@ module OnboardingForms
     # under the company → employee lock, before the email: a run that stops
     # after it can't email a second link (Batch.process! settles it as
     # unconfirmed), and a cancel can close it. The provider key is stable per
-    # send as well.
+    # send as well. nil when the worker's app login activated since the route
+    # was chosen: the app takes the W-4, and no link is issued.
     def deliver_link(company, form_request)
       invite = token = nil
-      ApplicationRecord.transaction do
+      issued = ApplicationRecord.transaction do
         EmployeeLinks.lock_company!(company.id)
         employee = Employee.where(company_id: company.id).lock("FOR NO KEY UPDATE").find(@employee.id)
         send_row = OnboardingFormSend.where(company_id: company.id).lock.find((@batch_send || @reserved).id)
         unless send_row.status == "queued" && send_row.employee_account_link_id.nil? && send_row.employee_w4_invite_id.nil?
           raise AlreadyTaken
         end
+        # Activating or claiming an app login holds this employee lock too
+        # (EmployeeLinks::Bind, Claim), so this sees one that committed first.
+        next false if W4Delivery.app_user?(employee)
 
         invite, token = W4LinkService.issue!(employee: employee, actor: @actor)
         send_row.update!(channel: "w4_link", employee_w4_invite_id: invite.id)
+        true
       end
+      return unless issued
+
       status = W4LinkEmail.deliver_invite(invite: invite, token: token, form_request: form_request,
         idempotency_key: "onboarding-form-send-#{(@batch_send || @reserved).id}")
       [ "w4_link", { invite: invite, email_status: status.to_s } ]

@@ -202,6 +202,33 @@ RSpec.describe "Public W-4 link", type: :request do
     expect(codes.size).to eq(2)
   end
 
+  it "says when the code email didn't go out, and lets the worker ask again right away within the send limit" do
+    invite, token = issue!
+    link = open_link(token)
+    allow(W4LinkEmail).to receive(:deliver_otp).and_return(:failed)
+    public_post(:send_otp, headers: link)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["code"]).to eq("otp_delivery_failed")
+    expect(in_company { invite.reload }).to have_attributes(otp_digest: nil, otp_sent_at: nil)
+
+    allow(W4LinkEmail).to receive(:deliver_otp) { |code:, **| codes << code; :captured }
+    public_post(:send_otp, headers: link)
+    expect(response).to have_http_status(:ok)
+    public_post(:verify_otp, headers: link, code: codes.last)
+    expect(response).to have_http_status(:ok)
+
+    # Failed sends still count toward the 15-minute limit (5 in 15 minutes).
+    travel W4LinkRules::OTP_RESEND_COOLDOWN + 1.second
+    link = open_link(token) # verifying used up the link session, as on the page
+    allow(W4LinkEmail).to receive(:deliver_otp).and_return(:failed)
+    (W4LinkRules::OTP_SENDS_PER_WINDOW - 2).times do
+      public_post(:send_otp, headers: link)
+      expect(response.parsed_body["code"]).to eq("otp_delivery_failed")
+    end
+    public_post(:send_otp, headers: link)
+    expect(response).to have_http_status(:too_many_requests)
+  end
+
   it "expires after 14 days" do
     invite, token = issue!
     travel W4LinkRules::INVITE_LIFETIME + 1.minute

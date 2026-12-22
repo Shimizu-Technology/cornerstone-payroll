@@ -94,8 +94,24 @@ class W4LinkService
       link
     end
 
-    W4LinkEmail.deliver_otp(invite: sent, code: code)
-    code
+    status = W4LinkEmail.deliver_otp(invite: sent, code: code)
+    return code unless %i[failed skipped].include?(status)
+
+    # The code never went out: it can't be used, and the cooldown doesn't
+    # hold the worker back from asking again. The send still counts toward
+    # the 15-minute limit (its otp_sent event stays).
+    release_unsent_code!(invite, sent_at: sent.otp_sent_at)
+    raise Error.new("We couldn't send your verification code. Try again in a moment.", code: "otp_delivery_failed")
+  end
+
+  def self.release_unsent_code!(invite, sent_at:)
+    on_link!(invite) do |link, _employee, _now|
+      # Not if a newer code was sent meanwhile (stored to the microsecond).
+      next unless link.otp_sent_at && (link.otp_sent_at - sent_at).abs < 0.001
+
+      link.update!(otp_digest: nil, otp_expires_at: nil, otp_sent_at: nil)
+      nil
+    end
   end
 
   def self.verify_otp!(invite:, exchange_digest:, code:, ip_address: nil, user_agent: nil)

@@ -143,6 +143,11 @@ function W4Link({ token }: { token: string }): ReactElement {
   const [verificationExpired, setVerificationExpired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
+  // The draft didn't load after verifying: where to resume when it's retried.
+  const [draftLoadFailed, setDraftLoadFailed] = useState<{ resumeAt?: Screen } | null>(null);
+  // What the worker typed on the page whose save the expired session refused,
+  // put back once they verify again.
+  const unsavedEntriesRef = useRef<W4Entries | null>(null);
 
   const edition = state?.editions.find((item) => item.year === year);
   const heading = screen === 'credits' ? w4CreditsHeading(edition?.year) : HEADINGS[screen];
@@ -275,6 +280,53 @@ function W4Link({ token }: { token: string }): ReactElement {
     }
   }
 
+  // The session lapsed (401): back to the email code, resuming on `at`.
+  function expireVerification(caught: unknown, at: Screen) {
+    const onStep = W4_STEPS.includes(at as W4Step);
+    unsavedEntriesRef.current = onStep ? entries : null;
+    let message = 'Your verification expired. Verify your email again to continue. Your saved answers are kept.';
+    if (at === 'identity') {
+      message = 'Your verification expired. Verify your email again to continue. What you entered on this page stays filled in, '
+        + 'but you’ll enter your Social Security number again.';
+    } else if (onStep) {
+      message = 'Your verification expired. Verify your email again to continue. What you entered on this page stays filled in.';
+    }
+    setVerificationExpired(true);
+    setSessionToken('');
+    setConfirmation(null);
+    setDraftLoadFailed(null);
+    setScreen(at);
+    setError({ code: w4LinkErrorCode(caught), message });
+  }
+
+  // After verifying, the draft must load: a lapsed session asks for the code
+  // again, a dead link says so, and anything else can be retried.
+  async function openDraft(sessionTokenValue: string, resumeAt?: Screen) {
+    setDraftLoadFailed(null);
+    setScreen('loading');
+    try {
+      await loadDraft(sessionTokenValue, resumeAt);
+    } catch (caught) {
+      if (isVerificationExpired(caught)) {
+        expireVerification(caught, resumeAt ?? 'verify');
+      } else if (isUnavailable(caught)) {
+        showError(caught);
+      } else {
+        setDraftLoadFailed({ resumeAt });
+        setError({ code: w4LinkErrorCode(caught), message: errorMessage(caught) });
+      }
+      return;
+    }
+    const unsaved = unsavedEntriesRef.current;
+    unsavedEntriesRef.current = null;
+    if (unsaved && resumeAt && W4_STEPS.includes(resumeAt as W4Step)) setEntries((saved) => ({ ...saved, ...unsaved }));
+  }
+
+  function handleRetryDraft() {
+    const resumeAt = draftLoadFailed?.resumeAt;
+    return submit(() => openDraft(sessionToken, resumeAt));
+  }
+
   function handleVerifyOtp(event: FormEvent) {
     event.preventDefault();
     const resumeAt = verificationExpired ? screen : undefined;
@@ -286,18 +338,14 @@ function W4Link({ token }: { token: string }): ReactElement {
       setVerificationExpired(false);
       setOtpCode('');
       setOtpSent(false);
-      setScreen('loading');
-      await loadDraft(data.session_token, resumeAt);
+      await openDraft(data.session_token, resumeAt);
     });
   }
 
   async function handleSigningError(caught: unknown) {
     const code = w4LinkErrorCode(caught);
     if (isVerificationExpired(caught)) {
-      setVerificationExpired(true);
-      setSessionToken('');
-      setConfirmation(null);
-      setError({ code, message: 'Your verification expired. Verify your email again to continue. Your answers are saved.' });
+      expireVerification(caught, screen);
       return;
     }
     if (code === 'w4_ssn_mismatch' && screen !== 'identity') setScreen('identity');
@@ -307,7 +355,8 @@ function W4Link({ token }: { token: string }): ReactElement {
       try {
         await loadDraft(sessionToken);
       } catch (reloadError) {
-        showError(reloadError);
+        if (isVerificationExpired(reloadError)) expireVerification(reloadError, screen);
+        else showError(reloadError);
         return;
       }
     }
@@ -468,7 +517,15 @@ function W4Link({ token }: { token: string }): ReactElement {
         </Card>
       )}
 
-      {ready && screen === 'loading' && <p role="status" className="text-sm text-neutral-600">Opening your Form W-4…</p>}
+      {ready && screen === 'loading' && !draftLoadFailed && (
+        <p role="status" className="text-sm text-neutral-600">Opening your Form W-4…</p>
+      )}
+      {ready && screen === 'loading' && draftLoadFailed && (
+        <div className="space-y-3">
+          <Alert tone="error" role="alert">{error?.message ?? 'Your Form W-4 could not be opened.'}</Alert>
+          <Button type="button" onClick={() => void handleRetryDraft()} disabled={busy}>Try again</Button>
+        </div>
+      )}
 
       {ready && screen === 'paper' && (
         <Card>
@@ -520,7 +577,7 @@ function W4Link({ token }: { token: string }): ReactElement {
             <form aria-label={heading} className="space-y-5" autoComplete="off" data-ph-no-capture data-ph-no-autocapture
               onSubmit={handleStep} aria-busy={busy}>
               {error && (
-                <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-900">
+                <div id={`${ID}-error`} role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-900">
                   {error.message}
                 </div>
               )}
@@ -562,6 +619,7 @@ function W4Link({ token }: { token: string }): ReactElement {
                       required={!draft?.ssn_verified || errorCode === 'w4_ssn_mismatch'}
                       maxLength={16}
                       invalid={errorCode === 'w4_ssn_mismatch'}
+                      errorId={`${ID}-error`}
                       hint={draft?.ssn_verified
                         ? 'Your Social Security number was verified. Enter it again if you need to recheck it.'
                         : 'Enter all nine digits so we can match your employer’s record.'}
@@ -625,6 +683,7 @@ function W4Link({ token }: { token: string }): ReactElement {
                       required
                       value={typedName}
                       invalid={errorCode === 'w4_name_mismatch'}
+                      errorId={`${ID}-error`}
                       onChange={setTypedName}
                     />
                   </div>

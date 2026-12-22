@@ -51,6 +51,7 @@ export function TextInputField({
   pattern,
   hint,
   invalid = false,
+  errorId,
   inputRef,
 }: {
   id: string;
@@ -65,9 +66,12 @@ export function TextInputField({
   pattern?: string;
   hint?: ReactElement | string;
   invalid?: boolean;
+  /** The id of the message that explains why the field is invalid. */
+  errorId?: string;
   inputRef?: RefObject<HTMLInputElement | null>;
 }): ReactElement {
   const hintId = hint ? `${id}-hint` : undefined;
+  const describedBy = [hintId, invalid ? errorId : undefined].filter(Boolean).join(' ') || undefined;
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-sm font-semibold text-neutral-900">
@@ -86,8 +90,9 @@ export function TextInputField({
         autoCorrect="off"
         autoCapitalize="off"
         spellCheck={false}
-        aria-describedby={hintId}
+        aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
+        aria-errormessage={invalid ? errorId : undefined}
         value={value}
         onChange={onChange ? (event) => onChange(event.target.value) : undefined}
         className="block min-h-11 w-full rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-base text-neutral-950 focus:border-primary-600 focus:outline-none focus:ring-2 focus:ring-primary-500/30 disabled:bg-neutral-100 disabled:text-neutral-500"

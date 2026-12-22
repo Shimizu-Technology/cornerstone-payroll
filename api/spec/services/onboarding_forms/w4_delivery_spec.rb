@@ -230,6 +230,18 @@ RSpec.describe OnboardingForms::W4Delivery do
       expect(delivered).to be_empty
     end
 
+    it "takes the app route when the worker's app login activated after the link route was chosen" do
+      EmployeeAccountLink.create!(company: company, employee: employee, user: worker, status: "active")
+      # route_for ran before the activation committed and chose the link.
+      allow(OnboardingForms::W4Delivery).to receive(:route_for).and_return(:link)
+
+      result = send_one
+      expect(result.send_record).to have_attributes(channel: "app_request", employee_w4_invite_id: nil)
+      expect(in_company { EmployeeW4Invite.where(employee_id: employee.id).count }).to eq(0)
+      expect(delivered).to be_empty
+      expect(OnboardingForms::W4RequestEmail).to have_received(:deliver)
+    end
+
     it "closes open W-4 links when an app login activates or is claimed" do
       issued, = in_company do
         Employee.transaction do

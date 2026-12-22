@@ -198,6 +198,100 @@ describe('PublicW4SignPage', () => {
     expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('offers a retry when the draft does not load after verifying', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW4Api.draft)
+      .mockRejectedValueOnce(new ApiError('Something went wrong. Try again.', 500))
+      .mockResolvedValue({ data: draftState({ ...filledDraft, steps: ['identity'] }) });
+    renderPage();
+    await verifyEmail(user);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Something went wrong. Try again.');
+    expect(screen.queryByText('Opening your Form W-4…')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { name: 'Step 1(c) · Filing status' })).toBeTruthy();
+    expect(publicW4Api.draft).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends a draft load that finds the session lapsed back to email verification', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW4Api.draft).mockRejectedValueOnce(
+      new ApiError('Verify your email again to continue.', 401, undefined, { code: 'otp_verification_required' }),
+    );
+    renderPage();
+    await verifyEmail(user);
+    expect(await screen.findByRole('heading', { name: 'Verify your email again' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('keeps what was entered on the page whose save the lapsed session refused', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW4Api.saveStep).mockRejectedValueOnce(
+      new ApiError('Verify your email again to continue.', 401, undefined, { code: 'otp_verification_required' }),
+    );
+    renderPage();
+    await verifyEmail(user);
+    await screen.findByRole('heading', { name: 'Step 1(a)–(b) · Personal information' });
+    await user.type(screen.getByLabelText('Mailing address'), '9 Kept Rd');
+    await user.type(screen.getByLabelText('City or town'), 'Hagatna');
+    await user.type(screen.getByLabelText('State or territory'), 'GU');
+    await user.type(screen.getByLabelText('ZIP code'), '96910');
+    await user.type(screen.getByLabelText('Social Security number'), '000000000');
+    await user.click(screen.getByRole('radio', { name: 'No' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+    const notice = (await screen.findByRole('alert')).textContent;
+    expect(notice).toContain('What you entered on this page stays filled in');
+    expect(notice).toContain('Social Security number again');
+    expect(screen.queryByText(/Your answers are saved/)).toBeNull();
+    await verifyEmail(user);
+    await screen.findByRole('heading', { name: 'Step 1(a)–(b) · Personal information' });
+    expect((screen.getByLabelText('Mailing address') as HTMLInputElement).value).toBe('9 Kept Rd');
+    expect((screen.getByLabelText('ZIP code') as HTMLInputElement).value).toBe('96910');
+    expect((screen.getByLabelText('Social Security number') as HTMLInputElement).value).toBe('');
+  });
+
+  it('asks for the email code again when the conflict reload finds the session lapsed', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW4Api.draft)
+      .mockResolvedValueOnce({ data: draftState({ ...filledDraft, steps: ['identity'] }) })
+      .mockRejectedValueOnce(new ApiError('Verify your email again to continue.', 401, undefined, { code: 'otp_verification_required' }));
+    vi.mocked(publicW4Api.saveStep).mockRejectedValueOnce(
+      new ApiError('Your W-4 changed in another window. Check it and continue.', 409, undefined, { code: 'w4_draft_changed' }),
+    );
+    renderPage();
+    await verifyEmail(user);
+    expect(await screen.findByRole('heading', { name: 'Step 1(c) · Filing status' })).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'Single or Married filing separately' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(await screen.findByRole('heading', { name: 'Verify your email again' })).toBeTruthy();
+    expect(screen.queryByText(/changed in another window/)).toBeNull();
+  });
+
+  it('points the invalid SSN field at the mismatch message', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW4Api.saveStep).mockRejectedValueOnce(
+      new ApiError('That Social Security number doesn’t match your employer’s record.', 422, undefined, { code: 'w4_ssn_mismatch' }),
+    );
+    renderPage();
+    await verifyEmail(user);
+    await screen.findByRole('heading', { name: 'Step 1(a)–(b) · Personal information' });
+    await user.type(screen.getByLabelText('Mailing address'), '1 Test Way');
+    await user.type(screen.getByLabelText('City or town'), 'Hagatna');
+    await user.type(screen.getByLabelText('State or territory'), 'GU');
+    await user.type(screen.getByLabelText('ZIP code'), '96910');
+    await user.type(screen.getByLabelText('Social Security number'), '000000001');
+    await user.click(screen.getByRole('radio', { name: 'No' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+    const alert = await screen.findByRole('alert');
+    const ssn = screen.getByLabelText('Social Security number');
+    expect(ssn.getAttribute('aria-invalid')).toBe('true');
+    expect(ssn.getAttribute('aria-errormessage')).toBe(alert.id);
+    expect(ssn.getAttribute('aria-describedby')?.split(' ')).toContain(alert.id);
+  });
+
   it('sends the worker to paper when no SSN is on file', async () => {
     const user = userEvent.setup();
     vi.mocked(publicW4Api.draft).mockResolvedValue({ data: draftState(null, false) });

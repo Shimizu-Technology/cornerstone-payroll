@@ -601,7 +601,8 @@ function SendOneDialog({ row, api, onClose, onDone }: {
         <DialogHeader>
           <DialogTitle>Send W-4 invite to {row.name}?</DialogTitle>
           <DialogDescription>
-            It goes to the email on file, {row.masked_email}. After they sign up, the app opens their W-4.
+            It goes to the email on file, {row.masked_email}. It opens their W-4 in the employee app, or on a one-time link they
+            confirm with a code sent to that email.
             {row.open_request_on ? ' Their earlier link stops working.' : ''}
           </DialogDescription>
         </DialogHeader>
@@ -714,7 +715,8 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
         <DialogHeader>
           <DialogTitle>Review W-4 invites</DialogTitle>
           <DialogDescription>
-            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4 after sign-up.
+            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4 in the employee app, or on a
+            one-time link the worker confirms with a code sent to that email.
             You'll confirm it's you before they go out.
           </DialogDescription>
         </DialogHeader>
