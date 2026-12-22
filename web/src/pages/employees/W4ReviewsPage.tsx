@@ -20,6 +20,7 @@ import { useScanDownload, useStepUpDownload } from '@/lib/useStepUpDownload';
 import { w4ReviewsApiFor, type FormReviewAudience, type W4ReviewDetail, type W4ReviewRow, type W4ReviewTarget } from '@/services/w4-reviews';
 
 const modeLabels = { paper: 'Paper', self_service: 'Self-service', assisted_in_person: 'Assisted in person' };
+const modeLabel = (row: Pick<W4ReviewRow, 'signing_mode' | 'emailed_link'>) => (row.emailed_link ? 'Emailed link' : modeLabels[row.signing_mode]);
 const reasonLabels: Record<string, string> = {
   employee_says_false: 'Employee said the information is false',
   identity_doubt: 'Signer identity could not be verified',
@@ -74,7 +75,7 @@ function Queue({ audience, companyId }: { audience: FormReviewAudience; companyI
           <CardContent className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:p-5">
             <div className="min-w-0">
               <Link className="inline-block break-words font-semibold text-primary-700 underline" to={w4ReviewsPath(companyId, row.id)}>{row.employee_name}</Link>
-              <p className="mt-1 text-sm text-neutral-600">{row.company_name} · {modeLabels[row.signing_mode]} · Received {formatDate(row.received_on)}</p>
+              <p className="mt-1 text-sm text-neutral-600">{row.company_name} · {modeLabel(row)} · Received {formatDate(row.received_on)}</p>
               {row.changes.length > 0 && <p className="mt-2 text-sm text-neutral-800">{row.changes.map((entry) => `${entry.label}: ${entry.before} → ${entry.after}`).join(' · ')}</p>}
               <Flags row={row} />
             </div>
@@ -198,7 +199,7 @@ function Review({ audience, companyId, id }: { audience: FormReviewAudience; com
         <Card>
           <CardHeader><CardTitle>Form W-4 ({review.form_year})</CardTitle></CardHeader>
           <CardContent>
-            <p className="text-sm text-neutral-700">{modeLabels[review.signing_mode]} · Signed {formatDate(review.signed_on)} · Received {formatDate(review.received_on)}</p>
+            <p className="text-sm text-neutral-700">{modeLabel(review)} · Signed {formatDate(review.signed_on)} · Received {formatDate(review.received_on)}</p>
             {review.assisted_details && (
               <div className="mt-3 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm text-neutral-800">
                 <p className="font-semibold text-neutral-900">Assisted in-person verification</p>

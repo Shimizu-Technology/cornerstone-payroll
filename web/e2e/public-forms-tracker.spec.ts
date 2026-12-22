@@ -27,7 +27,7 @@ const rows = [
     masked_email: 'e••••@example.test', wording: null, send_block: 'W-9 requests are sent from the employee page' },
 ];
 
-async function mockApi(page: Page) {
+async function mockApi(page: Page, trackerOverrides: Record<string, unknown> = {}) {
   const previews: number[][] = [];
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
@@ -57,6 +57,7 @@ async function mockApi(page: Page) {
         setting: { redo_all: true, redo_all_since: '2026-12-20' }, batch: null, app_enabled: true, online_w4_open: false,
         w4_form_year: 2027, max_batch_size: 50, daily_remaining: 200,
         permissions: { view_only: false, can_send: true, can_record_search: true, can_change_setting: true, can_print_codes: false, staff: false },
+        ...trackerOverrides,
       } };
     }
     await route.fulfill({ json: body });
@@ -105,5 +106,27 @@ for (const width of [390, 1280]) {
     await expect(dialog.getByText('Already asked on Dec 18')).toBeVisible();
     expect(previews[0].sort()).toEqual([1, 2, 4]);
     await capture(page, '03-preview', width);
+  });
+}
+
+// A company without the employee app, with the emailed W-4 link on: bulk W-4 invites
+// still go out, as links (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md §3).
+for (const width of [390, 1280]) {
+  test(`a company without the employee app sends bulk W-4 invites as emailed links at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const previews = await mockApi(page, { app_enabled: false, w4_link_enabled: true, online_w4_open: true });
+    await page.goto(`/companies/${companyId}/employees/forms`);
+
+    await expect(page.getByRole('heading', { name: 'W-4 and W-9 tracker' })).toBeVisible();
+    await expect(page.getByText(/W-4 invites go out as an emailed link/)).toBeVisible();
+    await expect(page.getByText(/W-4 invites can.t go out/)).toHaveCount(0);
+    await expect(page.getByText(/Online W-4 signing isn.t on/)).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+    const send = page.getByRole('button', { name: /Review and send W-4 invites/ });
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: 'Will be sent (2)' })).toBeVisible();
+    expect(previews[0].sort()).toEqual([1, 2, 4]);
   });
 }

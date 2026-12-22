@@ -1,6 +1,6 @@
 import posthog, { type CaptureResult, type PostHog, type PostHogConfig } from 'posthog-js';
 import { resolveRouteTemplate, UNKNOWN_ROUTE_TEMPLATE } from '@/lib/analytics-routes';
-import { isPublicW9Path, isPublicWebsitePath } from '@/lib/public-routes';
+import { isPublicFormLinkPath, isPublicWebsitePath } from '@/lib/public-routes';
 import { isStaging } from '@/lib/staging';
 import { clientSubdomainHost } from '@/lib/tenant-subdomain';
 import { supportToken } from '@/support/grant';
@@ -243,7 +243,8 @@ export function isAssistedW4Path(pathname: string): boolean {
 
 /** The contractor's W-9 link page: its link carries a one-time token, so it is never tracked. */
 function isW9LinkPath(path: string): boolean {
-  return isPublicW9Path(path.split(/[?#]/)[0]);
+  // The W-9 and W-4 emailed link pages.
+  return isPublicFormLinkPath(path.split(/[?#]/)[0]);
 }
 
 export function isSupportSession(hasSupportToken?: boolean): boolean {
