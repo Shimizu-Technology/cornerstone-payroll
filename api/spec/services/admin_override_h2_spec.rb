@@ -116,6 +116,41 @@ RSpec.describe AdminOverrideService do
       end
     end
 
+    context "when the payroll has a committed supplemental correction" do
+      let!(:supplemental) do
+        create(:pay_period, :committed, company: company, cycle: "supplemental", corrects_pay_period: period,
+          start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date + 7)
+      end
+
+      it "refuses the void rollback before recording or cancelling anything" do
+        expect(CloseoutChecklists::RunGenerator).not_to receive(:cancel_pending!)
+        expect { rollback }.to raise_error(PayPeriodCorrectionService::InvalidStateError,
+          /Void those supplemental paychecks first, then void this payroll/)
+        expect(period.reload).not_to be_voided
+        expect(AdminOverride.where(subject: period)).to be_empty
+        expect(document.reload).to be_posted
+        expect(filing.reload.status).to eq("prepared")
+      end
+
+      it "allows the void rollback once that supplemental is voided" do
+        supplemental.update!(correction_status: "voided", voided_at: Time.current, void_reason: "Wrong supplemental")
+        rollback
+        expect(period.reload).to be_voided
+      end
+
+      it "keeps refusing reopen with the existing reopen message" do
+        expect {
+          described_class.rollback_payroll!(pay_period: period, actor: admin, verified: true, impersonated: false,
+            reason: reason, confirmation: described_class.payroll_confirmation(period), unpaid_acknowledgement: true, reopen: true)
+        }.to raise_error(PayPeriodCorrectionService::InvalidStateError) { |error|
+          expect(error.message).to include("use the reviewed correction workflow")
+          expect(error.message).not_to include("Void those supplemental paychecks first")
+        }
+        expect(period.reload).not_to be_voided
+        expect(AdminOverride.where(subject: period)).to be_empty
+      end
+    end
+
     it "fails closed with ModuleSwitch::OrganizationChanged if the company's organization changes before locking" do
       other_org = create(:organization)
       period.company.organization_id = other_org.id
