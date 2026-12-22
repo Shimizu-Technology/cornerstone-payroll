@@ -42,68 +42,78 @@ class AddTaxClientStatusEmails < ActiveRecord::Migration[8.1]
   REFUSAL = "Cannot remove client status emails while skipped notices exist; they are the return's email history."
 
   def up
-    locked_step do
-      add_column NOTICES, :deliver_after, :timestamptz unless column_exists?(NOTICES, :deliver_after)
-      add_column NOTICES, :attempts, :integer, null: false, default: 0 unless column_exists?(NOTICES, :attempts)
-      add_column NOTICES, :next_attempt_at, :timestamptz unless column_exists?(NOTICES, :next_attempt_at)
-      add_column NOTICES, :skip_reason, :string unless column_exists?(NOTICES, :skip_reason)
-      add_column NOTICES, :skipped_at, :timestamptz unless column_exists?(NOTICES, :skipped_at)
-      add_column NOTICES, :dedupe_key, :string unless column_exists?(NOTICES, :dedupe_key)
-    end
-    replace_check(NOTICES, STATUS_CHECK, WIDE_STATUSES, includes: "skipped")
-    replace_check(NOTICES, RECIPIENT_CHECK, WIDE_RECIPIENT, includes: "skipped")
-    NEW_CHECKS.each do |name, expression|
-      locked_step { add_check_constraint NOTICES, expression, name: name, validate: false unless check_exists?(NOTICES, name) }
-      locked_step { validate_check_constraint NOTICES, name: name unless validated?(NOTICES, name) }
-    end
-    drop_invalid_index(DEDUPE_INDEX)
-    add_index NOTICES, %i[organization_id dedupe_key], unique: true, where: "dedupe_key IS NOT NULL",
-      name: DEDUPE_INDEX, algorithm: :concurrently, if_not_exists: true
-    drop_invalid_index(DUE_INDEX)
-    add_index NOTICES, %i[deliver_after id], where: "status = 'pending' AND deliver_after IS NOT NULL",
-      name: DUE_INDEX, algorithm: :concurrently, if_not_exists: true
-
-    locked_step do
-      add_column :tax_returns, :client_emails_off, :boolean, null: false, default: false unless column_exists?(:tax_returns, :client_emails_off)
-      add_column :tax_practice_settings, :firm_hours, :string unless column_exists?(:tax_practice_settings, :firm_hours)
-    end
-    locked_step do
-      unless check_exists?(:tax_practice_settings, HOURS_CHECK)
-        add_check_constraint :tax_practice_settings, "firm_hours IS NULL OR char_length(firm_hours) <= 200",
-          name: HOURS_CHECK, validate: false
+    in_tax_scope("Add client status emails (migration up)") do
+      locked_step do
+        add_column NOTICES, :deliver_after, :timestamptz unless column_exists?(NOTICES, :deliver_after)
+        add_column NOTICES, :attempts, :integer, null: false, default: 0 unless column_exists?(NOTICES, :attempts)
+        add_column NOTICES, :next_attempt_at, :timestamptz unless column_exists?(NOTICES, :next_attempt_at)
+        add_column NOTICES, :skip_reason, :string unless column_exists?(NOTICES, :skip_reason)
+        add_column NOTICES, :skipped_at, :timestamptz unless column_exists?(NOTICES, :skipped_at)
+        add_column NOTICES, :dedupe_key, :string unless column_exists?(NOTICES, :dedupe_key)
       end
+      replace_check(NOTICES, STATUS_CHECK, WIDE_STATUSES, includes: "skipped")
+      replace_check(NOTICES, RECIPIENT_CHECK, WIDE_RECIPIENT, includes: "skipped")
+      NEW_CHECKS.each do |name, expression|
+        locked_step { add_check_constraint NOTICES, expression, name: name, validate: false unless check_exists?(NOTICES, name) }
+        locked_step { validate_check_constraint NOTICES, name: name unless validated?(NOTICES, name) }
+      end
+      drop_invalid_index(DEDUPE_INDEX)
+      add_index NOTICES, %i[organization_id dedupe_key], unique: true, where: "dedupe_key IS NOT NULL",
+        name: DEDUPE_INDEX, algorithm: :concurrently, if_not_exists: true
+      drop_invalid_index(DUE_INDEX)
+      add_index NOTICES, %i[deliver_after id], where: "status = 'pending' AND deliver_after IS NOT NULL",
+        name: DUE_INDEX, algorithm: :concurrently, if_not_exists: true
+
+      # One table per step, so no step ever holds both locks.
+      locked_step do
+        add_column :tax_returns, :client_emails_off, :boolean, null: false, default: false unless column_exists?(:tax_returns, :client_emails_off)
+      end
+      locked_step { add_column :tax_practice_settings, :firm_hours, :string unless column_exists?(:tax_practice_settings, :firm_hours) }
+      locked_step do
+        unless check_exists?(:tax_practice_settings, HOURS_CHECK)
+          add_check_constraint :tax_practice_settings, "firm_hours IS NULL OR char_length(firm_hours) <= 200",
+            name: HOURS_CHECK, validate: false
+        end
+      end
+      locked_step { validate_check_constraint :tax_practice_settings, name: HOURS_CHECK unless validated?(:tax_practice_settings, HOURS_CHECK) }
     end
-    locked_step { validate_check_constraint :tax_practice_settings, name: HOURS_CHECK unless validated?(:tax_practice_settings, HOURS_CHECK) }
   end
 
+  # Notifications first: the locked skipped-notice check and the narrowed
+  # checks come before anything is dropped, so a refusal leaves the whole
+  # feature in place. Then one table per step.
   def down
-    refuse_while_skipped_notices_exist!
-    locked_step do
-      remove_check_constraint :tax_practice_settings, name: HOURS_CHECK if check_exists?(:tax_practice_settings, HOURS_CHECK)
-      remove_column :tax_practice_settings, :firm_hours if column_exists?(:tax_practice_settings, :firm_hours)
-      remove_column :tax_returns, :client_emails_off if column_exists?(:tax_returns, :client_emails_off)
-    end
-    remove_index NOTICES, name: DUE_INDEX, algorithm: :concurrently, if_exists: true
-    remove_index NOTICES, name: DEDUPE_INDEX, algorithm: :concurrently, if_exists: true
-    locked_step(tax_rows: true) do
-      # Under the table lock, so no skipped notice can appear between the check and the narrowing.
-      execute "LOCK TABLE #{NOTICES} IN SHARE ROW EXCLUSIVE MODE"
-      raise ActiveRecord::IrreversibleMigration, REFUSAL if any_skipped_notices?
+    in_tax_scope("Remove client status emails (migration down)") do
+      refuse_while_skipped_notices_exist!
+      tax_rows_step do
+        # Under the table lock, so no skipped notice can appear between the check and the narrowing.
+        execute "LOCK TABLE #{NOTICES} IN SHARE ROW EXCLUSIVE MODE"
+        raise ActiveRecord::IrreversibleMigration, REFUSAL if any_skipped_notices?
 
-      NEW_CHECKS.each_key { |name| remove_check_constraint NOTICES, name: name if check_exists?(NOTICES, name) }
-      [ [ STATUS_CHECK, NARROW_STATUSES ], [ RECIPIENT_CHECK, NARROW_RECIPIENT ] ].each do |name, expression|
-        remove_check_constraint NOTICES, name: name if check_exists?(NOTICES, name)
-        add_check_constraint NOTICES, expression, name: name, validate: false
+        NEW_CHECKS.each_key { |name| remove_check_constraint NOTICES, name: name if check_exists?(NOTICES, name) }
+        [ [ STATUS_CHECK, NARROW_STATUSES ], [ RECIPIENT_CHECK, NARROW_RECIPIENT ] ].each do |name, expression|
+          next unless check_definition(NOTICES, name).nil? || check_definition(NOTICES, name).include?("skipped")
+
+          remove_check_constraint NOTICES, name: name if check_exists?(NOTICES, name)
+          add_check_constraint NOTICES, expression, name: name, validate: false
+        end
       end
-    end
-    # Validation scans every row, so it needs the Tax system scope too.
-    locked_step(tax_rows: true) do
-      [ STATUS_CHECK, RECIPIENT_CHECK ].each { |name| validate_check_constraint NOTICES, name: name unless validated?(NOTICES, name) }
-    end
-    locked_step do
-      %i[deliver_after attempts next_attempt_at skip_reason skipped_at dedupe_key].each do |column|
-        remove_column NOTICES, column if column_exists?(NOTICES, column)
+      # Validation scans every row, so it runs in the Tax system scope too.
+      tax_rows_step do
+        [ STATUS_CHECK, RECIPIENT_CHECK ].each { |name| validate_check_constraint NOTICES, name: name unless validated?(NOTICES, name) }
       end
+      remove_index NOTICES, name: DUE_INDEX, algorithm: :concurrently, if_exists: true
+      remove_index NOTICES, name: DEDUPE_INDEX, algorithm: :concurrently, if_exists: true
+      locked_step do
+        %i[deliver_after attempts next_attempt_at skip_reason skipped_at dedupe_key].each do |column|
+          remove_column NOTICES, column if column_exists?(NOTICES, column)
+        end
+      end
+      locked_step do
+        remove_check_constraint :tax_practice_settings, name: HOURS_CHECK if check_exists?(:tax_practice_settings, HOURS_CHECK)
+        remove_column :tax_practice_settings, :firm_hours if column_exists?(:tax_practice_settings, :firm_hours)
+      end
+      locked_step { remove_column :tax_returns, :client_emails_off if column_exists?(:tax_returns, :client_emails_off) }
     end
   end
 
@@ -136,8 +146,25 @@ class AddTaxClientStatusEmails < ActiveRecord::Migration[8.1]
     locked_step { validate_check_constraint table, name: name unless validated?(table, name) }
   end
 
+  # With the RLS context guard on, every statement on a Tax table (DDL
+  # included) must run in a Tax scope, so the whole migration runs in one
+  # audited Tax system scope. Its settings are session-level, so the
+  # concurrent index steps still run outside a transaction. With the guard
+  # off (db:safe_prepare) there is no scope, and tax_rows_step sets the Tax
+  # system settings for its own transaction instead.
+  def in_tax_scope(reason, &)
+    return yield unless RlsContextGuard.enabled?
+
+    TenantScope.as_tax_system(reason: reason, actor: self.class.name, action: "migration_#{version}", &)
+  end
+
+  # A step that reads Tax rows (the table forces row-level security).
+  def tax_rows_step(&)
+    locked_step(tax_rows: true, &)
+  end
+
   def refuse_while_skipped_notices_exist!
-    found = locked_step(tax_rows: true) { any_skipped_notices? }
+    found = tax_rows_step { any_skipped_notices? }
     raise ActiveRecord::IrreversibleMigration, REFUSAL if found
   end
 

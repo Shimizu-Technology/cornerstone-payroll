@@ -148,11 +148,7 @@ module TaxReturns
     def portal_url_for(organization, client, tax_return)
       return nil unless tax_return.portal_visible && client_portal_on?
 
-      address = client.email.to_s.strip.downcase
-      own_login = TaxClientAccountLink.for_organization(@organization_id)
-        .where(tax_client_id: client.id, status: "active").where.not(user_id: nil)
-        .where("relationship = 'self' OR (authorization_basis = 'entity_officer' AND lower(btrim(invited_email)) = ?)", address)
-        .exists?
+      own_login = StageNotice.own_portal_logins(@organization_id, client.id).exists?
       own_login ? TaxPortalOriginRegistry.portal_origin(organization.portal_host_label) : nil
     end
 

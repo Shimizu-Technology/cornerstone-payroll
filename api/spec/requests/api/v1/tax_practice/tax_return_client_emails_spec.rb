@@ -198,28 +198,103 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
       expect(second.id).to eq(first.fetch("id"))
       expect(notices.sole).to have_attributes(status: "pending", skip_reason: nil)
     end
+  end
 
-    it "records the bulk form with one batch of delivery jobs" do
-      other = as_tax_staff(organization) do
-        TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2025, stage: stages.fetch("in_preparation"))
-      end
-      to = stages.fetch("documents_pending")
-      results = nil
+  describe "bulk moves (enqueue_for_many)" do
+    let(:to) { stages.fetch("documents_pending") }
+    let(:second_client) do
       as_tax_staff(organization) do
-        [ tax_return, other ].each do |item|
+        TaxClient.create!(organization: organization, client_type: "individual", first_name: "Blair", last_name: "Example",
+          email: "blair.example@example.test")
+      end
+    end
+    let(:other) do
+      as_tax_staff(organization) do
+        TaxReturn.create!(organization: organization, tax_client: second_client, tax_year: 2026, stage: stages.fetch("in_preparation"))
+      end
+    end
+
+    # Moves the returns like a bulk action does, then records their emails.
+    def bulk_move(returns)
+      as_tax_staff(organization) do
+        returns.each do |item|
           reloaded = TaxReturn.find(item.id)
           reloaded.update!(stage: to)
           TaxReturnWorkflowEvent.record_return_changes!(reloaded, actor: preparer)
         end
+        moves = returns.map { |item| [ TaxReturn.find(item.id), stages.fetch("in_preparation") ] }
+        TaxReturns::StageNotice.enqueue_for_many(moves, to: to, actor: preparer)
       end
+    end
+
+    it "records every return with one batch of delivery jobs" do
       expect(ActiveJob).to receive(:perform_all_later).once.and_call_original
-      expect do
-        results = as_tax_staff(organization) do
-          moves = [ tax_return, other ].map { |item| [ TaxReturn.find(item.id), stages.fetch("in_preparation") ] }
-          TaxReturns::StageNotice.enqueue_for_many(moves, to: to, actor: preparer)
-        end
-      end.to have_enqueued_job(TaxStageNoticeDeliveryJob).exactly(2).times
+      results = nil
+      expect { results = bulk_move([ tax_return, other ]) }.to have_enqueued_job(TaxStageNoticeDeliveryJob).exactly(2).times
       expect(results.map(&:status)).to eq(%w[pending pending])
+    end
+
+    it "locks the returns in one id-ordered query and answers in the caller's order" do
+      locks = []
+      callback = ->(*, payload) { locks << payload[:sql] if payload[:sql].match?(/FROM "tax_returns".*FOR UPDATE/m) }
+      results = nil
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        # Higher id first: a second bulk move listing them the other way round must lock in the same order.
+        results = bulk_move([ other, tax_return ])
+      end
+      expect(locks.size).to eq(1)
+      expect(locks.sole).to match(/ORDER BY "tax_returns"\."id" ASC/)
+      expect(results.map(&:tax_return_id)).to eq([ other.id, tax_return.id ])
+    end
+
+    it "records an address the notification table can't take as skipped, and still records the rest" do
+      # TaxClient accepts this address; the email table doesn't.
+      as_tax_staff(organization) { second_client.update!(email: "user@localhost") }
+      results = bulk_move([ tax_return, other ])
+      expect(results.map(&:status)).to eq(%w[pending skipped])
+      expect(results.last).to have_attributes(skip_reason: "email_address_unusable")
+    end
+
+    it "records a row that fails to save as skipped without undoing the batch or the move" do
+      allow(TaxPracticeNotification).to receive(:create!).and_wrap_original do |original, **attributes|
+        if attributes[:tax_return].id == other.id && attributes[:status] == "pending"
+          raise ActiveRecord::StatementInvalid, "simulated failure"
+        end
+
+        original.call(**attributes)
+      end
+      results = bulk_move([ tax_return, other ])
+      expect(results.map(&:status)).to eq(%w[pending skipped])
+      expect(results.last).to have_attributes(skip_reason: "not_recorded", recipient_email: nil)
+      expect(as_tax_staff(organization) { TaxReturn.find(other.id).tax_workflow_stage_id }).to eq(to.id)
+    end
+  end
+
+  it "still answers 200 for a move when the delivery job can't be queued after commit" do
+    allow(ActiveJob).to receive(:perform_all_later).and_raise(StandardError, "queue unavailable")
+    expect(Rails.error).to receive(:report).with(an_instance_of(StandardError), hash_including(handled: true)).at_least(:once)
+    body = move(stages.fetch("documents_pending"))
+    expect(body.dig("return", "stage", "id")).to eq(stages.fetch("documents_pending").id)
+    # The sweep picks the waiting email up later.
+    expect(notices.sole).to have_attributes(status: "pending")
+  end
+
+  it "honours \"Don't email me\" from a business owner's portal login at the client's address" do
+    business = as_tax_staff(organization) do
+      TaxClient.create!(organization: organization, client_type: "business", business_name: "Example Harbor LLC",
+        email: "owner@example.test")
+    end
+    owner = create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_tce_owner")
+    as_tax_staff(organization) do
+      TaxClientAccountLink.create!(organization: organization, tax_client: business, user: owner, relationship: "business_owner",
+        authorization_basis: "entity_officer", invited_email: "Owner@Example.test", status: "active",
+        notification_preference: "none", accepted_at: Time.current)
+      expect(TaxReturns::StageNotice.portal_emails_off?(business)).to be(true)
+      expect(TaxReturns::StageNotice.recipient_skip_reason(TaxReturn.new(client_emails_off: false), business))
+        .to eq("client_portal_emails_off")
+      # An officer invited at another address doesn't speak for this one.
+      business.update!(email: "office@example.test")
+      expect(TaxReturns::StageNotice.portal_emails_off?(business)).to be(false)
     end
   end
 
