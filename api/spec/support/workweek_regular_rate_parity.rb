@@ -14,13 +14,16 @@
 # - #build_workweek_rate_calculations: every per-workweek row (weighted
 #   regular rate, overtime premium, regular, overtime and gross pay, the
 #   prior-period true-up) and the period totals, compared as BigDecimals;
+# - the mixed-rate workweeks: WorkweekRegularRate.mixed_workweek? must pick
+#   the preview's mixed_workweek_starts;
 # - #build_rate_segments: every rate segment;
 # - #split_seconds: every call;
 # - per-rate apportionment: each day's resolved entries rebuilt from the day's
 #   totals and the rates #category_rate_shares returned for it;
 # - Timekeeping::PolicyEvaluator.allocate_workweek_overtime: each workweek
-#   allocation, re-run with every exact_seconds sent as its exact
-#   "numerator/denominator" string.
+#   allocation from any caller, re-run with every exact_seconds sent as its
+#   exact "numerator/denominator" string. An argument shape the hook doesn't
+#   know raises rather than being skipped.
 #
 # The preview's own result is always what the example sees; the hook only
 # compares. A mismatch fails the example. Set WORKWEEK_REGULAR_RATE_PARITY_REPORT=1
@@ -30,6 +33,8 @@ module WorkweekRegularRateParity
   WRR = Timekeeping::WorkweekRegularRate
 
   TALLY = Hash.new(0)
+  ALLOCATE_KWARGS = %i[day_entries weekly_threshold_seconds daily_threshold_seconds exempt].freeze
+  ALLOCATE_ENTRY_KEYS = %i[work_date exact_seconds reported_seconds].freeze
 
   class Recorder
     attr_reader :mismatches, :day_rates
@@ -78,36 +83,51 @@ module WorkweekRegularRateParity
 
     example_group.allow_any_instance_of(preview).to example_group.receive(:build_workweek_rate_calculations).and_wrap_original do |original, **kwargs|
       result = original.call(**kwargs)
+      resolved_by_ww = kwargs.fetch(:resolved_by_ww)
+      recorder.compare(:mixed_workweek_starts, kwargs.fetch(:mixed_workweek_starts),
+        resolved_by_ww.keys.select { |ww_start| WRR.mixed_workweek?(resolved_by_ww[ww_start]) })
       ours = WRR.price(
-        resolved_by_ww: kwargs.fetch(:resolved_by_ww),
+        resolved_by_ww: resolved_by_ww,
         period_start_date: kwargs.fetch(:pay_period).start_date,
         mixed_workweek_starts: kwargs.fetch(:mixed_workweek_starts),
         contractor: kwargs.fetch(:contractor, false)
       )
       recorder.compare(:workweek_rate_calculations, result, ours)
       tally_shapes(result.first, kwargs)
-      compare_apportionment(recorder, original.receiver, kwargs.fetch(:resolved_by_ww))
+      compare_apportionment(recorder, original.receiver, resolved_by_ww)
+      # The next build re-records its own days' rates first.
+      recorder.day_rates.clear
       result
     end
 
     example_group.allow(Timekeeping::PolicyEvaluator).to example_group.receive(:allocate_workweek_overtime).and_wrap_original do |original, **kwargs|
       result = original.call(**kwargs)
-      entries = kwargs.fetch(:day_entries)
-      if !Thread.current[:workweek_regular_rate_parity_inside] && kwargs.except(:day_entries, :weekly_threshold_seconds, :daily_threshold_seconds).empty? &&
-          entries.all? { |entry| %i[work_date exact_seconds reported_seconds exempt].all? { |key| entry.key?(key) } }
-        begin
-          Thread.current[:workweek_regular_rate_parity_inside] = true
-          ours = WRR.allocate(
-            day_entries: entries.map { |entry| entry.merge(exact_seconds: WRR.encode_exact_seconds(entry[:exact_seconds].to_r)) },
-            weekly_threshold_seconds: kwargs.fetch(:weekly_threshold_seconds),
-            daily_threshold_seconds: kwargs[:daily_threshold_seconds]
-          )
-        ensure
-          Thread.current[:workweek_regular_rate_parity_inside] = false
-        end
-        recorder.compare(:allocate_workweek_overtime, result, ours)
-        tally!(:non_integer_exact_seconds) if entries.any? { |entry| entry[:exact_seconds].to_r.denominator != 1 }
+      next result if Thread.current[:workweek_regular_rate_parity_inside]
+
+      unexpected = kwargs.keys - ALLOCATE_KWARGS
+      raise ArgumentError, "workweek_regular_rate parity: unexpected allocate_workweek_overtime arguments #{unexpected.inspect}" if unexpected.any?
+
+      default_exempt = kwargs.fetch(:exempt, false) ? true : false
+      entries = kwargs.fetch(:day_entries).map do |entry|
+        missing = ALLOCATE_ENTRY_KEYS - entry.keys
+        raise ArgumentError, "workweek_regular_rate parity: allocate_workweek_overtime day entry lacks #{missing.inspect}" if missing.any?
+
+        # The allocator reads a day's own exempt flag, else the call's.
+        { work_date: entry[:work_date], exact_seconds: WRR.encode_exact_seconds(entry[:exact_seconds]),
+          reported_seconds: entry[:reported_seconds], exempt: entry.key?(:exempt) ? entry[:exempt] : default_exempt }
       end
+      begin
+        Thread.current[:workweek_regular_rate_parity_inside] = true
+        ours = WRR.allocate(
+          day_entries: entries,
+          weekly_threshold_seconds: kwargs.fetch(:weekly_threshold_seconds),
+          daily_threshold_seconds: kwargs[:daily_threshold_seconds]
+        )
+      ensure
+        Thread.current[:workweek_regular_rate_parity_inside] = false
+      end
+      recorder.compare(:allocate_workweek_overtime, result, ours)
+      tally!(:non_integer_exact_seconds) if entries.any? { |entry| WRR.decode_exact_seconds(entry[:exact_seconds]).denominator != 1 }
       result
     end
   end
@@ -160,7 +180,7 @@ RSpec.configure do |config|
   end
 
   config.after(:each, :workweek_regular_rate_parity) do
-    mismatches = @workweek_regular_rate_parity.mismatches
+    mismatches = @workweek_regular_rate_parity&.mismatches || []
     expect(mismatches).to be_empty,
       "Timekeeping::WorkweekRegularRate differs from NativeHoursWorksheetPreview:\n#{mismatches.first(3).map(&:inspect).join("\n")}"
   end

@@ -12,10 +12,11 @@ module Timekeeping
   # #split_seconds, per-rate apportionment, #build_rate_segments and
   # #build_workweek_rate_calculations, lifted out so a corrective paycheck
   # can reprice a workweek from persisted per-day segments. Step 1c moves the
-  # preview onto it. Until then the parity specs
-  # (spec/services/timekeeping/workweek_regular_rate_parity_spec.rb and the
-  # :workweek_regular_rate_parity hook in the preview and apply specs) hold
-  # every method here to the preview's output, to the cent and to the second.
+  # preview onto it. Until then the parity hook
+  # (spec/support/workweek_regular_rate_parity.rb, which runs on the preview
+  # and apply specs) holds every method here to the preview's output, to the
+  # cent and to the second; spec/services/timekeeping/workweek_regular_rate_spec.rb
+  # pins the design's worked examples.
   #
   # Every method is a pure function of its arguments: no database reads, no
   # clock, no state. Money stays Rational until the one rounding step the
@@ -26,6 +27,26 @@ module Timekeeping
   #   label:, employee_wage_rate_id:, worked_seconds:, regular_seconds:,
   #   overtime_seconds:
   # Other keys (the preview adds work_profile:) are carried and ignored.
+  #
+  # Step 1c/2/3 notes. These behaviors match the preview today and are kept
+  # on purpose so parity holds; a later step decides each:
+  # - #decode_exact_seconds accepts a negative value ("-5/2"). Step 2 or 3
+  #   should refuse negative exact_seconds read back from persisted segments.
+  # - With contractor: true, #price_workweek labels a mixed workweek
+  #   "contractor_straight_time" but still adds the overtime premium on any
+  #   overtime seconds it is given (and a single-rate contractor week is
+  #   labeled "single_rate"). Contractor days are exempt in the allocator, so
+  #   the preview never passes them overtime; a step-3 caller must not either.
+  # - #rate_segments lists "dates" once per entry, with no uniq. Today the
+  #   preview has one entry per rate per day, so no date repeats. Step 2 keeps
+  #   one entry per (rate, category), so a day with two categories at one
+  #   rate would list its date twice.
+  # - Straight time, premium and regular pay are each rounded and conserved
+  #   across a period boundary on their own, and gross is their rounded sum
+  #   (overtime pay is the remainder). So a workweek's gross can be $0.01 off
+  #   rounding its exact total once, and a spanning week's cents can move
+  #   between the two periods' buckets by $0.01. The step-3 equality check
+  #   (§4.3) must reprice with this same rounding, not a single rounding.
   module WorkweekRegularRate
     WEIGHTED_METHOD = "weighted_average_29_cfr_778_115"
     SINGLE_RATE_METHOD = "single_rate"

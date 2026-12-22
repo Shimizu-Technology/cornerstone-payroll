@@ -264,4 +264,69 @@ RSpec.describe Timekeeping::WorkweekRegularRate do
       expect(priced[:gross_pay]).to eq(BigDecimal("500.00"))
     end
   end
+
+  describe "edge cases" do
+    it "prices a 0-hour workweek at nothing, with no regular rate" do
+      entries = resolve([ [ on(10), [ [ 20, 0 ] ] ] ], period: whole_week)
+      priced = price(entries, period: whole_week)
+
+      expect(described_class.weighted_regular_rate(entries)).to eql(0r)
+      expect(priced[:gross_pay]).to eq(0)
+      expect(priced[:calculation]).to include("calculation_method" => "single_rate", "effective_regular_rate" => nil,
+        "workweek_worked_seconds" => 0, "period_gross_pay" => 0.0)
+    end
+
+    it "doesn't count a 0-hour entry at a second rate as mixed-rate, unless nothing was worked" do
+      worked = resolve([ [ on(10), [ [ 20, 8 ], [ 30, 0 ] ] ] ], period: whole_week)
+      expect(worked.map { |e| [ e[:rate].to_i, e[:worked_seconds] ] }).to eq([ [ 20, hours(8) ], [ 30, 0 ] ])
+      expect(described_class.mixed_workweek?(worked)).to be(false)
+      expect(price(worked, period: whole_week)[:calculation]["calculation_method"]).to eq("single_rate")
+
+      nothing = resolve([ [ on(10), [ [ 20, 0 ], [ 30, 0 ] ] ] ], period: whole_week)
+      expect(described_class.mixed_workweek?(nothing)).to be(true)
+    end
+
+    it "gives exempt days no overtime, and refuses a workweek mixing exempt and nonexempt days" do
+      exempt_days = (10..15).map { |day| { work_date: on(day), exact_seconds: "36000/1", reported_seconds: 36_000, exempt: true } }
+      alloc = described_class.allocate(day_entries: exempt_days, weekly_threshold_seconds: 144_000, daily_threshold_seconds: 28_800)
+      expect(alloc).to include(worked_seconds: 216_000, regular_seconds: 216_000, overtime_seconds: 0, exact_overtime: false)
+
+      mixed = exempt_days.first(2) + [ exempt_days.last.merge(exempt: false) ]
+      expect { described_class.allocate(day_entries: mixed, weekly_threshold_seconds: 144_000) }
+        .to raise_error(ArgumentError, /mixed_exemption_workweek/)
+    end
+
+    it "reports a negative prior-period true-up when the later days lower the weighted rate" do
+      ww = Date.new(2027, 1, 12)
+      days = [ [ on(12), [ [ 30, 14 ] ] ], [ on(13), [ [ 30, 14 ] ] ], [ on(14), [ [ 30, 16 ] ] ], [ on(15), [ [ 20, 8 ] ] ] ]
+      period = Date.new(2027, 1, 15)..Date.new(2027, 1, 31)
+      priced = price(resolve(days, period: period, ww: ww), period: period, ww: ww)
+
+      # Week: $1,320 + $160 = $1,480 over 52 h ($28.4615). Before Jan 15: 44 h
+      # at $30 with 4 h OT, premium $60.00 at $30 but $56.92 at the week's rate.
+      expect(priced[:calculation]).to include(
+        "effective_regular_rate" => 28.4615, "prior_period_overtime_hours" => 4.0,
+        "prior_period_partial_regular_rate" => 30.0, "prior_period_ot_true_up" => -3.08
+      )
+    end
+  end
+
+  describe ".rate_segments" do
+    it "gives one row per workweek and rate, for worked entries only" do
+      period = Date.new(2027, 1, 12)..Date.new(2027, 1, 25)
+      entries = resolve([ [ on(10), [ [ 20, 8 ] ] ], [ on(12), [ [ 30, 8 ] ] ], [ on(13), [ [ 20, 4 ], [ 30, 4 ] ] ],
+        [ on(14), [ [ 30, 0 ] ] ] ], period: period)
+
+      expect(described_class.rate_segments({ ww_start => entries })).to eq([
+        { "workweek_started_on" => "2027-01-10", "rate" => 20.0, "label" => "$20", "employee_wage_rate_id" => 101,
+          "workweek_worked_seconds" => hours(12), "workweek_worked_hours" => 12.0, "workweek_straight_time_pay" => 240.0,
+          "period_worked_seconds" => hours(4), "period_worked_hours" => 4.0, "period_overtime_seconds" => 0,
+          "period_straight_time_pay" => 80.0, "dates" => [ "2027-01-10", "2027-01-13" ] },
+        { "workweek_started_on" => "2027-01-10", "rate" => 30.0, "label" => "$30", "employee_wage_rate_id" => 102,
+          "workweek_worked_seconds" => hours(12), "workweek_worked_hours" => 12.0, "workweek_straight_time_pay" => 360.0,
+          "period_worked_seconds" => hours(12), "period_worked_hours" => 12.0, "period_overtime_seconds" => 0,
+          "period_straight_time_pay" => 360.0, "dates" => [ "2027-01-12", "2027-01-13" ] }
+      ])
+    end
+  end
 end
