@@ -89,8 +89,9 @@ module TaxReturns
           action: { label: "Open my client portal", url: office.portal_url }, note: nil)
       end
 
+      # No button, so the contact line is a paragraph (the layout shows a note only beside a button).
       Content.new(template: template, subject: subject, heading: heading,
-        paragraphs: [ *paragraphs, office_line ].compact, action: nil, note: office && contact_note(office))
+        paragraphs: [ *paragraphs, office_line, office && contact_note(office) ].compact, action: nil, note: nil)
     end
 
     # "Questions? Call 671-555-0100 (Mon–Fri, 8 to 5)." Without a phone, the
