@@ -12,8 +12,8 @@
 |---|---|
 | Approvals page | Time › **Today**, then **Review shifts** |
 | You could approve your own time | **You can't approve your own time.** Approve each other's |
-| "Approve all for this person" | Filter to the person, tick the box at the top, **Approve N** |
-| Deny | **Send back for a fix** with a reason |
+| "Approve all for this person" | Search for the person, tick the box at the top, **Approve selected** |
+| Deny | **Needs a fix** (or **Deny**) in the shift, with a reason |
 | Every break unpaid | A lunch under 30 minutes is **paid**. Short breaks are paid |
 | Reset a PIN on the person's page | Time › Kiosks › **PIN help** › **New PIN** (6 digits, shows once) |
 
@@ -22,8 +22,8 @@
 1. **Today** lists what needs you. **All clear** means nothing does.
 2. **Review shifts.**
    - **Approve** a shift that looks right. **Undo** stays open for 15 minutes.
-   - **Approve many:** tick shifts (up to 100), then **Approve N**. If one can't be saved, none are, and you'll see why.
-   - **Send back for a fix** needs a short reason the worker will see.
+   - **Approve many:** tick shifts (up to 100), then **Approve selected**. If one can't be saved, none are, and you'll see why.
+   - **Needs a fix** (or **Send back for a fix** for several) needs a short reason the worker will see.
 3. **Check these first:**
    - **Forgot to clock out.** A shift left open is closed for review and is never approved on its own. Confirm the real stop time.
    - **Long break.** It stays paid until you check the real time in the **Fix** drawer.

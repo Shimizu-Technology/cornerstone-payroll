@@ -126,11 +126,11 @@ The only safe import path, described here and not built: switch AIRE to worker-n
 |---|---|---|
 | Where | Approvals | Time › **Review shifts** (Today lists what needs you) |
 | Approve one | **Approve** | **Approve**. **Undo** stays open 15 minutes |
-| Approve many | Select shifts, then "Approve N ordinary shifts?", or **Approve N shifts for** one person | Select up to 100 (a header box selects every eligible shift on the page), then **Approve N**. All or nothing: if one can't save, none do |
-| Send back | **Deny shift** with a reason | **Send back for a fix** with a reason |
+| Approve many | Select shifts, then "Approve N ordinary shifts?", or **Approve N shifts for** one person | Select up to 100 (a header box selects every eligible shift on the page), then **Approve selected**. All or nothing: if one can't save, none do |
+| Send back | **Deny shift** with a reason | **Needs a fix** or **Deny** in the shift's drawer, or **Send back for a fix** for selected shifts, with a reason |
 | Who sees what | Approval groups: CFI, Ops / Maintenance | Review groups: CFI, Maintenance, Administration. The approvers are client managers, so they see all three |
 
-**Bulk approve.** Payroll has no "approve all for this person" button. Filter Review shifts to the person, tick the header box, then **Approve N**. **Risk: low.** Brief only.
+**Bulk approve.** Payroll has no "approve all for this person" button. Filter Review shifts to the person (search by name), tick the header box, then **Approve selected**. **Risk: low.** Brief only.
 
 **Auto-approval of ordinary shifts.** Both apps have it, off by default, and both apply it only at the worker's own phone or kiosk clock-out, with nothing edited, no overtime or hours alert, under a longest-shift limit (AIRE default 12 hours, counted from first clock-in to last clock-out). Hand-entered or recovered time is never auto-approved on either side. One difference: AIRE skips scheduled shifts; Payroll checks them against attendance rules instead. Payroll's setting is under Clock rules (**Auto-approve ordinary shifts**, **Longest shift**) and needs the company's clock-rules switch on. **Fix:** copy AIRE's live on/off and hours exactly (section 5, question 5). If AIRE has it on and Payroll doesn't, the approvers suddenly see every shift waiting, which is the most likely "why is my list so long" surprise.
 
@@ -168,7 +168,7 @@ AIRE: after 30 seconds without a tap, a 10-second warning, then the name clears;
 |---|---|
 | Phone shows "Saved" for a shift waiting for approval | Fixed Dec 21 (#1509) |
 | Kiosk never shows how many shifts are waiting | Fixed Dec 21 (#1509) |
-| Workers see "Lunch / Short break", supervisors see "Meal / Rest" | Workers and Review shifts / Today fixed Dec 21 (#1509, #1510). The Team page's break messages and break names, the Record work break list, and the Fix drawer's "Unpaid meal (minutes)" still said Meal / Rest. Fixed in the separate wording PR (branch `fix/aire-lunch-short-break-wording`) |
+| Workers see "Lunch / Short break", supervisors see "Meal / Rest" | Workers and Review shifts / Today fixed Dec 21 (#1509, #1510). The Team page's break messages and break names, the Record work break list, and the Fix drawer's "Unpaid meal (minutes)" still said Meal / Rest. Fixed in the separate wording PR, #1522 |
 
 None of these needs a frozen file. Left as is: the payroll hours worksheet ("Paid rest", "Unpaid meal"), which is a payroll-staff view next to frozen pay files, and the break settings card, where the legal explanation uses "rest break" and "meal" on purpose.
 
