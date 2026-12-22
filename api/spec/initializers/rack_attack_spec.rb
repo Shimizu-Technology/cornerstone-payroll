@@ -682,4 +682,83 @@ RSpec.describe Rack::Attack do
       expect(throttled["Retry-After"]).to eq("60")
     end
   end
+
+  describe "Tax intake office allowance" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:client) { Rack::MockRequest.new(described_class.new(->(_env) { [ 200, {}, [ "ok" ] ] })) }
+    let(:intake_path) { "/api/v1/public/tax_intake/submissions" }
+    let(:office_ip) { "203.0.113.10" }
+    let(:office_ips) { "#{office_ip}, 198.51.100.0/29" }
+
+    around do |example|
+      freeze_time do
+        described_class.cache.store.clear
+        example.run
+      ensure
+        described_class.cache.store.clear
+      end
+    end
+
+    before do
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(TaxIntakeOfficeNetwork::ENV_KEY).and_return(office_ips)
+    end
+
+    def submit(address)
+      client.post(intake_path, "REMOTE_ADDR" => address, "CONTENT_TYPE" => "application/json", input: "{}")
+    end
+
+    def discriminators(address, path: intake_path)
+      request = Rack::Attack::Request.new(Rack::MockRequest.env_for(path, method: "POST", "REMOTE_ADDR" => address))
+      %w[tax_intake/submissions_ip tax_intake/submissions_office_ip].index_with do |name|
+        described_class.throttles.fetch(name).block.call(request)
+      end
+    end
+
+    it "gives a trusted office IP a 300 per hour limit and keeps 30 per hour for everyone else" do
+      expect(described_class.throttles.fetch("tax_intake/submissions_ip").limit).to eq(30)
+      expect(described_class.throttles.fetch("tax_intake/submissions_office_ip").limit).to eq(300)
+      expect(described_class.throttles.fetch("tax_intake/submissions_office_ip").period).to eq(1.hour)
+
+      expect(discriminators(office_ip)).to eq("tax_intake/submissions_ip" => nil, "tax_intake/submissions_office_ip" => office_ip)
+      expect(discriminators("198.51.100.6")).to eq("tax_intake/submissions_ip" => nil, "tax_intake/submissions_office_ip" => "198.51.100.6")
+      expect(discriminators("198.51.100.9")).to eq("tax_intake/submissions_ip" => "198.51.100.9", "tax_intake/submissions_office_ip" => nil)
+
+      30.times { expect(submit("192.0.2.44").status).to eq(200) }
+      expect(submit("192.0.2.44").status).to eq(429)
+      60.times { expect(submit(office_ip).status).to eq(200) }
+    end
+
+    it "throttles the office IP after 300 submissions in an hour" do
+      300.times do |i|
+        travel 1.minute if (i % 200).zero? && i.positive?
+        expect(submit(office_ip).status).to eq(200)
+      end
+      response = submit(office_ip)
+      expect(response.status).to eq(429)
+      expect(response["Retry-After"]).to be_present
+    end
+
+    it "leaves intake uploads on their existing limits" do
+      upload_path = "#{intake_path}/#{SecureRandom.uuid}/documents"
+      expect(discriminators(office_ip, path: upload_path)).to eq("tax_intake/submissions_ip" => nil, "tax_intake/submissions_office_ip" => nil)
+    end
+
+    it "applies the normal limit when the office lookup fails" do
+      allow(TaxIntakeOfficeNetwork).to receive(:office?).and_raise(StandardError, "lookup failed")
+
+      expect(discriminators(office_ip)).to eq("tax_intake/submissions_ip" => office_ip, "tax_intake/submissions_office_ip" => nil)
+      30.times { expect(submit(office_ip).status).to eq(200) }
+      expect(submit(office_ip).status).to eq(429)
+    end
+
+    context "without office IPs configured" do
+      let(:office_ips) { nil }
+
+      it "keeps the normal limit for every address" do
+        expect(discriminators(office_ip)).to eq("tax_intake/submissions_ip" => office_ip, "tax_intake/submissions_office_ip" => nil)
+      end
+    end
+  end
 end

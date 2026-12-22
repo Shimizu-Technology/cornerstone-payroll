@@ -15,6 +15,14 @@ default: &default
       threads: 1
       processes: 1
       polling_interval: 1
+    # Tax document scans, the daily Tax backup and the stuck-scan sweep get
+    # their own process, so a pile of W-2 season uploads never waits in front
+    # of payroll jobs (or behind them). It is a separate entry on purpose:
+    # SOLID_QUEUE_QUEUES overrides only the main worker, never this one.
+    - queues: "tax_documents"
+      threads: 2
+      processes: 1
+      polling_interval: 1
 
 development:
   <<: *default

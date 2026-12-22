@@ -192,9 +192,11 @@ class ProductionReadiness
         process_role.call == ProcessRole::PAYROLL_WEB && paths.sort == ProcessRole::PUBLIC_W4_ROUTES.sort
       end
     end
+    checks << error_tracking_check
     unless employee_web?
       checks << resend_webhook_check
       checks.concat(tax_document_configuration_checks)
+      checks << tax_intake_office_network_check if env[TaxIntakeOfficeNetwork::ENV_KEY].present?
     end
     checks << process_role_check if RlsConfiguration.mode(env) == "raise"
     checks
@@ -214,6 +216,33 @@ class ProductionReadiness
       advisory: true,
       detail: explicit ? env["APP_PROCESS_ROLE"] : "Set APP_PROCESS_ROLE on this service: employee_web on the employee service, payroll_web or all on the payroll web service and worker"
     )
+  end
+
+  # A WARN, not a FAIL. Sentry is an outside service and stays opt-in
+  # (config/initializers/sentry.rb), and readiness is the release gate on all
+  # three Render services: a FAIL would stop a payroll release over a missing
+  # monitoring setting. Only whether it is set is reported, never the DSN.
+  def error_tracking_check
+    configured = CornerstoneSentry.enabled?(env: env, rails_env: ActiveSupport::StringInquirer.new(environment.to_s))
+    Check.new(
+      name: "Sentry error tracking is configured",
+      passed: configured,
+      advisory: true,
+      detail: configured ? "configured" : "Set SENTRY_DSN on this service (docs/runbooks/SENTRY_ERROR_TRACKING.md). Without it, server errors are not reported."
+    )
+  end
+
+  # Counts only, so the office addresses never land in readiness evidence.
+  def tax_intake_office_network_check
+    rejected = TaxIntakeOfficeNetwork.rejected_count(env: env)
+    accepted = TaxIntakeOfficeNetwork.configured_count(env: env)
+    detail = if rejected.zero?
+      "#{accepted} office #{'network'.pluralize(accepted)}"
+    else
+      "#{rejected} #{'entry'.pluralize(rejected)} in #{TaxIntakeOfficeNetwork::ENV_KEY} ignored: " \
+        "use single IPs or ranges no wider than /24 (IPv4) or /48 (IPv6)"
+    end
+    Check.new(name: "Tax intake office IPs are valid", passed: rejected.zero?, advisory: true, detail: detail)
   end
 
   def resend_webhook_check
@@ -469,6 +498,7 @@ class ProductionReadiness
       check("a Solid Queue worker has a recent heartbeat") do
         queue_process.where(kind: "Worker", last_heartbeat_at: 5.minutes.ago..).exists?
       end,
+      *tax_documents_queue_checks,
       check("Solid Cable database accepts a query") { select_one(cable_record) },
       check("R2 upload/read/delete round trip succeeds") { r2_round_trip },
       check("Resend API key and every application sender domain are ready") { resend_ready? },
@@ -479,6 +509,44 @@ class ProductionReadiness
       end,
       check("time tracking destinations resolve only to public addresses") { time_tracking_destinations_resolve? }
     ] + shared_rate_limit_live_checks
+  end
+
+  TAX_DOCUMENTS_QUEUE = "tax_documents"
+
+  # Tax document scans, the Tax backup and the stuck-scan sweep run on their
+  # own queue (config/queue.yml). A worker that never polls it would leave
+  # every upload pending, so this reads the live workers' registered queues.
+  # Blocking once a live organization has Tax Practice on, advisory before.
+  def tax_documents_queue_checks
+    return [] if employee_web?
+
+    name = "a Solid Queue worker polls the #{TAX_DOCUMENTS_QUEUE} queue"
+    polled = begin
+      tax_documents_queue_polled?
+    rescue StandardError => error
+      return [ Check.new(name: name, passed: false, detail: "#{error.class.name} while verifying") ]
+    end
+    return [ Check.new(name: name, passed: true, detail: "verified") ] if polled
+
+    live_active, live_check_error = live_tax_practice_state
+    blocking = live_active || live_check_error.present?
+    [
+      Check.new(
+        name: name,
+        passed: false,
+        advisory: !blocking,
+        detail: blocking ? "no live worker polls it" : "no live worker polls it (advisory while no live organization has Tax Practice active)"
+      )
+    ]
+  end
+
+  def tax_documents_queue_polled?
+    queue_process.where(kind: "Worker", last_heartbeat_at: 5.minutes.ago..).pluck(:metadata).any? do |metadata|
+      queues = metadata.is_a?(Hash) ? metadata.with_indifferent_access[:queues] : nil
+      queues.to_s.split(",").map(&:strip).any? do |queue|
+        queue == "*" || queue == TAX_DOCUMENTS_QUEUE || (queue.end_with?("*") && TAX_DOCUMENTS_QUEUE.start_with?(queue.delete_suffix("*")))
+      end
+    end
   end
 
   # The Failover store falls back to process-local counters when Redis is down,

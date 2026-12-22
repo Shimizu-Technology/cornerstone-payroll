@@ -84,8 +84,41 @@ override. To add a separate employee process later, use a dedicated
 `SOLID_QUEUE_CONFIG` with just the employee worker and remove `employee` from
 the payroll worker's override. Run recurring scheduling on one supervisor and
 include the extra process and pools in the memory and connection budget.
-The preflight indicates room for another process, and the current release uses
-the existing two.
+The preflight indicates room for another process.
+
+A third worker entry polls only `tax_documents` with two threads. Tax document
+scans (`ScanTaxReturnDocumentJob`), the daily Tax backup
+(`TaxDocumentBackupJob`) and the stuck-scan sweep
+(`TaxDocumentScanRecoveryJob`) run there, so a pile of W-2 season uploads
+never waits in front of payroll jobs. `SOLID_QUEUE_QUEUES` changes only the
+main worker, so this entry is polled even when the override is set. It adds
+one Ruby process (about 230 MB RSS on the November preflight) and its own
+primary, queue and cache pools to the worker's memory and connection budget.
+Live `production:readiness` checks that a worker with a recent heartbeat polls
+`tax_documents`: a WARN while no live organization has Tax Practice on, a FAIL
+once one does. Jobs already queued on `default` before the deploy still run on
+the main worker.
+
+### Error tracking
+
+`production:readiness` warns (it doesn't fail) when Sentry is off on the
+service it runs on, usually because `SENTRY_DSN` is unset. It is a WARN because
+Sentry is an opt-in outside service and readiness gates every release on all
+three Render services, so a missing monitoring setting shouldn't stop a
+payroll release. Only "configured" or the fix is printed, never the DSN. Setup
+is in the [Sentry runbook](runbooks/SENTRY_ERROR_TRACKING.md).
+
+### Tax intake office limit
+
+The public Tax intake form allows 30 submissions per IP per hour
+(`TAX_INTAKE_SUBMISSION_THROTTLE_LIMIT`). A front-desk tablet sends every
+walk-in from the office's one public IP, so list the office's public IPs or
+CIDR ranges in `TAX_INTAKE_OFFICE_IPS` (comma-separated, for example
+`203.0.113.10, 198.51.100.0/29`) on the web service. Those addresses get 300
+per hour (`TAX_INTAKE_OFFICE_SUBMISSION_THROTTLE_LIMIT`). Everyone else keeps
+30. Ranges wider than /24 (IPv4) or /48 (IPv6) and invalid entries are
+ignored, and readiness warns with a count. If the office check errors, the
+normal limit applies. Upload limits are unchanged.
 
 ### Employee and kiosk limits
 
