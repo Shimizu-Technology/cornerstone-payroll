@@ -96,9 +96,12 @@ function draftFrom(assignment: TimekeepingWorkerAssignment | null, catalog: Cata
 
 // From the kiosk roster's employee_app_status, which the server works out with the same test the
 // "Let them set it in the app" choice applies, so this line and that choice always agree.
-// A 1099 contractor has no employee app account (and no Employee app card), so a "Not invited"
-// contractor gets a typed or generated PIN instead of an invite.
+// A 1099 contractor gets no employee app (and no Employee app card), even with an account left
+// from a W-2 job, so staff type or generate their PIN.
 function appReadiness(status: KioskWorkerAppStatus | null, contractor = false): { label: string; detail: string } | null {
+  if (status !== null && contractor) {
+    return { label: 'Not used', detail: "Contractors don't get the employee app, so set their PIN here." };
+  }
   switch (status) {
     case null:
       return null;
@@ -109,9 +112,7 @@ function appReadiness(status: KioskWorkerAppStatus | null, contractor = false): 
     case 'inactive':
       return { label: 'Not available for a self-set PIN', detail: 'Their app sign-in is off, locked or not allowed right now, so type or generate a PIN for them.' };
     default:
-      return contractor
-        ? { label: 'Not used', detail: "Contractors don't get the employee app, so set their PIN here." }
-        : { label: 'Not invited', detail: 'Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.' };
+      return { label: 'Not invited', detail: 'Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.' };
   }
 }
 
@@ -129,7 +130,8 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   const [draft, setDraft] = useState<AssignmentDraft | null>(null);
   const [editingAssignment, setEditingAssignment] = useState(false);
   const [appStatus, setAppStatus] = useState<KioskWorkerAppStatus | null>(null);
-  const [pinChoice, setPinChoice] = useState<KioskPinMode>('worker_self_set');
+  const contractor = employee.employment_type === 'contractor';
+  const [pinChoice, setPinChoice] = useState<KioskPinMode>(contractor ? 'custom' : 'worker_self_set');
   const [workerCode, setWorkerCode] = useState('');
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
@@ -191,7 +193,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
       setPinChoice((choice) => {
         if (choice === 'generate' && nextMode === 'pin_only') return choice;
         if (choice === 'custom') return choice;
-        return worker?.employee_app_status === 'active' ? 'worker_self_set' : 'custom';
+        return !contractor && worker?.employee_app_status === 'active' ? 'worker_self_set' : 'custom';
       });
     } catch (failure: unknown) {
       if (!isLive()) return;
@@ -200,7 +202,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
     } finally {
       if (isLive()) setLoading(false);
     }
-  }, [adapter, employee.company_id, employee.id]);
+  }, [adapter, contractor, employee.company_id, employee.id]);
 
   useEffect(() => {
     if (!enabled || employee.status !== 'active' || !adapter) return;
@@ -376,7 +378,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   const pinOnly = mode === 'pin_only';
 
   const workerName = [employee.first_name, employee.last_name].filter(Boolean).join(' ');
-  const readiness = appReadiness(appStatus, employee.employment_type === 'contractor');
+  const readiness = appReadiness(appStatus, contractor);
   const sitesText = assignment?.sites.length
     ? assignment.sites.map((site) => (site.is_primary && assignment.sites.length > 1 ? `${site.name} (primary)` : site.name)).join(', ')
     : 'Not assigned';
@@ -530,16 +532,12 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
           ? 'Needs a PIN'
           : 'Set up';
 
-  const pinChoices: Array<[KioskPinMode, string]> = pinOnly
-    ? [
-        ['worker_self_set', 'Let them set it in the app'],
-        ['custom', "I'll type one"],
-        ['generate', 'Generate one'],
-      ]
-    : [
-        ['worker_self_set', 'Let them set it in the app'],
-        ['custom', "I'll type one"],
-      ];
+  // Contractors don't get the employee app, so the server refuses a self-set PIN for them.
+  const pinChoices: Array<[KioskPinMode, string]> = [
+    ...(contractor ? [] : [['worker_self_set', 'Let them set it in the app'] as [KioskPinMode, string]]),
+    ['custom', "I'll type one"],
+    ...(pinOnly ? [['generate', 'Generate one'] as [KioskPinMode, string]] : []),
+  ];
 
   const customPinInvalid = pinOnly
     ? pin.length !== 6 || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem'

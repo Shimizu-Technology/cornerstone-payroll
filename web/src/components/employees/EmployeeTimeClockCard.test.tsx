@@ -232,6 +232,17 @@ describe('EmployeeTimeClockCard', () => {
       expect(line).not.toContain('Employee app card');
     });
 
+    it('offers a contractor no "Let them set it in the app" choice, even with an app account left from a W-2 job', async () => {
+      hubWorkspace('active');
+      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={{ ...employee, employment_type: 'contractor' } as Employee} enabled canEdit /></MemoryRouter></FeedbackProvider>);
+      const line = (await screen.findByTestId('time-clock-app-readiness')).textContent ?? '';
+      expect(line).toBe("Employee app: Not used. Contractors don't get the employee app, so set their PIN here.");
+      expect(screen.queryByLabelText('Let them set it in the app')).toBeNull();
+      expect((screen.getByLabelText("I'll type one") as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByLabelText('Generate one')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Ask worker to set PIN' })).toBeNull();
+    });
+
     it('shows no app readiness line when the server sends no status, and makes no extra app request', async () => {
       pinOnlyWorkspace();
       renderCard();

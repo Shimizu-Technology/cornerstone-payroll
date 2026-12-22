@@ -129,6 +129,15 @@ for (const width of [390, 1280]) {
       await expect(line).toHaveText("Employee app: Not used. Contractors don't get the employee app, so set their PIN here.");
       await line.scrollIntoViewIfNeeded();
       await shot(page, '02-contractor-time-clock', width);
+
+      // Contractors don't get the employee app, so there's no self-set choice.
+      const choices = page.getByRole('group', { name: 'PIN choice' });
+      await expect(choices.getByRole('radio')).toHaveCount(2);
+      await expect(choices.getByLabel("I'll type one")).toBeChecked();
+      await expect(choices.getByLabel('Generate one')).toBeVisible();
+      await expect(page.getByLabel('Let them set it in the app')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Save PIN' }).scrollIntoViewIfNeeded();
+      await shot(page, '05-contractor-pin-choices', width);
     });
 
     test('W-9 invites show the Guam day, and a demo send shows no one-time link', async ({ page }) => {
