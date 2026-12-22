@@ -182,6 +182,12 @@ export function TaxClients(): ReactElement {
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
+  // Stable between renders, so the invite dialog's selection (and its request
+  // key) only changes when the picks or filters do.
+  const selectedIds = useMemo(() => [...selected], [selected]);
+  const inviteFilter = useMemo(() => ({
+    q: query || undefined, client_type: type === 'all' ? undefined : type, portal_status: portalStatus ?? undefined,
+  }), [query, type, portalStatus]);
   const togglePage = () => setSelected((current) => {
     const next = new Set(current);
     pageIds.forEach((id) => { if (allPageSelected) next.delete(id); else next.add(id); });
@@ -442,8 +448,8 @@ export function TaxClients(): ReactElement {
       {isAdmin && (
         <PortalInviteDialog
           open={inviting}
-          selectedIds={[...selected]}
-          filter={{ q: query || undefined, client_type: type === 'all' ? undefined : type, portal_status: portalStatus ?? undefined }}
+          selectedIds={selectedIds}
+          filter={inviteFilter}
           onClose={() => setInviting(false)}
           onStarted={(batch) => { setInviting(false); setSelected(new Set()); setStartedInvites(batch); }}
         />

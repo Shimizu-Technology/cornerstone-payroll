@@ -76,6 +76,13 @@ module TaxPortal
     ].freeze
     REASONS = (SKIP_REASONS + FAIL_REASONS).freeze
     DELIVERED = %i[sent captured].freeze
+    # Refusals that mean the client changed under the batch (someone joined
+    # or was invited meanwhile): a skip, not a failure.
+    REFUSAL_SKIPS = {
+      "portal_self_link_exists" => "has_access",
+      "portal_self_invite_pending" => "invite_pending",
+      "portal_invite_pending" => "invite_pending"
+    }.freeze
     TOKEN_PURPOSE = "tax_portal_invite_batch"
 
     attr_reader :batch
@@ -407,7 +414,10 @@ module TaxPortal
         raise ActiveRecord::Rollback if invitation.is_a?(TaxPortal::StaffPortalAccessService::Refusal)
       end
       return { outcome: "skipped", reason: verdict } unless verdict == "ready"
-      return { outcome: "failed", reason: "invite_refused", code: invitation.code } if invitation.is_a?(TaxPortal::StaffPortalAccessService::Refusal)
+      if invitation.is_a?(TaxPortal::StaffPortalAccessService::Refusal)
+        skip = REFUSAL_SKIPS[invitation.code]
+        return skip ? { outcome: "skipped", reason: skip } : { outcome: "failed", reason: "invite_refused", code: invitation.code }
+      end
 
       deliver(invitation.link, invitation.raw_token, sleeper)
     end

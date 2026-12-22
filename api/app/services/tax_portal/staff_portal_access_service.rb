@@ -58,7 +58,10 @@ module TaxPortal
     # An Invitation, or a Refusal naming the fields (never their values).
     # Holds the client FOR NO KEY UPDATE until the caller's transaction ends,
     # so concurrent invitations for one client never both pass the duplicate
-    # checks, and the client can't be archived meanwhile.
+    # checks, and the client can't be archived meanwhile. A self invitation
+    # also holds the client's waiting self links FOR UPDATE before those
+    # checks, so a redemption or revoke of one (which lock the link) either
+    # commits first and is seen, or waits until this invitation commits.
     def invite(attributes, replace: nil)
       raise ArgumentError, "replace must be nil, :expired or :any" unless REPLACE_MODES.include?(replace)
 
@@ -92,6 +95,7 @@ module TaxPortal
       basis_refusal, document, consent = relationship == "self" ? self_basis(basis, attributes) : non_self_basis(basis, relationship, attributes)
       return basis_refusal if basis_refusal
 
+      lock_invited_self_links! if relationship == "self"
       conflict = duplicate_refusal(relationship, email)
       return conflict if conflict
 
@@ -176,8 +180,16 @@ module TaxPortal
 
     # The client's oldest self link staged without a token, or with replace:,
     # the oldest invited self link that may be replaced; nil if none.
+    # Locked (lock_invited_self_links! already holds it), and still invited.
     def reusable_self_link
-      TaxClientAccountLink.uncached { replaceable_self_links.order(:id).first }
+      link = TaxClientAccountLink.uncached { replaceable_self_links.order(:id).lock("FOR UPDATE").first }
+      link if link&.invited?
+    end
+
+    # FOR UPDATE, in id order, on the client's waiting self links. Rows a
+    # concurrent redemption or revoke changed are re-read once it commits.
+    def lock_invited_self_links!
+      TaxClientAccountLink.uncached { invited_self_links.order(:id).lock("FOR UPDATE").load }
     end
 
     def invited_self_links

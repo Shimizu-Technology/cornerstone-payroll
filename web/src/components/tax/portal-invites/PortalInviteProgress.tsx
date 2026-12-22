@@ -115,9 +115,10 @@ export function PortalInviteProgress({ started, onChanged }: {
   const [batch, setBatch] = useState<PortalInviteBatch | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(readDismissed);
   const [showResults, setShowResults] = useState(false);
-  // The batch and progress the list last refreshed for. Seeded from a batch
-  // this page just started, so one that finishes before the first poll
-  // still refreshes the list.
+  // The batch and progress the list last refreshed for. A batch this page
+  // just started is seeded with done -1, so its first poll always refreshes
+  // the list: even one that finished before that poll, or a replayed start
+  // that had already made progress.
   const seen = useRef<{ id: number; done: number } | null>(null);
   const onChangedRef = useRef(onChanged);
   useEffect(() => { onChangedRef.current = onChanged; });
@@ -127,7 +128,7 @@ export function PortalInviteProgress({ started, onChanged }: {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
-    if (started) seen.current = { id: started.id, done: started.done };
+    if (started) seen.current = { id: started.id, done: -1 };
     const load = () => {
       portalInvitesApi.latest(controller.signal)
         .then((result) => {

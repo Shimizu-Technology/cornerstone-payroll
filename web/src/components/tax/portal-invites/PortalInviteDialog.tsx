@@ -76,13 +76,16 @@ export function PortalInviteDialog({ open, selectedIds, filter, onClose, onStart
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const selection = useMemo<PortalInviteSelection>(() => (
-    scope === 'selected' ? { tax_client_ids: selectedIds, resend_pending: resend } : { filter, resend_pending: resend }
-  ), [scope, selectedIds, filter, resend]);
+  // The selection by value: a parent re-render that passes equal ids or
+  // filters must not count as a new selection.
+  const selectionKey = JSON.stringify(
+    scope === 'selected' ? { tax_client_ids: selectedIds, resend_pending: resend } : { filter, resend_pending: resend },
+  );
+  const selection = useMemo<PortalInviteSelection>(() => JSON.parse(selectionKey) as PortalInviteSelection, [selectionKey]);
 
   // One key per selection: a retry of the same send (after a network error
   // or a server error) reuses it, so it can't start a second group.
-  useEffect(() => { if (open) setRequestKey(newRequestKey()); }, [open, selection]);
+  useEffect(() => { if (open) setRequestKey(newRequestKey()); }, [open, selectionKey]);
 
   useEffect(() => {
     if (!open) return undefined;

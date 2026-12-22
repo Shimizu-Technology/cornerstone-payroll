@@ -41,21 +41,23 @@ describe('PortalInviteProgress', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   });
 
-  it('refreshes for a newer batch even when its count matches the last one', async () => {
+  it('leaves the list alone on its first look, then refreshes for a newer batch even when its count matches', async () => {
     mocks.latest.mockResolvedValueOnce({ batch: batch({ id: 7, state: 'finished', done: 3, sent: 3 }), readiness: { ready: true } });
     const onChanged = vi.fn();
     const view = renderProgress({ onChanged });
     expect(await screen.findByText('Portal invites sent')).toBeTruthy();
     expect(onChanged).not.toHaveBeenCalled();
 
-    mocks.latest.mockResolvedValueOnce({ batch: batch({ id: 8, state: 'finished', done: 3, sent: 3 }), readiness: { ready: true } });
-    view.rerender(<MemoryRouter><PortalInviteProgress started={batch({ id: 8, done: 3 })} onChanged={onChanged} /></MemoryRouter>);
-    await waitFor(() => expect(mocks.latest).toHaveBeenCalledTimes(2));
-    // Seeded from the started batch (done 3), the poll shows no change for it.
-    expect(onChanged).not.toHaveBeenCalled();
-
     mocks.latest.mockResolvedValueOnce({ batch: batch({ id: 9, state: 'finished', done: 3, sent: 3 }), readiness: { ready: true } });
     view.rerender(<MemoryRouter><PortalInviteProgress started={batch({ id: 9 })} onChanged={onChanged} /></MemoryRouter>);
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  });
+
+  it('refreshes for a replayed start that had already made progress', async () => {
+    // A repeated request key returns the batch it started, part done.
+    mocks.latest.mockResolvedValue({ batch: batch({ id: 8, state: 'finished', done: 3, sent: 3 }), readiness: { ready: true } });
+    const onChanged = vi.fn();
+    renderProgress({ started: batch({ id: 8, state: 'running', done: 3, sent: 3 }), onChanged });
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   });
 
