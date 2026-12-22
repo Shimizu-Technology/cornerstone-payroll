@@ -23,7 +23,7 @@ module TimekeepingKiosksActions
     before_action :require_module_enabled!,
       only: %i[create renew change_site configure_worker_credential update_settings assign_worker_pin check_worker_pin
                assign_all_worker_pins]
-    before_action :limit_typed_pins!, only: %i[check_worker_pin assign_worker_pin]
+    before_action :limit_typed_pins!, only: %i[check_worker_pin assign_worker_pin assign_all_worker_pins]
     before_action :require_switch_history!,
       only: %i[index revoke disable_worker_credential unlock unlock_all lock_all unlock_worker_credential unsaved_actions
                handle_unsaved_action]
@@ -146,12 +146,16 @@ module TimekeepingKiosksActions
   def assign_all_worker_pins
     skip_default_audit_log!
     input = request.request_parameters
-    render json: service.assign_all_worker_pins!(
+    result = service.assign_all_worker_pins!(
       company: current_company,
       rotate_valid: input["rotate_valid"],
       confirm: input["confirm"],
       authorize: write_authorizer
     )
+    # Each repaired credential is a generated PIN, the same draw as giving
+    # one worker a PIN, so it counts against that budget too.
+    typed_pin_limiter.count!("generate", result[:assigned_count] - result[:created_count]) unless input["rotate_valid"] == true
+    render json: result
   end
 
   def disable_worker_credential
@@ -243,10 +247,19 @@ module TimekeepingKiosksActions
   end
 
   # check and a custom PIN answer whether a typed PIN is free; a generated
-  # PIN is never one in use, so many draws show which are. "Let them set it"
-  # returns no PIN.
+  # PIN (one worker's, or a Give PINs run's) is never one in use, so many
+  # draws show which are. "Let them set it" returns no PIN.
   def typed_pin_kind
     return "typed" if action_name == "check_worker_pin"
+
+    if action_name == "assign_all_worker_pins"
+      input = request.request_parameters
+      # Every Give PINs run draws fresh PINs that are never one in use. A
+      # rotation without a confirmation shaped "ROTATE <n>" is refused before
+      # any draw, so only a real attempt spends.
+      return "bulk" unless input["rotate_valid"] == true
+      return input["confirm"].to_s.match?(/\AROTATE \d+\z/) ? "bulk_rotate" : nil
+    end
 
     Timekeeping::KioskTypedPinLimiter.kind_for_mode(request.request_parameters["mode"])
   end

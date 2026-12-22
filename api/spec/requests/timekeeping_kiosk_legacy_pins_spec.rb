@@ -36,6 +36,9 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
 
   before do
     ENV[Timekeeping::KioskLegacyPins::ENV_NAME] = legacy_key
+    # A demo company can't hold an AIRE source, so its mapping can't exist
+    # here; the mapping specs are in spec/tasks/kiosk_legacy_pins_rake_spec.rb.
+    allow(Timekeeping::KioskLegacyPins).to receive(:mapping_current?).and_return(true)
     allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
       .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
     EmployeeAppSwitch::Enforcement.reset_cache!
@@ -395,15 +398,26 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(alerts.first.metadata.to_json).not_to include("482691", "Bravo", "Alpha")
       expect(legacy_summary.fetch("conflict_employee_ids")).to eq([ employee_b.id ])
 
-      # Staff give the AIRE worker a Payroll PIN: their row goes, and each worker signs in with their own PIN.
+      expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([ employee_a.id ])
+
+      # Staff give the AIRE worker a Payroll PIN: their row goes. They still know
+      # A's PIN, so it stays refused until A has a new one too.
       expect(assign_custom_pin(employee_b, "593027")).to have_http_status(:ok)
       expect(legacy_rows).to be_empty
       expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
       travel 6.seconds
-      expect(sign_in(device, "482691")).to have_http_status(:created)
-      expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
       expect(sign_in(device, "593027")).to have_http_status(:created)
       expect(response.parsed_body.dig("worker", "display_name")).to eq("Test B.")
+      # B's sign-in reset the short wait the three refusals started.
+      expect(sign_in(device, "482691")).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("shared_pin_needs_manager")
+
+      expect(assign_custom_pin(employee_a, "715364")).to have_http_status(:ok)
+      expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([])
+      travel 6.seconds
+      expect(sign_in(device, "715364")).to have_http_status(:created)
+      expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
+      expect(sign_in(device, "482691")).to have_http_status(:unauthorized)
     end
 
     it "shows the conflict only while that AIRE row is usable: a re-import or a disabled credential settles it" do
@@ -426,13 +440,15 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(legacy_summary.fetch("conflict_employee_ids")).to eq([ employee_b.id ])
       pending_credential!(employee_b, status: "disabled")
       expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
-      # And with B's row unusable, A signs in (the row is retired).
+      # With B's row unusable the row is retired, but B knows A's PIN, so it
+      # stays refused until A has a new one.
       travel 6.seconds
-      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(sign_in(device, "482691")).to have_http_status(:forbidden)
       expect(legacy_rows).to be_empty
+      expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([ employee_a.id ])
     end
 
-    it "lets Give PINs settle a shared PIN: the AIRE worker gets a Payroll PIN, then each signs in with their own" do
+    it "lets Give PINs settle a shared PIN: both workers get a new PIN, then each signs in with their own" do
       expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
       legacy_pin!(employee_b, "482691")
       device = pair_kiosk!("Front")
@@ -441,15 +457,17 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
 
       post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
       expect(response).to have_http_status(:ok), response.body
-      slips = response.parsed_body.fetch("pins")
-      expect(slips.map { |slip| slip["employee_id"].to_i }).to eq([ employee_b.id ])
+      slips = response.parsed_body.fetch("pins").index_by { |slip| slip["employee_id"].to_i }
+      expect(slips.keys).to contain_exactly(employee_a.id, employee_b.id)
       expect(legacy_rows).to be_empty
       expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
+      expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([])
 
       travel 6.seconds
-      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(sign_in(device, "482691")).to have_http_status(:unauthorized)
+      expect(sign_in(device, slips.fetch(employee_a.id).fetch("pin"))).to have_http_status(:created)
       expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
-      expect(sign_in(device, slips.first.fetch("pin"))).to have_http_status(:created)
+      expect(sign_in(device, slips.fetch(employee_b.id).fetch("pin"))).to have_http_status(:created)
       expect(response.parsed_body.dig("worker", "display_name")).to eq("Test B.")
     end
 
@@ -473,30 +491,67 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(legacy_rows.map(&:employee_id)).to eq([ employee_b.id ])
     end
 
-    it "lets the Payroll worker in, with no miss, when the AIRE worker couldn't sign in anyway" do
+    it "retires the row when the AIRE worker couldn't sign in anyway, and still refuses the Payroll PIN they know until it is replaced" do
       expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
       legacy_pin!(employee_b, "482691")
       terminate!(employee_b)
       device = pair_kiosk!("Front")
 
-      expect(sign_in(device, "482691")).to have_http_status(:created)
-      expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
+      expect(sign_in(device, "482691")).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("shared_pin_needs_manager")
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskSession.where(company_id: company.id).count }).to eq(0)
       expect(legacy_rows).to be_empty
-      expect(TenantScope.with_company(company.id) { TimekeepingKioskLockEvent.failures.where(company_id: company.id).count }).to eq(0)
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskLockEvent.failures.where(company_id: company.id).count }).to eq(1)
       expect(audit_rows("timekeeping_kiosk#legacy_pin_retired").map { |row| row.metadata["legacy_employee_id"] }).to eq([ employee_b.id ])
-      expect(audit_rows("timekeeping_kiosk#legacy_pin_conflict")).to be_empty
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_conflict").map { |row| row.metadata["credential_id"] })
+        .to eq([ credential_for(employee_a).id ])
+      alerts = TenantScope.with_company(company.id) do
+        PortalNotificationEvent.where(company_id: company.id, event_type: "timekeeping_kiosk_pin_conflict").to_a
+      end
+      expect(alerts.size).to eq(1)
       expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
+      expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([ employee_a.id ])
+
+      # A tablet at a site A isn't assigned to treats it as an ordinary miss.
+      other_site = TenantScope.with_company(company.id) do
+        Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Far Site", code: "FAR" }, authorize: auth)[:id]
+      end
+      far = pair_kiosk!("Far tablet", other_site)
+      travel 6.seconds
+      expect(sign_in(far, "482691")).to have_http_status(:unauthorized)
+
+      expect(assign_custom_pin(employee_a, "715364")).to have_http_status(:ok)
+      travel 6.seconds
+      expect(sign_in(device, "715364")).to have_http_status(:created)
+      expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([])
     end
 
-    it "lets the Payroll worker in when the AIRE worker's credential is disabled" do
+    it "refuses the Payroll PIN when the AIRE worker's credential is disabled, since they still know it" do
       expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
       pending_credential!(employee_b, status: "disabled")
       legacy_pin!(employee_b, "482691")
       device = pair_kiosk!("Front")
 
-      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(sign_in(device, "482691")).to have_http_status(:forbidden)
       expect(legacy_rows).to be_empty
       expect(credential_for(employee_b).status).to eq("disabled")
+      expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([ employee_a.id ])
+    end
+
+    it "re-checks the mapping at first sign-in: a changed mapping fails like a wrong PIN, mints nothing, and is audited" do
+      legacy_pin!(employee_b, "482691")
+      # As if a correction raced the sign-in, past the mapping's own callback.
+      allow(Timekeeping::KioskLegacyPins).to receive(:mapping_current?).and_return(false)
+      device = pair_kiosk!("Front")
+
+      expect(Timekeeping::KioskPinVerifier).to receive(:dummy_verify!).once.and_call_original
+      expect(sign_in(device, "482691")).to have_http_status(:unauthorized)
+      expect(response.parsed_body).to eq("code" => "invalid_credentials", "error" => "Invalid worker code or PIN.")
+      expect(credential_for(employee_a)).to be_nil
+      expect(credential_for(employee_b)).to be_nil
+      expect(legacy_rows).to be_empty
+      expect(audit_rows(Timekeeping::KioskLegacyPins::MAPPING_CHANGED_ACTION).map { |row| row.metadata.slice("legacy_employee_id", "trigger") })
+        .to eq([ { "legacy_employee_id" => employee_b.id, "trigger" => "sign_in" } ])
     end
   end
 

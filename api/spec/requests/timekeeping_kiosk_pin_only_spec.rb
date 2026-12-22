@@ -458,13 +458,23 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       response
     end
 
-    def user_bucket(user = admin) = "kiosk-typed-pins/user/#{user.id}/company/#{company.id}"
-    def company_bucket = "kiosk-typed-pins/company/#{company.id}"
+    def minute_key(scope, user = admin)
+      Timekeeping::KioskTypedPinLimiter.new(user: user, company: company, endpoint: "spec", strict: false)
+        .counter_key("typed", scope, "minute")
+    end
 
+    # Seeds this minute's counters so this request is the Nth: user: 31 means
+    # 30 were already counted.
     def stub_buckets(user: 1, company: 1)
-      allow(Rack::Attack.cache).to receive(:count).and_call_original
-      allow(Rack::Attack.cache).to receive(:count).with(user_bucket, 60).and_return(user)
-      allow(Rack::Attack.cache).to receive(:count).with(company_bucket, 60).and_return(company)
+      # Held inside one minute, so the seeded window is the request's.
+      unless @minute_held
+        travel_to(Time.current.beginning_of_minute + 5.seconds)
+        @minute_held = true
+      end
+      cache = Timekeeping::KioskTypedPinLimiter.cache
+      { "user" => user, "company" => company }.each do |scope, count|
+        cache.write(minute_key(scope), count - 1, raw: true)
+      end
     end
 
     it "says why a typed PIN can't be used, refuses weak PINs, and changes nothing" do
@@ -557,7 +567,8 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
     it "doesn't count an administrator's throttled requests against the company" do
       stub_buckets(user: 31)
       expect(check_pin(employee_a, "123456")).to have_http_status(:too_many_requests)
-      expect(Rack::Attack.cache).not_to have_received(:count).with(company_bucket, 60)
+      expect(Timekeeping::KioskTypedPinLimiter.cache.read(minute_key("company"), raw: true).to_i).to eq(0)
+      expect(Timekeeping::KioskTypedPinLimiter.cache.read(minute_key("user"), raw: true).to_i).to eq(30)
     end
 
     it "never limits generated PINs or letting a worker set their own" do
@@ -688,6 +699,63 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
           headers: admin_headers
         # "Let them set it" returns no PIN, so the budget doesn't apply.
         expect(response).not_to have_http_status(:too_many_requests)
+      end
+
+      def run_give_pins(body = {})
+        post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: body.to_json, headers: admin_headers
+        response
+      end
+
+      it "gives Give PINs runs their own budget, audited and emailed, and a tighter one for rotating" do
+        stub_const("#{limiter}::BULK_NORMAL", { "user" => { "hour" => 2, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 } })
+        stub_const("#{limiter}::BULK_ROTATE", { "user" => { "hour" => 1, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 } })
+        assign_pin!(employee_a)
+        2.times { expect(run_give_pins).to have_http_status(:ok), response.body }
+        expect(run_give_pins).to have_http_status(:too_many_requests)
+        expect(response.parsed_body).to eq("code" => "pin_check_rate_limited",
+          "error" => "Give PINs was run too many times this hour. Try again later.")
+        expect(response.headers["Retry-After"]).to eq("900")
+
+        # A rotation without its confirmation draws nothing, so it spends nothing.
+        2.times { expect(run_give_pins(rotate_valid: true)).to have_http_status(:unprocessable_entity) }
+        valid = response.parsed_body.fetch("valid_pin_count")
+        expect(run_give_pins(rotate_valid: true, confirm: "ROTATE #{valid}")).to have_http_status(:ok), response.body
+        before_pin = credential_for(employee_a).pin_lookup_digest
+        expect(run_give_pins(rotate_valid: true, confirm: "ROTATE #{valid}")).to have_http_status(:too_many_requests)
+        expect(credential_for(employee_a).pin_lookup_digest).to eq(before_pin)
+
+        rows = audit_rows(limiter::LIMITED_ACTION)
+        expect(rows.map { |row| row.metadata.slice("kind", "limit_window", "endpoint") })
+          .to eq([ { "kind" => "bulk", "limit_window" => "hour", "endpoint" => "assign_all_worker_pins" },
+                   { "kind" => "bulk_rotate", "limit_window" => "hour", "endpoint" => "assign_all_worker_pins" } ])
+        expect(probe_alerts.map { |event| event.metadata["kind"] }).to eq(%w[bulk_hour bulk_rotate_hour])
+      end
+
+      it "counts the credentials Give PINs repairs as generated PINs" do
+        stub_const("#{limiter}::GENERATE_NORMAL", { "user" => { "hour" => 2, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 } })
+        assign_pin!(employee_a)
+        # A credential with no PIN-only PIN, as after a switch back from worker number + PIN.
+        TenantScope.with_company(company.id) { credential_for(employee_a).update_columns(pin_lookup_digest: nil, pin_lookup_key_version: nil, pin_digits: nil) }
+        expect(run_give_pins).to have_http_status(:ok), response.body
+        expect(response.parsed_body.fetch("assigned_count") - response.parsed_body.fetch("created_count")).to eq(1)
+
+        post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_b.id}/pin", params: {}.to_json, headers: admin_headers
+        expect(response).to have_http_status(:too_many_requests)
+        expect(response.parsed_body.fetch("error")).to eq("Too many new PINs this hour. Try again later, or use Give PINs.")
+      end
+
+      it "spends nothing, minute buckets included, on a request it refuses or can't count" do
+        stub_const("#{limiter}::NORMAL", budgets(user: { "hour" => 1 }))
+        expect(check_pin(employee_a, "582039")).to have_http_status(:ok)
+        cache = limiter.cache
+        keys = cache.instance_variable_get(:@data).keys.grep(/:typed:/)
+        before = keys.to_h { |key| [ key, cache.read(key) ] }
+        3.times { expect(check_pin(employee_a, "582039")).to have_http_status(:too_many_requests) }
+        expect(keys.to_h { |key| [ key, cache.read(key) ] }).to eq(before)
+
+        allow(cache).to receive(:read_multi).and_raise(StandardError)
+        expect(check_pin(employee_b, "582039")).to have_http_status(:service_unavailable)
+        expect(keys.to_h { |key| [ key, cache.read(key) ] }).to eq(before)
       end
 
       it "uses the strict generate budgets once PIN-only PINs can be shorter than 6 digits" do

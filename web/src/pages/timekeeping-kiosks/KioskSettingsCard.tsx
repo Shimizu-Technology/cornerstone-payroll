@@ -31,6 +31,8 @@ interface KioskSettingsCardProps {
   // Gives new PINs to workers with a missing or duplicate one and shows the slips.
   onGivePins: () => Promise<boolean>;
   onBusyChange?: (busy: boolean) => void;
+  /** The shortest PIN allowed is staff only; a client manager sees it read only. */
+  audience?: 'staff' | 'client';
 }
 
 type Blocker =
@@ -54,7 +56,8 @@ const modes = (
   },
 ];
 
-export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange }: KioskSettingsCardProps) {
+export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange, audience = 'staff' }: KioskSettingsCardProps) {
+  const canSetMinimum = audience === 'staff';
   const timekeepingKiosksApi = useKiosksApi();
   const settings = workspace.settings;
   const moduleOpen = workspace.module_open;
@@ -251,7 +254,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
       )}
 
       {mode === 'pin_only' && (
-        <fieldset className="mt-5" disabled={!moduleOpen || saving} data-testid="pin-minimum">
+        <fieldset className="mt-5" disabled={!moduleOpen || saving || !canSetMinimum} data-testid="pin-minimum">
           <legend className="text-sm font-medium text-neutral-800">Shortest PIN allowed</legend>
           <div className="mt-2 flex flex-wrap gap-2">
             {PIN_MINIMUM_OPTIONS.map((option) => (
@@ -270,6 +273,9 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
               </label>
             ))}
           </div>
+          {!canSetMinimum && (
+            <p className="mt-2 text-xs text-neutral-600">Cornerstone staff set this. Ask them if it needs to change.</p>
+          )}
           <p className="mt-2 text-xs text-neutral-600">
             Workers can pick a longer one, up to {pinMax(workspace)}. {WEAK_PIN_RULE} Raising this later doesn’t lock anyone out: shorter PINs keep working and the Workers tab counts them so you can replace them.
           </p>

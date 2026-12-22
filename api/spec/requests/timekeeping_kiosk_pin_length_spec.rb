@@ -161,7 +161,7 @@ RSpec.describe "Kiosk PIN length", type: :request do
     expect(response.parsed_body.dig("worker", "display_name")).to eq("Test B.")
   end
 
-  it "lets a client manager change the minimum exactly when they may change other kiosk settings" do
+  it "leaves the minimum to staff: a client manager who may change other kiosk settings can't change it" do
     TenantScope.with_company(company.id) do
       unless ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)
         ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
@@ -175,10 +175,16 @@ RSpec.describe "Kiosk PIN length", type: :request do
     path = "/api/v1/client/timekeeping_kiosks/settings"
 
     other_status = update_settings(headers: headers, path: path, pairing_duration_days: 30).status
-    length_status = update_settings(headers: headers, path: path, pin_length: 4).status
-    expect(length_status).to eq(other_status)
-    expected_length = length_status == 200 ? 4 : 6
-    expect(workspace_body.dig("settings", "pin_length")).to eq(expected_length)
+    length = update_settings(headers: headers, path: path, pin_length: 4)
+    if other_status == 200
+      expect(length).to have_http_status(:forbidden)
+      expect(length.parsed_body.fetch("code")).to eq("pin_length_staff_only")
+      # Sending the current minimum with other changes is fine.
+      expect(update_settings(headers: headers, path: path, pin_length: 6, pairing_duration_days: 30)).to have_http_status(:ok)
+    else
+      expect(length.status).to eq(other_status)
+    end
+    expect(workspace_body.dig("settings", "pin_length")).to eq(6)
   end
 
   it "refuses minimums other than 4, 5 or 6" do

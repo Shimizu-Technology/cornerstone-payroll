@@ -225,4 +225,81 @@ RSpec.describe "kiosk_legacy_pins tasks" do
   ensure
     file&.close!
   end
+
+  describe "a corrected AIRE mapping" do
+    def import_two!
+      map!("11", employee_a)
+      map!("12", employee_b)
+      csv = "aire_user_id,kiosk_pin_digest,kiosk_pin_lookup_hash\n11,#{digest('4826')},#{lookup('4826')}\n12,#{digest('5172')},#{lookup('5172')}\n"
+      TenantScope.with_company(company.id) do
+        Timekeeping::KioskLegacyPins.import!(company: company, csv: csv, actor: admin, expires_at: 30.days.from_now)
+      end
+    end
+
+    def mapping(aire_id)
+      TenantScope.with_company(company.id) { TimeTrackingEmployeeMapping.find_by!(company_id: company.id, source_user_id: aire_id) }
+    end
+
+    def audits
+      TenantScope.with_company(company.id) do
+        AuditLog.where(company_id: company.id, action: Timekeeping::KioskLegacyPins::MAPPING_CHANGED_ACTION).order(:id).to_a
+      end
+    end
+
+    it "expires that identity's waiting PIN in the same transaction, under the kiosk lock" do
+      import_two!
+      employee_c = create(:employee, company: company, first_name: "Test", last_name: "Charlie")
+      expect(Timekeeping::KioskLockout).to receive(:acquire!).with(company.id).once.and_call_original
+      TenantScope.with_company(company.id) { mapping("11").update!(employee: employee_c) }
+
+      expect(stored.map(&:source_user_id)).to eq([ "12" ])
+      expect(audits.map { |row| row.metadata.slice("legacy_employee_id", "trigger") })
+        .to eq([ { "legacy_employee_id" => employee_a.id, "trigger" => "mapping_change" } ])
+      expect(audits.first.metadata.to_json).not_to include(lookup("4826"))
+    end
+
+    it "rolls the expiry back with a mapping change that fails" do
+      import_two!
+      employee_c = create(:employee, company: company, first_name: "Test", last_name: "Charlie")
+      TenantScope.with_company(company.id) do
+        TimeTrackingEmployeeMapping.transaction do
+          mapping("11").update!(employee: employee_c)
+          raise ActiveRecord::Rollback
+        end
+      end
+      expect(stored.map(&:source_user_id)).to eq(%w[11 12])
+    end
+
+    it "expires it when the mapping is removed, and keeps it when only other fields change" do
+      import_two!
+      TenantScope.with_company(company.id) do
+        mapping("11").update!(source_display_name: "Renamed")
+        mapping("12").destroy!
+      end
+      expect(stored.map(&:source_user_id)).to eq([ "11" ])
+      expect(audits.size).to eq(1)
+    end
+
+    it "re-checks the mapping that sign-in trusts" do
+      import_two!
+      row = stored.first
+      expect(TenantScope.with_company(company.id) { Timekeeping::KioskLegacyPins.mapping_current?(row) }).to be(true)
+      TenantScope.with_company(company.id) do
+        TimeTrackingEmployeeMapping.where(id: mapping("11").id).update_all(employee_id: employee_b.id)
+      end
+      expect(TenantScope.with_company(company.id) { Timekeeping::KioskLegacyPins.mapping_current?(row) }).to be(false)
+    end
+
+    it "reads the mapping under the kiosk lock at import" do
+      map!("11", employee_a)
+      order = []
+      allow(Timekeeping::KioskLockout).to receive(:acquire!).and_wrap_original { |m, *args| order << :lock; m.call(*args) }
+      allow(TimeTrackingEmployeeMapping).to receive(:where).and_wrap_original { |m, *args, **kw| order << :mapping; m.call(*args, **kw) }
+      csv = "aire_user_id,kiosk_pin_digest,kiosk_pin_lookup_hash\n11,#{digest('4826')},#{lookup('4826')}\n"
+      TenantScope.with_company(company.id) do
+        Timekeeping::KioskLegacyPins.import!(company: company, csv: csv, actor: admin, expires_at: 30.days.from_now)
+      end
+      expect(order.first(2)).to eq(%i[lock mapping])
+    end
+  end
 end

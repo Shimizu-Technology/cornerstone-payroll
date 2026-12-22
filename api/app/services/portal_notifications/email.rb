@@ -88,7 +88,8 @@ module PortalNotifications
       "timekeeping_kiosk_pin_conflict" => [
         "Two workers share a time clock PIN",
         "A worker typed a PIN that is also an AIRE PIN that hasn't moved yet, so the time clock refused it. " \
-          "Sign in to Site kiosks, Workers, and give the worker listed in red a new PIN."
+          "Both workers now know that PIN. Sign in to Site kiosks, Workers, and choose Give PINs: it gives both workers " \
+          "a new PIN. Until then the time clock refuses that PIN."
       ],
       "timekeeping_kiosk_pin_probe" => [
         "Many time clock PINs were tried",
@@ -324,6 +325,8 @@ module PortalNotifications
         when "near_cap" then "One person or company used most of today's limit for typed PINs."
         when "generate_day" then "One person or company used up the daily limit for new PINs."
         when "generate_hour" then "One person or company used up the hourly limit for new PINs."
+        when "bulk_hour", "bulk_rotate_hour" then "One person or company ran Give PINs too many times this hour."
+        when "bulk_day", "bulk_rotate_day" then "One person or company ran Give PINs too many times today."
         when "day" then "One person or company used up the daily limit for typed PINs."
         else "One person or company used up the hourly limit for typed PINs."
         end

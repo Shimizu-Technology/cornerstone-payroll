@@ -384,6 +384,21 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(save.mock.calls[0][0]).toMatchObject({ identification_mode: 'pin_only', pin_length: 4 });
     });
 
+    it('shows a client manager the PIN minimum read only, since staff set it', async () => {
+      vi.spyOn(clientKioskPinHelpApi, 'getHelp').mockImplementation(staffKioskPinHelpApi.getHelp);
+      vi.spyOn(api, 'get').mockImplementation(async (path) =>
+        String(path).includes('break_settings')
+          ? { version: 1, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest'] }
+          : workspace({ settings: { identification_mode: 'pin_only', pin_length: 6, pin_max: 8, break_types: ['paid_rest'] } }));
+      render(<FeedbackProvider><MemoryRouter initialEntries={['/companies/1/timekeeping-kiosks?tab=settings']}>
+        <TimekeepingKiosks audience="client" />
+      </MemoryRouter></FeedbackProvider>);
+      await screen.findByText('Sign-in settings');
+      const group = screen.getByTestId('pin-minimum') as HTMLFieldSetElement;
+      expect(group.disabled).toBe(true);
+      expect(group.textContent).toContain('Cornerstone staff set this.');
+    });
+
     it('hides the PIN minimum in worker number + PIN mode', async () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
         settings: { identification_mode: 'worker_code_and_pin', pin_length: 6, break_types: ['paid_rest'] },
