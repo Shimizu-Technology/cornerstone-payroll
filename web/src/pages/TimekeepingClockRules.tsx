@@ -179,9 +179,20 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
           />
         </label>
         <p className="text-neutral-600">
-          Off by default. When on, ordinary shifts no longer than this from clock-in to clock-out, counting every break (paid or unpaid), are approved automatically at clock-out.
-          Exceptions, overtime, hours alerts, schedule or meal issues, missing required work details, locked periods, and shifts needing a different reviewer remain in review.
+          Off by default. When on, a shift clocked in and out on the kiosk or in the employee app is approved automatically at clock-out if it is no longer than this
+          from clock-in to clock-out, counting every break (paid or unpaid).
         </p>
+        <div className="text-neutral-600" data-testid="clock-rules-always-review">
+          <p className="font-medium text-neutral-800">These always wait for a person to approve:</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            <li>Overtime, daily or weekly.</li>
+            <li>Hours entered by hand: Log completed work and Record work.</li>
+            <li>A worker&apos;s own change to their hours: a change request, a missed clock-out they add, or &ldquo;I stopped earlier&rdquo;.</li>
+            <li>A shift that runs into another pay period, or overlaps another shift.</li>
+            <li>An approver&apos;s own time.</li>
+            <li>Exceptions, hours alerts, schedule or meal issues, missing work details, and locked periods.</li>
+          </ul>
+        </div>
       </section>
 
       <div className="flex flex-wrap items-center gap-3">

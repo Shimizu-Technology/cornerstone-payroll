@@ -78,6 +78,17 @@ describe('TimekeepingClockRules', () => {
     expect((screen.getByLabelText('Weekly alert (hours)') as HTMLInputElement).value).toBe('37.5');
   });
 
+  it('lists what always waits for a person, whatever auto-approval says', async () => {
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(unsaved);
+    render(<TimekeepingClockRules />);
+    const list = await screen.findByTestId('clock-rules-always-review');
+    expect(list.textContent).toContain('Overtime, daily or weekly.');
+    expect(list.textContent).toContain('Hours entered by hand: Log completed work and Record work.');
+    expect(list.textContent).toMatch(/A worker.s own change to their hours/);
+    expect(list.textContent).toContain('A shift that runs into another pay period, or overlaps another shift.');
+    expect(list.textContent).toMatch(/An approver.s own time/);
+  });
+
   it('requires a valid maximum shift length when ordinary-shift auto-approval is turned on', async () => {
     const user = userEvent.setup();
     vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(unsaved);

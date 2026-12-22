@@ -284,6 +284,37 @@ describe('TimekeepingLocationRules', () => {
     expect(timekeepingLocationRulesApi.updatePolicy).toHaveBeenLastCalledWith({ enforcement: 'require', unavailable_action: 'flag' });
   });
 
+  it('sets the GPS accuracy allowance from 0 to 250 m, starting at the saved 100 m', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
+      accuracy_allowance_bounds: { min_meters: 0, max_meters: 250, default_meters: 100 },
+      policy: { enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Require.', updated_at: null, updated_by_name: null },
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: pinned }],
+    }));
+    vi.mocked(timekeepingLocationRulesApi.updatePolicy).mockResolvedValue({
+      policy: { enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 250, description: 'Require.', updated_at: '2026-12-22T07:00:00Z', updated_by_name: 'Rosa Admin' },
+    });
+    renderPage();
+
+    const field = await screen.findByLabelText('GPS accuracy allowance (meters)') as HTMLInputElement;
+    expect(field.value).toBe('100');
+    expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(field, { target: { value: '251' } });
+    expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(field, { target: { value: '250' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+    expect(await screen.findByText('Policy saved.')).toBeTruthy();
+    expect(timekeepingLocationRulesApi.updatePolicy).toHaveBeenLastCalledWith({ enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 250 });
+  });
+
+  it('hides the GPS accuracy allowance while location checks are off', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
+    renderPage();
+    expect(await screen.findByRole('radio', { name: /Require on site/ })).toBeTruthy();
+    expect(screen.queryByLabelText('GPS accuracy allowance (meters)')).toBeNull();
+  });
+
   it('is read only for a Sign in as session and never offers changes', async () => {
     vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
       can_manage: false,

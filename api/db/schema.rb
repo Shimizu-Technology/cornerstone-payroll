@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -10362,6 +10362,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
   end
 
   create_table "timekeeping_location_policies", force: :cascade do |t|
+    t.integer "accuracy_allowance_meters", default: 100, null: false
     t.bigint "company_id", null: false
     t.string "enforcement", default: "off", null: false
     t.string "unavailable_action", default: "block", null: false
@@ -10370,6 +10371,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
     t.datetime "updated_at", null: false
     t.index ["company_id"], name: "idx_timekeeping_location_policies_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_timekeeping_location_policies_updated_by"
+    t.check_constraint "accuracy_allowance_meters >= 0 AND accuracy_allowance_meters <= 250", name: "timekeeping_location_policies_accuracy_allowance_check"
     t.check_constraint "enforcement::text = ANY (ARRAY['off'::character varying::text, 'flag'::character varying::text, 'require'::character varying::text])", name: "timekeeping_location_policies_enforcement_check"
     t.check_constraint "unavailable_action::text = ANY (ARRAY['block'::character varying::text, 'flag'::character varying::text])", name: "timekeeping_location_policies_unavailable_check"
   end
