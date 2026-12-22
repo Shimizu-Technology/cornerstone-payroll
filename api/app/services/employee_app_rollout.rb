@@ -68,14 +68,18 @@ class EmployeeAppRollout
     login_emails = matching_login_emails(contact_context.fetch(:company_email_counts).keys)
     candidate_rows = []
     todo = { locked: [], needs_contact_details: [], expiring: [], reset_pending: [], cleanup: [] }
-    counts = { ready_to_invite: 0, invited: 0, active: 0, needs_contact_details: 0, locked: 0, former: 0 }
+    counts = { ready_to_invite: 0, needs_info: 0, invited: 0, active: 0, needs_contact_details: 0, locked: 0, former: 0 }
     people = []
     logins = User.where(id: latest.values.filter_map(&:user_id)).pluck(:id, :active).to_h
     own = own_record_hints(actor)
+    roster = employees.to_a
+    statuses = roster.to_h { |employee| [ employee.id, employee_status(employee, latest[employee.id]) ] }
+    blockers = invite_blockers(roster.select { |employee| statuses[employee.id][:can_invite] })
 
-    employees.each do |employee|
+    roster.each do |employee|
       access = latest[employee.id]
-      row = employee_status(employee, access)
+      row = statuses[employee.id]
+      blocker = blockers[employee.id]
       contact = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
       email = EmployeeLinks.normalized_email(employee.email)
       email_ready = EmployeeLinks.email_format?(email) && contact["email_issue"].nil?
@@ -85,8 +89,12 @@ class EmployeeAppRollout
       if row[:can_invite]
         review_email = email_ready && login_emails.include?(email) &&
           !EmployeeContactValidator.validate_for_invite(employee, company: @company, actor: actor).valid?
-        candidate_rows << row.slice(:id, :name, :email).merge(email_ready: email_ready && !review_email, email_review_required: review_email)
-        counts[:ready_to_invite] += 1 if email_ready && !review_email
+        if blocker
+          counts[:needs_info] += 1
+        else
+          candidate_rows << row.slice(:id, :name, :email).merge(email_ready: email_ready && !review_email, email_review_required: review_email)
+          counts[:ready_to_invite] += 1 if email_ready && !review_email
+        end
       end
       counts[row[:status]] += 1 if counts.key?(row[:status])
       counts[:needs_contact_details] += 1 if needs_contact
@@ -105,7 +113,7 @@ class EmployeeAppRollout
       next unless employee.active?
 
       people << person(employee, access, row, email_ready: email_ready, email_issue: contact["email_issue"],
-        review_email: review_email, login_active: logins[access&.user_id], own: own.call(employee))
+        review_email: review_email, login_active: logins[access&.user_id], own: own.call(employee), blocker: blocker)
     end
 
     { enabled: enabled, counts: counts, candidates: candidate_rows, todo: todo, lock_alert: recent_lock_alert, people: people }
@@ -113,11 +121,12 @@ class EmployeeAppRollout
 
   # One active employee's place in the rollout, for the invite list's status
   # filters. not_invited: no current invite or login (including an earlier
-  # invite that expired unused, or a rehire's closed link). turned_off: a
-  # login or access someone turned off.
-  PERSON_STATES = %i[set_up invited not_invited missing_email locked turned_off].freeze
+  # invite that expired unused, or a rehire's closed link). needs_info: an
+  # invite would be refused (InviteEligibility.blocker, given as
+  # needs_info_reason). turned_off: a login or access someone turned off.
+  PERSON_STATES = %i[set_up invited not_invited needs_info missing_email locked turned_off].freeze
 
-  def person(employee, access, row, email_ready:, email_issue:, review_email:, login_active:, own:)
+  def person(employee, access, row, email_ready:, email_issue:, review_email:, login_active:, own:, blocker: nil)
     expired = access&.invited? && access.invite_expires_at.present? && access.invite_expires_at <= @now || false
     state = case row[:status]
     when :locked then :locked
@@ -125,23 +134,38 @@ class EmployeeAppRollout
     when :active then login_active == false ? :turned_off : :set_up
     when :revoked then access.revoked_reason == "invite_expired" ? nil : :turned_off
     end
-    state ||= email_ready ? :not_invited : :missing_email
+    state ||= if blocker then :needs_info
+    elsif email_ready then :not_invited
+    else :missing_email
+    end
     {
       id: employee.id, name: employee.display_name, email: employee.email.presence,
       contact_revision: employee.contact_revision, state: state, access_id: access&.id,
       email_problem: (email_problem(employee.email, email_issue) unless email_ready),
+      needs_info_reason: (blocker if state == :needs_info),
       email_review_required: review_email,
       invite_expires_at: (access.invite_expires_at&.iso8601 if access&.invited?), invite_expired: expired,
       invite_delivery: (access.invite_delivery if access&.invited?), reset_pending: access&.sign_up_reset_pending? || false,
       # Turned-off access is re-invited only on purpose, from the employee record.
       can_invite: state == :not_invited && row[:can_invite] && email_ready && !review_email,
       can_resend: state == :invited && access.invite_delivery != "code" && !access.sign_up_reset_pending? && email_ready,
-      needs_attention: state.in?(%i[missing_email locked]) || review_email || expired || (state == :invited && row[:reset_pending]),
+      needs_attention: state.in?(%i[needs_info missing_email locked]) || review_email || expired || (state == :invited && row[:reset_pending]),
       own_record: own
     }
   end
 
   private
+
+  # Why each of these people can't be invited yet, by employee id, from the
+  # same rule the invite uses. Ready-to-pay checks run as one batch.
+  def invite_blockers(candidates)
+    gated = candidates.select(&:readiness_gate_enforced?)
+    readiness = gated.any? ? EmployeeReadinessEvaluator.evaluate_batch(gated, company: @company) : {}
+    candidates.each_with_object({}) do |employee, result|
+      reason = EmployeeLinks::InviteEligibility.blocker(employee, readiness: readiness[employee.id])
+      result[employee.id] = reason if reason
+    end
+  end
 
   def email_problem(email, issue)
     return "missing" if email.blank?

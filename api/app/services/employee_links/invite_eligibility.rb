@@ -4,7 +4,7 @@ module EmployeeLinks
   # Separates employee-app activation identity prerequisites (DOB, 9-digit SSN,
   # valid personal email) from the full Ready-to-pay checklist (§6.6, §12 Q3).
   #
-  # Contractors always need the activation prerequisites (check_contractor!).
+  # Everyone first needs what sign-up checks (identity_blocker).
   #
   # Today (Milestone 4), readiness_gate_enforced employees must complete the
   # full Ready-to-pay checklist before receiving an employee-app invite. Keeping
@@ -12,8 +12,8 @@ module EmployeeLinks
   # invite eligibility to DOB + SSN + email in one place without rewriting Invite.
   class InviteEligibility
     INCOMPLETE_READINESS_MESSAGE = "Finish this employee's Pay setup checklist before inviting them to the employee app."
-    BUSINESS_CONTRACTOR_MESSAGE = "A business contractor can't be invited to the employee app. Sign-up checks a person's " \
-      "date of birth and SSN, and a business has an EIN instead."
+    BUSINESS_EIN_MESSAGE = "Add the business's 9-digit EIN before inviting this contractor to the employee app. " \
+      "A business signs up with its EIN."
 
     PrerequisiteResult = Data.define(:eligible, :missing) do
       def eligible?
@@ -42,8 +42,25 @@ module EmployeeLinks
       end
     end
 
+    # Why this person can't be invited yet, as one plain sentence, or nil.
+    # The invite (check!) and the rollout's "needs info" list both use it, so
+    # the count of people ready to invite is exactly who an invite accepts.
+    #
+    # Sign-up (Verify) checks who someone is before anything else, so an
+    # invite it could never accept is refused here first, for everyone:
+    # a person needs a date of birth and a 9-digit SSN, a business contractor
+    # its 9-digit EIN. Employees under the readiness gate then also need the
+    # full Ready-to-pay checklist.
+    #
+    # readiness: a precomputed EmployeeReadinessEvaluator result, for callers
+    # that check many people at once.
+    def self.blocker(employee, readiness: nil)
+      identity_blocker(employee) || readiness_blocker(employee, readiness)
+    end
+
     def self.check!(employee, require_full_readiness: true)
-      check_contractor!(employee) if employee.contractor?
+      reason = identity_blocker(employee)
+      raise Error, reason if reason
       return unless employee.readiness_gate_enforced?
       return if eligible?(employee, require_full_readiness: require_full_readiness)
 
@@ -56,18 +73,27 @@ module EmployeeLinks
     end
 
     # Contractors use the employee app like employees (Leon, Dec 22 2026).
-    # Their Ready-to-pay checklist doesn't ask for a date of birth, but
-    # sign-up checks it with the SSN's last 4 (Verify), so an invite without
-    # them could never be finished. A business contractor has an EIN, not an
-    # SSN, so it can't sign up at all.
-    def self.check_contractor!(employee)
-      raise Error, BUSINESS_CONTRACTOR_MESSAGE if employee.business_contractor?
+    # A business contractor signs up with its EIN (Verify); everyone else
+    # with date of birth and SSN last 4.
+    def self.identity_blocker(employee)
+      if employee.business_contractor?
+        return if employee.contractor_ein.to_s.gsub(/\D/, "").length == 9
 
-      missing = activation_prerequisites(employee).missing
+        return BUSINESS_EIN_MESSAGE
+      end
+
+      missing = activation_prerequisites(employee).missing - [ "email" ]
       return if missing.empty?
 
-      labels = missing.map { |field| { "date_of_birth" => "a date of birth", "ssn" => "a 9-digit SSN", "email" => "an email" }.fetch(field) }
-      raise Error, "Add #{labels.to_sentence} before inviting this contractor to the employee app."
+      labels = missing.map { |field| { "date_of_birth" => "a date of birth", "ssn" => "a 9-digit SSN" }.fetch(field) }
+      "Add #{labels.to_sentence} before inviting this #{employee.contractor? ? 'contractor' : 'employee'} to the employee app."
+    end
+
+    def self.readiness_blocker(employee, readiness)
+      return unless employee.readiness_gate_enforced?
+
+      ready = readiness ? readiness.ready? : EmployeeReadinessEvaluator.ready?(employee)
+      INCOMPLETE_READINESS_MESSAGE unless ready
     end
   end
 end

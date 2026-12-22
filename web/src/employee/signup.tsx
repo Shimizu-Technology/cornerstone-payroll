@@ -39,16 +39,24 @@ interface IdentityDraft {
   day: string;
   year: string;
   ssnLast4: string;
+  /** Signing up for a business contractor: its EIN replaces date of birth and SSN. */
+  business: boolean;
+  ein: string;
 }
 
-const EMPTY_DRAFT: IdentityDraft = { code: '', month: '', day: '', year: '', ssnLast4: '' };
+const EMPTY_DRAFT: IdentityDraft = { code: '', month: '', day: '', year: '', ssnLast4: '', business: false, ein: '' };
 
-type IdentityProblems = Partial<Record<'code' | 'birth' | 'ssn', string>>;
+type IdentityProblems = Partial<Record<'code' | 'birth' | 'ssn' | 'ein', string>>;
 
 function checkDraft(draft: IdentityDraft, token: string | null): { check: IdentityCheck | null; problems: IdentityProblems } {
   const problems: IdentityProblems = {};
   const code = normalizeCode(draft.code);
   if (!token && code.length !== 10) problems.code = 'Enter the 10-letter code from your printed sheet.';
+  if (draft.business) {
+    if (draft.ein.length !== 9) problems.ein = 'Enter all 9 digits of the business’s EIN.';
+    if (Object.keys(problems).length > 0) return { check: null, problems };
+    return { check: token ? { token, ein: draft.ein } : { code, ein: draft.ein }, problems };
+  }
   const dateOfBirth = birthDate(draft);
   if (!dateOfBirth) problems.birth = 'Enter your full date of birth.';
   if (!/^\d{4}$/.test(draft.ssnLast4)) problems.ssn = 'Enter the last 4 digits.';
@@ -61,7 +69,9 @@ function IdentityFields({ draft, setDraft, problems, token }: { draft: IdentityD
   return (
     <>
       {token ? (
-        <p className="emp-message emp-message-info">Your invite link is ready. Enter two details to continue.</p>
+        <p className="emp-message emp-message-info">
+          {draft.business ? 'Your invite link is ready. Enter your business’s EIN to continue.' : 'Your invite link is ready. Enter two details to continue.'}
+        </p>
       ) : (
         <Field
           label="Sign-up code"
@@ -75,6 +85,19 @@ function IdentityFields({ draft, setDraft, problems, token }: { draft: IdentityD
           maxLength={16}
         />
       )}
+      {draft.business ? (
+        <Field
+          label="Business EIN (Employer Identification Number)"
+          hint="All 9 digits, as on your W-9. The dash is optional."
+          inputMode="numeric"
+          autoComplete="off"
+          maxLength={10}
+          value={draft.ein.length > 2 ? `${draft.ein.slice(0, 2)}-${draft.ein.slice(2)}` : draft.ein}
+          onChange={(event) => setDraft({ ...draft, ein: event.target.value.replace(/\D/g, '').slice(0, 9) })}
+          error={problems.ein}
+          className="emp-field-short"
+        />
+      ) : (<>
       <fieldset className="emp-field" aria-describedby={problems.birth ? 'emp-birth-error' : undefined}>
         <legend className="emp-label">Date of birth</legend>
         <div className="emp-field-row">
@@ -106,6 +129,11 @@ function IdentityFields({ draft, setDraft, problems, token }: { draft: IdentityD
         error={problems.ssn}
         className="emp-field-short"
       />
+      </>)}
+      <button type="button" className="emp-link-inline emp-link-standalone" data-testid="identity-business-toggle"
+        onClick={() => setDraft({ ...draft, business: !draft.business })}>
+        {draft.business ? 'Signing up as a person? Use your date of birth and SSN' : 'Signing up for a business? Use its EIN instead'}
+      </button>
     </>
   );
 }

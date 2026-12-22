@@ -22,7 +22,7 @@ module EmployeeLinks
     # The request fields that carry the invite check. They are read from the
     # JSON body only; a request that also puts any of them in the query string
     # is refused, so no layer can read a different value than another.
-    FIELDS = %w[token code date_of_birth ssn_last4].freeze
+    FIELDS = %w[token code date_of_birth ssn_last4 ein].freeze
 
     module_function
 

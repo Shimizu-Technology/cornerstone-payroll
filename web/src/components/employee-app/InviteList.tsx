@@ -18,6 +18,7 @@ const FILTERS: [Filter, string][] = [
   ['all', 'Everyone'],
   ['needs_attention', 'Needs attention'],
   ['not_invited', 'Not invited'],
+  ['needs_info', 'Needs info'],
   ['invited', 'Invited, waiting'],
   ['set_up', 'Set up'],
   ['missing_email', 'Missing email'],
@@ -29,6 +30,7 @@ const BADGES: Record<PersonState, { label: string; variant: 'success' | 'warning
   set_up: { label: 'Set up', variant: 'success' },
   invited: { label: 'Invited, waiting', variant: 'info' },
   not_invited: { label: 'Not invited', variant: 'default' },
+  needs_info: { label: 'Needs info', variant: 'warning' },
   missing_email: { label: 'Missing email', variant: 'warning' },
   locked: { label: 'Locked out', variant: 'danger' },
   turned_off: { label: 'Turned off', variant: 'outline' },
@@ -52,6 +54,8 @@ function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: 
       const problem = person.email_problem ? EMAIL_PROBLEMS[person.email_problem] : null;
       return problem && audience === 'client' && canManage ? `${problem} Or ask Cornerstone for a printed code.` : problem;
     }
+    case 'needs_info':
+      return person.needs_info_reason || 'Some details are missing. Open their record to add them.';
     case 'locked':
       return `Too many wrong sign-up tries. ${canManage ? 'Open their record to unlock it.' : 'A manager can unlock it from their record.'}`;
     case 'turned_off': return 'Their app access is turned off.';

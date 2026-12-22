@@ -2,7 +2,11 @@
 
 module EmployeeLinks
   # The sign-up check shared by activation and claim: a token or one-time
-  # code, plus date of birth and SSN last 4.
+  # code, plus date of birth and SSN last 4. A business contractor (EIN on
+  # file, no SSN) gives the business's full 9-digit EIN instead; that answer
+  # matches only a business contractor's link, and a person's link only
+  # matches date of birth and SSN last 4. Both answers go through the same
+  # comparison, the same failure count and the same lock.
   #
   # Every failure looks the same to the caller. The link row is locked while
   # it is checked, so concurrent guesses can't slip past the limit: 5 failures
@@ -34,6 +38,8 @@ module EmployeeLinks
     ALERT_LOCK_NAMESPACE = 450_402
     DOB_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
     SSN4_PATTERN = /\A\d{4}\z/
+    # A 9-digit EIN, with or without its usual dash.
+    EIN_PATTERN = /\A\d{2}-?\d{7}\z/
     # Compared against when no link matches, so a miss does the same work.
     DUMMY_SECRET = "0000-00-00|0000"
 
@@ -41,10 +47,11 @@ module EmployeeLinks
       new(**options).call(&block)
     end
 
-    def initialize(token:, code:, date_of_birth:, ssn_last4:, request: nil, lock_users: nil, admit: nil)
+    def initialize(token:, code:, date_of_birth:, ssn_last4:, ein: nil, request: nil, lock_users: nil, admit: nil)
       @credential = Credentials.select(token: token, code: code)
       @date_of_birth = date_of_birth
       @ssn_last4 = ssn_last4
+      @ein = ein
       @request = request
       @lock_users = lock_users
       @admit = admit
@@ -112,7 +119,14 @@ module EmployeeLinks
       link if link&.user_id == first_read.user_id && (@admit.nil? || @admit.call(link))
     end
 
+    # Any EIN field in the request picks the business answer, so a person
+    # can't send both and have either one count.
     def supplied_secret
+      unless @ein.nil?
+        ein = @ein.is_a?(String) && EIN_PATTERN.match?(@ein.strip) ? @ein.strip.delete("-") : "x"
+        return "ein:#{ein}"
+      end
+
       dob = @date_of_birth.is_a?(String) && DOB_PATTERN.match?(@date_of_birth.strip) ? @date_of_birth.strip : "x"
       ssn = @ssn_last4.is_a?(String) && SSN4_PATTERN.match?(@ssn_last4.strip) ? @ssn_last4.strip : "x"
       "#{dob}|#{ssn}"
@@ -120,7 +134,15 @@ module EmployeeLinks
 
     # A record missing either value can never match: "missing" is longer than
     # any supplied value's slot, and secure_compare also checks length.
+    # A business contractor's link expects only its EIN; every other link
+    # (an individual contractor too, even with an EIN on file) expects only
+    # date of birth and SSN last 4.
     def expected_secret(employee)
+      if employee.business_contractor?
+        ein = employee.contractor_ein.to_s.gsub(/\D/, "")
+        return ein.length == 9 ? "ein:#{ein}" : "ein:missing"
+      end
+
       dob = employee.date_of_birth&.iso8601 || "missing"
       ssn = employee.ssn_digits.to_s
       ssn = ssn.length == 9 ? ssn.last(4) : "missing"
