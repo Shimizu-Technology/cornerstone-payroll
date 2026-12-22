@@ -114,7 +114,7 @@ for (const width of [390, 1280]) {
       await page.goto(`/clock?${tenantQuery}`);
       const row = page.getByTestId('entry-changes-801');
       await expect(row.getByRole('button', { name: 'Withdraw', exact: true })).toBeVisible();
-      await expect(page.getByTestId('entry-changes-790').getByTestId('entry-change-status')).toContainText('Change requested');
+      await expect(page.getByTestId('entry-changes-790').getByTestId('entry-change-status')).toContainText('Sent for approval');
       await expectTargets(page, ['Withdraw', 'Request change']);
       await expectNoSidewaysScroll(page);
       await row.scrollIntoViewIfNeeded();
@@ -122,7 +122,9 @@ for (const width of [390, 1280]) {
 
       await row.getByRole('button', { name: 'Request change' }).click();
       await expect(row.getByRole('form', { name: 'Request a change' })).toBeVisible();
-      await expectTargets(page, ['Send request']);
+      // Scoped to this form: Log completed work has its own Send for approval.
+      const sendBox = await row.getByRole('form', { name: 'Request a change' }).getByRole('button', { name: 'Send for approval', exact: true }).boundingBox();
+      expect(sendBox?.height ?? 0).toBeGreaterThanOrEqual(44);
       await expectNoSidewaysScroll(page);
       await snap(page, 'entry-02-request-change-form');
     });

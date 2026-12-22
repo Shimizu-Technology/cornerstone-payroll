@@ -2626,6 +2626,25 @@ module Timekeeping
           )
         end
 
+        # Recorded before the clock-out, as clock_out! does, so auto-approval
+        # at the clock-out sees a stale or late-delivery review and holds the shift.
+        stale_review = record_automatic_stale_review!(
+          shift: shift,
+          employee: employee,
+          action_kind: clock_out_requested ? "break_end_clock_out" : "break_end",
+          brk: brk,
+          clock_out: clock_out_requested == true,
+          check: stale_check,
+          shift_check: normalized_shift_check,
+          recorded_at: occurred_at,
+          action_key: key,
+          channel: review_channel
+        )
+        reviews << stale_review if stale_review
+        late_review = record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: brk, device: device,
+          session: session, policy: policy)
+        reviews << late_review if late_review
+
         clock_out_payload = nil
         if clock_out_requested
           computed = PolicyEvaluator.worked_seconds_for(
@@ -2660,22 +2679,6 @@ module Timekeeping
             existing_punches: nil
           ).payload
         end
-        stale_review = record_automatic_stale_review!(
-          shift: shift,
-          employee: employee,
-          action_kind: clock_out_requested ? "break_end_clock_out" : "break_end",
-          brk: brk,
-          clock_out: clock_out_requested == true,
-          check: stale_check,
-          shift_check: normalized_shift_check,
-          recorded_at: occurred_at,
-          action_key: key,
-          channel: review_channel
-        )
-        reviews << stale_review if stale_review
-        late_review = record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: brk, device: device,
-          session: session, policy: policy)
-        reviews << late_review if late_review
 
         payload = {
           "action" => clock_out_requested ? "break_end_clock_out" : "break_end",
