@@ -117,8 +117,11 @@ module AirePayrollCalendar
 
     # AIRE's regular batch for this period reached Payroll, even if its
     # finalization event or publication bookkeeping has not.
+    # A batch a lock reopen replaced no longer counts (see LockReopen).
     def self.finalized_import?(pay_period, source)
-      finalized_imports.where(pay_period_id: pay_period.id, time_tracking_source_id: source.id).exists?
+      superseded = pay_period.aire_payroll_calendar_period&.superseded_batch_ids || []
+      finalized_imports.where(pay_period_id: pay_period.id, time_tracking_source_id: source.id)
+        .where.not(external_batch_id: superseded).exists?
     end
 
     def self.finalized_imports
@@ -173,7 +176,7 @@ module AirePayrollCalendar
     # Returns the publication AIRE has applied; its cutoff is the one in effect.
     def validate_state!(calendar_period, source, current)
       raise Error, "Only scheduled locks can change their lock time" unless current.fetch("lock_mode", "scheduled") == "scheduled"
-      if calendar_period.payroll_events.exists? || self.class.finalized_import?(@pay_period, source)
+      if calendar_period.live_payroll_events.exists? || self.class.finalized_import?(@pay_period, source)
         raise Error.new("Time tracking already locked this period", status: :conflict)
       end
       applied = calendar_period.latest_delivered_publication

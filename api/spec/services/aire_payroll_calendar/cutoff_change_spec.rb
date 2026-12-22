@@ -193,7 +193,7 @@ RSpec.describe AirePayrollCalendar::CutoffChange do
 
       travel_to(guam.local(2026, 10, 17, 9))
       calendar = pay_period.aire_payroll_calendar_period
-      allow(calendar.payroll_events).to receive(:exists?).and_return(true)
+      allow(calendar).to receive(:live_payroll_events).and_return(double(exists?: true))
       allow_any_instance_of(PayPeriod).to receive(:aire_payroll_calendar_period).and_return(calendar)
       expect { change!(action: "lock_now") }.to raise_error(described_class::Error, "Time tracking already locked this period")
     end

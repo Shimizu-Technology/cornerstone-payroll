@@ -894,7 +894,7 @@ function AirePayrollCockpitWorkspace({
           }
         }}
       />}
-      {checkpoint && !calendar.finalized_batch && !(payPeriodStatus === 'committed' && aireRecord) && (
+      {checkpoint && (!calendar.finalized_batch || calendar.lock_reopen) && !(payPeriodStatus === 'committed' && aireRecord) && (
         <div className="border-t border-neutral-200">
           <AireLockTimeControl payPeriodId={payPeriodId} calendar={calendar} onChanged={async () => {
             if (await onRefresh() !== true) await load();

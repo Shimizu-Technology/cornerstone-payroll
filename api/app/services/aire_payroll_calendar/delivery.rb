@@ -135,6 +135,9 @@ module AirePayrollCalendar
     # once it is superseded (see superseded_by).
     def retry_allowed?(publication, rejected: publication.rejected?)
       return false if superseded_by(publication, rejected: rejected)
+      # AIRE's refusal of a reopen is final: what it found (an import, a
+      # payment, a settlement change) can't be undone, so the batch stands.
+      return false if rejected && publication.payload.dig("cutoff_override", "action") == "reopen"
       return true if publication.payload["lock_mode"] == "manual" || publication.cutoff_at > @now ||
                      Publisher.lock_now_deliverable?(publication.payload, @now)
 

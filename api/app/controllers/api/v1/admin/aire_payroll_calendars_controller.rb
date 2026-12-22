@@ -80,6 +80,30 @@ module Api
           render json: { error: e.message }, status: e.status
         end
 
+        # Reopen a lock time tracking already applied (AirePayrollCalendar::LockReopen).
+        def reopen_lock
+          skip_default_audit_log!
+          result = AdminOverrideService.perform!(company: @pay_period.company, subject: @pay_period, actor: current_user,
+            capability: :manage_time_tracking_lock, action: "aire_lock_reopen", reason: params[:reason],
+            impersonated: impersonated_session?, client_managers: true, skip_record: ->(reopen) { reopen.idempotent },
+            snapshot: -> { cutoff_snapshot }) do |actor, reason|
+            AirePayrollCalendar::LockReopen.new(
+              pay_period: @pay_period, cutoff_at: params[:cutoff_at], reason: reason, actor: actor,
+              request_id: params[:request_id].to_s.match?(UUID_FORMAT) ? params[:request_id] : nil
+            ).call
+          end
+          render json: {
+            aire_payroll_calendar: AirePayrollCalendar::Presenter.call(@pay_period.reload),
+            idempotent: result.idempotent
+          }, status: result.idempotent ? :ok : :created
+        rescue AdminOverrideService::AccessDenied => e
+          render json: { error: e.message }, status: :forbidden
+        rescue ArgumentError => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        rescue AirePayrollCalendar::LockReopen::Error => e
+          render json: { error: e.message }, status: e.status
+        end
+
         private
 
         def cutoff_snapshot

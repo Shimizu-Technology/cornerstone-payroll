@@ -158,7 +158,7 @@ export function AirePayrollCalendarCard({ payPeriodId, calendar, payPeriodStatus
           </div>
         </div>
 
-        {showLockTime && !recordedWithoutSchedule && !batch && (
+        {showLockTime && !recordedWithoutSchedule && (!batch || calendar.lock_reopen) && (
           <AireLockTimeControl payPeriodId={payPeriodId} calendar={calendar} companyId={scopeCompanyId} now={now} onChanged={onRefresh} />
         )}
 

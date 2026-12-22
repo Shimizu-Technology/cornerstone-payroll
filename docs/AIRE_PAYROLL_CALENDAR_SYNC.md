@@ -95,6 +95,19 @@ The pay-run page shows the lock time under the source checkpoint, with who chang
 
 Deploy AIRE first (it accepts old and new publications), then Cornerstone Payroll.
 
+### Reopen lock
+
+After time tracking locks a scheduled period, the same admins (`manage_time_tracking_lock`) can reopen it once managers need more time, with a reason (500 characters at most) and a new lock time. `POST /api/v1/admin/pay_periods/:pay_period_id/aire_payroll_calendar/reopen_lock` takes `cutoff_at`, `reason` and `request_id`; a repeated `request_id` replays the first answer.
+
+- It is allowed only while the locked batch hasn't been added to a pay run, no late-hours payment from the period is under way, Payroll has finished verifying the lock, and a new lock still fits: at least 15 minutes ahead, later than the lock in effect, and no later than 23:59 two days before payday. AIRE also refuses it if a manual paycheck, late-hours payment or settlement change was recorded after the lock.
+- A period can be reopened at most 2 times. After that, use Pay late hours.
+- The reopen is an `aire_payroll_cutoff_overrides` row with action `reopen`, the superseded event and batch id, the new cutoff and who set it. It writes `aire_payroll_calendar#lock_reopened` to the audit log and republishes the period in the same transaction, with `cutoff_override.supersedes_payroll_batch_id`.
+- From that moment the old batch is treated as replaced: it can't be previewed or imported, and a newly received event for it is refused. Replays of the original event id stay idempotent. If AIRE refuses the reopen, the old batch stands again and is not retried.
+- At the new lock AIRE sends a new batch with a new id, which is received and verified normally.
+- The pay-run card shows "Reopened by <name> on <date>: <reason>" and "New lock <time>", or why reopening isn't available.
+
+AIRE must be deployed first. An older AIRE refuses the reopen, so the old batch stands.
+
 ## Durable evidence and retries
 
 Calendar publications and inbound events are append-only. Source payloads, checksums, identities, and version links cannot be edited after creation. A delivered publication and a verified event are final.

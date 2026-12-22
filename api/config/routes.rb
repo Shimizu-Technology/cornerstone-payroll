@@ -1457,12 +1457,14 @@ Rails.application.routes.draw do
             post :retry_delivery
             post :refresh
             post :change_cutoff
+            post :reopen_lock
           end
           resource :time_tracking_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish
             post :retry_delivery
             post :refresh
             post :change_cutoff
+            post :reopen_lock
           end
           resource :aire_payroll_cockpit, only: [ :show ], controller: :aire_payroll_cockpits do
             get :manual_review

@@ -8,6 +8,7 @@ import type { AireAppliedCutoffOverride, AireCutoffDelivery, AirePayrollCalendar
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { HelpTip } from '@/components/ui/help-tip';
+import { AireLockReopen } from './AireLockReopen';
 import { Textarea } from '@/components/ui/textarea';
 
 type LockAction = 'lock_now' | 'change' | 'reset';
@@ -43,6 +44,8 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
   // What AIRE runs on. A newer change counts only once AIRE confirms it.
   const appliedAt = calendar.applied_cutoff_at ?? calendar.cutoff_at;
   if (calendar.lock_mode === 'manual' || !appliedAt || !control) return null;
+  // Once hours are locked, the card stays only for reopening: admins, or anyone when a reopen is on record.
+  if (calendar.finalized_batch && !canChangeLock && !calendar.lock_reopen?.history.length) return null;
 
   const delivery = calendar.cutoff_delivery ?? null;
   const applied = appliedOverride(calendar);
@@ -61,7 +64,7 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
           <p className="mt-1 text-base font-semibold text-neutral-950">
             {due ? 'Lock time reached' : <>Locks {formatLockTime(appliedAt)} <span className="font-normal text-neutral-600">({lockDistance(appliedAt, now)})</span></>}
           </p>
-          {applied && (
+          {applied && applied.action !== 'reopen' && (
             <p className="mt-1 break-words text-sm text-neutral-700">
               Changed by {applied.set_by_name || 'an admin'}{applied.requested_via === 'aire_services' ? ' in AIRE' : ''}: {applied.reason}
             </p>
@@ -92,6 +95,17 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
       )}
       {canChangeLock && !control.available && control.unavailable_reason && !due && !delivery && (
         <p className="mt-2 text-xs text-neutral-600">{control.unavailable_reason}.</p>
+      )}
+      {calendar.lock_reopen && (
+        <AireLockReopen
+          payPeriodId={payPeriodId}
+          reopen={calendar.lock_reopen}
+          lockedAt={calendar.lock_reopen.history.find((entry) => entry.state === 'pending')?.previous_cutoff_at ?? appliedAt}
+          canReopen={canChangeLock}
+          now={now}
+          currentTime={() => providedNow ?? new Date()}
+          onChanged={onChanged}
+        />
       )}
       {dialog && (
         <LockTimeDialog

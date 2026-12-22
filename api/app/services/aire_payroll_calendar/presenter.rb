@@ -18,7 +18,11 @@ module AirePayrollCalendar
       return nil unless @source
 
       publication = calendar_period&.latest_publication
-      event = calendar_period&.payroll_events&.order(occurred_at: :desc, id: :desc)&.first
+      # A reopen AIRE refused never took effect: show the lock it left in place.
+      if publication && refused_reopen?(publication)
+        publication = calendar_period.latest_delivered_publication || publication
+      end
+      event = calendar_period&.latest_live_event
       desired = desired_contract
       needs_revision = publication.present? && desired.present? &&
                        Contract.comparable(publication.payload).slice(*desired.keys) != desired
@@ -55,11 +59,52 @@ module AirePayrollCalendar
         applied_cutoff_at: applied_publication(calendar_period)&.payload&.fetch("cutoff_at", nil),
         applied_cutoff_override: serialize_applied_override(applied_publication(calendar_period)),
         cutoff_delivery: serialize_delivery(calendar_period, event),
-        cutoff_control: cutoff_control(calendar_period, publication, event, desired)
+        cutoff_control: cutoff_control(calendar_period, publication, event, desired),
+        lock_reopen: lock_reopen(calendar_period, event)
       }
     end
 
     private
+
+    def refused_reopen?(publication)
+      return false unless publication.payload.dig("cutoff_override", "action") == "reopen"
+
+      override = AirePayrollCutoffOverride.find_by(override_id: publication.payload.dig("cutoff_override", "override_id"))
+      override&.reopen_state(@now) == "refused"
+    end
+
+    # Reopen lock: state for the card, and every reopen with who, when and why.
+    def lock_reopen(calendar_period, event)
+      reopens = calendar_period ? calendar_period.lock_reopens.includes(:set_by).to_a : []
+      bounds = CutoffChange.bounds(@pay_period, now: @now)
+      reason = LockReopen.unavailable_reason(@pay_period, now: @now)
+      used = reopens.count { |reopen| reopen.reopen_state(@now) == "applied" }
+      latest = reopens.first
+      {
+        available: reason.nil?,
+        unavailable_reason: reason,
+        locked: event.present?,
+        payroll_batch_id: event&.payroll_batch_id,
+        earliest_at: [ bounds[:earliest_at], calendar_period&.latest_delivered_publication&.cutoff_at&.+(1.minute) ].compact.max
+          .in_time_zone(Contract::TIME_ZONE).iso8601,
+        latest_at: bounds[:latest_at].iso8601,
+        used: used,
+        max: AirePayrollCutoffOverride::MAX_REOPENS,
+        refused_message: (latest.publication&.rejection_message if latest&.reopen_state(@now) == "refused"),
+        history: reopens.map do |reopen|
+          {
+            override_id: reopen.override_id,
+            state: reopen.reopen_state(@now),
+            reason: reopen.reason,
+            set_by_name: reopen.set_by_name,
+            set_at: reopen.created_at,
+            cutoff_at: reopen.cutoff_at,
+            previous_cutoff_at: reopen.previous_cutoff_at,
+            superseded_payroll_batch_id: reopen.superseded_payroll_batch_id
+          }
+        end
+      }
+    end
 
     def current_override
       return @current_override if defined?(@current_override)

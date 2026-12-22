@@ -4,7 +4,9 @@
 # the newest row for a pay period is its current lock time, and a reset row
 # returns it to the policy cutoff.
 class AirePayrollCutoffOverride < ApplicationRecord
-  ACTIONS = %w[lock_now change reset].freeze
+  ACTIONS = %w[lock_now change reset reopen].freeze
+  # Each reopen gives managers more time; after this many, use Pay late hours.
+  MAX_REOPENS = 2
   REQUESTED_VIA = %w[cornerstone_payroll aire_services].freeze
   REASON_MAX = 500
 
@@ -12,6 +14,8 @@ class AirePayrollCutoffOverride < ApplicationRecord
   belongs_to :pay_period
   belongs_to :aire_payroll_calendar_period
   belongs_to :set_by, class_name: "User", optional: true
+  # A reopen names the finalized event (and AIRE batch) it replaces.
+  belongs_to :superseded_aire_payroll_event, class_name: "AirePayrollEvent", optional: true
 
   validates :override_id, presence: true, uniqueness: true
   validates :action, inclusion: { in: ACTIONS }
@@ -20,15 +24,44 @@ class AirePayrollCutoffOverride < ApplicationRecord
   validates :cutoff_at, :previous_cutoff_at, :policy_cutoff_at, presence: true
   validates :request_id, uniqueness: true, allow_nil: true
   validate :actor_present
+  validate :reopen_shape
 
   before_validation :assign_override_id, on: :create
   before_destroy { throw(:abort) }
 
   scope :newest_first, -> { order(created_at: :desc, id: :desc) }
 
+  # The lock time in effect. A reopen AIRE refused never took effect, so the
+  # lock before it still holds.
   def self.current_for(pay_period)
-    latest = where(pay_period_id: pay_period.id).newest_first.first
+    latest = where(pay_period_id: pay_period.id).newest_first.to_a.find { |row| !(row.reopen? && row.reopen_state == "refused") }
     latest unless latest.nil? || latest.reset?
+  end
+
+  def reopen?
+    action == "reopen"
+  end
+
+  # The publication that carried this change to AIRE.
+  def publication
+    return @publication if defined?(@publication)
+
+    @publication = aire_payroll_calendar_period.publications
+      .find { |candidate| candidate.payload.dig("cutoff_override", "override_id") == override_id }
+  end
+
+  # applied: AIRE confirmed it and superseded the batch. pending: still on its
+  # way, so the batch must not be imported. refused: AIRE refused it, or it
+  # can no longer be delivered; the batch stands.
+  def reopen_state(now = Time.current)
+    return unless reopen?
+
+    publication_row = publication
+    return "pending" unless publication_row
+    return "applied" if publication_row.delivered?
+    return "refused" if publication_row.rejected? || publication_row.expired?(now) || publication_row.next_delivery_attempt_at.nil?
+
+    "pending"
   end
 
   def readonly?
@@ -60,13 +93,24 @@ class AirePayrollCutoffOverride < ApplicationRecord
         "role" => (set_by&.role || source_actor&.fetch("role", nil)).to_s
       },
       "previous_cutoff_at" => previous_cutoff_at.in_time_zone(AirePayrollCalendar::Contract::TIME_ZONE).iso8601
-    }
+    }.tap do |json|
+      json["supersedes_payroll_batch_id"] = superseded_payroll_batch_id if reopen?
+    end
   end
 
   private
 
   def assign_override_id
     self.override_id ||= SecureRandom.uuid
+  end
+
+  def reopen_shape
+    if reopen?
+      errors.add(:superseded_aire_payroll_event, "is required for a reopen") if superseded_aire_payroll_event.nil?
+      errors.add(:superseded_payroll_batch_id, "is required for a reopen") if superseded_payroll_batch_id.blank?
+    elsif superseded_aire_payroll_event_id || superseded_payroll_batch_id
+      errors.add(:base, "Only a reopen can name a superseded batch")
+    end
   end
 
   def actor_present

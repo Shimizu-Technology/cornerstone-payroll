@@ -30,6 +30,7 @@ module TimeTracking
         allow_legacy_uncategorized: pay_period.committed?
       ).validate!
       validate_summary_identity!(batch_summary, raw) if batch_summary
+      refuse_superseded_batch!(raw["batch_id"]) unless @supplemental_payload
       validate_source_workweeks!(raw, workweek)
 
       processed = process(raw, workweek: workweek)
@@ -44,6 +45,13 @@ module TimeTracking
     end
 
     private
+
+    # A batch whose lock was reopened no longer holds these hours.
+    def refuse_superseded_batch!(batch_id)
+      return unless AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: batch_id)
+
+      raise ArgumentError, "This time tracking batch was replaced when its lock was reopened. Wait for the new lock."
+    end
 
     def validate_supplemental_target!(raw)
       unless pay_period.run_purpose == "adjustment" && pay_period.late_hours_run &&

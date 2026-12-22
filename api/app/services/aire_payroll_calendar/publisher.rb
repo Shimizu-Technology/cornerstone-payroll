@@ -14,13 +14,17 @@ module AirePayrollCalendar
     # supersede_rejected: publish a new version even when AIRE did not apply one
     # with the same contract (a repeated reset changes no contract field), and
     # stop delivering every older undelivered version: the new one replaces it.
-    def initialize(pay_period:, source:, actor:, now: Time.current, integration_authorized: false, supersede_rejected: false)
+    # reopen: LockReopen republishes a period AIRE already locked, with a new
+    # cutoff that is still ahead; only that may follow a passed cutoff.
+    def initialize(pay_period:, source:, actor:, now: Time.current, integration_authorized: false, supersede_rejected: false,
+                   reopen: false)
       @pay_period = pay_period
       @source = source
       @actor = actor
       @now = now
       @integration_authorized = integration_authorized
       @supersede_rejected = supersede_rejected
+      @reopen = reopen
     end
 
     def call
@@ -79,7 +83,7 @@ module AirePayrollCalendar
           end
           # Judge by the cutoff AIRE applied, even when a newer version is pending or refused.
           applied = latest&.delivered? ? latest : calendar_period.latest_delivered_publication
-          if applied && applied.cutoff_at <= @now
+          if applied && applied.cutoff_at <= @now && !(@reopen && contract_fields.dig("cutoff_override", "action") == "reopen")
             raise ConflictError, "This time tracking cutoff has passed, so its published dates cannot be changed. Create a correction or supplemental run instead."
           end
 
