@@ -12,13 +12,12 @@ import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import {
-  CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, isReturnLate, taxClientPath, taxReturnPath,
+  CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
-import { fetchTaxReturnsUpToCap } from '@/lib/tax-returns-loader';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  taxPracticeApi, type Paged, type TaxArchiveFilter, type TaxClientSummary, type TaxClientType, type TaxReturnSummary,
+  taxPracticeApi, type Paged, type TaxArchiveFilter, type TaxClientSummary, type TaxClientType,
 } from '@/services/tax-practice';
 
 const PER_PAGE = 50;
@@ -68,8 +67,6 @@ export function TaxClients(): ReactElement {
   const [loadError, setLoadError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const [latestReturnsByClient, setLatestReturnsByClient] = useState<Map<number, TaxReturnSummary>>(new Map());
-  const [latestReturnsSummary, setLatestReturnsSummary] = useState<{ loaded: number; total: number; capped: boolean }>();
 
   // The list's search and filters live in the URL, so back, reload and a
   // shared link land on the same list (UX-05).
@@ -120,25 +117,6 @@ export function TaxClients(): ReactElement {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [query, type, status, page, attempt]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchTaxReturnsUpToCap({}, { signal: controller.signal })
-      .then((batch) => {
-        if (controller.signal.aborted) return;
-        const map = new Map<number, TaxReturnSummary>();
-        for (const item of batch.items) {
-          const existing = map.get(item.tax_client_id);
-          if (!existing || item.tax_year > existing.tax_year || (item.tax_year === existing.tax_year && item.id > existing.id)) {
-            map.set(item.tax_client_id, item);
-          }
-        }
-        setLatestReturnsByClient(map);
-        setLatestReturnsSummary({ loaded: batch.items.length, total: batch.total, capped: batch.capped });
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [attempt]);
 
   const filtered = query !== '' || type !== 'all' || status !== 'active';
   const pageCount = result ? Math.max(1, Math.ceil(result.total / PER_PAGE)) : 1;
@@ -251,8 +229,8 @@ export function TaxClients(): ReactElement {
         <div className={loading ? 'opacity-60 transition-opacity motion-reduce:transition-none' : undefined} aria-busy={loading || undefined}>
           <ul className="space-y-2 sm:hidden" aria-label="Tax clients">
             {result.items.map((client) => {
-              const latest = latestReturnsByClient.get(client.id);
-              const late = latest ? isReturnLate(latest) : false;
+              const latest = client.latest_return;
+              const late = Boolean(latest?.late);
               return (
                 <li key={client.id}>
                   <Link to={taxClientPath(client.id)} className="block rounded-2xl border border-neutral-200 bg-white p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
@@ -294,8 +272,8 @@ export function TaxClients(): ReactElement {
               </TableHeader>
               <TableBody className="bg-white">
                 {result.items.map((client) => {
-                  const latest = latestReturnsByClient.get(client.id);
-                  const late = latest ? isReturnLate(latest) : false;
+                  const latest = client.latest_return;
+                  const late = Boolean(latest?.late);
                   return (
                     <TableRow key={client.id} className="bg-white">
                       <TableCell stickyLeft className="bg-white py-3">
@@ -325,11 +303,6 @@ export function TaxClients(): ReactElement {
               </TableBody>
             </Table>
           </div>
-          {latestReturnsSummary?.capped && (
-            <p className="mt-2 text-xs text-neutral-600">
-              Latest return badges reflect the newest {latestReturnsSummary.loaded} of {latestReturnsSummary.total} returns. Open a client to see all of their returns.
-            </p>
-          )}
           <nav aria-label="Client pages" className="mt-3 flex items-center justify-between gap-3 text-sm text-neutral-600">
             <span>{range}</span>
             {pageCount > 1 && (

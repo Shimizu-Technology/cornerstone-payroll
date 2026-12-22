@@ -12,7 +12,7 @@ import { TaxReturns } from './TaxReturns';
 const mocks = vi.hoisted(() => ({
   api: {
     listReturns: vi.fn(), listWorkflowStages: vi.fn(), getClient: vi.fn(), listClients: vi.fn(), createReturn: vi.fn(),
-    updateReturn: vi.fn(), transitionReturn: vi.fn(), listStaffMembers: vi.fn(),
+    updateReturn: vi.fn(), transitionReturn: vi.fn(), listStaffMembers: vi.fn(), bulkUpdateReturns: vi.fn(), getBulkRun: vi.fn(),
   },
 }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.api }));
@@ -64,8 +64,8 @@ describe('Returns pipeline', () => {
     renderList('/tax/returns?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
     await screen.findByRole('table', { name: 'Returns' });
     expect(mocks.api.listReturns).toHaveBeenCalledWith({
-      q: '', tax_year: 2026, tax_workflow_stage_id: 1, return_type: 'notice', jurisdiction: 'guam', payment_status: 'unpaid',
-      assigned_to_id: 3, tax_client_id: 5, page: 2, per_page: 50,
+      tax_year: 2026, tax_workflow_stage_id: 1, return_type: 'notice', jurisdiction: 'guam', payment_status: 'unpaid',
+      assigned_to_id: 3, tax_client_id: 5, state: 'all', page: 2, per_page: 50,
     }, expect.any(AbortSignal));
     expect(sessionStorage.getItem('tax-practice:3:1:return-list-search')).toBe('?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
   });
@@ -206,28 +206,26 @@ describe('Returns pipeline', () => {
     expect(preparerSelect.value).toBe('');
   });
 
-  it('filters to Waiting for my review, Late returns with red Late badge, and hides finished returns by default', async () => {
-    mocks.api.listReturns.mockResolvedValue({
-      items: [
-        summary({ id: 71, client_display_name: 'Late Review Client', due_on: '2025-04-15', stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false }, reviewed_by: { id: 3, name: 'Sample Checker' } }),
-        summary({ id: 72, client_display_name: 'On Track Client', due_on: '2029-04-15', stage: { id: 1, name: 'In Preparation', slug: 'in_preparation', color: null, is_terminal: false }, reviewed_by: { id: 9, name: 'Other Checker' } }),
-        summary({ id: 73, client_display_name: 'Complete Client', due_on: '2025-04-15', stage: { id: 4, name: 'Complete', slug: 'complete', color: null, is_terminal: true } }),
-      ],
-      page: 1, perPage: 50, total: 3,
+  it('sends Waiting for my review, Late and Finished to the server, and hides finished returns by default', async () => {
+    const lateReview = summary({ id: 71, client_display_name: 'Late Review Client', due_on: '2025-04-15', stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false }, reviewed_by: { id: 3, name: 'Sample Checker' } });
+    const onTrack = summary({ id: 72, client_display_name: 'On Track Client', due_on: '2029-04-15', stage: { id: 1, name: 'In Preparation', slug: 'in_preparation', color: null, is_terminal: false }, reviewed_by: { id: 9, name: 'Other Checker' } });
+    const complete = summary({ id: 73, client_display_name: 'Complete Client', due_on: '2025-04-15', stage: { id: 4, name: 'Complete', slug: 'complete', color: null, is_terminal: true } });
+    mocks.api.listReturns.mockImplementation((filters: { state?: string; review?: string; per_page?: number }) => {
+      const items = filters.state === 'finished' ? [complete] : filters.review === 'me' ? [lateReview] : [lateReview, onTrack];
+      return Promise.resolve({ items, page: 1, perPage: filters.per_page ?? 50, total: items.length });
     });
     renderList();
     const table = await screen.findByRole('table', { name: 'Returns' });
-    // Complete return is hidden by default
+    expect(mocks.api.listReturns).toHaveBeenCalledWith(expect.objectContaining({ state: 'open', page: 1, per_page: 50 }), expect.any(AbortSignal));
     expect(within(table).queryByText('Complete Client')).toBeNull();
     expect(within(table).getByText('Late Review Client')).toBeTruthy();
     expect(within(table).getByText('Late')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Show 1 finished' })).toBeTruthy();
 
-    // Waiting for my review chip filters to reviewed_by === 3 & In Review
     await userEvent.click(screen.getByRole('button', { name: /Waiting for my review/ }));
     await waitFor(() => expect(within(table).queryByText('On Track Client')).toBeNull());
-    expect(within(table).getByText('Late Review Client')).toBeTruthy();
+    expect(mocks.api.listReturns).toHaveBeenCalledWith(expect.objectContaining({ state: 'open', review: 'me' }), expect.any(AbortSignal));
 
-    // Clear and show Finished
     await userEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Finished' }));
     await waitFor(() => expect(within(screen.getByRole('table', { name: 'Returns' })).getByText('Complete Client')).toBeTruthy());
@@ -247,35 +245,81 @@ describe('Returns pipeline', () => {
     })));
   });
 
-  it('scans past page 1 so Late and Waiting for my review never miss older returns', async () => {
-    const page1 = Array.from({ length: 100 }, (_, index) => summary({
-      id: 1000 + index,
-      client_display_name: `Current Year Client ${index}`,
-      tax_year: 2026,
-      due_on: '2029-04-15',
-      reviewed_by: null,
-    }));
-    const page2 = [
-      summary({
-        id: 2001,
-        client_display_name: 'Older Late Review Client',
-        tax_year: 2024,
-        due_on: '2025-04-15',
-        stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false },
-        reviewed_by: { id: 3, name: 'Sample Checker' },
-      }),
-    ];
-    mocks.api.listReturns.mockImplementation(({ page }: { page?: number }) => Promise.resolve(
-      page === 2
-        ? { items: page2, page: 2, perPage: 100, total: 101 }
-        : { items: page1, page: 1, perPage: 100, total: 101 },
-    ));
+  it('pages past 1,000 returns with the server’s total, one request per page', async () => {
+    const items = Array.from({ length: 50 }, (_, index) => summary({ id: 1000 + index, client_display_name: `Late Client ${index}`, due_on: '2025-04-15' }));
+    mocks.api.listReturns.mockResolvedValue({ items, page: 2, perPage: 50, total: 1240 });
 
-    renderList('/tax/returns?due=late&review=me');
+    renderList('/tax/returns?due=late&review=me&page=2');
     const table = await screen.findByRole('table', { name: 'Returns' });
-    expect(within(table).getByText('Older Late Review Client')).toBeTruthy();
-    expect(mocks.api.listReturns).toHaveBeenCalledWith(expect.objectContaining({ page: 1, per_page: 100 }), expect.any(AbortSignal));
-    expect(mocks.api.listReturns).toHaveBeenCalledWith(expect.objectContaining({ page: 2, per_page: 100 }), expect.any(AbortSignal));
+    expect(within(table).getByText('Late Client 0')).toBeTruthy();
+    expect(screen.getByText('51–100 of 1240')).toBeTruthy();
+    expect(mocks.api.listReturns).toHaveBeenCalledTimes(1);
+    expect(mocks.api.listReturns).toHaveBeenCalledWith(
+      expect.objectContaining({ due: 'late', review: 'me', state: 'open', page: 2, per_page: 50 }), expect.any(AbortSignal),
+    );
+  });
+
+  it('changes the chosen returns in one bulk request and lists the ones that couldn’t change', async () => {
+    mocks.api.listReturns.mockResolvedValue({
+      items: [summary({ id: 71, client_display_name: 'First Taxpayer' }), summary({ id: 72, client_display_name: 'Second Taxpayer' })],
+      page: 1, perPage: 50, total: 2,
+    });
+    mocks.api.listStaffMembers.mockResolvedValue([{ id: 3, name: 'Example Preparer' }, { id: 8, name: 'Colleague Checker' }]);
+    mocks.api.bulkUpdateReturns.mockResolvedValue({
+      status: 'done', bulk_action: 'move_stage', total: 2, processed: 2, changed: 1, unchanged: 0, failed: 1,
+      results: [
+        { id: 71, outcome: 'changed' },
+        { id: 72, outcome: 'failed', code: 'signature_required_before_filing', message: 'Needs the taxpayer’s signature marked Signed or Waived first.' },
+      ],
+    });
+    renderList('/tax/returns?state=all');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText('Select First Taxpayer 2026'));
+    await userEvent.click(within(table).getByLabelText('Select Second Taxpayer 2026'));
+    const bar = screen.getByRole('region', { name: 'Change selected returns' });
+    expect(within(bar).getByText('Selected 2 of 2')).toBeTruthy();
+
+    await userEvent.selectOptions(within(bar).getByLabelText('Change'), 'move_stage');
+    await userEvent.selectOptions(within(bar).getByLabelText('Stage'), '3');
+    await userEvent.click(within(bar).getByRole('button', { name: 'Apply to 2' }));
+
+    await waitFor(() => expect(mocks.api.bulkUpdateReturns).toHaveBeenCalledWith('move_stage', '3', { ids: [71, 72] }));
+    expect(await screen.findByText('Move to Filing: 1 changed, 1 couldn’t change.')).toBeTruthy();
+    const failures = screen.getByRole('list', { name: 'Returns that couldn’t change' });
+    expect(within(failures).getByRole('link', { name: 'Second Taxpayer 2026' }).getAttribute('href')).toBe('/tax/returns/72');
+    expect(failures.textContent).toContain('Signed or Waived');
+    expect(screen.queryByRole('region', { name: 'Change selected returns' })).toBeNull();
+  });
+
+  it('selects every matching return after a confirmation and follows a queued change to the end', async () => {
+    const items = Array.from({ length: 50 }, (_, index) => summary({ id: 2000 + index, client_display_name: `Open Client ${index}` }));
+    mocks.api.listReturns.mockResolvedValue({ items, page: 1, perPage: 50, total: 1240 });
+    mocks.api.bulkUpdateReturns.mockResolvedValue({
+      token: 'a'.repeat(32), status: 'queued', bulk_action: 'set_priority', total: 1240, processed: 0, changed: 0, unchanged: 0, failed: 0, results: [],
+    });
+    mocks.api.getBulkRun.mockResolvedValue({
+      token: 'a'.repeat(32), status: 'done', bulk_action: 'set_priority', total: 1240, processed: 1240, changed: 1240, unchanged: 0, failed: 0, results: [],
+    });
+    renderList('/tax/returns?year=2026');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText('Select every return on this page'));
+    const bar = screen.getByRole('region', { name: 'Change selected returns' });
+    expect(within(bar).getByText('Selected 50 of 1240')).toBeTruthy();
+    await userEvent.click(within(bar).getByRole('button', { name: 'Select all 1240' }));
+    expect(within(bar).getByText('All 1240 selected')).toBeTruthy();
+
+    await userEvent.selectOptions(within(bar).getByLabelText('Change'), 'set_priority');
+    await userEvent.selectOptions(within(bar).getByLabelText('Priority'), 'urgent');
+    await userEvent.click(within(bar).getByRole('button', { name: 'Apply to 1240' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Change 1240 returns?' });
+    expect(mocks.api.bulkUpdateReturns).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Change 1240' }));
+
+    await waitFor(() => expect(mocks.api.bulkUpdateReturns).toHaveBeenCalledWith('set_priority', 'urgent', {
+      filters: expect.objectContaining({ tax_year: 2026, state: 'open' }), expected_total: 1240,
+    }));
+    expect(await screen.findByText('Set priority to Urgent: 1240 changed.', undefined, { timeout: 4000 })).toBeTruthy();
+    expect(mocks.api.getBulkRun).toHaveBeenCalledWith('a'.repeat(32));
   });
 
   it('disables all row inline dropdowns while a save is in flight and removes a row moved out of an active stage filter', async () => {

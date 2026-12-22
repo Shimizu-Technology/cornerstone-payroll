@@ -42,6 +42,17 @@ export interface TaxClientSummary {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  /** The client's newest return (list only), worked out on the server. */
+  latest_return?: TaxClientLatestReturn | null;
+}
+
+export interface TaxClientLatestReturn {
+  id: number;
+  tax_year: number;
+  return_type: string;
+  due_on: string | null;
+  late: boolean;
+  stage: { id: number; name: string; slug: string; color: string | null; is_terminal: boolean; portal_action_kind: string | null } | null;
 }
 
 export interface TaxClientContact {
@@ -414,18 +425,77 @@ export interface TaxReturnCreateInput extends TaxReturnInput {
   tax_workflow_stage_id?: number | null;
 }
 
+export type TaxReturnState = 'open' | 'finished' | 'all';
+
+/** Every filter runs on the server, so totals stay right at any size. */
 export interface TaxReturnFilters {
   q?: string;
   tax_year?: number;
   return_type?: string;
   jurisdiction?: string;
+  priority?: string;
   tax_workflow_stage_id?: number;
-  assigned_to_id?: number;
+  /** A person's ID, or 'none' for nobody yet. */
+  assigned_to_id?: number | 'none';
+  /** A person's ID, or 'none' for nobody yet. */
+  reviewed_by_id?: number | 'none';
   payment_status?: string;
   tax_client_id?: number;
+  state?: TaxReturnState;
+  due?: 'late' | 'week';
+  balance?: 'unpaid';
+  quick?: 'in_review' | 'ready_for_pickup';
+  review?: 'me';
   page?: number;
   per_page?: number;
 }
+
+export interface TaxReturnsSummaryCounts {
+  total: number;
+  open: number;
+  finished: number;
+  late: number;
+  due_soon: number;
+  in_review: number;
+  ready_for_pickup: number;
+  unpaid: number;
+  mine: number;
+  waiting_for_my_review: number;
+}
+
+export interface TaxReturnsSummary {
+  counts: TaxReturnsSummaryCounts;
+  by_stage: { stage_id: number | null; count: number }[];
+  today: string;
+  late_returns: TaxReturnSummary[];
+  waiting_for_my_review: TaxReturnSummary[];
+}
+
+export type TaxBulkAction = 'assign_preparer' | 'assign_reviewer' | 'move_stage' | 'set_due_date' | 'set_priority' | 'request_signature';
+
+export interface TaxBulkResult {
+  id: number;
+  outcome: 'changed' | 'unchanged' | 'failed';
+  code?: string;
+  message?: string;
+}
+
+export interface TaxBulkRun {
+  token?: string;
+  status: 'queued' | 'running' | 'done' | 'failed';
+  bulk_action: TaxBulkAction;
+  total: number;
+  processed: number;
+  changed: number;
+  unchanged: number;
+  failed: number;
+  results: TaxBulkResult[];
+  error?: string;
+}
+
+export type TaxBulkSelection =
+  | { ids: number[] }
+  | { filters: Omit<TaxReturnFilters, 'page' | 'per_page'>; expected_total: number };
 
 export interface TaxWorkflowStage {
   id: number;
@@ -607,6 +677,16 @@ export const taxPracticeApi = {
       `${base}/returns`, { ...filters, q: filters.q || undefined }, { signal });
     return { items: response.returns, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total };
   },
+  /** Tax Home's counts for the whole practice, with the first late returns and the first waiting for my review. */
+  getReturnsSummary: (signal?: AbortSignal) =>
+    api.get<TaxReturnsSummary>(`${base}/returns/summary`, undefined, { signal }),
+  /** One change to many returns. Up to 100 finish now; more come back queued with a token to check. */
+  bulkUpdateReturns: (action: TaxBulkAction, value: string | number | null, selection: TaxBulkSelection) =>
+    api.post<{ run: TaxBulkRun }>(`${base}/returns/bulk`, { bulk_action: action, value, ...selection })
+      .then((response) => response.run),
+  getBulkRun: (token: string, signal?: AbortSignal) =>
+    api.get<{ run: TaxBulkRun }>(`${base}/returns/bulk/${encodeURIComponent(token)}`, undefined, { signal })
+      .then((response) => response.run),
   getReturn: (id: number, signal?: AbortSignal) =>
     api.get<{ return: TaxReturnDetail }>(returnPath(id), undefined, { signal }).then((response) => response.return),
   createReturn: (input: TaxReturnCreateInput) =>
