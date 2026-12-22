@@ -240,6 +240,7 @@ function W4Link({ token }: { token: string }): ReactElement {
     setEntries({});
     setConfirmation(null);
     setTypedName('');
+    unsavedEntriesRef.current = null;
   }
 
   function handleSendOtp() {
@@ -281,9 +282,12 @@ function W4Link({ token }: { token: string }): ReactElement {
   }
 
   // The session lapsed (401): back to the email code, resuming on `at`.
-  function expireVerification(caught: unknown, at: Screen) {
-    const onStep = W4_STEPS.includes(at as W4Step);
-    unsavedEntriesRef.current = onStep ? entries : null;
+  // keepUnsaved: the refused request was this page's save, so its answers
+  // (only this page's) are put back after verifying. Not for review, sign,
+  // or the reload after a conflict, which had nothing unsaved to keep.
+  function expireVerification(caught: unknown, at: Screen, { keepUnsaved = true } = {}) {
+    const onStep = keepUnsaved && at !== 'review' && W4_STEPS.includes(at as W4Step);
+    unsavedEntriesRef.current = onStep ? stepValues(at as W4Step, entries) : null;
     let message = 'Your verification expired. Verify your email again to continue. Your saved answers are kept.';
     if (at === 'identity') {
       message = 'Your verification expired. Verify your email again to continue. What you entered on this page stays filled in, '
@@ -355,7 +359,7 @@ function W4Link({ token }: { token: string }): ReactElement {
       try {
         await loadDraft(sessionToken);
       } catch (reloadError) {
-        if (isVerificationExpired(reloadError)) expireVerification(reloadError, screen);
+        if (isVerificationExpired(reloadError)) expireVerification(reloadError, screen, { keepUnsaved: false });
         else showError(reloadError);
         return;
       }

@@ -188,6 +188,11 @@ module OnboardingForms
       ApplicationRecord.transaction do
         EmployeeLinks.lock_company!(company.id)
         employee = Employee.where(company_id: company.id).lock("FOR NO KEY UPDATE").find(@employee.id)
+        # deliver_link's lock order (company, employee, send): a run that
+        # already recorded a link on this send keeps it open.
+        send_row = OnboardingFormSend.where(company_id: company.id).lock.find((@batch_send || @reserved).id)
+        raise AlreadyTaken if send_row.employee_w4_invite_id || send_row.employee_account_link_id || send_row.status != "queued"
+
         W4Routes.close_others!(employee: employee, reason: "app_route", actor: @actor)
       end
     end
@@ -202,7 +207,10 @@ module OnboardingForms
     # nothing.
     def record_issue!(link, channel)
       send_row = OnboardingFormSend.where(company_id: @employee.company_id).lock.find((@batch_send || @reserved).id)
-      raise AlreadyTaken unless send_row.status == "queued" && send_row.employee_account_link_id.nil?
+      # Also not once another run recorded a W-4 link on it (deliver_link).
+      unless send_row.status == "queued" && send_row.employee_account_link_id.nil? && send_row.employee_w4_invite_id.nil?
+        raise AlreadyTaken
+      end
 
       send_row.update!(channel: channel, employee_account_link_id: link.id,
         invite_generation: (link.invite_generation if %w[invite resend].include?(channel)))

@@ -230,6 +230,29 @@ RSpec.describe OnboardingForms::W4Delivery do
       expect(delivered).to be_empty
     end
 
+    it "leaves a queued send alone once another run recorded a W-4 link on it, with no app email" do
+      batch, = in_company do
+        OnboardingForms::Batch.start!(company: company, actor: staff, employee_ids: [ employee.id ], request_key: SecureRandom.uuid)
+      end
+      send = batch.sends.sole
+      # A duplicate job's deliver_link committed the link, then the worker
+      # became an app user, so this run routes to the app.
+      invite, = in_company do
+        Employee.transaction do
+          EmployeeLinks.lock_company!(company.id)
+          W4LinkService.issue!(employee: Employee.lock("FOR NO KEY UPDATE").find(employee.id), actor: staff)
+        end
+      end
+      send.update_columns(channel: "w4_link", employee_w4_invite_id: invite.id)
+      EmployeeAccountLink.create!(company: company, employee: employee, user: worker, status: "active")
+
+      in_company { OnboardingForms::W4Invite.call(employee: Employee.find(employee.id), actor: staff, batch_send: send) }
+      expect(send.reload).to have_attributes(status: "queued", channel: "w4_link", employee_w4_invite_id: invite.id,
+        employee_account_link_id: nil)
+      expect(in_company { invite.reload }).to be_pending
+      expect(OnboardingForms::W4RequestEmail).not_to have_received(:deliver)
+    end
+
     it "takes the app route when the worker's app login activated after the link route was chosen" do
       EmployeeAccountLink.create!(company: company, employee: employee, user: worker, status: "active")
       # route_for ran before the activation committed and chose the link.
