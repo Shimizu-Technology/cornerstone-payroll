@@ -180,8 +180,8 @@ module Timekeeping
       choice ? [ choice.work_category_id, choice.work_category_name_snapshot ] : [ nil, nil ]
     end
 
-    # Segments over the shift's effective interval (its latest correction, if
-    # any). A switch a correction moved outside the interval drops out; one
+    # Segments over the shift's effective interval: its correction, if any,
+    # as `correction:` picks it (LATEST above). A switch a correction moved outside the interval drops out; one
     # at or before the corrected start sets the starting category. Hours are
     # each segment's time less the unpaid time inside it (unpaid_intervals,
     # so a correction's own meal intervals count too), scaled so the segments

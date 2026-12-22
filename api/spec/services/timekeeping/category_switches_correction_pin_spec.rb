@@ -61,7 +61,7 @@ module CategorySwitchesCorrectionPinFixture
     "one correction" => { corrections: [ :short ] },
     "two corrections, latest listed last" => { corrections: [ :short, :moved_meal ] },
     "two corrections, latest listed first" => { corrections: [ :moved_meal, :short ] },
-    "a revision tie broken by id" => { corrections: [ :moved_meal, :same_revision_lower_id, :short ] },
+    "a revision tie broken by id" => { corrections: [ :same_revision_lower_id, :moved_meal, :short ] },
     "a correction starting after a switch" => { corrections: [ :short, :late_start_after_switch, :moved_meal ] },
     "an open shift" => { corrections: [], active: true }
   }.freeze
@@ -197,6 +197,40 @@ RSpec.describe Timekeeping::CategorySwitches, "correction pinning" do
         %i[day_shares segments unpaid_intervals unplaced_unpaid_seconds].each do |entry_point|
           expect { call(entry_point, shift, correction: value) }.to raise_error(ArgumentError)
         end
+      end
+    end
+  end
+
+  describe "a pinned id on persisted shifts" do
+    include NativeTimePayFixture
+
+    it "refuses another shift's correction when the shift's corrections aren't loaded" do
+      organization = create(:organization)
+      company = native_pay_company!(organization: organization)
+      admin = create(:user, role: :org_admin, organization: organization, company: company, name: "Rosa Admin")
+      setup = native_pay_setup!(company, admin)
+      employee = native_pay_employee!(company, admin, setup[:group], first_name: "Kai")
+      mine = native_pay_shift!(company: company, employee: employee, activation: setup[:activation], work_date: Date.new(2026, 12, 7))
+      other = native_pay_shift!(company: company, employee: employee, activation: setup[:activation], work_date: Date.new(2026, 12, 8))
+
+      TenantScope.with_company(company.id) do
+        others_correction = TimekeepingShiftCorrection.create!(
+          company: company, clock_subject: other.clock_subject, employee: employee, shift: other,
+          module_switch: setup[:activation], review_group: setup[:group], actor_user: admin, revision_number: 1,
+          corrected_clocked_in_at: other.clocked_in_at, corrected_clocked_out_at: other.clocked_out_at - 1.hour,
+          corrected_clock_in_work_date: other.clock_in_work_date, corrected_clock_out_work_date: other.clock_out_work_date,
+          corrected_workweek_started_on: other.workweek_started_on, timezone: "Pacific/Guam",
+          corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 7 * 3600,
+          reason: "Left an hour early", action_key: "pin-spec-other", request_fingerprint: "d" * 64, recorded_at: Time.current
+        )
+
+        shift = TimekeepingShift.find(mine.id)
+        expect(shift.association(:corrections)).not_to be_loaded
+        expect { described_class.segments(shift, now: Time.current, correction: others_correction.id) }
+          .to raise_error(described_class::PinnedCorrectionMissing, "Shift #{shift.id} has no correction #{others_correction.id}")
+        expect { described_class.unplaced_unpaid_seconds(TimekeepingShift.find(mine.id), correction: others_correction.id) }
+          .to raise_error(described_class::PinnedCorrectionMissing)
+        expect(described_class.unplaced_unpaid_seconds(TimekeepingShift.find(other.id), correction: others_correction.id)).to eq(0)
       end
     end
   end
