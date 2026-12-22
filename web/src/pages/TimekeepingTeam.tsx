@@ -165,18 +165,18 @@ interface BreakTarget {
 function breakTypeLabel(breakType: StaffAssistedBreakType | string | null | undefined): string {
   switch (breakType) {
     case 'unpaid_meal':
-      return 'Lunch break';
+      return 'Lunch';
     case 'on_duty_meal':
       return 'On-duty meal';
     case 'paid_rest':
-      return 'Rest break';
+      return 'Short break';
     default:
       return 'Break';
   }
 }
 
 const BUILT_IN_OPTION_NAMES: Record<StaffAssistedBreakType, string> = {
-  paid_rest: 'Rest break',
+  paid_rest: 'Short break',
   unpaid_meal: 'Lunch',
   on_duty_meal: 'On-duty meal',
 };
@@ -736,7 +736,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       const label = breakTypeLabel(result.break.break_type).toLowerCase();
       setFeedback(breakTarget.kind === 'start'
         ? `Started ${label} for ${breakTarget.name} at ${formatGuamTime(result.break.started_at)}.`
-        : `Ended ${label} for ${breakTarget.name} at ${formatGuamTime(result.break.ended_at ?? explicitAt ?? result.break.started_at)} (${result.break.paid ? 'paid' : 'unpaid meal'}).`);
+        : `Ended ${label} for ${breakTarget.name} at ${formatGuamTime(result.break.ended_at ?? explicitAt ?? result.break.started_at)} (${result.break.paid ? 'paid' : 'unpaid'}).`);
       returnFocusRef.current = statusRef.current;
       setBreakTarget(null);
       notifyTimekeepingLiveChange(breakTarget.kind === 'start' ? 'break_start' : 'break_end', liveSourceIdRef.current);
@@ -1270,7 +1270,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     >
                       {offeredBreakTypes.map((type) => (
                         <option key={type} value={type}>
-                          {type === 'paid_rest' ? 'Paid rest' : type === 'unpaid_meal' ? 'Unpaid meal' : 'On-duty meal'}
+                          {type === 'paid_rest' ? 'Short break' : type === 'unpaid_meal' ? 'Lunch' : 'On-duty meal'}
                         </option>
                       ))}
                     </select>
@@ -1340,7 +1340,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted meals stay paid.
+                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
                       </p>
                     </div>
                   )}
