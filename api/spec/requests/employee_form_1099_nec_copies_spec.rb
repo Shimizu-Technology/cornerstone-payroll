@@ -235,6 +235,26 @@ RSpec.describe "Contractor 1099-NEC copies in the employee app", type: :request 
       expect { DispatchEmployeeTaxFormNoticesJob.perform_now(company.id) }.not_to(change { PortalNotifications::Transport.captured.size })
     end
 
+    it "commits nothing when the app's tax forms are turned off while the copies are drawn" do
+      final!
+      allow_any_instance_of(Form1099NecOfficialCopies).to receive(:generate).and_wrap_original do |original, *args|
+        bytes = original.call(*args)
+        enable_tax_forms!(company, tax_forms: false)
+        bytes
+      end
+
+      # As in a request: features and queries read once are cached.
+      result = ActiveRecord::Base.cache do
+        CompanyFeatures.with_cache { EmployeeDocuments::PostForm1099NecCopies.new(company: company, year: 2026, user: staff).call }
+      end
+
+      expect(result.status).to eq(:changed)
+      expect(EmployeeDocument.count).to eq(0)
+      expect(EmployeeDocumentNotice.count).to eq(0)
+      expect(stored).to be_empty
+      expect(AuditLog.where(action: "employee_tax_forms#posted")).to be_empty
+    end
+
     it "keeps a worker's W-2GU and 1099-NEC for the same year apart" do
       w2 = frozen_copy!(contractor, tax_form: "w2gu")
       final!

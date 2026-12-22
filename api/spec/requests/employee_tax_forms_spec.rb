@@ -164,6 +164,24 @@ RSpec.describe "Employee tax forms", type: :request do
       expect(stored).to be_empty
     end
 
+    it "commits nothing when the app's tax forms are turned off while the copies are drawn" do
+      final!
+      allow_any_instance_of(W2GuOfficialCopies).to receive(:generate).and_wrap_original do |original, *args|
+        bytes = original.call(*args)
+        enable_tax_forms!(company, tax_forms: false)
+        bytes
+      end
+
+      # As in a request: features and queries read once are cached.
+      result = ActiveRecord::Base.cache do
+        CompanyFeatures.with_cache { EmployeeDocuments::PostW2GuCopies.new(company: company, year: 2026, user: staff).call }
+      end
+
+      expect(result.status).to eq(:changed)
+      expect(EmployeeDocument.count).to eq(0)
+      expect(stored).to be_empty
+    end
+
     it "freezes one final Copy B and C per employee with a fingerprint, and a rerun posts nothing new" do
       final!
       post_copies!

@@ -44,9 +44,11 @@ const path = '/admin/employee_tax_forms';
 
 export function employeeTaxFormsApi(companyId: number, year: number, form: EmployeeTaxFormKind = 'w2gu') {
   const options = { companyId };
+  // The API defaults to W-2GU, so W-2 requests stay exactly as they were.
+  const params = form === 'w2gu' ? { year } : { year, form };
   return {
-    list: (signal: AbortSignal) => apiClient.get<EmployeeTaxForms>(path, { year, form }, { ...options, signal }),
-    postCopies: () => apiClient.post(`${path}/post_copies`, { year, form }, options),
+    list: (signal: AbortSignal) => apiClient.get<EmployeeTaxForms>(path, params, { ...options, signal }),
+    postCopies: () => apiClient.post(`${path}/post_copies`, params, options),
     markPaperMailed: (id: number) =>
       apiClient.post<{ document: EmployeeTaxFormCopy }>(`${path}/${id}/mark_paper_mailed`, {}, options),
     withdraw: (id: number, reason: string) =>

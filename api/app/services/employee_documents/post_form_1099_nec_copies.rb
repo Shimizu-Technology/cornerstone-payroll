@@ -81,7 +81,8 @@ module EmployeeDocuments
     end
 
     def copies(report, employee_id = nil)
-      Form1099NecOfficialCopies.new(company: @company, report: report, kind: "recipient", draft: false, employee_id: employee_id)
+      Form1099NecOfficialCopies.new(company: @company, report: report, kind: "recipient", draft: false,
+        practice: @company.practice_copy?, employee_id: employee_id)
     end
 
     def documented_employee_ids
@@ -118,10 +119,14 @@ module EmployeeDocuments
 
     def post!(state, staged)
       @company.with_lock do
-        recheck = ActiveRecord::Base.uncached { Form1099NecFilingState.call(company: @company, year: @year) }
+        # The switch, the year or the inputs could have changed while the
+        # PDFs were drawn. Read all of them fresh: the request's query cache
+        # and the per-request feature cache would replay the earlier reads.
+        recheck, blocked = ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache { [ Form1099NecFilingState.call(company: @company, year: @year), blocker ] }
+        end
+        next :changed if blocked
         next :changed if recheck.signature != state.signature
-        # The switch or the year could have changed while the PDFs were drawn.
-        next :changed if blocker
 
         done = documented_employee_ids
         employees = Employee.where(company_id: @company.id, id: staged.keys).order(:id).index_by(&:id)

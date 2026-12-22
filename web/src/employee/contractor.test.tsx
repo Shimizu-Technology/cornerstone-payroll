@@ -130,6 +130,9 @@ describe('a contractor in the employee app', () => {
     expect(screen.getByText('Your 2026 Form 1099-NEC. It shows what you were paid as a contractor.')).toBeTruthy();
     expect(screen.getByRole('heading', { name: '2025 1099-NEC' })).toBeTruthy();
     expect(screen.getByText('A corrected form is being prepared')).toBeTruthy();
+    // A withdrawn 1099-NEC isn't reposted in the app; the corrected one comes on paper.
+    expect(screen.getByText('Your corrected 1099-NEC will be sent to you on paper. It replaces the earlier one.')).toBeTruthy();
+    expect(screen.queryByText(/post it here/)).toBeNull();
     expect(screen.queryByText("Your 1099-NEC will appear here after it's issued")).toBeNull();
     expect(screen.queryByText(/W-2GU/)).toBeNull();
   });
@@ -145,6 +148,8 @@ describe('a contractor in the employee app', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
     expect(await screen.findByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
+    expect(screen.getByText(/You'll also get a paper copy\./)).toBeTruthy();
+    expect(screen.queryByText(/No taxes are withheld/)).toBeNull();
     expect(calledPaths(fetchMock)).not.toContain('/employee/tax_forms');
   });
 

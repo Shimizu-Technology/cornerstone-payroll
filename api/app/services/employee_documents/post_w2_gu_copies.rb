@@ -122,10 +122,14 @@ module EmployeeDocuments
       @company.with_lock do
         # Payroll lock order: company, then the year's annual rules.
         AnnualTaxConfig.where(tax_year: @year).order(:id).lock("FOR SHARE").load
-        recheck = ActiveRecord::Base.uncached { W2GuOfficialCopies.snapshot(@company, @year) }
+        # The switch, the year or the inputs could have changed while the
+        # PDFs were drawn. Read all of them fresh: the request's query cache
+        # and the per-request feature cache would replay the earlier reads.
+        recheck, blocked = ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache { [ W2GuOfficialCopies.snapshot(@company, @year), blocker ] }
+        end
+        next :changed if blocked
         next :changed if W2GuOfficialCopies.snapshot_signature(recheck) != W2GuOfficialCopies.snapshot_signature(snapshot)
-        # Feature or year could have changed while the PDFs were drawn.
-        next :changed if blocker
 
         done = documented_employee_ids
         employees = Employee.where(company_id: @company.id, id: staged.keys).order(:id).index_by(&:id)

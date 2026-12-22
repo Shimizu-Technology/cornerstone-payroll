@@ -59,7 +59,7 @@ const FORM_COPY = {
   },
 } as const;
 
-export function EmployeeW2Copies({ companyId, companyName, year, canWrite, checklistLoading, form = 'w2gu' }: {
+export function EmployeeW2Copies({ companyId, companyName, year, canWrite, checklistLoading, form = 'w2gu', hideWhenEmpty = false }: {
   companyId: number;
   companyName: string;
   year: number;
@@ -67,6 +67,8 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
   checklistLoading: boolean;
   /** W-2GU employee copies (the default), or contractors' 1099-NEC Copy B. */
   form?: EmployeeTaxFormKind;
+  /** Shows nothing once the list loads empty: copies posted earlier stay manageable. */
+  hideWhenEmpty?: boolean;
 }) {
   const text = FORM_COPY[form];
   const [list, setList] = useState<EmployeeTaxForms | null>(null);
@@ -167,6 +169,8 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
       setMessage('Copy withdrawn.');
     }, 'Could not withdraw the copy. Try again.');
   }
+
+  if (hideWhenEmpty && (!list || list.documents.length === 0)) return null;
 
   return (
     <Card>

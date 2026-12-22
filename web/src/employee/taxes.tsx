@@ -51,11 +51,15 @@ const FORM_TEXT = {
     name: 'W-2GU',
     file: 'w-2gu',
     about: (year: number) => `Your ${year} Wage and Tax Statement. It shows your wages and the taxes withheld from your pay.`,
+    corrected: "We'll post it here when it's ready. The corrected form replaces the earlier one.",
   },
+  // A withdrawn 1099-NEC isn't reposted in the app: the corrected form
+  // goes out on paper.
   form_1099_nec: {
     name: '1099-NEC',
     file: '1099-nec',
     about: (year: number) => `Your ${year} Form 1099-NEC. It shows what you were paid as a contractor.`,
+    corrected: "Your corrected 1099-NEC will be sent to you on paper. It replaces the earlier one.",
   },
 } as const;
 
@@ -65,7 +69,7 @@ function TaxFormCard({ form }: { form: TaxForm }): ReactElement {
   const linkId = session.link.id;
   const text = FORM_TEXT[form.kind];
   const fetchPdf = useCallback(() => api.taxFormPdf(linkId, form.id), [api, linkId, form.id]);
-  const { state, start } = useDownload(fetchPdf, `${text.file}-${form.taxYear}.pdf`);
+  const { state, start } = useDownload(fetchPdf, `${text.file}-${form.taxYear}${form.corrected ? '-corrected' : ''}.pdf`);
   const withdrawn = form.status === 'withdrawn';
   const buttonLabel = pdfDownloadLabel(`Download ${text.name} (PDF)`, hidden);
   return (
@@ -74,7 +78,7 @@ function TaxFormCard({ form }: { form: TaxForm }): ReactElement {
         {withdrawn ? (
           <div className="emp-notice-inline emp-notice-warn" role="note">
             <p className="emp-inline-icon font-bold"><TriangleAlert aria-hidden="true" className="size-5 shrink-0" />A corrected form is being prepared</p>
-            <p className="text-neutral-700">We'll post it here when it's ready. The corrected form replaces the earlier one.</p>
+            <p className="text-neutral-700">{text.corrected}</p>
           </div>
         ) : (
           <>
@@ -117,8 +121,9 @@ function ContractorPlaceholder(): ReactElement {
     <Card title="1099-NEC">
       <div className="space-y-4" data-testid="contractor-tax-forms">
         <Placeholder icon={FileText} title="Your 1099-NEC will appear here after it's issued">
-          <p>It shows what you were paid as a contractor for the year. No taxes are withheld from contractor payments.</p>
+          <p>It shows what you were paid as a contractor for the year, and any tax withheld.</p>
         </Placeholder>
+        <ContractorPaperLine />
       </div>
     </Card>
   );
@@ -133,7 +138,8 @@ function TaxFormsList({ contractor }: { contractor: boolean }): ReactElement {
   const { state, reload } = useEmployeeData<TaxForm[]>('tax-forms', (api, linkId, signal) => api.taxForms(linkId, signal));
   if (state.status === 'loading') return <Card><SkeletonRows rows={2} label="Loading your tax forms" /></Card>;
   if (state.status === 'error') return <Card><LoadProblem kind={state.kind} onRetry={reload} what="your tax forms" /></Card>;
-  const forms = [...state.data].sort((a, b) => b.taxYear - a.taxYear);
+  // Newest year first; within a year, the W-2GU before the 1099-NEC, as the server lists them.
+  const forms = [...state.data].sort((a, b) => b.taxYear - a.taxYear || b.kind.localeCompare(a.kind));
   const ownKind = contractor ? 'form_1099_nec' : 'w2gu';
   const placeholder = forms.some((form) => form.kind === ownKind) ? null : contractor ? <ContractorPlaceholder /> : <W2Placeholder />;
   return <>{placeholder}{forms.map((form) => <TaxFormCard key={form.id} form={form} />)}</>;

@@ -2,7 +2,7 @@
 // The year-end card for copies in the employee app: the W-2GU employee
 // copies and, for a client whose 1099s Cornerstone files, the contractors'
 // 1099-NEC Copy B. Fictional people only.
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeW2Copies } from './EmployeeW2Copies';
@@ -43,6 +43,19 @@ describe('EmployeeW2Copies', () => {
     render(<EmployeeW2Copies companyId={7} companyName="Example Studio" year={2026} canWrite checklistLoading={false} />);
     expect(await screen.findByLabelText('Paper W-2 delivery')).toBeTruthy();
     expect(screen.getByText('Employee app W-2 copies')).toBeTruthy();
-    expect(mocks.get).toHaveBeenCalledWith('/admin/employee_tax_forms', { year: 2026, form: 'w2gu' }, expect.objectContaining({ companyId: 7 }));
+    expect(mocks.get).toHaveBeenCalledWith('/admin/employee_tax_forms', { year: 2026 }, expect.objectContaining({ companyId: 7 }));
+  });
+
+  it('stays hidden when asked to while no copy has posted, and shows copies posted earlier', async () => {
+    mocks.get.mockResolvedValue({ can_post: false, blocker: 'not_filed', blocker_message: 'Not filed.', w2_delivery: null, documents: [] });
+    render(<EmployeeW2Copies form="form_1099_nec" hideWhenEmpty companyId={7} companyName="Example Studio" year={2026} canWrite checklistLoading={false} />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalled());
+    expect(screen.queryByText('Contractor app 1099-NEC copies')).toBeNull();
+    cleanup();
+
+    mocks.get.mockResolvedValue({ can_post: false, blocker: 'not_filed', blocker_message: 'Not filed.', w2_delivery: null, documents: [necCopy] });
+    render(<EmployeeW2Copies form="form_1099_nec" hideWhenEmpty companyId={7} companyName="Example Studio" year={2026} canWrite checklistLoading={false} />);
+    expect(await screen.findByText('Casey Synthetic')).toBeTruthy();
+    expect(screen.getByText('Contractor app 1099-NEC copies')).toBeTruthy();
   });
 });

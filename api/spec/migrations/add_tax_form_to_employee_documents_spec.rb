@@ -1,0 +1,141 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require Rails.root.join("db/migrate/20261222170000_add_tax_form_to_employee_documents")
+
+# The tax_form column that separates a worker's W-2GU from a contractor's
+# 1099-NEC Copy B. Runs inside the example's transaction, with the
+# concurrent index steps run plainly (KioskPlainIndexMigration), so the
+# schema is untouched afterwards. Fictional people only.
+RSpec.describe AddTaxFormToEmployeeDocuments do
+  let(:company) { create(:company) }
+  let(:employee) { create(:employee, company: company) }
+  let(:connection) { ApplicationRecord.connection }
+
+  after do
+    DdlStatementCache.reset!
+    [ EmployeeDocument, EmployeeDocumentNotice ].each(&:reset_column_information)
+  end
+
+  def migration = KioskPlainIndexMigration.wrap(described_class.new)
+
+  def migrate(direction)
+    ActiveRecord::Migration.suppress_messages { migration.migrate(direction) }
+    [ EmployeeDocument, EmployeeDocumentNotice ].each(&:reset_column_information)
+  end
+
+  TABLES = %w[employee_documents employee_document_notices].freeze
+  OWNER = "tax_form_nobypass_owner"
+
+  def force_rls!
+    TABLES.each do |table|
+      connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
+      connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")
+    end
+  end
+
+  # The managed-Postgres shape: the tables belong to a role that row
+  # security applies to, so an unscoped backfill would see no rows.
+  def as_nobypass_owner
+    connection.execute(<<~SQL)
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '#{OWNER}') THEN CREATE ROLE #{OWNER} NOLOGIN NOBYPASSRLS; END IF;
+      END $$;
+    SQL
+    connection.execute("GRANT USAGE, CREATE ON SCHEMA public TO #{OWNER}")
+    TABLES.each { |table| connection.execute("ALTER TABLE #{table} OWNER TO #{OWNER}") }
+    connection.execute("SET LOCAL ROLE #{OWNER}")
+    yield
+  ensure
+    connection.execute("RESET ROLE")
+  end
+
+  # A row written before the column existed, in the company's own scope.
+  def legacy_row!(tax_year:, payroll_item: nil)
+    TenantScope.with_company(company.id) do
+      connection.select_value(<<~SQL.squish)
+        INSERT INTO employee_documents (company_id, employee_id, payroll_item_id, tax_year, revision, status, storage_key, sha256,
+          posted_at, corrected, created_at, updated_at)
+        VALUES (#{company.id}, #{tax_year ? employee.id : 'NULL'}, #{payroll_item&.id || 'NULL'}, #{tax_year || 'NULL'}, 1, 'posted',
+          'employee_documents/test/#{SecureRandom.hex(4)}.pdf', '#{'a' * 64}', now(), false, now(), now())
+        RETURNING id
+      SQL
+    end
+  end
+
+  def form_of(id)
+    TenantScope.with_company(company.id) { connection.select_value("SELECT tax_form FROM employee_documents WHERE id = #{id}") }
+  end
+
+  def check(table, name)
+    connection.select_one(<<~SQL.squish)
+      SELECT pg_get_constraintdef(oid) AS definition, convalidated FROM pg_constraint
+      WHERE conrelid = '#{table}'::regclass AND conname = '#{name}'
+    SQL
+  end
+
+  def index?(name) = connection.index_name_exists?(:employee_documents, name)
+
+  def document!(tax_form:)
+    TenantScope.with_company(company.id) do
+      EmployeeDocument.create!(company: company, employee: employee, tax_year: 2026, tax_form: tax_form, revision: 1,
+        storage_key: "employee_documents/test/#{tax_form}.pdf", sha256: "b" * 64, posted_at: Time.current)
+    end
+  end
+
+  it "marks existing tax forms W-2GU under forced row security, validates both checks and swaps the index" do
+    stub = TenantScope.with_company(company.id) do
+      period = create(:pay_period, :committed, company: company)
+      create(:payroll_item, company: company, employee: employee, pay_period: period)
+    end
+    migrate(:down)
+    w2 = legacy_row!(tax_year: 2026)
+    pay_stub = legacy_row!(tax_year: nil, payroll_item: stub)
+    force_rls!
+
+    as_nobypass_owner { migrate(:up) }
+
+    expect(form_of(w2)).to eq("w2gu")
+    expect(form_of(pay_stub)).to be_nil
+    expect(check(:employee_documents, "employee_documents_tax_form")).to include("convalidated" => true)
+    expect(check(:employee_document_notices, "employee_document_notices_kind"))
+      .to include("convalidated" => true, "definition" => a_string_including("form_1099_nec_available"))
+    expect(index?("idx_employee_documents_tax_form_revision")).to be(true)
+    expect(index?("idx_on_employee_id_tax_year_revision_dbe51f3d5c")).to be(false)
+
+    # A second run finds every step done and changes nothing.
+    expect { migrate(:up) }.not_to raise_error
+    expect(form_of(w2)).to eq("w2gu")
+
+    # A W-2GU and a 1099-NEC for the same worker and year can both be revision 1.
+    document!(tax_form: "form_1099_nec")
+    expect(TenantScope.with_company(company.id) { EmployeeDocument.tax_forms.where(employee_id: employee.id).count }).to eq(2)
+  end
+
+  it "rolls back to the old index and notice kinds when no 1099-NEC exists, and runs again" do
+    document!(tax_form: "w2gu")
+    migrate(:down)
+
+    expect(connection.column_exists?(:employee_documents, :tax_form)).to be(false)
+    expect(index?("idx_on_employee_id_tax_year_revision_dbe51f3d5c")).to be(true)
+    expect(index?("idx_employee_documents_tax_form_revision")).to be(false)
+    expect(check(:employee_document_notices, "employee_document_notices_kind")["definition"]).not_to include("form_1099_nec_available")
+
+    migrate(:up)
+    expect(connection.column_exists?(:employee_documents, :tax_form)).to be(true)
+  end
+
+  it "refuses to roll back while a 1099-NEC copy or a 1099-NEC notice exists" do
+    nec = document!(tax_form: "form_1099_nec")
+    expect { migrate(:down) }.to raise_error(ActiveRecord::IrreversibleMigration, /1099-NEC copies or 1099-NEC notices/)
+    expect(connection.column_exists?(:employee_documents, :tax_form)).to be(true)
+
+    w2 = document!(tax_form: "w2gu")
+    TenantScope.with_company(company.id) do
+      EmployeeDocumentNotice.create!(company: company, employee: employee, employee_document: w2, kind: "form_1099_nec_available")
+      nec.notices.delete_all
+      EmployeeDocument.where(id: nec.id).delete_all
+    end
+    expect { migrate(:down) }.to raise_error(ActiveRecord::IrreversibleMigration, /1099-NEC copies or 1099-NEC notices/)
+  end
+end

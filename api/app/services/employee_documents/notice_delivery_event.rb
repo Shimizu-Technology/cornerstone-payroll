@@ -181,7 +181,7 @@ module EmployeeDocuments
         action: "#{source}#notice_#{notice.delivery_status}", record_type: "EmployeeDocumentNotice",
         record_id: notice.id, subject_name: notice.employee&.display_name, event_category: "employee_portal",
         metadata: { employee_document_id: notice.employee_document_id, employee_id: notice.employee_id,
-                    bounce_type: notice.bounce_type }.compact
+                    notice_kind: notice.kind, bounce_type: notice.bounce_type }.compact
       )
     end
 
