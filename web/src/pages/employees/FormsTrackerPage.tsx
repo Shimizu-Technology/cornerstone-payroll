@@ -29,6 +29,8 @@ import {
   type FormsTracker,
   type FormsTrackerRow,
 } from '@/services/onboarding-forms-api';
+import { SendFormsDialog } from './SendFormsDialog';
+import { W4_ROUTE_RECHECK, w4RouteLabel, w4RouteSentence } from './w4-route';
 import { W9BulkReviewDialog } from './W9BulkReviewDialog';
 
 // The forms tracker (onboarding spec v6 §3, §4). Staff and client managers
@@ -155,7 +157,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [dialog, setDialog] = useState<null | { kind: 'send'; row: FormsTrackerRow } | { kind: 'search'; row: FormsTrackerRow } | { kind: 'preview' }
-    | { kind: 'w9preview' }>(null);
+    | { kind: 'w9preview' } | { kind: 'mixed' }>(null);
   const seeded = useRef(false);
   // Only the newest load may update the page: a poll that started before a
   // setting change (or another load) can finish after it.
@@ -210,6 +212,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   // The suggested W-9 selection: contractors still missing one who can get an invite now.
   const suggestedW9 = useMemo(() => w9Rows.filter((row) => isSelectableW9(row) && row.default_selected).slice(0, maxBatch),
     [w9Rows, maxBatch]);
+  const w4Sendable = Boolean(tracker && (tracker.app_enabled || tracker.w4_link_enabled));
+  // Both kinds picked: one review sends the W-4s, then the W-9s.
+  const mixed = selectedW4.length > 0 && selectedW9.length > 0 && w4Sendable && !tracker?.w9_unavailable;
 
   function toggle(row: FormsTrackerRow) {
     setSelected((current) => {
@@ -302,6 +307,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
             {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch}
               canCancel={tracker.batch.form_kind === 'w9' ? canSendW9 : canSend} api={api}
               onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+            {/* The other form's last batch: a mixed send's W-4 results stay here after its W-9 batch starts. */}
+            {!viewOnly && tracker.other_batch && <BatchCard batch={tracker.other_batch} canCancel={false} api={api}
+              onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
 
             {!viewOnly && tracker.counts.never_received > 0 && (
               <Card>
@@ -389,12 +397,20 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                     </span>
                   )}
                 </p>
+                {running && <p className="w-full text-sm text-neutral-600 sm:order-last">You can send more once these invites finish.</p>}
                 <div className="flex flex-wrap gap-2">
                   {selected.size > 0 && <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear</Button>}
-                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !(tracker.app_enabled || tracker.w4_link_enabled)}
+                  {mixed ? (
+                    <Button size="sm" disabled={selectedW4.length > maxBatch || selectedW9.length > maxBatch || running}
+                      onClick={() => setDialog({ kind: 'mixed' })}>
+                      <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send {selectedW4.length + selectedW9.length} invites
+                    </Button>
+                  ) : (
+                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !w4Sendable}
                     onClick={() => setDialog({ kind: 'preview' })}>
                     <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-4 invites
                   </Button>
+                  )}
                   {canSendW9 && w9Rows.length > 0 && selectedW9.length === 0 && suggestedW9.length > 0 && (
                     <Button variant="outline" size="sm" onClick={() => setSelected((current) => {
                       const next = new Set(current);
@@ -402,7 +418,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                       return next;
                     })}>{tracker.setting.redo_all ? 'Select W-9s to send' : 'Select missing W-9s'} ({suggestedW9.length})</Button>
                   )}
-                  {canSendW9 && w9Rows.length > 0 && (
+                  {canSendW9 && w9Rows.length > 0 && !mixed && (
                     <Button size="sm" disabled={selectedW9.length === 0 || selectedW9.length > maxBatch || running || Boolean(tracker.w9_unavailable)}
                       onClick={() => setDialog({ kind: 'w9preview' })}>
                       <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-9 invites
@@ -426,6 +442,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
           <W9BulkReviewDialog ids={selectedW9.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
             onClose={() => setDialog(null)}
             onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); void load(); }} />
+        )}
+        {dialog?.kind === 'mixed' && tracker && (
+          <SendFormsDialog w4Ids={selectedW4.map((row) => row.employee_id)} w9Ids={selectedW9.map((row) => row.employee_id)}
+            api={api} companyId={companyId} audience={audience} formYear={tracker.w4_form_year}
+            onClose={() => { setDialog(null); void load(); }} onRefresh={() => { void load(); }}
+            onFinished={(next) => { setDialog(null); setSelected(new Set()); setNotice(next); void load(); }} />
         )}
         {dialog?.kind === 'preview' && tracker && (
           <PreviewDialog ids={selectedW4.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
@@ -661,8 +683,10 @@ function SendOneDialog({ row, api, onClose, onDone }: {
         <DialogHeader>
           <DialogTitle>Send W-4 invite to {row.name}?</DialogTitle>
           <DialogDescription>
-            It goes to the email on file, {row.masked_email}. It opens their W-4 in the employee app, or on a one-time link they
-            confirm with a code sent to that email.
+            It goes to the email on file, {row.masked_email}.{' '}
+            {row.w4_route === 'link'
+              ? 'It is a one-time link to their W-4. They confirm a code sent to that email and sign, no login needed.'
+              : row.w4_route === 'app' ? 'It opens their W-4 in the employee app.' : 'It asks them to complete their W-4.'}
             {row.open_request_on ? ' Their earlier link stops working.' : ''}
           </DialogDescription>
         </DialogHeader>
@@ -749,6 +773,8 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
     return () => { current = false; };
   }, [api, ids]);
 
+  const routeSentence = preview ? w4RouteSentence(preview.recipients.map((row) => row.route)) : null;
+
   async function send() {
     if (!preview) return;
     setSending(true);
@@ -775,9 +801,9 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
         <DialogHeader>
           <DialogTitle>Review W-4 invites</DialogTitle>
           <DialogDescription>
-            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4 in the employee app, or on a
-            one-time link the worker confirms with a code sent to that email.
-            You'll confirm it's you before they go out.
+            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4.
+            {routeSentence ? ` ${routeSentence} ${W4_ROUTE_RECHECK}` : ''}
+            {' '}You'll confirm it's you before they go out.
           </DialogDescription>
         </DialogHeader>
         {!preview && !error && <p className="text-sm text-neutral-600" role="status">Checking who can get an invite…</p>}
@@ -790,7 +816,9 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
                   {preview.recipients.map((row) => (
                     <li key={row.employee_id} className="flex flex-wrap justify-between gap-2 py-1.5">
                       <span className="font-medium">{row.name}</span>
-                      <span className="text-neutral-600">{row.masked_email} · {WORDING[row.wording ?? 'optional_update']}</span>
+                      <span className="text-neutral-600">
+                        {row.masked_email} · {WORDING[row.wording ?? 'optional_update']}{w4RouteLabel(row.route) ? ` · ${w4RouteLabel(row.route)}` : ''}
+                      </span>
                     </li>
                   ))}
                 </ul>

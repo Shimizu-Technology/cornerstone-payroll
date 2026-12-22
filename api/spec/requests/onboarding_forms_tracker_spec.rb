@@ -321,6 +321,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       get base(viewer), headers: headers(viewer)
       expect(response).to have_http_status(:ok)
       expect(data["batch"]).to be_nil
+      expect(data["other_batch"]).to be_nil
       expect(data["counts"]).to include("no_email" => 0, "never_received" => 0, "open_request" => 0)
       expect(response.body).not_to include("Excluded Synthetic")
 
@@ -329,6 +330,46 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       get "#{base(viewer)}/blank_forms", headers: headers(viewer), params: { form: "w4", employee_ids: employee.id.to_s }
       expect(response).to have_http_status(:forbidden)
       expect(batch.reload).to be_running
+    end
+
+    it "keeps the W-4 batch's card when a W-9 batch starts after it, so its left-out rows stay visible" do
+      finished = ->(kind, started_at, exclusions) do
+        OnboardingFormBatch.create!(company: company, form_kind: kind, request_key: SecureRandom.uuid, status: "finished",
+          started_by: manager, started_by_staff: false, selected_count: 1, excluded_count: exclusions.size, started_at: started_at,
+          finished_at: started_at + 1.minute, exclusions: exclusions)
+      end
+      finished.call("w4", 3.days.ago, [])
+      w4 = finished.call("w4", 2.hours.ago, [ { employee_id: 998, name: "Left Out Synthetic", reason: "Add email first" } ])
+      w9 = finished.call("w9", 1.hour.ago, [])
+
+      get base(manager), headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(data["batch"]).to include("id" => w9.id, "form_kind" => "w9")
+      expect(data["other_batch"]).to include("id" => w4.id, "form_kind" => "w4")
+      expect(data["other_batch"]["excluded"]).to contain_exactly(include("name" => "Left Out Synthetic", "reason" => "Add email first"))
+
+      # Older than a day: no card, as for the latest batch.
+      w4.update!(started_at: 2.days.ago)
+      get base(manager), headers: headers(manager)
+      expect(data["other_batch"]).to be_nil
+    end
+
+    it "never shows another company's batch as the second card" do
+      other_company = create(:company, name: "Harbor Synthetic Co")
+      batch_for = ->(owner, kind, started_at) do
+        OnboardingFormBatch.create!(company: owner, form_kind: kind, request_key: SecureRandom.uuid, status: "finished",
+          started_by: manager, started_by_staff: false, selected_count: 1, excluded_count: 0, started_at: started_at,
+          finished_at: started_at + 1.minute, exclusions: [])
+      end
+      w9 = batch_for.call(company, "w9", 1.hour.ago)
+      # Newer than this company's W-9 batch and of the other kind: exactly what the second card would pick, but not ours.
+      batch_for.call(other_company, "w4", 30.minutes.ago)
+      batch_for.call(other_company, "w9", 10.minutes.ago)
+
+      get base(manager), headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(data["batch"]).to include("id" => w9.id)
+      expect(data["other_batch"]).to be_nil
     end
 
     it "lets a client manager see the full tracker with counts for their company" do
@@ -649,6 +690,42 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       start_batch(staff, workers(1).map(&:id))
       get base(manager), headers: headers(manager)
       expect(data["batch"]).to include("started_by" => "Cornerstone")
+    end
+  end
+
+  describe "how a W-4 invite reaches each person" do
+    let(:org_admin) { create(:user, company: company, organization: company.organization, role: :org_admin, clerk_id: "user_forms_route_admin") }
+
+    def open_w4_link!
+      W4CeremonyVersion.create!(company: company, version: "synthetic-approved", text: W4EmployeeSigning::DRAFT_TEXT,
+        status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic test approval")
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT answer")
+      enable_w4_review!(company, org_admin)
+    end
+
+    it "says the app until the emailed link is open, then the link, in the rows and the bulk review" do
+      worker = workers(1).first
+
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["rows"].find { |row| row["employee_id"] == worker.id }["w4_route"]).to eq("app")
+
+      open_w4_link!
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["w4_link_enabled"]).to be(true)
+      expect(data["rows"].find { |row| row["employee_id"] == worker.id }["w4_route"]).to eq("link")
+
+      post "#{base(manager)}/preview", headers: headers(manager), params: { employee_ids: [ worker.id ] }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(data["recipients"].map { |row| row.slice("employee_id", "route") }).to eq([ { "employee_id" => worker.id, "route" => "link" } ])
+    end
+
+    it "keeps the route off W-9 rows" do
+      contractor = create(:employee, :contractor, company: company, email: "tracker.route@example.test",
+        ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["rows"].find { |row| row["employee_id"] == contractor.id }["w4_route"]).to be_nil
     end
   end
 

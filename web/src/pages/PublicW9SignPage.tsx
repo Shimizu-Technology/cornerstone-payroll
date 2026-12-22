@@ -62,6 +62,21 @@ const isUnavailable = (err: unknown) => err instanceof ApiError && err.status ==
 const codeSentRecently = (err: unknown) => err instanceof ApiError
   && (err.data as { code?: string } | undefined)?.code === 'otp_resend_cooldown';
 
+const TIN_STEP_FIELDS = new Set([
+  'tin', 'tin_type', 'line5_address', 'line6_city', 'line6_state', 'line6_zip', 'line7_account_numbers',
+]);
+
+/** The step that holds the field a rejected preview names, so the signer can fix it there. */
+function stepForFieldError(err: unknown): Step | undefined {
+  if (!(err instanceof ApiError) || err.status !== 422) return undefined;
+  const details = (err.data as { details?: Record<string, unknown> } | undefined)?.details;
+  const field = details ? Object.keys(details)[0] : undefined;
+  if (!field) return undefined;
+  if (TIN_STEP_FIELDS.has(field)) return 'tin';
+  if (/^line[1-4]/.test(field)) return 'identity';
+  return undefined;
+}
+
 /** The approved wording, in order, with item 2 crossed out when the signer says it applies. */
 function CertificationText({ text, strikeItem2 }: { text: string; strikeItem2: boolean }) {
   return text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
@@ -315,7 +330,11 @@ function W9Link({ token }: { token: string }) {
       const { data } = await publicW9Api.preview(sessionToken, form);
       setPreview(data);
       setStep('sign');
-    }, handleSigningError);
+    }, (err) => {
+      const fieldStep = stepForFieldError(err);
+      if (fieldStep) setStep(fieldStep);
+      handleSigningError(err);
+    });
   }
 
   async function handleSign(event: FormEvent) {
