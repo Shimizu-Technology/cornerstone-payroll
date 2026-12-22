@@ -38,7 +38,7 @@ RSpec.describe "Company RLS", :rls do
       # Tax 26 (Phase 2 + compliance templates + tax_client_account_links + p3.06's tax_intake_submissions
       # + p4.02's legacy_tax_id_mappings), Website 7 (including media).
       expect([ RlsTables::PROTECTED_TABLES.size, RlsTables::RLS_TAX_PROTECTED_TABLES.size,
-        RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size ]).to eq([ 331, 26, 7 ])
+        RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size ]).to eq([ 331, 27, 7 ])
       expect(RlsDatabase.isolated_table_status(connection))
         .to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true))
     end

@@ -8212,6 +8212,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
     t.bigint "revoked_by_id"
     t.string "revocation_reason"
     t.string "notification_preference", default: "email", null: false
+    t.boolean "legacy_portal_login", default: false, null: false
+    t.timestamptz "last_invited_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["authority_document_id", "organization_id"], name: "idx_tax_client_account_links_authority_document", where: "(authority_document_id IS NOT NULL)"
@@ -8436,6 +8438,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
     t.check_constraint "upload_files_count >= 0 AND upload_files_count <= 15", name: "tax_intake_submissions_upload_files_count_check"
     t.check_constraint "upload_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tax_intake_submissions_upload_token_digest_check"
     t.check_constraint "upload_token_expires_at > submitted_at", name: "tax_intake_submissions_upload_token_expiry_check"
+  end
+
+  create_table "tax_portal_invite_batches", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "kind", null: false
+    t.string "request_key", null: false
+    t.bigint "started_by_id", null: false
+    t.bigint "tax_client_ids", null: false, array: true
+    t.bigint "tax_client_account_link_id"
+    t.boolean "resend_pending", default: false, null: false
+    t.jsonb "results", default: {}, null: false
+    t.timestamptz "started_at", null: false
+    t.timestamptz "finished_at"
+    t.string "stopped_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["id", "organization_id"], name: "idx_tax_portal_invite_batches_tenant_key", unique: true
+    t.index ["organization_id", "kind", "started_at"], name: "idx_tax_portal_invite_batches_org_kind_started"
+    t.index ["organization_id", "request_key"], name: "idx_tax_portal_invite_batches_request_key", unique: true
+    t.index ["started_by_id"], name: "idx_tax_portal_invite_batches_started_by"
+    t.check_constraint "(kind::text = 'single'::text) = (tax_client_account_link_id IS NOT NULL) AND (kind::text = 'bulk'::text OR cardinality(tax_client_ids) = 1)", name: "tax_portal_invite_batches_single_check"
+    t.check_constraint "cardinality(tax_client_ids) >= 1 AND cardinality(tax_client_ids) <= 5000 AND array_position(tax_client_ids, NULL::bigint) IS NULL", name: "tax_portal_invite_batches_client_ids_check"
+    t.check_constraint "char_length(request_key::text) >= 8 AND char_length(request_key::text) <= 100 AND request_key::text ~ '^[A-Za-z0-9_-]+$'::text", name: "tax_portal_invite_batches_request_key_check"
+    t.check_constraint "jsonb_typeof(results) = 'object'::text", name: "tax_portal_invite_batches_results_check"
+    t.check_constraint "kind::text = ANY (ARRAY['bulk'::character varying, 'single'::character varying]::text[])", name: "tax_portal_invite_batches_kind_check"
+    t.check_constraint "stopped_reason IS NULL OR finished_at IS NOT NULL AND char_length(stopped_reason::text) <= 200", name: "tax_portal_invite_batches_stopped_reason_check"
   end
 
   create_table "tax_practice_notifications", force: :cascade do |t|
@@ -13382,6 +13410,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
   add_foreign_key "tax_intake_submissions", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_intake_submissions_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_intake_submissions", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_intake_submissions_tax_return_client_tenant", on_delete: :restrict
   add_foreign_key "tax_intake_submissions", "users", column: "reviewed_by_id", name: "fk_tax_intake_submissions_reviewed_by", on_delete: :restrict
+  add_foreign_key "tax_portal_invite_batches", "organizations", on_delete: :restrict
+  add_foreign_key "tax_portal_invite_batches", "tax_client_account_links", column: ["tax_client_account_link_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_portal_invite_batches_link_tenant", on_delete: :restrict
+  add_foreign_key "tax_portal_invite_batches", "users", column: "started_by_id", name: "fk_tax_portal_invite_batches_started_by", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "organizations", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_practice_notifications_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_practice_notifications_tax_return_client", on_delete: :restrict
