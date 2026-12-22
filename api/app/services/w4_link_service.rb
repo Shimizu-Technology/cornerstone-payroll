@@ -57,7 +57,7 @@ class W4LinkService
   def self.exchange!(invite:, token_digest:, ip_address: nil, user_agent: nil)
     session_token = SecureRandom.urlsafe_base64(32)
     on_link!(invite) do |link, _employee, now|
-      next unavailable unless link.token_digest == token_digest
+      next unavailable unless link.token_digest?(token_digest)
 
       link.update!(exchange_session_digest: EmployeeW4Invite.digest_token(session_token),
         exchange_session_expires_at: now + W4LinkRules::EXCHANGE_LIFETIME)
@@ -71,7 +71,10 @@ class W4LinkService
     sent = on_link!(invite) do |link, _employee, now|
       next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now)
 
-      if link.delivery_blocked?
+      # This link's own bounce, or another W-4 link's to the same address.
+      blocked = link.delivery_blocked? ||
+        EmployeeW4Invite.blocking_delivery_for(company_id: link.company_id, employee_id: link.employee_id, email: link.recipient_email)
+      if blocked
         next Error.new("This email address could not receive the W-4 email. Ask your employer to update your email address and send a new link.",
           code: "invite_delivery_blocked")
       end
@@ -129,6 +132,7 @@ class W4LinkService
 
       link.append_access_event!(event: "recipient_reported", ip_address: ip_address, user_agent: user_agent, at: now)
       W4Routes.close_invite!(link, employee: employee, reason: "recipient_reported", at: now)
+      PortalNotifications.w4_link_reported!(link)
       link
     end
   end
@@ -164,6 +168,16 @@ class W4LinkService
   # company's link choice is turned off; only new sends follow it.
   def self.link_open_for?(company)
     ModuleSwitch.on?(company, KEY) && W4GoLiveGates.for(company).ready?(W4GoLiveGates::EMAIL_LINK)
+  end
+
+  # Closes a link whose worker changed since it was sent, in its own
+  # transaction, so the close stays when the caller then refuses and rolls
+  # back (W4LinkSigning#verify_signer!). on_link! commits open_link?'s close
+  # before it raises the uniform answer.
+  def self.close_stale!(invite)
+    on_link!(invite) { nil }
+  rescue Unavailable
+    nil
   end
 
   # Whether a link, locked after its employee, can still be used. One whose

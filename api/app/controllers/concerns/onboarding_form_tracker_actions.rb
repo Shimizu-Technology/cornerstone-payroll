@@ -176,6 +176,7 @@ module OnboardingFormTrackerActions
   def tracker_payload(tracker, latest)
     rows = tracker.rows
     setting = tracker.setting
+    w4_link_enabled = OnboardingForms::W4Delivery.link_enabled?(current_company, setting: setting)
     {
       company_id: current_company.id,
       rows: rows.map { |row| row_payload(row) },
@@ -183,7 +184,10 @@ module OnboardingFormTrackerActions
       setting: setting_payload(setting),
       batch: latest && OnboardingForms::Batch.payload(latest, for_staff: staff?),
       app_enabled: tracker.app_enabled?,
-      online_w4_open: OnboardingForms::W4Request.online_open?(current_company),
+      # A worker can sign a W-4 online in the app, or on an emailed W-4 link
+      # (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md §3), which needs no app.
+      online_w4_open: OnboardingForms::W4Request.online_open?(current_company) || w4_link_enabled,
+      w4_link_enabled: w4_link_enabled,
       w4_form_year: OnboardingForms::W4Request.offered_year,
       max_batch_size: OnboardingForms::Batch::MAX_SIZE,
       # Viewers can't send, so they don't get the company's sending volume.

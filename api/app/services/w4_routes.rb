@@ -29,6 +29,18 @@ module W4Routes
     close!(employee, invites, reason: reason, actor: actor, at: at)
   end
 
+  # An app login that just activated or was claimed (EmployeeLinks::Bind,
+  # EmployeeLinks::Claim) takes the W-4 route from the emailed links, when
+  # the app takes W-4s now. Both callers already hold the company and the
+  # employee lock (EmployeeLinks lock order); the links come after them.
+  # open_link? would also close them the next time one is opened.
+  def close_for_app_login!(employee, actor:)
+    return [] unless EmployeeW4Invite.where(company_id: employee.company_id, employee_id: employee.id, status: "pending").exists?
+    return [] unless OnboardingForms::W4Request.online_open?(employee.company)
+
+    close_others!(employee: employee, reason: "app_route", actor: actor)
+  end
+
   # One link, already locked after its employee.
   def close_invite!(invite, employee:, reason:, actor: nil, at: Time.current)
     close!(employee, [ invite ], reason: reason, actor: actor, at: at)
@@ -42,17 +54,26 @@ module W4Routes
 
   # A cancelled batch closes the links it sent (OnboardingForms::Batch.cancel!).
   # The batch holds its sends, so this takes no employee lock (W4Invite locks
-  # the employee before the send); it updates only links still pending.
+  # the employee before the send); it closes only links still pending, and
+  # returns their ids, so a link already signed, replaced or closed keeps its
+  # send's status.
   def close_for_cancelled_batch!(invite_ids, company_id:, actor:, at: Time.current)
-    return 0 if invite_ids.empty?
+    return [] if invite_ids.empty?
 
     ids = EmployeeW4Invite.where(company_id: company_id, id: invite_ids, status: "pending").order(:id).lock.pluck(:id)
-    return 0 if ids.empty?
+    return [] if ids.empty?
 
     EmployeeW4Invite.where(id: ids).update_all(status: "revoked", revoked_at: at, revoke_reason: "cancelled",
       revoked_by_id: actor&.id, updated_at: at, **CLEARED)
     EmployeeW4Draft.where(company_id: company_id, employee_w4_invite_id: ids).delete_all
-    ids.size
+    EmployeeLinks.side_effect_audit do
+      AuditLog.record!(
+        user: actor, company_id: company_id, organization_id: Company.where(id: company_id).pick(:organization_id),
+        action: "employee_w4#links_closed", record_type: "Company", record_id: company_id, event_category: "compliance",
+        metadata: { reason: "cancelled", invite_ids: ids }
+      )
+    end
+    ids
   end
 
   def close!(employee, invites, reason:, actor:, at:)

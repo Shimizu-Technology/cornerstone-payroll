@@ -57,6 +57,8 @@ export interface FormsTracker {
   batch: FormsBatch | null;
   app_enabled: boolean;
   online_w4_open: boolean;
+  /** W-4 invites to workers not on the app go out as an emailed link they sign without a login. */
+  w4_link_enabled?: boolean;
   w4_form_year: number | null;
   max_batch_size: number;
   daily_remaining?: number; // Not sent to viewers.

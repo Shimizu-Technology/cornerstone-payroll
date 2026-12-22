@@ -147,7 +147,10 @@ class EmployeeChangeRequest < ApplicationRecord
     sent_link_only = w4? && employee_w4_signature&.emailed_link?
     return true if (!sent_link_only && requested_by_id == actor.id) || requested_by_link&.user_id == actor.id
 
-    if actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
+    # Every W-4 gets the stronger check too: a staff reviewer whose own
+    # record has no app link (a personal email, no login) must still not
+    # decide their own W-4, now that sending a link doesn't block them.
+    if w4? || actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
       EmployeeProfileIdentity.own_record_for_client_managed?(employee, actor)
     else
       EmployeeProfileIdentity.own_record?(employee, actor)

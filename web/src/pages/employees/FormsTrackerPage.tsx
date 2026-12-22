@@ -261,9 +261,14 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 can give you a paper W-4 until signing opens.
               </Alert>
             )}
-            {!viewOnly && !tracker.app_enabled && (
+            {!viewOnly && !tracker.app_enabled && (tracker.w4_link_enabled ? (
+              <Alert tone="info">
+                The employee app isn't turned on for this company, so W-4 invites go out as an emailed link. Workers open it,
+                confirm a code sent to their email, and sign without an app login.
+              </Alert>
+            ) : (
               <Alert tone="warning">The employee app isn't turned on for this company, so W-4 invites can't go out. Use paper for now.</Alert>
-            )}
+            ))}
 
             {!viewOnly && (
               <RedoSetting tracker={tracker} canChange={Boolean(permissions?.can_change_setting)} api={api}
@@ -362,7 +367,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {selected.size > 0 && <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear</Button>}
-                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !tracker.app_enabled}
+                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !(tracker.app_enabled || tracker.w4_link_enabled)}
                     onClick={() => setDialog({ kind: 'preview' })}>
                     <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-4 invites
                   </Button>

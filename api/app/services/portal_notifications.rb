@@ -165,6 +165,9 @@ module PortalNotifications
     "w9_link_reported" => { category: "employee_changes", scopes: {
       "account_team" => "employee_changes", "client_managers" => "payroll_updates"
     } },
+    "w4_link_reported" => { category: "employee_changes", scopes: {
+      "account_team" => "employee_changes", "client_managers" => "payroll_updates"
+    } },
     "w9_applied" => { category: "employee_address_decisions" },
     "w9_invalid" => { category: "employee_address_decisions" },
     "employee_address_decided" => { category: "employee_address_decisions" },
@@ -320,6 +323,21 @@ module PortalNotifications
       end
     rescue StandardError => error
       Rails.logger.error("W-9 link report notification failed: invite=#{invite.id} error=#{error.class}")
+      nil
+    end
+
+    # The W-4 link's twin of w9_link_reported!: the reader said an emailed
+    # W-4 link reached the wrong person, so the people who can fix the
+    # address hear about it. Never fails the report that stopped the link.
+    def w4_link_reported!(invite)
+      ApplicationRecord.transaction(requires_new: true) do
+        %w[account_team client_managers].each do |scope|
+          record!(event_type: "w4_link_reported", company: invite.company, actor: nil, subject: invite,
+            dedupe_key: "w4_link_reported:#{invite.id}:#{scope}", metadata: { recipient_scope: scope, employee_id: invite.employee_id })
+        end
+      end
+    rescue StandardError => error
+      Rails.logger.error("W-4 link report notification failed: invite=#{invite.id} error=#{error.class}")
       nil
     end
 

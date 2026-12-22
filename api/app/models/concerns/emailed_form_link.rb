@@ -100,6 +100,11 @@ module EmailedFormLink
     otp_expires_at.nil? || otp_expires_at <= at
   end
 
+  # The digest is this link's emailed token's, compared in constant time.
+  def token_digest?(digest)
+    same_digest?(digest, token_digest)
+  end
+
   # The digest names this link's verified session, current or lapsed.
   def session_digest?(digest)
     same_digest?(digest, otp_session_digest)

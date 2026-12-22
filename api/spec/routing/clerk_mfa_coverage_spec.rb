@@ -11,6 +11,7 @@ RSpec.describe "Clerk MFA route coverage" do
       api/v1/public/tax_portal_branding
       api/v1/public/employee_terms
       api/v1/public/w9_invites
+      api/v1/public/w4_invites
       api/v1/public/website_forms
       api/v1/public/tax_intake
       api/v1/public/legacy_tax_redirects
@@ -42,6 +43,9 @@ RSpec.describe "Clerk MFA route coverage" do
     # api/v1/public/legacy_tax_redirects (p4.06) is the anonymous legacy Tax URL
     # redirector: ActionController::API with no Clerk user, it reads only routing
     # fields and redirects to fixed paths on the staff app or the firm's portal.
+    # api/v1/public/w4_invites is the login-free emailed W-4 link, like the W-9
+    # link: ActionController::API with no Clerk user; the emailed token, then a
+    # 6-digit code sent to the email on file, stand in for the sign-in.
     clerk_routes = []
 
     Rails.application.routes.routes.each do |route|

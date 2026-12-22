@@ -127,6 +127,9 @@ module OnboardingForms
       EmployeeLinks.require_invitation_management!(actor, company)
       owed = []
       with_company_lock(company) do
+        # Step 0 of EmployeeLinks's lock order, before the send and link locks:
+        # signing a link holds the company, then its link (W4ReviewSubmission).
+        EmployeeLinks.lock_company!(company.id)
         locked = OnboardingFormBatch.where(company_id: company.id).lock.find(batch.id)
         raise Refused, "This batch already finished. Cancel single requests from the tracker." unless locked.running?
 
@@ -141,8 +144,10 @@ module OnboardingForms
         # end (W4Routes). Sent ones read revoked; one whose email never
         # confirmed reads cancelled.
         link_sends = locked.sends.where(status: %w[queued sent failed], channel: "w4_link").where.not(employee_w4_invite_id: nil).to_a
-        W4Routes.close_for_cancelled_batch!(link_sends.map(&:employee_w4_invite_id), company_id: company.id, actor: actor, at: now)
-        link_sends.group_by { |send| send.status == "sent" }.each do |sent, rows|
+        closed = W4Routes.close_for_cancelled_batch!(link_sends.map(&:employee_w4_invite_id), company_id: company.id, actor: actor, at: now)
+        # Only sends whose link this closed: a link already signed, replaced or
+        # closed keeps its send as it was.
+        link_sends.select { |send| closed.include?(send.employee_w4_invite_id) }.group_by { |send| send.status == "sent" }.each do |sent, rows|
           OnboardingFormSend.where(id: rows.map(&:id)).update_all(
             sent ? { status: "revoked", message: "Link closed after the batch was cancelled", updated_at: now } :
               { status: "cancelled", sent_at: nil, reason_code: "unconfirmed", message: CANCELLED_UNCONFIRMED, updated_at: now }

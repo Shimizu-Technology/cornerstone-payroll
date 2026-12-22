@@ -28,12 +28,14 @@ Counsel item 12a approved the self-service signing text for signing in the app. 
 
 | Company and worker | Route |
 |---|---|
-| The worker has an **active** employee app login | **App**, as today (`W4RequestEmail`) |
-| The company's link setting is on, link gates pass, and the worker isn't an active app user | **Emailed W-4 link** |
+| The worker has an **active** employee app login and online W-4 signing is open in the app (`W4Request.online_open?`) | **App**, as today (`W4RequestEmail`) |
+| The company's link setting is on, link gates pass, and the worker isn't routed to the app (no active login, or the app doesn't take W-4s yet) | **Emailed W-4 link** |
 | Otherwise, the employee app is on for the company | App invite or resend, as today |
 | Otherwise | Blocked: "The employee app isn't turned on for this company" (today's wording) |
 
-A worker never has two live routes. Sending a link closes any older link first, and an app-route send closes any open link (`app_route`). Signing anywhere closes the rest (`signed_elsewhere`). An app invite that hasn't been accepted can sit beside a link, but it can't sign a W-4 until the worker signs up, and then the app route closes the link.
+A worker never has two live routes. Sending a link closes any older link first, and an app-route send closes any open link (`app_route`). Signing anywhere closes the rest (`signed_elsewhere`). An app invite that hasn't been accepted can sit beside a link, but it can't sign a W-4 until the worker signs up. When the login activates (`EmployeeLinks::Bind`) or is claimed (`EmployeeLinks::Claim`) while the app takes W-4s, the open links close right away (`app_route`), under the same company and employee locks; a link opened later rechecks this too. While the app doesn't take W-4s, an app user can still be sent a link, and the link stays open after sign-up.
+
+The tracker counts the link as a way to send: `online_w4_open` is true when the app or the link can take a W-4, and `w4_link_enabled` tells the page that a company without the app sends links.
 
 ## 4. Signed W-4 handling
 
@@ -61,7 +63,7 @@ No payroll calculation changes. The election is written only when staff approve,
 
 - **Forms tracker.** A row on the link route reads "W-4 link sent Dec 22", "W-4 link email failed", "W-4 link not emailed" or "Bounced". Once signed, it reads "Signed, ready to review" until staff approve, then "Signed electronically". The status label "Signed in the app" becomes "Signed electronically" for both routes. The app-off block no longer stops a worker the link can reach, so AIRE's rows are selectable for a bulk send.
 - **Batch results.** The same counts. A cancelled batch closes the links it sent right away (no Clerk step to retry), and they count as revoked.
-- **Review screen.** Unchanged, plus "Emailed link" as the sign-in method in the signing record.
+- **Review screen.** Unchanged, except the signing method reads "Emailed link" (in the queue and on the review) for a W-4 signed on a link (`emailed_link` in the review payload).
 
 ## 8. Not in this change
 

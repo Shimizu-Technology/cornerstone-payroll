@@ -87,6 +87,9 @@ module EmployeeLinks
       EmployeeLinks.audit!(link, audit_action, user: @user, request: @request,
         metadata: { via: link.invite_delivery, invited_by_id: link.invited_by_id,
           routed_to_login: link.claim_user_id.present?, terms_version: @terms_version }.compact)
+      # The app now takes this worker's W-4s, so open emailed W-4 links close
+      # (Verify holds the company and employee locks).
+      W4Routes.close_for_app_login!(link.employee, actor: @user)
     end
 
     def audit_action

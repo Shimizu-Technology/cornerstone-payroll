@@ -71,6 +71,13 @@ class W4LinkSigning < W4EmployeeSigning
     [ "EmployeeW4Invite", invite.id ]
   end
 
+  # The unlocked check first, so a stale link closes in its own committed
+  # transaction (verify_signer!) before the locked one can only roll it back.
+  def with_locked_link(&)
+    verify_signer!
+    super
+  end
+
   # Under the company and employee locks (with_locked_link, or
   # W4ReviewSubmission when signing): the link, then the worker, again.
   def verify_locked_link!(company)
@@ -87,7 +94,13 @@ class W4LinkSigning < W4EmployeeSigning
   def verify_signer!
     current = EmployeeW4Invite.find_by(id: invite.id, company_id: employee.company_id)
     raise unavailable unless current && current.usable? && !current.otp_locked_out? &&
-      W4LinkService.stale_reason(current, employee).nil? && W4LinkService.link_open_for?(employee.company)
+      W4LinkService.link_open_for?(employee.company)
+    if W4LinkService.stale_reason(current, employee)
+      # The locked recheck would close it inside the signing transaction,
+      # which the refusal rolls back, so it closes here first, committed.
+      W4LinkService.close_stale!(current)
+      raise unavailable
+    end
 
     refusal = W4LinkService.session_refusal(current, session_digest)
     raise refusal if refusal

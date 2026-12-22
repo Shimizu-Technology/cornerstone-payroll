@@ -164,16 +164,20 @@ class EmployeeW4Signature < ApplicationRecord
       unless employee_w4_invite && employee_w4_invite.employee_id == employee_id && employee_w4_invite.company_id == company_id
         errors.add(:employee_w4_invite, "must match the worker")
       end
+      if assisted_fields_present?
+        errors.add(:signing_mode, "cannot include assisted signing fields on an emailed-link signature")
+      end
     elsif self_service?
       unless employee_account_link && employee_account_link.employee_id == employee_id &&
           employee_account_link.company_id == company_id && employee_account_link.user_id == user_id
         errors.add(:employee_account_link, "must match the worker and signer")
       end
       errors.add(:employee_w4_invite, "must be blank for an app signature") if employee_w4_invite_id.present?
-      if [ assisted_session_id, assisted_by_user_id, assisted_by_role, assisted_id_type, assisted_id_attested_at, assisted_handoff_at ].any?(&:present?)
+      if assisted_fields_present?
         errors.add(:signing_mode, "cannot include assisted signing fields on a self-service signature")
       end
     elsif assisted_in_person?
+      errors.add(:employee_w4_invite, "must be blank for an assisted signature") if employee_w4_invite_id.present?
       if employee_account_link_id.present? || user_id.present?
         errors.add(:signing_mode, "cannot include an employee account link or signer user on an assisted signature")
       end
@@ -206,6 +210,11 @@ class EmployeeW4Signature < ApplicationRecord
     if ceremony_version && ceremony_version.ceremony_kind != signing_mode
       errors.add(:ceremony_version, "must match the signing mode")
     end
+  end
+
+  # Mirrors w4_signature_auth_check's ASSISTED_BLANK.
+  def assisted_fields_present?
+    [ assisted_session_id, assisted_by_user_id, assisted_by_role, assisted_id_type, assisted_id_attested_at, assisted_handoff_at ].any?(&:present?)
   end
 
   def matches_edition_and_authentication

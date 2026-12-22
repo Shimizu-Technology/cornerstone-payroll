@@ -111,6 +111,30 @@ RSpec.describe OnboardingForms::W4Delivery do
       expect(delivered.size).to eq(1)
     end
 
+    it "closes on cancel only the links still open, and audits them" do
+      other = create(:employee, company: company, first_name: "Avery", last_name: "Synthetic", email: "route.other@example.test")
+      batch, = in_company do
+        OnboardingForms::Batch.start!(company: company, actor: staff, employee_ids: [ employee.id, other.id ], request_key: SecureRandom.uuid)
+      end
+      first, second = batch.sends.order(:id).to_a
+      [ first, second ].each do |send|
+        in_company { OnboardingForms::W4Invite.call(employee: Employee.find(send.employee_id), actor: staff, batch_send: send) }
+      end
+      # The first worker's link was replaced by a newer one before the cancel.
+      in_company do
+        Employee.transaction do
+          EmployeeLinks.lock_company!(company.id)
+          W4LinkService.issue!(employee: Employee.lock("FOR NO KEY UPDATE").find(first.employee_id), actor: staff)
+        end
+      end
+
+      in_company { OnboardingForms::Batch.cancel!(batch: batch.reload, actor: staff) }
+      expect(first.reload.status).to eq("sent")
+      expect(second.reload).to have_attributes(status: "revoked", message: "Link closed after the batch was cancelled")
+      audit = AuditLog.where(action: "employee_w4#links_closed").where("metadata ->> 'reason' = ?", "cancelled").sole
+      expect(audit.metadata).to include("reason" => "cancelled", "invite_ids" => [ second.employee_w4_invite_id ])
+    end
+
     it "sends every link in a batch run" do
       other = create(:employee, company: company, first_name: "Avery", last_name: "Synthetic", email: "route.other@example.test")
       batch, = in_company do
@@ -150,6 +174,27 @@ RSpec.describe OnboardingForms::W4Delivery do
       expect(result.send_record).to have_attributes(channel: "app_request", employee_w4_invite_id: nil)
       expect(in_company { issued.reload }).to have_attributes(status: "revoked", revoke_reason: "app_route")
       expect(delivered).to be_empty
+    end
+
+    it "closes open W-4 links when an app login activates or is claimed" do
+      issued, = in_company do
+        Employee.transaction do
+          EmployeeLinks.lock_company!(company.id)
+          W4LinkService.issue!(employee: Employee.lock("FOR NO KEY UPDATE").find(employee.id), actor: staff)
+        end
+      end
+      in_company do
+        Employee.transaction do
+          EmployeeLinks.lock_company!(company.id)
+          locked = Employee.lock("FOR NO KEY UPDATE").find(employee.id)
+          expect(OnboardingForms::W4Request).to receive(:online_open?).with(company).and_return(false)
+          expect(W4Routes.close_for_app_login!(locked, actor: worker)).to eq([])
+          expect(issued.reload).to be_pending
+          allow(OnboardingForms::W4Request).to receive(:online_open?).and_call_original
+          expect(W4Routes.close_for_app_login!(locked, actor: worker).map(&:id)).to eq([ issued.id ])
+        end
+      end
+      expect(in_company { issued.reload }).to have_attributes(status: "revoked", revoke_reason: "app_route", revoked_by_id: worker.id)
     end
   end
 end

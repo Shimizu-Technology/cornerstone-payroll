@@ -257,7 +257,7 @@ RSpec.describe "Public W-4 link", type: :request do
     expect_unavailable
   end
 
-  it "closes the link when the worker is terminated, and when a paper W-4 or a newer link arrives" do
+  it "closes the link when a newer link replaces it, and when the worker is terminated" do
     first, token = issue!
     second, second_token = issue!
     expect(in_company { first.reload }).to have_attributes(status: "revoked", revoke_reason: "reissued")
@@ -270,6 +270,88 @@ RSpec.describe "Public W-4 link", type: :request do
     open_link(second_token)
     expect_unavailable
     expect(in_company { second.reload }).to have_attributes(status: "revoked", revoke_reason: "terminated")
+  end
+
+  def paper_params(**overrides)
+    { w4_paper_entry: { received_on: "2026-06-19", w4_signed_on: "2026-06-19", w4_form_version: 2026, filing_status: "married",
+      w4_original_holder: "cornerstone_file", w4_original_location: "Cabinet A", w4_effective_on: "2026-06-19",
+      w4_change_reason: "Paper form received" }.merge(overrides) }
+  end
+
+  it "closes the link when staff enter a paper W-4" do
+    invite, token = issue!
+    session = verify(open_link(token))
+    post "/api/v1/admin/employees/#{employee.id}/w4_paper_entry", params: paper_params, as: :json,
+      headers: bearer(admin.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s)
+    expect(response).to have_http_status(:created), response.body
+    expect(in_company { invite.reload }).to have_attributes(status: "revoked", revoke_reason: "paper_received", otp_session_digest: nil)
+    public_post(:draft, headers: session)
+    expect_unavailable
+  end
+
+  it "closes the link when a client manager enters a paper W-4" do
+    invite, token = issue!
+    manager = create(:user, :with_client_assignment, role: "client", client_access_level: "manager",
+      clerk_id: "user_w4_link_manager", company: company, organization: company.organization)
+    post "/api/v1/client/employees/#{employee.id}/w4_paper_entry", as: :json,
+      params: { w4_paper_entry: paper_w4(received_on: "2026-06-19") },
+      headers: bearer(manager.clerk_id, fva: [ 0, 1 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s)
+    expect(response).to have_http_status(:created), response.body
+    expect(in_company { invite.reload }).to have_attributes(status: "revoked", revoke_reason: "paper_received")
+    open_link(token)
+    expect_unavailable
+  end
+
+  it "tells the people who can fix the address when a link reached the wrong person" do
+    _invite, token = issue!
+    link = open_link(token)
+    expect { public_post(:not_meant_for_me, headers: link) }
+      .to change(PortalNotificationEvent.where(event_type: "w4_link_reported"), :count).by(2)
+    event = PortalNotificationEvent.where(event_type: "w4_link_reported").first
+    email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "immediate", events: [ event ])
+    expect(email.html).to include("/companies/#{company.id}/employees/#{employee.id}\"", "wasn&#39;t meant for them")
+    expect(email.html).not_to include(token)
+  end
+
+  it "alerts the manager who sent the link, and records the worker as the one who submitted it" do
+    # The sender is on the company's notice list: the worker signed, so the
+    # sender is not the event's actor and gets the alert.
+    PortalNotificationRecipient.create!(company: company, user: admin)
+    invite, token = issue!
+    session = verify(open_link(token))
+    sign(session, fill_in(session))
+    expect(response).to have_http_status(:created), response.body
+    request = in_company { EmployeeChangeRequest.find_by!(employee_w4_signature_id: EmployeeW4Signature.find_by!(employee_w4_invite_id: invite.id).id) }
+    expect(request.requested_by_id).to eq(admin.id)
+    submitted = AuditLog.where(action: "employee_w4#submitted", record_id: request.id).sole
+    expect(submitted).to have_attributes(user_id: nil, actor_type: "employee")
+    events = PortalNotificationEvent.where(event_type: "w4_submitted", subject_id: request.id)
+    expect(events).to be_present
+    expect(events.pluck(:actor_id)).to all(be_nil)
+    recipients = events.flat_map { |event| PortalNotifications::Recipients.resolve(event).first.map { |target| target.user&.id } }
+    expect(recipients).to include(admin.id)
+  end
+
+  it "keeps a staff member who is also this W-2 worker, with no app link, from deciding their own W-4" do
+    namesake = create(:user, role: :org_admin, organization: company.organization, company: company,
+      name: "Rowan Synthetic", email: "rowan@example.test", clerk_id: "user_w4_link_namesake")
+    invite, token = issue!
+    session = verify(open_link(token))
+    sign(session, fill_in(session))
+    expect(response).to have_http_status(:created), response.body
+    request = in_company { EmployeeChangeRequest.find_by!(employee_w4_signature_id: EmployeeW4Signature.find_by!(employee_w4_invite_id: invite.id).id) }
+    expect(in_company { request.same_person_reviewer?(namesake) }).to be(true)
+    expect(in_company { request.same_person_reviewer?(admin) }).to be(false)
+  end
+
+  it "closes a link whose worker changed before signing, and the close stays after the refusal" do
+    invite, token = issue!
+    session = verify(open_link(token))
+    form = fill_in(session)
+    in_company { employee.update_columns(status: "terminated", termination_date: Date.new(2026, 6, 19)) }
+    public_post(:confirm, headers: session, draft_id: form.fetch("id"), payload_sha256: form.dig("review", "payload_sha256"))
+    expect(response).to have_http_status(:not_found)
+    expect(in_company { invite.reload }).to have_attributes(status: "revoked", revoke_reason: "terminated")
   end
 
   it "is unavailable while Digital W-4 is off" do
