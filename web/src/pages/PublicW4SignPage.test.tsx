@@ -335,6 +335,33 @@ describe('PublicW4SignPage', () => {
     expect(screen.getByRole('alert').textContent).toContain('Your saved answers are kept.');
   });
 
+  it('says only the saved answers are kept when the conflict reload on the identity page finds the session lapsed', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW4Api.draft)
+      .mockResolvedValueOnce({ data: draftState() })
+      .mockRejectedValueOnce(new ApiError('Verify your email again to continue.', 401, undefined, { code: 'otp_verification_required' }));
+    vi.mocked(publicW4Api.saveStep).mockRejectedValueOnce(
+      new ApiError('Your W-4 changed in another window. Check it and continue.', 409, undefined, { code: 'w4_draft_changed' }),
+    );
+    renderPage();
+    await verifyEmail(user);
+    await screen.findByRole('heading', { name: 'Step 1(a)–(b) · Personal information' });
+    await user.type(screen.getByLabelText('Mailing address'), '9 Kept Rd');
+    await user.type(screen.getByLabelText('City or town'), 'Hagatna');
+    await user.type(screen.getByLabelText('State or territory'), 'GU');
+    await user.type(screen.getByLabelText('ZIP code'), '96910');
+    await user.type(screen.getByLabelText('Social Security number'), '000000000');
+    await user.click(screen.getByRole('radio', { name: 'No' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(await screen.findByRole('heading', { name: 'Verify your email again' })).toBeTruthy();
+    // The reload replaced this page's answers, so none are kept to fill back in.
+    const notice = screen.getByRole('alert').textContent;
+    expect(notice).toContain('Your saved answers are kept.');
+    expect(notice).not.toContain('stays filled in');
+    expect(notice).not.toContain('Social Security number again');
+  });
+
   it('points the invalid SSN field at the mismatch message', async () => {
     const user = userEvent.setup();
     vi.mocked(publicW4Api.saveStep).mockRejectedValueOnce(

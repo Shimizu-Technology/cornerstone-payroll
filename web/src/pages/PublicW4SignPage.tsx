@@ -289,7 +289,7 @@ function W4Link({ token }: { token: string }): ReactElement {
     const onStep = keepUnsaved && at !== 'review' && W4_STEPS.includes(at as W4Step);
     unsavedEntriesRef.current = onStep ? stepValues(at as W4Step, entries) : null;
     let message = 'Your verification expired. Verify your email again to continue. Your saved answers are kept.';
-    if (at === 'identity') {
+    if (onStep && at === 'identity') {
       message = 'Your verification expired. Verify your email again to continue. What you entered on this page stays filled in, '
         + 'but you’ll enter your Social Security number again.';
     } else if (onStep) {

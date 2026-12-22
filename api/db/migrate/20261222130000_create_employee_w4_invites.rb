@@ -14,6 +14,12 @@
 #   user. The auth check gains that third shape; existing rows keep theirs.
 # - onboarding_form_sends: a send can name the W-4 link it issued (channel
 #   'w4_link'). The channel check keeps 20261222120000's 'w9_link' (bulk W-9).
+#   A send naming a W-4 link is a W-4 send on channel 'w4_link' with no app
+#   link, and a 'w4_link' send never names an app link. Every clause spells
+#   out IS NOT NULL, so a NULL channel can't pass by three-valued logic. The
+#   column is new, so no existing row names a W-4 link or uses 'w4_link':
+#   the check is added NOT VALID and validated below, and the validation
+#   would refuse the migration if a row broke it.
 # - onboarding_form_settings: the company's choice to send links to workers
 #   who don't use the app (on by default).
 #
@@ -27,6 +33,14 @@ class CreateEmployeeW4Invites < ActiveRecord::Migration[8.1]
     recipient_reported app_route
   ].freeze
   DELIVERY_STATUSES = %w[unknown sent captured skipped failed delivered delayed bounced complained].freeze
+  PRIOR_CHANNELS = "channel IS NULL OR channel IN ('invite', 'resend', 'app_request')"
+  PRIOR_CHANNELS_W9 = "channel IS NULL OR channel IN ('invite', 'resend', 'app_request', 'w9_link')"
+  SEND_CHANNELS = <<~SQL.squish
+    (channel IS NULL OR channel IN ('invite', 'resend', 'app_request', 'w9_link', 'w4_link'))
+    AND (employee_w4_invite_id IS NULL OR (form_kind IS NOT NULL AND form_kind = 'w4' AND channel IS NOT NULL
+      AND channel = 'w4_link' AND employee_account_link_id IS NULL))
+    AND (channel IS NULL OR channel <> 'w4_link' OR employee_account_link_id IS NULL)
+  SQL
   ASSISTED_BLANK = "assisted_session_id IS NULL AND assisted_by_user_id IS NULL AND assisted_by_role IS NULL " \
     "AND assisted_id_type IS NULL AND assisted_id_attested_at IS NULL AND assisted_handoff_at IS NULL"
   ASSISTED_ID_TYPES = %w[
@@ -55,9 +69,10 @@ class CreateEmployeeW4Invites < ActiveRecord::Migration[8.1]
 
     remove_column :onboarding_form_settings, :w4_link_delivery
     remove_check_constraint :onboarding_form_sends, name: :onboarding_form_sends_channel_check
-    # Back to 20261222120000's check, which allows the bulk W-9 channel.
-    add_check_constraint :onboarding_form_sends, "channel IS NULL OR channel IN ('invite', 'resend', 'app_request', 'w9_link')",
-      name: :onboarding_form_sends_channel_check
+    # Back to the check before this migration: 20261222120000's, which allows
+    # the bulk W-9 channel, or the one before it when that is rolled back too.
+    channels = column_exists?(:onboarding_form_sends, :employee_w9_invite_id) ? PRIOR_CHANNELS_W9 : PRIOR_CHANNELS
+    add_check_constraint :onboarding_form_sends, channels, name: :onboarding_form_sends_channel_check
     remove_foreign_key :onboarding_form_sends, name: :fk_onboarding_form_sends_w4_invite
     remove_column :onboarding_form_sends, :employee_w4_invite_id
 
@@ -174,10 +189,7 @@ class CreateEmployeeW4Invites < ActiveRecord::Migration[8.1]
       primary_key: %i[id company_id employee_id], name: :fk_onboarding_form_sends_w4_invite, on_delete: :restrict, validate: false
     validate_foreign_key :onboarding_form_sends, name: :fk_onboarding_form_sends_w4_invite
     remove_check_constraint :onboarding_form_sends, name: :onboarding_form_sends_channel_check
-    add_check_constraint :onboarding_form_sends, <<~SQL.squish, name: :onboarding_form_sends_channel_check, validate: false
-      (channel IS NULL OR channel IN ('invite', 'resend', 'app_request', 'w9_link', 'w4_link'))
-      AND (employee_w4_invite_id IS NULL OR (channel = 'w4_link' AND employee_account_link_id IS NULL))
-    SQL
+    add_check_constraint :onboarding_form_sends, SEND_CHANNELS, name: :onboarding_form_sends_channel_check, validate: false
     validate_check_constraint :onboarding_form_sends, name: :onboarding_form_sends_channel_check
   end
 
