@@ -38,7 +38,7 @@ class CreateTimekeepingKioskLegacyPins < ActiveRecord::Migration[8.1]
       t.check_constraint "source IN ('aire_services')", name: :tk_kiosk_legacy_pins_source_check
       t.check_constraint "char_length(btrim(source_user_id)) BETWEEN 1 AND 64", name: :tk_kiosk_legacy_pins_source_user_check
       # bcrypt (has_secure_password): $2a$/$2b$/$2y$, two-digit cost, 53 characters of salt and hash.
-      t.check_constraint "pin_digest ~ '^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$'", name: :tk_kiosk_legacy_pins_digest_check
+      t.check_constraint "pin_digest ~ '^\\$2[aby]\\$(0[4-9]|1[0-5])\\$[./A-Za-z0-9]{53}$'", name: :tk_kiosk_legacy_pins_digest_check
       t.check_constraint "lookup_hash ~ '^[0-9a-f]{64}$'", name: :tk_kiosk_legacy_pins_lookup_check
     end
 

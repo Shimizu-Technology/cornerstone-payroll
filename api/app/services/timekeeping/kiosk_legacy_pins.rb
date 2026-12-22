@@ -27,6 +27,9 @@ module Timekeeping
     PIN_MAX = 8
     MAX_WINDOW = 120.days
     IMPORT_HEADERS = %w[aire_user_id kiosk_pin_digest kiosk_pin_lookup_hash].freeze
+    # How far back the admin card looks for refused two-worker PINs.
+    CONFLICT_LOOKBACK = 120.days
+    CONFLICT_ACTION = "timekeeping_kiosk#legacy_pin_conflict"
 
     class ImportError < StandardError; end
 
@@ -71,17 +74,41 @@ module Timekeeping
     end
 
     # PIN only takes 4 to 8 digits while an AIRE PIN can still sign in or a
-    # carried-over PIN is in use; otherwise the company's 6.
+    # worker who can still sign in uses a carried-over PIN that isn't 6
+    # digits; otherwise the company's 6.
     def variable_length?(company_id, now: Time.current, env: ENV)
-      live?(company_id, now: now, env: env) ||
-        TimekeepingKioskWorkerCredential.active.where(company_id: company_id, legacy_pin_carried_over: true).exists?
+      live?(company_id, now: now, env: env) || short_carried_over_scope(company_id, now: now).exists?
     end
 
-    def valid_sign_in_format?(pin, company_id:, now: Time.current, env: ENV)
-      return false unless pin.is_a?(String)
-      return KioskPinLookup.valid_format?(pin) unless variable_length?(company_id, now: now, env: env)
+    # Active credentials of active, non-terminated workers whose PIN came
+    # from AIRE and isn't a Payroll-length PIN. Only these keep the keypad at
+    # 4 to 8 digits once every AIRE row is gone; staff rotate them to 6-digit
+    # Payroll PINs before this code is removed.
+    def short_carried_over_scope(company_id, now: Time.current)
+      today = PayrollBusinessClock.date_for(now)
+      TimekeepingKioskWorkerCredential.active
+        .where(company_id: company_id, legacy_pin_carried_over: true)
+        .joins(:employee)
+        .where(employees: { status: "active" })
+        .where("employees.termination_date IS NULL OR employees.termination_date > ?", today)
+    end
 
-      PIN_PATTERN.match?(pin)
+    # Workers whose AIRE PIN was refused because a Payroll worker uses the
+    # same PIN, and who still have no Payroll PIN. They need one from staff.
+    def conflict_employee_ids(company_id, now: Time.current)
+      ids = AuditLog.where(company_id: company_id, action: CONFLICT_ACTION)
+        .where("created_at > ?", now - CONFLICT_LOOKBACK)
+        .pluck(Arel.sql("metadata ->> 'legacy_employee_id'"))
+        .filter_map { |value| Integer(value, exception: false) }
+        .uniq
+      return [] if ids.empty?
+
+      with_pin = TimekeepingKioskWorkerCredential.active.where(company_id: company_id, employee_id: ids)
+        .where.not(pin_lookup_digest: nil).pluck(:employee_id)
+      today = PayrollBusinessClock.date_for(now)
+      Employee.where(company_id: company_id, id: ids - with_pin, status: "active")
+        .where("termination_date IS NULL OR termination_date > ?", today)
+        .order(:id).pluck(:id)
     end
 
     def verify_digest(pin, digest)
@@ -104,7 +131,9 @@ module Timekeeping
         key_configured: key_configured?(env: env),
         waiting_count: waiting.count,
         stored_count: all_rows.count,
-        expires_at: waiting.maximum(:expires_at)&.iso8601
+        expires_at: waiting.maximum(:expires_at)&.iso8601,
+        short_pin_count: short_carried_over_scope(company_id, now: now).count,
+        conflict_employee_ids: conflict_employee_ids(company_id, now: now)
       }
     end
 
@@ -150,6 +179,8 @@ module Timekeeping
         .where.not(pin_lookup_digest: nil)
         .pluck(:employee_id)
         .to_set
+      # A disabled kiosk credential stays disabled: no AIRE PIN reopens it.
+      eligible -= TimekeepingKioskWorkerCredential.disabled.where(company_id: company.id).pluck(:employee_id)
 
       result = { imported: 0, replaced: 0, invalid_lines: [], unmapped: 0, ineligible: 0, has_payroll_pin: 0, duplicate_lines: [],
                  payroll_pin_count: with_payroll_pin.size, dry_run: dry_run }
@@ -224,8 +255,8 @@ module Timekeeping
     # [line number, aire_user_id, digest, lookup hash]; the values stay out of
     # every error message.
     def parse_rows(csv)
-      table = CSV.parse(csv.to_s, headers: true)
-      unless table.headers.compact.map(&:strip) == IMPORT_HEADERS
+      table = CSV.parse(csv.to_s, headers: true, header_converters: ->(header) { header.to_s.strip })
+      unless table.headers.compact == IMPORT_HEADERS
         raise ImportError, "The file's header must be #{IMPORT_HEADERS.join(',')}"
       end
 
@@ -238,7 +269,9 @@ module Timekeeping
 
     def raw_key(env)
       value = env[ENV_NAME]
-      value if value.is_a?(String) && value.length >= MIN_KEY_LENGTH
+      # Surrounding whitespace means a bad paste; fail closed rather than hash
+      # with a key AIRE never used.
+      value if value.is_a?(String) && value.length >= MIN_KEY_LENGTH && value == value.strip
     end
     private_class_method :raw_key
   end

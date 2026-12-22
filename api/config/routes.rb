@@ -462,7 +462,6 @@ Rails.application.routes.draw do
         patch "timekeeping_kiosks/devices/:id/site", to: "timekeeping_kiosks#change_site"
         post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
         post "timekeeping_kiosks/lock_all", to: "timekeeping_kiosks#lock_all"
-        post "timekeeping_kiosks/legacy_pins/expire", to: "timekeeping_kiosks#expire_legacy_pins"
         get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
         post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
@@ -1312,6 +1311,8 @@ Rails.application.routes.draw do
         post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
         post "timekeeping_staff_time_history/items/bulk_accept_unassigned", to: "timekeeping_staff_time_history#bulk_accept_unassigned"
         concerns :company_timekeeping
+        # Staff only: deletes a company's stored AIRE kiosk PINs (never on /client).
+        post "timekeeping_kiosks/legacy_pins/expire", to: "timekeeping_kiosks#expire_legacy_pins"
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
         post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"

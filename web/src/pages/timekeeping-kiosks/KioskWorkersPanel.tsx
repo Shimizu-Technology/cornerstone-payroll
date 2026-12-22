@@ -391,6 +391,10 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
 
   const rotateConfirmText = `ROTATE ${rotateCount}`;
   const legacy = workspace.legacy_pins;
+  const shortPinCount = legacy?.short_pin_count ?? 0;
+  const conflictIds = new Set((legacy?.conflict_employee_ids ?? []).map(String));
+  const conflictNames = workspace.workers.filter((worker) => conflictIds.has(String(worker.employee_id))).map((worker) => worker.full_name);
+  const showLegacyCard = Boolean(legacy && (legacy.stored_count > 0 || shortPinCount > 0 || conflictNames.length > 0));
   const editorCodeHasLetters = workerCode.trim() !== '' && !/^\d+$/.test(workerCode.trim());
 
   // Mount one set of form controls so labels and focus always target the visible editor.
@@ -666,9 +670,21 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
         </div>
       )}
 
-      {pinOnly && legacy && legacy.stored_count > 0 && (
+      {legacy && showLegacyCard && (
         <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4" data-testid="workers-legacy-pins">
+          {conflictNames.length > 0 && (
+            <div role="alert" className="mb-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800" data-testid="workers-legacy-pin-conflicts">
+              <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {conflictNames.length === 1 ? 'This worker needs' : 'These workers need'} a Payroll PIN: {conflictNames.join(', ')}.
+                {' '}Their AIRE PIN was turned off because another worker uses the same PIN.
+              </span>
+            </div>
+          )}
           <h3 className="text-sm font-semibold text-neutral-900">AIRE PINs not yet moved: {legacy.waiting_count}</h3>
+          {!pinOnly && legacy.stored_count > 0 && (
+            <p className="mt-1 text-sm text-neutral-700">The time clocks don’t use PIN only right now, so these PINs can’t sign in until they do.</p>
+          )}
           <p className="mt-1 text-sm text-neutral-800">
             These workers can sign in with the PIN they used in AIRE. It moves to Payroll the first time they sign in at a time clock{legacy.expires_at ? `, until ${formatDate(legacy.expires_at)}` : ''}.
             Workers who don’t use the time clock can set a PIN in the employee app, or you can give them one here.
@@ -682,7 +698,12 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
           {legacy.stored_count > legacy.waiting_count && legacy.key_configured && (
             <p className="mt-1 text-sm text-neutral-700">{legacy.stored_count - legacy.waiting_count} more {legacy.stored_count - legacy.waiting_count === 1 ? 'has' : 'have'} expired.</p>
           )}
-          {staffAudience && (
+          {shortPinCount > 0 && (
+            <p className="mt-1 text-sm text-neutral-700" data-testid="workers-legacy-short-pins">
+              {shortPinCount === 1 ? '1 worker still signs in' : `${shortPinCount} workers still sign in`} with an AIRE PIN that isn’t 6 digits, so the time clock keeps taking 4 to 8 digits. Give them a 6-digit Payroll PIN to go back to 6.
+            </p>
+          )}
+          {staffAudience && legacy.stored_count > 0 && (
             <Button type="button" variant="outline" className="mt-3" onClick={() => setExpireOpen(true)}>
               Expire AIRE PINs
             </Button>

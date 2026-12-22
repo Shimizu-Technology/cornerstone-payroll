@@ -41,6 +41,8 @@ const REDACTED = '[REDACTED]';
 // prefixed, dotted and URL-encoded SSNs, EINs, 4-4-4 grouped account numbers
 // (all-year runs excepted), phone numbers and 8+ digit runs. Every pattern
 // stays linear on long inputs.
+const BCRYPT_HASH_PATTERN =
+  /\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}/g;
 const EMAIL_PATTERN =
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 const AUTH_SCHEME_PATTERN =
@@ -497,6 +499,7 @@ export function isIdentifierLike(match: string): boolean {
 }
 
 export const REDACTION_ORDER = [
+  ['BCRYPT_HASH_PATTERN', BCRYPT_HASH_PATTERN],
   ['EMAIL_PATTERN', EMAIL_PATTERN],
   ['AUTH_SCHEME_PATTERN', AUTH_SCHEME_PATTERN],
   ['KEY_VALUE_SECRET_PATTERN', KEY_VALUE_SECRET_PATTERN],

@@ -141,6 +141,10 @@ export interface KioskLegacyPinsSummary {
   /** Every stored AIRE PIN, including expired ones. */
   stored_count: number;
   expires_at: string | null;
+  /** Workers who can still sign in with a moved AIRE PIN that isn't 6 digits; they keep the keypad at 4 to 8 digits. */
+  short_pin_count?: number;
+  /** Workers whose AIRE PIN was refused because a Payroll worker uses it too, and who still need a Payroll PIN. */
+  conflict_employee_ids?: Array<number | string>;
 }
 
 /** What "Give PINs" would do right now, worked out by the server so the Workers list counts the same way. */
@@ -293,10 +297,6 @@ const createTimekeepingKiosksApi = (base: '/admin' | '/client') => ({
   unlockDevice: (deviceId: string) =>
     api.post<{ device: AdminKioskDevice }>(`${base}/timekeeping_kiosks/${deviceId}/unlock`, {}),
 
-  // Deletes every AIRE PIN copy for the company (staff only).
-  expireLegacyPins: () =>
-    api.post<{ deleted_count: number; legacy_pins: KioskLegacyPinsSummary }>(`${base}/timekeeping_kiosks/legacy_pins/expire`, {}),
-
   unlockAllDevices: () =>
     api.post<{ unlocked: boolean; devices_count: number }>(`${base}/timekeeping_kiosks/unlock_all`, {}),
 
@@ -328,5 +328,10 @@ const createTimekeepingKiosksApi = (base: '/admin' | '/client') => ({
     ),
 });
 
-export const timekeepingKiosksApi = createTimekeepingKiosksApi('/admin');
+export const timekeepingKiosksApi = {
+  ...createTimekeepingKiosksApi('/admin'),
+  // Staff only: deletes every AIRE PIN copy for the company. The client API has no such call.
+  expireLegacyPins: () =>
+    api.post<{ deleted_count: number; legacy_pins: KioskLegacyPinsSummary }>('/admin/timekeeping_kiosks/legacy_pins/expire', {}),
+};
 export const clientTimekeepingKiosksApi = createTimekeepingKiosksApi('/client');

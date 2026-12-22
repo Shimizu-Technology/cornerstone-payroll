@@ -324,6 +324,22 @@ describe('KioskWorkersPanel AIRE PINs not yet moved', () => {
     expect(within(card).queryByRole('button', { name: 'Expire AIRE PINs' })).toBeNull();
   });
 
+  it('keeps the card and the expire action when the time clocks are not on PIN only', () => {
+    renderPanel({ ...legacyWorkspace(), settings: workspace([], 'worker_code_and_pin').settings });
+    const card = screen.getByTestId('workers-legacy-pins');
+    expect(card.textContent).toContain('can’t sign in until they do');
+    expect(within(card).getByRole('button', { name: 'Expire AIRE PINs' })).toBeTruthy();
+  });
+
+  it('names workers whose AIRE PIN was refused and counts short carried-over PINs', () => {
+    renderPanel(legacyWorkspace({ stored_count: 0, waiting_count: 0, short_pin_count: 2, conflict_employee_ids: [22] }));
+    const card = screen.getByTestId('workers-legacy-pins');
+    expect(within(card).getByTestId('workers-legacy-pin-conflicts').textContent).toContain('This worker needs a Payroll PIN: Test Bravo.');
+    expect(within(card).getByTestId('workers-legacy-short-pins').textContent).toContain('2 workers still sign in');
+    // Nothing stored, so nothing to expire.
+    expect(within(card).queryByRole('button', { name: 'Expire AIRE PINs' })).toBeNull();
+  });
+
   it('shows nothing when no AIRE PINs are stored', () => {
     renderPanel(legacyWorkspace({ stored_count: 0, waiting_count: 0 }));
     expect(screen.queryByTestId('workers-legacy-pins')).toBeNull();

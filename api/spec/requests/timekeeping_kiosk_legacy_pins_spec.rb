@@ -117,6 +117,31 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
     end
   end
 
+  def terminate!(employee)
+    TenantScope.with_company(company.id) { employee.update_columns(status: "terminated", termination_date: Date.current - 1) }
+  end
+
+  def legacy_summary
+    get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+    expect(response).to have_http_status(:ok)
+    response.parsed_body.fetch("legacy_pins")
+  end
+
+  def seed_failures!(device, count)
+    TenantScope.with_company(company.id) do
+      count.times do
+        TimekeepingKioskLockEvent.create!(company_id: company.id, kiosk_device_id: device[:id], kind: "failure", scope: "device",
+          occurred_at: Time.current)
+      end
+    end
+  end
+
+  def kiosk_alerts
+    TenantScope.with_company(company.id) do
+      PortalNotificationEvent.where(company_id: company.id, event_type: "timekeeping_kiosk_paused").to_a
+    end
+  end
+
   def assign_custom_pin(employee, pin)
     post "/api/v1/admin/timekeeping_kiosks/workers/#{employee.id}/pin", params: { mode: "custom", pin: pin }.to_json,
       headers: admin_headers
@@ -231,6 +256,55 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(credential_for(employee_b)).to be_nil
     end
 
+    it "doesn't mark a 6-digit AIRE PIN as carried over, so the keypad goes back to 6" do
+      legacy_pin!(employee_a, "482691")
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(credential_for(employee_a).legacy_pin_carried_over).to be(false)
+      expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
+      expect(legacy_summary).to include("short_pin_count" => 0, "stored_count" => 0)
+    end
+
+    it "counts short carried-over PINs only for workers who can still sign in" do
+      legacy_pin!(employee_a, "4826")
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "4826")).to have_http_status(:created)
+      expect(legacy_summary).to include("short_pin_count" => 1, "waiting_count" => 0)
+      expect(status_identification(device)).to include("pin_min" => 4, "pin_max" => 8)
+
+      terminate!(employee_a)
+      expect(legacy_summary).to include("short_pin_count" => 0)
+      expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
+    end
+
+    it "uses tighter budgets while 4 to 8 digits are open, and emails on a device pause" do
+      legacy_pin!(employee_a, "4826")
+      device = pair_kiosk!("Front")
+      seed_failures!(device, Timekeeping::KioskLockout::STRICT_DEVICE_HOURLY_FAILURES - 1)
+
+      sign_in(device, "1111")
+      expect(response).to have_http_status(:too_many_requests)
+      expect(response.parsed_body.fetch("code")).to eq("kiosk_paused")
+      pause = TenantScope.with_company(company.id) { TimekeepingKioskLockEvent.where(company_id: company.id, kind: "device_pause").sole }
+      expect(pause).to have_attributes(trigger: "hourly_device", requires_manager: false)
+      expect(kiosk_alerts.size).to eq(1)
+    end
+
+    it "keeps the normal budgets once no AIRE PIN is in play" do
+      device = pair_kiosk!("Front")
+      seed_failures!(device, Timekeeping::KioskLockout::STRICT_DEVICE_HOURLY_FAILURES - 1)
+      expect(sign_in(device, "111111")).to have_http_status(:unauthorized)
+      expect(kiosk_alerts).to be_empty
+    end
+
+    it "treats a key with surrounding whitespace as missing" do
+      legacy_pin!(employee_a, "4826")
+      ENV[Timekeeping::KioskLegacyPins::ENV_NAME] = "#{legacy_key}\n"
+      device = pair_kiosk!("Front")
+      expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
+      expect(sign_in(device, "4826")).to have_http_status(:unauthorized)
+    end
+
     it "keeps a disabled worker disabled" do
       pending_credential!(employee_a, status: "disabled")
       legacy_pin!(employee_a, "4826")
@@ -272,6 +346,37 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(sign_in(device, "482691")).to have_http_status(:created)
       expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
       expect(credential_for(employee_b)).to be_nil
+
+      # The AIRE worker shows on the Workers card until staff give them a Payroll PIN.
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([ employee_b.id ])
+      expect(assign_custom_pin(employee_b, "593027")).to have_http_status(:ok)
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
+    end
+
+    it "lets the Payroll worker in, with no miss, when the AIRE worker couldn't sign in anyway" do
+      expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
+      legacy_pin!(employee_b, "482691")
+      terminate!(employee_b)
+      device = pair_kiosk!("Front")
+
+      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
+      expect(legacy_rows).to be_empty
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskLockEvent.failures.where(company_id: company.id).count }).to eq(0)
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_retired").map { |row| row.metadata["legacy_employee_id"] }).to eq([ employee_b.id ])
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_conflict")).to be_empty
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
+    end
+
+    it "lets the Payroll worker in when the AIRE worker's credential is disabled" do
+      expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
+      pending_credential!(employee_b, status: "disabled")
+      legacy_pin!(employee_b, "482691")
+      device = pair_kiosk!("Front")
+
+      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(legacy_rows).to be_empty
+      expect(credential_for(employee_b).status).to eq("disabled")
     end
   end
 
@@ -306,6 +411,34 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(assign_custom_pin(employee_a, "593027")).to have_http_status(:ok)
       expect(legacy_rows).to be_empty
       expect(credential_for(employee_a).legacy_pin_carried_over).to be(false)
+    end
+
+    it "gives client managers no way to expire AIRE PINs" do
+      TenantScope.with_company(company.id) do
+        unless ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)
+          ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+        end
+      end
+      manager = create(:user, organization: organization, company: company, role: :client, client_access_level: "manager",
+        email: ENV.fetch(DemoOutbound::ENV_KEY), clerk_id: "user_carry_over_client_manager")
+      CompanyAssignment.create!(user: manager, company: company)
+      headers = bearer(manager.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+        .merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+      legacy_pin!(employee_a, "4826")
+
+      # The manager does reach the client kiosk page, so the refusal below is about the action.
+      get "/api/v1/client/timekeeping_kiosks", headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/client/timekeeping_kiosks/legacy_pins/expire", params: {}.to_json, headers: headers
+      expect(response.status).to be_in([ 403, 404 ])
+      expect(legacy_rows.size).to eq(1)
+
+      expect do
+        TenantScope.with_company(company.id) do
+          Timekeeping::Kiosk.new(audience: :client).expire_legacy_pins!(company: company, authorize: ->(_locked) { manager })
+        end
+      end.to raise_error(Timekeeping::Kiosk::ForbiddenError)
+      expect(legacy_rows.size).to eq(1)
     end
 
     it "lets only staff who can manage kiosks expire AIRE PINs" do

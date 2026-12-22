@@ -1025,6 +1025,8 @@ module Timekeeping
     # the company, moved or not. Works while the switch is paused, like
     # revoking, so a manager can always take them away.
     def expire_legacy_pins!(company:, authorize:)
+      raise ForbiddenError.new("forbidden", "Only Cornerstone staff can expire AIRE PINs.") unless @audience == :staff
+
       with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
         KioskLockout.acquire!(locked_company.id)
         deleted = KioskLegacyPins.expire_all!(company: locked_company, actor: actor)
@@ -1398,11 +1400,15 @@ module Timekeeping
           raise ValidationError.new("invalid_credentials_format", message)
         end
 
+        # While PIN only takes 4 to 8 digits for AIRE PINs, the budgets are
+        # tighter and every pause emails the admins.
+        variable_length = settings.pin_only? && KioskLegacyPins.variable_length?(locked_company.id, now: now)
         lockout = KioskLockout.new(
           company: locked_company,
           device: device,
           identification_mode: settings.identification_mode,
-          now: now
+          now: now,
+          strict: variable_length
         )
         lockout_code = clean_code
         lockout.assert_attempt_allowed!(code: lockout_code)
@@ -1412,7 +1418,7 @@ module Timekeeping
         # row it will update, if the worker already has one without a PIN.
         legacy_pin = legacy_credential = nil
         format_ok = if settings.pin_only?
-          KioskLegacyPins.valid_sign_in_format?(pin, company_id: locked_company.id, now: now)
+          variable_length ? KioskLegacyPins::PIN_PATTERN.match?(pin) : KioskPinLookup.valid_format?(pin)
         else
           KioskPinVerifier.valid_pin_format?(pin)
         end
@@ -1425,12 +1431,15 @@ module Timekeeping
           if settings.pin_only?
             legacy_match = KioskLegacyPins.find_live(pin, company_id: locked_company.id, now: now)
             if legacy_match && credential && legacy_match.employee_id != credential.employee_id
-              # The PIN is both a Payroll worker's and an unmoved AIRE worker's,
-              # so nobody can tell who typed it. Refuse it, and drop the AIRE
-              # copy so the Payroll worker's next try works; the AIRE worker
-              # gets a Payroll PIN from staff.
-              retire_conflicting_legacy_pin!(locked_company, device, legacy_match, credential)
-              credential = employee = subject = nil
+              # The PIN is both a Payroll worker's and an AIRE worker's. If the
+              # AIRE worker can't sign in anyway, drop their copy and let the
+              # Payroll worker in. Otherwise nobody can tell who typed it:
+              # refuse it and drop the AIRE copy so the Payroll worker's next
+              # try works; the AIRE worker shows on the Workers card until
+              # staff give them a Payroll PIN.
+              if retire_conflicting_legacy_pin!(locked_company, device, legacy_match, credential, now)
+                credential = employee = subject = nil
+              end
             elsif legacy_match && credential.nil?
               legacy_pin, legacy_credential, employee, subject = lock_worker_by_legacy_pin(locked_company, legacy_match, pin, now)
             end
@@ -1469,7 +1478,8 @@ module Timekeeping
             company: locked_company,
             device: device,
             identification_mode: lockout.identification_mode,
-            now: now
+            now: now,
+            strict: lockout.strict
           )
           failure_to_raise = failure_lockout.record_failure!(code: lockout_code)
           pending_alert = failure_lockout.pending_alert
@@ -4253,8 +4263,10 @@ module Timekeeping
     # the credential's configurer. The PIN-only seat limit isn't checked here:
     # the worker already counted against it from the import.
     def move_legacy_pin!(locked_company, device, legacy_pin, credential, employee, subject, pin, now)
+      # Only a PIN Payroll wouldn't issue (not 6 digits) is marked, so a
+      # 6-digit AIRE PIN doesn't keep the keypad at 4 to 8 digits.
       attributes = system_pin_attributes(locked_company, pin, actor: legacy_pin.imported_by_user, now: now)
-        .merge(legacy_pin_carried_over: true)
+        .merge(legacy_pin_carried_over: !KioskPinLookup.valid_format?(pin))
       if credential
         credential.update!(attributes)
       else
@@ -4276,18 +4288,30 @@ module Timekeeping
       credential
     end
 
-    def retire_conflicting_legacy_pin!(locked_company, device, legacy_match, credential)
-      deleted = TimekeepingKioskLegacyPin.where(company_id: locked_company.id, id: legacy_match.id).delete_all
-      return if deleted.zero?
+    # Deletes an AIRE row whose PIN a Payroll worker also uses, locked after
+    # the Payroll worker's rows (sign-in's order). Returns true when the AIRE
+    # worker could still sign in, so the attempt must be refused; false when
+    # their row was unusable anyway (not eligible, terminated, a disabled
+    # credential or already a Payroll PIN) and the Payroll worker goes on.
+    def retire_conflicting_legacy_pin!(locked_company, device, legacy_match, credential, now)
+      legacy_pin = TimekeepingKioskLegacyPin.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: legacy_match.id)
+      return false unless legacy_pin
+
+      legacy_employee = Employee.where(company_id: locked_company.id).find_by(id: legacy_pin.employee_id)
+      legacy_credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: legacy_pin.employee_id).first
+      usable = employee_eligible_for_kiosk?(legacy_employee, now) &&
+        (legacy_credential.nil? || (legacy_credential.active? && legacy_credential.pin_lookup_digest.nil?))
+      TimekeepingKioskLegacyPin.where(company_id: locked_company.id, id: legacy_pin.id).delete_all
 
       audit_kiosk_event!(
         company: locked_company,
         device: device,
-        action: "timekeeping_kiosk#legacy_pin_conflict",
+        action: usable ? KioskLegacyPins::CONFLICT_ACTION : "timekeeping_kiosk#legacy_pin_retired",
         record_type: "TimekeepingKioskWorkerCredential",
         record_id: credential.id,
-        metadata: { credential_id: credential.id, legacy_employee_id: legacy_match.employee_id, source: legacy_match.source }
+        metadata: { credential_id: credential.id, legacy_employee_id: legacy_pin.employee_id, source: legacy_pin.source }
       )
+      usable
     end
 
     def lock_and_verify_active_site!(company:, site_id:)

@@ -154,6 +154,35 @@ RSpec.describe "kiosk_legacy_pins tasks" do
     expect(err).to include("ACTOR_USER_ID is required")
   end
 
+  it "counts a worker with a disabled kiosk credential as ineligible and accepts a header with spaces" do
+    map!("11", employee_a)
+    map!("12", employee_b)
+    TenantScope.with_company(company.id) do
+      subject = TimekeepingClockSubject.create!(company: company, employee: employee_a, subject_kind: "employee")
+      TimekeepingKioskWorkerCredential.create!(company: company, clock_subject: subject, employee: employee_a, worker_code: "1001",
+        pin_verifier: Timekeeping::KioskPinVerifier.unusable_pending_verifier, status: "disabled", configured_by_user: admin,
+        configured_at: Time.current, disabled_at: Time.current, disabled_by_user: admin)
+    end
+    csv = " aire_user_id , kiosk_pin_digest ,kiosk_pin_lookup_hash \n11,#{digest('4826')},#{lookup('4826')}\n" \
+          "12,#{digest('7391')},#{lookup('7391')}\n"
+    result = TenantScope.with_company(company.id) do
+      Timekeeping::KioskLegacyPins.import!(company: company, csv: csv, actor: admin, expires_at: 30.days.from_now)
+    end
+    expect(result).to include(imported: 1, ineligible: 1)
+    expect(stored.map(&:employee_id)).to eq([ employee_b.id ])
+  end
+
+  it "refuses an actor who is inactive or can't access the company" do
+    outsider = create(:user, role: :org_admin, company: other_company, organization: other_company.organization)
+    inactive = create(:user, role: :org_admin, company: company, organization: company.organization)
+    inactive.update_columns(active: false)
+    [ [ outsider, "can't access" ], [ inactive, "not an active user" ] ].each do |user, message|
+      _out, err, aborted = run_task("kiosk_legacy_pins:expire", COMPANY_ID: company.id, ACTOR_USER_ID: user.id)
+      expect(aborted).to be(true)
+      expect(err).to include(message)
+    end
+  end
+
   it "says the rows stay inert when the key is not set here" do
     ENV.delete(Timekeeping::KioskLegacyPins::ENV_NAME)
     map!("11", employee_a)

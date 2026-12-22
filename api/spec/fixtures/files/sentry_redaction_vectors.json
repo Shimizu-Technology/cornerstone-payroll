@@ -2,6 +2,10 @@
   "_comment": "Shared redaction vectors (all values synthetic). `redacted` and `preserved` are read by api/spec/initializers/sentry_spec.rb (CornerstoneSentry.redact_string), web/src/lib/sentry.test.tsx (redactSensitiveText) and the alert email scrubber spec; Sentry must produce `expected` exactly on both sides. `database` is backend-only (the frontend has no Postgres errors): `db_message` cases go through a database error's message, `text` cases through any text, on both the Sentry and email paths.",
   "redacted": [
     {
+      "input": "legacy digest $2a$12$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0 rejected",
+      "expected": "legacy digest [REDACTED] rejected"
+    },
+    {
       "input": "SSN 123-45-6789",
       "expected": "SSN [REDACTED]"
     },

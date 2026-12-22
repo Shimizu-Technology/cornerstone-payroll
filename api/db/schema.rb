@@ -10188,7 +10188,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_150000) do
     t.index ["imported_by_user_id"], name: "idx_tk_kiosk_legacy_pins_importer"
     t.check_constraint "char_length(btrim(source_user_id::text)) >= 1 AND char_length(btrim(source_user_id::text)) <= 64", name: "tk_kiosk_legacy_pins_source_user_check"
     t.check_constraint "lookup_hash::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_legacy_pins_lookup_check"
-    t.check_constraint "pin_digest::text ~ '^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$'::text", name: "tk_kiosk_legacy_pins_digest_check"
+    t.check_constraint "pin_digest::text ~ '^\\$2[aby]\\$(0[4-9]|1[0-5])\\$[./A-Za-z0-9]{53}$'::text", name: "tk_kiosk_legacy_pins_digest_check"
     t.check_constraint "source::text = 'aire_services'::text", name: "tk_kiosk_legacy_pins_source_check"
   end
 

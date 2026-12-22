@@ -5,7 +5,8 @@
 # logged or serialized: inspect and as_json leave them out.
 class TimekeepingKioskLegacyPin < ApplicationRecord
   SOURCES = %w[aire_services].freeze
-  DIGEST_PATTERN = %r{\A\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}\z}
+  # bcrypt with a cost of 4 to 15 (AIRE uses Rails' default, 12).
+  DIGEST_PATTERN = %r{\A\$2[aby]\$(?:0[4-9]|1[0-5])\$[./A-Za-z0-9]{53}\z}
   LOOKUP_PATTERN = /\A[0-9a-f]{64}\z/
   SECRET_ATTRIBUTES = %w[pin_digest lookup_hash].freeze
 

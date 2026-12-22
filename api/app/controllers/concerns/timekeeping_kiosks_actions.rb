@@ -25,7 +25,7 @@ module TimekeepingKiosksActions
     before_action :limit_typed_pins!, only: %i[check_worker_pin assign_worker_pin]
     before_action :require_switch_history!,
       only: %i[index revoke disable_worker_credential unlock unlock_all lock_all unlock_worker_credential unsaved_actions
-               handle_unsaved_action expire_legacy_pins]
+               handle_unsaved_action]
   end
 
   def index
@@ -160,12 +160,6 @@ module TimekeepingKiosksActions
     skip_default_audit_log!
     device = service.unlock_device!(company: current_company, device_id: params[:id], authorize: write_authorizer)
     render json: { device: device }
-  end
-
-  # Deletes the company's AIRE PIN copies (AIRE PIN carry-over).
-  def expire_legacy_pins
-    skip_default_audit_log!
-    render json: service.expire_legacy_pins!(company: current_company, authorize: write_authorizer)
   end
 
   def unlock_all

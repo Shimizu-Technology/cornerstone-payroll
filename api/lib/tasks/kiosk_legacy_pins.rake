@@ -11,11 +11,15 @@ namespace :kiosk_legacy_pins do
     company_id
   end
 
-  parse_actor = lambda do
+  parse_actor = lambda do |company_id|
     actor_id = Integer(ENV.fetch("ACTOR_USER_ID", ""), 10, exception: false)
     abort "ACTOR_USER_ID is required (the admin the import and the moved credentials are recorded under)." unless actor_id&.positive?
 
-    User.find_by(id: actor_id) || abort("No user with ACTOR_USER_ID #{actor_id}.")
+    actor = User.find_by(id: actor_id) || abort("No user with ACTOR_USER_ID #{actor_id}.")
+    abort "ACTOR_USER_ID #{actor_id} is not an active user." unless actor.active?
+    abort "ACTOR_USER_ID #{actor_id} can't access COMPANY_ID #{company_id}." unless actor.can_access_company?(company_id)
+
+    actor
   end
 
   desc "Load AIRE kiosk PINs from FILE (the read-only AIRE export) for COMPANY_ID. Dry run unless APPLY=true. " \
@@ -31,7 +35,7 @@ namespace :kiosk_legacy_pins do
     rescue ArgumentError
       abort "EXPIRES_AT must be an ISO 8601 time, for example 2027-02-15T00:00:00+10:00."
     end
-    actor = parse_actor.call
+    actor = parse_actor.call(company_id)
     apply = ENV["APPLY"] == "true"
 
     result = TenantScope.with_company(company_id) do
@@ -66,7 +70,7 @@ namespace :kiosk_legacy_pins do
   desc "Delete every AIRE kiosk PIN copy for COMPANY_ID (ACTOR_USER_ID is recorded in the audit log)"
   task expire: :environment do
     company_id = parse_company_id.call
-    actor = parse_actor.call
+    actor = parse_actor.call(company_id)
     deleted = TenantScope.with_company(company_id) do
       ActiveRecord::Base.transaction do
         company = Company.find(company_id)
