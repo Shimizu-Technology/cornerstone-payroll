@@ -65,6 +65,11 @@ export function LocationRulesSummary({ rules }: { rules: LocationRules }): React
         <CardContent className="space-y-2 text-sm text-neutral-700">
           <p><span className="font-semibold text-neutral-900">{ENFORCEMENT_LABELS[rules.policy.enforcement]}.</span> {rules.policy.description}</p>
           {rules.policy.enforcement === 'require' && <p>{unavailableLabel(rules.policy)}</p>}
+          {rules.policy.enforcement !== 'off' && rules.policy.accuracy_allowance_meters != null && (
+            <p data-testid="location-accuracy-allowance-summary">
+              GPS accuracy allowance: up to {rules.policy.accuracy_allowance_meters} m added to each site&apos;s radius for the phone&apos;s reported accuracy.
+            </p>
+          )}
           {rules.policy.enforcement !== 'off' && (
             <p className="text-neutral-600">Workers see: &ldquo;{rules.worker_notice}&rdquo;</p>
           )}

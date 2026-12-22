@@ -133,6 +133,10 @@ module Timekeeping
         place_search_provider: Timekeeping::PlaceSearch.provider&.to_s,
         place_search_available: can_manage && Timekeeping::PlaceSearch.enabled? && !StagingOutboundPolicy.staging?,
         radius_bounds: { min_meters: TimekeepingSite::MIN_GEOFENCE_RADIUS_METERS, max_meters: TimekeepingSite::MAX_GEOFENCE_RADIUS_METERS },
+        accuracy_allowance_bounds: {
+          min_meters: 0, max_meters: TimekeepingLocationPolicy::MAX_ACCURACY_ALLOWANCE_METERS,
+          default_meters: TimekeepingLocationPolicy::DEFAULT_ACCURACY_ALLOWANCE_METERS
+        },
         policy: serialize_policy(policy),
         worker_notice: WORKER_NOTICE,
         sites: sites.map { |site| self.class.serialize_site(site) }
@@ -144,6 +148,8 @@ module Timekeeping
         code: "invalid_enforcement", message: "Choose off, flag or require.")
       unavailable_action = normalize_choice!(params[:unavailable_action], TimekeepingLocationPolicy::UNAVAILABLE_ACTIONS,
         code: "invalid_unavailable_action", message: "Choose block or flag for a refused or unavailable location.")
+      allowance_provided = params.key?(:accuracy_allowance_meters) || params.key?("accuracy_allowance_meters")
+      allowance = accuracy_allowance!(params[:accuracy_allowance_meters] || params["accuracy_allowance_meters"]) if allowance_provided
 
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
         if enforcement != "off" && !TimekeepingSite.active.pinned.exists?(company_id: locked_company.id)
@@ -153,12 +159,15 @@ module Timekeeping
         policy = TimekeepingLocationPolicy.lock("FOR UPDATE").find_by(company_id: locked_company.id) ||
           TimekeepingLocationPolicy.new(company: locked_company)
         before = policy.persisted? ? serialize_policy(policy) : serialize_policy(TimekeepingLocationPolicy.effective_for(locked_company))
+        # Left out, the allowance keeps its saved value, so an older screen never resets it.
         policy.assign_attributes(enforcement: enforcement, unavailable_action: unavailable_action, updated_by_user: locked_actor)
+        policy.accuracy_allowance_meters = allowance if allowance_provided
         policy.save! if policy.new_record? || policy.changed?
         after = serialize_policy(policy)
-        if before.slice(:enforcement, :unavailable_action) != after.slice(:enforcement, :unavailable_action)
+        audited = %i[enforcement unavailable_action accuracy_allowance_meters]
+        if before.slice(*audited) != after.slice(*audited)
           audit!(locked_company, locked_actor, "TimekeepingLocationPolicy", policy.id, "timekeeping_location_policy#update",
-            before: before.slice(:enforcement, :unavailable_action), after: after.slice(:enforcement, :unavailable_action))
+            before: before.slice(*audited), after: after.slice(*audited))
         end
         after
       end
@@ -218,6 +227,7 @@ module Timekeeping
       {
         enforcement: policy.enforcement,
         unavailable_action: policy.unavailable_action,
+        accuracy_allowance_meters: policy.accuracy_allowance_meters,
         description: POLICY_DESCRIPTIONS.fetch(policy.enforcement),
         updated_at: policy.updated_at&.iso8601,
         updated_by_name: policy.updated_by_user&.name
@@ -245,6 +255,17 @@ module Timekeeping
       site.save!
     rescue ActiveRecord::RecordInvalid => error
       raise ValidationError.new("invalid_site_pin", error.record.errors.full_messages.to_sentence)
+    end
+
+    def accuracy_allowance!(raw)
+      max = TimekeepingLocationPolicy::MAX_ACCURACY_ALLOWANCE_METERS
+      value = case raw
+      when Integer then raw
+      when String then raw.strip.match?(/\A\d{1,3}\z/) ? raw.strip.to_i : nil
+      end
+      return value if value&.between?(0, max)
+
+      raise ValidationError.new("invalid_accuracy_allowance", "Enter a GPS accuracy allowance from 0 to #{max} meters.")
     end
 
     def normalize_choice!(raw, allowed, code:, message:)

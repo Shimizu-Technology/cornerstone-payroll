@@ -9581,9 +9581,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_160000) do
     t.datetime "updated_at", null: false
     t.boolean "auto_approve_ordinary_shifts", default: false, null: false
     t.integer "auto_approve_max_minutes"
+    t.integer "auto_approve_clock_out_grace_minutes"
     t.index ["company_id"], name: "idx_tk_clock_rules_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_tk_clock_rules_updated_by"
     t.check_constraint "NOT auto_approve_ordinary_shifts OR auto_approve_max_minutes IS NOT NULL", name: "tk_clock_rules_auto_approve_enabled_requires_max_check"
+    t.check_constraint "auto_approve_clock_out_grace_minutes IS NULL OR auto_approve_clock_out_grace_minutes >= 0 AND auto_approve_clock_out_grace_minutes <= 30", name: "tk_clock_rules_clock_out_grace_check"
     t.check_constraint "auto_approve_max_minutes IS NULL OR auto_approve_max_minutes >= 1 AND auto_approve_max_minutes <= 1440", name: "tk_clock_rules_auto_approve_max_minutes_check"
     t.check_constraint "daily_alert_minutes IS NULL OR daily_alert_minutes >= 1 AND daily_alert_minutes <= 1440", name: "tk_clock_rules_daily_alert_check"
     t.check_constraint "early_clock_in_minutes IS NULL OR early_clock_in_minutes >= 0 AND early_clock_in_minutes <= 120", name: "tk_clock_rules_early_window_check"
@@ -10394,8 +10396,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_160000) do
     t.bigint "updated_by_user_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "accuracy_allowance_meters", default: 100, null: false
     t.index ["company_id"], name: "idx_timekeeping_location_policies_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_timekeeping_location_policies_updated_by"
+    t.check_constraint "accuracy_allowance_meters >= 0 AND accuracy_allowance_meters <= 250", name: "timekeeping_location_policies_accuracy_allowance_check"
     t.check_constraint "enforcement::text = ANY (ARRAY['off'::character varying::text, 'flag'::character varying::text, 'require'::character varying::text])", name: "timekeeping_location_policies_enforcement_check"
     t.check_constraint "unavailable_action::text = ANY (ARRAY['block'::character varying::text, 'flag'::character varying::text])", name: "timekeeping_location_policies_unavailable_check"
   end

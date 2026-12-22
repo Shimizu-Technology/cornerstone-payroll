@@ -25,6 +25,8 @@ export interface LocationRulesSite {
 export interface LocationPolicy {
   enforcement: LocationEnforcement;
   unavailable_action: LocationUnavailableAction;
+  /** How far the phone's reported GPS accuracy may widen a site's radius (0 to 250 m, 100 by default). */
+  accuracy_allowance_meters?: number;
   description: string;
   updated_at: string | null;
   updated_by_name: string | null;
@@ -36,6 +38,7 @@ export interface LocationRules {
   place_search_provider: 'nominatim' | 'google' | null;
   place_search_available: boolean;
   radius_bounds: { min_meters: number; max_meters: number };
+  accuracy_allowance_bounds?: { min_meters: number; max_meters: number; default_meters: number };
   policy: LocationPolicy;
   worker_notice: string;
   sites: LocationRulesSite[];
@@ -57,7 +60,7 @@ export interface SitePinInput {
 const createTimekeepingLocationRulesApi = (base: '/admin' | '/client') => ({
   get: () => api.get<LocationRules>(`${base}/timekeeping_location_rules`),
   getForSupervisor: () => api.get<LocationRules>('/supervisor/location_rules'),
-  updatePolicy: (policy: { enforcement: LocationEnforcement; unavailable_action: LocationUnavailableAction }) =>
+  updatePolicy: (policy: { enforcement: LocationEnforcement; unavailable_action: LocationUnavailableAction; accuracy_allowance_meters?: number }) =>
     api.put<{ policy: LocationPolicy }>(`${base}/timekeeping_location_rules/policy`, policy),
   updatePin: (siteId: number, pin: SitePinInput) =>
     api.put<{ site: LocationRulesSite }>(`${base}/timekeeping_location_rules/sites/${siteId}/pin`, pin),

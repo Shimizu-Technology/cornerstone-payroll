@@ -664,7 +664,7 @@ function confirmationText(result: PhoneClockActionResult): string {
   if (result.action === 'manual_recovery' && result.recovery) {
     return result.replayed
       ? 'This time is already saved. No duplicate shift was created.'
-      : `Missed time saved (${recoverySourceLabel(result.recovery.recoverySource)}).`;
+      : `Missed time saved (${recoverySourceLabel(result.recovery.recoverySource)}) and sent to your manager for approval.`;
   }
   return 'Clock action saved.';
 }
