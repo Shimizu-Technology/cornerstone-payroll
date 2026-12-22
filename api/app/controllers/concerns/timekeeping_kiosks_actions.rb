@@ -234,12 +234,32 @@ module TimekeepingKiosksActions
   end
 
   def limit_typed_pins!
-    return if action_name == "assign_worker_pin" && request.request_parameters["mode"].to_s.strip != "custom"
+    kind = typed_pin_kind
+    return unless kind
 
     # Authentication has already resolved the trusted user here, which
     # Rack::Attack's middleware cannot key on.
-    refusal = typed_pin_limiter.spend!
+    render_typed_pin_refusal(typed_pin_limiter.spend!(kind))
+  end
+
+  # check and a custom PIN answer whether a typed PIN is free; a generated
+  # PIN is never one in use, so many draws show which are. "Let them set it"
+  # returns no PIN.
+  def typed_pin_kind
+    return "typed" if action_name == "check_worker_pin"
+
+    Timekeeping::KioskTypedPinLimiter.kind_for_mode(request.request_parameters["mode"])
+  end
+
+  # 429 when a budget is used up; 503, closed, when it can't be counted.
+  def render_typed_pin_refusal(refusal)
     return unless refusal
+
+    if refusal == Timekeeping::KioskTypedPinLimiter::UNAVAILABLE
+      response.set_header("Retry-After", "60")
+      return render json: { code: "pin_check_unavailable", error: "PIN changes are briefly unavailable. Try again in a minute." },
+        status: :service_unavailable
+    end
 
     response.set_header("Retry-After", refusal.retry_after.to_s)
     render json: { code: "pin_check_rate_limited", error: refusal.message }, status: :too_many_requests
@@ -252,9 +272,9 @@ module TimekeepingKiosksActions
   end
 
   # Counts answers that say a typed PIN is someone's, for the "many PINs in
-  # use" alert. Only custom (typed) PINs reach the limiter.
+  # use" alert. Only typed PINs (check and custom) count.
   def noting_typed_pin_in_use
-    typed = action_name == "check_worker_pin" || request.request_parameters["mode"].to_s.strip == "custom"
+    typed = typed_pin_kind == "typed"
     result = yield
     code = result.is_a?(Hash) ? (result["code"] || result[:code]) : nil
     typed_pin_limiter.note_in_use! if typed && Timekeeping::KioskTypedPinLimiter::IN_USE_CODES.include?(code.to_s)

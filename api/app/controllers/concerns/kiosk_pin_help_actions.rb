@@ -19,8 +19,9 @@ module KioskPinHelpActions
       response.headers["Cache-Control"] = "private, no-store"
       response.headers["Pragma"] = "no-cache"
     end
-    # A custom reset answers whether a typed PIN is free, so it spends from
-    # the same typed-PIN budgets as Site kiosks' check and custom PIN.
+    # A custom reset answers whether a typed PIN is free, and a generated one
+    # is never a PIN in use, so both spend from the same budgets as Site
+    # kiosks' check, custom PIN and generated PIN.
     before_action :limit_typed_pins!, only: :reset
   end
 
@@ -63,10 +64,21 @@ module KioskPinHelpActions
   def custom_reset? = request.request_parameters["mode"].to_s.strip == "custom"
 
   def limit_typed_pins!
-    return unless custom_reset?
+    kind = Timekeeping::KioskTypedPinLimiter.kind_for_mode(request.request_parameters["mode"])
+    return unless kind
 
-    refusal = typed_pin_limiter.spend!
+    render_typed_pin_refusal(typed_pin_limiter.spend!(kind))
+  end
+
+  # 429 when a budget is used up; 503, closed, when it can't be counted.
+  def render_typed_pin_refusal(refusal)
     return unless refusal
+
+    if refusal == Timekeeping::KioskTypedPinLimiter::UNAVAILABLE
+      response.set_header("Retry-After", "60")
+      return render json: { code: "pin_check_unavailable", error: "PIN changes are briefly unavailable. Try again in a minute." },
+        status: :service_unavailable
+    end
 
     response.set_header("Retry-After", refusal.retry_after.to_s)
     render json: { code: "pin_check_rate_limited", error: refusal.message }, status: :too_many_requests

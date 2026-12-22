@@ -579,9 +579,9 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       expect(rows.map { |row| [ row.event_category, row.user_id, row.record_type, row.record_id ] })
         .to eq([ [ "security", admin.id, "Company", company.id ] ] * 2)
       expect(rows.map(&:metadata)).to eq([
-        { "limit_scope" => "user", "limit_window" => "minute", "limit" => 30, "limit_per_minute" => 30, "strict" => false,
+        { "limit_scope" => "user", "limit_window" => "minute", "limit" => 30, "limit_per_minute" => 30, "strict" => false, "kind" => "typed",
           "endpoint" => "check_worker_pin", "employee_id" => employee_a.id.to_s },
-        { "limit_scope" => "company", "limit_window" => "minute", "limit" => 60, "limit_per_minute" => 60, "strict" => false,
+        { "limit_scope" => "company", "limit_window" => "minute", "limit" => 60, "limit_per_minute" => 60, "strict" => false, "kind" => "typed",
           "endpoint" => "assign_worker_pin", "employee_id" => employee_b.id.to_s }
       ])
       expect(rows.map(&:metadata).to_json).not_to include("482917")
@@ -624,11 +624,115 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
         expect(probe_alerts.map { |event| event.metadata["kind"] }).to eq([ "hour" ])
         expect(probe_alerts.first.metadata.to_json).not_to include("582039")
 
-        # Still within the rolling hour after the clock passes the top of the hour.
-        travel 30.minutes
+        # Refused retries aren't counted, so they don't stretch the lockout.
+        2.times { expect(check_pin(employee_a, "582039")).to have_http_status(:too_many_requests) }
+
+        # 55 minutes on is 5 past the next hour: the last hour's 3 checks still
+        # weigh 3 x 55/60, rounded down to 2, so one more fits and then the rolling
+        # hour is full again. (A fixed hour would allow 3; counted retries, none.)
+        travel 55.minutes
+        expect(check_pin(employee_a, "582039")).to have_http_status(:ok)
         expect(check_pin(employee_a, "582039")).to have_http_status(:too_many_requests)
         travel 2.hours
         expect(check_pin(employee_a, "582039")).to have_http_status(:ok)
+      end
+
+      it "doesn't spend a user's budget on a request the company's budget refuses" do
+        stub_const("#{limiter}::NORMAL", budgets(user: { "hour" => 2 }, company: { "hour" => 1 }))
+        other_admin = create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_pin_only_admin_two")
+        expect(check_pin(employee_a, "582039", user: other_admin)).to have_http_status(:ok)
+        3.times { expect(check_pin(employee_a, "582039")).to have_http_status(:too_many_requests) }
+
+        stub_const("#{limiter}::NORMAL", budgets(user: { "hour" => 2 }))
+        2.times { expect(check_pin(employee_a, "582039")).to have_http_status(:ok) }
+        expect(check_pin(employee_a, "582039")).to have_http_status(:too_many_requests)
+        expect(audit_rows(limiter::LIMITED_ACTION).map { |row| row.metadata["limit_scope"] }).to eq(%w[company user])
+      end
+
+      it "refuses, closed, when the budgets can't be counted" do
+        allow(limiter.cache).to receive(:increment).and_return(nil)
+        expect(check_pin(employee_a, "582039")).to have_http_status(:service_unavailable)
+        expect(response.parsed_body.fetch("code")).to eq("pin_check_unavailable")
+        expect(response.headers["Retry-After"]).to eq("60")
+
+        post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin", params: {}.to_json, headers: admin_headers
+        expect(response).to have_http_status(:service_unavailable)
+        expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.where(employee_id: employee_a.id).count }).to eq(0)
+      end
+
+      it "gives generated PINs their own hourly budget, audited and emailed; Give PINs and Let them set it don't spend it" do
+        stub_const("#{limiter}::GENERATE_NORMAL", {
+          "user" => { "hour" => 2, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 }
+        })
+        assign_pin!(employee_a)
+        post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin", params: { mode: "generate" }.to_json,
+          headers: admin_headers
+        expect(response).to have_http_status(:ok)
+        before_pin = credential_for(employee_a).pin_lookup_digest
+
+        post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin", params: {}.to_json, headers: admin_headers
+        expect(response).to have_http_status(:too_many_requests)
+        expect(response.parsed_body).to eq("code" => "pin_check_rate_limited",
+          "error" => "Too many new PINs this hour. Try again later, or use Give PINs.")
+        expect(credential_for(employee_a).pin_lookup_digest).to eq(before_pin)
+        # Typed checks keep their own budget.
+        expect(check_pin(employee_b, "582039")).to have_http_status(:ok)
+
+        rows = audit_rows(limiter::LIMITED_ACTION)
+        expect(rows.map { |row| row.metadata.slice("kind", "limit_scope", "limit_window", "limit", "endpoint") })
+          .to eq([ { "kind" => "generate", "limit_scope" => "user", "limit_window" => "hour", "limit" => 2,
+                     "endpoint" => "assign_worker_pin" } ])
+        expect(probe_alerts.map { |event| event.metadata["kind"] }).to eq([ "generate_hour" ])
+
+        post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_b.id}/pin", params: { mode: "worker_self_set" }.to_json,
+          headers: admin_headers
+        # "Let them set it" returns no PIN, so the budget doesn't apply.
+        expect(response).not_to have_http_status(:too_many_requests)
+      end
+
+      it "uses the strict generate budgets once PIN-only PINs can be shorter than 6 digits" do
+        stub_const("#{limiter}::GENERATE_STRICT", {
+          "user" => { "hour" => 1_000, "day" => 1 }, "company" => { "hour" => 1_000, "day" => 1_000 }
+        })
+        update_settings!(pin_length: 4)
+        assign_pin!(employee_a)
+        post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_b.id}/pin", params: {}.to_json, headers: admin_headers
+        expect(response).to have_http_status(:too_many_requests)
+        expect(response.parsed_body.fetch("error")).to eq("Too many new PINs today. Try again tomorrow, or use Give PINs.")
+        expect(audit_rows(limiter::LIMITED_ACTION).last.metadata).to include("kind" => "generate", "strict" => true, "limit" => 1)
+      end
+
+      it "in strict mode, emails when a paced sweep reaches 75% of the daily budget" do
+        stub_const("#{limiter}::STRICT", budgets(user: { "day" => 4 }))
+        update_settings!(pin_length: 4)
+        2.times { expect(check_pin(employee_a, "5820")).to have_http_status(:ok) }
+        expect(audit_rows(limiter::NEAR_CAP_ACTION)).to be_empty
+        2.times { expect(check_pin(employee_a, "5820")).to have_http_status(:ok) }
+
+        rows = audit_rows(limiter::NEAR_CAP_ACTION)
+        expect(rows.map { |row| row.metadata.slice("limit_scope", "limit", "strict") })
+          .to eq([ { "limit_scope" => "user", "limit" => 4, "strict" => true } ])
+        expect(probe_alerts.map { |event| event.metadata["kind"] }).to eq([ "near_cap" ])
+      end
+
+      it "in strict mode, emails after 5 in-use answers in a rolling day" do
+        # Early in a UTC day, so the 8 hours below stay inside one day window.
+        travel_to(Time.current.utc.beginning_of_day + 10.minutes + 5.seconds)
+        stub_const("#{limiter}::STRICT", budgets)
+        update_settings!(pin_length: 4)
+        taken = assign_pin!(employee_a)
+        4.times do |i|
+          check_pin(employee_b, taken)
+          travel 2.hours if i < 3
+        end
+        expect(audit_rows(limiter::IN_USE_ACTION)).to be_empty
+        travel 2.hours
+        expect(check_pin(employee_b, taken).parsed_body.fetch("code")).to eq("pin_in_use")
+
+        rows = audit_rows(limiter::IN_USE_ACTION)
+        expect(rows.map { |row| row.metadata.slice("window", "in_use_count", "threshold") })
+          .to eq([ { "window" => "day", "in_use_count" => 5, "threshold" => 5 } ])
+        expect(probe_alerts.map { |event| event.metadata["kind"] }).to eq([ "in_use_day" ])
       end
 
       it "stops a user after the rolling day's budget, and the company after its hourly one" do
@@ -677,7 +781,7 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
 
         rows = audit_rows(limiter::IN_USE_ACTION)
         expect(rows.size).to eq(1)
-        expect(rows.first.metadata).to include("threshold_per_hour" => 3, "endpoint" => "check_worker_pin")
+        expect(rows.first.metadata).to include("window" => "hour", "threshold" => 3, "endpoint" => "check_worker_pin")
         expect(rows.first.metadata.to_json).not_to include(taken)
         expect(probe_alerts.map { |event| event.metadata["kind"] }).to eq([ "in_use" ])
       end

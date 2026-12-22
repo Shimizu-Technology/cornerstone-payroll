@@ -584,7 +584,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(custom_reset(admin, employee_b, "582053")).to have_http_status(:too_many_requests)
       expect(response.parsed_body).to eq("code" => "pin_check_rate_limited", "error" => "Too many PIN checks. Wait a minute, then try again.")
       expect(pin_digest_of(employee_b)).to eq(before_b)
-      # A generated reset types no PIN, so it is never limited.
+      # A generated reset types no PIN: it spends from the generate budget, not the typed minute.
       expect(reset_for(admin, employee_k, "admin/timekeeping_kiosk_pins")).to have_http_status(:ok)
 
       # A supervisor's custom resets count against its own budget.
@@ -593,6 +593,21 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(custom_reset(supervisor, employee_k, "582083", namespace: "supervisor/kiosk_pins")).to have_http_status(:too_many_requests)
       expect(audits(limiter::LIMITED_ACTION).map { |row| [ row.user_id, row.metadata["endpoint"] ] })
         .to eq([ [ admin.id, "pin_help_reset" ], [ supervisor.id, "pin_help_reset" ] ])
+    end
+
+    it "spends a generated reset from the generate budget, so repeated draws can't map the PINs in use" do
+      limiter = Timekeeping::KioskTypedPinLimiter
+      stub_const("#{limiter}::GENERATE_NORMAL", {
+        "user" => { "hour" => 1, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 }
+      })
+      expect(reset_for(supervisor, employee_k, "supervisor/kiosk_pins")).to have_http_status(:ok), response.body
+      before_k = pin_digest_of(employee_k)
+      expect(reset_for(supervisor, employee_k, "supervisor/kiosk_pins")).to have_http_status(:too_many_requests)
+      expect(response.parsed_body).to eq("code" => "pin_check_rate_limited",
+        "error" => "Too many new PINs this hour. Try again later, or use Give PINs.")
+      expect(pin_digest_of(employee_k)).to eq(before_k)
+      expect(audits(limiter::LIMITED_ACTION).map { |row| row.metadata.slice("kind", "endpoint", "limit_window") })
+        .to eq([ { "kind" => "generate", "endpoint" => "pin_help_reset", "limit_window" => "hour" } ])
     end
 
     it "reads a worker's own current PIN as unavailable on a custom reset, so nobody learns whose PIN it is" do

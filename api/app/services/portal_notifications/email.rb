@@ -320,6 +320,10 @@ module PortalNotifications
       elsif events.one? && event.event_type == "timekeeping_kiosk_pin_probe"
         line = case event.metadata["kind"]
         when "in_use" then "One person got many \"PIN already in use\" answers in an hour."
+        when "in_use_day" then "One person got several \"PIN already in use\" answers today."
+        when "near_cap" then "One person or company used most of today's limit for typed PINs."
+        when "generate_day" then "One person or company used up the daily limit for new PINs."
+        when "generate_hour" then "One person or company used up the hourly limit for new PINs."
         when "day" then "One person or company used up the daily limit for typed PINs."
         else "One person or company used up the hourly limit for typed PINs."
         end
