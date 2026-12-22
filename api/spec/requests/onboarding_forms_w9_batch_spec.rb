@@ -79,7 +79,7 @@ RSpec.describe "Forms tracker bulk W-9 invites", type: :request do
     expect(response).to have_http_status(:ok)
     expect(data).to include("form_kind" => "w9", "email_confirmation_required" => true, "daily_remaining" => 200)
     expect(data["recipients"].map { |row| row["masked_email"] }).to eq(%w[c••••@example.test] * 3)
-    expect(data["confirmation_key"]).to match(/\A[0-9a-f]{64}\z/)
+    expect(data["confirmation_key"]).to match(/\A\d+\.[0-9a-f]{64}\z/)
     expect(response.body).not_to include("contractor0@example.test")
 
     start_w9(manager, people.map(&:id))
@@ -193,6 +193,183 @@ RSpec.describe "Forms tracker bulk W-9 invites", type: :request do
     expect(EmployeeW9Invite.where(employee: people.second).count).to eq(1)
   end
 
+  it "binds each send to the address in the confirmed plan, never one edited after the key was checked" do
+    people = contractors(2)
+    target = people.first
+    allow(OnboardingForms::W9Batch).to receive(:verify_confirmation!).and_wrap_original do |original, *args, **kwargs|
+      original.call(*args, **kwargs).tap do
+        # An edit that commits after the key matched, before the sends are recorded.
+        Employee.where(id: target.id).update_all(email: "edited.after.review@example.test")
+      end
+    end
+    start_w9(manager, people.map(&:id))
+    expect(response).to have_http_status(:accepted)
+    batch = OnboardingFormBatch.find(data["id"])
+    expected = OnboardingForms::W9Batch.email_digest(company.id, target.id, "contractor0@example.test")
+    expect(batch.sends.find_by(employee: target).recipient_email_digest).to eq(expected)
+
+    perform_enqueued_jobs
+    expect(batch.sends.find_by(employee: target)).to have_attributes(status: "skipped", reason_code: "email_changed")
+    expect(EmployeeW9Invite.where(employee: target)).to be_empty
+    expect(EmployeeW9Invite.where(recipient_email: "edited.after.review@example.test")).to be_empty
+    expect(EmployeeW9Invite.where(employee: people.second).count).to eq(1)
+  end
+
+  it "refuses a review more than 30 minutes old" do
+    people = contractors(1)
+    preview(manager, people.map(&:id))
+    key = data["confirmation_key"]
+    travel(OnboardingForms::W9Batch::KEY_LIFETIME + 1.minute) do
+      post "#{base(manager)}/batches", headers: headers(manager), as: :json,
+        params: { employee_ids: people.map(&:id), request_key: SecureRandom.uuid, form_kind: "w9",
+                  email_binding_confirmed: true, confirmation_key: key }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(OnboardingForms::W9Batch::REVIEW_EXPIRED)
+    end
+    # A key whose time was moved forward no longer matches.
+    forged = key.sub(/\A\d+/) { |issued| (issued.to_i + 600).to_s }
+    post "#{base(manager)}/batches", headers: headers(manager), as: :json,
+      params: { employee_ids: people.map(&:id), request_key: SecureRandom.uuid, form_kind: "w9",
+                email_binding_confirmed: true, confirmation_key: forged }
+    expect(response.parsed_body["error"]).to eq(OnboardingForms::W9Batch::CHANGED_SINCE_REVIEW)
+    expect(OnboardingFormBatch.where(company: company)).to be_empty
+  end
+
+  it "replays a start only as the same form kind" do
+    people = contractors(1)
+    key = SecureRandom.uuid
+    start_w9(manager, people.map(&:id), key: key)
+    expect(response).to have_http_status(:accepted)
+    post "#{base(manager)}/batches", headers: headers(manager), as: :json, params: { employee_ids: people.map(&:id), request_key: key }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(OnboardingFormBatch.where(company: company).count).to eq(1)
+  end
+
+  it "never replaces a single W-9 link sent after the batch started" do
+    people = contractors(2)
+    start_w9(manager, people.map(&:id))
+    batch = OnboardingFormBatch.find(data["id"])
+    single = TenantScope.with_company(company.id) do
+      EmployeeW9Invite.create!(company: company, employee: people.first, invited_by: staff, recipient_email: people.first.email,
+        email_binding_confirmed_at: Time.current, email_binding_confirmed_by: staff, token_digest: SecureRandom.hex(32),
+        status: "pending", expires_at: 7.days.from_now)
+    end
+    perform_enqueued_jobs
+
+    expect(batch.sends.find_by(employee: people.first)).to have_attributes(status: "skipped", reason_code: "already_asked",
+      employee_w9_invite_id: nil)
+    expect(single.reload).to have_attributes(status: "pending")
+    expect(EmployeeW9Invite.where(employee: people.first).count).to eq(1)
+    expect(batch.sends.find_by(employee: people.second)).to have_attributes(status: "sent")
+  end
+
+  it "checks for an open link again under the contractor's lock" do
+    person = contractors(1).first
+    TenantScope.with_company(company.id) do
+      EmployeeW9Invite.create!(company: company, employee: person, invited_by: staff, recipient_email: person.email,
+        email_binding_confirmed_at: Time.current, email_binding_confirmed_by: staff, token_digest: SecureRandom.hex(32),
+        status: "pending", expires_at: 7.days.from_now)
+      expect do
+        W9InviteService.create!(company: company, employee: person, actor: manager, recipient_email: person.email,
+          email_binding_confirmed: true, skip_if_open: true)
+      end.to raise_error(W9InviteService::Error) { |error| expect(error.code).to eq("w9_link_open") }
+    end
+    expect(EmployeeW9Invite.where(employee: person).pluck(:status)).to eq(%w[pending])
+  end
+
+  it "counts a delivered or delayed email as sent" do
+    allow(W9Notifications::InviteEmail).to receive(:deliver_invite).and_wrap_original do |_original, invite:, token:|
+      expect(token).to be_present
+      invite.update_columns(delivery_status: "delivered")
+      :delivered
+    end
+    people = contractors(1)
+    start_w9(manager, people.map(&:id))
+    batch = OnboardingFormBatch.find(data["id"])
+    perform_enqueued_jobs
+    expect(batch.sends.first).to have_attributes(status: "sent", email_status: "delivered")
+    expect(batch.sends.first.sent_at).to be_present
+  end
+
+  it "reads a send finished as unconfirmed as sent once its email's result comes in" do
+    people = contractors(1)
+    start_w9(manager, people.map(&:id))
+    batch = OnboardingFormBatch.find(data["id"])
+    send = batch.sends.first
+    send.update_columns(status: "failed", reason_code: "unconfirmed", message: "synthetic unconfirmed", sent_at: nil)
+    OnboardingForms::W9Batch.record_result!(send, batch, "sent")
+    expect(send.reload).to have_attributes(status: "sent", reason_code: nil, message: nil, email_status: "sent")
+    expect(send.sent_at).to be_present
+  end
+
+  it "closes a link the batch issued even when its email was skipped" do
+    people = contractors(1)
+    start_w9(manager, people.map(&:id))
+    batch = OnboardingFormBatch.find(data["id"])
+    send = batch.sends.first
+    OnboardingForms::W9Batch.deliver!(send, batch)
+    invite = EmployeeW9Invite.find(send.reload.employee_w9_invite_id)
+    send.update_columns(status: "skipped", email_status: "skipped", sent_at: nil)
+
+    post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
+    expect(response).to have_http_status(:ok)
+    expect(invite.reload).to have_attributes(status: "revoked", revoke_reason: "cancelled")
+    expect(send.reload.status).to eq("revoked")
+  end
+
+  it "runs W-9 batches on their own job class, and W-4 batches on theirs" do
+    start_w9(manager, contractors(1).map(&:id))
+    expect(OnboardingFormW9BatchJob).to have_been_enqueued.with(company.id, data["id"])
+    w4_batch = OnboardingFormBatch.create!(company: company, form_kind: "w4", request_key: SecureRandom.uuid, status: "finished",
+      started_by: staff, selected_count: 1, started_at: Time.current, finished_at: Time.current)
+    expect(OnboardingForms::Batch.job_for(w4_batch)).to eq(OnboardingFormBatchJob)
+    expect(OnboardingForms::Batch.job_for(OnboardingFormBatch.find(data["id"]))).to eq(OnboardingFormW9BatchJob)
+    # The W-9 job never works a W-4 batch.
+    OnboardingFormBatch.where(id: data["id"]).update_all(status: "finished", finished_at: Time.current)
+    w4_batch.update_columns(status: "running", finished_at: nil)
+    expect(OnboardingForms::Batch).not_to receive(:process!)
+    OnboardingFormW9BatchJob.perform_now(company.id, w4_batch.id)
+  end
+
+  describe "while a deploy rolls out" do
+    let(:cache) { ActiveSupport::Cache::MemoryStore.new }
+
+    before do
+      allow(Rails).to receive(:cache).and_return(cache)
+      allow(OnboardingForms::W9BulkReadiness).to receive(:active?).and_return(true)
+    end
+
+    it "refuses bulk W-9 until both web and worker have run this code for 15 minutes" do
+      people = contractors(1)
+      rows = rows_for(manager) # marks the web
+      expect(data["w9_unavailable"]).to eq(OnboardingForms::W9BulkReadiness::NOT_READY)
+      expect(rows[[ people.first.id, "w9" ]]["send_block"]).to eq(OnboardingForms::W9BulkReadiness::NOT_READY)
+      preview(manager, people.map(&:id))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(OnboardingForms::W9BulkReadiness::NOT_READY)
+
+      OnboardingFormCancelRevocationJob.perform_now # marks the worker
+      travel(OnboardingForms::W9BulkReadiness::GRACE - 1.minute) do
+        preview(manager, people.map(&:id))
+        expect(response).to have_http_status(:unprocessable_content)
+      end
+      travel(OnboardingForms::W9BulkReadiness::GRACE + 1.minute) do
+        allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
+        start_w9(manager, people.map(&:id))
+        expect(response).to have_http_status(:accepted)
+      end
+    end
+
+    it "never holds W-4 bulk invites" do
+      enable_employee_app!(company)
+      allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
+      employee = create(:employee, company: company, email: "w4.during.deploy@example.test")
+      post "#{base(manager)}/batches", headers: headers(manager), as: :json,
+        params: { employee_ids: [ employee.id ], request_key: SecureRandom.uuid }
+      expect(response).to have_http_status(:accepted)
+    end
+  end
+
   it "refuses 51 people, and keeps its own 200-a-day cap apart from W-4's", :guam_morning do
     start_w9(manager, contractors(51).map(&:id))
     expect(response).to have_http_status(:unprocessable_content)
@@ -224,7 +401,8 @@ RSpec.describe "Forms tracker bulk W-9 invites", type: :request do
     end
     start_w9(manager, [ person.id ])
     expect(response).to have_http_status(:unprocessable_content)
-    expect(response.parsed_body["error"]).to eq("This company can send 0 more W-9 invites today (200 a day).")
+    expect(response.parsed_body["error"]).to eq("This company has 0 bulk W-9 sends left today (200 a day in bulk). " \
+      "Send single W-9s from the contractor's page.")
   end
 
   it "needs the sender's fresh second factor" do
@@ -301,6 +479,50 @@ RSpec.describe "Forms tracker bulk W-9 invites", type: :request do
     end
     expect(send.reload).to have_attributes(status: "revoked")
     expect(invite.reload).to have_attributes(status: "revoked", revoke_reason: "cancelled")
+  end
+
+  it "stops warning about a link the cancel couldn't close once it has closed another way" do
+    people = contractors(1)
+    start_w9(manager, people.map(&:id))
+    batch = OnboardingFormBatch.find(data["id"])
+    send = batch.sends.first
+    OnboardingForms::W9Batch.deliver!(send, batch)
+    invite = EmployeeW9Invite.find(send.reload.employee_w9_invite_id)
+    allow(OnboardingForms::W9Batch).to receive(:revoke_invite!).and_raise(ActiveRecord::LockWaitTimeout, "synthetic lock wait")
+    stub_const("OnboardingForms::CancelRevocation::MAX_ATTEMPTS", 1)
+
+    post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
+    expect(data["counts"]).to include("revoke_failed" => 1)
+    expect(rows_for(manager)[[ people.first.id, "w9" ]]["request_line"]).to include("couldn't be closed")
+
+    # A newer link from the contractor's page closes the old one (reissued).
+    invite.update_columns(status: "revoked", revoke_reason: "reissued", revoked_at: Time.current)
+    rows = rows_for(manager)
+    expect(data["batch"]["counts"]).to include("revoke_failed" => 0, "revoked" => 1)
+    expect(data["batch"]["results"].first).to include("status" => "revoked",
+      "message" => "W-9 link closed after the batch was cancelled")
+    expect(rows[[ people.first.id, "w9" ]]["request_line"]).to start_with("W-9 link closed")
+    expect(send.reload.status).to eq("revoke_failed") # read-time only: nothing wrote
+  end
+
+  it "drops an old bulk failure once a newer W-9 link has been used" do
+    people = contractors(1)
+    start_w9(manager, people.map(&:id))
+    batch = OnboardingFormBatch.find(data["id"])
+    allow(W9InviteService).to receive(:create!).and_raise(W9InviteService::Error, "Synthetic refusal")
+    perform_enqueued_jobs
+    expect(rows_for(manager)[[ people.first.id, "w9" ]]["request_line"]).to eq("W-9 link not sent (Synthetic refusal)")
+
+    # Later a single link from the contractor's page is signed: the link completes.
+    travel 1.hour do
+      TenantScope.with_company(company.id) do
+        EmployeeW9Invite.create!(company: company, employee: people.first, invited_by: staff, recipient_email: people.first.email,
+          email_binding_confirmed_at: Time.current, email_binding_confirmed_by: staff, token_digest: SecureRandom.hex(32),
+          status: "pending", expires_at: 7.days.from_now).update_columns(status: "completed", completed_at: Time.current)
+      end
+      expect(rows_for(manager)[[ people.first.id, "w9" ]]["request_line"]).to be_nil
+    end
+    expect(batch.reload.sends.first.status).to eq("skipped")
   end
 
   it "keeps a W-9 signed before the cancel" do

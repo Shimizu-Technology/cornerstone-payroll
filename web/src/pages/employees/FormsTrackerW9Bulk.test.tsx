@@ -122,7 +122,7 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
     expect(await within(dialog).findByText('Will be sent (2)')).toBeTruthy();
     expect(within(dialog).getByText('j••••@example.test')).toBeTruthy();
     expect(within(dialog).getByText('W-9 link already sent Dec 20. Open request.')).toBeTruthy();
-    expect(within(dialog).getByText(/198 more W-9 invites can go out today/)).toBeTruthy();
+    expect(within(dialog).getByText(/198 bulk W-9 sends left today/)).toBeTruthy();
     expect(api.previewW9).toHaveBeenCalledWith([11, 12]);
 
     const send = within(dialog).getByRole('button', { name: 'Send 2 W-9 invites' }) as HTMLButtonElement;
@@ -177,5 +177,62 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
     expect((screen.getByRole('button', { name: 'Review and send W-9 invites' }) as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole('button', { name: 'Cancel batch' }));
     expect(api.cancelBatch).toHaveBeenCalledWith(5);
+  });
+  it('hides cancel on a W-9 batch from someone who may send W-4s but not W-9s, and says how to replace a link left open', async () => {
+    const batch: FormsBatch = {
+      id: 6, form_kind: 'w9', status: 'running', started_at: '2026-12-22T00:00:00Z', finished_at: null, started_by: 'Pat Synthetic',
+      counts: { selected: 1, excluded: 0, sent: 0, queued: 0, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_failed: 1 },
+      excluded: [], results: [{ employee_id: 11, name: 'Jordan Synthetic Contractor', status: 'revoke_failed', message: null }],
+    } as unknown as FormsBatch;
+    const base = tracker();
+    api.get.mockResolvedValue({ data: { ...base, batch, permissions: { ...base.permissions, can_send_w9: false } } });
+    renderPage();
+
+    expect(await screen.findByText('Sending W-9 invites')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel batch' })).toBeNull();
+    expect(screen.getByText(/Send a new one from the employee page to replace it\./)).toBeTruthy();
+  });
+
+  it('names the select button for redoing everyone, and says why an open link cannot be picked', async () => {
+    api.get.mockResolvedValue({ data: tracker({
+      setting: { redo_all: true, redo_all_since: '2026-12-01' },
+      rows: [contractor({}), contractor({ employee_id: 12, name: 'Morgan Synthetic Contractor', open_request_on: '2026-12-20',
+        default_selected: false })],
+    }) });
+    renderPage();
+
+    expect(await screen.findByRole('button', { name: 'Select W-9s to send (1)' })).toBeTruthy();
+    const open = screen.getByLabelText('Select Morgan Synthetic Contractor for a W-9 invite') as HTMLInputElement;
+    expect(open.disabled).toBe(true);
+    expect(open.title).toBe('W-9 link already open');
+  });
+
+  it('asks for the email check again when a refused send brings a new review', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    const review = (key: string) => ({
+      data: {
+        recipients: [{ employee_id: 11, name: 'Jordan Synthetic Contractor', masked_email: 'j••••@example.test', wording: 'w9_required',
+          status_label: 'Missing — no TIN' }],
+        excluded: [], max_size: 50, daily_remaining: 200, form_kind: 'w9', email_confirmation_required: true, confirmation_key: key,
+      },
+    });
+    api.previewW9.mockResolvedValueOnce(review('1.first')).mockResolvedValueOnce(review('2.second'));
+    stepUp.send.mockResolvedValue(new Response(JSON.stringify({ error: 'changed' }), { status: 422 }));
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByText('Jordan Synthetic Contractor');
+    await user.click(screen.getByLabelText('Select Jordan Synthetic Contractor for a W-9 invite'));
+    await user.click(screen.getByRole('button', { name: 'Review and send W-9 invites' }));
+    const dialog = await screen.findByRole('dialog');
+    const confirm = await within(dialog).findByRole('checkbox', { name: /the email shown is theirs/ }) as HTMLInputElement;
+    await user.click(confirm);
+    await user.click(within(dialog).getByRole('button', { name: 'Send 1 W-9 invite' }));
+
+    await waitFor(() => expect(api.previewW9).toHaveBeenCalledTimes(2));
+    expect(api.previewW9).toHaveBeenLastCalledWith([11]);
+    await waitFor(() => expect((within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }) as HTMLInputElement).checked)
+      .toBe(false));
+    expect(within(dialog).getByText('Could not start the W-9 invites.')).toBeTruthy();
   });
 });

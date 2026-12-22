@@ -30,6 +30,30 @@ RSpec.describe AddW9LinksToOnboardingFormSends do
     end.to raise_error(ActiveRecord::StatementInvalid, /onboarding_form_sends_kind_link_check/)
   end
 
+  # An owner the forced policy applies to sees no rows under another tenant's
+  # scope and would drop the W-9 columns. With row_security off it fails closed.
+  it "turns row security off for its check, so a NOSUPERUSER NOBYPASSRLS owner fails closed instead of seeing no rows" do
+    employee = create(:employee, :contractor, company: company)
+    OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w9", wording: "w9_required",
+      status: "queued", sent_by: staff)
+    ApplicationRecord.with_connection do |connection|
+      connection.execute("ALTER TABLE onboarding_form_sends ENABLE ROW LEVEL SECURITY")
+      connection.execute("ALTER TABLE onboarding_form_sends FORCE ROW LEVEL SECURITY")
+      role = "w9_sends_owner_#{SecureRandom.hex(4)}"
+      connection.execute("CREATE ROLE #{role} NOLOGIN NOSUPERUSER NOBYPASSRLS")
+      connection.execute("ALTER TABLE onboarding_form_sends OWNER TO #{role}")
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          connection.execute("SET LOCAL app.current_company_id = '#{company.id + 1_000_000}'")
+          connection.execute("SET LOCAL ROLE #{role}")
+          expect(connection.select_value("SELECT count(*) FROM onboarding_form_sends")).to eq(0)
+          migrate(:down)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+      expect(connection.column_exists?(:onboarding_form_sends, :employee_w9_invite_id)).to be(true)
+    end
+  end
+
   it "refuses to roll back once a W-9 send exists" do
     employee = create(:employee, :contractor, company: company)
     OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w9", wording: "w9_required",

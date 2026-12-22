@@ -62,7 +62,7 @@ export interface FormsTracker {
   w4_form_year: number | null;
   max_batch_size: number;
   daily_remaining?: number; // Not sent to viewers.
-  /** W-9 invites have their own daily cap. Not sent to viewers. */
+  /** Bulk W-9 sends left today (their own limit; single W-9s from a contractor's page aren't held to it). Not sent to viewers. */
   daily_remaining_w9?: number;
   /** Why W-9 invites can't go out now (digital W-9 off, wording not approved), or null. */
   w9_unavailable?: string | null;

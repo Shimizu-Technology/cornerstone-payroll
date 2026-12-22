@@ -22,8 +22,14 @@ module OnboardingForms
   # a W-9 already on file (unless the company asks everyone for a new form),
   # a signed W-9 waiting for review, or a closed W-9 request.
   #
-  # The cap is its own: DAILY_CAP W-9 invites a day per company, single sends
-  # from the employee page included, apart from the W-4 cap.
+  # Bulk sends have their own limit, apart from the W-4 cap: a new W-9 batch
+  # fits only within DAILY_CAP a day per company, single sends from the
+  # employee page counted. It limits bulk sends only; a single send from the
+  # employee page isn't refused by it.
+  #
+  # Deploy skew: W-9 batches run on their own job class (OnboardingFormW9BatchJob),
+  # and a W-9 batch can't start until W9BulkReadiness says every web and worker
+  # process runs code that knows W-9 batches (see there).
   module W9Batch
     class AlreadyTaken < StandardError; end
 
@@ -32,6 +38,10 @@ module OnboardingForms
     KEY_PURPOSE = "onboarding-forms-w9-batch-confirmation"
     CHANGED_SINCE_REVIEW = "The list or an email address changed since you reviewed it. Review the W-9 invites again."
     CONFIRM_FIRST = "Confirm that you checked each contractor's email address outside this app before sending."
+    REVIEW_EXPIRED = "This review is more than 30 minutes old. Review the W-9 invites again."
+    # How long a review's confirmation key stays good.
+    KEY_LIFETIME = 30.minutes
+    LINK_OPEN = "A W-9 link is already open for this contractor"
     EMAIL_CHANGED = "The email on file changed after you confirmed it. Confirm the new address and send again."
     UNCONFIRMED = Batch::UNCONFIRMED
     AUDIT_ACTOR = "Bulk W-9 invite cancel"
@@ -49,7 +59,7 @@ module OnboardingForms
       usable = company.demo? || ceremony&.usable_for_company?(company)
       return "Electronic W-9 signing wording isn't approved yet. Upload a paper W-9." unless usable
 
-      nil
+      W9BulkReadiness.not_ready_reason
     end
 
     # Why this W-9 row can't be sent now, or nil. The tracker's send_block.
@@ -62,7 +72,15 @@ module OnboardingForms
       contact_block
     end
 
+    # What the review screen gets: the plan without the full addresses.
     def preview(company:, actor:, employee_ids:, tracker:)
+      plan(company: company, actor: actor, employee_ids: employee_ids, tracker: tracker).except(:emails, :company_id, :actor_id)
+    end
+
+    # The plan, with each recipient's normalized address (:emails, never
+    # returned to a browser): the confirmation key and the stored digests both
+    # come from this one read.
+    def plan(company:, actor:, employee_ids:, tracker:)
       Guard.prevent_impersonated_writes!
       EmployeeLinks.require_invitation_management!(actor, company)
       require_inviter!(actor, company)
@@ -92,23 +110,51 @@ module OnboardingForms
         end
       end
       { recipients: recipients, excluded: excluded, max_size: Batch::MAX_SIZE, daily_remaining: daily_remaining(company),
-        form_kind: "w9", email_confirmation_required: true, confirmation_key: confirmation_key(company, actor, emails) }
+        form_kind: "w9", email_confirmation_required: true, confirmation_key: confirmation_key(company, actor, emails),
+        emails: emails, company_id: company.id, actor_id: actor.id }
     end
 
     # Called by Batch.start! under the company lock, with the plan it just made.
     def verify_confirmation!(plan, email_binding_confirmed:, confirmation_key:)
       raise Batch::Refused, CONFIRM_FIRST unless ActiveModel::Type::Boolean.new.cast(email_binding_confirmed) == true
-      unless confirmation_key.is_a?(String) &&
-          ActiveSupport::SecurityUtils.secure_compare(confirmation_key, plan.fetch(:confirmation_key))
-        raise Batch::Refused, CHANGED_SINCE_REVIEW
-      end
+
+      issued, digest = confirmation_key.to_s.split(".", 2)
+      raise Batch::Refused, CHANGED_SINCE_REVIEW unless issued.to_s.match?(/\A\d{1,12}\z/) && digest.present?
+      # The key the plan would have made when the review was shown: the same
+      # people and addresses, this sender, that time.
+      expected = confirmation_digest(plan.fetch(:company_id), plan.fetch(:actor_id), plan.fetch(:emails), issued.to_i)
+      raise Batch::Refused, CHANGED_SINCE_REVIEW unless ActiveSupport::SecurityUtils.secure_compare(digest, expected)
+
+      age = Time.current.to_i - issued.to_i
+      raise Batch::Refused, REVIEW_EXPIRED unless age.between?(-60, KEY_LIFETIME.to_i)
     end
 
-    # The keyed digest of the addresses each recipient will get their link at.
-    def recipient_digests(company, employee_ids)
-      company.employees.where(id: employee_ids).pluck(:id, :email).to_h do |id, email|
-        [ id, email_digest(company.id, id, EmployeeLinks.normalized_email(email)) ]
-      end
+    # The keyed digest of each address the sender confirmed: the plan's own
+    # normalized addresses, the ones its confirmation key covers. Never a
+    # second read, which could pick up an address edited since.
+    def recipient_digests(company, emails)
+      emails.to_h { |id, email| [ id, email_digest(company.id, id, email) ] }
+    end
+
+    RESOLVED_MESSAGES = {
+      "revoked" => "W-9 link closed after the batch was cancelled",
+      "sent" => "Signed the W-9 after the batch was cancelled."
+    }.freeze
+
+    # A send still owed a close (pending or given up), read from its W-9 link
+    # as it is now: once the link closes some other way (a newer link, an
+    # email edit, a paper W-9) the warning is over, and a signed link reads
+    # sent. Read-time, so nothing writes on a read. Shared by the batch and
+    # the tracker.
+    def live_status(send)
+      return send.status unless Batch::REVOKE_OWED.include?(send.status)
+
+      invite = EmployeeW9Invite.where(company_id: send.company_id, employee_id: send.employee_id)
+        .find_by(id: send.employee_w9_invite_id)
+      return "revoked" if invite.nil? || %w[revoked expired].include?(invite.status) || invite.expires_at <= Time.current
+      return "sent" if invite.status == "completed"
+
+      send.status
     end
 
     # The job's step for one queued W-9 send.
@@ -129,6 +175,12 @@ module OnboardingForms
       elsif row.send_block then [ row.send_block, exclusion_code(row) ]
       elsif row.open_request && row.last_send&.id != send.id then [ already_sent(row.open_request), "already_asked" ]
       end
+      # A single link from the contractor's page since the batch started: the
+      # tracker's open request is this send's own while it is queued, so check
+      # the links themselves. W9InviteService checks again under its lock.
+      if refusal.nil? && EmployeeW9Invite.where(company_id: company.id, employee_id: employee.id).active_pending.exists?
+        refusal = [ LINK_OPEN, "already_asked" ]
+      end
       email = EmployeeLinks.normalized_email(employee.email)
       refusal ||= [ EMAIL_CHANGED, "email_changed" ] unless send.recipient_email_digest.present? &&
         ActiveSupport::SecurityUtils.secure_compare(send.recipient_email_digest, email_digest(company.id, employee.id, email))
@@ -138,7 +190,7 @@ module OnboardingForms
       end
 
       result = W9InviteService.create!(company: company, employee: employee, actor: batch.started_by, recipient_email: email,
-        email_binding_confirmed: true, on_created: ->(invite) { record_issue!(send, invite) })
+        email_binding_confirmed: true, skip_if_open: true, on_created: ->(invite) { record_issue!(send, invite) })
       record_result!(send, batch, result.delivery_status.to_s)
     rescue AlreadyTaken
       nil
@@ -146,7 +198,9 @@ module OnboardingForms
       Batch.settle_queued_send!(send, status: "skipped", message: Batch.client_safe_message(error.message, batch.started_by),
         reason_code: "forbidden", staff_message: error.message.truncate(500))
     rescue W9InviteService::Error, ModuleSwitch::Off => error
-      Batch.settle_queued_send!(send, status: "skipped", message: error.message, reason_code: "not_sendable")
+      open_link = error.try(:code) == "w9_link_open"
+      Batch.settle_queued_send!(send, status: "skipped", message: open_link ? LINK_OPEN : error.message,
+        reason_code: open_link ? "already_asked" : "not_sendable")
     rescue StandardError => error
       Rails.logger.error("[OnboardingForms::W9Batch] send #{send.id} failed: #{error.class}")
       Batch.settle_queued_send!(send, status: "failed", message: "Couldn't send this W-9 invite. Try again from the tracker.",
@@ -164,7 +218,7 @@ module OnboardingForms
     end
 
     def record_result!(send, batch, delivery)
-      status = if %w[sent captured].include?(delivery) then "sent"
+      status = if OnboardingFormRequests::DISPATCHED_STATUSES.include?(delivery) then "sent"
       elsif delivery == "skipped" then "skipped"
       else "failed"
       end
@@ -178,9 +232,7 @@ module OnboardingForms
         else
           # The cancel took this send while its email went out: its status
           # stays, and the email's result is added.
-          late = { email_status: delivery }
-          late[:sent_at] = Time.current if status == "sent" && send.sent_at.nil? && send.status.in?(%w[revoke_pending revoked revoke_failed])
-          send.update!(late)
+          send.update!(late_result(send, status, delivery))
         end
         AuditLog.record!(
           user: batch.started_by, organization_id: batch.company.organization_id, company_id: batch.company_id,
@@ -191,12 +243,30 @@ module OnboardingForms
       end
     end
 
+    # The cancel (or a stalled-run finish) settled this send while its email
+    # went out: its status stays and the email's result is added, as
+    # W4Invite#late_result does. A dispatched email gets its send time, and a
+    # row finished as "failed, unconfirmed" only because the run looked
+    # stalled reads sent.
+    def late_result(send, status, delivery)
+      late = { email_status: delivery }
+      return late unless status == "sent" && send.sent_at.nil?
+
+      case send.status
+      when "revoke_pending", "revoked", "revoke_failed" then late.merge(sent_at: Time.current)
+      when "failed"
+        late.merge(status: "sent", sent_at: Time.current, **(send.reason_code == "unconfirmed" ? { reason_code: nil, message: nil } : {}))
+      else late
+      end
+    end
+
     # Closes the W-9 link a cancelled batch's send created, if it is still
     # open. Lock order of W9Routes: company, employee, the link, its open
     # request; then the send (the block, from CancelRevocation). :revoked,
     # :signed (the contractor signed first), :ended, or :not_owed when the
     # block returns false.
     def revoke_invite!(send, actor:)
+      require_inviter!(actor, Company.find(send.company_id)) if actor
       EmployeeLinks.lock_company!(send.company_id)
       employee = Employee.where(company_id: send.company_id).lock("FOR NO KEY UPDATE").find(send.employee_id)
       invite = EmployeeW9Invite.where(company_id: send.company_id, employee_id: employee.id).lock.find_by(id: send.employee_w9_invite_id)
@@ -249,10 +319,15 @@ module OnboardingForms
       "W-9 link already sent #{date.strftime('%b %-d')}. Open request."
     end
 
-    # Bound to this sender and these exact people and addresses.
-    def confirmation_key(company, actor, emails)
+    # "<issued unix time>.<digest>": bound to this sender, these exact people
+    # and addresses, and when the review was shown (KEY_LIFETIME).
+    def confirmation_key(company, actor, emails, issued: Time.current.to_i)
+      "#{issued}.#{confirmation_digest(company.id, actor.id, emails, issued)}"
+    end
+
+    def confirmation_digest(company_id, actor_id, emails, issued)
       list = emails.sort.map { |id, email| "#{id}=#{email}" }.join("\n")
-      OpenSSL::HMAC.hexdigest("SHA256", secret, "confirm:#{company.id}:#{actor.id}\n#{list}")
+      OpenSSL::HMAC.hexdigest("SHA256", secret, "confirm:#{company_id}:#{actor_id}:#{issued}\n#{list}")
     end
 
     def email_digest(company_id, employee_id, email)

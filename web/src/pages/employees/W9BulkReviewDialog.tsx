@@ -28,6 +28,11 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  // The people chosen when the dialog opened: a tracker refresh behind it
+  // doesn't change what is being reviewed.
+  const [snapshot] = useState(() => [...ids]);
+  // Bumped to fetch a fresh review (a refused send's list may be stale).
+  const [reload, setReload] = useState(0);
   const requestKey = useRef(newRequestKey());
   const sendWithStepUp = useOptionalStepUpRequest(
     (token: string, body: StartFormsBatchBody) => sendStartFormsBatch(token, companyId, audience, body),
@@ -36,11 +41,16 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
 
   useEffect(() => {
     let current = true;
-    api.previewW9(ids).then(({ data }) => { if (current) setPreview(data); }, (caught: unknown) => {
+    api.previewW9(snapshot).then(({ data }) => {
+      if (!current) return;
+      // A new list needs a new check of its addresses.
+      setConfirmed(false);
+      setPreview(data);
+    }, (caught: unknown) => {
       if (current) setError(caught instanceof Error ? caught.message : 'Could not prepare the review.');
     });
     return () => { current = false; };
-  }, [api, ids]);
+  }, [api, snapshot, reload]);
 
   const count = preview?.recipients.length ?? 0;
   const noun = count === 1 ? 'invite' : 'invites';
@@ -61,6 +71,10 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
       if (!response.ok) {
         setError(stepUpErrorMessage(body, 'Could not start the W-9 invites.'));
         setSending(false);
+        if (response.status === 422) {
+          setConfirmed(false);
+          setReload((value) => value + 1);
+        }
         return;
       }
       onStarted(`Sending ${count} W-9 ${noun}. This page updates as they go out.`);
@@ -121,8 +135,9 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
               </label>
             )}
             <p className="text-neutral-600">
-              {preview.daily_remaining} more W-9 invites can go out today. To see a full address or fix one, open the
-              contractor's page. Approving the W-9s that come back stays with the reviewers.
+              {preview.daily_remaining} bulk W-9 sends left today. Single W-9s from a contractor's page don't wait on
+              this. To see a full address or fix one, open the contractor's page. Approving the W-9s that come back
+              stays with the reviewers.
             </p>
           </div>
         )}

@@ -294,7 +294,8 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 onError={(text) => setNotice({ tone: 'error', text })} />
             )}
 
-            {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch} canCancel={canSend} api={api}
+            {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch}
+              canCancel={tracker.batch.form_kind === 'w9' ? canSendW9 : canSend} api={api}
               onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
 
             {!viewOnly && tracker.counts.never_received > 0 && (
@@ -394,7 +395,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                       const next = new Set(current);
                       suggestedW9.forEach((row) => next.add(row.employee_id));
                       return next;
-                    })}>Select missing W-9s ({suggestedW9.length})</Button>
+                    })}>{tracker.setting.redo_all ? 'Select W-9s to send' : 'Select missing W-9s'} ({suggestedW9.length})</Button>
                   )}
                   {canSendW9 && w9Rows.length > 0 && (
                     <Button size="sm" disabled={selectedW9.length === 0 || selectedW9.length > maxBatch || running || Boolean(tracker.w9_unavailable)}
@@ -470,7 +471,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
               aria-label={`Select ${row.name} for a W-9 invite`}
               checked={selected && isSelectableW9(row)}
               disabled={!isSelectableW9(row)}
-              title={row.send_block ?? undefined}
+              title={row.send_block ?? (row.open_request_on ? 'W-9 link already open' : undefined)}
               onChange={onToggle}
             />
           )}
@@ -609,8 +610,10 @@ function BatchCard({ batch, canCancel, api, onChanged, onError }: {
         {stillOpen.length > 0 && (
           <Alert tone="warning">
             {stillOpen.length === 1 ? '1 invite' : `${stillOpen.length} invites`} couldn't be revoked after the cancel and may
-            still be open: {stillOpen.map((row) => row.name).join(', ')}. Revoke {stillOpen.length === 1 ? 'it' : 'them'} from
-            the employee page.
+            still be open: {stillOpen.map((row) => row.name).join(', ')}.{' '}
+            {batch.form_kind === 'w9'
+              ? `Send a new one from the employee page to replace ${stillOpen.length === 1 ? 'it' : 'them'}.`
+              : `Revoke ${stillOpen.length === 1 ? 'it' : 'them'} from the employee page.`}
           </Alert>
         )}
         {(problems.length > 0 || batch.excluded.length > 0) && (

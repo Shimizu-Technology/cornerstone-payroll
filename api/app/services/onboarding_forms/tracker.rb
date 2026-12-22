@@ -344,7 +344,7 @@ module OnboardingForms
       open_since = w9_open_request_on(employee, send)
       Row.new(
         employee: employee, form: "w9", status: status, status_label: W9_STATUSES.fetch(status), due_on: due_on,
-        next_action: w9_next_action(status, block, open_since), request_line: w9_request_line(employee, pending, send), has_email: email?(employee),
+        next_action: w9_next_action(status, block, open_since), request_line: w9_request_line(employee, pending, send, review), has_email: email?(employee),
         app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: false,
         redo_needed: redo_needed, search: search, send_block: block,
         default_selected: block.nil? && open_since.nil? && (W9_MISSING.include?(status) || redo_needed),
@@ -420,14 +420,16 @@ module OnboardingForms
       !(review && %w[applied applied_for_pending_tin].include?(review.status) && review.submission.created_at >= invite.created_at)
     end
 
-    def w9_request_line(employee, pending, send = nil)
+    def w9_request_line(employee, pending, send = nil, review = nil)
       return "Signed, ready to review" if pending
 
       invite = open_w9_invites[employee.id]
       # A bulk send newer than the open link (or still going out, or a cancel
-      # still closing the link it sent) says how it went.
+      # still closing the link it sent) says how it went, unless a newer
+      # request (another W-9 link) or W-9 applied since has taken its place.
       closing = invite && send&.employee_w9_invite_id == invite.id && Batch::REVOKE_OWED.include?(send.status)
-      if send && send.status != "sent" && (send.status == "queued" || closing || invite.nil? || send.created_at > invite.created_at)
+      if send && send.status != "sent" &&
+          (send.status == "queued" || closing || ((invite.nil? || send.created_at > invite.created_at) && !w9_send_superseded?(send, review)))
         line = w9_send_line(send)
         return line if line
       end
@@ -448,9 +450,26 @@ module OnboardingForms
       "Send a W-9 invite, or upload a paper W-9.#{' Blocks 1099s.' if status == 'missing_no_tin'}"
     end
 
+    # A W-9 link other than this send's own was created after it, or a W-9
+    # was applied from a submission made after it.
+    def w9_send_superseded?(send, review)
+      return true if review && review.submission.created_at > send.created_at
+
+      (w9_invite_times[send.employee_id] || []).any? do |id, created_at|
+        id != send.employee_w9_invite_id && created_at > send.created_at
+      end
+    end
+
+    # Employee id => [[invite id, created_at], ...] for every W-9 link, any status.
+    def w9_invite_times
+      @w9_invite_times ||= only_listed(EmployeeW9Invite.where(company_id: company.id), :employee_id)
+        .pluck(:employee_id, :id, :created_at).group_by(&:first).transform_values { |rows| rows.map { |row| row.drop(1) } }
+    end
+
     def w9_send_line(send)
       day = (send.sent_at || send.created_at).in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
-      case send.status
+      # The cancel's close read from the link as it is now (W9Batch.live_status).
+      case Batch.live_status(send)
       when "queued" then "Sending…"
       when "failed" then "W-9 link couldn't be sent"
       when "skipped" then "W-9 link not sent (#{(@staff && send.staff_message.presence) || send.message.presence || 'skipped'})"
