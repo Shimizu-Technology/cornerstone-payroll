@@ -3,12 +3,13 @@
 module Api
   module V1
     module Admin
-      # The selected client's W-2GU copies in the employee app (M4-5): what's
-      # posted for a tax year and each notice's delivery, posting the year's
-      # copies (an explicit staff action, run by an idempotent job), and
-      # withdrawing a posted copy with a reason. Until W-2c exists, the app
-      # then tells the employee a corrected form is being prepared. Paper
-      # W-2s go out as usual either way.
+      # The selected client's W-2GU copies in the employee app (M4-5), and
+      # its contractors' 1099-NEC Copy B (form=form_1099_nec): what's posted
+      # for a tax year and each notice's delivery, posting the year's copies
+      # (an explicit staff action, run by an idempotent job), and withdrawing
+      # a posted copy with a reason. The app then tells the worker a
+      # corrected form is being prepared. Paper W-2s and 1099s go out as
+      # usual either way.
       class EmployeeTaxFormsController < BaseController
         CAPABILITY = :manage_client_administration
         MAX_REASON = 500
@@ -19,23 +20,32 @@ module Api
           not_filed: "Cornerstone does not file this year's W-2s for this client, so there are no copies to post.",
           not_final: "The W-2s aren't marked ready on the current figures, so the copies would print as drafts. Mark them ready first."
         }.freeze
+        FORM_1099_NEC_BLOCKER_MESSAGES = {
+          feature_off: "Tax forms are turned off in the employee app for this client, so copies can't be posted yet.",
+          unsupported_year: "1099-NEC copies can be posted for tax year #{Form1099NecOfficialCopies::SUPPORTED_TAX_YEARS.to_sentence} only.",
+          not_filed: "Cornerstone does not file this year's 1099s for this client, so there are no copies to post.",
+          not_final: "The 1099s aren't marked ready on the current figures, so the copies would print as drafts. Mark them ready first.",
+          no_payees: "No contractor gets a 1099-NEC this year, so there are no copies to post."
+        }.freeze
 
         # GET /api/v1/admin/employee_tax_forms?year=2026
         def index
           year = tax_year_param
           return if performed?
 
+          form = tax_form_param
+          return if performed?
+
           company = current_company
-          snapshot = W2GuOfficialCopies.snapshot(company, year) if W2GuOfficialCopies.supported_tax_year?(year)
-          blocker = posting_blocker(company, year, snapshot)
-          documents = EmployeeDocument.tax_forms.where(company_id: company.id, tax_year: year)
+          blocker, @current_fingerprint = posting_state(company, year, form)
+          documents = EmployeeDocument.tax_forms.where(company_id: company.id, tax_year: year, tax_form: form)
             .includes(:employee, :withdrawn_by, notices: :paper_mailed_by).order(:employee_id, revision: :desc, id: :desc)
-          @current_fingerprint = snapshot&.dig(:fingerprint)
           render json: {
             tax_year: year,
+            tax_form: form,
             can_post: blocker.nil?,
             blocker: blocker,
-            blocker_message: blocker && BLOCKER_MESSAGES[blocker],
+            blocker_message: blocker && blocker_messages(form)[blocker],
             w2_delivery: company.w2_delivery,
             available_through: EmployeeDocuments::TaxFormRetention.available_through(year).to_date.iso8601,
             documents: documents.map { |document| document_payload(document) }
@@ -48,19 +58,23 @@ module Api
           year = tax_year_param
           return if performed?
 
+          form = tax_form_param
+          return if performed?
+
           company = current_company
           skip_default_audit_log!
           blocker = company.with_lock do
             revalidate_current_company_write_access!(company: company, capability: CAPABILITY)
-            posting_blocker(company, year)
+            posting_state(company, year, form).first
           end
           if blocker
-            return render json: { error: BLOCKER_MESSAGES.fetch(blocker), blocker: blocker }, status: :unprocessable_entity
+            return render json: { error: blocker_messages(form).fetch(blocker), blocker: blocker }, status: :unprocessable_entity
           end
 
-          PostEmployeeW2GuCopiesJob.perform_later(company.id, year, current_user.id)
-          audit!(company, "post_requested", record: company, metadata: { tax_year: year })
-          render json: { queued: true, tax_year: year }, status: :accepted
+          job = form == EmployeeDocument::FORM_1099_NEC ? PostEmployeeForm1099NecCopiesJob : PostEmployeeW2GuCopiesJob
+          job.perform_later(company.id, year, current_user.id)
+          audit!(company, "post_requested", record: company, metadata: { tax_year: year, tax_form: form })
+          render json: { queued: true, tax_year: year, tax_form: form }, status: :accepted
         end
 
         # POST /api/v1/admin/employee_tax_forms/:id/withdraw { reason }
@@ -82,7 +96,7 @@ module Api
             document.update!(status: :withdrawn, withdrawal_reason: "staff_withdrawn", withdrawal_note: reason,
               withdrawn_at: Time.current, withdrawn_by: current_user)
             audit!(company, "withdrawn", record: document,
-              metadata: { tax_year: document.tax_year, employee_id: document.employee_id, reason: reason })
+              metadata: { tax_year: document.tax_year, tax_form: document.tax_form, employee_id: document.employee_id, reason: reason })
             document
           end
           return render json: { error: "Not found" }, status: :not_found if outcome == :not_found
@@ -119,16 +133,41 @@ module Api
 
         private
 
-        # nil when posting can run now. Reads the W-2 sign-off as the staff
+        # [blocker, current inputs fingerprint]: the blocker is nil when
+        # posting can run now. Reads the W-2 or 1099 sign-off as the staff
         # download does; the posting job checks it all again under the lock.
-        def posting_blocker(company, year, snapshot = nil)
+        def posting_state(company, year, form)
+          return form_1099_nec_posting_state(company, year) if form == EmployeeDocument::FORM_1099_NEC
+
           blocker = EmployeeDocuments::PostW2GuCopies.new(company: company, year: year).blocker
-          return blocker if blocker
+          snapshot = W2GuOfficialCopies.snapshot(company, year) if W2GuOfficialCopies.supported_tax_year?(year)
+          return [ blocker, snapshot&.dig(:fingerprint) ] if blocker
+          return [ :not_filed, nil ] unless snapshot[:cornerstone_files]
 
-          snapshot ||= W2GuOfficialCopies.snapshot(company, year)
-          return :not_filed unless snapshot[:cornerstone_files]
+          [ (:not_final unless snapshot[:final]), snapshot[:fingerprint] ]
+        end
 
-          :not_final unless snapshot[:final]
+        def form_1099_nec_posting_state(company, year)
+          blocker = EmployeeDocuments::PostForm1099NecCopies.new(company: company, year: year).blocker
+          state = Form1099NecFilingState.call(company: company, year: year) if Form1099NecOfficialCopies.supported_tax_year?(year)
+          return [ blocker, state&.fingerprint ] if blocker
+          return [ :not_filed, nil ] unless state.cornerstone_files
+          return [ :not_final, state.fingerprint ] unless state.final && state.report
+          return [ :no_payees, state.fingerprint ] if state.payee_rows.empty?
+
+          [ nil, state.fingerprint ]
+        end
+
+        def blocker_messages(form)
+          form == EmployeeDocument::FORM_1099_NEC ? FORM_1099_NEC_BLOCKER_MESSAGES : BLOCKER_MESSAGES
+        end
+
+        def tax_form_param
+          form = params[:form].presence || EmployeeDocument::W2GU
+          return form if EmployeeDocument::TAX_FORMS.include?(form)
+
+          render json: { error: "form must be one of #{EmployeeDocument::TAX_FORMS.join(', ')}" }, status: :unprocessable_entity
+          nil
         end
 
         def tax_year_param
@@ -146,6 +185,7 @@ module Api
             employee_id: document.employee_id,
             employee_name: document.employee&.full_name,
             tax_year: document.tax_year,
+            tax_form: document.tax_form,
             revision: document.revision,
             status: document.status,
             posted_at: document.posted_at.iso8601,

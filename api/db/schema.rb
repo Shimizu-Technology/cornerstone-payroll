@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_22_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2174,7 +2174,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_130000) do
     t.index ["paper_mailed_by_id"], name: "index_employee_document_notices_on_paper_mailed_by_id"
     t.index ["provider_message_id"], name: "idx_employee_document_notices_provider_message", unique: true, where: "(provider_message_id IS NOT NULL)"
     t.check_constraint "delivery_status::text = ANY (ARRAY['unknown'::character varying::text, 'delivered'::character varying::text, 'delayed'::character varying::text, 'bounced'::character varying::text, 'complained'::character varying::text])", name: "employee_document_notices_delivery_status"
-    t.check_constraint "kind::text = ANY (ARRAY['w2gu_available'::character varying::text, 'pay_stub_corrected'::character varying::text])", name: "employee_document_notices_kind"
+    t.check_constraint "kind::text = ANY (ARRAY['w2gu_available'::character varying::text, 'pay_stub_corrected'::character varying::text, 'form_1099_nec_available'::character varying::text])", name: "employee_document_notices_kind"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'skipped'::character varying::text, 'failed'::character varying::text])", name: "employee_document_notices_status"
   end
 
@@ -2254,8 +2254,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_130000) do
     t.string "current_figures_sha256"
     t.boolean "correction_label"
     t.boolean "ytd_changed"
+    t.string "tax_form"
     t.index ["company_id"], name: "index_employee_documents_on_company_id"
-    t.index ["employee_id", "tax_year", "revision"], name: "idx_on_employee_id_tax_year_revision_dbe51f3d5c", unique: true, where: "(tax_year IS NOT NULL)"
+    t.index ["employee_id", "tax_year", "tax_form", "revision"], name: "idx_employee_documents_tax_form_revision", unique: true, where: "(tax_year IS NOT NULL)"
     t.index ["historical_paycheck_id", "revision"], name: "idx_on_historical_paycheck_id_revision_42100f7406", unique: true, where: "(historical_paycheck_id IS NOT NULL)"
     t.index ["id", "company_id"], name: "index_employee_documents_on_id_and_company_id", unique: true
     t.index ["payroll_item_id", "revision"], name: "index_employee_documents_on_payroll_item_id_and_revision", unique: true, where: "(payroll_item_id IS NOT NULL)"
@@ -2265,6 +2266,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_130000) do
     t.check_constraint "num_nonnulls(payroll_item_id, historical_paycheck_id, tax_year) = 1 AND (tax_year IS NULL) = (employee_id IS NULL)", name: "employee_documents_one_source"
     t.check_constraint "revision > 0", name: "employee_documents_positive_revision"
     t.check_constraint "sha256::text ~ '^[a-f0-9]{64}$'::text", name: "employee_documents_sha256"
+    t.check_constraint "(tax_year IS NULL) = (tax_form IS NULL) AND (tax_form IS NULL OR (tax_form::text = ANY (ARRAY['w2gu'::character varying::text, 'form_1099_nec'::character varying::text])))", name: "employee_documents_tax_form"
     t.check_constraint "status::text = ANY (ARRAY['posted'::character varying::text, 'replaced'::character varying::text, 'withdrawn'::character varying::text])", name: "employee_documents_valid_status"
   end
 

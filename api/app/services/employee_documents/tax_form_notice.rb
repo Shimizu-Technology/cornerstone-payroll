@@ -2,7 +2,7 @@
 
 module EmployeeDocuments
   # The "IMPORTANT TAX RETURN DOCUMENT AVAILABLE" email for a posted W-2GU
-  # copy (M4-5). The subject is the wording 26 CFR 31.6051-1(j) requires for
+  # copy (M4-5) or a contractor's posted 1099-NEC Copy B. The subject is the wording 26 CFR 31.6051-1(j) requires for
   # electronic furnishing; it's harmless while paper also goes out. The email
   # carries the employer's name and a link to the app, never an amount or an
   # SSN, and goes only to the employee's own verified employees.email, only
@@ -18,6 +18,9 @@ module EmployeeDocuments
   module TaxFormNotice
     SUBJECT = "IMPORTANT TAX RETURN DOCUMENT AVAILABLE"
     KIND = "w2gu_available"
+    FORM_1099_NEC_KIND = "form_1099_nec_available"
+    # The notice kind for each tax form.
+    TAX_FORM_KINDS = { EmployeeDocument::W2GU => KIND, EmployeeDocument::FORM_1099_NEC => FORM_1099_NEC_KIND }.freeze
     PAY_STUB_CORRECTED = "pay_stub_corrected"
     CHANNEL = "employee_tax_form_notice"
     # A failed send is tried this many times in all, then left for staff.
@@ -25,22 +28,27 @@ module EmployeeDocuments
 
     module_function
 
-    # Adds a pending notice for every posted copy of the year that has none
-    # (a rerun of posting recovers any that are missing), and returns how
-    # many of the year's notices are still unsent. Called inside the
-    # posting transaction, under the company lock.
-    def ensure_pending!(company:, tax_year:)
-      documents = EmployeeDocument.tax_forms.posted.where(company_id: company.id, tax_year: tax_year)
-      missing = documents.where.not(id: EmployeeDocumentNotice.where(company_id: company.id, kind: KIND).select(:employee_document_id))
+    def tax_form_kind?(kind)
+      TAX_FORM_KINDS.value?(kind)
+    end
+
+    # Adds a pending notice for every posted copy of the year's form that has
+    # none (a rerun of posting recovers any that are missing), and returns
+    # how many of those notices are still unsent. Called inside the posting
+    # transaction, under the company lock.
+    def ensure_pending!(company:, tax_year:, tax_form: EmployeeDocument::W2GU)
+      kind = TAX_FORM_KINDS.fetch(tax_form)
+      documents = EmployeeDocument.tax_forms.posted.where(company_id: company.id, tax_year: tax_year, tax_form: tax_form)
+      missing = documents.where.not(id: EmployeeDocumentNotice.where(company_id: company.id, kind: kind).select(:employee_document_id))
         .order(:id).pluck(:id, :employee_id)
       if missing.any?
         now = Time.current
         EmployeeDocumentNotice.insert_all(missing.map do |document_id, employee_id|
-          { company_id: company.id, employee_document_id: document_id, employee_id: employee_id, kind: KIND,
+          { company_id: company.id, employee_document_id: document_id, employee_id: employee_id, kind: kind,
             status: "pending", created_at: now, updated_at: now }
         end, unique_by: :idx_employee_document_notices_once)
       end
-      unsent(EmployeeDocumentNotice.where(company_id: company.id, employee_document_id: documents.select(:id))).count
+      unsent(EmployeeDocumentNotice.where(company_id: company.id, employee_document_id: documents.select(:id)), kind: kind).count
     end
 
     # Notices the dispatcher should try: pending, or failed with tries left.
@@ -79,9 +87,9 @@ module EmployeeDocuments
     def skip_reason(document, kind: KIND)
       company = document.company
       employee = document_employee(document)
-      eligible = kind == KIND ? document.tax_form? : document.payroll_item && document.correction_label?
+      eligible = tax_form_kind?(kind) ? document.tax_form? && TAX_FORM_KINDS[document.tax_form] == kind : document.payroll_item && document.correction_label?
       return "document_unavailable" unless eligible && document.posted? && employee&.company_id == company.id
-      feature = kind == KIND ? :tax_forms : :stubs
+      feature = tax_form_kind?(kind) ? :tax_forms : :stubs
       return "feature_off" unless CompanyFeatures.for(company).employee_portal_feature?(feature)
       return "no_app_access" unless EmployeeAccountLink.portal_eligible.where(company_id: company.id, employee_id: employee.id).exists?
       return "email_not_verified" if employee.email.blank? || employee.email_verified_at.nil?
@@ -97,7 +105,11 @@ module EmployeeDocuments
       to = document_employee(document).email
       notice.update!(attempts: notice.attempts + 1, recipient_email: to)
       response = DemoOutbound.scoped(document.company, channel: channel_for(kind)) do
-        key = kind == KIND ? "employee-tax-form-notice-#{document.id}" : "employee-pay-stub-notice-#{notice.id}"
+        key = case kind
+        when KIND then "employee-tax-form-notice-#{document.id}"
+        when FORM_1099_NEC_KIND then "employee-1099-nec-notice-#{document.id}"
+        else "employee-pay-stub-notice-#{notice.id}"
+        end
         PortalNotifications::Transport.deliver(payload(document, to, kind: kind), idempotency_key: key)
       end
       if response["suppressed"]
@@ -119,7 +131,7 @@ module EmployeeDocuments
     end
 
     def channel_for(kind)
-      kind == KIND ? CHANNEL : "employee_pay_stub_notice"
+      tax_form_kind?(kind) ? CHANNEL : "employee_pay_stub_notice"
     end
 
     def payload(document, to, kind: KIND)
@@ -130,8 +142,12 @@ module EmployeeDocuments
         return pay_stub_message(brand, pay_date: item.check_date || item.pay_period.pay_date, app_url: origin).payload(to: to)
       end
 
-      message(brand, tax_year: document.tax_year, employer: document.company.name,
-        app_url: EmployeeLinks::AppUrl.origin_for(document.company)).payload(to: to)
+      app_url = EmployeeLinks::AppUrl.origin_for(document.company)
+      if kind == FORM_1099_NEC_KIND
+        return form_1099_nec_message(brand, tax_year: document.tax_year, payer: document.company.name, app_url: app_url).payload(to: to)
+      end
+
+      message(brand, tax_year: document.tax_year, employer: document.company.name, app_url: app_url).payload(to: to)
     end
 
     def pay_stub_message(brand, pay_date:, app_url:)
@@ -159,6 +175,26 @@ module EmployeeDocuments
         }),
         closing: [ paper ],
         preheader: "Your #{tax_year} Form W-2GU is ready in your employee app."
+      )
+    end
+
+    # A contractor's 1099-NEC notice: the W-2GU notice's wording for the
+    # contractor's form. Paper Copy B still goes out.
+    def form_1099_nec_message(brand, tax_year:, payer:, app_url:)
+      available = "Your #{tax_year} Form 1099-NEC from #{payer} is now available in your employee app."
+      paper = "You'll also get a paper copy. If you weren't expecting this email, contact #{payer}."
+      taxes_url = "#{app_url}/taxes" if app_url
+      EmployeeEmails::Message.new(
+        brand: brand,
+        subject: SUBJECT,
+        heading: "Important tax return document available",
+        paragraphs: [ available, ("Sign in to your employee app to view or download it." unless taxes_url) ].compact,
+        action: (taxes_url && {
+          label: "Open the employee app", url: taxes_url, lead: "Sign in to view or download it.",
+          text_line: "Sign in to view or download it: #{taxes_url}"
+        }),
+        closing: [ paper ],
+        preheader: "Your #{tax_year} Form 1099-NEC is ready in your employee app."
       )
     end
   end

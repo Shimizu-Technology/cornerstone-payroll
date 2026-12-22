@@ -132,8 +132,13 @@ describe('employee API contracts', () => {
       { id: 4, tax_year: 2026, kind: '1099', status: 'posted' },
       { id: 6, tax_year: 2026, kind: 'w2gu', status: 'replaced' },
       { id: 7, tax_year: 2026, status: 'posted' },
+      { id: 8, tax_year: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false },
     ] }))
-      .toEqual([{ id: '5', taxYear: 2027, status: 'posted', corrected: true }, { id: '3', taxYear: 2026, status: 'withdrawn', corrected: false }]);
+      .toEqual([
+        { id: '5', taxYear: 2027, kind: 'w2gu', status: 'posted', corrected: true },
+        { id: '3', taxYear: 2026, kind: 'w2gu', status: 'withdrawn', corrected: false },
+        { id: '8', taxYear: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false },
+      ]);
     expect(parseHelpContacts({ help_contacts: [{ name: 'Rina Calvo', role: 'Manager', phone: '671-555-0100', email: null, text_ok: true }, { name: 'No way to reach', phone: null, email: null }] }))
       .toEqual([{ name: 'Rina Calvo', role: 'Manager', phone: '671-555-0100', email: null, textOk: true }]);
     // Phones and emails become tel:, sms: and mailto: links, so anything else is dropped first.

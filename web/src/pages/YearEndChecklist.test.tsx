@@ -41,8 +41,11 @@ vi.mock('@/hooks/useSelectedCompanyCapability', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/hooks/useSelectedCompanyCapability')>(),
   useOptionalSelectedCompanyCapability: () => mocks.canManageCopies(),
 }));
+// W-2 copies come from listCopies; this client has no 1099-NEC copies in the app.
 vi.mock('@/services/employee-tax-forms-api', () => ({
-  employeeTaxFormsApi: () => ({ list: mocks.listCopies, markPaperMailed: mocks.markPaperMailed }),
+  employeeTaxFormsApi: (_companyId: number, _year: number, form = 'w2gu') => (form === 'w2gu'
+    ? { list: mocks.listCopies, markPaperMailed: mocks.markPaperMailed }
+    : { list: async () => ({ can_post: false, blocker: 'not_filed', blocker_message: null, w2_delivery: null, documents: [] }) }),
 }));
 vi.mock('@/services/box12-classifications', () => ({
   box12ClassificationsApi: {

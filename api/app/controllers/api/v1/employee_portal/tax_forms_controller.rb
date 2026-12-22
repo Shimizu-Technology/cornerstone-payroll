@@ -3,8 +3,9 @@
 module Api
   module V1
     module EmployeePortal
-      # The employee's own W-2GU copies (M4-5): the frozen Copy B and C posted
-      # for each tax year, scoped to the employee. Behind the company's
+      # The worker's own tax forms, scoped to the worker: the frozen W-2GU
+      # Copy B and C posted for each tax year (M4-5), and a contractor's
+      # 1099-NEC Copy B. Behind the company's
       # employee_portal.features.tax_forms switch. A copy staff withdrew is
       # listed without a PDF, so the app can say a corrected form is being
       # prepared. A former link sees every copy posted for that employee, so
@@ -17,6 +18,7 @@ module Api
 
         AUDIT_ACTION = "employee_tax_form"
         DOCUMENT_ID = /\A[1-9]\d{0,18}\z/
+        FILE_PREFIX = { EmployeeDocument::W2GU => "w-2gu", EmployeeDocument::FORM_1099_NEC => "1099-nec" }.freeze
 
         # GET /api/v1/employee/tax_forms
         def index
@@ -30,7 +32,7 @@ module Api
           document = find_document(visible_documents)
           return head :not_found unless document
 
-          audit!("viewed", record: document, metadata: { tax_year: document.tax_year, status: document.status })
+          audit!("viewed", record: document, metadata: { tax_year: document.tax_year, tax_form: document.tax_form, status: document.status })
           render json: summary(document)
         end
 
@@ -46,9 +48,9 @@ module Api
           end
 
           audit!("pdf_downloaded", record: document,
-            metadata: { tax_year: document.tax_year, revision: document.revision, sha256: document.sha256 })
+            metadata: { tax_year: document.tax_year, tax_form: document.tax_form, revision: document.revision, sha256: document.sha256 })
           response.headers["X-Content-Type-Options"] = "nosniff"
-          send_data bytes, filename: "w-2gu-#{document.tax_year}#{'-corrected' if document.corrected}.pdf",
+          send_data bytes, filename: "#{FILE_PREFIX.fetch(document.tax_form)}-#{document.tax_year}#{'-corrected' if document.corrected}.pdf",
             type: "application/pdf", disposition: "attachment"
         end
 
@@ -58,11 +60,12 @@ module Api
           head :not_found unless CompanyFeatures.for(employee_access_context.company).employee_portal_feature?(:tax_forms)
         end
 
-        # This employee's current copy for each year: posted, or withdrawn
-        # while a corrected form is prepared. A replaced revision isn't listed.
+        # This worker's current copy of each form for each year: posted, or
+        # withdrawn while a corrected form is prepared. A replaced revision
+        # isn't listed.
         def visible_documents
           EmployeeDocument.tax_forms.where(company_id: employee_access_context.company_id, employee_id: employee_access_context.employee_id,
-            status: %w[posted withdrawn]).order(tax_year: :desc, revision: :desc, id: :desc)
+            status: %w[posted withdrawn]).order(tax_year: :desc, tax_form: :desc, revision: :desc, id: :desc)
         end
 
         def find_document(scope)
@@ -74,7 +77,7 @@ module Api
           {
             id: document.id.to_s,
             tax_year: document.tax_year,
-            kind: "w2gu",
+            kind: document.tax_form,
             status: document.status,
             corrected: document.corrected,
             posted_at: document.posted_at.iso8601,
