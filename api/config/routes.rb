@@ -234,6 +234,8 @@ Rails.application.routes.draw do
           end
         end
         resource :settings, controller: "practice_settings", only: %i[show update]
+        # A front-desk tablet code for the public intake page (#1531).
+        post "settings/front_desk_code", to: "practice_settings#front_desk_code"
         # The Intake Match Review queue for staged public intake (#987).
         resources :intake_submissions, only: %i[index show] do
           member do

@@ -41,7 +41,7 @@ The R2 and cache probes create random, non-customer test values and remove their
 
 Render uses `GET /up` as the liveness check. That endpoint proves the Rails process booted; it intentionally does not query PostgreSQL or Solid Queue. Keep it as the platform health check so a temporary dependency problem does not create a restart loop.
 
-Use `GET /health/dependencies` for external readiness monitoring on either web surface. It performs read-only checks for primary-database connectivity, `transaction_read_only`, `pg_is_in_recovery()`, and a Solid Queue worker heartbeat within five minutes. It returns `200 {"status":"ok"}` when all checks pass and `503 {"status":"degraded"}` otherwise. The public response does not expose exception text, database identifiers, payroll data, or individual check results.
+Use `GET /health/dependencies` for external readiness monitoring on either web surface. It performs read-only checks for primary-database connectivity, `transaction_read_only`, `pg_is_in_recovery()`, a Solid Queue worker heartbeat within five minutes, and (on Payroll web, not the employee service) a worker polling `tax_documents` within five minutes once a live organization has Tax Practice on, the same rule `production:readiness` uses. It returns `200 {"status":"ok"}` when all checks pass and `503 {"status":"degraded"}` otherwise. The public response does not expose exception text, database identifiers, payroll data, or individual check results.
 
 Rack::Attack has its own bounded 16 MB MemoryStore by default. Clerk JWKS and
 the tenant registry use a separate process-local cache. These caches keep
@@ -75,17 +75,62 @@ When unset, Rails falls back to `RAILS_MAX_THREADS` or 5. Include all four pools
 `MIGRATION_DATABASE_URL` for pre-deploy migrations. Keep pool-size settings out
 of the database URL query string.
 
-The worker still has two entries. The main worker uses three threads and polls
-`default`, `solid_queue_recurring`, then `employee` in that order. OCR keeps
-its own single-thread worker. Solid Queue rejects a primary or queue
+The worker has three entries, so `bin/jobs` runs three worker processes. The
+main worker uses three threads and polls `default`, `solid_queue_recurring`,
+then `employee` in that order. OCR keeps its own single-thread worker, and Tax
+document work has its own two-thread worker (below). Solid Queue rejects a primary or queue
 pool below the largest worker thread count plus two (5 with the standard
 configuration). Use `SOLID_QUEUE_QUEUES` for a comma-separated main-worker queue
 override. To add a separate employee process later, use a dedicated
 `SOLID_QUEUE_CONFIG` with just the employee worker and remove `employee` from
 the payroll worker's override. Run recurring scheduling on one supervisor and
 include the extra process and pools in the memory and connection budget.
-The preflight indicates room for another process, and the current release uses
-the existing two.
+The preflight indicates room for another process.
+
+The third worker entry polls only `tax_documents` with two threads. Tax
+document scans (`ScanTaxReturnDocumentJob`), the daily Tax backup
+(`TaxDocumentBackupJob`), the stuck-scan sweep (`TaxDocumentScanRecoveryJob`)
+and the quarantine cleanup (`TaxQuarantineCleanupJob`) run there, so a pile of
+W-2 season uploads never waits in front of payroll jobs. `SOLID_QUEUE_QUEUES` changes only the
+main worker, so this entry is polled even when the override is set. It adds
+one Ruby process (about 230 MB RSS on the November preflight) and its own
+primary, queue and cache pools to the worker's memory and connection budget.
+Live `production:readiness` checks that a worker with a recent heartbeat polls
+`tax_documents`: a WARN while no live organization has Tax Practice on, a FAIL
+once one does. `/health/dependencies` turns `503` by the same rule, so the
+external monitor catches a stopped Tax worker. Jobs already queued on
+`default` before the deploy still run on the main worker.
+
+### Error tracking
+
+`production:readiness` warns (it doesn't fail) when Sentry is off on the
+service it runs on, usually because `SENTRY_DSN` is unset. It is a WARN because
+Sentry is an opt-in outside service and readiness gates every release on all
+three Render services, so a missing monitoring setting shouldn't stop a
+payroll release. Only "configured" or the fix is printed, never the DSN. Setup
+is in the [Sentry runbook](runbooks/SENTRY_ERROR_TRACKING.md).
+
+### Tax intake front-desk tablet limit
+
+The public Tax intake form allows 30 submissions per connection per hour
+(`TAX_INTAKE_SUBMISSION_THROTTLE_LIMIT`). On Render that connection is a
+Cloudflare hop, not the visitor
+([Rails upgrade review](RAILS_8_1_4_1_UPGRADE_REVIEW.md)), so an office IP
+allowlist can't work. Instead, a Tax admin makes a front-desk tablet code in
+Tax Practice settings and pastes it once on the tablet's front-desk intake page
+(`/intake?mode=kiosk`, "Office staff: set up this tablet"). Submissions that
+carry a valid code count against the organization's own bucket of 300 an hour
+(`TAX_INTAKE_OFFICE_SUBMISSION_THROTTLE_LIMIT`), shared by all its codes.
+Everyone else keeps 30.
+
+The code is signed with the app's secret, bound to the organization, and
+expires after a year. Nothing is stored. Rack::Attack checks the signature
+without a database query, and the intake controller refuses a code made for
+another organization. A missing, tampered or expired code, or any error while
+checking it, means the ordinary limit. To withdraw every code at once (for
+example if one leaks), change `TAX_INTAKE_OFFICE_TOKEN_GENERATION` (default
+`1`) on the web service. Every tablet then falls back to 30 an hour until
+staff paste a new code. Upload limits are unchanged.
 
 ### Employee and kiosk limits
 

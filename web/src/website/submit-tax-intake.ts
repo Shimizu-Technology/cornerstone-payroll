@@ -1,5 +1,6 @@
 import { trackedFetch } from '@/lib/tracked-fetch';
 import { PUBLIC_API_BASE } from './submit-website-form';
+import { FRONT_DESK_CODE_HEADER } from './front-desk-code';
 
 // Public Personal Tax Intake (#991) posts go straight to Rails without cookies
 // or a sign-in. The API finds the firm from the browser's Origin, and answers
@@ -72,13 +73,18 @@ function readLimits(value: unknown): UploadLimits | null {
  * stored submission (network failure, 403, 404, 429, 503) is unavailable, so
  * the page shows the office's phone and email instead.
  */
-export async function submitTaxIntake(payload: Record<string, unknown>, signal?: AbortSignal, apiBase: string = PUBLIC_API_BASE): Promise<IntakeSubmitResult> {
+/** frontDeskCode: the office tablet's code (front-desk-code.ts), sent only from front-desk mode. */
+export async function submitTaxIntake(
+  payload: Record<string, unknown>, signal?: AbortSignal, apiBase: string = PUBLIC_API_BASE, frontDeskCode: string | null = null,
+): Promise<IntakeSubmitResult> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  if (frontDeskCode) headers[FRONT_DESK_CODE_HEADER] = frontDeskCode;
   let response: Response;
   try {
     response = await trackedFetch(`${apiBase}/public/tax_intake/submissions`, {
       method: 'POST',
       credentials: 'omit',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers,
       body: JSON.stringify({ submission: payload }),
       signal,
     });

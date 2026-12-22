@@ -113,11 +113,11 @@ Only the **primary** pool uses Neon's direct endpoint (`RLS_DATABASE_URL`). The 
 | Service | Direct connections (primary pool) | Pooled connections |
 |---|---|---|
 | Payroll web | up to 5 (pool is `DB_POOL_MAX`, or `RAILS_MAX_THREADS`, or 5) | up to 5 per pool |
-| Payroll worker | up to 5 per worker process, 2 processes: up to 10 | up to 5 per pool, per process |
+| Payroll worker | up to 5 per worker process, 3 processes (main, OCR, Tax documents): up to 15 | up to 5 per pool, per process |
 | **Employee web** | **3** | up to 3 per pool (cable pool stays idle) |
 | Migrations, console, readiness runs | about 3 at a time | |
 
-Direct total, worst case: 5 + 10 + 3 + 3 = **about 21**. The M3 plan estimated 25–35 at peak.
+Direct total, worst case: 5 + 15 + 3 + 3 = **about 26**. The M3 plan estimated 25–35 at peak.
 
 Rule: the direct total must stay under **half** of the `max_connections` number from step 0. Neon's plan said 100 or more on the small compute sizes, so there's room. If the number you wrote down is under 50, stop and ask before going on.
 
