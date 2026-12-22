@@ -23,6 +23,9 @@ class TimekeepingShiftReviewDecision < ApplicationRecord
 
   before_validation :assign_employee_from_subject
   before_validation :normalize_reason
+  # Marks and audits a decision on the reviewer's own shift (Timekeeping::SelfApproval).
+  before_create { Timekeeping::SelfApproval.mark!(self) }
+  after_create { Timekeeping::SelfApproval.audit!(self) }
 
   validates :decision_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :target_source_revision, numericality: { only_integer: true, greater_than_or_equal_to: 0 }

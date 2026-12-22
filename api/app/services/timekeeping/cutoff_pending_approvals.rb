@@ -158,9 +158,13 @@ module Timekeeping
       decided.reject { |shift| current.fetch(shift.id, false) }
     end
 
-    # The employee records this user is linked to in the company.
+    # The employee records this user is linked to in the company, left out of
+    # what they are asked to approve. An approver allowed to approve their own
+    # time (Timekeeping::SelfApproval) has none left out.
     def self_employee_ids(company_id:, user_ids:)
-      EmployeeAccountLink.where(company_id: company_id, user_id: user_ids).pluck(:user_id, :employee_id)
+      self_approvers = TimekeepingSelfApprovalGrant.active.where(company_id: company_id, user_id: user_ids).pluck(:user_id)
+      EmployeeAccountLink.where(company_id: company_id, user_id: user_ids).where.not(user_id: self_approvers)
+        .pluck(:user_id, :employee_id)
         .group_by(&:first).transform_values { |pairs| pairs.map(&:last).to_set }
     end
 

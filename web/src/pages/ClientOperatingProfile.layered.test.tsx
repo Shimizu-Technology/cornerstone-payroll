@@ -32,6 +32,7 @@ vi.mock('@/contexts/CompanyContext', async (original) => ({
   useCompany: () => ({ refreshCompanies: vi.fn(), activeCompany: workspace.company, activeCompanyId: workspace.company?.id ?? null }),
 }));
 vi.mock('@/components/timekeeping/TimeLockSettings', () => ({ TimeLockSettings: () => <p>Time lock settings</p> }));
+vi.mock('@/components/timekeeping/SelfApprovalSettings', () => ({ SelfApprovalSettings: () => <p>Self-approval settings</p> }));
 
 const entry = { what: 'What it does.', example: 'Example', effect: 'Effect', requires: [] as string[] };
 const catalog: CatalogEntry[] = [
@@ -123,7 +124,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     open();
     const nav = within(await screen.findByRole('navigation', { name: 'Sections on this page' }));
     const links = nav.getAllByRole('link');
-    expect(links.map((link) => link.textContent)).toEqual(['Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Time lock', 'Version history']);
+    expect(links.map((link) => link.textContent)).toEqual(['Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Time lock', 'Own time approval', 'Version history']);
     for (const link of links) expect(document.getElementById(link.getAttribute('href')!.slice(1))).toBeTruthy();
   });
 

@@ -20,6 +20,7 @@ vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
     : null,
 }));
 vi.mock('@/components/timekeeping/TimeLockSettings', () => ({ TimeLockSettings: () => <p>Time lock settings</p> }));
+vi.mock('@/components/timekeeping/SelfApprovalSettings', () => ({ SelfApprovalSettings: () => <p>Self-approval settings</p> }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock('@/services/operating-profile', () => ({
   operatingProfileApi: { get: vi.fn(), update: vi.fn(), updatePrimaryHoursSource: vi.fn() },

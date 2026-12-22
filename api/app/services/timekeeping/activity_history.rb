@@ -54,6 +54,12 @@ module Timekeeping
       "review_approved" => "Shift approved",
       "review_denied" => "Shift denied",
       "review_needs_correction" => "Correction requested",
+      # A reviewer's own shift (Timekeeping::SelfApproval).
+      "shift_corrected_own_time" => Timekeeping::SelfApproval::LABELS.fetch("correction"),
+      "review_approved_own_time" => Timekeeping::SelfApproval::LABELS.fetch("approved"),
+      "review_denied_own_time" => Timekeeping::SelfApproval::LABELS.fetch("denied"),
+      "review_needs_correction_own_time" => Timekeeping::SelfApproval::LABELS.fetch("needs_correction"),
+      "review_pending_own_time" => Timekeeping::SelfApproval::LABELS.fetch("pending"),
       "meal_waiver:worker_report" => "Meal waiver reported by worker",
       "meal_waiver:employer_attestation" => "Meal waiver attested by employer",
       "split_shift_emergency:worker_report" => "Split-shift emergency reported by worker",
@@ -267,12 +273,15 @@ module Timekeeping
             AND a.record_type = 'TimekeepingShift'
         SQL
         <<~SQL,
-          SELECT c.recorded_at, 'correction'::text, c.id, 'correction'::text, 'shift_corrected'::text, c.actor_user_id, ws.employee_id, c.shift_id,
+          SELECT c.recorded_at, 'correction'::text, c.id, 'correction'::text,
+            (CASE WHEN c.metadata->>'self_review' = 'true' THEN 'shift_corrected_own_time' ELSE 'shift_corrected' END)::text, c.actor_user_id, ws.employee_id, c.shift_id,
             ws.review_group_id, NULL::bigint, NULL::bigint, NULL::text, concat('Revision ', c.revision_number, ': ', c.reason)
           FROM timekeeping_shift_corrections c JOIN ws ON ws.id = c.shift_id WHERE c.company_id = :company_id
         SQL
         <<~SQL,
-          SELECT d.decided_at, 'decision'::text, d.id, 'review'::text, ('review_' || d.review_status)::text, d.actor_user_id, ws.employee_id,
+          SELECT d.decided_at, 'decision'::text, d.id, 'review'::text,
+            ('review_' || d.review_status || CASE WHEN d.metadata->>'self_review' = 'true' THEN '_own_time' ELSE '' END)::text,
+            d.actor_user_id, ws.employee_id,
             d.shift_id, ws.review_group_id, NULL::bigint, NULL::bigint, NULL::text, d.reason::text
           FROM timekeeping_shift_review_decisions d JOIN ws ON ws.id = d.shift_id WHERE d.company_id = :company_id
         SQL

@@ -1383,6 +1383,9 @@ Rails.application.routes.draw do
         get  "timekeeping_lock_grants", to: "timekeeping_lock_grants#index", format: false
         post "timekeeping_lock_grants", to: "timekeeping_lock_grants#create", format: false
         post "timekeeping_lock_grants/:id/revoke", to: "timekeeping_lock_grants#revoke", format: false
+        get  "timekeeping_self_approval_grants", to: "timekeeping_self_approval_grants#index", format: false
+        post "timekeeping_self_approval_grants", to: "timekeeping_self_approval_grants#create", format: false
+        post "timekeeping_self_approval_grants/:id/revoke", to: "timekeeping_self_approval_grants#revoke", format: false
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
         get "timekeeping_cutoff_mode", to: "timekeeping_cutoff_modes#show", format: false
