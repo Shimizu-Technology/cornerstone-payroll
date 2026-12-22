@@ -121,11 +121,13 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
     TenantScope.with_company(company.id) { employee.update_columns(status: "terminated", termination_date: Date.current - 1) }
   end
 
-  def legacy_summary
+  def workspace_body
     get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
     expect(response).to have_http_status(:ok)
-    response.parsed_body.fetch("legacy_pins")
+    response.parsed_body
   end
+
+  def legacy_summary = workspace_body.fetch("legacy_pins")
 
   def seed_failures!(device, count)
     TenantScope.with_company(company.id) do
@@ -256,24 +258,26 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(credential_for(employee_b)).to be_nil
     end
 
-    it "doesn't mark a 6-digit AIRE PIN as carried over, so the keypad goes back to 6" do
+    it "puts the keypad back to a fixed 6 after a 6-digit AIRE PIN moves, and counts it to rotate" do
       legacy_pin!(employee_a, "482691")
       device = pair_kiosk!("Front")
       expect(sign_in(device, "482691")).to have_http_status(:created)
-      expect(credential_for(employee_a).legacy_pin_carried_over).to be(false)
+      expect(credential_for(employee_a)).to have_attributes(legacy_pin_carried_over: true, pin_digits: 6)
       expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
-      expect(legacy_summary).to include("short_pin_count" => 0, "stored_count" => 0)
+      expect(workspace_body).to include("pin_rotation_count" => 1)
+      expect(workspace_body.fetch("legacy_pins")).to include("stored_count" => 0)
     end
 
-    it "counts short carried-over PINs only for workers who can still sign in" do
+    it "keeps the keypad open for a short moved PIN only while its worker can sign in" do
       legacy_pin!(employee_a, "4826")
       device = pair_kiosk!("Front")
       expect(sign_in(device, "4826")).to have_http_status(:created)
-      expect(legacy_summary).to include("short_pin_count" => 1, "waiting_count" => 0)
+      expect(credential_for(employee_a).pin_digits).to eq(4)
+      expect(workspace_body).to include("pin_rotation_count" => 1)
       expect(status_identification(device)).to include("pin_min" => 4, "pin_max" => 8)
 
       terminate!(employee_a)
-      expect(legacy_summary).to include("short_pin_count" => 0)
+      expect(workspace_body).to include("pin_rotation_count" => 0)
       expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
     end
 
@@ -303,6 +307,14 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       device = pair_kiosk!("Front")
       expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
       expect(sign_in(device, "4826")).to have_http_status(:unauthorized)
+    end
+
+    it "moves a weak AIRE PIN as it is, since the worker didn't choose it here, and counts it to rotate" do
+      legacy_pin!(employee_a, "1111")
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "1111")).to have_http_status(:created)
+      expect(credential_for(employee_a)).to have_attributes(legacy_pin_carried_over: true, pin_digits: 4)
+      expect(workspace_body).to include("pin_rotation_count" => 1)
     end
 
     it "keeps a disabled worker disabled" do
@@ -350,6 +362,22 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       # The AIRE worker shows on the Workers card until staff give them a Payroll PIN.
       expect(legacy_summary.fetch("conflict_employee_ids")).to eq([ employee_b.id ])
       expect(assign_custom_pin(employee_b, "593027")).to have_http_status(:ok)
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
+    end
+
+    it "drops a worker from the conflict list once staff disable them or a re-import gives them an AIRE PIN again" do
+      expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
+      legacy_pin!(employee_b, "482691")
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "482691")).to have_http_status(:unauthorized)
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([ employee_b.id ])
+
+      legacy_pin!(employee_b, "593027")
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
+
+      TenantScope.with_company(company.id) { TimekeepingKioskLegacyPin.where(company_id: company.id).delete_all }
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([ employee_b.id ])
+      pending_credential!(employee_b, status: "disabled")
       expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
     end
 

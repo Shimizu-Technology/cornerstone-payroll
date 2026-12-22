@@ -41,8 +41,8 @@ module Timekeeping
     # The company budget's 2nd trip within 24 hours needs a manager.
     COMPANY_AUTOMATIC_PAUSES_PER_DAY = 1
 
-    # Tighter budgets while PIN only accepts 4 to 8 digit AIRE PINs
-    # (KioskLegacyPins.variable_length?): a 4-digit PIN has only 10,000
+    # Tighter budgets whenever a PIN-only PIN can be shorter than 6 digits
+    # (KioskPinLength#strict): a 4-digit PIN has only 10,000
     # choices, so a guesser gets far fewer tries, and every pause emails the
     # kiosk admins.
     STRICT_DEVICE_HOURLY_FAILURES = 10

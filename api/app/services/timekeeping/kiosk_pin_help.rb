@@ -46,8 +46,9 @@ module Timekeeping
     # forgotten PIN is the main reason to be here. The controller requires a
     # recent sign-in check first.
     #
-    # In PIN-only mode (Option B): 6 digits required. Simple PINs like 123456
-    # are allowed. Worker-number matches and duplicates both return the same
+    # In PIN-only mode (Option B): from the company minimum to 8 digits, and
+    # not a weak PIN (KioskPinPolicy.weak?); both answers depend only on the
+    # PIN typed. Worker-number matches and duplicates both return the same
     # neutral error ("That PIN can't be used. Pick a different one.") and record
     # a security audit row that counts against the 5-per-24h cap so coworker
     # PINs cannot be probed.
@@ -68,9 +69,7 @@ module Timekeeping
 
         now = Time.current
         if settings.pin_only?
-          unless KioskPinLookup.valid_format?(pin)
-            raise ValidationError.new("invalid_pin", "Your PIN must be 6 digits.")
-          end
+          KioskPinPolicy.assert_pin_only_pin!(pin, minimum: settings.pin_length)
           unless pin_confirmation.is_a?(String) && ActiveSupport::SecurityUtils.secure_compare(pin, pin_confirmation)
             raise ValidationError.new("pin_confirmation_mismatch", "The two PINs don't match.")
           end
@@ -156,7 +155,8 @@ module Timekeeping
       raise
     end
 
-    # Option A ("Get a new PIN"): generates a strong, collision-free 6-digit PIN
+    # Option A ("Get a new PIN"): generates a strong, collision-free PIN of the
+    # company's minimum length in PIN only (6 digits in worker number + PIN)
     # for the worker, shown once in the employee app. Counts against the same
     # 5-per-24h self-change cap and is audited without ever storing the raw PIN.
     def generate_own_pin!(link:, user:, impersonated: false, verified_session: nil,
@@ -318,7 +318,7 @@ module Timekeeping
           end
         when "custom"
           if settings.pin_only?
-            raise ValidationError.new("invalid_pin", "PIN must be 6 digits.") unless KioskPinLookup.valid_format?(pin)
+            KioskPinPolicy.assert_pin_only_pin!(pin, minimum: settings.pin_length)
             # Neutral for staff and supervisors alike here; Site kiosks gives
             # staff the specific reason (Kiosk#staff_custom_pin_problem).
             if (credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)) ||
@@ -568,7 +568,10 @@ module Timekeeping
         can_change: true,
         can_generate: true,
         identification_mode: settings.identification_mode,
+        # PIN only: the shortest PIN allowed and the longest; the worker's own
+        # PIN length isn't shown.
         pin_length: settings.pin_only? ? settings.pin_length : nil,
+        pin_max: settings.pin_only? ? KioskPinLength::MAX : nil,
         pin_self_set_pending: credential.pin_self_set_pending?
       }
     end

@@ -15,6 +15,8 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
 
   before_validation :normalize_fields
   before_save :clear_legacy_carry_over_on_new_pin
+  # pin_digits describes the PIN-only PIN, so it goes with the lookup digest.
+  before_save { self.pin_digits = nil if pin_lookup_digest.nil? }
   after_save :retire_legacy_pin
 
   validates :status, inclusion: { in: STATUSES }
@@ -22,6 +24,7 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
   validates :pin_verifier, presence: true, length: { in: 32..255 }
   validates :configured_at, presence: true
   validates :failed_attempts, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+  validates :pin_digits, inclusion: { in: 4..8 }, allow_nil: true
   validate :tenant_relations_match
   validate :lifecycle_fields_consistent
   validate :self_set_pending_consistent

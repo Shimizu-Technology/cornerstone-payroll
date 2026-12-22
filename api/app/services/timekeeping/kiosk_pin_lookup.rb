@@ -7,7 +7,9 @@ module Timekeeping
   # verifier is salted scrypt, so sign-in finds a PIN by its keyed HMAC
   # digest, computed under every key version an active credential uses.
   module KioskPinLookup
-    PIN_PATTERN = /\A\d{6}\z/
+    # Any PIN-only PIN, 4 to 8 digits (KioskPinLength). A company's minimum
+    # applies when a PIN is set, not at sign-in, so raising it locks no one out.
+    PIN_PATTERN = KioskPinLength::PATTERN
     MAX_DRAWS = 200
 
     class GenerationFailed < StandardError; end
@@ -60,13 +62,16 @@ module Timekeeping
       scope.exists? || KioskLegacyPins.taken?(pin, company_id: company_id, except_employee_id: except_credential&.employee_id)
     end
 
-    # Redraws simple PINs (KioskPinPolicy.simple?), the worker's own number
+    # Draws a PIN of the company's minimum length (never below 4), redrawing
+    # simple PINs (KioskPinPolicy.simple?), the worker's own number
     # when known, and any PIN already in use in the company under a live key
     # version, or an unmoved AIRE PIN. Callers hold the company's kiosk advisory lock,
     # so no other assignment can take the same PIN before it is saved.
-    def generate!(company_id:, versions: live_versions(company_id), random: SecureRandom, worker_code: nil)
+    def generate!(company_id:, versions: live_versions(company_id), random: SecureRandom, worker_code: nil,
+                  length: KioskPinLength.minimum_for(company_id))
+      length = length.to_i.clamp(KioskPinLength::MIN, KioskPinLength::FIXED)
       MAX_DRAWS.times do
-        pin = format("%06d", random.random_number(1_000_000))
+        pin = format("%0#{length}d", random.random_number(10**length))
         next if KioskPinPolicy.simple?(pin) ||
           (worker_code.present? && pin == worker_code.to_s) ||
           taken?(pin, company_id: company_id, versions: versions)

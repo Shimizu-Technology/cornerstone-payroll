@@ -106,6 +106,7 @@ module TimekeepingKiosksActions
       authorize: write_authorizer
     }
     kwargs[:pairing_duration_days] = input["pairing_duration_days"] if input.key?("pairing_duration_days")
+    kwargs[:pin_length] = input["pin_length"] if input.key?("pin_length")
     render json: service.update_settings!(**kwargs)
   end
 

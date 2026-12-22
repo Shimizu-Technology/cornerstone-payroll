@@ -461,12 +461,21 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       allow(Rack::Attack.cache).to receive(:count).with(company_bucket, 60).and_return(company)
     end
 
-    it "says why a typed PIN can't be used, allows simple PINs, and changes nothing" do
+    it "says why a typed PIN can't be used, refuses weak PINs, and changes nothing" do
       taken = assign_pin!(employee_a)
       own = assign_pin!(employee_b)
       audit_count = AuditLog.count
 
-      expect(check_pin(employee_a, "123456")).to have_http_status(:ok)
+      expect(check_pin(employee_a, "582039")).to have_http_status(:ok)
+      expect(response.parsed_body).to eq("available" => true)
+      %w[123456 654321 111111 121212 123123].each do |weak|
+        check_pin(employee_a, weak)
+        expect(response.parsed_body).to include("available" => false, "code" => "pin_too_simple"), weak
+      end
+      # The company minimum is 6, so a 4-digit PIN is a bad request; 8 digits are fine.
+      expect(check_pin(employee_a, "5820")).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "invalid_pin", "error" => "PIN must be 6 to 8 digits.")
+      expect(check_pin(employee_a, "58203917")).to have_http_status(:ok)
       expect(response.parsed_body).to eq("available" => true)
       expect(response.headers["Cache-Control"]).to include("no-store")
       expect(request.filtered_parameters["pin"]).to eq("[FILTERED]")
@@ -500,7 +509,7 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       expect(response.parsed_body).to eq(in_use.except("available"))
     end
 
-    it "needs 6 digits, PIN only, kiosk rights and a worker in this company" do
+    it "needs the company's minimum length, PIN only, kiosk rights and a worker in this company" do
       expect(check_pin(employee_a, "12345")).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("code")).to eq("invalid_pin")
 

@@ -210,7 +210,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       )
       expect(response.parsed_body.fetch("kiosk_pin").keys).to contain_exactly(
         "worker_code", "set_by", "configured_at", "locked_until", "can_change",
-        "can_generate", "identification_mode", "pin_length", "pin_self_set_pending"
+        "can_generate", "identification_mode", "pin_length", "pin_max", "pin_self_set_pending"
       )
       expect_no_secrets!("2468")
     end
@@ -682,7 +682,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       )
     end
 
-    it "lets a worker choose a 6-digit PIN or generate one in PIN-only mode, with neutral errors and a 5/day cap" do
+    it "lets a worker choose a PIN of 6 to 8 digits or generate one in PIN-only mode, with neutral errors and a 5/day cap" do
       other_pin = TenantScope.with_company(company.id) do
         pin = Timekeeping::KioskPinLookup.generate!(company_id: company.id)
         credential_for(employee_b).update!(
@@ -701,16 +701,22 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
         "can_generate" => true,
         "identification_mode" => "pin_only",
         "pin_length" => 6,
+        "pin_max" => 8,
         "pin_self_set_pending" => false
       )
 
-      # Format errors must require 6 digits in PIN-only mode.
+      # Format errors follow the company minimum (6 here) in PIN-only mode.
       change_pin(worker_a, link_a, "5821")
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("code")).to eq("invalid_pin")
+      expect(response.parsed_body).to eq("code" => "invalid_pin", "error" => "PIN must be 6 to 8 digits.")
 
-      # A simple PIN is allowed.
+      # A weak PIN is refused before the daily cap counts it.
       change_pin(worker_a, link_a, "123456")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("pin_too_simple")
+
+      # An 8-digit PIN is allowed.
+      change_pin(worker_a, link_a, "58203917")
       expect(response).to have_http_status(:ok), response.body
 
       # A coworker's PIN gets a neutral error that never says it is taken (no enumeration).

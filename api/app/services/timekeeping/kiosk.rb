@@ -221,6 +221,9 @@ module Timekeeping
         bulk_pins: bulk_pin_summary(bulk_pin_plan(company, settings, Time.current)),
         # AIRE PINs not yet moved (KioskLegacyPins): counts only.
         legacy_pins: KioskLegacyPins.summary(company.id),
+        # PINs shorter than the company minimum or carried over from AIRE,
+        # which staff should replace (KioskPinLength).
+        pin_rotation_count: KioskPinLength.state(company.id, minimum: settings.pin_length).rotate_count,
         # The Didn't save badge (spec 8.8).
         unsaved_open_count: KioskDelivery.unsaved_scope(company_id: company.id, state: "open", now: Time.current).count,
         sites: sites.map do |site|
@@ -703,7 +706,8 @@ module Timekeeping
     # Identification mode, break types, and pairing duration (spec 6.1, 8.8, p1.17).
     # A switch to PIN only is refused above the size limit and while any active
     # credential lacks a lookup digest or shares one.
-    def update_settings!(company:, authorize:, identification_mode: nil, break_types: nil, pairing_duration_days: UNSET)
+    def update_settings!(company:, authorize:, identification_mode: nil, break_types: nil, pairing_duration_days: UNSET,
+                         pin_length: UNSET)
       unless identification_mode.nil? || TimekeepingKioskSetting::IDENTIFICATION_MODES.include?(identification_mode)
         raise ValidationError.new("invalid_identification_mode", "Choose PIN only or worker number + PIN.")
       end
@@ -718,6 +722,9 @@ module Timekeeping
           "Choose 30 days, 90 days, 6 months, or 1 year for time-clock setup length."
         )
       end
+      unless pin_length == UNSET || (pin_length.is_a?(Integer) && TimekeepingKioskSetting::PIN_LENGTH_OPTIONS.include?(pin_length))
+        raise ValidationError.new("invalid_pin_length", "Choose 4, 5 or 6 digits for the shortest PIN allowed.")
+      end
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
         # Canonical order: the policy row (FOR UPDATE) before the kiosk
@@ -731,13 +738,17 @@ module Timekeeping
         previous = {
           identification_mode: setting.identification_mode,
           break_types: setting.break_types,
-          pairing_duration_days: setting.pairing_duration_days
+          pairing_duration_days: setting.pairing_duration_days,
+          pin_length: setting.pin_length
         }
         next_duration = pairing_duration_days == UNSET ? setting.pairing_duration_days : pairing_duration_days
+        # Changing the minimum touches no PIN: shorter ones keep working and
+        # Workers counts them to rotate (KioskPinLength).
         setting.update!(
           identification_mode: mode,
           break_types: break_types || setting.break_types,
           pairing_duration_days: next_duration,
+          pin_length: pin_length == UNSET ? setting.pin_length : pin_length,
           updated_by_user: actor
         )
         # A company with its own break types keeps them in step (W-B).
@@ -771,7 +782,9 @@ module Timekeeping
             break_types_from: previous[:break_types],
             break_types_to: setting.break_types,
             pairing_duration_days_from: previous[:pairing_duration_days],
-            pairing_duration_days_to: setting.pairing_duration_days
+            pairing_duration_days_to: setting.pairing_duration_days,
+            pin_length_from: previous[:pin_length],
+            pin_length_to: setting.pin_length
           }
         )
 
@@ -784,10 +797,12 @@ module Timekeeping
     end
 
     # Assigns or resets one worker's PIN (spec 6.2 + 3-way admin choice):
-    # - mode: "generate" (default): system generates a collision-free 6-digit PIN (PIN-only mode).
-    # - mode: "custom": admin types a unique 6-digit PIN (PIN-only mode). Simple
-    #   PINs like 123456 are allowed; a PIN any active worker uses (this one
-    #   included) is pin_in_use.
+    # - mode: "generate" (default): system generates a collision-free PIN of the
+    #   company's minimum length (PIN-only mode).
+    # - mode: "custom": admin types a unique PIN from the company minimum to 8
+    #   digits (PIN-only mode). Weak PINs (KioskPinPolicy.weak?) are
+    #   pin_too_simple; a PIN any active worker uses (this one included) is
+    #   pin_in_use.
     # - mode: "worker_self_set": enables the worker's kiosk credential in pending
     #   state so they choose their own PIN in the employee app (works in either mode).
     # Only activating a credential (creating one or re-enabling a disabled
@@ -811,8 +826,10 @@ module Timekeeping
         code
       end
 
+      # The company minimum and the weak-PIN check run under the lock
+      # (staff_custom_pin_problem).
       if normalized_mode == "custom" && !KioskPinLookup.valid_format?(pin)
-        raise ValidationError.new("invalid_pin", "PIN must be 6 digits.")
+        raise ValidationError.new("invalid_pin", KioskPinPolicy.length_message(KioskPinLength::MIN))
       end
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
@@ -850,7 +867,7 @@ module Timekeeping
           returned_pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: target_worker_code)
           system_pin_attributes(locked_company, returned_pin, actor: actor, now: now)
         when "custom"
-          problem = staff_custom_pin_problem(locked_company, pin, worker_code: target_worker_code)
+          problem = staff_custom_pin_problem(locked_company, pin, worker_code: target_worker_code, minimum: settings.pin_length)
           raise problem if problem
 
           system_pin_attributes(locked_company, pin, actor: actor, now: now)
@@ -922,7 +939,9 @@ module Timekeeping
     # assign_worker_pin! checks again on save.
     def check_custom_worker_pin(company:, employee_id:, pin:, authorize:)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
-      raise ValidationError.new("invalid_pin", "PIN must be 6 digits.") unless KioskPinLookup.valid_format?(pin)
+      unless KioskPinLookup.valid_format?(pin)
+        raise ValidationError.new("invalid_pin", KioskPinPolicy.length_message(KioskPinLength::MIN))
+      end
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, _actor|
         unless KioskSettings.for(locked_company).pin_only?
@@ -935,6 +954,9 @@ module Timekeeping
         credential = TimekeepingKioskWorkerCredential.find_by(company_id: locked_company.id, employee_id: employee.id)
         worker_code = credential ? credential.worker_code : next_worker_code(locked_company)
         problem = staff_custom_pin_problem(locked_company, pin, worker_code: worker_code)
+        # A PIN of the wrong length is a bad request, as before the minimum moved here.
+        raise problem if problem&.code == "invalid_pin"
+
         problem ? { available: false, code: problem.code, error: problem.message } : { available: true }
       end
     end
@@ -1396,19 +1418,19 @@ module Timekeeping
 
         clean_code = settings.pin_only? ? nil : worker_code.to_s.strip.upcase
         unless pin.is_a?(String) && (settings.pin_only? || clean_code.present?)
-          message = settings.pin_only? ? "Enter your 6-digit PIN." : "Enter your worker code and 4 to 8 digit PIN."
+          message = settings.pin_only? ? "Enter your PIN." : "Enter your worker code and 4 to 8 digit PIN."
           raise ValidationError.new("invalid_credentials_format", message)
         end
 
-        # While PIN only takes 4 to 8 digits for AIRE PINs, the budgets are
-        # tighter and every pause emails the admins.
-        variable_length = settings.pin_only? && KioskLegacyPins.variable_length?(locked_company.id, now: now)
+        # While a PIN-only PIN can be shorter than 6 digits, the budgets are
+        # tighter and every pause emails the admins (KioskPinLength).
+        strict = settings.pin_only? && KioskPinLength.state(locked_company.id, minimum: settings.pin_length, now: now).strict
         lockout = KioskLockout.new(
           company: locked_company,
           device: device,
           identification_mode: settings.identification_mode,
           now: now,
-          strict: variable_length
+          strict: strict
         )
         lockout_code = clean_code
         lockout.assert_attempt_allowed!(code: lockout_code)
@@ -1417,8 +1439,11 @@ module Timekeeping
         # An AIRE PIN waiting to move (KioskLegacyPins), and the credential
         # row it will update, if the worker already has one without a PIN.
         legacy_pin = legacy_credential = nil
+        # Any 4 to 8 digits in PIN only, whatever the company minimum, so a
+        # PIN set before the minimum was raised still works. Every other
+        # attempt fails the same way as a wrong PIN.
         format_ok = if settings.pin_only?
-          variable_length ? KioskLegacyPins::PIN_PATTERN.match?(pin) : KioskPinLookup.valid_format?(pin)
+          KioskPinLookup.valid_format?(pin)
         else
           KioskPinVerifier.valid_pin_format?(pin)
         end
@@ -4263,10 +4288,10 @@ module Timekeeping
     # the credential's configurer. The PIN-only seat limit isn't checked here:
     # the worker already counted against it from the import.
     def move_legacy_pin!(locked_company, device, legacy_pin, credential, employee, subject, pin, now)
-      # Only a PIN Payroll wouldn't issue (not 6 digits) is marked, so a
-      # 6-digit AIRE PIN doesn't keep the keypad at 4 to 8 digits.
+      # Marked as carried over: the worker didn't choose it here, so it skips
+      # the weak-PIN check and counts as one to rotate (KioskPinLength).
       attributes = system_pin_attributes(locked_company, pin, actor: legacy_pin.imported_by_user, now: now)
-        .merge(legacy_pin_carried_over: !KioskPinLookup.valid_format?(pin))
+        .merge(legacy_pin_carried_over: true)
       if credential
         credential.update!(attributes)
       else
@@ -5113,7 +5138,9 @@ module Timekeeping
     end
 
     def identification_payload_for(company, settings)
-      settings.identification_payload(variable_length: settings.pin_only? && KioskLegacyPins.variable_length?(company.id))
+      return settings.identification_payload unless settings.pin_only?
+
+      settings.identification_payload(keypad_range: KioskPinLength.state(company.id, minimum: settings.pin_length).keypad_range)
     end
 
     # Fields status and pair share (spec 8.2).
@@ -5135,7 +5162,10 @@ module Timekeeping
     def serialize_settings(settings)
       {
         identification_mode: settings.identification_mode,
+        # The shortest PIN-only PIN the company allows; PINs may be longer.
         pin_length: settings.pin_length,
+        pin_length_options: TimekeepingKioskSetting::PIN_LENGTH_OPTIONS,
+        pin_max: KioskPinLength::MAX,
         break_types: settings.break_types,
         pairing_duration_days: settings.pairing_duration_days,
         configured: settings.persisted
@@ -5144,7 +5174,9 @@ module Timekeeping
 
     def assert_pin_only_allowed!(locked_company)
       active = TimekeepingKioskWorkerCredential.active.where(company_id: locked_company.id)
-      active_count = active.count
+      # A waiting AIRE PIN becomes a credential at its first sign-in, so it
+      # holds a seat already.
+      active_count = active.count + legacy_reserved_seats(locked_company)
       if active_count > KioskSettings::PIN_ONLY_LIMIT
         raise ConflictError.new("pin_only_too_many_workers",
           "PIN only allows at most #{KioskSettings::PIN_ONLY_LIMIT} workers. Keep worker number + PIN.",
@@ -5194,8 +5226,10 @@ module Timekeeping
     # that a PIN is taken; the worker's own path stays generic (spec 6.2). The
     # worker's own current PIN counts as taken too, so checking one PIN against
     # each worker can't tell staff whose it is.
-    def staff_custom_pin_problem(locked_company, pin, worker_code:)
-      if worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, worker_code.to_s)
+    def staff_custom_pin_problem(locked_company, pin, worker_code:, minimum: KioskPinLength.minimum_for(locked_company.id))
+      if (problem = KioskPinPolicy.pin_only_problem(pin, minimum: minimum))
+        problem
+      elsif worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, worker_code.to_s)
         ValidationError.new("pin_matches_worker_number", PIN_MATCHES_WORKER_NUMBER_MESSAGE)
       elsif KioskPinLookup.taken?(pin, company_id: locked_company.id)
         ValidationError.new("pin_in_use", PIN_IN_USE_MESSAGE)
@@ -5209,6 +5243,7 @@ module Timekeeping
         pin_verifier: KioskPinVerifier.hash_pin(pin),
         pin_lookup_digest: KioskPinLookup.compute(pin, company_id: locked_company.id),
         pin_lookup_key_version: KioskLookupKey::CURRENT_VERSION,
+        pin_digits: pin.length,
         pin_self_set_pending: false,
         status: "active",
         failed_attempts: 0,

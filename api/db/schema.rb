@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_22_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -10276,7 +10276,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_150000) do
     t.check_constraint "break_types <@ ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying, 'on_duty_meal'::character varying]", name: "tk_kiosk_settings_break_types_check"
     t.check_constraint "identification_mode::text = ANY (ARRAY['pin_only'::character varying::text, 'worker_code_and_pin'::character varying::text])", name: "tk_kiosk_settings_mode_check"
     t.check_constraint "pairing_duration_days = ANY (ARRAY[30, 90, 180, 365])", name: "tk_kiosk_settings_pairing_duration_days_check"
-    t.check_constraint "pin_length = 6", name: "tk_kiosk_settings_pin_length_check"
+    t.check_constraint "pin_length >= 4 AND pin_length <= 6", name: "tk_kiosk_settings_pin_length_check"
   end
 
   create_table "timekeeping_kiosk_worker_credentials", force: :cascade do |t|
@@ -10299,6 +10299,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_150000) do
     t.integer "pin_lookup_key_version", limit: 2
     t.boolean "pin_self_set_pending", default: false, null: false
     t.boolean "legacy_pin_carried_over", default: false, null: false
+    t.integer "pin_digits", limit: 2
     t.index "company_id, lower(btrim((worker_code)::text))", name: "idx_tk_kiosk_creds_company_code", unique: true
     t.index ["company_id", "clock_subject_id"], name: "idx_tk_kiosk_creds_company_subject", unique: true
     t.index ["company_id", "employee_id"], name: "idx_tk_kiosk_creds_company_employee", unique: true
@@ -10308,6 +10309,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_150000) do
     t.index ["id", "company_id"], name: "idx_tk_kiosk_creds_tenant_key", unique: true
     t.check_constraint "char_length(pin_verifier::text) >= 32 AND char_length(pin_verifier::text) <= 255", name: "tk_kiosk_creds_verifier_check"
     t.check_constraint "failed_attempts >= 0", name: "tk_kiosk_creds_failed_attempts_check"
+    t.check_constraint "pin_digits IS NULL OR pin_digits >= 4 AND pin_digits <= 8", name: "tk_kiosk_credentials_pin_digits_check"
     t.check_constraint "pin_lookup_digest IS NULL AND pin_lookup_key_version IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_key_version IS NOT NULL", name: "tk_kiosk_creds_lookup_version_check"
     t.check_constraint "pin_lookup_digest IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_creds_lookup_digest_check"
     t.check_constraint "pin_lookup_key_version IS NULL OR pin_lookup_key_version IS NOT NULL AND pin_lookup_key_version >= 1", name: "tk_kiosk_creds_lookup_version_min_check"

@@ -16,7 +16,8 @@ module Timekeeping
   # environment variable. This file is the only place that reads it, and the
   # only thing it is used for is the legacy lookup hash below. It is never
   # logged, returned or stored. With the variable unset every legacy path is
-  # inert: no lookup, no collision check, no longer PINs on the keypad.
+  # inert: no lookup, no collision check, and the keypad's length follows the
+  # company's own PIN rules (KioskPinLength).
   module KioskLegacyPins
     ENV_NAME = "AIRE_LEGACY_PIN_LOOKUP_KEY"
     # AIRE's secret_key_base is 128 hex characters; anything short is a mistake.
@@ -73,26 +74,6 @@ module Timekeeping
       row.present? && row.employee_id != except_employee_id
     end
 
-    # PIN only takes 4 to 8 digits while an AIRE PIN can still sign in or a
-    # worker who can still sign in uses a carried-over PIN that isn't 6
-    # digits; otherwise the company's 6.
-    def variable_length?(company_id, now: Time.current, env: ENV)
-      live?(company_id, now: now, env: env) || short_carried_over_scope(company_id, now: now).exists?
-    end
-
-    # Active credentials of active, non-terminated workers whose PIN came
-    # from AIRE and isn't a Payroll-length PIN. Only these keep the keypad at
-    # 4 to 8 digits once every AIRE row is gone; staff rotate them to 6-digit
-    # Payroll PINs before this code is removed.
-    def short_carried_over_scope(company_id, now: Time.current)
-      today = PayrollBusinessClock.date_for(now)
-      TimekeepingKioskWorkerCredential.active
-        .where(company_id: company_id, legacy_pin_carried_over: true)
-        .joins(:employee)
-        .where(employees: { status: "active" })
-        .where("employees.termination_date IS NULL OR employees.termination_date > ?", today)
-    end
-
     # Workers whose AIRE PIN was refused because a Payroll worker uses the
     # same PIN, and who still have no Payroll PIN. They need one from staff.
     def conflict_employee_ids(company_id, now: Time.current)
@@ -103,10 +84,14 @@ module Timekeeping
         .uniq
       return [] if ids.empty?
 
-      with_pin = TimekeepingKioskWorkerCredential.active.where(company_id: company_id, employee_id: ids)
-        .where.not(pin_lookup_digest: nil).pluck(:employee_id)
+      # Settled: a Payroll PIN, a disabled credential (staff turned them
+      # off), or a live AIRE row again after a re-import.
+      settled = TimekeepingKioskWorkerCredential.where(company_id: company_id, employee_id: ids)
+        .merge(TimekeepingKioskWorkerCredential.disabled.or(TimekeepingKioskWorkerCredential.where.not(pin_lookup_digest: nil)))
+        .pluck(:employee_id)
+      settled += live_scope(company_id, now: now).where(employee_id: ids).pluck(:employee_id)
       today = PayrollBusinessClock.date_for(now)
-      Employee.where(company_id: company_id, id: ids - with_pin, status: "active")
+      Employee.where(company_id: company_id, id: ids - settled, status: "active")
         .where("termination_date IS NULL OR termination_date > ?", today)
         .order(:id).pluck(:id)
     end
@@ -132,7 +117,6 @@ module Timekeeping
         waiting_count: waiting.count,
         stored_count: all_rows.count,
         expires_at: waiting.maximum(:expires_at)&.iso8601,
-        short_pin_count: short_carried_over_scope(company_id, now: now).count,
         conflict_employee_ids: conflict_employee_ids(company_id, now: now)
       }
     end
