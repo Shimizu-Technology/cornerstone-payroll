@@ -62,6 +62,10 @@ module TimeTracking
         @ordinary_processed_payload = nil
         @source_employees_by_id = nil
         validate_preview_provenance!
+        # Under the pay period lock a lock reopen also takes (LockReopen).
+        if finalized_batch? && AirePayrollCalendarPeriod.superseded_batch?(source: @source, batch_id: @import.external_batch_id)
+          raise ArgumentError, "This time tracking batch was replaced when its lock was reopened. Wait for the new lock and refresh."
+        end
         validate_negative_adjustment_acknowledgement!
 
         rows = Array(ordinary_processed_payload["rows"] || ordinary_processed_payload[:rows])

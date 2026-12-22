@@ -51,7 +51,8 @@ class OverridesReport
     "employee_app_early_access_end" => "Employee app early access ended",
     "employee_app_demo_stop" => "Employee app demo stopped",
     "employee_readiness_override#revoke" => "Employee readiness override revoked",
-    "employee_readiness_gate#clear" => "Employee readiness gate cleared"
+    "employee_readiness_gate#clear" => "Employee readiness gate cleared",
+    "aire_lock_reopen" => "Time tracking lock reopened"
   }.freeze
 
   class FilterError < StandardError; end

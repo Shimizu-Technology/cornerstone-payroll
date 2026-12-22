@@ -3,6 +3,17 @@
 module AirePayrollCalendar
   class Delivery
     RETRY_DELAYS = [ 1.minute, 5.minutes, 15.minutes, 30.minutes, 1.hour, 6.hours ].freeze
+    # A reopen holds its pay period's row lock across the PUT (see
+    # with_send_locks): one deadline for connecting and the response together,
+    # so a commit waits at most this long. A timeout is an unknown answer: the
+    # reopen stays pending and is retried.
+    REOPEN_SEND_DEADLINE_SECONDS = 12
+    # Row locks for the pay period and source. NO KEY UPDATE still serializes
+    # with commit!, LockReopen, retry_delivery and other source writers (FOR
+    # UPDATE or NO KEY UPDATE), but lets the FOR KEY SHARE that a foreign key
+    # check takes through. A preview or late-hours run holds the source and
+    # inserts rows referencing the pay period, so FOR UPDATE here would deadlock.
+    ROW_LOCK = "FOR NO KEY UPDATE"
 
     def initialize(publication_id:, now: Time.current, client_factory: nil)
       @publication_id = publication_id
@@ -17,7 +28,7 @@ module AirePayrollCalendar
       return publication if publication.is_a?(Hash)
 
       period = publication.aire_payroll_calendar_period
-      period.time_tracking_source.with_lock do
+      with_send_locks(period, publication) do
         # A lock-time change can replace this version after the claim and
         # before this lock; nothing can replace it while the lock is held.
         next { publication_id: publication.id, status: "retired" } if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(publication)
@@ -25,12 +36,16 @@ module AirePayrollCalendar
         next superseded if superseded
         fenced = fence_refusal(publication)
         next fenced if fenced
+        # A commit, import, late-hours run or correction can land between the
+        # claim and these locks. Re-checked here, right before the send, so a
+        # reopen these hours were paid against never goes out.
+        blocked = block_reopen!(publication)
+        next blocked if blocked
 
-        response = @client_factory.call(period.time_tracking_source).publish_payroll_calendar_period(
-          external_pay_period_id: period.external_pay_period_id,
-          payload: publication.payload,
-          idempotency_key: publication.publication_id
-        )
+        send_options = { external_pay_period_id: period.external_pay_period_id, payload: publication.payload,
+                         idempotency_key: publication.publication_id }
+        send_options[:deadline_seconds] = REOPEN_SEND_DEADLINE_SECONDS if publication.reopen?
+        response = @client_factory.call(period.time_tracking_source).publish_payroll_calendar_period(**send_options)
         source_state = response.fetch("payroll_calendar_period")
         validate_response!(period, publication, source_state)
         result = mark_delivered!(publication, source_state)
@@ -46,10 +61,21 @@ module AirePayrollCalendar
 
     def claim!
       AirePayrollCalendarPublication.transaction do
+        calendar_period = AirePayrollCalendarPublication.find(@publication_id).aire_payroll_calendar_period
+        # The canonical order (pay period, source, publication) that commit,
+        # imports, late hours, corrections and LockReopen take, so none of them
+        # can change what reopen_redelivery_blocked_reason reads before the
+        # claim is saved.
+        PayPeriod.lock(ROW_LOCK).find(calendar_period.pay_period_id)
+        TimeTrackingSource.lock(ROW_LOCK).find(calendar_period.time_tracking_source_id)
         publication = AirePayrollCalendarPublication.lock.includes(
           aire_payroll_calendar_period: :time_tracking_source
         ).find(@publication_id)
         return { publication_id: publication.id, status: "delivered" } if publication.delivered?
+        if (reason = publication.reopen_redelivery_blocked_reason)
+          publication.stop_redelivery!(reason)
+          return { publication_id: publication.id, status: "refused", error: reason }
+        end
         if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(publication)
           next { publication_id: publication.id, status: "retired" }
         end
@@ -77,6 +103,34 @@ module AirePayrollCalendar
         @attempt_claimed = true
         publication
       end
+    end
+
+    # The source lock serializes sends for a source. A reopen also holds its
+    # pay period, taken first as everywhere else, through the final re-check
+    # and the send: commit! takes the pay period lock but not the source lock,
+    # so without it a commit could land between the re-check and the PUT. The
+    # trade-off is a row lock held across an HTTP call, bounded by
+    # REOPEN_SEND_DEADLINE_SECONDS, with no lock beyond these two (ROW_LOCK).
+    def with_send_locks(period, publication, &block)
+      return period.time_tracking_source.with_lock(ROW_LOCK, &block) unless publication.reopen?
+
+      PayPeriod.transaction do
+        PayPeriod.lock(ROW_LOCK).find(period.pay_period_id)
+        period.time_tracking_source.with_lock(ROW_LOCK, &block)
+      end
+    end
+
+    # Ends a reopen that must never be sent (see reopen_redelivery_blocked_reason)
+    # as blocked: no retry is scheduled, and the attempt claimed for it counts,
+    # so the reopen reads as blocked and its batch stays held.
+    def block_reopen!(publication)
+      return unless publication.reopen?
+
+      reason = publication.reopen_redelivery_blocked_reason
+      return unless reason
+
+      publication.stop_redelivery!(reason)
+      { publication_id: publication.id, status: "blocked", error: reason }
     end
 
     # A delayed delivery for a period native timekeeping now owns is stopped
@@ -135,6 +189,14 @@ module AirePayrollCalendar
     # once it is superseded (see superseded_by).
     def retry_allowed?(publication, rejected: publication.rejected?)
       return false if superseded_by(publication, rejected: rejected)
+      # AIRE's refusal of a reopen is final: what it found (an import, a
+      # payment, a settlement change) can't be undone, so the batch stands.
+      return false if rejected && publication.reopen?
+      # A reopen that was sent may have been applied in AIRE even though the
+      # answer was lost. It keeps retrying until AIRE confirms it (AIRE replays a
+      # known publication_id before any time check) or refuses it, and the batch
+      # it names stays blocked meanwhile.
+      return true if publication.reopen? && publication.delivery_attempts >= 1
       return true if publication.payload["lock_mode"] == "manual" || publication.cutoff_at > @now ||
                      Publisher.lock_now_deliverable?(publication.payload, @now)
 

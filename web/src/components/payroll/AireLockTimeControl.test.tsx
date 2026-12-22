@@ -11,6 +11,9 @@ vi.mock('@/services/api', () => ({ payPeriodsApi: { changeAireCutoff: mocks.chan
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 1 }) }));
 
 const now = new Date('2026-11-19T09:00:00+10:00');
+// The live clock a submit is checked against; the display `now` only ticks each minute.
+let clockNow = now;
+const clock = (): Date => clockNow;
 const calendar = {
   enabled: true, source_id: 1, source_name: 'AIRE', eligible: true, needs_revision: false, can_publish: false, can_retry: false,
   cutoff_state: 'scheduled', lock_mode: 'scheduled', cutoff_at: '2026-11-22T17:00:00+10:00', cutoff_source: 'policy',
@@ -22,13 +25,13 @@ const calendar = {
 } as AirePayrollCalendarState;
 
 function renderControl(state: AirePayrollCalendarState = calendar, onChanged = vi.fn()) {
-  render(<AireLockTimeControl payPeriodId={42} calendar={state} companyId={1} now={now} onChanged={onChanged} />);
+  render(<AireLockTimeControl payPeriodId={42} calendar={state} companyId={1} clock={clock} now={now} onChanged={onChanged} />);
   return onChanged;
 }
 
 const refused = { state: 'rejected', schedule_version: 3, cutoff_at: '2026-11-19T09:03:00+10:00', cutoff_source: 'override', action: 'change', error: 'cutoff_at must be in the future when published', last_delivery_attempt_at: '2026-11-19T09:05:00+10:00' } as const;
 
-afterEach(() => { cleanup(); mocks.capabilities = new Set(); mocks.change.mockReset(); });
+afterEach(() => { cleanup(); clockNow = now; mocks.capabilities = new Set(); mocks.change.mockReset(); });
 
 describe('AireLockTimeControl', () => {
   it('shows the countdown to everyone who can see the calendar, without actions for other roles', () => {
@@ -103,7 +106,7 @@ describe('AireLockTimeControl', () => {
 
   it('keeps the minimum 15 minutes ahead even when the server bound has aged', async () => {
     mocks.capabilities.add('manage_time_tracking_lock');
-    render(<AireLockTimeControl payPeriodId={42} calendar={calendar} companyId={1} now={new Date('2026-11-19T09:40:30+10:00')} onChanged={vi.fn()} />);
+    render(<AireLockTimeControl payPeriodId={42} calendar={calendar} companyId={1} clock={clock} now={new Date('2026-11-19T09:40:30+10:00')} onChanged={vi.fn()} />);
     await userEvent.setup().click(screen.getByRole('button', { name: /Change lock time/ }));
     expect((screen.getByLabelText(/New lock time/) as HTMLInputElement).min).toBe('2026-11-19T09:56');
     expect(screen.getByText(/Between Thu, Nov 19 at 9:56 AM \(at least 15 minutes from now\)/)).toBeTruthy();
@@ -170,7 +173,7 @@ describe('AireLockTimeControl', () => {
   it('moves a time that slipped under the 15-minute minimum before sending it', async () => {
     mocks.capabilities.add('manage_time_tracking_lock');
     const props = { payPeriodId: 42, calendar, companyId: 1, onChanged: vi.fn() };
-    const { rerender } = render(<AireLockTimeControl {...props} now={now} />);
+    const { rerender } = render(<AireLockTimeControl {...props} clock={clock} now={now} />);
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: /Change lock time/ }));
     const input = screen.getByLabelText(/New lock time/) as HTMLInputElement;
@@ -178,8 +181,9 @@ describe('AireLockTimeControl', () => {
     await user.type(input, '2026-11-19T09:15');
     await user.type(screen.getByLabelText(/Reason/), 'Lock early');
 
-    // A minute and a half later the earliest allowed minute is 9:17.
-    rerender(<AireLockTimeControl {...props} now={new Date('2026-11-19T09:01:30+10:00')} />);
+    // A minute and a half later the earliest allowed minute is 9:17, though the display hasn't ticked yet.
+    clockNow = new Date('2026-11-19T09:01:30+10:00');
+    rerender(<AireLockTimeControl {...props} clock={clock} now={now} />);
     await user.click(screen.getByRole('button', { name: 'Save lock time' }));
     expect(screen.getByRole('alert').textContent).toBe('The lock time must be at least 15 minutes from now, so the earliest is now Thu, Nov 19 at 9:17 AM. Check the new time and save again.');
     expect(input.value).toBe('2026-11-19T09:17');
@@ -197,19 +201,20 @@ describe('AireLockTimeControl', () => {
     mocks.capabilities.add('manage_time_tracking_lock');
     const closing = { ...calendar, cutoff_control: { ...calendar.cutoff_control!, latest_at: '2026-11-19T09:20:00+10:00' } };
     const props = { payPeriodId: 42, companyId: 1, onChanged: vi.fn() };
-    const { rerender } = render(<AireLockTimeControl {...props} calendar={closing} now={now} />);
+    const { rerender } = render(<AireLockTimeControl {...props} calendar={closing} clock={clock} now={now} />);
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: /Change lock time/ }));
     await user.type(screen.getByLabelText(/Reason/), 'Lock early');
 
     // Six minutes later the earliest allowed minute, 9:21, is past the latest, 9:20.
-    rerender(<AireLockTimeControl {...props} calendar={closing} now={new Date('2026-11-19T09:06:00+10:00')} />);
+    clockNow = new Date('2026-11-19T09:06:00+10:00');
+    rerender(<AireLockTimeControl {...props} calendar={closing} clock={clock} now={now} />);
     await user.click(screen.getByRole('button', { name: 'Save lock time' }));
     expect(screen.getByRole('alert').textContent).toBe('No lock time is left to choose: it must be at least 15 minutes from now and no later than Thu, Nov 19 at 9:20 AM. Use Lock now instead.');
     expect(mocks.change).not.toHaveBeenCalled();
 
     const noLockNow = { ...closing, cutoff_control: { ...closing.cutoff_control, lock_now_available: false } };
-    rerender(<AireLockTimeControl {...props} calendar={noLockNow} now={new Date('2026-11-19T09:06:00+10:00')} />);
+    rerender(<AireLockTimeControl {...props} calendar={noLockNow} clock={clock} now={now} />);
     await user.click(screen.getByRole('button', { name: 'Save lock time' }));
     expect(screen.getByRole('alert').textContent).toBe('No lock time is left to choose: it must be at least 15 minutes from now and no later than Thu, Nov 19 at 9:20 AM.');
     expect(mocks.change).not.toHaveBeenCalled();

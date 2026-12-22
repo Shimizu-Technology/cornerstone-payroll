@@ -27,7 +27,8 @@ module ExternalWorkforceHistory
       end
 
       CUTOFF_SOURCES = %w[policy override].freeze
-      OVERRIDE_ACTIONS = %w[lock_now change].freeze
+      # reopen: Payroll reopened a lock AIRE had already reached (AirePayrollCalendar::LockReopen).
+      OVERRIDE_ACTIONS = %w[lock_now change reopen].freeze
       ACKNOWLEDGEMENT_STAGES = %w[24h 4h].freeze
       UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
 
@@ -95,7 +96,7 @@ module ExternalWorkforceHistory
 
         action = value["action"].to_s
         unless OVERRIDE_ACTIONS.include?(action)
-          raise Invalid.new("source_incomplete", "payload.cutoff_override.action must be lock_now or change")
+          raise Invalid.new("source_incomplete", "payload.cutoff_override.action must be lock_now, change or reopen")
         end
 
         reason = value["reason"].to_s.strip

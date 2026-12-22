@@ -32,6 +32,7 @@ module AirePayrollCalendar
     end
 
     AIRE_ADMIN_ROLES = %w[owner admin].freeze
+    CHANGE_ACTIONS = %w[lock_now change reset].freeze
     MIN_LEAD = 15.minutes
 
     Result = Data.define(:override, :publication, :idempotent)
@@ -53,7 +54,7 @@ module AirePayrollCalendar
 
     def call
       result = PayPeriod.transaction(requires_new: true) do
-        @pay_period.lock!
+        @pay_period.lock!(Delivery::ROW_LOCK) # see Delivery::ROW_LOCK
         replay = replay_result
         next replay if replay
 
@@ -64,7 +65,7 @@ module AirePayrollCalendar
         source = calendar_period.time_tracking_source
         raise Error.new("This request does not belong to this pay period's time tracking source", status: :forbidden) if @source && @source.id != source.id
 
-        source.lock!
+        source.lock!(Delivery::ROW_LOCK)
         contract = source.connector.calendar_contract(@pay_period)
         current = contract.payload
         applied = validate_state!(calendar_period, source, current)
@@ -117,8 +118,11 @@ module AirePayrollCalendar
 
     # AIRE's regular batch for this period reached Payroll, even if its
     # finalization event or publication bookkeeping has not.
+    # A batch a lock reopen replaced no longer counts (see LockReopen).
     def self.finalized_import?(pay_period, source)
-      finalized_imports.where(pay_period_id: pay_period.id, time_tracking_source_id: source.id).exists?
+      superseded = pay_period.aire_payroll_calendar_period&.superseded_batch_ids || []
+      finalized_imports.where(pay_period_id: pay_period.id, time_tracking_source_id: source.id)
+        .where.not(external_batch_id: superseded).exists?
     end
 
     def self.finalized_imports
@@ -152,7 +156,8 @@ module AirePayrollCalendar
     end
 
     def authorize!
-      raise Error, "Choose lock now, change, or reset" unless AirePayrollCutoffOverride::ACTIONS.include?(@action)
+      # Reopen has its own command (LockReopen) and its own checks.
+      raise Error, "Choose lock now, change, or reset" unless CHANGE_ACTIONS.include?(@action)
       raise Error, "Enter a reason for the change" if @reason.blank?
       raise Error, "Keep the reason under #{AirePayrollCutoffOverride::REASON_MAX} characters" if @reason.length > AirePayrollCutoffOverride::REASON_MAX
 
@@ -173,7 +178,7 @@ module AirePayrollCalendar
     # Returns the publication AIRE has applied; its cutoff is the one in effect.
     def validate_state!(calendar_period, source, current)
       raise Error, "Only scheduled locks can change their lock time" unless current.fetch("lock_mode", "scheduled") == "scheduled"
-      if calendar_period.payroll_events.exists? || self.class.finalized_import?(@pay_period, source)
+      if calendar_period.live_payroll_events.exists? || self.class.finalized_import?(@pay_period, source)
         raise Error.new("Time tracking already locked this period", status: :conflict)
       end
       applied = calendar_period.latest_delivered_publication
