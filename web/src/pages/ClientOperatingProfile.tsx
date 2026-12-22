@@ -430,6 +430,8 @@ function WorkbookSetup({ profile, companyId, date }: { profile: OperatingProfile
 
 function ProfileForm({ data, companyId, reload }: { data: OperatingProfileResponse; companyId: number; reload: () => void }) {
   const auth = useOptionalAuth();
+  // A delegated accountant can hold Client management for this company only.
+  const companyClientAdministration = useOptionalSelectedCompanyCapability('manage_client_administration', companyId);
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
   const { refreshCompanies, activeCompany } = useCompany();
@@ -531,7 +533,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const practiceCopy = activeCompany?.id === companyId && isTestWorkspaceCompany(activeCompany) && activeCompany?.demo !== true;
   const showTimeLock = auth?.hasCapability('manage_time_tracking_lock') === true && !supportToken && !practiceCopy;
   // Who reviews time and whether approvers may approve their own: Client management.
-  const showSelfApproval = auth?.hasCapability('manage_client_administration') === true && !supportToken && !practiceCopy;
+  const showSelfApproval = (auth?.hasCapability('manage_client_administration') === true || companyClientAdministration) && !supportToken && !practiceCopy;
   const jumpLinks = [
     ...(layered ? [{ id: 'profile-firm-defaults', label: 'Firm defaults' }] : []),
     ...(profile.hours_sources ? [{ id: 'profile-hours-sources', label: 'Hours sources' }] : []),

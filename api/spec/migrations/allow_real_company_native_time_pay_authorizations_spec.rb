@@ -48,7 +48,7 @@ RSpec.describe AllowRealCompanyNativeTimePayAuthorizations do
     authorization
   end
 
-  it "replaces the demo-only trigger with the operating-company guard, preserves retention triggers, and keeps RLS count at 329" do
+  it "replaces the demo-only trigger with the operating-company guard, preserves retention triggers, and keeps RLS count at 330" do
     expect(triggers_on_authorizations).to include(
       NativeTimePayGuards::OPERATING_COMPANY_TRIGGER,
       "native_time_pay_authorizations_revoke_only",

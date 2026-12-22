@@ -13,7 +13,7 @@ module Timekeeping
   # (manage_client_administration), the same people who set up who reviews
   # time. Nobody can turn it on for themselves (also a database check).
   #
-  # Lock order: Company (FOR NO KEY UPDATE) -> User rows in id order
+  # Lock order: Organization (FOR SHARE) -> Company (FOR NO KEY UPDATE) -> User rows in id order
   # (FOR SHARE) -> grant. A review holds the grant row FOR SHARE, so a revoke
   # waits for a review in flight and is seen by every later one.
   class SelfApprovalGrants
@@ -31,12 +31,17 @@ module Timekeeping
       end
     end
 
+    # Firm staff for this company exactly as time-lock administration checks
+    # them (LockAuthority.staff_for_company?: an active login with payroll
+    # access, an active and operating company that isn't a practice copy, in
+    # an active organization they belong to, and an active assignment unless
+    # they are an organization admin), plus Client management for it.
     def self.can_administer?(user:, company:)
       return false if Current.view_as_grant.present?
       return false unless user.is_a?(User) && company.is_a?(Company)
 
-      StaffRolePolicy.allowed?(user, :staff_workspace) && StaffRolePolicy.allowed?(user, CAPABILITY, company: company) &&
-        user.can_access_company?(company.id)
+      LockAuthority.staff_for_company?(user, company) &&
+        StaffRolePolicy.allowed?(user, :staff_workspace) && StaffRolePolicy.allowed?(user, CAPABILITY, company: company)
     end
 
     # Someone who approves time for the company right now: an active reviewer
@@ -45,8 +50,10 @@ module Timekeeping
     def self.approver?(user, company)
       return false unless user.is_a?(User) && company.is_a?(Company) && user.active?
 
-      TimekeepingReviewGroupReviewer.active.where(company_id: company.id, user_id: user.id).exists? ||
-        ClientAccess.manager?(user, company)
+      return true if ClientAccess.manager?(user, company)
+
+      TimekeepingReviewGroupReviewer.active.where(company_id: company.id, user_id: user.id).exists? &&
+        ShiftReview.can_review_company?(user: user, company: company)
     end
 
     def initialize(company:, actor:)
@@ -107,7 +114,11 @@ module Timekeeping
       authorize!(@actor, @company)
       TimekeepingSelfApprovalGrant.transaction do
         ActiveRecord::Base.uncached do
+          organization = OrganizationLock.acquire!(@company.organization_id, mode: "FOR SHARE")
           company = Company.lock("FOR NO KEY UPDATE").find(@company.id)
+          raise forbidden unless company.organization_id == organization.id && organization.active?
+
+          company.association(:organization).target = organization
           ids = [ @actor.id, *user_ids ].uniq.sort
           users = User.where(id: ids).order(:id).lock("FOR SHARE").index_by(&:id)
           company.company_assignments.where(user_id: ids).order(:id).lock("FOR SHARE").load

@@ -237,7 +237,9 @@ module Timekeeping
         actor: actor,
         scope: scope,
         assigned_group_ids: assigned_group_ids,
-        self_employee_ids: self_employee_ids,
+        # A named self-approver's own shifts count in their queues (Timekeeping::SelfApproval);
+        # open clocks and leave still leave them out.
+        self_employee_ids: SelfApproval.blocked_employee_ids(company: company, actor: actor),
         now: now
       )
       items << pending_entry if pending_entry

@@ -67,6 +67,7 @@ module Timekeeping
         key = normalize_action_key!(action_key)
         text = normalize_note(note)
         request = find_request!(company, request_id)
+        refuse_own_request!(company, actor, request)
         fingerprint = Digest::SHA256.hexdigest(JSON.generate(
           { version: 1, action: "approve_change_request", request_id: request.id, note: text,
             expected: [ expected_correction_revision, expected_decision_number, expected_revision_token ] }
@@ -123,6 +124,7 @@ module Timekeeping
         raise ValidationError.new("invalid_reason", "Say why this change is rejected so the worker knows.") unless text
 
         request = find_request!(company, request_id)
+        refuse_own_request!(company, actor, request)
         fingerprint = Digest::SHA256.hexdigest(JSON.generate({ version: 1, action: "reject_change_request", request_id: request.id, reason: text }))
         return replay_decided!(company, actor, request, key, "rejected", fingerprint) unless request.pending?
 
@@ -153,6 +155,15 @@ module Timekeeping
 
       def require_module_on!(company)
         raise ModuleSwitch::Off, ShiftReview::SWITCH_KEY unless ModuleSwitch.on?(company, ShiftReview::SWITCH_KEY)
+      end
+
+      # A named self-approver (Timekeeping::SelfApproval) still can't decide
+      # their own change request: they fix their own time in Review shifts,
+      # where each change is labeled and audited as their own.
+      def refuse_own_request!(company, actor, request)
+        return unless SelfApproval.own_shift?(company_id: company.id, employee_id: request.employee_id, actor_user_id: actor.id)
+
+        raise ForbiddenError.new("self_review_forbidden", "You can't decide your own change request. Another reviewer must act.")
       end
 
       def find_request!(company, raw_id)

@@ -24,9 +24,18 @@ export interface SelfApprovalWorkspace {
   candidates: { id: string; name: string; email: string }[];
 }
 
+/** A payload of another shape is a load failure, never a page crash. */
+function workspaceOrThrow(body: unknown): SelfApprovalWorkspace {
+  const value = body as Partial<SelfApprovalWorkspace> | null;
+  if (!value || typeof value.enabled !== 'boolean' || !Array.isArray(value.grants) || !Array.isArray(value.candidates)) {
+    throw new Error('The self-approval setting came back in an unexpected shape.');
+  }
+  return value as SelfApprovalWorkspace;
+}
+
 /** Every change needs a fresh sign-in check: send it with `useStepUpPost`. */
 export const selfApprovalApi = {
-  workspace: () => api.get<SelfApprovalWorkspace>('/admin/timekeeping_self_approval_grants'),
+  workspace: async () => workspaceOrThrow(await api.get<unknown>('/admin/timekeeping_self_approval_grants')),
   grant: (payload: { user_id: string; reason: string }, post: SendPost) =>
     post<{ grant: SelfApprovalGrant }>('/admin/timekeeping_self_approval_grants', payload),
   revoke: (grantId: string, reason: string, post: SendPost) =>

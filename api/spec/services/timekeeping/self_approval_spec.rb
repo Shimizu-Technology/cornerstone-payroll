@@ -49,12 +49,14 @@ RSpec.describe Timekeeping::SelfApproval do
       expect(record.metadata).to eq("self_review" => true)
       expect(described_class.label_for(record)).to eq("Approved own time")
 
-      imported = record.dup.tap { |row| row.metadata = { "external_origin" => {} } }
+      # A caller-supplied mark is never trusted: imported and someone else's records lose it.
+      imported = record.dup.tap { |row| row.metadata = { "external_origin" => {}, "self_review" => true } }
       described_class.mark!(imported)
-      expect(described_class.self_review?(imported)).to be(false)
+      expect(imported.metadata).to eq("external_origin" => {})
 
-      someone_else = record.dup.tap { |row| row.metadata = {}; row.actor_user_id = admin.id }
+      someone_else = record.dup.tap { |row| row.metadata = { "self_review" => true }; row.actor_user_id = admin.id }
       described_class.mark!(someone_else)
+      expect(someone_else.metadata).to eq({})
       expect(described_class.label_for(someone_else)).to be_nil
     end
     expect(described_class::LABELS.values).to include("Sent back own time", "Fixed own time")

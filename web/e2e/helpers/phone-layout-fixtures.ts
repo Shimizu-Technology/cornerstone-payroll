@@ -265,6 +265,9 @@ export async function mockPhoneLayoutApi(page: Page, clientManager = false, { re
       body = { returns: [], meta: { total: 0 } };
     } else if (path === '/tax_practice/clients') {
       body = { clients: [], meta: { page: 1, per_page: 8, total: 0 } };
+    } else if (path === '/admin/timekeeping_self_approval_grants') {
+      // "Approvers can approve their own time": off, nobody named.
+      body = { enabled: false, grants: [], candidates: [] };
     } else if (path.endsWith('payroll_fields')) {
       body = { employee_payroll_fields: [] };
     }

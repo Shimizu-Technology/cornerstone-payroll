@@ -2285,7 +2285,8 @@ module Timekeeping
           "kind" => "correction", "at" => correction.recorded_at, "occurred_at" => self.class.format_precise_iso8601(correction.recorded_at, zone),
           "actor" => actor_label(correction.actor_user), "channel" => "review", "reason" => correction.reason,
           "summary" => "Correction #{correction.revision_number}: #{self.class.format_precise_iso8601(correction.corrected_clocked_in_at, zone)} to " \
-            "#{self.class.format_precise_iso8601(correction.corrected_clocked_out_at, zone)}#{' (locked period override)' if override}",
+            "#{self.class.format_precise_iso8601(correction.corrected_clocked_out_at, zone)}#{' (locked period override)' if override}" \
+            "#{" · #{SelfApproval.label_for(correction)}" if SelfApproval.self_review?(correction)}",
           "locked_period_override" => override.present?
         }
       end
@@ -2304,7 +2305,8 @@ module Timekeeping
             "kind" => "decision", "at" => decision.decided_at, "occurred_at" => self.class.format_precise_iso8601(decision.decided_at, zone),
             "actor" => actor_label(decision.actor_user), "channel" => "batch_undo",
             "reason" => decision.reason,
-            "summary" => "Decision #{decision.decision_number}: returned to pending (batch undo)",
+            "summary" => "Decision #{decision.decision_number}: returned to pending (batch undo)" \
+              "#{" · #{SelfApproval.label_for(decision)}" if SelfApproval.self_review?(decision)}",
             "locked_period_override" => false
           }
         else
@@ -2316,7 +2318,8 @@ module Timekeeping
             "actor" => actor_label(decision.actor_user), "channel" => bulk ? "bulk_review" : "review",
             "reason" => decision.reason,
             "summary" => "Decision #{decision.decision_number}: #{decision.review_status.humanize.downcase}" \
-              "#{' (bulk)' if bulk}#{' (locked period override)' if override}",
+              "#{' (bulk)' if bulk}#{' (locked period override)' if override}" \
+              "#{" · #{SelfApproval.label_for(decision)}" if SelfApproval.self_review?(decision)}",
             "locked_period_override" => override.present?
           }
         end

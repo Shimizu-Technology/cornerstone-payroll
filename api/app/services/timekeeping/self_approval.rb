@@ -74,12 +74,14 @@ module Timekeeping
     # before_create on TimekeepingShiftReviewDecision and TimekeepingShiftCorrection.
     # Imported history (external_origin) and system auto-approval are never
     # marked: no person reviewed their own time there.
+    # The mark is always this check's answer: a caller-supplied
+    # "self_review" key is dropped from imported records and from anyone
+    # else's shift.
     def mark!(record)
-      metadata = record.metadata.is_a?(Hash) ? record.metadata : {}
-      return if metadata.key?("external_origin")
-      return unless own_shift?(company_id: record.company_id, employee_id: record.employee_id, actor_user_id: record.actor_user_id)
-
-      record.metadata = metadata.merge(METADATA_KEY => true)
+      metadata = (record.metadata.is_a?(Hash) ? record.metadata : {}).except(METADATA_KEY)
+      own = !metadata.key?("external_origin") &&
+        own_shift?(company_id: record.company_id, employee_id: record.employee_id, actor_user_id: record.actor_user_id)
+      record.metadata = own ? metadata.merge(METADATA_KEY => true) : metadata
     end
 
     # after_create on the same records: a separate audit entry, so a search of
@@ -88,7 +90,7 @@ module Timekeeping
       return unless self_review?(record)
 
       AuditLog.record!(
-        user: record.actor_user, company_id: record.company_id,
+        user: record.actor_user, organization_id: record.company&.organization_id, company_id: record.company_id,
         action: AUDIT_ACTION, record_type: record.class.name, record_id: record.id,
         event_category: "security",
         metadata: {
