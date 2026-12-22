@@ -47,7 +47,8 @@ module OnboardingFormTrackerActions
   end
 
   def preview
-    plan = OnboardingForms::Batch.preview(company: current_company, actor: current_user, employee_ids: params[:employee_ids])
+    plan = OnboardingForms::Batch.preview(company: current_company, actor: current_user, employee_ids: params[:employee_ids],
+      form_kind: batch_form_kind)
     render json: { data: plan.merge(recipients: plan[:recipients].map(&:to_h), excluded: plan[:excluded].map(&:to_h)) }
   end
 
@@ -57,7 +58,8 @@ module OnboardingFormTrackerActions
 
     skip_default_audit_log!
     batch, replayed = OnboardingForms::Batch.start!(company: current_company, actor: current_user,
-      employee_ids: params[:employee_ids], request_key: key, request: request)
+      employee_ids: params[:employee_ids], request_key: key, request: request, form_kind: batch_form_kind,
+      email_binding_confirmed: params[:email_binding_confirmed], confirmation_key: params[:confirmation_key])
     render json: { data: OnboardingForms::Batch.payload(batch, for_staff: staff?) }, status: replayed ? :ok : :accepted
   end
 
@@ -106,6 +108,14 @@ module OnboardingFormTrackerActions
   end
 
   private
+
+  # "w4" unless the request asks for a W-9 batch; anything else is refused.
+  def batch_form_kind
+    kind = params[:form_kind].presence || "w4"
+    raise OnboardingForms::Batch::Refused, "Choose W-4 or W-9 invites." unless %w[w4 w9].include?(kind)
+
+    kind
+  end
 
   def require_batch_step_up!
     require_direct_second_factor_verification!(
@@ -173,6 +183,11 @@ module OnboardingFormTrackerActions
     !viewer? && !impersonated? && EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
   end
 
+  # Bulk W-9 invites: the same senders, who may also send a Form W-9 invite.
+  def can_send_w9?
+    can_send? && W9InviteService.inviter_allowed?(current_user, current_company)
+  end
+
   def tracker_payload(tracker, latest)
     rows = tracker.rows
     setting = tracker.setting
@@ -192,9 +207,14 @@ module OnboardingFormTrackerActions
       max_batch_size: OnboardingForms::Batch::MAX_SIZE,
       # Viewers can't send, so they don't get the company's sending volume.
       daily_remaining: (OnboardingForms::Batch.daily_remaining(current_company) unless viewer?),
+      daily_remaining_w9: (OnboardingForms::W9Batch.daily_remaining(current_company) unless viewer?),
+      # Why W-9 invites can't go out from here now (digital W-9 off, or its
+      # wording not approved), or nil.
+      w9_unavailable: (OnboardingForms::W9Batch.unavailable_reason(current_company) unless viewer?),
       permissions: {
         view_only: viewer? || impersonated?,
         can_send: can_send?,
+        can_send_w9: can_send_w9?,
         can_record_search: can_send?,
         can_change_setting: can_send?,
         can_print_codes: !impersonated? && EmployeeLinks.staff_management_allowed?(current_user, current_company),
@@ -204,7 +224,7 @@ module OnboardingFormTrackerActions
         can_review_w9: can_review?(:w9),
         staff: staff?
       }
-    }.tap { |payload| payload.delete(:daily_remaining) if viewer? }
+    }.tap { |payload| payload.except!(:daily_remaining, :daily_remaining_w9, :w9_unavailable) if viewer? }
   end
 
   # Viewers get names, the form, its status and due date (spec v6 §3.5).

@@ -16,6 +16,10 @@ module OnboardingForms
   #   retried by CancelRevocation until each is closed or it gives up.
   #
   # Approval of what comes back stays staff-only, whoever sent the batch.
+  #
+  # form_kind "w9" sends Form W-9 links to contractors the same way; W9Batch
+  # has what differs (its exclusions, the sender's email confirmation, its
+  # own daily cap, and closing W-9 links on cancel).
   module Batch
     class Refused < StandardError; end
 
@@ -42,7 +46,9 @@ module OnboardingForms
     Recipient = Data.define(:employee_id, :name, :masked_email, :wording, :status_label)
 
     # What a batch for these people would do, without sending anything.
-    def preview(company:, actor:, employee_ids:, tracker: Tracker.new(company, staff: actor.staff_member?))
+    def preview(company:, actor:, employee_ids:, tracker: Tracker.new(company, staff: actor.staff_member?), form_kind: "w4")
+      return W9Batch.preview(company: company, actor: actor, employee_ids: employee_ids, tracker: tracker) if w9?(form_kind)
+
       Guard.prevent_impersonated_writes!
       EmployeeLinks.require_invitation_management!(actor, company)
       ids = normalize_ids!(employee_ids)
@@ -72,14 +78,20 @@ module OnboardingForms
         online_open: W4Request.online_open?(company) || W4Delivery.link_enabled?(company) }
     end
 
-    def start!(company:, actor:, employee_ids:, request_key:, request: nil)
+    # form_kind "w9" also needs email_binding_confirmed and the preview's
+    # confirmation_key (W9Batch.verify_confirmation!).
+    def start!(company:, actor:, employee_ids:, request_key:, request: nil, form_kind: "w4", email_binding_confirmed: nil,
+      confirmation_key: nil)
       Guard.prevent_impersonated_writes!
+      form_kind = w9?(form_kind) ? "w9" : "w4"
       EmployeeLinks.require_invitation_management!(actor, company)
       ids = normalize_ids!(employee_ids)
       batch = nil
       replayed = false
       with_company_lock(company) do
         if (existing = OnboardingFormBatch.find_by(company_id: company.id, request_key: request_key))
+          raise Refused, "Refresh the page and try again." unless existing.form_kind == form_kind
+          W9Batch.require_inviter!(actor, company) if form_kind == "w9"
           batch = existing
           replayed = true
           next
@@ -91,32 +103,45 @@ module OnboardingForms
           finish!(running)
         end
 
-        plan = preview(company: company, actor: actor, employee_ids: ids)
+        plan = if form_kind == "w9"
+          W9Batch.plan(company: company, actor: actor, employee_ids: ids, tracker: Tracker.new(company, staff: actor.staff_member?))
+        else
+          preview(company: company, actor: actor, employee_ids: ids)
+        end
         recipients = plan[:recipients]
         raise Refused, "Nobody in this selection can get an invite now. See the reasons in the preview." if recipients.empty?
         if recipients.size > plan[:daily_remaining]
+          if form_kind == "w9"
+            raise Refused, "This company has #{plan[:daily_remaining]} bulk W-9 sends left today (#{W9Batch::DAILY_CAP} a day in bulk). " \
+              "Send single W-9s from the contractor's page."
+          end
           raise Refused, "This company can send #{plan[:daily_remaining]} more W-4 invites today (#{DAILY_CAP} a day)."
+        end
+        if form_kind == "w9"
+          W9Batch.verify_confirmation!(plan, email_binding_confirmed: email_binding_confirmed, confirmation_key: confirmation_key)
+          digests = W9Batch.recipient_digests(company, plan.fetch(:emails))
         end
 
         batch = OnboardingFormBatch.create!(
-          company: company, form_kind: "w4", request_key: request_key, status: "running", started_by: actor,
+          company: company, form_kind: form_kind, request_key: request_key, status: "running", started_by: actor,
           started_by_staff: actor.staff_member?, selected_count: recipients.size, excluded_count: plan[:excluded].size,
           exclusions: plan[:excluded].map { |exclusion| stored_exclusion(exclusion) }, started_at: Time.current, request_id: request&.request_id
         )
         recipients.each do |recipient|
           OnboardingFormSend.create!(company_id: company.id, employee_id: recipient.employee_id, batch: batch,
-            form_kind: "w4", wording: recipient.wording, status: "queued", sent_by: actor)
+            form_kind: form_kind, wording: recipient.wording, status: "queued", sent_by: actor,
+            recipient_email_digest: digests&.fetch(recipient.employee_id))
         end
         AuditLog.record!(
           user: actor, organization_id: company.organization_id, company_id: company.id,
           action: "onboarding_form#batch_started", record_type: "OnboardingFormBatch", record_id: batch.id,
           subject_name: company.name, event_category: "compliance",
-          metadata: { form_kind: "w4", selected: recipients.size, excluded: plan[:excluded].size,
-            employee_ids: recipients.map(&:employee_id) },
+          metadata: { form_kind: form_kind, selected: recipients.size, excluded: plan[:excluded].size,
+            employee_ids: recipients.map(&:employee_id), email_binding_confirmed: (true if form_kind == "w9") }.compact,
           ip_address: request&.remote_ip, user_agent: request&.user_agent, request_id: request&.request_id
         )
       end
-      OnboardingFormBatchJob.perform_later(company.id, batch.id) unless replayed
+      job_for(batch).perform_later(company.id, batch.id) unless replayed
       [ batch, replayed ]
     end
 
@@ -125,10 +150,16 @@ module OnboardingForms
       Guard.prevent_impersonated_writes!
       company = batch.company
       EmployeeLinks.require_invitation_management!(actor, company)
+      W9Batch.require_inviter!(actor, company) if batch.form_kind == "w9"
       owed = []
       with_company_lock(company) do
-        # Step 0 of EmployeeLinks's lock order, before the send and link locks:
-        # signing a link holds the company, then its link (W4ReviewSubmission).
+        # Lock order: company, then batch, then sends (then a W-4 link's
+        # invite rows, in W4Routes). W9InviteService.create! holds the company
+        # (FOR UPDATE) when W9Batch.record_issue! locks a send, and signing a
+        # W-4 link holds the company, then its link (W4ReviewSubmission); this
+        # transaction's audit row takes the company (KEY SHARE, its foreign
+        # key) after the sends. Taking the company first means a cancel waits
+        # for an issue or signing in flight instead of each waiting on the other.
         EmployeeLinks.lock_company!(company.id)
         locked = OnboardingFormBatch.where(company_id: company.id).lock.find(batch.id)
         raise Refused, "This batch already finished. Cancel single requests from the tracker." unless locked.running?
@@ -138,7 +169,7 @@ module OnboardingForms
         # Locked, so an invite mid-issue (W4Invite#record_issue!) finishes
         # first and is read with its link, or sees this cancel and rolls back.
         queued = locked.sends.where(status: "queued").order(:id).lock.to_a
-        OnboardingFormSend.where(id: queued.reject { |send| send.employee_account_link_id || send.employee_w4_invite_id }.map(&:id))
+        OnboardingFormSend.where(id: queued.reject { |send| send.employee_account_link_id || send.employee_w9_invite_id || send.employee_w4_invite_id }.map(&:id))
           .update_all(status: "cancelled", message: "Batch cancelled", updated_at: now)
         # Emailed W-4 links close now: they are Payroll's own, with no login to
         # end (W4Routes). Sent ones read revoked; one whose email never
@@ -166,6 +197,9 @@ module OnboardingForms
         # commit: a stop after it leaves the sweep to finish.
         owed = locked.sends.where(status: %w[queued sent failed], channel: %w[invite resend])
           .where.not(employee_account_link_id: nil).where.not(invite_generation: nil).order(:id).pluck(:id)
+        # A W-9 send's emailed link, recorded before its email.
+        owed += locked.sends.where(form_kind: "w9", status: %w[queued sent failed skipped]).where.not(employee_w9_invite_id: nil)
+          .order(:id).pluck(:id)
         # reason_code cleared: an earlier "unconfirmed" no longer describes the row.
         OnboardingFormSend.where(id: owed).update_all(status: "revoke_pending", revoke_due_at: now, revoke_attempts: 0,
           reason_code: nil, message: "Closing this invite after the batch was cancelled", updated_at: now)
@@ -187,6 +221,7 @@ module OnboardingForms
 
       batch.sends.where(status: "queued").order(:id).each do |send|
         break unless OnboardingFormBatch.where(id: batch.id, company_id: batch.company_id, status: "running").exists?
+        next W9Batch.deliver!(send, batch) if send.form_kind == "w9"
 
         # An earlier run recorded this send's email attempt and stopped before
         # its result (a recovered batch): don't send a second email.
@@ -236,7 +271,8 @@ module OnboardingForms
         next unless batch.running?
 
         now = Time.current
-        batch.sends.where(status: "queued").where("employee_account_link_id IS NOT NULL OR employee_w4_invite_id IS NOT NULL")
+        batch.sends.where(status: "queued")
+          .where("employee_account_link_id IS NOT NULL OR employee_w9_invite_id IS NOT NULL OR employee_w4_invite_id IS NOT NULL")
           .update_all(status: "failed", message: UNCONFIRMED, reason_code: "unconfirmed", updated_at: now)
         batch.sends.where(status: "queued").update_all(status: "failed", message: "Stopped before sending", updated_at: now)
         batch.update!(status: "finished", finished_at: now)
@@ -263,20 +299,30 @@ module OnboardingForms
       return if last > NUDGE_AFTER.ago
       return unless Rails.cache.write("onboarding_form_batch:nudge:#{batch.id}", true, unless_exist: true, expires_in: NUDGE_AFTER)
 
-      OnboardingFormBatchJob.perform_later(batch.company_id, batch.id)
+      job_for(batch).perform_later(batch.company_id, batch.id)
+    end
+
+    # A W-9 batch runs on its own job class, so a worker still on code from
+    # before W-9 batches can't load it (the job fails and a nudge queues it
+    # again) instead of working its sends through the W-4 path.
+    def job_for(batch)
+      batch.form_kind == "w9" ? OnboardingFormW9BatchJob : OnboardingFormBatchJob
     end
 
     def latest(company)
       OnboardingFormBatch.where(company_id: company.id, started_at: 1.day.ago..).order(started_at: :desc, id: :desc).first
     end
 
-    # sends and links: pass the batch's loaded sends and revoke_failed_links
-    # to share them with the results (one query each, however many sends).
-    def counts(batch, sends: nil, links: nil)
+    # sends, links and invites: pass the batch's loaded sends, its
+    # revoke_failed_links and W9Batch.revoke_owed_invites to share them with
+    # the results (one query each, however many sends).
+    def counts(batch, sends: nil, links: nil, invites: nil)
       sends ||= batch.sends.to_a
       links ||= revoke_failed_links(sends)
+      invites ||= W9Batch.revoke_owed_invites(sends)
       by = sends.map(&:status).tally
-      stuck = sends.select { |send| REVOKE_OWED.include?(send.status) }.map { |send| live_status(send, links: links) }.tally
+      stuck = sends.select { |send| REVOKE_OWED.include?(send.status) }
+        .map { |send| live_status(send, links: links, invites: invites) }.tally
       { selected: batch.selected_count, excluded: batch.excluded_count,
         sent: by["sent"].to_i + by["revoked"].to_i + by["revoke_failed"].to_i + by["revoke_pending"].to_i,
         queued: by["queued"].to_i, skipped: by["skipped"].to_i, failed: by["failed"].to_i,
@@ -294,10 +340,11 @@ module OnboardingForms
       "superseded" => "A newer invite replaced this one before the cancel, so the newer one stays open."
     }.freeze
 
-    # links: revoke_failed_links of the sends being read, so a page of them
-    # costs one query, not one each.
-    def live_status(send, links: nil)
+    # links and invites: revoke_failed_links and W9Batch.revoke_owed_invites
+    # of the sends being read, so a page of them costs one query, not one each.
+    def live_status(send, links: nil, invites: nil)
       return send.status unless REVOKE_OWED.include?(send.status)
+      return W9Batch.live_status(send, invites: invites) if send.form_kind == "w9"
 
       links ||= revoke_failed_links([ send ])
       link = links[send.employee_account_link_id]
@@ -327,18 +374,19 @@ module OnboardingForms
     def payload(batch, for_staff:)
       sends = batch.sends.order(:id).to_a
       links = revoke_failed_links(sends)
+      invites = W9Batch.revoke_owed_invites(sends)
       names = batch.company.employees.where(id: sends.map(&:employee_id).uniq).index_by(&:id)
       {
-        id: batch.id, status: batch.status, started_at: batch.started_at.iso8601, finished_at: batch.finished_at&.iso8601,
+        id: batch.id, form_kind: batch.form_kind, status: batch.status, started_at: batch.started_at.iso8601, finished_at: batch.finished_at&.iso8601,
         started_by: for_staff || !batch.started_by_staff ? batch.started_by.name : "Cornerstone",
-        counts: counts(batch, sends: sends, links: links),
+        counts: counts(batch, sends: sends, links: links, invites: invites),
         excluded: batch.exclusions.map do |row|
           reason = for_staff ? row["staff_reason"] || row["reason"] : client_reason(row["reason"])
           row.slice("employee_id", "name").merge("reason" => reason)
         end,
         results: sends.map do |send|
-          status = live_status(send, links: links)
-          message = if status != send.status then RESOLVED_MESSAGES.fetch(status)
+          status = live_status(send, links: links, invites: invites)
+          message = if status != send.status then (send.form_kind == "w9" ? W9Batch::RESOLVED_MESSAGES : RESOLVED_MESSAGES).fetch(status)
           elsif for_staff then send.staff_message || send.message
           else send.message
           end
@@ -371,12 +419,19 @@ module OnboardingForms
     end
 
     # Batches count everyone they selected; single invites count each send.
-    def daily_remaining(company)
+    # W-4 only: W-9 invites have their own cap (W9Batch.daily_remaining).
+    def daily_remaining(company, form_kind: "w4")
+      return W9Batch.daily_remaining(company) if w9?(form_kind)
+
       day = PayrollBusinessClock.today
       start = day.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).beginning_of_day
-      used = OnboardingFormBatch.where(company_id: company.id, started_at: start..).sum(:selected_count) +
+      used = OnboardingFormBatch.where(company_id: company.id, form_kind: "w4", started_at: start..).sum(:selected_count) +
         OnboardingFormSend.where(company_id: company.id, onboarding_form_batch_id: nil, created_at: start..).count
       [ DAILY_CAP - used, 0 ].max
+    end
+
+    def w9?(form_kind)
+      form_kind.to_s == "w9"
     end
 
     def normalize_ids!(employee_ids)

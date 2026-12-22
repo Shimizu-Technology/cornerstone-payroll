@@ -13,7 +13,7 @@
 #   auth_level 'email_code' and names the link instead of an app link and
 #   user. The auth check gains that third shape; existing rows keep theirs.
 # - onboarding_form_sends: a send can name the W-4 link it issued (channel
-#   'w4_link').
+#   'w4_link'). The channel check keeps 20261222120000's 'w9_link' (bulk W-9).
 # - onboarding_form_settings: the company's choice to send links to workers
 #   who don't use the app (on by default).
 #
@@ -55,7 +55,8 @@ class CreateEmployeeW4Invites < ActiveRecord::Migration[8.1]
 
     remove_column :onboarding_form_settings, :w4_link_delivery
     remove_check_constraint :onboarding_form_sends, name: :onboarding_form_sends_channel_check
-    add_check_constraint :onboarding_form_sends, "channel IS NULL OR channel IN ('invite', 'resend', 'app_request')",
+    # Back to 20261222120000's check, which allows the bulk W-9 channel.
+    add_check_constraint :onboarding_form_sends, "channel IS NULL OR channel IN ('invite', 'resend', 'app_request', 'w9_link')",
       name: :onboarding_form_sends_channel_check
     remove_foreign_key :onboarding_form_sends, name: :fk_onboarding_form_sends_w4_invite
     remove_column :onboarding_form_sends, :employee_w4_invite_id
@@ -174,7 +175,7 @@ class CreateEmployeeW4Invites < ActiveRecord::Migration[8.1]
     validate_foreign_key :onboarding_form_sends, name: :fk_onboarding_form_sends_w4_invite
     remove_check_constraint :onboarding_form_sends, name: :onboarding_form_sends_channel_check
     add_check_constraint :onboarding_form_sends, <<~SQL.squish, name: :onboarding_form_sends_channel_check, validate: false
-      (channel IS NULL OR channel IN ('invite', 'resend', 'app_request', 'w4_link'))
+      (channel IS NULL OR channel IN ('invite', 'resend', 'app_request', 'w9_link', 'w4_link'))
       AND (employee_w4_invite_id IS NULL OR (channel = 'w4_link' AND employee_account_link_id IS NULL))
     SQL
     validate_check_constraint :onboarding_form_sends, name: :onboarding_form_sends_channel_check
