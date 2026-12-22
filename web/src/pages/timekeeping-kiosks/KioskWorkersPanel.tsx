@@ -432,7 +432,8 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
               disabled={busy !== null}
               loading={rowBusy === 'pin'}
               loadingLabel="Working…"
-              onClick={() => { setPinMode('generate'); setCustomPin(''); setResetTarget(worker); }}
+              // Contractors don't get the employee app; like their Time clock card, they start on a typed PIN.
+              onClick={() => { setPinMode(worker.employment_type === 'contractor' ? 'custom' : 'generate'); setCustomPin(''); setResetTarget(worker); }}
             >
               {hasPin ? 'Reset PIN' : 'Assign PIN'}
             </Button>
@@ -674,10 +675,11 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
             </DialogDescription>
           </DialogHeader>
           <fieldset className="space-y-2" disabled={busy !== null}>
+            {/* Contractors get no self-set choice (the server refuses it); Generate is for PIN-only clocks. */}
             {([
-              ['worker_self_set', 'Let them set it in the app'],
+              ...(resetTarget?.employment_type === 'contractor' ? [] : [['worker_self_set', 'Let them set it in the app']]),
               ['custom', "I'll type one"],
-              ['generate', 'Generate one'],
+              ...(pinOnly ? [['generate', 'Generate one']] : []),
             ] as Array<[KioskPinMode, string]>).map(([value, label]) => (
               <label key={value} className="flex min-h-11 items-center gap-2 rounded-lg border p-3 text-sm">
                 <input type="radio" name="worker-pin-mode" checked={pinMode === value} onChange={() => setPinMode(value)} />{label}
