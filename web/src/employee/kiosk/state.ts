@@ -401,11 +401,11 @@ export function freshEntry(identification: KioskIdentification): Entry {
 
 /** Digits the PIN step needs before Continue turns on. */
 export function pinNeeded(identification: KioskIdentification): number {
-  return identification.mode === 'pin_only' ? identification.pin_length : identification.pin_min;
+  return identification.mode === 'pin_only' ? identification.pin_min ?? identification.pin_length : identification.pin_min;
 }
 
 export function pinMax(identification: KioskIdentification): number {
-  return identification.mode === 'pin_only' ? identification.pin_length : identification.pin_max;
+  return identification.mode === 'pin_only' ? identification.pin_max ?? identification.pin_length : identification.pin_max;
 }
 
 export function entryReady(entry: Entry, identification: KioskIdentification): boolean {

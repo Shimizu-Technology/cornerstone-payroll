@@ -85,6 +85,17 @@ module PortalNotifications
         "Possible PIN guessing",
         "A site kiosk was paused after many wrong PINs. Sign in to Site kiosks to review and unlock it."
       ],
+      "timekeeping_kiosk_pin_conflict" => [
+        "Two workers share a time clock PIN",
+        "A worker typed a PIN that is also an AIRE PIN that hasn't moved yet, so the time clock refused it. " \
+          "Both workers now know that PIN. Sign in to Site kiosks, Workers, and choose Give PINs: it gives both workers " \
+          "a new PIN. Until then the time clock refuses that PIN."
+      ],
+      "timekeeping_kiosk_pin_probe" => [
+        "Many time clock PINs were tried",
+        "Someone typed many PINs into Site kiosks or PIN help, which can be a way to look for workers' PINs. " \
+          "Check the security log in Payroll, and if it wasn't expected, review who can manage time clocks."
+      ],
       "timekeeping_kiosk_renewal_due" => [
         "Time clock setup ends soon",
         "Renew it in Site kiosks before it ends, or the tablet will need to be set up again."
@@ -236,7 +247,8 @@ module PortalNotifications
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
         return [ :credentials, event.company_id ]
       end
-      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_renewal_due])
+      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_pin_conflict timekeeping_kiosk_pin_probe
+                                   timekeeping_kiosk_renewal_due])
         return [ :timekeeping_kiosks, event.company_id ]
       end
 
@@ -300,6 +312,23 @@ module PortalNotifications
           "Possible PIN guessing across your time clocks: #{count} wrong PINs in #{window}."
         else
           "Possible PIN guessing at #{safe_display_text(event.metadata['site_name']) || 'a site kiosk'}: #{count} wrong PINs in #{window}."
+        end
+        details = [ line, details.last ].compact
+      elsif events.one? && event.event_type == "timekeeping_kiosk_pin_conflict"
+        site = safe_display_text(event.metadata["site_name"])
+        line = site ? "A shared PIN was refused at #{site}." : "A shared PIN was refused at a site kiosk."
+        details = [ line, details.last ].compact
+      elsif events.one? && event.event_type == "timekeeping_kiosk_pin_probe"
+        line = case event.metadata["kind"]
+        when "in_use" then "One person got many \"PIN already in use\" answers in an hour."
+        when "in_use_day" then "One person got several \"PIN already in use\" answers today."
+        when "near_cap" then "One person or company used most of today's limit for typed PINs."
+        when "generate_day" then "One person or company used up the daily limit for new PINs."
+        when "generate_hour" then "One person or company used up the hourly limit for new PINs."
+        when "bulk_hour", "bulk_rotate_hour" then "One person or company ran Give PINs too many times this hour."
+        when "bulk_day", "bulk_rotate_day" then "One person or company ran Give PINs too many times today."
+        when "day" then "One person or company used up the daily limit for typed PINs."
+        else "One person or company used up the hourly limit for typed PINs."
         end
         details = [ line, details.last ].compact
       elsif events.one? && event.event_type == "timekeeping_kiosk_renewal_due"

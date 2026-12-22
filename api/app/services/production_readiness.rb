@@ -95,12 +95,7 @@ class ProductionReadiness
     rate_limit_probe: -> { Rack::Attack.cache.store.shared_round_trip },
     kiosk_lookup_key_versions: -> { Timekeeping::KioskLookupKey.required_versions },
     kiosk_lookup_credentials: Rails.application.credentials,
-    live_tax_practice_active: -> {
-      TenantScope.as_system(reason: "Check whether any live organization has Tax Practice active") do
-        OrganizationModuleSwitch.open.joins(:organization)
-          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS, organizations: { demo: false }).exists?
-      end
-    },
+    live_tax_practice_active: -> { TaxDocumentsQueue.live_tax_practice_active? },
     live_tax_region_settings: -> {
       live_org_ids = TenantScope.as_system(reason: "Find active live Tax Practice organizations for region check") do
         OrganizationModuleSwitch.open.joins(:organization)
@@ -192,6 +187,7 @@ class ProductionReadiness
         process_role.call == ProcessRole::PAYROLL_WEB && paths.sort == ProcessRole::PUBLIC_W4_ROUTES.sort
       end
     end
+    checks << error_tracking_check
     unless employee_web?
       checks << resend_webhook_check
       checks.concat(tax_document_configuration_checks)
@@ -224,6 +220,20 @@ class ProductionReadiness
       passed: fresh,
       advisory: true,
       detail: fresh ? "reviewed #{CloudflareIpRanges::REVIEWED_ON}" : "Compare api/lib/cloudflare_ip_ranges.rb with cloudflare.com/ips and update REVIEWED_ON"
+    )
+  end
+
+  # A WARN, not a FAIL. Sentry is an outside service and stays opt-in
+  # (config/initializers/sentry.rb), and readiness is the release gate on all
+  # three Render services: a FAIL would stop a payroll release over a missing
+  # monitoring setting. Only whether it is set is reported, never the DSN.
+  def error_tracking_check
+    configured = CornerstoneSentry.enabled?(env: env, rails_env: ActiveSupport::StringInquirer.new(environment.to_s))
+    Check.new(
+      name: "Sentry error tracking is configured",
+      passed: configured,
+      advisory: true,
+      detail: configured ? "configured" : "Set SENTRY_DSN on this service (docs/runbooks/SENTRY_ERROR_TRACKING.md). Without it, server errors are not reported."
     )
   end
 
@@ -339,9 +349,7 @@ class ProductionReadiness
   end
 
   def live_tax_practice_state
-    [ live_tax_practice_active.call == true, nil ]
-  rescue StandardError => error
-    [ true, error ]
+    TaxDocumentsQueue.live_tax_practice_state(lookup: live_tax_practice_active)
   end
 
   def employee_web?
@@ -481,6 +489,7 @@ class ProductionReadiness
       check("a Solid Queue worker has a recent heartbeat") do
         queue_process.where(kind: "Worker", last_heartbeat_at: 5.minutes.ago..).exists?
       end,
+      *tax_documents_queue_checks,
       check("Solid Cable database accepts a query") { select_one(cable_record) },
       check("R2 upload/read/delete round trip succeeds") { r2_round_trip },
       check("Resend API key and every application sender domain are ready") { resend_ready? },
@@ -491,6 +500,32 @@ class ProductionReadiness
       end,
       check("time tracking destinations resolve only to public addresses") { time_tracking_destinations_resolve? }
     ] + shared_rate_limit_live_checks
+  end
+
+  # Tax document work runs on its own queue and worker (TaxDocumentsQueue).
+  # A worker that never polls it would leave every upload pending. Blocking
+  # once a live organization has Tax Practice on, advisory before; the same
+  # rule /health/dependencies uses.
+  def tax_documents_queue_checks
+    return [] if employee_web?
+
+    name = "a Solid Queue worker polls the #{TaxDocumentsQueue::NAME} queue"
+    polled = begin
+      TaxDocumentsQueue.polled?(queue_process: queue_process)
+    rescue StandardError => error
+      return [ Check.new(name: name, passed: false, detail: "#{error.class.name} while verifying") ]
+    end
+    return [ Check.new(name: name, passed: true, detail: "verified") ] if polled
+
+    live_active, = live_tax_practice_state
+    [
+      Check.new(
+        name: name,
+        passed: false,
+        advisory: !live_active,
+        detail: live_active ? "no live worker polls it" : "no live worker polls it (advisory while no live organization has Tax Practice active)"
+      )
+    ]
   end
 
   # The Failover store falls back to process-local counters when Redis is down,

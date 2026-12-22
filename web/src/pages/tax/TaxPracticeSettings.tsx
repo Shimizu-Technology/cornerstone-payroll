@@ -10,6 +10,7 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { CheckboxRow, FieldGroup, TaxDialog } from '@/components/tax/TaxFormParts';
 import { CompliancePolicyForm, ComplianceTemplatesPanel } from '@/components/tax/TaxComplianceSettingsPanels';
+import { FrontDeskTabletPanel } from '@/components/tax/FrontDeskTabletPanel';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { useReturnDraft } from '@/components/tax/useReturnDraft';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
@@ -313,6 +314,7 @@ export function TaxPracticeSettings(): ReactElement {
           <TaxPanelErrorBoundary><SettingsForm settings={settings} onSaved={setSettings} /></TaxPanelErrorBoundary>
           <TaxPanelErrorBoundary><CompliancePolicyForm settings={settings} onSaved={setSettings} /></TaxPanelErrorBoundary>
           <TaxPanelErrorBoundary><ComplianceTemplatesPanel onUnavailable={markUnavailable} /></TaxPanelErrorBoundary>
+          <TaxPanelErrorBoundary><FrontDeskTabletPanel /></TaxPanelErrorBoundary>
           <TaxPanelErrorBoundary><NotificationsPanel onUnavailable={markUnavailable} /></TaxPanelErrorBoundary>
         </>
       )}

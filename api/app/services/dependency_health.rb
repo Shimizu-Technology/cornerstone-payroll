@@ -32,10 +32,13 @@ class DependencyHealth
     end
   end
 
-  def initialize(primary_record: ActiveRecord::Base, queue_process: SolidQueue::Process, clock: -> { Time.current })
+  def initialize(primary_record: ActiveRecord::Base, queue_process: SolidQueue::Process, clock: -> { Time.current },
+                 process_role: -> { ProcessRole.current }, live_tax_practice_active: -> { TaxDocumentsQueue.live_tax_practice_active? })
     @primary_record = primary_record
     @queue_process = queue_process
     @clock = clock
+    @process_role = process_role
+    @live_tax_practice_active = live_tax_practice_active
   end
 
   def run
@@ -49,12 +52,27 @@ class DependencyHealth
           last_heartbeat_at: (clock.call - WORKER_HEARTBEAT_WINDOW)..
         ).exists?
       end
-    ])
+    ] + tax_documents_worker_checks)
   end
 
   private
 
-  attr_reader :primary_record, :queue_process, :clock
+  attr_reader :primary_record, :queue_process, :clock, :process_role, :live_tax_practice_active
+
+  # The Tax document worker (TaxDocumentsQueue), by the rule readiness uses:
+  # a stale poller fails only once a live organization has Tax Practice on.
+  # The employee service skips it: its health feeds the employee app's signed
+  # attestation, and it serves no Tax work.
+  def tax_documents_worker_checks
+    return [] if process_role.call == ProcessRole::EMPLOYEE_WEB
+
+    [
+      check("tax_documents_worker") do
+        TaxDocumentsQueue.polled?(queue_process: queue_process, now: clock.call) ||
+          !TaxDocumentsQueue.live_tax_practice_state(lookup: live_tax_practice_active).first
+      end
+    ]
+  end
 
   def primary_connection
     primary_record.connection
