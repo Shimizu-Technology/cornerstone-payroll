@@ -303,7 +303,7 @@ RSpec.describe ProductionReadiness do
     report = with_sample_token { readiness.run(live: true) }
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(40)
+    expect(report.checks.length).to eq(42)
     expect(cache.values).to be_empty
     expect(cache.deleted.length).to eq(1)
     expect(storage.objects).to be_empty
@@ -476,7 +476,7 @@ RSpec.describe ProductionReadiness do
     report = readiness.run(live: false)
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(27)
+    expect(report.checks.length).to eq(29)
   end
 
   it "checks payroll_web mounts the emailed W-4 link routes on fixed paths, as it does the W-9 ones" do
@@ -735,6 +735,36 @@ RSpec.describe ProductionReadiness do
     end
   end
 
+  it "still rejects Cloudflare's published ranges as trusted proxies" do
+    config.action_dispatch.trusted_proxies = [ IPAddr.new("10.0.0.0/8"), *CloudflareIpRanges::NETWORKS ]
+
+    report = readiness.run(live: false)
+
+    expect(report.failures.map(&:name)).to include("effective trusted proxies reject arbitrary public clients")
+  end
+
+  it "accepts the vendored Cloudflare edge ranges and rejects a widened or private one" do
+    expect(readiness.run(live: false).failures.map(&:name))
+      .not_to include("vendored Cloudflare edge ranges are bounded public networks")
+
+    [ "0.0.0.0/0", "10.0.0.0/8", "::/0" ].each do |network|
+      stub_const("CloudflareIpRanges::NETWORKS", [ *CloudflareIpRanges::NETWORKS, IPAddr.new(network) ])
+
+      expect(readiness.run(live: false).failures.map(&:name))
+        .to include("vendored Cloudflare edge ranges are bounded public networks")
+    end
+  end
+
+  it "warns, without failing, when the Cloudflare ranges have not been reviewed in six months" do
+    allow(CloudflareIpRanges).to receive(:stale?).and_return(true)
+
+    report = readiness.run(live: false)
+    check = report.checks.find { |item| item.name == "vendored Cloudflare edge ranges were reviewed recently" }
+
+    expect(check).to have_attributes(passed: false, advisory: true)
+    expect(report.failures.map(&:name)).not_to include(check.name)
+  end
+
   it "rejects production origins with paths or non-standard ports" do
     [ "https://payroll.example.com/admin", "https://payroll.example.com:8443" ].each do |origin|
       env["CORS_ORIGINS"] = origin
@@ -859,7 +889,7 @@ RSpec.describe ProductionReadiness do
       report = employee_report
 
       expect(report).to be_passed
-      expect(report.checks.length).to eq(26)
+      expect(report.checks.length).to eq(28)
       expect(report.checks.map(&:name).grep(/\Aemployee_web:/).length).to eq(4)
     end
 
