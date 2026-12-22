@@ -29,6 +29,7 @@ module OnboardingForms
     MAX_RETRY_AFTER = 6.hours
     SWEEP_ACTOR = "Bulk W-4 invite cancel"
     FAILED_MESSAGE = "Couldn't revoke this invite. Revoke it from the employee page."
+    W9_FAILED_MESSAGE = "Couldn't close this W-9 link. Send a new one from the employee page to replace it."
 
     module_function
 
@@ -144,10 +145,11 @@ module OnboardingForms
     private_class_method :retry_later!
 
     def give_up!(send, attempts, detail, error, actor, request)
+      w9 = send.form_kind == "w9"
       send.update!(status: "revoke_failed", revoke_attempts: attempts, revoke_due_at: nil, reason_code: "revoke_failed",
-        message: FAILED_MESSAGE, staff_message: detail)
+        message: w9 ? W9_FAILED_MESSAGE : FAILED_MESSAGE, staff_message: detail)
       AuditLog.record!(
-        user: actor, actor: (AuditActor.system_job(SWEEP_ACTOR) unless actor),
+        user: actor, actor: (AuditActor.system_job(w9 ? W9Batch::AUDIT_ACTOR : SWEEP_ACTOR) unless actor),
         organization_id: send.company.organization_id, company_id: send.company_id,
         action: "onboarding_form#revoke_failed", record_type: "OnboardingFormSend", record_id: send.id,
         subject_name: send.employee.display_name, event_category: "compliance",

@@ -33,6 +33,8 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
   const [snapshot] = useState(() => [...ids]);
   // Bumped to fetch a fresh review (a refused send's list may be stale).
   const [reload, setReload] = useState(0);
+  // A refused send waits for its fresh review before anything can be ticked or sent.
+  const [reloading, setReloading] = useState(false);
   const requestKey = useRef(newRequestKey());
   const sendWithStepUp = useOptionalStepUpRequest(
     (token: string, body: StartFormsBatchBody) => sendStartFormsBatch(token, companyId, audience, body),
@@ -46,8 +48,11 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
       // A new list needs a new check of its addresses.
       setConfirmed(false);
       setPreview(data);
+      setReloading(false);
     }, (caught: unknown) => {
-      if (current) setError(caught instanceof Error ? caught.message : 'Could not prepare the review.');
+      if (!current) return;
+      setError(caught instanceof Error ? caught.message : 'Could not prepare the review.');
+      setReloading(false);
     });
     return () => { current = false; };
   }, [api, snapshot, reload]);
@@ -56,7 +61,7 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
   const noun = count === 1 ? 'invite' : 'invites';
 
   async function send() {
-    if (!preview || !confirmed) return;
+    if (!preview || !confirmed || reloading) return;
     setSending(true);
     setError(null);
     try {
@@ -70,11 +75,12 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         setError(stepUpErrorMessage(body, 'Could not start the W-9 invites.'));
-        setSending(false);
         if (response.status === 422) {
           setConfirmed(false);
+          setReloading(true);
           setReload((value) => value + 1);
         }
+        setSending(false);
         return;
       }
       onStarted(`Sending ${count} W-9 ${noun}. This page updates as they go out.`);
@@ -127,7 +133,7 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
             {count > 0 && (
               <label className="flex items-start gap-3 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
                 <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 rounded border-neutral-300" checked={confirmed}
-                  disabled={sending} onChange={(event) => setConfirmed(event.target.checked)} />
+                  disabled={sending || reloading} onChange={(event) => setConfirmed(event.target.checked)} />
                 <span className="text-neutral-800">
                   I checked with each contractor listed, outside this app (in person, by phone, or from their signed
                   agreement), that the email shown is theirs.
@@ -142,9 +148,10 @@ export function W9BulkReviewDialog({ ids, api, companyId, audience, onClose, onS
           </div>
         )}
         {error && <Alert tone="error">{error}</Alert>}
+        {reloading && <p className="text-sm text-neutral-600" role="status">Checking the list and addresses again…</p>}
         <DialogFooter>
           <Button variant="ghost" disabled={sending} onClick={onClose}>Cancel</Button>
-          <Button disabled={!preview || count === 0 || !confirmed || sending} onClick={() => { void send(); }}>
+          <Button disabled={!preview || count === 0 || !confirmed || sending || reloading} onClick={() => { void send(); }}>
             {sending ? 'Starting…' : `Send ${count || ''} W-9 ${noun}`}
           </Button>
         </DialogFooter>

@@ -26,11 +26,6 @@ class AddW9LinksToOnboardingFormSends < ActiveRecord::Migration[8.1]
     add_column SENDS, :recipient_email_digest, :string
     add_index SENDS, :employee_w9_invite_id, where: "employee_w9_invite_id IS NOT NULL",
       name: :idx_onboarding_form_sends_w9_invite
-    add_foreign_key SENDS, :employee_w9_invites, column: %i[employee_w9_invite_id company_id employee_id],
-      primary_key: %i[id company_id employee_id], name: :fk_onboarding_form_sends_w9_invite, on_delete: :restrict,
-      validate: false
-    validate_foreign_key SENDS, name: :fk_onboarding_form_sends_w9_invite
-
     remove_check_constraint SENDS, OLD_CHANNELS, name: :onboarding_form_sends_channel_check
     add_check_constraint SENDS, NEW_CHANNELS, name: :onboarding_form_sends_channel_check, validate: false
     add_check_constraint SENDS,
@@ -42,6 +37,13 @@ class AddW9LinksToOnboardingFormSends < ActiveRecord::Migration[8.1]
     %i[onboarding_form_sends_channel_check onboarding_form_sends_kind_link_check onboarding_form_sends_email_digest_check].each do |name|
       validate_check_constraint SENDS, name: name
     end
+
+    # The foreign key last: its validation takes a lock on employee_w9_invites
+    # too, so it comes after this table's own checks are settled.
+    add_foreign_key SENDS, :employee_w9_invites, column: %i[employee_w9_invite_id company_id employee_id],
+      primary_key: %i[id company_id employee_id], name: :fk_onboarding_form_sends_w9_invite, on_delete: :restrict,
+      validate: false
+    validate_foreign_key SENDS, name: :fk_onboarding_form_sends_w9_invite
   end
 
   def down

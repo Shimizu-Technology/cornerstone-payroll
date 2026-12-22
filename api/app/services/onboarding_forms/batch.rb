@@ -293,13 +293,16 @@ module OnboardingForms
       OnboardingFormBatch.where(company_id: company.id, started_at: 1.day.ago..).order(started_at: :desc, id: :desc).first
     end
 
-    # sends and links: pass the batch's loaded sends and revoke_failed_links
-    # to share them with the results (one query each, however many sends).
-    def counts(batch, sends: nil, links: nil)
+    # sends, links and invites: pass the batch's loaded sends, its
+    # revoke_failed_links and W9Batch.revoke_owed_invites to share them with
+    # the results (one query each, however many sends).
+    def counts(batch, sends: nil, links: nil, invites: nil)
       sends ||= batch.sends.to_a
       links ||= revoke_failed_links(sends)
+      invites ||= W9Batch.revoke_owed_invites(sends)
       by = sends.map(&:status).tally
-      stuck = sends.select { |send| REVOKE_OWED.include?(send.status) }.map { |send| live_status(send, links: links) }.tally
+      stuck = sends.select { |send| REVOKE_OWED.include?(send.status) }
+        .map { |send| live_status(send, links: links, invites: invites) }.tally
       { selected: batch.selected_count, excluded: batch.excluded_count,
         sent: by["sent"].to_i + by["revoked"].to_i + by["revoke_failed"].to_i + by["revoke_pending"].to_i,
         queued: by["queued"].to_i, skipped: by["skipped"].to_i, failed: by["failed"].to_i,
@@ -317,11 +320,11 @@ module OnboardingForms
       "superseded" => "A newer invite replaced this one before the cancel, so the newer one stays open."
     }.freeze
 
-    # links: revoke_failed_links of the sends being read, so a page of them
-    # costs one query, not one each.
-    def live_status(send, links: nil)
+    # links and invites: revoke_failed_links and W9Batch.revoke_owed_invites
+    # of the sends being read, so a page of them costs one query, not one each.
+    def live_status(send, links: nil, invites: nil)
       return send.status unless REVOKE_OWED.include?(send.status)
-      return W9Batch.live_status(send) if send.form_kind == "w9"
+      return W9Batch.live_status(send, invites: invites) if send.form_kind == "w9"
 
       links ||= revoke_failed_links([ send ])
       link = links[send.employee_account_link_id]
@@ -351,17 +354,18 @@ module OnboardingForms
     def payload(batch, for_staff:)
       sends = batch.sends.order(:id).to_a
       links = revoke_failed_links(sends)
+      invites = W9Batch.revoke_owed_invites(sends)
       names = batch.company.employees.where(id: sends.map(&:employee_id).uniq).index_by(&:id)
       {
         id: batch.id, form_kind: batch.form_kind, status: batch.status, started_at: batch.started_at.iso8601, finished_at: batch.finished_at&.iso8601,
         started_by: for_staff || !batch.started_by_staff ? batch.started_by.name : "Cornerstone",
-        counts: counts(batch, sends: sends, links: links),
+        counts: counts(batch, sends: sends, links: links, invites: invites),
         excluded: batch.exclusions.map do |row|
           reason = for_staff ? row["staff_reason"] || row["reason"] : client_reason(row["reason"])
           row.slice("employee_id", "name").merge("reason" => reason)
         end,
         results: sends.map do |send|
-          status = live_status(send, links: links)
+          status = live_status(send, links: links, invites: invites)
           message = if status != send.status then (send.form_kind == "w9" ? W9Batch::RESOLVED_MESSAGES : RESOLVED_MESSAGES).fetch(status)
           elsif for_staff then send.staff_message || send.message
           else send.message

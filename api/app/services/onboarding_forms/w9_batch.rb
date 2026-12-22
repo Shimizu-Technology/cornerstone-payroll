@@ -27,9 +27,9 @@ module OnboardingForms
   # employee page counted. It limits bulk sends only; a single send from the
   # employee page isn't refused by it.
   #
-  # Deploy skew: W-9 batches run on their own job class (OnboardingFormW9BatchJob),
-  # and a W-9 batch can't start until W9BulkReadiness says every web and worker
-  # process runs code that knows W-9 batches (see there).
+  # Deploy skew: W-9 batches run on their own job class (OnboardingFormW9BatchJob).
+  # A worker still on older code can't load it: the job fails and is retried,
+  # and nobody is marked skipped. It never works a W-9 batch as a W-4 one.
   module W9Batch
     class AlreadyTaken < StandardError; end
 
@@ -57,9 +57,7 @@ module OnboardingForms
 
       ceremony = W9CeremonyVersion.current
       usable = company.demo? || ceremony&.usable_for_company?(company)
-      return "Electronic W-9 signing wording isn't approved yet. Upload a paper W-9." unless usable
-
-      W9BulkReadiness.not_ready_reason
+      "Electronic W-9 signing wording isn't approved yet. Upload a paper W-9." unless usable
     end
 
     # Why this W-9 row can't be sent now, or nil. The tracker's send_block.
@@ -145,16 +143,29 @@ module OnboardingForms
     # as it is now: once the link closes some other way (a newer link, an
     # email edit, a paper W-9) the warning is over, and a signed link reads
     # sent. Read-time, so nothing writes on a read. Shared by the batch and
-    # the tracker.
-    def live_status(send)
+    # the tracker. invites: revoke_owed_invites of the sends being read, so a
+    # page of them costs one query, not one each.
+    def live_status(send, invites: nil)
       return send.status unless Batch::REVOKE_OWED.include?(send.status)
 
-      invite = EmployeeW9Invite.where(company_id: send.company_id, employee_id: send.employee_id)
-        .find_by(id: send.employee_w9_invite_id)
+      invites ||= revoke_owed_invites([ send ])
+      invite = invites[send.employee_w9_invite_id]
+      invite = nil unless invite && invite.company_id == send.company_id && invite.employee_id == send.employee_id
       return "revoked" if invite.nil? || %w[revoked expired].include?(invite.status) || invite.expires_at <= Time.current
       return "sent" if invite.status == "completed"
 
       send.status
+    end
+
+    # The W-9 links behind these sends' owed closes, by id, in one query per
+    # company. Batch.revoke_failed_links does the same for W-4.
+    def revoke_owed_invites(sends)
+      wanted = sends.select { |send| Batch::REVOKE_OWED.include?(send.status) && send.employee_w9_invite_id }
+      return {} if wanted.empty?
+
+      wanted.group_by(&:company_id).flat_map do |company_id, rows|
+        EmployeeW9Invite.where(company_id: company_id, id: rows.map(&:employee_w9_invite_id).uniq).to_a
+      end.index_by(&:id)
     end
 
     # The job's step for one queued W-9 send.
@@ -261,8 +272,11 @@ module OnboardingForms
     end
 
     # Closes the W-9 link a cancelled batch's send created, if it is still
-    # open. Lock order of W9Routes: company, employee, the link, its open
-    # request; then the send (the block, from CancelRevocation). :revoked,
+    # open. Locks, in order: the company (KEY SHARE), the employee (NO KEY
+    # UPDATE), the link, then the send (the block, from CancelRevocation),
+    # then the link's open requests. A W-9 issue (W9InviteService.create!)
+    # takes the company FOR UPDATE and the employee first too, so the two
+    # never hold the send and a request against each other. :revoked,
     # :signed (the contractor signed first), :ended, or :not_owed when the
     # block returns false.
     def revoke_invite!(send, actor:)

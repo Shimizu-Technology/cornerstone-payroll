@@ -39,8 +39,6 @@ module OnboardingFormTrackerActions
   end
 
   def show
-    # This web process runs code that knows W-9 batches (W9BulkReadiness).
-    OnboardingForms::W9BulkReadiness.mark_web!
     tracker = OnboardingForms::Tracker.new(current_company, staff: current_user.staff_member?)
     # Viewers never see a batch, and their reads never write (spec v6 §3.5).
     latest = OnboardingForms::Batch.latest(current_company) unless viewer?

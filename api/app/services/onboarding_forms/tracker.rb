@@ -469,7 +469,7 @@ module OnboardingForms
     def w9_send_line(send)
       day = (send.sent_at || send.created_at).in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
       # The cancel's close read from the link as it is now (W9Batch.live_status).
-      case Batch.live_status(send)
+      case Batch.live_status(send, invites: revoke_owed_invites)
       when "queued" then "Sending…"
       when "failed" then "W-9 link couldn't be sent"
       when "skipped" then "W-9 link not sent (#{(@staff && send.staff_message.presence) || send.message.presence || 'skipped'})"
@@ -496,6 +496,11 @@ module OnboardingForms
 
     def last_w9_send(employee)
       w9_sends[employee.id]
+    end
+
+    # W-9 links behind the latest W-9 sends' owed closes, loaded once for every row.
+    def revoke_owed_invites
+      @revoke_owed_invites ||= W9Batch.revoke_owed_invites(w9_sends.values)
     end
 
     def w9_sends

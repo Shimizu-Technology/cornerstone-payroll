@@ -331,45 +331,6 @@ RSpec.describe "Forms tracker bulk W-9 invites", type: :request do
     OnboardingFormW9BatchJob.perform_now(company.id, w4_batch.id)
   end
 
-  describe "while a deploy rolls out" do
-    let(:cache) { ActiveSupport::Cache::MemoryStore.new }
-
-    before do
-      allow(Rails).to receive(:cache).and_return(cache)
-      allow(OnboardingForms::W9BulkReadiness).to receive(:active?).and_return(true)
-    end
-
-    it "refuses bulk W-9 until both web and worker have run this code for 15 minutes" do
-      people = contractors(1)
-      rows = rows_for(manager) # marks the web
-      expect(data["w9_unavailable"]).to eq(OnboardingForms::W9BulkReadiness::NOT_READY)
-      expect(rows[[ people.first.id, "w9" ]]["send_block"]).to eq(OnboardingForms::W9BulkReadiness::NOT_READY)
-      preview(manager, people.map(&:id))
-      expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body["error"]).to eq(OnboardingForms::W9BulkReadiness::NOT_READY)
-
-      OnboardingFormCancelRevocationJob.perform_now # marks the worker
-      travel(OnboardingForms::W9BulkReadiness::GRACE - 1.minute) do
-        preview(manager, people.map(&:id))
-        expect(response).to have_http_status(:unprocessable_content)
-      end
-      travel(OnboardingForms::W9BulkReadiness::GRACE + 1.minute) do
-        allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
-        start_w9(manager, people.map(&:id))
-        expect(response).to have_http_status(:accepted)
-      end
-    end
-
-    it "never holds W-4 bulk invites" do
-      enable_employee_app!(company)
-      allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
-      employee = create(:employee, company: company, email: "w4.during.deploy@example.test")
-      post "#{base(manager)}/batches", headers: headers(manager), as: :json,
-        params: { employee_ids: [ employee.id ], request_key: SecureRandom.uuid }
-      expect(response).to have_http_status(:accepted)
-    end
-  end
-
   it "refuses 51 people, and keeps its own 200-a-day cap apart from W-4's", :guam_morning do
     start_w9(manager, contractors(51).map(&:id))
     expect(response).to have_http_status(:unprocessable_content)
@@ -493,6 +454,7 @@ RSpec.describe "Forms tracker bulk W-9 invites", type: :request do
 
     post "#{base(manager)}/batches/#{batch.id}/cancel", headers: headers(manager), as: :json
     expect(data["counts"]).to include("revoke_failed" => 1)
+    expect(send.reload.message).to eq(OnboardingForms::CancelRevocation::W9_FAILED_MESSAGE)
     expect(rows_for(manager)[[ people.first.id, "w9" ]]["request_line"]).to include("couldn't be closed")
 
     # A newer link from the contractor's page closes the old one (reissued).
@@ -503,6 +465,31 @@ RSpec.describe "Forms tracker bulk W-9 invites", type: :request do
       "message" => "W-9 link closed after the batch was cancelled")
     expect(rows[[ people.first.id, "w9" ]]["request_line"]).to start_with("W-9 link closed")
     expect(send.reload.status).to eq("revoke_failed") # read-time only: nothing wrote
+  end
+
+  it "reads every link a cancel still owes in one query, however many there are" do
+    people = contractors(4)
+    start_w9(manager, people.map(&:id))
+    batch = OnboardingFormBatch.find(data["id"])
+    batch.sends.order(:id).each { |send| OnboardingForms::W9Batch.deliver!(send, batch) }
+    batch.sends.update_all(status: "revoke_failed", reason_code: "revoke_failed")
+    OnboardingFormBatch.where(id: batch.id).update_all(status: "finished", finished_at: Time.current)
+
+    queries = []
+    counter = ->(*, payload) { queries << payload[:sql] if payload[:sql].include?("employee_w9_invites") }
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+      OnboardingForms::Batch.payload(batch.reload, for_staff: false)
+    end
+    expect(queries.size).to eq(1)
+
+    queries.clear
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+      tracker = OnboardingForms::Tracker.new(company, staff: false)
+      TenantScope.with_company(company.id) { tracker.rows }
+    end
+    # One preload for the rows, never one lookup per send.
+    expect(queries.grep(/"employee_w9_invites"\."id" = /)).to be_empty
+    expect(queries.grep(/"employee_w9_invites"\."id" IN/).size).to be <= 1
   end
 
   it "drops an old bulk failure once a newer W-9 link has been used" do

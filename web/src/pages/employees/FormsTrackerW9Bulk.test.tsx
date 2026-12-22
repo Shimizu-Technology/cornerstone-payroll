@@ -216,7 +216,9 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
         excluded: [], max_size: 50, daily_remaining: 200, form_kind: 'w9', email_confirmation_required: true, confirmation_key: key,
       },
     });
-    api.previewW9.mockResolvedValueOnce(review('1.first')).mockResolvedValueOnce(review('2.second'));
+    let resolveSecond: (value: ReturnType<typeof review>) => void = () => {};
+    api.previewW9.mockResolvedValueOnce(review('1.first'))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveSecond = resolve; }));
     stepUp.send.mockResolvedValue(new Response(JSON.stringify({ error: 'changed' }), { status: 422 }));
     const user = userEvent.setup();
     renderPage();
@@ -231,8 +233,18 @@ describe('FormsTrackerPage bulk W-9 invites', () => {
 
     await waitFor(() => expect(api.previewW9).toHaveBeenCalledTimes(2));
     expect(api.previewW9).toHaveBeenLastCalledWith([11]);
-    await waitFor(() => expect((within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }) as HTMLInputElement).checked)
-      .toBe(false));
+    // Until the fresh review arrives, nothing can be ticked or sent.
+    expect(await within(dialog).findByText('Checking the list and addresses again…')).toBeTruthy();
+    const box = within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    expect((within(dialog).getByRole('button', { name: 'Send 1 W-9 invite' }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(dialog).getByText('Could not start the W-9 invites.')).toBeTruthy();
+
+    resolveSecond(review('2.second'));
+    await waitFor(() => expect(within(dialog).queryByText('Checking the list and addresses again…')).toBeNull());
+    const fresh = within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }) as HTMLInputElement;
+    expect(fresh.disabled).toBe(false);
+    expect(fresh.checked).toBe(false);
   });
 });

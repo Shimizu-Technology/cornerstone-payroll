@@ -13,8 +13,6 @@ class OnboardingFormCancelRevocationJob < ApplicationJob
   def perform(send_id = nil)
     return OnboardingForms::CancelRevocation.attempt!(send_id) if send_id
 
-    # This worker runs code that knows W-9 batches (W9BulkReadiness).
-    OnboardingForms::W9BulkReadiness.mark_worker!
     OnboardingForms::CancelRevocation.retry_due!
   end
 end
