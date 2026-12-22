@@ -375,7 +375,7 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
 
   const parts: string[] = [];
   if (shift.effective.unpaid_break_seconds > 0) {
-    parts.push(`${wholeBreakMinutes(shift.effective.unpaid_break_seconds)}m unpaid meal`);
+    parts.push(`${wholeBreakMinutes(shift.effective.unpaid_break_seconds)}m unpaid lunch`);
   }
   if (shift.effective.paid_break_seconds > 0) {
     parts.push(`${wholeBreakMinutes(shift.effective.paid_break_seconds)}m paid breaks`);

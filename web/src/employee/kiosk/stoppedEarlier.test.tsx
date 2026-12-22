@@ -259,7 +259,7 @@ describe('I stopped earlier (AP-2b)', () => {
 
     await pickStopAndConfirm();
     expect(q('[data-kiosk-early-confirm="stop"]')?.textContent).toBe('Stopped working: 5:05 PM');
-    expect(screen.getByText('Your manager will check this time.')).toBeTruthy();
+    expect(screen.getByText('This time goes to your manager for approval.')).toBeTruthy();
 
     const call = vi.spyOn(kioskApi, 'stoppedEarlier').mockResolvedValue(saved());
     await tapEl(q('[data-kiosk-early-save]'));

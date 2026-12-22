@@ -163,7 +163,7 @@ for (const viewport of VIEWPORTS) {
 
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('heading', { name: 'Ben Santos' })).toBeVisible();
-      const unpaidInput = dialog.getByLabel('Unpaid meal (minutes)');
+      const unpaidInput = dialog.getByLabel('Unpaid lunch (minutes)');
       const paidInput = dialog.getByLabel('Paid break (minutes)');
       await expect(unpaidInput).toHaveValue('35');
       await expect(paidInput).toHaveValue('0');
