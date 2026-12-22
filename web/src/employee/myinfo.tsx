@@ -15,7 +15,7 @@ import { MyJobCard } from './job';
 import { formatPhone } from '@/lib/display-phone';
 import { addressLines, longDate } from './format';
 import { useSignOut } from './hooks';
-import { changeKioskPin, generateKioskPin, guamDate, guamTime, kioskPinProblems, loadKioskPin, type KioskPinProblems, type KioskPinStatus } from './kiosk-pin';
+import { changeKioskPin, generateKioskPin, guamDate, guamTime, kioskPinProblems, loadKioskPin, WEAK_PIN_HINT, type KioskPinProblems, type KioskPinStatus } from './kiosk-pin';
 import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
@@ -628,10 +628,12 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsTwoStep, setNeedsTwoStep] = useState(false);
-  const digits = (value: string): string => value.replace(/\D/g, '').slice(0, status.identificationMode === 'pin_only' ? 6 : 8);
+  const pinOnly = status.identificationMode === 'pin_only';
+  const longest = pinOnly ? status.pinMax : 8;
+  const digits = (value: string): string => value.replace(/\D/g, '').slice(0, longest);
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    const next = kioskPinProblems(pin, confirmation, status.workerCode, status.identificationMode === 'pin_only');
+    const next = kioskPinProblems(pin, confirmation, status.workerCode, pinOnly, { min: status.pinLength, max: status.pinMax });
     setProblems(next);
     setError(null);
     setNeedsTwoStep(false);
@@ -658,11 +660,11 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
     <form className="emp-form" onSubmit={(event) => { void submit(event); }} noValidate aria-label="New time clock PIN">
       <Field
         label="New PIN"
-        hint={status.identificationMode === 'pin_only' ? 'Choose 6 digits.' : '4 to 8 digits.'}
+        hint={pinOnly ? `Choose ${status.pinLength} to ${status.pinMax} digits. ${WEAK_PIN_HINT}` : '4 to 8 digits.'}
         type="password"
         inputMode="numeric"
         autoComplete="new-password"
-        maxLength={status.identificationMode === 'pin_only' ? 6 : 8}
+        maxLength={longest}
         value={pin}
         onChange={(event) => setPin(digits(event.target.value))}
         error={problems.pin}
@@ -674,7 +676,7 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
         type="password"
         inputMode="numeric"
         autoComplete="new-password"
-        maxLength={status.identificationMode === 'pin_only' ? 6 : 8}
+        maxLength={longest}
         value={confirmation}
         onChange={(event) => setConfirmation(digits(event.target.value))}
         error={problems.confirmation}
@@ -742,7 +744,7 @@ export function KioskPinCard(): ReactElement | null {
     <Card title="Time clock PIN">
       <div className="space-y-4">
         {!editing && <SavedNotice notice={notice} />}
-        {status.pinSelfSetPending && <FormMessage tone="info"><strong>Set your {pinOnly ? '6-digit' : '4–8 digit'} time clock PIN to start clocking in.</strong></FormMessage>}
+        {status.pinSelfSetPending && <FormMessage tone="info"><strong>Set your {pinOnly ? `${status.pinLength}–${status.pinMax} digit` : '4–8 digit'} time clock PIN to start clocking in.</strong></FormMessage>}
         {generatedPin && (
           <div className="rounded-xl border-2 border-emerald-700 bg-emerald-50 p-4" role="status" aria-live="polite">
             <p className="font-semibold text-emerald-950">Your new time clock PIN</p>
@@ -795,7 +797,7 @@ export function KioskPinCard(): ReactElement | null {
         </div>
         <p className="emp-hint">
           {canChoose
-            ? (pinOnly ? `Type your ${status.pinLength}-digit PIN at the time clock. Keep it private. You can change it here, or ${manager}.` : `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`)
+            ? (pinOnly ? `Type your PIN at the time clock, then press Continue if the time clock asks. Keep it private. You can change it here, or ${manager}.` : `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`)
             : `Your company's time clock gives out PINs automatically, so you can't choose your own. Keep yours private. Forgot it? ${askManager(brand, 'Ask your manager')}`}
         </p>
         {!editing && status.canGenerate && !generatedPin && (
