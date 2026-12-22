@@ -326,6 +326,17 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       expect(TaxReturnBulkUpdate.staff_allowed?(preparer, organization)).to be(false)
     end
 
+    it "heartbeats once for each fast return, a missing one included" do
+      beats = 0
+      allow_any_instance_of(TaxReturnBulkRun).to receive(:heartbeat!).and_wrap_original do |original|
+        beats += 1
+        original.call
+      end
+      bulk!(bulk_action: "set_priority", value: "urgent", ids: [ first.id, 999_999_999, third.id ])
+      expect(response.parsed_body.dig("run", "processed")).to eq(3)
+      expect(beats).to eq(3)
+    end
+
     it "is refused for someone without Tax staff access" do
       bulk!(payroll_only, bulk_action: "set_priority", value: "high", ids: [ first.id ])
       expect(response).to have_http_status(:forbidden)
@@ -460,6 +471,95 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
 
         expect(closed_checks).to all(eq(0))
         expect(stored_run(token)).to have_attributes(status: "done", processed: many.size, changed_count: many.size)
+      end
+
+      def notify_in_review!
+        as_tax_staff(organization) { TaxWorkflowStage.where(id: stages.fetch("in_review").id).update_all(notify_client: true) }
+      end
+
+      def spy_notice_batches
+        batches = []
+        allow(TaxReturns::StageNotice).to receive(:enqueue_for_many).and_wrap_original do |original, moves, **kwargs|
+          batches << moves.map { |tax_return, _from| tax_return.id }
+          original.call(moves, **kwargs)
+        end
+        batches
+      end
+
+      def stage_notices_for(ids)
+        as_tax_staff(organization) { TaxPracticeNotification.where(kind: TaxReturns::StageNotice::KIND, tax_return_id: ids).pluck(:tax_return_id) }
+      end
+
+      it "records client emails for a long move in batches of 25 and once at the end, each return once" do
+        notify_in_review!
+        batches = spy_notice_batches
+        bulk!(bulk_action: "move_stage", value: stages.fetch("in_review").id, ids: many.map(&:id))
+        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+
+        expect(batches.map(&:size)).to eq([ 25, 25, 25, 25, many.size - 100 ])
+        expect(batches.flatten).to eq(many.map(&:id))
+        expect(stage_notices_for(many.map(&:id)).tally.values).to all(eq(1))
+        expect(stage_notices_for(many.map(&:id)).size).to eq(many.size)
+      end
+
+      it "records no client emails once the worker is fenced out, keeping the moves it committed" do
+        notify_in_review!
+        batches = spy_notice_batches
+        token = bulk!(bulk_action: "move_stage", value: stages.fetch("in_review").id, ids: many.map(&:id)).dig("run", "token")
+        calls = 0
+        allow_any_instance_of(TaxReturnBulkUpdate).to receive(:apply_one).and_wrap_original do |original, *args|
+          calls += 1
+          if calls == 3
+            run_id = TaxReturnBulkRun.find_by!(public_id: token).id
+            TaxReturnBulkRun.where(id: run_id).update_all(heartbeat_at: (TaxReturnBulkRun::STALE_AFTER + 1.minute).ago)
+            TaxReturnBulkRun.close_stale!(TaxReturnBulkRun.where(id: run_id))
+          end
+          original.call(*args)
+        end
+        allow(Rails.logger).to receive(:warn).and_call_original
+        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+
+        moved = as_tax_staff(organization) { TaxReturn.where(tax_workflow_stage_id: stages.fetch("in_review").id).pluck(:id) }
+        expect(moved).to match_array(many.first(2).map(&:id))
+        expect(batches).to be_empty
+        expect(stage_notices_for(many.map(&:id))).to be_empty
+        expect(Rails.logger).to have_received(:warn).with(/client emails not recorded for 2 moved returns/)
+        expect(stored_run(token)).to have_attributes(status: "failed", error_code: "stopped")
+      end
+
+      it "heartbeats when a return starts, and again before a slow one commits, so a slow return never reads as stale" do
+        token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
+        beat_ages = []
+        closed_between = []
+        allow_any_instance_of(TaxReturnBulkUpdate).to receive(:change_one).and_wrap_original do |original, *args|
+          # The run's heartbeat was written as this return began...
+          beat_ages << (Time.current - TaxReturnBulkRun.find_by!(public_id: token).heartbeat_at)
+          # ...and this return alone takes longer than the stale window.
+          travel(TaxReturnBulkRun::STALE_AFTER + 1.minute) if beat_ages.size <= 3
+          original.call(*args)
+        end
+        allow_any_instance_of(TaxReturnBulkUpdate).to receive(:apply_one).and_wrap_original do |original, *args|
+          original.call(*args).tap do
+            # A status check between returns finds it alive.
+            closed_between << TaxReturnBulkRun.close_stale!(TaxReturnBulkRun.where(public_id: token))
+          end
+        end
+        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+
+        expect(beat_ages).to all(be < 1)
+        expect(closed_between).to all(eq(0))
+        expect(stored_run(token)).to have_attributes(status: "done", changed_count: many.size)
+      end
+
+      it "answers 202 with the running run when the queue errors after a worker already took it" do
+        allow(TaxReturnBulkUpdateJob).to receive(:perform_later) do |_organization_id, run_id|
+          TaxReturnBulkRun.claim(TaxReturnBulkRun.for_organization(organization), run_id)
+          raise StandardError, "the queue answered late"
+        end
+        body = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id))
+        expect(response).to have_http_status(:accepted)
+        expect(body.fetch("run")).to include("status" => "running")
+        expect(stored_run(body.dig("run", "token"))).to have_attributes(status: "running", error_code: nil)
       end
 
       it "records the request with the run, before any return changes" do

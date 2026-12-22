@@ -25,6 +25,8 @@ class TaxReturnBulkUpdate
     end
   end
 
+  # A return that ran this long heartbeats again before it commits.
+  SLOW_ROW = 30.seconds
   ACTIONS = %w[assign_preparer assign_reviewer move_stage set_due_date set_priority request_signature].freeze
   # Up to this many run inside the request; more go to TaxReturnBulkUpdateJob.
   INLINE_LIMIT = 100
@@ -110,9 +112,13 @@ class TaxReturnBulkUpdate
   attr_reader :organization, :actor, :action, :value
 
   # audit_context: ip_address, user_agent and request_id of the request
-  # that asked for the change. row_guard, when given, is called inside each
-  # return's transaction just before it commits (TaxReturnBulkRun#heartbeat!):
-  # if it raises, that return rolls back and the run stops there.
+  # that asked for the change. row_guard, when given, is called first inside
+  # each return's transaction (TaxReturnBulkRun#heartbeat!): its fenced
+  # UPDATE locks the run's row until that return commits, so however long
+  # the return takes, no stale check can close the run part way through
+  # it. If it raises, that return changes nothing and the run stops there.
+  # A return that took longer than SLOW_ROW beats again just before it
+  # commits, so the gap before the next return's heartbeat stays short.
   def initialize(organization:, actor:, action:, value:, audit_context: {}, selection: "ids", run_id: nil, row_guard: nil)
     @organization = organization
     @actor = actor
@@ -135,12 +141,15 @@ class TaxReturnBulkUpdate
   # recorded in batches after those returns commit: at each progress
   # checkpoint and once more at the end, even when the run stops part way,
   # so every return that did move gets the email a single move would send.
+  # A run fenced out (TaxReturnBulkRun::Fenced) writes nothing more, emails
+  # included: the moves already committed before the fence keep their
+  # changes, and the emails not yet recorded for them are logged as dropped.
   def run(ids, every: 25, results: [])
     ids.each_with_index do |id, index|
       result = apply_one(id)
-      # A refused return rolled back before its guard ran: check in now, so
-      # a long run of refusals still reads as alive and still stops if fenced.
-      @row_guard&.call if result.outcome == "failed"
+      # A refused return rolled back with its heartbeat: check in now, so a
+      # long run of refusals still reads as alive and still stops if fenced.
+      @row_guard&.call unless @row_committed
       results << result
       next unless ((index + 1) % every).zero?
 
@@ -151,8 +160,15 @@ class TaxReturnBulkUpdate
     yield(ids.size, results) if block_given?
     record_summary(results)
     results
+  rescue TaxReturnBulkRun::Fenced
+    @fenced = true
+    unless @moved.empty?
+      Rails.logger.warn("[tax_return_bulk_update] run #{@run_id} was closed while running; " \
+        "client emails not recorded for #{@moved.size} moved returns: #{@moved.map { |tax_return, _| tax_return.id }.join(',')}")
+    end
+    raise
   ensure
-    send_stage_notices
+    send_stage_notices unless @fenced
   end
 
   def self.tally(results)
@@ -168,7 +184,10 @@ class TaxReturnBulkUpdate
   def apply_one(id)
     tax_return = nil
     previous_stage_id = nil
+    @row_committed = false
     outcome = TaxReturn.transaction(requires_new: true) do
+      row_started_at = Time.current
+      @row_guard&.call
       # One locked read: a return deleted meanwhile is simply not found.
       tax_return = TaxReturn.for_organization(organization).lock.find_by(id: id)
       row_outcome = if tax_return
@@ -177,9 +196,10 @@ class TaxReturnBulkUpdate
       else
         :not_found
       end
-      @row_guard&.call
+      @row_guard&.call if @row_guard && Time.current - row_started_at > SLOW_ROW
       row_outcome
     end
+    @row_committed = true
     # After the row commits, so nothing the hook does can undo the move.
     after_stage_moved(tax_return, previous_stage_id) if outcome == :changed && action == "move_stage"
     case outcome

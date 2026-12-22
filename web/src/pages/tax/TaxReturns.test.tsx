@@ -498,6 +498,29 @@ describe('Returns pipeline', () => {
     expect(within(screen.getByRole('region', { name: 'Change selected returns' })).getByText('Selected 1 of 2')).toBeTruthy();
   });
 
+  it('drops a return from the selection once its preparer is changed from its row, so the count matches the list', async () => {
+    mocks.api.listStaffMembers.mockResolvedValue([{ id: 3, name: 'Example Preparer' }, { id: 8, name: 'Colleague Checker' }]);
+    mocks.api.listReturns.mockResolvedValue({
+      items: [summary({ id: 71, client_display_name: 'First Taxpayer' }), summary({ id: 72, client_display_name: 'Second Taxpayer' })],
+      page: 1, perPage: 50, total: 2,
+    });
+    mocks.api.updateReturn.mockImplementation(async () => {
+      // The list is filtered to Example Preparer: the reassigned return leaves it.
+      serverNowHas(summary({ id: 72, client_display_name: 'Second Taxpayer' }));
+      return { ...summary({ id: 71, client_display_name: 'First Taxpayer' }), assigned_to: { id: 8, name: 'Colleague Checker' } };
+    });
+    renderList('/tax/returns?assigned=me');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText(/^Select First Taxpayer 2026/));
+    await userEvent.click(within(table).getByLabelText(/^Select Second Taxpayer 2026/));
+    const preparer = within(table).getByLabelText('Preparer for First Taxpayer 2026');
+    await waitFor(() => expect(within(preparer).getByRole('option', { name: 'Colleague Checker' })).toBeTruthy());
+    await userEvent.selectOptions(preparer, '8');
+
+    await waitFor(() => expect(within(table).queryByText('First Taxpayer')).toBeNull());
+    expect(within(screen.getByRole('region', { name: 'Change selected returns' })).getByText('Selected 1 of 1')).toBeTruthy();
+  });
+
   it('says Nothing was changed only when the server refused the change', async () => {
     mocks.api.listReturns.mockResolvedValue({ items: [summary({ id: 71, client_display_name: 'First Taxpayer' })], page: 1, perPage: 50, total: 1 });
     mocks.api.bulkUpdateReturns.mockRejectedValueOnce(new ApiError('Server error', 500))

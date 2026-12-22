@@ -73,7 +73,7 @@ class TaxReturnBulkRun < ApplicationRecord
 
   # Applies the stale rule to this run (as a status check does) and reloads it.
   def close_if_stale!
-    self.class.close_stale!(self.class.where(id: id)) unless terminal?
+    self.class.close_stale!(self.class.for_organization(organization_id).where(id: id)) unless terminal?
     reload
   end
 
@@ -125,7 +125,8 @@ class TaxReturnBulkRun < ApplicationRecord
   # this copy holds (no claim for a run that was never claimed).
   def fenced_update!(**attributes)
     attributes[:updated_at] = Time.current
-    written = self.class.unscoped.where(id: id, status: ACTIVE_STATUSES, claim_token: claim_token).update_all(attributes)
+    written = self.class.unscoped.where(id: id, organization_id: organization_id, status: ACTIVE_STATUSES, claim_token: claim_token)
+      .update_all(attributes)
     raise Fenced, "Bulk run #{id} is no longer running under this claim" unless written == 1
 
     attributes.each { |name, value| self[name] = value }

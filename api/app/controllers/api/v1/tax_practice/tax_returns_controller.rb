@@ -101,7 +101,13 @@ module Api
             TaxReturnBulkUpdateJob.perform_later(tax_organization.id, run.id)
           rescue StandardError => error
             Rails.error.report(error, handled: true, severity: :error, context: { event: "tax_return_bulk_enqueue_failed" })
-            run.finish!([], status: "failed", error_code: "enqueue_failed")
+            begin
+              run.finish!([], status: "failed", error_code: "enqueue_failed")
+            rescue TaxReturnBulkRun::Fenced
+              # A worker took the run after all (the enqueue failed late):
+              # it's running, so answer with it as queued work, not an error.
+              return render json: { run: run.reload.payload }, status: :accepted
+            end
             return render json: { run: run.payload }
           end
           render json: { run: run.payload }, status: :accepted

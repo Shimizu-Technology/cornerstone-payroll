@@ -601,16 +601,21 @@ export function TaxReturns(): ReactElement {
       // The page and its counts come from the server: reload them so a moved
       // return lands where the filters and sorting now put it.
       if (moved) {
-        // It may now sit outside the list's filters: don't keep it selected unseen.
-        setSelectedIds((current) => {
-          if (!current.has(item.id)) return current;
-          const next = new Set(current);
-          next.delete(item.id);
-          return next;
-        });
+        deselect(item.id);
         setAttempt((current) => current + 1);
       }
     }
+  }
+
+  // A row edited inline may fall outside the list's filters once the page
+  // reloads: don't keep it selected unseen.
+  function deselect(id: number): void {
+    setSelectedIds((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
   }
 
   async function handleInlinePreparerChange(item: TaxReturnSummary, nextValue: string): Promise<void> {
@@ -629,6 +634,7 @@ export function TaxReturns(): ReactElement {
           items: current.items.map((row) => (row.id === item.id ? { ...row, assigned_to: saved.assigned_to } : row)),
         };
       });
+      deselect(item.id);
       setAttempt((current) => current + 1);
       setInlineNotice(saved.assigned_to?.name
         ? `${item.client_display_name ?? 'Return'} assigned to ${saved.assigned_to.name}.`
