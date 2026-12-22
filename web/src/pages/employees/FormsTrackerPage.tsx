@@ -30,7 +30,7 @@ import {
   type FormsTrackerRow,
 } from '@/services/onboarding-forms-api';
 import { SendFormsDialog } from './SendFormsDialog';
-import { w4RouteLabel } from './w4-route';
+import { w4RouteLabel, w4RouteSentence } from './w4-route';
 import { W9BulkReviewDialog } from './W9BulkReviewDialog';
 
 // The forms tracker (onboarding spec v6 §3, §4). Staff and client managers
@@ -681,9 +681,9 @@ function SendOneDialog({ row, api, onClose, onDone }: {
           <DialogTitle>Send W-4 invite to {row.name}?</DialogTitle>
           <DialogDescription>
             It goes to the email on file, {row.masked_email}.{' '}
-            {row.w4_route === 'app'
-              ? 'It opens their W-4 in the employee app.'
-              : 'It is a one-time link to their W-4. They confirm a code sent to that email and sign, no login needed.'}
+            {row.w4_route === 'link'
+              ? 'It is a one-time link to their W-4. They confirm a code sent to that email and sign, no login needed.'
+              : row.w4_route === 'app' ? 'It opens their W-4 in the employee app.' : 'It asks them to complete their W-4.'}
             {row.open_request_on ? ' Their earlier link stops working.' : ''}
           </DialogDescription>
         </DialogHeader>
@@ -770,7 +770,7 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
     return () => { current = false; };
   }, [api, ids]);
 
-  const allLinks = Boolean(preview && preview.recipients.every((row) => row.route !== 'app'));
+  const routeSentence = preview ? w4RouteSentence(preview.recipients.map((row) => row.route)) : null;
 
   async function send() {
     if (!preview) return;
@@ -799,9 +799,7 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
           <DialogTitle>Review W-4 invites</DialogTitle>
           <DialogDescription>
             Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4.
-            {preview && (allLinks
-              ? ' Each is a one-time link. The worker confirms a code sent to that email and signs, no login needed.'
-              : ' The list shows who gets an emailed link and who signs in the employee app.')}
+            {routeSentence ? ` ${routeSentence}` : ''}
             {' '}You'll confirm it's you before they go out.
           </DialogDescription>
         </DialogHeader>
@@ -816,7 +814,7 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
                     <li key={row.employee_id} className="flex flex-wrap justify-between gap-2 py-1.5">
                       <span className="font-medium">{row.name}</span>
                       <span className="text-neutral-600">
-                        {row.masked_email} · {WORDING[row.wording ?? 'optional_update']} · {w4RouteLabel(row.route)}
+                        {row.masked_email} · {WORDING[row.wording ?? 'optional_update']}{w4RouteLabel(row.route) ? ` · ${w4RouteLabel(row.route)}` : ''}
                       </span>
                     </li>
                   ))}

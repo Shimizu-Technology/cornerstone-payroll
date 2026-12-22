@@ -173,3 +173,72 @@ describe('FormsTrackerPage sending W-4s and W-9s together', () => {
     expect(within(dialog).getByRole('button', { name: 'Close' })).toBeTruthy();
   }, 15_000);
 });
+
+describe('FormsTrackerPage W-4 routes and paused sends', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.preview.mockResolvedValue({ data: w4Preview });
+    api.previewW9.mockResolvedValue({ data: w9Preview });
+  });
+  afterEach(cleanup);
+
+  it('says why sending is paused while a batch runs', async () => {
+    api.get.mockResolvedValue({ data: tracker({ batch: {
+      id: 21, form_kind: 'w4', status: 'running', started_at: '2026-12-23T00:00:00Z', finished_at: null, started_by: 'Morgan Synthetic',
+      counts: { selected: 2, excluded: 0, sent: 1, queued: 1, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_failed: 0 },
+      excluded: [], results: [],
+    } }) });
+    renderPage();
+    expect(await screen.findByText('You can send more once these invites finish.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Review and send W-4 invites' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each([
+    ['link', 'It is a one-time link to their W-4. They confirm a code sent to that email and sign, no login needed.'],
+    ['app', 'It opens their W-4 in the employee app.'],
+    [undefined, 'It asks them to complete their W-4.'],
+  ] as const)('the single-send dialog describes a %s route', async (route, sentence) => {
+    const user = userEvent.setup();
+    api.get.mockResolvedValue({ data: tracker({ rows: [row({ w4_route: route })] }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    await user.click(screen.getByRole('button', { name: 'Send W-4 invite' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(new RegExp(sentence.replace(/[.]/g, '\\.')))).toBeTruthy();
+    if (route !== 'link') expect(within(dialog).queryByText(/one-time link/)).toBeNull();
+  });
+
+  async function openW4Review() {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    await user.click(screen.getByRole('button', { name: 'Review and send W-4 invites' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText(/Will be sent/);
+    return dialog;
+  }
+
+  it('the W-4 review labels each route and says the list is mixed', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    const dialog = await openW4Review();
+    expect(within(dialog).getByText(/The list shows who gets an emailed link and who signs in the employee app\./)).toBeTruthy();
+    expect(within(dialog).getByText('a••••@example.test · Please complete · Emailed link')).toBeTruthy();
+    expect(within(dialog).getByText('j••••@example.test · Please complete · Employee app')).toBeTruthy();
+  });
+
+  it('the W-4 review says when every invite goes to the app', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    api.preview.mockResolvedValue({ data: { ...w4Preview, recipients: w4Preview.recipients.map((r) => ({ ...r, route: 'app' })) } });
+    const dialog = await openW4Review();
+    expect(within(dialog).getByText(/Each gets an invite to sign in the employee app\./)).toBeTruthy();
+    expect(within(dialog).queryByText(/Emailed link|one-time link/)).toBeNull();
+  });
+
+  it('the W-4 review makes no route claim when the server did not say', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    api.preview.mockResolvedValue({ data: { ...w4Preview, recipients: w4Preview.recipients.map((r) => ({ ...r, route: undefined })) } });
+    const dialog = await openW4Review();
+    expect(within(dialog).getByText('a••••@example.test · Please complete')).toBeTruthy();
+    expect(within(dialog).queryByText(/Emailed link|Employee app|one-time link|employee app/)).toBeNull();
+  });
+});

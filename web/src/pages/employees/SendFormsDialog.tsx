@@ -15,7 +15,7 @@ import {
   type StartFormsBatchBody,
   onboardingFormsApi,
 } from '@/services/onboarding-forms-api';
-import { w4RouteLabel } from './w4-route';
+import { w4RouteLabel, w4RouteSentence } from './w4-route';
 
 // Review and send W-4s and W-9s together from the forms tracker. Employees get
 // a W-4 invite and contractors a W-9 link, each at the email on file. A company
@@ -26,6 +26,24 @@ type Phase = 'review' | 'w4' | 'waiting' | 'w9' | 'done';
 const WAIT_POLL_MS = 2_000;
 // Past this, the W-4s are still going out and the W-9s are left for the sender to start.
 const WAIT_LIMIT_MS = 5 * 60_000;
+// A failed status check is retried this many times before the dialog stops waiting.
+const POLL_RETRIES = 3;
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+/** The W-4 batch's outcome for the final message: what went out and, by name, who didn't get an invite. */
+function w4Outcome(batch: FormsBatch): string | null {
+  const { sent = 0, failed = 0, skipped = 0 } = batch.counts ?? {};
+  if (failed + skipped === 0) return null;
+  const missed = (batch.results ?? []).filter((row) => row.status === 'failed' || row.status === 'skipped');
+  const names = missed.slice(0, 5).map((row) => `${row.name} (${row.status === 'failed' ? 'failed' : 'skipped'})`);
+  const more = missed.length > names.length ? `, and ${missed.length - names.length} more` : '';
+  const who = names.length > 0 ? `${names.join(', ')}${more}` : plural(failed + skipped, 'invite');
+  return `${plural(sent, 'W-4 invite')} went out. Not sent: ${who}.`;
+}
+
+/** Why waiting on the W-4 batch stopped: it ended (finished or cancelled), took too long, or couldn't be checked. */
+type Waited = { batch: FormsBatch } | { timedOut: true } | { pollError: string } | { closed: true };
 
 export function SendFormsDialog({ w4Ids, w9Ids, api, companyId, audience, formYear, onClose, onFinished, pollMs = WAIT_POLL_MS }: {
   w4Ids: number[]; w9Ids: number[]; api: ReturnType<typeof onboardingFormsApi>; companyId: number; audience: FormsAudience;
@@ -41,6 +59,9 @@ export function SendFormsDialog({ w4Ids, w9Ids, api, companyId, audience, formYe
   const w4Key = useRef(newRequestKey());
   const w9Key = useRef(newRequestKey());
   const mounted = useRef(true);
+  // Set before the first await, so a second click can't start a second send.
+  const inFlight = useRef(false);
+  const [w9Reload, setW9Reload] = useState(0);
   const sendWithStepUp = useOptionalStepUpRequest(
     (token: string, body: StartFormsBatchBody) => sendStartFormsBatch(token, companyId, audience, body),
     { notifyMfaRequired: false },
@@ -59,30 +80,58 @@ export function SendFormsDialog({ w4Ids, w9Ids, api, companyId, audience, formYe
     return () => { current = false; mounted.current = false; };
   }, [api, snapshot]);
 
+  // After a W-9 start is refused because the list changed or the review expired: a fresh list needs a fresh check.
+  useEffect(() => {
+    if (w9Reload === 0) return undefined;
+    let current = true;
+    api.previewW9(snapshot.w9).then(({ data }) => {
+      if (!current) return;
+      setConfirmed(false);
+      setW9Preview(data);
+    }, (caught: unknown) => {
+      if (current) setError(caught instanceof Error ? caught.message : 'Could not prepare the review.');
+    });
+    return () => { current = false; };
+  }, [api, snapshot, w9Reload]);
+
   const w4Count = w4Preview?.recipients.length ?? 0;
   const w9Count = w9Preview?.recipients.length ?? 0;
   const total = w4Count + w9Count;
   const busy = phase === 'w4' || phase === 'waiting' || phase === 'w9';
   const ready = Boolean(w4Preview && w9Preview);
-  const canSend = ready && total > 0 && (w9Count === 0 || confirmed) && phase === 'review';
-  const linkCount = w4Preview?.recipients.filter((row) => row.route !== 'app').length ?? 0;
+  // Each kind has its own daily limit. Refuse before anything is sent rather than let the second half fail.
+  const overLimit = [
+    w4Preview && w4Count > w4Preview.daily_remaining
+      ? `Only ${plural(w4Preview.daily_remaining, 'more W-4 invite')} can go out today, and this review has ${w4Count}.` : null,
+    w9Preview && w9Count > w9Preview.daily_remaining
+      ? `Only ${plural(w9Preview.daily_remaining, 'more W-9 invite')} can go out today, and this review has ${w9Count}.` : null,
+  ].filter((line): line is string => Boolean(line));
+  const canSend = ready && total > 0 && (w9Count === 0 || confirmed) && phase === 'review' && overLimit.length === 0;
+  const routeSentence = w4Preview ? w4RouteSentence(w4Preview.recipients.map((row) => row.route)) : null;
 
-  async function start(body: StartFormsBatchBody): Promise<{ batch?: FormsBatch; error?: string }> {
+  async function start(body: StartFormsBatchBody): Promise<{ batch?: FormsBatch; error?: string; status?: number }> {
     const response = await sendWithStepUp(body);
     const payload: unknown = await response.json().catch(() => null);
-    if (!response.ok) return { error: stepUpErrorMessage(payload, 'Could not start the invites.') };
+    if (!response.ok) return { error: stepUpErrorMessage(payload, 'Could not start the invites.'), status: response.status };
     return { batch: (payload as { data?: FormsBatch } | null)?.data };
   }
 
-  async function waitForBatch(batchId: number): Promise<boolean> {
+  async function waitForBatch(batchId: number): Promise<Waited> {
     const until = Date.now() + WAIT_LIMIT_MS;
+    let failures = 0;
     while (Date.now() < until) {
       await new Promise((resolve) => { setTimeout(resolve, pollMs); });
-      if (!mounted.current) return false;
-      const { data } = await api.batch(batchId);
-      if (data.status !== 'running') return true;
+      if (!mounted.current) return { closed: true };
+      try {
+        const { data } = await api.batch(batchId);
+        failures = 0;
+        if (data.status !== 'running') return { batch: data };
+      } catch (caught) {
+        failures += 1;
+        if (failures > POLL_RETRIES) return { pollError: caughtMessage(caught, 'Could not check on the W-4 invites.') };
+      }
     }
-    return false;
+    return { timedOut: true };
   }
 
   function caughtMessage(caught: unknown, fallback: string): string {
@@ -91,9 +140,14 @@ export function SendFormsDialog({ w4Ids, w9Ids, api, companyId, audience, formYe
   }
 
   async function send() {
-    if (!w4Preview || !w9Preview || !canSend) return;
+    if (!w4Preview || !w9Preview || !canSend || inFlight.current) return;
+    inFlight.current = true;
     setError(null);
-    let w4Sent = false;
+    let w4Started = false;
+    // Who the finished W-4 batch didn't reach, by name. The W-9 batch replaces its card on the tracker, so the
+    // final message has to carry it.
+    let w4Problems: string | null = null;
+    const w4Said = () => w4Problems ?? 'The W-4 invites went out.';
     try {
       if (w4Count > 0) {
         setPhase('w4');
@@ -103,16 +157,28 @@ export function SendFormsDialog({ w4Ids, w9Ids, api, companyId, audience, formYe
           setPhase('review');
           return;
         }
-        w4Sent = true;
+        w4Started = true;
         if (w9Count > 0) {
           setPhase('waiting');
-          const finished = await waitForBatch(result.batch.id);
-          if (!mounted.current) return;
-          if (!finished) {
-            onFinished({ tone: 'warning', text: `Sending ${w4Count} W-4 ${w4Count === 1 ? 'invite' : 'invites'}. `
+          const waited = await waitForBatch(result.batch.id);
+          if (!mounted.current || 'closed' in waited) return;
+          if ('timedOut' in waited) {
+            onFinished({ tone: 'warning', text: `Sending ${plural(w4Count, 'W-4 invite')}. `
               + 'They are taking a while, so the W-9 invites have not started. Send the W-9s once the W-4s finish.' });
             return;
           }
+          if ('pollError' in waited) {
+            setError(`The W-4 invites were started and may still be going out, but checking on them failed: ${waited.pollError} `
+              + 'The W-9 invites did not start. Close this, check the tracker, then send the W-9s.');
+            setPhase('done');
+            return;
+          }
+          if (waited.batch.status === 'cancelled') {
+            onFinished({ tone: 'warning', text: `The W-4 invites were cancelled after ${plural(waited.batch.counts?.sent ?? 0, 'W-4 invite')} went out, `
+              + 'so the W-9 invites did not start. Send the W-9s when you are ready.' });
+            return;
+          }
+          w4Problems = w4Outcome(waited.batch);
         }
       }
       if (w9Count > 0) {
@@ -125,24 +191,35 @@ export function SendFormsDialog({ w4Ids, w9Ids, api, companyId, audience, formYe
           confirmation_key: w9Preview.confirmation_key,
         });
         if (result.error) {
-          setError(w4Sent
-            ? `The W-4 invites went out. The W-9 invites did not start: ${result.error} Close this and send the W-9s again.`
-            : `${result.error} Nothing was sent.`);
-          setPhase(w4Sent ? 'done' : 'review');
+          if (w4Started) {
+            setError(`${w4Said()} The W-9 invites did not start: ${result.error} Close this and send the W-9s again.`);
+            setPhase('done');
+          } else {
+            setError(`${result.error} Nothing was sent.`);
+            setPhase('review');
+            // The list changed or the review expired: check the new list and its addresses again.
+            if (result.status === 422) { setConfirmed(false); setW9Preview(null); setW9Reload((value) => value + 1); }
+          }
           return;
         }
       }
+      if (w4Problems) {
+        onFinished({ tone: 'warning', text: `Sending ${plural(w9Count, 'W-9 invite')}. ${w4Problems} This page updates as they go out.` });
+        return;
+      }
       const parts = [
-        w4Count > 0 ? `${w4Count} W-4 ${w4Count === 1 ? 'invite' : 'invites'}` : null,
-        w9Count > 0 ? `${w9Count} W-9 ${w9Count === 1 ? 'invite' : 'invites'}` : null,
+        w4Count > 0 ? plural(w4Count, 'W-4 invite') : null,
+        w9Count > 0 ? plural(w9Count, 'W-9 invite') : null,
       ].filter(Boolean);
       onFinished({ tone: 'success', text: `Sending ${parts.join(' and ')}. This page updates as they go out.` });
     } catch (caught) {
       if (!mounted.current) return;
-      setError(w4Sent
-        ? `The W-4 invites went out. The W-9 invites did not start: ${caughtMessage(caught, 'Something went wrong.')} Close this and send the W-9s again.`
+      setError(w4Started
+        ? `${w4Said()} The W-9 invites did not start: ${caughtMessage(caught, 'Something went wrong.')} Close this and send the W-9s again.`
         : `${caughtMessage(caught, 'Could not start the invites.')} Nothing was sent.`);
-      setPhase(w4Sent ? 'done' : 'review');
+      setPhase(w4Started ? 'done' : 'review');
+    } finally {
+      inFlight.current = false;
     }
   }
 
@@ -165,15 +242,15 @@ export function SendFormsDialog({ w4Ids, w9Ids, api, companyId, audience, formYe
           <div className="space-y-5 text-sm">
             <section className="space-y-1">
               <h3 className="font-semibold text-neutral-900">W-4 for employees ({w4Count})</h3>
-              {w4Count > 0 && linkCount === w4Count && (
-                <p className="text-neutral-600">Each gets an emailed link. They confirm a code sent to that email and sign, no login needed.</p>
-              )}
+              {routeSentence && <p className="text-neutral-600">{routeSentence}</p>}
               {w4Count === 0 ? <p className="text-neutral-600">No employee in this selection can get a W-4 invite now.</p> : (
                 <ul className="divide-y divide-neutral-100" aria-label="W-4 invite recipients">
                   {w4Preview.recipients.map((row) => (
                     <li key={row.employee_id} className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 py-1.5">
                       <span className="min-w-0 break-words font-medium">{row.name}</span>
-                      <span className="min-w-0 break-all text-neutral-600">{row.masked_email} · {w4RouteLabel(row.route)}</span>
+                      <span className="min-w-0 break-all text-neutral-600">
+                        {row.masked_email}{w4RouteLabel(row.route) ? ` · ${w4RouteLabel(row.route)}` : ''}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -221,6 +298,14 @@ export function SendFormsDialog({ w4Ids, w9Ids, api, companyId, audience, formYe
             <p className="text-neutral-600">
               The W-4s go out first, then the W-9s. Approving the forms that come back stays with Cornerstone staff.
             </p>
+            {total > 0 && <p className="text-neutral-600" data-testid="daily-remaining">
+              Left to send today: {w4Count > 0 ? plural(w4Preview.daily_remaining, 'W-4 invite') : null}
+              {w4Count > 0 && w9Count > 0 ? ' and ' : null}
+              {w9Count > 0 ? plural(w9Preview.daily_remaining, 'W-9 invite') : null}.
+            </p>}
+            {overLimit.length > 0 && (
+              <Alert tone="warning">{overLimit.join(' ')} To send, close this and take some people out of the selection. The rest can go tomorrow.</Alert>
+            )}
           </div>
         )}
         {progress && <p className="text-sm font-medium text-neutral-800" role="status">{progress}</p>}

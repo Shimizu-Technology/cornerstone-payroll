@@ -314,4 +314,46 @@ describe('PublicW9SignPage', () => {
     expect(await screen.findByText(/Step 2: Address & Part I Taxpayer Identification Number/i)).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('Enter a valid Social Security Number');
   });
+
+  async function reachCertification(user: User) {
+    renderPage();
+    await verifyEmail(user);
+    await screen.findByText(/Step 1: Name & Federal Tax Classification/i);
+    await user.click(screen.getByRole('button', { name: /Continue to Address & TIN/i }));
+    await screen.findByLabelText('TIN type');
+    await user.selectOptions(screen.getByLabelText('TIN type'), 'applied_for');
+    await fillAddress(user);
+    await user.click(screen.getByRole('button', { name: /Continue to Part II Certification/i }));
+    await user.click(screen.getByLabelText(/Yes — I am a U.S. citizen/i));
+    await user.click(screen.getByRole('button', { name: /Review & Sign Form W-9/i }));
+  }
+
+  it('takes the signer back to Step 1 for a name or classification the preview refused', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW9Api.preview).mockRejectedValue(new ApiError(
+      'Enter the name shown on your income tax return.', 422, undefined,
+      { error: 'Enter the name shown on your income tax return.', details: { line1_name: ['Enter the name shown on your income tax return.'] } },
+    ));
+    await reachCertification(user);
+
+    expect(await screen.findByText(/Step 1: Name & Federal Tax Classification/i)).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Enter the name shown on your income tax return');
+  });
+
+  it.each([
+    ['an expired session (401)', 401],
+    ['a link that is gone (404)', 404],
+  ])('stays on the certification step for %s, even with field details', async (_label, status) => {
+    const user = userEvent.setup();
+    vi.mocked(publicW9Api.preview).mockRejectedValue(new ApiError(
+      'This link cannot be used.', status, undefined,
+      { error: 'This link cannot be used.', details: { line1_name: ['ignored'], tin: ['ignored'] } },
+    ));
+    await reachCertification(user);
+
+    // The error is shown, and the signer is not sent back to a form step.
+    expect((await screen.findAllByText(/This link cannot be used|verification expired|verify your email again/i)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Step 1: Name & Federal Tax Classification/i)).toBeNull();
+    expect(screen.queryByText(/Step 2: Address & Part I Taxpayer Identification Number/i)).toBeNull();
+  });
 });
