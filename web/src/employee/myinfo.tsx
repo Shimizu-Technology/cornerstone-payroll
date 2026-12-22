@@ -857,7 +857,8 @@ export function MyInfoTab(): ReactElement {
           </Card>
         )}
         {state.info.features.deliveryConsent && (
-          <DeliveryConsentSection kinds={['pay_statements', 'w2gu']} />
+          // A 1099 contractor gets no W-2GU, so only pay stubs can go paperless.
+          <DeliveryConsentSection kinds={state.info.workerType === '1099' ? ['pay_statements'] : ['pay_statements', 'w2gu']} />
         )}
       </div>
       <AccountCard />

@@ -95,8 +95,33 @@ function TaxFormsList(): ReactElement {
   return <>{forms.map((form) => <W2Card key={form.id} form={form} />)}</>;
 }
 
+/**
+ * A 1099 contractor gets no W-2GU and has no W-4. Their 1099-NEC isn't
+ * delivered in the app yet (a follow-up), so this says where it will be.
+ */
+function ContractorTaxForms(): ReactElement {
+  return (
+    <Card title="1099-NEC">
+      <div className="space-y-4" data-testid="contractor-tax-forms">
+        <Placeholder icon={FileText} title="Your 1099-NEC will appear here after it's issued">
+          <p>It shows what you were paid as a contractor for the year. No taxes are withheld from contractor payments.</p>
+        </Placeholder>
+      </div>
+    </Card>
+  );
+}
+
 export function TaxesTab(): ReactElement {
   const { state } = useReadySession();
+  if (state.info.workerType === '1099') {
+    return (
+      <Page title="Tax forms">
+        <div className="emp-cards-grid">
+          <ContractorTaxForms />
+        </div>
+      </Page>
+    );
+  }
   return (
     <Page title="Tax forms">
       <div className="emp-cards-grid">

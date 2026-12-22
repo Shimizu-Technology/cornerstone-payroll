@@ -30,8 +30,8 @@ module EmployeeEmails
 
     # action: { label:, url: } draws the button. lead: an HTML-only sentence
     # just above it. text_line: the plain-text line, "<label>: <url>" if unset.
-    # header_subtitle: the small line under the employer's name, for mail to
-    # someone with no employee app account (a contractor's W-9 mail).
+    # header_subtitle: the small line under the employer's name, for mail that
+    # isn't about the employee app (a contractor's W-9 mail says "Form W-9").
     def initialize(brand:, subject:, heading:, paragraphs:, action: nil, note: nil, closing: [], preheader: nil, ignorable: false, footer_lines: nil,
       header_subtitle: nil)
       @brand = brand

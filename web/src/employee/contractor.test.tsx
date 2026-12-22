@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+// A 1099 contractor in the employee app (Leon, Dec 22 2026): set up like an
+// employee, but the app says they're a contractor, that nothing is withheld,
+// and that their 1099-NEC (not a W-2GU) will come later. Fictional people only.
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '');
+});
+
+import EmployeeApp from '../EmployeeApp';
+
+const STATEMENT = {
+  id: 701,
+  pay_period: { start_date: '2026-11-01', end_date: '2026-11-14', pay_date: '2026-11-20', run_purpose: 'regular' },
+  check_date: '2026-11-20',
+  gross_pay: '500.00',
+  net_pay: '500.00',
+  total_hours: null,
+  payment: { method: 'direct_deposit', status: 'issued', issued_on: '2026-11-20', check_number_last4: null },
+  pdf_available: true,
+  corrected: false,
+};
+
+// What PayStubGenerator gives a contractor: a Contract Fee line and no tax rows.
+const DETAIL = {
+  ...STATEMENT,
+  earnings: [{ label: 'Contract Fee', hours: null, rate: '500.00', amount: '500.00', ytd: '6000.00', kind: 'regular' }],
+  taxes: [],
+  deductions: [],
+  other_pay: [],
+  ytd: { gross: '6000.00', net: '6000.00' },
+  note: null,
+  earlier_versions: [],
+};
+
+function routes(workerType: 'w2' | '1099', overrides: Record<string, () => Response> = {}): ReturnType<typeof vi.fn<typeof fetch>> {
+  const table: Record<string, () => Response> = {
+    '/employee/links': () => Response.json({ links: [{ id: 42, company_name: 'Harbor Finch Kitchen', status: 'active' }] }),
+    '/employee/context': () => Response.json({
+      first_name: 'Casey', status: 'active', worker_type: workerType, w2_delivery: 'mailed',
+      features: { stubs: true, tax_forms: true, profile_requests: false, delivery_consent: true },
+    }),
+    '/employee/statements': () => Response.json({ statements: [STATEMENT], years: [2026], next_page: null }),
+    '/employee/statements/701': () => Response.json(DETAIL),
+    '/employee/tax_forms': () => Response.json({ tax_forms: [] }),
+    '/employee/delivery_consents': () => Response.json({ items: [] }),
+    '/employee/job': () => Response.json({
+      job: { employer_name: 'Harbor Finch Kitchen', role: 'Graphic design', department: null, worker_type: workerType,
+        pay_frequency: 'biweekly', start_date: '2026-01-05', payment_method: 'direct_deposit', pay: null },
+    }),
+    ...overrides,
+  };
+  return vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+    const handler = table[path];
+    return handler ? handler() : new Response(null, { status: 404 });
+  });
+}
+
+function calledPaths(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): string[] {
+  return fetchMock.mock.calls.map(([input]) => new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, ''));
+}
+
+beforeEach(() => {
+  sessionStorage.setItem('employee-dev-preview-signed-in', 'true');
+});
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
+
+describe('a contractor in the employee app', () => {
+  it('says on Home that they are a contractor and that no taxes are withheld', async () => {
+    window.history.pushState({}, '', '/');
+    vi.stubGlobal('fetch', routes('1099'));
+    render(<EmployeeApp />);
+    expect(await screen.findByText('Graphic design · Contractor (1099)')).toBeTruthy();
+    const latest = await screen.findByRole('region', { name: 'Latest pay' });
+    expect(await within(latest).findByText('No taxes are withheld from contractor payments.')).toBeTruthy();
+    expect(await screen.findByText('Total pay')).toBeTruthy();
+    expect(screen.queryByText(/Pay before taxes/)).toBeNull();
+  });
+
+  it('shows a pay stub with the contract fee, no tax table and the no-tax note', async () => {
+    window.history.pushState({}, '', '/pay/701');
+    vi.stubGlobal('fetch', routes('1099'));
+    render(<EmployeeApp />);
+    const stub = await screen.findByRole('article');
+    expect(await within(stub).findByText('Contract Fee')).toBeTruthy();
+    expect(within(stub).getByText('No taxes are withheld from contractor payments.')).toBeTruthy();
+    // The earnings table and This year so far both say Total pay.
+    expect(within(stub).getAllByText('Total pay')).toHaveLength(2);
+    expect(within(stub).queryByText('Taxes')).toBeNull();
+    expect(within(stub).queryByText(/Pay before taxes/)).toBeNull();
+  });
+
+  it('shows where the 1099-NEC will be in Tax forms, with no W-2GU, W-4 or W-2GU paperless choice', async () => {
+    window.history.pushState({}, '', '/taxes');
+    const fetchMock = routes('1099');
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
+    expect(screen.getByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
+    expect(screen.queryByText(/W-2GU/)).toBeNull();
+    expect(screen.queryByText(/W-4/)).toBeNull();
+    // Nothing asks for W-2GU copies a contractor never gets.
+    expect(calledPaths(fetchMock)).not.toContain('/employee/tax_forms');
+  });
+
+  it('keeps the W-2 wording for an employee', async () => {
+    window.history.pushState({}, '', '/pay/701');
+    vi.stubGlobal('fetch', routes('w2', {
+      '/employee/statements/701': () => Response.json({ ...DETAIL, earnings: [{ label: 'Regular', hours: '40.00', rate: '12.50', amount: '500.00', ytd: '6000.00', kind: 'regular' }] }),
+    }));
+    render(<EmployeeApp />);
+    const stub = await screen.findByRole('article');
+    expect(await within(stub).findByText('Regular')).toBeTruthy();
+    expect(within(stub).queryByText('No taxes are withheld from contractor payments.')).toBeNull();
+    expect(within(stub).getAllByText(/Pay before taxes/).length).toBeGreaterThan(0);
+  });
+});

@@ -130,32 +130,6 @@ describe('KioskPinHelpPanel', () => {
     expect(document.querySelector('[data-feedback-portal]')?.textContent).not.toContain('has a new PIN');
   });
 
-  it('offers a contractor no "Let them set it in the app" choice and starts on a typed PIN, like their Time clock card', async () => {
-    const api = fakeApi(help({
-      identification_mode: 'pin_only',
-      workers: [
-        { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: '2026-12-07T23:15:00Z', contractor: true },
-        { employee_id: '5', full_name: 'Ana Cruz', worker_code: '1101', locked_until: null, contractor: false },
-      ],
-    }));
-    render(<FeedbackProvider><KioskPinHelpPanel helpApi={api} audience="staff" /></FeedbackProvider>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' }));
-    let dialog = within(screen.getByRole('dialog'));
-    expect(dialog.queryByRole('radio', { name: 'Let them set it in the app' })).toBeNull();
-    expect((dialog.getByRole('radio', { name: "I'll type one" }) as HTMLInputElement).checked).toBe(true);
-    expect(dialog.getByRole('radio', { name: 'Generate one' })).toBeTruthy();
-    expect(dialog.getAllByRole('radio')).toHaveLength(2);
-    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-
-    // An employee keeps all three choices, with Generate one as before.
-    fireEvent.click(screen.getByRole('button', { name: 'Give Ana Cruz a new PIN' }));
-    dialog = within(screen.getByRole('dialog'));
-    expect(dialog.getByRole('radio', { name: 'Let them set it in the app' })).toBeTruthy();
-    expect((dialog.getByRole('radio', { name: 'Generate one' }) as HTMLInputElement).checked).toBe(true);
-    expect(dialog.getAllByRole('radio')).toHaveLength(3);
-  });
-
   it('keeps the one-time PIN open on Escape and backdrop click until Done', async () => {
     const api = fakeApi(help());
     vi.mocked(api.reset).mockResolvedValue({

@@ -184,8 +184,7 @@ export function ClientEmployeeOverview() {
                 }
               }}
             />
-            {/* 1099 contractors have no employee app account. */}
-            {employee.employment_type !== 'contractor' && <EmployeeAppPanel
+            <EmployeeAppPanel
               key={`${companyId}:${employeeId}:${appPanelVersion}`}
               companyId={companyId}
               companyName={activeCompany?.name || ""}
@@ -193,7 +192,7 @@ export function ClientEmployeeOverview() {
               audience="client"
               canEditContact={canEditContact}
               onEditContact={() => setContactEditRequest((request) => request + 1)}
-            />}
+            />
             {timeClockApi && (
               <EmployeeTimeClockCard
                 key={`time-clock:${companyId}:${employeeId}`}

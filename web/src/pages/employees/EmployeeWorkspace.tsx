@@ -422,8 +422,7 @@ export function EmployeeWorkspace(): ReactElement {
                 if (savedFields.length > 0) void refreshIntakeReadiness(updated.id);
               }}
             />
-            {/* 1099 contractors have no employee app account. */}
-            {employee.employment_type !== 'contractor' && <EmployeeAppPanel
+            <EmployeeAppPanel
               key={`${companyId}:${employee.id}:${appPanelVersion}`}
               companyId={companyId}
               companyName={activeCompany?.name || ""}
@@ -431,7 +430,7 @@ export function EmployeeWorkspace(): ReactElement {
               audience="admin"
               canEditContact={!readOnly}
               onEditContact={() => setContactEditRequest((request) => request + 1)}
-            />}
+            />
             <EmployeeTimeClockCard employee={employee} enabled={canManageTimekeeping} canEdit={!readOnly && canManageTimekeeping} />
             {employee.company_id === companyId && employee.id === employeeId && (
               <EmployeeFinalPayRehearsalPanel key={`final-pay:${companyId}:${employee.id}`} employee={employee} companyId={companyId} />

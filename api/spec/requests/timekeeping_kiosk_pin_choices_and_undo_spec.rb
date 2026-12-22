@@ -165,9 +165,8 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
   end
 
   describe "Admin 3-way PIN assignment (generate, custom, worker_self_set)" do
-    it "refuses worker_self_set for a 1099 contractor, even one with an active app account, and keeps their PIN" do
+    it "lets a 1099 contractor with the employee app set their own PIN, like an employee" do
       device_token = pair_device!
-      # employee_a's active account link would otherwise allow a self-set PIN.
       TenantScope.with_company(company.id) do
         employee_a.update_columns(employment_type: "contractor", contractor_type: "individual", contractor_pay_type: "flat_fee")
       end
@@ -175,22 +174,14 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
         params: { mode: "worker_self_set" }.to_json,
         headers: admin_headers
-      expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body).to eq("code" => "contractor_self_set_unavailable",
-        "error" => "Contractors don't get the employee app, so they can't set their own PIN. Generate or type a PIN instead.")
-      expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.where(employee_id: employee_a.id).exists? }).to be(false)
-
-      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
-        params: { mode: "custom", pin: "582910" }.to_json,
-        headers: admin_headers
       expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("credential")).to include("pin_self_set_pending" => true)
 
-      post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_a.id}/reset",
-        params: { mode: "worker_self_set" }.to_json,
-        headers: admin_headers
-      expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body.fetch("code")).to eq("contractor_self_set_unavailable")
-      expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_a.id).pin_self_set_pending? }).to be(false)
+      get "/api/v1/employee/kiosk_pin", headers: worker_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("kiosk_pin")).to include("pin_self_set_pending" => true, "can_change" => true)
+      patch "/api/v1/employee/kiosk_pin", params: { pin: "582910", pin_confirmation: "582910" }.to_json, headers: worker_headers
+      expect(response).to have_http_status(:ok), response.body
       expect(start_session!(device_token, "582910").dig("worker", "status")).to eq("clocked_out")
     end
 

@@ -555,8 +555,6 @@ module Timekeeping
         full_name: credential.employee.full_name,
         worker_code: credential.worker_code,
         pin_self_set_pending: credential.pin_self_set_pending?,
-        # Contractors get no employee app, so the reset choices leave out a self-set PIN.
-        contractor: credential.employee.contractor?,
         locked_until: help_locked_until(credential, lockout)&.iso8601
       }
     end

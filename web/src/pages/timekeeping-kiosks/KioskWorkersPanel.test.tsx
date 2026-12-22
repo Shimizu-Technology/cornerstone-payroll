@@ -56,28 +56,6 @@ describe('KioskWorkersPanel linked roster', () => {
     expect(card.getByLabelText('Worker code')).toBeTruthy();
   });
 
-  it('offers a contractor no "Let them set it in the app" choice and starts on a typed PIN, like their Time clock card', () => {
-    renderPanel(workspace([
-      worker('21', 'Ana Cruz', null, { employment_type: 'hourly', employee_app_status: 'active' }),
-      worker('23', 'Cai Reyes', null, { employment_type: 'contractor', employee_app_status: 'active' }),
-    ]));
-    fireEvent.click(within(screen.getByTestId('worker-row-23')).getByRole('button', { name: 'Assign PIN' }));
-    let dialog = within(screen.getByRole('dialog'));
-    expect(dialog.queryByLabelText('Let them set it in the app')).toBeNull();
-    expect((dialog.getByLabelText("I'll type one") as HTMLInputElement).checked).toBe(true);
-    expect(dialog.getByLabelText('Generate one')).toBeTruthy();
-    expect(dialog.getAllByRole('radio')).toHaveLength(2);
-    expect(dialog.getByRole('button', { name: 'Save PIN' })).toBeTruthy();
-    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
-
-    // An employee keeps all three choices, with Generate one as before.
-    fireEvent.click(within(screen.getByTestId('worker-row-21')).getByRole('button', { name: 'Assign PIN' }));
-    dialog = within(screen.getByRole('dialog'));
-    expect(dialog.getByLabelText('Let them set it in the app')).toBeTruthy();
-    expect((dialog.getByLabelText('Generate one') as HTMLInputElement).checked).toBe(true);
-    expect(dialog.getAllByRole('radio')).toHaveLength(3);
-  });
-
   it('links every worker straight to the overview time hub, so the hash survives for staff and client', () => {
     renderPanel(workspace([worker('21', 'Ana Cruz', credential()), worker('22', 'Ben Santos', null)]));
     expect(screen.getByRole('link', { name: 'Ana Cruz' }).getAttribute('href')).toBe('/companies/7/employees/21/overview#time-clock');

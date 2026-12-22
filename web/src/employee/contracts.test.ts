@@ -21,7 +21,7 @@ const summary = {
 describe('employee API contracts', () => {
   it('reads an empty context as everything off', () => {
     expect(parseContext(null)).toEqual({
-      firstName: null, status: 'active', formerAccessUntil: null, nextPayday: null, nextPaydayExpected: false, w2Delivery: null, demo: false,
+      firstName: null, status: 'active', workerType: 'w2', formerAccessUntil: null, nextPayday: null, nextPaydayExpected: false, w2Delivery: null, demo: false,
       features: { stubs: false, taxForms: false, profileRequests: false, deliveryConsent: false },
     });
   });
@@ -33,6 +33,9 @@ describe('employee API contracts', () => {
     });
     expect(info).toMatchObject({ firstName: 'Tala', status: 'former', w2Delivery: 'handed_out', features: { stubs: true, taxForms: true, profileRequests: false } });
     expect(parseContext({ w2_delivery: 'carrier pigeon' }).w2Delivery).toBeNull();
+    // A contractor; anything but "1099" reads as W-2.
+    expect(parseContext({ worker_type: '1099' }).workerType).toBe('1099');
+    expect(parseContext({ worker_type: 'contractor' }).workerType).toBe('w2');
     // Only a literal true marks the payday as the schedule's expected one.
     expect(parseContext({ next_payday: '2026-12-24', next_payday_expected: true })).toMatchObject({ nextPayday: '2026-12-24', nextPaydayExpected: true });
     expect(parseContext({ next_payday: '2026-12-24', next_payday_expected: 'yes' }).nextPaydayExpected).toBe(false);

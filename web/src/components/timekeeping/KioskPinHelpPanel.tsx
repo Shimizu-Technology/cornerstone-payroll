@@ -241,8 +241,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
                     type="button"
                     variant="outline"
                     disabled={busy !== null}
-                    // Contractors don't get the employee app; like their Time clock card, they start on a typed PIN.
-                    onClick={() => { setResetMode(worker.contractor ? 'custom' : 'generate'); setCustomPin(''); setResetError(null); setDialogue({ step: 'confirm', worker }); }}
+                    onClick={() => { setResetMode('generate'); setCustomPin(''); setResetError(null); setDialogue({ step: 'confirm', worker }); }}
                     aria-label={`Give ${worker.full_name} a new PIN`}
                   >
                     <KeyRound aria-hidden="true" className="mr-1.5 size-4" />New PIN
@@ -269,12 +268,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
               </DialogDescription>
             </DialogHeader>
             <fieldset className="space-y-2" disabled={busy !== null}>
-              {/* Contractors get no self-set choice (the server refuses it). */}
-              {[
-                ...(dialogue.worker.contractor ? [] : [['worker_self_set', 'Let them set it in the app']]),
-                ['custom', "I'll type one"],
-                ['generate', 'Generate one'],
-              ].map(([value, label]) => (
+              {[['worker_self_set', 'Let them set it in the app'], ['custom', "I'll type one"], ['generate', 'Generate one']].map(([value, label]) => (
                 <label key={value} className="flex min-h-11 items-center gap-2 rounded-lg border p-3 text-sm">
                   <input type="radio" name="pin-reset-mode" checked={resetMode === value} onChange={() => { setResetMode(value as typeof resetMode); setResetError(null); }} />{label}
                 </label>

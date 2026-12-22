@@ -5069,14 +5069,6 @@ module Timekeeping
     end
 
     def assert_worker_self_set_eligible!(company, employee)
-      # A 1099 contractor gets no employee app, even with an old account link
-      # left from a W-2 job, so staff set their PIN.
-      if employee.contractor?
-        raise ValidationError.new(
-          "contractor_self_set_unavailable",
-          "Contractors don't get the employee app, so they can't set their own PIN. Generate or type a PIN instead."
-        )
-      end
       return if worker_self_set_eligible?(company, employee)
 
       raise ValidationError.new(

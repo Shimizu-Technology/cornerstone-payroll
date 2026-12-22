@@ -18,7 +18,9 @@ module Api
           response.headers["Cache-Control"] = "no-store"
           features = CompanyFeatures.for(employee_access_context.company)
           open_features = FEATURES.index_with { |feature| feature_open?(features, feature) }
-          if W4EmployeeSigning.history_open?(employee_access_context)
+          contractor = employee_access_context.employee.contractor?
+          # A 1099 contractor has no W-4: no withholding screen or W-4 tasks.
+          if !contractor && W4EmployeeSigning.history_open?(employee_access_context)
             open_features[:withholding] = true
             open_features[:w4_drafts] = true if !impersonated_session? && W4EmployeeSigning.signing_open?(@employee_link)
           end
@@ -33,6 +35,8 @@ module Api
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
             status: employee_access_context.status,
+            # "1099" for a contractor: the app says so and that no tax is withheld.
+            worker_type: contractor ? "1099" : "w2",
             former_access_until: former_access_date&.iso8601,
             next_payday: next_payday&.pay_date&.iso8601,
             # True while the date comes from the pay schedule and no pay period exists yet.

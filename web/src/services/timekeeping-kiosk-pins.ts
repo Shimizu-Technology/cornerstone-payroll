@@ -7,8 +7,6 @@ export interface KioskPinHelpWorker {
   worker_code: string;
   locked_until: string | null;
   pin_self_set_pending?: boolean;
-  /** A 1099 contractor: no employee app, so no "Let them set it in the app". Older servers omit it. */
-  contractor?: boolean;
 }
 
 /** Time clock pauses after too many wrong PINs. Counts only, never a site or device name. */

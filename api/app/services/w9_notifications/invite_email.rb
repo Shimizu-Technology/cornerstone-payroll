@@ -4,8 +4,8 @@ module W9Notifications
   # Emails for contractor Digital W-9 invites, 6-digit verification codes, and
   # receipt confirmations. Never includes a TIN, address, or Form W-9 values.
   module InviteEmail
-    # Under the company name in the header. Contractors have no employee app
-    # account, so their mail never says "Employee app".
+    # Under the company name in the header. This mail is about the W-9 form,
+    # not the employee app (which contractors can use too), so it says the form.
     HEADER_SUBTITLE = "Form W-9"
 
     module_function
