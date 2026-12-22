@@ -11,6 +11,9 @@ vi.mock('@/services/api', () => ({ payPeriodsApi: { changeAireCutoff: vi.fn(), r
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 1 }) }));
 
 const now = new Date('2026-12-23T09:00:00+10:00');
+// The live clock a submit is checked against; the display `now` only ticks each minute.
+let clockNow = now;
+const clock = (): Date => clockNow;
 const reopen: AireLockReopen = {
   available: true, unavailable_reason: null, locked: true, payroll_batch_id: 'AIRE-PAY-20261222-0F15A1B2C3D4',
   earliest_at: '2026-12-23T09:15:00+10:00', latest_at: '2026-12-29T23:59:00+10:00', used: 0, max: 2, refused_message: null, history: [],
@@ -33,11 +36,11 @@ const entry = {
 } as const;
 
 function renderControl(state: AirePayrollCalendarState = calendar, onChanged = vi.fn()) {
-  render(<AireLockTimeControl payPeriodId={42} calendar={state} companyId={1} now={now} onChanged={onChanged} />);
+  render(<AireLockTimeControl payPeriodId={42} calendar={state} companyId={1} clock={clock} now={now} onChanged={onChanged} />);
   return onChanged;
 }
 
-afterEach(() => { cleanup(); mocks.capabilities = new Set(); mocks.reopen.mockReset(); });
+afterEach(() => { cleanup(); clockNow = now; mocks.capabilities = new Set(); mocks.reopen.mockReset(); });
 
 describe('Reopen lock', () => {
   it('is offered only to people who can change the lock', () => {
@@ -84,7 +87,8 @@ describe('Reopen lock', () => {
     await user.type(input, '2026-12-26T12:00');
     await user.click(screen.getAllByRole('button', { name: 'Reopen lock' }).at(-1)!);
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(mocks.reopen).toHaveBeenCalledWith(42, expect.objectContaining({ cutoff_at: '2026-12-26T12:00:00+10:00', reason: 'Managers still have shifts to approve' }));
+    expect(mocks.reopen).toHaveBeenCalledWith(42, expect.objectContaining({ cutoff_at: '2026-12-26T12:00:00+10:00', reason: 'Managers still have shifts to approve',
+      expected_payroll_batch_id: 'AIRE-PAY-20261222-0F15A1B2C3D4' }));
   });
 
   it('keeps the dialog open with the refusal when Payroll says no', async () => {

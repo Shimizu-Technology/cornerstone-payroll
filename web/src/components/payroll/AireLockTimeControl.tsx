@@ -13,13 +13,17 @@ import { Textarea } from '@/components/ui/textarea';
 
 type LockAction = 'lock_now' | 'change' | 'reset';
 
+const liveClock = (): Date => new Date();
+
 type Props = {
   payPeriodId: number;
   calendar: AirePayrollCalendarState;
   /** Defaults to the active company when the caller has no scoped company. */
   companyId?: number | null;
-  /** Defaults to a clock that ticks each minute. */
+  /** What the card shows. Defaults to a clock that ticks each minute. */
   now?: Date;
+  /** The live clock a submit is checked against, never the minute-ticked display. Injectable for tests. */
+  clock?: () => Date;
   onChanged: () => Promise<void> | void;
 };
 
@@ -28,7 +32,7 @@ const TITLES: Record<LockAction, string> = { lock_now: 'Lock hours now?', change
 const CONFIRM: Record<LockAction, string> = { lock_now: 'Lock now', change: 'Save lock time', reset: 'Reset to default' };
 
 /** The AIRE lock time for one pay period. Cornerstone is the source of truth and republishes every change to AIRE. */
-export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: providedNow, onChanged }: Props): ReactElement | null {
+export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: providedNow, clock = liveClock, onChanged }: Props): ReactElement | null {
   const { activeCompanyId } = useCompany();
   const [scopeCompanyId] = useState(companyId ?? activeCompanyId);
   const canChangeLock = useSelectedCompanyCapability('manage_time_tracking_lock', scopeCompanyId);
@@ -103,7 +107,7 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
           lockedAt={calendar.lock_reopen.history.find((entry) => entry.state === 'pending')?.previous_cutoff_at ?? appliedAt}
           canReopen={canChangeLock}
           now={now}
-          currentTime={() => providedNow ?? new Date()}
+          currentTime={clock}
           onChanged={onChanged}
         />
       )}
@@ -114,7 +118,7 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
           calendar={calendar}
           appliedAt={appliedAt}
           now={now}
-          currentTime={() => providedNow ?? new Date()}
+          currentTime={clock}
           onClose={() => setDialog(null)}
           onDone={async () => { setDialog(null); await onChanged(); }}
         />

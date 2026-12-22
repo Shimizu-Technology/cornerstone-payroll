@@ -65,10 +65,11 @@ class AirePayrollCutoffOverride < ApplicationRecord
     return "applied" if publication_row.delivered?
     return "refused" if publication_row.rejected?
     return "refused" if publication_row.delivery_attempts.zero? && publication_row.next_delivery_attempt_at.nil?
-    # Sent at least once, so AIRE may have applied it, but it will never be sent
-    # again (Delivery#claim!). Terminal, and fail-closed like pending: the old
-    # batch stays blocked and an operator reconciles the period with AIRE.
-    return "blocked" if publication_row.next_delivery_attempt_at.nil? && publication_row.reopen_redelivery_blocked_reason
+    # Sent at least once, so AIRE may have applied it, but it must never be
+    # sent again (Delivery#claim!). Terminal from the moment the reason holds,
+    # without waiting for a scheduled retry to notice it, and fail-closed like
+    # pending: the old batch stays blocked until it's reconciled with AIRE.
+    return "blocked" if publication_row.delivery_attempts.positive? && publication_row.reopen_redelivery_blocked_reason.present?
 
     "pending"
   end

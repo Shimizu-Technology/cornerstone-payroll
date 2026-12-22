@@ -45,9 +45,6 @@ module Api
           publication = @pay_period.aire_payroll_calendar_period&.latest_publication
           return render json: { error: "Publish this pay period to time tracking first" }, status: :unprocessable_entity unless publication
           return render json: { aire_payroll_calendar: AirePayrollCalendar::Presenter.call(@pay_period) } if publication.delivered?
-          if (reason = publication.reopen_redelivery_blocked_reason)
-            return render json: { error: reason }, status: :conflict
-          end
 
           blocked = nil
           @pay_period.company.with_lock do
@@ -61,7 +58,11 @@ module Api
             publication.aire_payroll_calendar_period.time_tracking_source.lock!
             publication.lock!
             blocked = publication.reopen_redelivery_blocked_reason
-            next if blocked
+            if blocked
+              # Never sent again: drop any scheduled retry so it ends blocked now.
+              publication.update!(next_delivery_attempt_at: nil, delivery_enqueued_until: nil, last_error: blocked)
+              next
+            end
 
             publication.update!(next_delivery_attempt_at: Time.current, delivery_enqueued_until: nil)
           end
@@ -102,6 +103,7 @@ module Api
             snapshot: -> { cutoff_snapshot }) do |actor, reason|
             AirePayrollCalendar::LockReopen.new(
               pay_period: @pay_period, cutoff_at: params[:cutoff_at], reason: reason, actor: actor,
+              expected_payroll_batch_id: params[:expected_payroll_batch_id],
               request_id: params[:request_id].to_s.match?(UUID_FORMAT) ? params[:request_id] : nil
             ).call
           end

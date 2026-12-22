@@ -37,7 +37,9 @@ RSpec.describe AirePayrollCalendar::LockReopen do
     AirePayrollEvents::Receiver.new(payload: payload, shared_secret: source.shared_secret, idempotency_key: payload.fetch("event_id")).call.event
   end
 
+  # Sends the batch the admin was shown, as the dialog does: the live one.
   def reopen!(cutoff_at: new_cutoff, reason: "Give managers more time to approve the 35 pending shifts", actor: org_admin, **options)
+    options[:expected_payroll_batch_id] = calendar.reload.latest_live_event&.payroll_batch_id unless options.key?(:expected_payroll_batch_id)
     described_class.new(pay_period: pay_period, cutoff_at: cutoff_at.iso8601, reason: reason, actor: actor, **options).call
   end
 
@@ -184,6 +186,22 @@ RSpec.describe AirePayrollCalendar::LockReopen do
 
       delivery = AirePayrollCalendar::Delivery.new(publication_id: publication.id)
       expect(delivery.send(:retry_allowed?, publication.reload, rejected: true)).to be(false)
+    end
+
+    it "refuses to reopen a lock other than the one the admin was shown" do
+      first = reopen!(expected_payroll_batch_id: old_batch_id).publication
+      confirm_delivery!(first)
+      travel_to(new_cutoff + 2.minutes)
+      receive_batch!(first, "AIRE-PAY-20261027-NEW000000001", cutoff_at: new_cutoff)
+
+      # A second admin's dialog still shows the first lock.
+      expect { reopen!(cutoff_at: guam.local(2026, 10, 28, 17), expected_payroll_batch_id: old_batch_id) }
+        .to raise_error(described_class::Error, "This lock changed since you opened it. Reload the page and check it again.") { |error|
+          expect(error.status).to eq(:conflict)
+        }
+      expect { reopen!(cutoff_at: guam.local(2026, 10, 28, 17), expected_payroll_batch_id: nil) }
+        .to raise_error(described_class::Error, /changed since you opened it/)
+      expect(AirePayrollCutoffOverride.where(action: "reopen").count).to eq(1)
     end
 
     it "replays the same request and refuses a reused request ID with different details" do
@@ -445,6 +463,105 @@ RSpec.describe AirePayrollCalendar::LockReopen do
       expect { service.send(:persist_preview!, raw, { rows: [] }, []) }
         .to raise_error(ArgumentError, /replaced when its lock was reopened/)
       expect(TimeTrackingImport.where(external_batch_id: old_batch_id)).to be_empty
+    end
+  end
+
+  describe "round 3: no commit or send while a reopen is unsettled" do
+    def pay_late_hours_here!
+      adjustment = create(:pay_period, company: company, start_date: pay_period.start_date, end_date: pay_period.end_date,
+        pay_date: Date.new(2026, 10, 24), run_purpose: "adjustment")
+      TimeTrackingLateHoursRun.create!(company: company, time_tracking_source: source, origin_pay_period: pay_period,
+        adjustment_pay_period: adjustment, created_by: org_admin, command_id: SecureRandom.uuid, state: "pending",
+        request_payload: {}, rate_snapshot: [], selection_snapshot: [])
+    end
+
+    def commit_errors
+      period = PayPeriod.find(pay_period.id)
+      period.status = "committed"
+      period.valid?
+      period.errors.full_messages.grep(/reopen of this period's time tracking lock/)
+    end
+
+    it "refuses to commit the pay run while a reopen is pending, as a validation error the commit endpoint answers 422 for" do
+      reopen!
+      expect(commit_errors).to contain_exactly(/still on its way\. Commit once time tracking confirms or refuses it/)
+      # PayPeriodLifecycleService#commit! saves with update!, and the commit
+      # endpoint answers ActiveRecord::RecordInvalid with 422 and this message.
+      expect { PayPeriod.find(pay_period.id).update!(status: "committed") }
+        .to raise_error(ActiveRecord::RecordInvalid, /still on its way/)
+      expect(pay_period.reload.status).not_to eq("committed")
+    end
+
+    it "refuses to commit while a reopen is blocked" do
+      publication = reopen!.publication
+      publication.update_columns(delivery_status: "failed", delivery_attempts: 1, last_error: "Net::ReadTimeout")
+      pay_late_hours_here!
+      expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("blocked")
+      expect(commit_errors).to contain_exactly(/couldn't finish\. Ask Cornerstone to check it with time tracking before committing/)
+    end
+
+    it "allows the commit once AIRE confirmed the reopen and the new lock arrived, or AIRE refused it" do
+      publication = reopen!.publication
+      confirm_delivery!(publication)
+      travel_to(new_cutoff + 2.minutes)
+      new_event, = receive_batch!(publication, "AIRE-PAY-20261027-NEW000000001", cutoff_at: new_cutoff)
+      expect(calendar.reload.latest_live_event).to eq(new_event)
+      expect(commit_errors).to be_empty
+
+      expect(AirePayrollCutoffOverride.where(action: "reopen").map(&:reopen_state)).to eq([ "applied" ])
+    end
+
+    it "allows the commit once AIRE refused the reopen" do
+      reject_delivery!(reopen!.publication, "Hours were already claimed", status: 409)
+      expect(commit_errors).to be_empty
+    end
+
+    it "sends nothing when a commit lands between the claim and the send, and ends the reopen blocked" do
+      publication = reopen!.publication
+      publication.update_columns(next_delivery_attempt_at: Time.current)
+      client = Object.new
+      client.define_singleton_method(:publish_payroll_calendar_period) { |**| raise "no PUT may go out" }
+      delivery = AirePayrollCalendar::Delivery.new(publication_id: publication.id, client_factory: ->(_source) { client })
+      allow(delivery).to receive(:claim!).and_wrap_original do |original|
+        claimed = original.call
+        # The commit that landed after the claim was saved (as a path outside the guard would).
+        PayPeriod.where(id: pay_period.id).update_all(status: "committed")
+        claimed
+      end
+
+      result = delivery.call
+      expect(result).to include(status: "blocked", error: /already committed/)
+      publication.reload
+      expect(publication).to have_attributes(delivery_attempts: 1, next_delivery_attempt_at: nil, delivery_enqueued_until: nil,
+        last_error: /already committed/)
+      expect(publication).not_to be_delivered
+      expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("blocked")
+      expect(AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: old_batch_id)).to be(true)
+    end
+
+    it "takes the pay period, source and publication locks in that order before claiming" do
+      publication = reopen!.publication
+      publication.update_columns(next_delivery_attempt_at: Time.current)
+      order = []
+      allow(PayPeriod).to receive(:lock).and_wrap_original { |m, *a| order << :pay_period; m.call(*a) }
+      allow(TimeTrackingSource).to receive(:lock).and_wrap_original { |m, *a| order << :source; m.call(*a) }
+      allow(AirePayrollCalendarPublication).to receive(:lock).and_wrap_original { |m, *a| order << :publication; m.call(*a) }
+
+      AirePayrollCalendar::Delivery.new(publication_id: publication.id).send(:claim!)
+      expect(order.first(3)).to eq(%i[pay_period source publication])
+    end
+
+    it "reads a reopen as blocked as soon as it can't be sent, while a retry is still scheduled, and offers no retry" do
+      publication = reopen!.publication
+      publication.update_columns(delivery_status: "failed", delivery_attempts: 1, last_error: "Net::ReadTimeout",
+        next_delivery_attempt_at: 6.hours.from_now)
+      expect(AirePayrollCalendar::Presenter.call(pay_period.reload)).to include(can_retry: true)
+
+      pay_late_hours_here!
+      expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("blocked")
+      state = AirePayrollCalendar::Presenter.call(pay_period.reload)
+      expect(state).to include(can_retry: false)
+      expect(state.fetch(:lock_reopen).fetch(:history).first).to include(state: "blocked")
     end
   end
 end

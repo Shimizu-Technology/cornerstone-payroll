@@ -25,8 +25,13 @@ module AirePayrollCalendar
     Result = CutoffChange::Result
     SUPERSEDED_WARNING = "batch_superseded"
 
-    def initialize(pay_period:, reason:, cutoff_at:, actor:, request_id: nil, now: Time.current)
+    LOCK_CHANGED = "This lock changed since you opened it. Reload the page and check it again."
+
+    # expected_payroll_batch_id: the locked batch the admin was shown. If it is
+    # no longer the live one (another reopen replaced it), nothing is reopened.
+    def initialize(pay_period:, reason:, cutoff_at:, actor:, expected_payroll_batch_id: nil, request_id: nil, now: Time.current)
       @pay_period = pay_period
+      @expected_payroll_batch_id = expected_payroll_batch_id.to_s.strip.presence
       @reason = reason.to_s.strip
       @requested_cutoff_at = cutoff_at
       @actor = actor
@@ -49,6 +54,8 @@ module AirePayrollCalendar
         calendar_period.publications.lock.load
 
         event = validate_state!(calendar_period, source)
+        # Compared under the same locks the batch was chosen with.
+        raise Error.new(LOCK_CHANGED, status: :conflict) unless event.payroll_batch_id == @expected_payroll_batch_id
         applied = calendar_period.latest_delivered_publication
         cutoff_at = target_cutoff_at(applied)
         contract = source.connector.calendar_contract(@pay_period)

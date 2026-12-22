@@ -41,7 +41,8 @@ RSpec.describe "AIRE lock reopen endpoints", type: :request do
   end
 
   def reopen_params
-    { cutoff_at: guam.local(2026, 10, 27, 17).iso8601, reason: "Give managers more time to approve shifts", request_id: SecureRandom.uuid }
+    { cutoff_at: guam.local(2026, 10, 27, 17).iso8601, reason: "Give managers more time to approve shifts", request_id: SecureRandom.uuid,
+      expected_payroll_batch_id: old_batch_id }
   end
 
   it "reopens the lock and refuses a retry once AIRE refused it" do
@@ -69,6 +70,13 @@ RSpec.describe "AIRE lock reopen endpoints", type: :request do
     expect(response.parsed_body.fetch("error")).to match(/already added to a pay run/)
   end
 
+  it "answers 409 when the lock changed since the dialog opened" do
+    post "#{base}/reopen_lock", params: reopen_params.merge(expected_payroll_batch_id: "AIRE-PAY-SOMETHING-ELSE"), as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to eq("This lock changed since you opened it. Reload the page and check it again.")
+    expect(AirePayrollCutoffOverride.where(action: "reopen")).to be_empty
+  end
+
   it "refuses a manager" do
     sign_in(create(:user, company: company, organization: company.organization, role: "manager"))
     post "#{base}/reopen_lock", params: reopen_params, as: :json
@@ -83,23 +91,21 @@ RSpec.describe "AIRE lock reopen endpoints", type: :request do
     expect(AirePayrollCutoffOverride.where(action: "reopen")).to be_empty
   end
 
-  it "re-checks under the pay period and source locks before re-queueing, and refuses a committed pay run" do
+  it "re-checks under the pay period and source locks before re-queueing, refuses a committed pay run, and stops retrying it" do
     post "#{base}/reopen_lock", params: reopen_params, as: :json
     publication = calendar.reload.latest_publication
-    publication.update_columns(delivery_status: "failed", delivery_attempts: 1, last_error: "Net::ReadTimeout")
-    # The early check passes; the commit lands before the locks are taken.
-    allow_any_instance_of(AirePayrollCalendarPublication).to receive(:reopen_redelivery_blocked_reason).and_wrap_original do |original|
-      @checks = (@checks || 0) + 1
-      @checks == 1 ? nil : original.call
-    end
+    publication.update_columns(delivery_status: "failed", delivery_attempts: 1, last_error: "Net::ReadTimeout",
+      next_delivery_attempt_at: 6.hours.from_now, delivery_enqueued_until: 1.minute.from_now)
     allow_any_instance_of(PayPeriod).to receive(:can_edit?).and_return(false)
-    scheduled = publication.reload.next_delivery_attempt_at
 
     travel 1.minute
     post "#{base}/retry_delivery", as: :json
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body.fetch("error")).to match(/already committed/)
-    expect(publication.reload.next_delivery_attempt_at).to eq(scheduled) # not re-queued
+    # Not re-queued, and no scheduled retry is left to keep it reading as pending.
+    expect(publication.reload).to have_attributes(next_delivery_attempt_at: nil, delivery_enqueued_until: nil,
+      last_error: /already committed/)
+    expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("blocked")
     expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!).with(publication.id)
   end
 end

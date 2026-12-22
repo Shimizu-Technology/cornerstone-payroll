@@ -49,7 +49,8 @@ module AirePayrollCalendar
         cutoff_state: cutoff_state(publication, event, cutoff_at, needs_revision),
         needs_revision: needs_revision,
         can_publish: ConnectedPayrollMode.enabled? && desired.present? && !missed_unpublished_cutoff && can_publish?(publication, cutoff_at),
-        can_retry: ConnectedPayrollMode.enabled? && publication.present? && publication.delivery_status == "failed",
+        can_retry: ConnectedPayrollMode.enabled? && publication.present? && publication.delivery_status == "failed" &&
+          publication.reopen_redelivery_blocked_reason.blank?,
         publication: serialize_publication(publication),
         finalized_batch: serialize_event(event),
         cutoff_source: desired&.fetch("cutoff_source", nil) || Contract.comparable(publication&.payload || {})["cutoff_source"],

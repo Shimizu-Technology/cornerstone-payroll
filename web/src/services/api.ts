@@ -2109,7 +2109,7 @@ export const payPeriodsApi = {
       `/admin/pay_periods/${id}/aire_payroll_calendar/change_cutoff`,
       body
     ),
-  reopenAireLock: (id: number, body: { cutoff_at: string; reason: string; request_id: string }) =>
+  reopenAireLock: (id: number, body: { cutoff_at: string; reason: string; request_id: string; expected_payroll_batch_id: string | null }) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; idempotent: boolean }>(
       `/admin/pay_periods/${id}/aire_payroll_calendar/reopen_lock`,
       body

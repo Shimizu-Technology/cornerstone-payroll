@@ -101,7 +101,10 @@ module TimeTracking
       request_json(payroll_batch_uri(batch_id), validate_source: true)
     end
 
-    def publish_payroll_calendar_period(external_pay_period_id:, payload:, idempotency_key:)
+    # total_response_timeout: a caller holding row locks across the call (a
+    # lock reopen holds its pay period) passes a shorter one.
+    def publish_payroll_calendar_period(external_pay_period_id:, payload:, idempotency_key:,
+                                        total_response_timeout: TOTAL_RESPONSE_TIMEOUT_SECONDS)
       require_capability!(:payroll_calendar_v2)
       request_json(
         payroll_calendar_period_uri(external_pay_period_id),
@@ -109,6 +112,7 @@ module TimeTracking
         method: :put,
         body: payload,
         headers: { "Idempotency-Key" => idempotency_key },
+        total_response_timeout: total_response_timeout,
         # Admins see why AIRE refused a calendar (a lock time that arrived too
         # late, say). Other failure bodies stay out of stored errors.
         surface_remote_error: ->(status) { AirePayrollCalendarPublication::REJECTED_RESPONSE_STATUSES.include?(status) }

@@ -117,7 +117,10 @@ function ReopenDialog({ payPeriodId, reopen, lockedAt, now, currentTime, onClose
     setBusy(true);
     setError(null);
     try {
-      await payPeriodsApi.reopenAireLock(payPeriodId, { cutoff_at: chosen, reason: reason.trim(), request_id: requestId });
+      // The lock this dialog shows: if another admin's reopen replaced it, the server refuses instead of reopening the newer one.
+      await payPeriodsApi.reopenAireLock(payPeriodId, {
+        cutoff_at: chosen, reason: reason.trim(), request_id: requestId, expected_payroll_batch_id: reopen.payroll_batch_id,
+      });
       await onDone();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The lock could not be reopened. Nothing changed.');
