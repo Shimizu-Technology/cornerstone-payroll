@@ -177,6 +177,27 @@ describe('PublicW4SignPage', () => {
     expect(publicW4Api.draft).toHaveBeenCalledTimes(2);
   });
 
+  it('reloads the saved draft when a save finds it changed, since the token is gone from the address', async () => {
+    const user = userEvent.setup();
+    vi.mocked(publicW4Api.draft).mockResolvedValue({ data: draftState({ ...filledDraft, steps: ['identity'] }) });
+    vi.mocked(publicW4Api.saveStep).mockRejectedValueOnce(
+      new ApiError('Your W-4 changed in another window. Check it and continue.', 409, undefined, { code: 'w4_draft_changed' }),
+    );
+    renderPage();
+    await verifyEmail(user);
+    expect(await screen.findByRole('heading', { name: 'Step 1(c) · Filing status' })).toBeTruthy();
+    expect(publicW4Api.draft).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole('radio', { name: 'Single or Married filing separately' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+    await waitFor(() => expect(publicW4Api.draft).toHaveBeenCalledTimes(2));
+    expect(publicW4Api.draft).toHaveBeenLastCalledWith('sess-tok-1');
+    expect((await screen.findByRole('alert')).textContent).toContain('Your W-4 changed in another window.');
+    expect(screen.getByRole('heading', { name: 'Step 1(c) · Filing status' })).toBeTruthy();
+    // The reload finished inside the failed request, so the page takes input again.
+    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('sends the worker to paper when no SSN is on file', async () => {
     const user = userEvent.setup();
     vi.mocked(publicW4Api.draft).mockResolvedValue({ data: draftState(null, false) });

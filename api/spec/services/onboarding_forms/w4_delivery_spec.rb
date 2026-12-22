@@ -135,6 +135,60 @@ RSpec.describe OnboardingForms::W4Delivery do
       expect(audit.metadata).to include("reason" => "cancelled", "invite_ids" => [ second.employee_w4_invite_id ])
     end
 
+    it "settles a queued link send whose run stopped after recording its link, when the link closed before the cancel" do
+      batch, = in_company do
+        OnboardingForms::Batch.start!(company: company, actor: staff, employee_ids: [ employee.id ], request_key: SecureRandom.uuid)
+      end
+      send = batch.sends.sole
+      # deliver_link committed the link on the send, then the process stopped
+      # before the email and record!: the send is still queued.
+      invite, = in_company do
+        Employee.transaction do
+          EmployeeLinks.lock_company!(company.id)
+          W4LinkService.issue!(employee: Employee.lock("FOR NO KEY UPDATE").find(employee.id), actor: staff)
+        end
+      end
+      send.update_columns(channel: "w4_link", employee_w4_invite_id: invite.id)
+      # The link was replaced before the manager cancelled.
+      in_company do
+        Employee.transaction do
+          EmployeeLinks.lock_company!(company.id)
+          W4LinkService.issue!(employee: Employee.lock("FOR NO KEY UPDATE").find(employee.id), actor: staff)
+        end
+      end
+      expect(in_company { invite.reload.status }).to eq("revoked")
+
+      in_company { OnboardingForms::Batch.cancel!(batch: batch.reload, actor: staff) }
+      expect(send.reload).to have_attributes(status: "cancelled", reason_code: "unconfirmed",
+        message: OnboardingForms::Batch::CANCELLED_UNCONFIRMED, sent_at: nil)
+    end
+
+    it "lets a worker be picked for a bulk send again once a link that reached the wrong person is fixed" do
+      send_one
+      invite = in_company { EmployeeW4Invite.find(delivered.last.first) }
+      session = W4LinkService.exchange!(invite: invite, token_digest: EmployeeW4Invite.digest_token(delivered.last.last))
+      W4LinkService.report_misdirected!(invite: invite, exchange_digest: EmployeeW4Invite.digest_token(session))
+      expect(in_company { invite.reload }).to have_attributes(status: "revoked", revoke_reason: "recipient_reported")
+
+      in_company { employee.update_columns(email: "route.fixed@example.test") }
+      tracker = in_company { OnboardingForms::Tracker.new(company, staff: true) }
+      row = tracker.row_for(employee.id, form: "w4")
+      expect(row.open_request).to be_nil
+      preview = in_company { OnboardingForms::Batch.preview(company: company, actor: staff, employee_ids: [ employee.id ]) }
+      expect(preview[:recipients].map(&:employee_id)).to eq([ employee.id ])
+      expect(preview[:excluded]).to be_empty
+    end
+
+    it "treats a link locked out by wrong codes as closed, not an open request" do
+      send_one
+      invite = in_company { EmployeeW4Invite.find(delivered.last.first) }
+      in_company { invite.update_columns(otp_attempts: W4LinkRules::OTP_MAX_ATTEMPTS) }
+      tracker = in_company { OnboardingForms::Tracker.new(company, staff: true) }
+      row = tracker.row_for(employee.id, form: "w4")
+      expect(row.open_request).to be_nil
+      expect(row.request_line).to eq("W-4 link closed")
+    end
+
     it "sends every link in a batch run" do
       other = create(:employee, company: company, first_name: "Avery", last_name: "Synthetic", email: "route.other@example.test")
       batch, = in_company do

@@ -153,6 +153,11 @@ module OnboardingForms
               { status: "cancelled", sent_at: nil, reason_code: "unconfirmed", message: CANCELLED_UNCONFIRMED, updated_at: now }
           )
         end
+        # A queued link send whose link this didn't close (signed, replaced or
+        # closed before the cancel, after its run recorded the link and
+        # stopped) never confirmed its email: settled the same way.
+        OnboardingFormSend.where(id: link_sends.select { |send| send.status == "queued" && !closed.include?(send.employee_w4_invite_id) }.map(&:id))
+          .update_all(status: "cancelled", sent_at: nil, reason_code: "unconfirmed", message: CANCELLED_UNCONFIRMED, updated_at: now)
         # An app user's email recorded but never confirmed (its run stopped):
         # settled here, never revoked. Their app login stays.
         OnboardingFormSend.where(id: queued.select { |send| send.employee_account_link_id && send.channel == "app_request" }.map(&:id))

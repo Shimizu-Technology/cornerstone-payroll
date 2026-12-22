@@ -200,8 +200,9 @@ function W4Link({ token }: { token: string }): ReactElement {
     return call(data.link_session);
   }
 
-  // One request at a time, so a double click can't send a second one.
-  async function submit(action: () => Promise<void>, onError: (caught: unknown) => void = showError) {
+  // One request at a time, so a double click can't send a second one. The
+  // error handler runs inside it too, so a reload it starts isn't dropped.
+  async function submit(action: () => Promise<void>, onError: (caught: unknown) => void | Promise<void> = showError) {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     setBusy(true);
@@ -209,7 +210,7 @@ function W4Link({ token }: { token: string }): ReactElement {
     try {
       await action();
     } catch (caught) {
-      onError(caught);
+      await onError(caught);
     } finally {
       inFlightRef.current = false;
       setBusy(false);
@@ -290,7 +291,7 @@ function W4Link({ token }: { token: string }): ReactElement {
     });
   }
 
-  function handleSigningError(caught: unknown) {
+  async function handleSigningError(caught: unknown) {
     const code = w4LinkErrorCode(caught);
     if (isVerificationExpired(caught)) {
       setVerificationExpired(true);
@@ -301,7 +302,14 @@ function W4Link({ token }: { token: string }): ReactElement {
     }
     if (code === 'w4_ssn_mismatch' && screen !== 'identity') setScreen('identity');
     if (code === 'w4_draft_changed' || code === 'w4_payload_changed') {
-      void submit(() => loadDraft(sessionToken));
+      // The token is gone from the address, so a refresh can't recover this:
+      // reload the saved draft here, inside the request that failed.
+      try {
+        await loadDraft(sessionToken);
+      } catch (reloadError) {
+        showError(reloadError);
+        return;
+      }
     }
     if ((code === 'w4_ceremony_changed' || code === 'w4_confirmation_required') && screen === 'sign') setScreen('review');
     showError(caught);

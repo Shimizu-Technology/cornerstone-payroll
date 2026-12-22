@@ -266,6 +266,8 @@ module OnboardingForms
       return unless send
       return PayrollBusinessClock.today if send.status == "queued"
       return unless send.status == "sent" && send.sent_at && send.sent_at > OPEN_REQUEST_FOR.ago
+      # A closed or locked-out W-4 link asks nothing more of the worker.
+      return if send.channel == "w4_link" && !usable_w4_invite?(send)
       return if w4_request_answered?(employee, send.sent_at)
       # Staff returned what they signed: the request is over, ask again.
       return if w4_returned_since?(employee, send.sent_at)
@@ -289,9 +291,16 @@ module OnboardingForms
     def w4_request_open?(employee, send)
       return false unless send&.status == "sent" && send.sent_at && send.sent_at > EmployeeAccountLink::INVITE_LIFETIME.ago
       # An emailed W-4 link that closed (reported, replaced, expired) waits on staff, not the worker.
-      return false if send.channel == "w4_link" && !w4_invites[send.employee_w4_invite_id]&.usable?
+      return false if send.channel == "w4_link" && !usable_w4_invite?(send)
 
       !w4_request_answered?(employee, send.sent_at) && !w4_returned_since?(employee, send.sent_at)
+    end
+
+    # The send's emailed W-4 link can still be opened and verified: pending,
+    # not expired, and not locked out by wrong codes.
+    def usable_w4_invite?(send)
+      invite = w4_invites[send.employee_w4_invite_id]
+      invite.present? && invite.usable? && !invite.otp_locked_out?
     end
 
     def w4_request_answered?(employee, sent_at)
@@ -344,6 +353,7 @@ module OnboardingForms
 
         return "W-4 link closed"
       end
+      return "W-4 link closed" if invite.otp_locked_out?
       return "W-4 link expired, send again" if invite.expired?
 
       "W-4 link sent #{day}"
