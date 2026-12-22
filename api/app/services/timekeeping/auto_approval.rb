@@ -202,10 +202,14 @@ module Timekeeping
         .exists?
     end
 
-    # An overnight shift whose first and last Guam days fall in different
-    # regular pay periods, or whose last day no regular period covers yet
-    # while its first day's does, waits for a person. Each day is still paid
-    # in its own period; the review just confirms the split.
+    # An overnight shift whose first and last Guam days fall in different pay
+    # periods waits for a person. Each day is still paid in its own period;
+    # the review just confirms the split. Fails closed:
+    # - regular pay period rows decide when either day has one (a last day no
+    #   period covers yet, while the first day's does, counts as crossing);
+    # - with no rows for either day, the company's confirmed pay schedule
+    #   decides where its periods break;
+    # - with neither, or a hand-entered schedule, any shift over two Guam days waits.
     def crosses_pay_period?(company:, from_date:, to_date:)
       return false if from_date == to_date
 
@@ -213,7 +217,23 @@ module Timekeeping
         PayPeriod.portal_submission_runs.where(company_id: company.id)
           .where("start_date <= ? AND end_date >= ?", date, date).order(:id).pluck(:id)
       end
-      covering.call(from_date) != covering.call(to_date)
+      from_ids = covering.call(from_date)
+      to_ids = covering.call(to_date)
+      return from_ids != to_ids if from_ids.any? || to_ids.any?
+
+      from_period = scheduled_period_containing(company: company, date: from_date)
+      to_period = scheduled_period_containing(company: company, date: to_date)
+      from_period.nil? || to_period.nil? || from_period != to_period
+    end
+
+    # [start_date, end_date] of the confirmed pay schedule's period holding
+    # `date`, or nil when there is no confirmed schedule or it is entered by hand.
+    def scheduled_period_containing(company:, date:)
+      schedule = CompanyPaySchedule.for_date(company.id, date)
+      return nil unless schedule&.confirmed?
+
+      periods = CertifiedPayroll::ScheduleAlignment.project(schedule, date)
+      periods&.find { |start_date, end_date| date.between?(start_date, end_date) }
     end
 
     # Workers who also hold reviewer privileges for this company (time
@@ -270,7 +290,8 @@ module Timekeeping
           shift: shift,
           scheduled_starts_at: attendance.scheduled_starts_at,
           scheduled_ends_at: attendance.scheduled_ends_at,
-          early_window_minutes: attendance.early_clock_in_minutes
+          early_window_minutes: attendance.early_clock_in_minutes,
+          clock_out_grace_minutes: rules.clock_out_grace_minutes
         )
       end
 
@@ -291,20 +312,23 @@ module Timekeeping
         shift: shift,
         scheduled_starts_at: scheduled.starts_at,
         scheduled_ends_at: scheduled.ends_at,
-        early_window_minutes: evaluation.early_clock_in_minutes
+        early_window_minutes: evaluation.early_clock_in_minutes,
+        clock_out_grace_minutes: rules.clock_out_grace_minutes
       )
     end
 
-    def scheduled_window_exception?(shift:, scheduled_starts_at:, scheduled_ends_at:, early_window_minutes:)
+    def scheduled_window_exception?(shift:, scheduled_starts_at:, scheduled_ends_at:, early_window_minutes:, clock_out_grace_minutes: 0)
       return false unless scheduled_starts_at.present? && scheduled_ends_at.present?
 
-      # The early clock-in window only widens the clock-in side. There is no clock-out
-      # grace, so a clock-out after the scheduled end (or before it) needs a review.
+      # The early clock-in window only widens the clock-in side. The clock rules'
+      # clock-out grace (0 by default) is the only slack at the end: a clock-out
+      # more than that before or after the scheduled end needs a review. Grace
+      # never excuses overtime, which is judged later on the time actually worked.
       window = [ early_window_minutes.to_i, 0 ].max
+      grace = clock_out_grace_minutes.to_i.clamp(0, TimekeepingClockRule::MAX_CLOCK_OUT_GRACE_MINUTES).minutes
       return true if shift.clocked_in_at < scheduled_starts_at - window.minutes
-      return true if shift.clocked_out_at < scheduled_ends_at
-      return true if shift.clocked_out_at > scheduled_ends_at
-
+      return true if shift.clocked_out_at < scheduled_ends_at - grace
+      return true if shift.clocked_out_at > scheduled_ends_at + grace
 
       false
     end

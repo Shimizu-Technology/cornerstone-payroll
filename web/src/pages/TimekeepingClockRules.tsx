@@ -48,11 +48,13 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
   const [weekly, setWeekly] = useState(hoursText(rules.weekly_alert_minutes));
   const [autoApprove, setAutoApprove] = useState(rules.auto_approve_ordinary_shifts);
   const [autoMax, setAutoMax] = useState(hoursText(rules.auto_approve_max_minutes));
+  const [grace, setGrace] = useState(rules.auto_approve_clock_out_grace_minutes == null ? '' : String(rules.auto_approve_clock_out_grace_minutes));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   const maxAutoMinutes = rules.limits.max_auto_approve_minutes ?? 1440;
   const defaultAutoMinutes = rules.limits.default_auto_approve_minutes ?? 480;
+  const maxGraceMinutes = rules.limits.max_clock_out_grace_minutes ?? 30;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -82,6 +84,11 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
       setError('Enter a maximum shift length above 0 and up to 24 hours when auto-approval is on.');
       return;
     }
+    const graceMinutes = parseMinutes(grace);
+    if (graceMinutes === 'invalid' || (graceMinutes !== null && graceMinutes > maxGraceMinutes)) {
+      setError(`Enter a clock-out grace from 0 to ${maxGraceMinutes} minutes, or leave it blank.`);
+      return;
+    }
     const autoMaxToSave = autoMaxInvalid ? rules.auto_approve_max_minutes : autoMaxMinutes;
     setSaving(true);
     setError('');
@@ -93,6 +100,7 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
         weekly_alert_minutes: weeklyMinutes,
         auto_approve_ordinary_shifts: autoApprove,
         auto_approve_max_minutes: autoMaxToSave,
+        auto_approve_clock_out_grace_minutes: graceMinutes,
         expected_lock_version: rules.lock_version,
       }));
     } catch (err) {
@@ -145,7 +153,8 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
         </div>
         <p className="text-neutral-600">
           Shows an alert on a worker's clock and on their shifts in review once their time passes this many hours in a day, or in the company workweek.
-          It's a heads-up only: it doesn't change pay, overtime or approvals. Leave a field blank for no alert.
+          It's a heads-up only: it doesn't change pay or overtime, though shifts with an alert wait for a person when auto-approval is on.
+          Leave a field blank for no alert.
         </p>
       </section>
 
@@ -181,6 +190,22 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
         <p className="text-neutral-600">
           Off by default. When on, a shift clocked in and out on the kiosk or in the employee app is approved automatically at clock-out if it is no longer than this
           from clock-in to clock-out, counting every break (paid or unpaid).
+        </p>
+        <label className="block max-w-xs font-medium text-neutral-800">
+          Clock-out grace for auto-approval (minutes)
+          <input
+            className={controlClassName('mt-1')}
+            inputMode="numeric"
+            placeholder="0"
+            disabled={saving}
+            value={grace}
+            onChange={(event) => setGrace(event.target.value)}
+          />
+        </label>
+        <p className="text-neutral-600">
+          For someone on the schedule: how many minutes before or after their scheduled end they can clock out and still be approved
+          automatically (0 to {maxGraceMinutes}). Blank or 0 means only the exact scheduled end. Overtime is still checked on the time
+          actually worked, so a few extra minutes that make overtime still wait for a person.
         </p>
         <div className="text-neutral-600" data-testid="clock-rules-always-review">
           <p className="font-medium text-neutral-800">These always wait for a person to approve:</p>

@@ -75,6 +75,8 @@ RSpec.describe "Timekeeping clock approval rules", type: :request do
         confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: 30.days.ago,
         notes: "Confirmed Sunday workweek"
       )
+      # Pay periods Dec 1-15 and Dec 16-31, with no pay period rows yet.
+      create(:company_pay_schedule, company: company, effective_on: Date.new(2026, 1, 1), confirmed_by: org_admin)
       @group = TimekeepingReviewGroup.create!(company: company, name: "Crew", status: "active", created_by_user: org_admin)
       TimekeepingReviewGroupReviewer.create!(company: company, review_group: @group, user: org_admin, status: "active",
         assigned_by_user: org_admin, assigned_at: 10.days.ago)
@@ -171,6 +173,14 @@ RSpec.describe "Timekeeping clock approval rules", type: :request do
     shift_id = at(*in_at) { phone_in!(user, link, "#{key}-in") }
     at(*out_at) { phone_out!(user, link, "#{key}-out") }
     shift_id
+  end
+
+  def schedule!(employee, date, start_min, end_min, early: 10)
+    post "/api/v1/admin/timekeeping_schedule_board/shifts",
+      params: { employee_ids: [ employee.id ], work_dates: [ date ], start_time_minutes: start_min,
+                end_time_minutes: end_min, early_clock_in_minutes: early }.to_json,
+      headers: staff_headers
+    expect(response).to have_http_status(:created), response.body
   end
 
   def shift_detail(shift_id)
@@ -324,6 +334,104 @@ RSpec.describe "Timekeeping clock approval rules", type: :request do
 
       # 08:00-17:30 is 9h worked: an hour of daily overtime.
       expect_waiting_for_a_person(lunch_day.call(8, 17, 30))
+    end
+
+    describe "clock-out grace for scheduled shifts" do
+      # Scheduled 09:00-13:00 each day; clocked in on time.
+      def scheduled_shift!(user, link, day, out_hour, out_minute)
+        schedule!(ana, "2026-12-#{format('%02d', day)}", 540, 780)
+        phone_shift!(user, link, in_at: [ day, 9 ], out_at: [ day, out_hour, out_minute ])
+      end
+
+      it "holds any clock-out off the scheduled end while grace is blank, as before" do
+        ana_user, ana_link = make_worker(ana)
+        expect(save_rules!["auto_approve_clock_out_grace_minutes"]).to be_nil
+        expect_auto_approved(scheduled_shift!(ana_user, ana_link, 7, 13, 0))
+        expect_waiting_for_a_person(scheduled_shift!(ana_user, ana_link, 8, 13, 1))
+        expect_waiting_for_a_person(scheduled_shift!(ana_user, ana_link, 9, 12, 59))
+      end
+
+      it "approves a clock-out within the grace either side of the scheduled end, and holds one past it" do
+        save_rules!(auto_approve_clock_out_grace_minutes: 5)
+        ana_user, ana_link = make_worker(ana)
+        expect_auto_approved(scheduled_shift!(ana_user, ana_link, 7, 13, 5))
+        expect_auto_approved(scheduled_shift!(ana_user, ana_link, 8, 12, 55))
+        expect_waiting_for_a_person(scheduled_shift!(ana_user, ana_link, 9, 13, 6))
+        expect_waiting_for_a_person(scheduled_shift!(ana_user, ana_link, 10, 12, 54))
+      end
+
+      it "still holds a shift that the grace carries into overtime" do
+        save_rules!(auto_approve_clock_out_grace_minutes: 5)
+        thresholds!(daily: 4)
+        ana_user, ana_link = make_worker(ana)
+        # Within the 5-minute grace, but 4h04m worked passes the 4h daily threshold.
+        overtime = scheduled_shift!(ana_user, ana_link, 7, 13, 4)
+        expect_waiting_for_a_person(overtime)
+        expect(shift_detail(overtime).dig("compensable_time", "overtime_flagged")).to be(true)
+      end
+
+      it "refuses a grace outside 0 to 30 minutes, and keeps the saved grace when a save leaves it out" do
+        get "/api/v1/admin/timekeeping_clock_rules", headers: staff_headers
+        expect(response.parsed_body.dig("limits", "max_clock_out_grace_minutes")).to eq(30)
+        [ 31, -1, "5m" ].each do |bad|
+          current = response.parsed_body
+          put "/api/v1/admin/timekeeping_clock_rules",
+            params: current.slice("early_clock_in_minutes", "schedule_required", "daily_alert_minutes", "weekly_alert_minutes",
+              "auto_approve_ordinary_shifts", "auto_approve_max_minutes")
+              .merge("auto_approve_clock_out_grace_minutes" => bad, "expected_lock_version" => current["lock_version"]).to_json,
+            headers: staff_headers
+          expect(response).to have_http_status(:unprocessable_entity), bad.inspect
+          expect(response.parsed_body["code"]).to eq("invalid_auto_approve_clock_out_grace_minutes")
+          get "/api/v1/admin/timekeeping_clock_rules", headers: staff_headers
+        end
+
+        expect(save_rules!(auto_approve_clock_out_grace_minutes: 30)["auto_approve_clock_out_grace_minutes"]).to eq(30)
+        audit = TenantScope.with_company(company.id) do
+          AuditLog.where(company_id: company.id, action: "timekeeping_clock_rules#update").order(:id).last
+        end
+        expect(audit.metadata.dig("after", "auto_approve_clock_out_grace_minutes")).to eq(30)
+
+        get "/api/v1/admin/timekeeping_clock_rules", headers: staff_headers
+        current = response.parsed_body
+        put "/api/v1/admin/timekeeping_clock_rules",
+          params: current.slice("early_clock_in_minutes", "schedule_required", "daily_alert_minutes", "weekly_alert_minutes",
+            "auto_approve_ordinary_shifts", "auto_approve_max_minutes").merge("expected_lock_version" => current["lock_version"]).to_json,
+          headers: staff_headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["auto_approve_clock_out_grace_minutes"]).to eq(30)
+      end
+    end
+
+    it "records the kiosk's stale and late-delivery reviews before deciding auto-approval on End break & clock out" do
+      kiosk = kiosk_device!
+      calls = []
+      allow(Timekeeping::AutoApproval).to receive(:evaluate_and_approve!).and_wrap_original do |original, **kwargs|
+        calls << :auto_approval
+        original.call(**kwargs)
+      end
+      %i[record_automatic_stale_review! record_late_delivery_review!].each do |name|
+        allow_any_instance_of(Timekeeping::Kiosk).to receive(name).and_wrap_original do |original, *args, **kwargs|
+          calls << name
+          original.call(*args, **kwargs)
+        end
+      end
+
+      at(7, 9) { kiosk_punch!(kiosk, "clock/in", "k-be-in", :created) }
+      at(7, 11) do
+        post "/api/v1/kiosk/sessions", params: { worker_code: "W301", pin: "2468" }.to_json, headers: kiosk
+        token = response.parsed_body.fetch("session_token")
+        post "/api/v1/kiosk/breaks/start", params: { action_key: "k-be-bs", break_type: "unpaid_meal" }.to_json,
+          headers: kiosk.merge("X-Kiosk-Session-Token" => token)
+        expect(response).to have_http_status(:created), response.body
+      end
+      calls.clear
+      at(7, 11, 45) do
+        post "/api/v1/kiosk/sessions", params: { worker_code: "W301", pin: "2468" }.to_json, headers: kiosk
+        post "/api/v1/kiosk/breaks/end", params: { action_key: "k-be-out", clock_out: true, fully_relieved: true }.to_json,
+          headers: kiosk.merge("X-Kiosk-Session-Token" => response.parsed_body.fetch("session_token"))
+        expect(response).to have_http_status(:ok), response.body
+      end
+      expect(calls).to eq(%i[record_automatic_stale_review! record_late_delivery_review! auto_approval])
     end
 
     it "leaves every app and kiosk shift for a person while auto-approval is off" do
@@ -590,6 +698,22 @@ RSpec.describe "Timekeeping clock approval rules", type: :request do
       expect_waiting_for_a_person(phone_shift!(ben_user_link.first, ben_user_link.last, in_at: [ 12, 21 ], out_at: [ 13, 1 ]))
       # A same-day shift in the new period is ordinary.
       expect_auto_approved(phone_shift!(ana_user, ana_link, in_at: [ 14, 9 ], out_at: [ 14, 12 ]))
+    end
+
+    it "without pay period rows, splits periods where the confirmed pay schedule does" do
+      ana_user, ana_link = make_worker(ana)
+      # Dec 1-15 and Dec 16-31: an overnight shift inside the first period is ordinary.
+      expect_auto_approved(phone_shift!(ana_user, ana_link, in_at: [ 10, 21 ], out_at: [ 11, 1 ]))
+      # Tue Dec 15 21:00 to Wed Dec 16 01:00 crosses the schedule's period end.
+      expect_waiting_for_a_person(phone_shift!(ana_user, ana_link, in_at: [ 15, 21 ], out_at: [ 16, 1 ]))
+    end
+
+    it "holds every overnight shift when there is neither a pay period nor a confirmed pay schedule" do
+      TenantScope.with_company(company.id) { CompanyPaySchedule.where(company_id: company.id).delete_all }
+      ana_user, ana_link = make_worker(ana)
+      expect_waiting_for_a_person(phone_shift!(ana_user, ana_link, in_at: [ 10, 21 ], out_at: [ 11, 1 ]))
+      # A same-day shift doesn't cross anything.
+      expect_auto_approved(phone_shift!(ana_user, ana_link, in_at: [ 12, 9 ], out_at: [ 12, 12 ]))
     end
 
     it "never lets a native shift straddle the switch boundary" do

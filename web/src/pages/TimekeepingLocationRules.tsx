@@ -83,13 +83,15 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
   const allowanceChanged = !allowanceInvalid && allowanceValue !== savedAllowance;
   const changed = enforcement !== rules.policy.enforcement || unavailable !== rules.policy.unavailable_action || allowanceChanged;
   const needsPin = enforcement !== 'off' && !hasPin;
-  const selectionRef = useRef({ enforcement, unavailable });
-  selectionRef.current = { enforcement, unavailable };
+  // The allowance shows, and counts, only while a location check is on.
+  const allowanceBlocks = enforcement !== 'off' && allowanceInvalid;
+  const selectionRef = useRef({ enforcement, unavailable, allowance: allowanceValue });
+  selectionRef.current = { enforcement, unavailable, allowance: allowanceValue };
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (saving) return;
-    if (enforcement !== 'off' && allowanceInvalid) {
+    if (allowanceBlocks) {
       setError(`Enter a GPS accuracy allowance from ${allowanceBounds.min_meters} to ${allowanceBounds.max_meters} meters.`);
       return;
     }
@@ -105,7 +107,8 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
       });
       onApply(rules.company_id, (current) => ({ ...current, policy }));
       const latest = selectionRef.current;
-      if (policy.enforcement === latest.enforcement && policy.unavailable_action === latest.unavailable) {
+      const allowanceMatches = policy.accuracy_allowance_meters === undefined || policy.accuracy_allowance_meters === latest.allowance;
+      if (policy.enforcement === latest.enforcement && policy.unavailable_action === latest.unavailable && allowanceMatches) {
         setSaved(true);
       }
     } catch (err) {
@@ -197,8 +200,8 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
           {needsPin && <Alert tone="warning">Pin at least one active site below before turning location rules on.</Alert>}
 
           <div className="flex max-w-full flex-nowrap items-center gap-4 overflow-x-auto">
-            <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin} className="shrink-0">Save policy</Button>
-            <p role="status" className="min-h-5 shrink-0 text-sm text-success-700">{saved && !changed ? 'Policy saved.' : ''}</p>
+            <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin || allowanceBlocks} className="shrink-0">Save policy</Button>
+            <p role="status" className="min-h-5 shrink-0 text-sm text-success-700">{saved && !changed && !allowanceBlocks ? 'Policy saved.' : ''}</p>
           </div>
           {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
           {rules.policy.updated_by_name && rules.policy.updated_at && (

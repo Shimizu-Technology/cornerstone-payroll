@@ -18,6 +18,7 @@ const clockRules = {
   weekly_alert_minutes: null,
   auto_approve_ordinary_shifts: true,
   auto_approve_max_minutes: 720,
+  auto_approve_clock_out_grace_minutes: 5,
   lock_version: 1,
   saved: true,
   updated_at: '2026-12-22T07:00:00+10:00',
@@ -28,6 +29,7 @@ const clockRules = {
     max_weekly_alert_minutes: 10080,
     max_auto_approve_minutes: 1440,
     default_auto_approve_minutes: 480,
+    max_clock_out_grace_minutes: 30,
   },
 };
 
@@ -116,7 +118,8 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
       expect(policyBodies.at(-1)).toEqual({ enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 250 });
       await expect(field).toHaveValue('250');
       if (screenshotDir) {
-        await field.scrollIntoViewIfNeeded();
+        // Full-page captures from the top, so the sticky header doesn't cover the form.
+        await page.evaluate(() => window.scrollTo(0, 0));
         await page.screenshot({ path: `${screenshotDir}/${vp.width}-location-accuracy-allowance.png`, fullPage: true });
       }
     });
@@ -129,9 +132,13 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
       await expect(list).toContainText('Hours entered by hand: Log completed work and Record work.');
       await expect(list).toContainText('own change to their hours');
       await expect(list).toContainText('runs into another pay period, or overlaps another shift');
+      const grace = page.getByLabel('Clock-out grace for auto-approval (minutes)');
+      await expect(grace).toHaveValue('5');
+      const graceBox = await grace.boundingBox();
+      expect(graceBox?.width ?? 0).toBeGreaterThan(60);
       await expectNoSidewaysScroll(page);
       if (screenshotDir) {
-        await list.scrollIntoViewIfNeeded();
+        await page.evaluate(() => window.scrollTo(0, 0));
         await page.screenshot({ path: `${screenshotDir}/${vp.width}-clock-rules-always-review.png`, fullPage: true });
       }
     });
