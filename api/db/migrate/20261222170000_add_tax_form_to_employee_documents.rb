@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "support/employee_document_tax_form_guards"
+
 # A worker's tax form in the app is a W-2GU or, for a 1099 contractor, a
 # 1099-NEC Copy B. Every existing tax form row is a W-2GU. One worker can
 # have both in a year (reclassified mid-year), so each form keeps its own
@@ -12,7 +14,12 @@
 # same transaction, so this can't deadlock with a notice send, which locks
 # a notice and then reads its document.
 #
-#   1. Add the nullable column (brief ACCESS EXCLUSIVE, no rewrite).
+#   1. Add the nullable column (brief ACCESS EXCLUSIVE, no rewrite) and
+#      the BEFORE INSERT trigger that fills 'w2gu' on a tax form row saved
+#      without a form (EmployeeDocumentTaxFormGuards). The app before this
+#      migration saves W-2GU copies that way; it keeps running during the
+#      rolling deploy and again after an app rollback that keeps this
+#      schema, and the trigger keeps its inserts inside the check.
 #   2. Add the column's check NOT VALID, so new rows follow it from here.
 #   3. Backfill 'w2gu' on existing tax form rows in the system tenant scope
 #      (FORCE RLS hides every row without one). Only rows still missing a
@@ -27,7 +34,8 @@
 # row security on and app.rls_mode set to system for its own transaction,
 # so it sees every company's rows under FORCE RLS even when db:safe_prepare
 # runs with the RLS guard off. Rolling back refuses while any 1099-NEC copy
-# or notice exists: the old index and kind check can't hold them. Zero new tables, so the RLS table
+# or notice exists: the old index and kind check can't hold them. Rolling
+# back drops the trigger with the column. Zero new tables, so the RLS table
 # count is unchanged.
 class AddTaxFormToEmployeeDocuments < ActiveRecord::Migration[8.1]
   disable_ddl_transaction!
@@ -44,7 +52,11 @@ class AddTaxFormToEmployeeDocuments < ActiveRecord::Migration[8.1]
   REFUSAL = "Cannot remove the tax form column while 1099-NEC copies or 1099-NEC notices exist in the employee app."
 
   def up
-    locked_step { add_column DOCUMENTS, :tax_form, :string unless column_exists?(DOCUMENTS, :tax_form) }
+    locked_step do
+      add_column DOCUMENTS, :tax_form, :string unless column_exists?(DOCUMENTS, :tax_form)
+      # CREATE OR REPLACE, so a rerun installs it again without failing.
+      execute EmployeeDocumentTaxFormGuards.schema_sql
+    end
     locked_step do
       add_check_constraint DOCUMENTS, FORM_EXPR, name: FORM_CHECK, validate: false unless check_exists?(DOCUMENTS, FORM_CHECK)
     end
@@ -95,6 +107,7 @@ class AddTaxFormToEmployeeDocuments < ActiveRecord::Migration[8.1]
 
       remove_index DOCUMENTS, name: NEW_INDEX, if_exists: true
       remove_check_constraint DOCUMENTS, name: FORM_CHECK if check_exists?(DOCUMENTS, FORM_CHECK)
+      execute EmployeeDocumentTaxFormGuards.drop_sql
       remove_column DOCUMENTS, :tax_form if column_exists?(DOCUMENTS, :tax_form)
     end
   end

@@ -135,7 +135,9 @@ function ContractorPlaceholder(): ReactElement {
  * worker reclassified mid-year also sees the other form they were given.
  */
 function TaxFormsList({ contractor }: { contractor: boolean }): ReactElement {
-  const { state, reload } = useEmployeeData<TaxForm[]>('tax-forms', (api, linkId, signal) => api.taxForms(linkId, signal));
+  // Fetched on every visit, so a copy withdrawn since the last one shows as withdrawn.
+  const { state, reload } = useEmployeeData<TaxForm[]>('tax-forms', (api, linkId, signal) => api.taxForms(linkId, signal),
+    { refreshOnEntry: true });
   if (state.status === 'loading') return <Card><SkeletonRows rows={2} label="Loading your tax forms" /></Card>;
   if (state.status === 'error') return <Card><LoadProblem kind={state.kind} onRetry={reload} what="your tax forms" /></Card>;
   // Newest year first; within a year, the W-2GU before the 1099-NEC, as the server lists them.

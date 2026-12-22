@@ -44,6 +44,10 @@ RSpec.describe AddTaxFormToEmployeeDocuments do
     SQL
     connection.execute("GRANT USAGE, CREATE ON SCHEMA public TO #{OWNER}")
     TABLES.each { |table| connection.execute("ALTER TABLE #{table} OWNER TO #{OWNER}") }
+    # The schema's owner owns the trigger function too, so its rollback can drop it.
+    if connection.select_value("SELECT to_regprocedure('default_employee_document_tax_form()') IS NOT NULL")
+      connection.execute("ALTER FUNCTION default_employee_document_tax_form() OWNER TO #{OWNER}")
+    end
     connection.execute("SET LOCAL ROLE #{OWNER}")
     yield
   ensure
@@ -78,6 +82,13 @@ RSpec.describe AddTaxFormToEmployeeDocuments do
   end
 
   def index?(name) = connection.index_name_exists?(:employee_documents, name)
+
+  def trigger?
+    connection.select_value(<<~SQL.squish)
+      SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'employee_documents'::regclass
+        AND tgname = 'employee_documents_default_tax_form' AND NOT tgisinternal)
+    SQL
+  end
 
   def document!(tax_form:)
     TenantScope.with_company(company.id) do
@@ -139,6 +150,7 @@ RSpec.describe AddTaxFormToEmployeeDocuments do
         migrate_restricted(:down, guard: guard)
 
         expect(connection.column_exists?(:employee_documents, :tax_form)).to be(false)
+        expect(trigger?).to be(false)
         expect(index?("idx_on_employee_id_tax_year_revision_dbe51f3d5c")).to be(true)
         expect(index?("idx_employee_documents_tax_form_revision")).to be(false)
         narrowed = check(:employee_document_notices, "employee_document_notices_kind")
@@ -147,6 +159,39 @@ RSpec.describe AddTaxFormToEmployeeDocuments do
 
         migrate_restricted(:up, guard: guard)
         expect(connection.column_exists?(:employee_documents, :tax_form)).to be(true)
+      end
+
+      it "keeps the previous app's inserts working: a tax form saved without a form is a W-2GU, a pay stub stays without one" do
+        stub = TenantScope.with_company(company.id) do
+          period = create(:pay_period, :committed, company: company)
+          create(:payroll_item, company: company, employee: employee, pay_period: period)
+        end
+        migrate(:down)
+        expect(trigger?).to be(false)
+        migrate_restricted(:up, guard: guard)
+        expect(trigger?).to be(true)
+
+        # The INSERT the app before this migration runs: tax_year, no tax_form.
+        w2 = legacy_row!(tax_year: 2026)
+        pay_stub = legacy_row!(tax_year: nil, payroll_item: stub)
+        expect(form_of(w2)).to eq("w2gu")
+        expect(form_of(pay_stub)).to be_nil
+        # A form the app sets is kept, and the check still refuses anything else.
+        expect(document!(tax_form: "form_1099_nec").reload.tax_form).to eq("form_1099_nec")
+        expect { connection.transaction(requires_new: true) { document!(tax_form: "w2c") } }.to raise_error(ActiveRecord::RecordInvalid)
+        expect do
+          connection.transaction(requires_new: true) do
+            TenantScope.with_company(company.id) do
+              connection.execute(<<~SQL.squish)
+                INSERT INTO employee_documents (company_id, employee_id, tax_year, tax_form, revision, status, storage_key, sha256,
+                  posted_at, corrected, created_at, updated_at)
+                VALUES (#{company.id}, #{employee.id}, 2025, 'w2c', 1, 'posted', 'employee_documents/test/w2c.pdf', '#{'c' * 64}',
+                  now(), false, now(), now())
+              SQL
+            end
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /employee_documents_tax_form/)
+        expect(DatabaseIntegrity.verify!).to be(true)
       end
 
       it "refuses to roll back under forced row security while a 1099-NEC copy or a 1099-NEC notice exists" do

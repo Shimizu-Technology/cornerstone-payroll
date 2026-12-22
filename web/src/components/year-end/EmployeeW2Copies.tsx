@@ -170,7 +170,9 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
     }, 'Could not withdraw the copy. Try again.');
   }
 
-  if (hideWhenEmpty && (!list || list.documents.length === 0)) return null;
+  // Hidden only once a list has loaded empty (or before the first load). A
+  // failed load keeps the card, so its error and Refresh list still show.
+  if (hideWhenEmpty && !loadError && (!list || list.documents.length === 0)) return null;
 
   return (
     <Card>

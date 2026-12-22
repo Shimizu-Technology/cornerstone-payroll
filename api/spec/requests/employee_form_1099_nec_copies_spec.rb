@@ -235,6 +235,30 @@ RSpec.describe "Contractor 1099-NEC copies in the employee app", type: :request 
       expect { DispatchEmployeeTaxFormNoticesJob.perform_now(company.id) }.not_to(change { PortalNotifications::Transport.captured.size })
     end
 
+    it "keeps committed copies' files when the notice job can't be queued, and the sweep sends the notices" do
+      final!
+      allow(DispatchEmployeeTaxFormNoticesJob).to receive(:perform_later).and_raise(RuntimeError, "queue unavailable")
+      allow(Rails.error).to receive(:report).and_call_original
+
+      result = EmployeeDocuments::PostForm1099NecCopies.new(company: company, year: 2026, user: staff).call
+
+      expect(result.status).to eq(:posted)
+      expect(Rails.error).to have_received(:report).with(an_instance_of(RuntimeError), hash_including(handled: true))
+      documents = EmployeeDocument.form_1099_nec_forms.where(company_id: company.id)
+      expect(documents.map(&:employee_id)).to contain_exactly(contractor.id, other_contractor.id)
+      documents.each { |document| expect(Digest::SHA256.hexdigest(stored.fetch(document.storage_key))).to eq(document.sha256) }
+      expect(stored.keys).to match_array(documents.map(&:storage_key))
+      notices = EmployeeDocumentNotice.where(company_id: company.id)
+      expect(notices.pluck(:kind, :status)).to eq([ %w[form_1099_nec_available pending] ] * 2)
+
+      # The recurring sweep sends what is pending.
+      allow(DispatchEmployeeTaxFormNoticesJob).to receive(:perform_later).and_call_original
+      DispatchEmployeeTaxFormNoticesJob.perform_now
+      expect(notices.reload.pluck(:status)).to eq(%w[sent sent])
+      expect(PortalNotifications::Transport.captured.map { |email| email[:to] })
+        .to contain_exactly("casey.own@example.net", "robin.own@example.net")
+    end
+
     it "commits nothing when the app's tax forms are turned off while the copies are drawn" do
       final!
       allow_any_instance_of(Form1099NecOfficialCopies).to receive(:generate).and_wrap_original do |original, *args|

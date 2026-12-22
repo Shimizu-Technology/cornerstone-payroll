@@ -3,6 +3,7 @@
 // employee, but the app says they're a contractor, that nothing is withheld,
 // and that their 1099-NEC (not a W-2GU) will come later. Fictional people only.
 import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -135,6 +136,28 @@ describe('a contractor in the employee app', () => {
     expect(screen.queryByText(/post it here/)).toBeNull();
     expect(screen.queryByText("Your 1099-NEC will appear here after it's issued")).toBeNull();
     expect(screen.queryByText(/W-2GU/)).toBeNull();
+  });
+
+  it('reads the list again on each visit, so a copy withdrawn since the last one shows as being corrected', async () => {
+    window.history.pushState({}, '', '/taxes');
+    let status = 'posted';
+    const fetchMock = routes('1099', {
+      '/employee/tax_forms': () => Response.json({ tax_forms: [
+        { id: '91', tax_year: 2026, kind: 'form_1099_nec', status, corrected: false, pdf_available: status === 'posted' },
+      ] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('button', { name: /Download 1099-NEC/ })).toBeTruthy();
+
+    // Staff withdraw the copy while the contractor is elsewhere in the app.
+    status = 'withdrawn';
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    await userEvent.click(within(nav).getByRole('link', { name: 'Home' }));
+    await userEvent.click(within(nav).getByRole('link', { name: 'Tax forms' }));
+    expect(await screen.findByText('A corrected form is being prepared')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Download 1099-NEC/ })).toBeNull();
+    expect(calledPaths(fetchMock).filter((path) => path === '/employee/tax_forms')).toHaveLength(2);
   });
 
   it('shows the placeholder without asking for forms while the app\'s tax forms are off', async () => {

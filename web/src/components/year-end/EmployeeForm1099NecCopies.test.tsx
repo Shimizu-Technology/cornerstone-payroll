@@ -58,4 +58,16 @@ describe('EmployeeW2Copies', () => {
     expect(await screen.findByText('Casey Synthetic')).toBeTruthy();
     expect(screen.getByText('Contractor app 1099-NEC copies')).toBeTruthy();
   });
+
+  it('keeps the hidden card\'s load error and Refresh list when the list fails, and hides it once it loads empty', async () => {
+    mocks.get.mockRejectedValueOnce(new Error('Network down'));
+    render(<EmployeeW2Copies form="form_1099_nec" hideWhenEmpty companyId={7} companyName="Example Studio" year={2026} canWrite checklistLoading={false} />);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not load the latest 1099-NEC copies. Refresh the list to try again.');
+    expect(screen.getByText('Contractor app 1099-NEC copies')).toBeTruthy();
+
+    mocks.get.mockResolvedValueOnce({ can_post: false, blocker: 'not_filed', blocker_message: 'Not filed.', w2_delivery: null, documents: [] });
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh list' }));
+    await waitFor(() => expect(screen.queryByText('Contractor app 1099-NEC copies')).toBeNull());
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+  });
 });

@@ -98,11 +98,14 @@ module EmployeeDocuments
 
     # Uploads each copy before the locks, then removes every upload that
     # didn't end up in a committed row (a change, a rerun that raced this
-    # one, or an error).
+    # one, or an error). An upload counts as kept once its row commits, so
+    # an error raised after the commit can't strand a committed row
+    # without its file.
     def with_staged_uploads(pdfs)
       employees = Employee.where(company_id: @company.id, id: pdfs.keys).index_by(&:id)
       staged = {}
       kept = []
+      @committed_keys = Set.new
       begin
         pdfs.each do |employee_id, bytes|
           employee = employees[employee_id]
@@ -114,7 +117,11 @@ module EmployeeDocuments
         kept = outcome.map(&:storage_key) if outcome.is_a?(Array)
         outcome
       ensure
-        staged.each_value { |upload| FreezePdf.remove_uncommitted_object(upload.key) unless kept.include?(upload.key) }
+        staged.each_value do |upload|
+          next if kept.include?(upload.key) || @committed_keys.include?(upload.key)
+
+          FreezePdf.remove_uncommitted_object(upload.key)
+        end
       end
     end
 
@@ -149,11 +156,22 @@ module EmployeeDocuments
         # An outer transaction that rolls back takes the rows with it.
         keys = documents.map(&:storage_key)
         EmployeeDocument.current_transaction.after_rollback { keys.each { |key| FreezePdf.remove_uncommitted_object(key) } }
+        EmployeeDocument.current_transaction.after_commit { @committed_keys.merge(keys) }
         audit!(documents, snapshot) if documents.any?
         unsent = TaxFormNotice.ensure_pending!(company: @company, tax_year: @year)
-        EmployeeDocument.current_transaction.after_commit { DispatchEmployeeTaxFormNoticesJob.perform_later(@company.id) } if unsent.positive?
+        EmployeeDocument.current_transaction.after_commit { enqueue_notices! } if unsent.positive?
         documents
       end
+    end
+
+    # The rows are committed by now. A failed enqueue is reported, not
+    # raised: the notices stay pending and the recurring sweep
+    # (DispatchEmployeeTaxFormNoticesJob, config/recurring.yml) sends them.
+    def enqueue_notices!
+      DispatchEmployeeTaxFormNoticesJob.perform_later(@company.id)
+    rescue StandardError => e
+      Rails.logger.error("[#{self.class.name}] Notice dispatch enqueue failed for company #{@company.id}: #{e.class}")
+      Rails.error.report(e, handled: true, context: { company_id: @company.id, tax_year: @year, tax_form: EmployeeDocument::W2GU })
     end
 
     def audit!(documents, snapshot)

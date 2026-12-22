@@ -284,6 +284,27 @@ RSpec.describe "Employee tax forms", type: :request do
       expect { poster.call }.not_to have_enqueued_job(DispatchEmployeeTaxFormNoticesJob)
     end
 
+    it "keeps committed copies' files when the notice job can't be queued, and the sweep sends the notices" do
+      final!
+      allow(DispatchEmployeeTaxFormNoticesJob).to receive(:perform_later).and_raise(RuntimeError, "queue unavailable")
+      allow(Rails.error).to receive(:report).and_call_original
+
+      result = EmployeeDocuments::PostW2GuCopies.new(company: company, year: 2026, user: staff).call
+
+      expect(result.status).to eq(:posted)
+      expect(Rails.error).to have_received(:report).with(an_instance_of(RuntimeError), hash_including(handled: true))
+      documents = EmployeeDocument.w2gu_forms.where(company_id: company.id)
+      expect(documents.map(&:employee_id)).to contain_exactly(employee.id, coworker.id)
+      documents.each { |document| expect(Digest::SHA256.hexdigest(stored.fetch(document.storage_key))).to eq(document.sha256) }
+      expect(stored.keys).to match_array(documents.map(&:storage_key))
+      notices = EmployeeDocumentNotice.where(company_id: company.id)
+      expect(notices.pluck(:status)).to eq(%w[pending pending])
+
+      allow(DispatchEmployeeTaxFormNoticesJob).to receive(:perform_later).and_call_original
+      DispatchEmployeeTaxFormNoticesJob.perform_now
+      expect(notices.reload.pluck(:status)).to all(eq("skipped"))
+    end
+
     it "is refused while the tax forms switch is off" do
       final!
       enable_tax_forms!(company, tax_forms: false)
