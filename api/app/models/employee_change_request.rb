@@ -140,7 +140,12 @@ class EmployeeChangeRequest < ApplicationRecord
   # identity history), whatever the lifecycle mode: a manager who is also on
   # the payroll must not decide their own W-4.
   def same_person_reviewer?(actor)
-    return true if requested_by_id == actor.id || requested_by_link&.user_id == actor.id
+    # A W-4 signed on an emailed link names the manager who sent the link as
+    # its requester, but the employee filled it in and signed it, so sending
+    # the link alone doesn't stop that manager reviewing it. Their own W-4
+    # still can't be theirs to review (the identity checks below).
+    sent_link_only = w4? && employee_w4_signature&.emailed_link?
+    return true if (!sent_link_only && requested_by_id == actor.id) || requested_by_link&.user_id == actor.id
 
     if actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
       EmployeeProfileIdentity.own_record_for_client_managed?(employee, actor)
@@ -409,6 +414,10 @@ class EmployeeChangeRequest < ApplicationRecord
       signer_matches = if signature.assisted_in_person?
         signature.employee_account_link_id.nil? && requested_by_link_id.nil? &&
           signature.user_id.nil? && signature.assisted_by_user_id == requested_by_id
+      elsif signature.emailed_link?
+        # Signed on an emailed W-4 link: requested by the person who sent it.
+        signature.employee_account_link_id.nil? && requested_by_link_id.nil? && signature.user_id.nil? &&
+          signature.employee_w4_invite&.invited_by_id == requested_by_id
       else
         signature.employee_account_link_id == requested_by_link_id && signature.user_id == requested_by_id
       end

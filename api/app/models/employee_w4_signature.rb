@@ -18,7 +18,9 @@ class EmployeeW4Signature < ApplicationRecord
   BOOLEAN_FIELDS = %w[withholding_exempt nonresident_alien w4_step2_multiple_jobs nra_notation].freeze
 
   SIGNING_MODES = %w[self_service assisted_in_person].freeze
-  AUTH_LEVELS = %w[second_factor assisted_in_person_id_check].freeze
+  # email_code: self-service on an emailed W-4 link (EmployeeW4Invite), where
+  # second_factor_verified_at is when the emailed code was verified.
+  AUTH_LEVELS = %w[second_factor assisted_in_person_id_check email_code].freeze
 
   # Set only when promoting a historical rehearsal signature whose employee SSN
   # was subsequently corrected and preserved in employee_tax_id_history.
@@ -28,6 +30,7 @@ class EmployeeW4Signature < ApplicationRecord
   belongs_to :employee
   belongs_to :user, optional: true
   belongs_to :employee_account_link, optional: true
+  belongs_to :employee_w4_invite, optional: true, inverse_of: :signature
   belongs_to :ceremony_version, class_name: "W4CeremonyVersion"
   belongs_to :assisted_session, class_name: "EmployeeW4AssistedSession", optional: true
   belongs_to :assisted_by_user, class_name: "User", optional: true
@@ -55,6 +58,10 @@ class EmployeeW4Signature < ApplicationRecord
 
   def assisted_in_person?
     signing_mode == "assisted_in_person"
+  end
+
+  def emailed_link?
+    self_service? && auth_level == "email_code"
   end
 
   def ssn_last4 = payload.fetch("ssn_last4")
@@ -150,11 +157,19 @@ class EmployeeW4Signature < ApplicationRecord
   end
 
   def matches_signer_and_ceremony
-    if self_service?
+    if emailed_link?
+      if employee_account_link_id.present? || user_id.present?
+        errors.add(:signing_mode, "cannot include an employee account link or signer user on an emailed-link signature")
+      end
+      unless employee_w4_invite && employee_w4_invite.employee_id == employee_id && employee_w4_invite.company_id == company_id
+        errors.add(:employee_w4_invite, "must match the worker")
+      end
+    elsif self_service?
       unless employee_account_link && employee_account_link.employee_id == employee_id &&
           employee_account_link.company_id == company_id && employee_account_link.user_id == user_id
         errors.add(:employee_account_link, "must match the worker and signer")
       end
+      errors.add(:employee_w4_invite, "must be blank for an app signature") if employee_w4_invite_id.present?
       if [ assisted_session_id, assisted_by_user_id, assisted_by_role, assisted_id_type, assisted_id_attested_at, assisted_handoff_at ].any?(&:present?)
         errors.add(:signing_mode, "cannot include assisted signing fields on a self-service signature")
       end
@@ -199,7 +214,13 @@ class EmployeeW4Signature < ApplicationRecord
     if signed_at && received_on != signed_at.in_time_zone("Guam").to_date
       errors.add(:received_on, "must be the Guam signing date")
     end
-    if self_service?
+    if emailed_link?
+      if second_factor_verified_at.blank?
+        errors.add(:second_factor_verified_at, "can't be blank")
+      elsif signed_at && !second_factor_verified_at.between?(signed_at - W4LinkRules::SESSION_LIFETIME, signed_at)
+        errors.add(:second_factor_verified_at, "must be within the emailed link's signing session")
+      end
+    elsif self_service?
       errors.add(:auth_level, "must be second_factor for self-service signing") unless auth_level == "second_factor"
       if second_factor_verified_at.blank?
         errors.add(:second_factor_verified_at, "can't be blank")

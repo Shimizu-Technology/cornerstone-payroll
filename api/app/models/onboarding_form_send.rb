@@ -6,7 +6,8 @@
 class OnboardingFormSend < ApplicationRecord
   # app_request: an email to a worker who already uses the app. MVP-2 has to
   # reconcile this with the channel check on #1448's onboarding_form_requests.
-  CHANNELS = %w[invite resend app_request].freeze
+  # w4_link: an emailed, login-free W-4 link (employee_w4_invite).
+  CHANNELS = %w[invite resend app_request w4_link].freeze
   # w9_required is for MVP-2's W-9 sends; MVP-1 only sends W-4s.
   WORDINGS = %w[please_complete optional_update redo_requested exempt_renewal w9_required].freeze
   FORM_KINDS = %w[w4 w9].freeze
@@ -21,6 +22,7 @@ class OnboardingFormSend < ApplicationRecord
   belongs_to :batch, class_name: "OnboardingFormBatch", foreign_key: :onboarding_form_batch_id, optional: true,
     inverse_of: :sends
   belongs_to :employee_account_link, optional: true
+  belongs_to :employee_w4_invite, optional: true
   belongs_to :sent_by, class_name: "User"
 
   validates :channel, inclusion: { in: CHANNELS }, allow_nil: true
@@ -39,6 +41,9 @@ class OnboardingFormSend < ApplicationRecord
     errors.add(:employee, "must belong to the same company") if employee && employee.company_id != company_id
     if employee_account_link && (employee_account_link.company_id != company_id || employee_account_link.employee_id != employee_id)
       errors.add(:employee_account_link, "must belong to the same worker")
+    end
+    if employee_w4_invite && (employee_w4_invite.company_id != company_id || employee_w4_invite.employee_id != employee_id)
+      errors.add(:employee_w4_invite, "must belong to the same worker")
     end
   end
 end

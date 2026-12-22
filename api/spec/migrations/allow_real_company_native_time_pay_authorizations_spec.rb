@@ -56,7 +56,7 @@ RSpec.describe AllowRealCompanyNativeTimePayAuthorizations do
     )
     expect(triggers_on_authorizations).not_to include(NativeTimePayGuards::DEMO_ONLY_TRIGGER)
     expect(DatabaseIntegrity.verify!(connection)).to be(true)
-    expect(RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size).to eq(329)
+    expect(RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size).to eq(330)
   end
 
   it "reversibly rolls back when only demo authorizations exist, then migrates back up cleanly" do

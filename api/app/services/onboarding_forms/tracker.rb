@@ -14,7 +14,8 @@ module OnboardingForms
   # withholding on its own).
   class Tracker
     W4_STATUSES = {
-      "signed_in_app" => "Signed in the app",
+      # In the employee app or on an emailed W-4 link (the key predates links).
+      "signed_in_app" => "Signed electronically",
       "paper_on_file" => "Paper on file",
       "keyed_scan_missing" => "Keyed in, scan missing",
       "on_file_elsewhere" => "On file elsewhere — find or upload the paper",
@@ -237,7 +238,22 @@ module OnboardingForms
       # re-email someone who already answered. Not selected, not batched.
       return PENDING_REVIEW if pending_w4_reviews.key?(employee.id)
 
-      contact_block(employee) || app_block(employee)
+      contact_block(employee) || (link_route?(employee) ? nil : app_block(employee))
+    end
+
+    # The worker gets an emailed W-4 link rather than the app (W4Delivery).
+    def link_route?(employee)
+      W4Delivery.route_for(employee, link: links[employee.id], link_enabled: link_enabled?, online_open: online_open?) == :link
+    end
+
+    def link_enabled?
+      @link_enabled = W4Delivery.link_enabled?(company, setting: setting) if @link_enabled.nil?
+      @link_enabled
+    end
+
+    def online_open?
+      @online_open = W4Request.online_open?(company) if @online_open.nil?
+      @online_open
     end
 
     # The Guam date of an open W-4 request (queued, or sent in the last
@@ -272,6 +288,8 @@ module OnboardingForms
     # OPEN_REQUEST_FOR window is only the bulk skip.
     def w4_request_open?(employee, send)
       return false unless send&.status == "sent" && send.sent_at && send.sent_at > EmployeeAccountLink::INVITE_LIFETIME.ago
+      # An emailed W-4 link that closed (reported, replaced, expired) waits on staff, not the worker.
+      return false if send.channel == "w4_link" && !w4_invites[send.employee_w4_invite_id]&.usable?
 
       !w4_request_answered?(employee, send.sent_at) && !w4_returned_since?(employee, send.sent_at)
     end
@@ -303,6 +321,8 @@ module OnboardingForms
       when "superseded" then "Batch cancelled. A newer invite stays open."
       when "revoke_failed" then "Batch cancelled, but this invite couldn't be revoked. Revoke it from the employee page."
       else
+        return w4_link_line(send, day) if send.channel == "w4_link"
+
         link = links[employee.id]
         # date, not sent_at: a send whose email never confirmed has none.
         if link&.active? && link.activated_at && link.activated_at >= date
@@ -310,6 +330,29 @@ module OnboardingForms
         else
           "Sent #{day}#{send.email_status == 'sent' ? '' : " · #{send.email_status}" if send.email_status}"
         end
+      end
+    end
+
+    def w4_link_line(send, day)
+      invite = w4_invites[send.employee_w4_invite_id]
+      return "W-4 link sent #{day}" unless invite
+      return "Bounced" if EmailedFormLink::FINAL_DELIVERY_STATUSES.include?(invite.delivery_status)
+      return "W-4 link email failed" if invite.delivery_status == "failed"
+      return "W-4 link not emailed" if invite.delivery_status == "skipped"
+      if invite.status == "revoked"
+        return "They said the W-4 link reached the wrong person. Check their email, then send again." if invite.revoke_reason == "recipient_reported"
+
+        return "W-4 link closed"
+      end
+      return "W-4 link expired, send again" if invite.expired?
+
+      "W-4 link sent #{day}"
+    end
+
+    def w4_invites
+      @w4_invites ||= begin
+        ids = sends.values.filter_map(&:employee_w4_invite_id)
+        ids.empty? ? {} : EmployeeW4Invite.where(company_id: company.id, id: ids).index_by(&:id)
       end
     end
 
@@ -577,9 +620,16 @@ module OnboardingForms
       @pending_w4_review_ids ||= pending_w4_reviews.keys.to_set
     end
 
-    # Same rule as EmployeeW9Invite.blocking_delivery_for, for every row in one query.
+    # Same rule as EmployeeW9Invite.blocking_delivery_for, for every row in
+    # one query, for W-9 and W-4 link emails alike.
     def blocked_addresses
-      @blocked_addresses ||= EmployeeW9Invite.blocked_addresses_by_employee(company_id: company.id, employee_ids: employees.map(&:id))
+      @blocked_addresses ||= begin
+        ids = employees.map(&:id)
+        w4 = EmployeeW4Invite.blocked_addresses_by_employee(company_id: company.id, employee_ids: ids)
+        EmployeeW9Invite.blocked_addresses_by_employee(company_id: company.id, employee_ids: ids).tap do |by|
+          w4.each { |id, emails| by[id].merge(emails) }
+        end
+      end
     end
 
     # Only the reviews the status reads: never quarantined (wrong person) or

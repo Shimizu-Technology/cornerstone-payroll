@@ -69,7 +69,7 @@ module OnboardingForms
         end
       end
       { recipients: recipients, excluded: excluded, max_size: MAX_SIZE, daily_remaining: daily_remaining(company),
-        online_open: W4Request.online_open?(company) }
+        online_open: W4Request.online_open?(company) || W4Delivery.link_enabled?(company) }
     end
 
     def start!(company:, actor:, employee_ids:, request_key:, request: nil)
@@ -135,8 +135,19 @@ module OnboardingForms
         # Locked, so an invite mid-issue (W4Invite#record_issue!) finishes
         # first and is read with its link, or sees this cancel and rolls back.
         queued = locked.sends.where(status: "queued").order(:id).lock.to_a
-        OnboardingFormSend.where(id: queued.reject(&:employee_account_link_id).map(&:id))
+        OnboardingFormSend.where(id: queued.reject { |send| send.employee_account_link_id || send.employee_w4_invite_id }.map(&:id))
           .update_all(status: "cancelled", message: "Batch cancelled", updated_at: now)
+        # Emailed W-4 links close now: they are Payroll's own, with no login to
+        # end (W4Routes). Sent ones read revoked; one whose email never
+        # confirmed reads cancelled.
+        link_sends = locked.sends.where(status: %w[queued sent failed], channel: "w4_link").where.not(employee_w4_invite_id: nil).to_a
+        W4Routes.close_for_cancelled_batch!(link_sends.map(&:employee_w4_invite_id), company_id: company.id, actor: actor, at: now)
+        link_sends.group_by { |send| send.status == "sent" }.each do |sent, rows|
+          OnboardingFormSend.where(id: rows.map(&:id)).update_all(
+            sent ? { status: "revoked", message: "Link closed after the batch was cancelled", updated_at: now } :
+              { status: "cancelled", sent_at: nil, reason_code: "unconfirmed", message: CANCELLED_UNCONFIRMED, updated_at: now }
+          )
+        end
         # An app user's email recorded but never confirmed (its run stopped):
         # settled here, never revoked. Their app login stays.
         OnboardingFormSend.where(id: queued.select { |send| send.employee_account_link_id && send.channel == "app_request" }.map(&:id))
@@ -169,7 +180,7 @@ module OnboardingForms
 
         # An earlier run recorded this send's email attempt and stopped before
         # its result (a recovered batch): don't send a second email.
-        if send.employee_account_link_id
+        if send.employee_account_link_id || send.employee_w4_invite_id
           settle_queued_send!(send, status: "failed", message: UNCONFIRMED, reason_code: "unconfirmed")
           next
         end
@@ -215,7 +226,7 @@ module OnboardingForms
         next unless batch.running?
 
         now = Time.current
-        batch.sends.where(status: "queued").where.not(employee_account_link_id: nil)
+        batch.sends.where(status: "queued").where("employee_account_link_id IS NOT NULL OR employee_w4_invite_id IS NOT NULL")
           .update_all(status: "failed", message: UNCONFIRMED, reason_code: "unconfirmed", updated_at: now)
         batch.sends.where(status: "queued").update_all(status: "failed", message: "Stopped before sending", updated_at: now)
         batch.update!(status: "finished", finished_at: now)

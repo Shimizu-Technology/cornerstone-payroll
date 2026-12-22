@@ -7,8 +7,10 @@ class W4ReviewSubmission
 
   # W4-4 supplies the signing ceremony and writes the signature in this block
   # after the company, employee, and previous pending request are locked.
-  def self.signed!(employee:, actor:, link:, &create_signature)
-    new(employee: employee, actor: actor).signed!(link, &create_signature)
+  # keep_invite: the emailed W-4 link that is signing; every other open link
+  # for the worker closes (W4Routes), whichever route signed.
+  def self.signed!(employee:, actor:, link:, keep_invite: nil, &create_signature)
+    new(employee: employee, actor: actor).signed!(link, keep_invite: keep_invite, &create_signature)
   end
 
   def self.invalid_paper!(employee:, actor:, values:, reason:)
@@ -58,6 +60,7 @@ class W4ReviewSubmission
       rescue W4LockInGuard::Decrease => error
         next record_invalid_paper!(values, reason: error.reason)
       end
+      W4Routes.close_others!(employee: employee, reason: "paper_received", actor: current_actor)
       if CompanyFeatures.for(company).client_managed_employee_lifecycle? &&
           !EmployeeProfileIdentity.own_record_for_client_managed?(employee, current_actor)
         apply_client_managed!(values, attributes.to_h.symbolize_keys[:w4_effective_on])
@@ -67,10 +70,11 @@ class W4ReviewSubmission
     end
   end
 
-  def signed!(link)
+  def signed!(link, keep_invite: nil)
     with_submission_lock do
       previous = supersede_pending!
       signature = yield employee
+      W4Routes.close_others!(employee: employee, reason: "signed_elsewhere", keep: keep_invite, actor: actor)
       submit!(signature.election_attributes, previous: previous, signature: signature, link: link)
     end
   end
