@@ -1,14 +1,14 @@
 # Timekeeping: one-page guide for supervisors and managers
 
-**Who sees what.** A **time supervisor** works in the supervisor workspace: Today, Review shifts, Leave requests, Team hours, Activity, Time clock PINs, Pay stubs, Roles & access and Location rules. A supervisor sees only the workers in their own review groups, and never acts on their own record. The **Team** page (live break and work-switch fixes) and **Lock all time clocks** belong to Payroll staff and the client's timekeeping manager. Some tabs show only when your company has them turned on.
+**Who sees what.** A **time supervisor** works in the supervisor workspace: Today, Review shifts, Leave requests, Team hours, Activity, Time clock PINs, Pay stubs, Roles & access and Location rules. A supervisor sees only the workers in their own review groups, and never acts on their own record. The **Who's working** page (live break and work-switch fixes) and **Lock all time clocks** belong to Payroll staff and the client's timekeeping manager. Some tabs show only when your company has them turned on.
 
 ## Today
 
 **Today attention** lists what needs you, with a count on each row ("All clear" when nothing does). Overtime shows as **{n}h projected OT**, the overtime the open shifts are on track for. **Review shifts** takes you straight to the waiting shifts.
 
-## Team and time clocks (Payroll staff and client timekeeping managers)
+## Who's working and time clocks (Payroll staff and client timekeeping managers)
 
-- **Team** shows each worker's live status. If a worker forgot a break or a job change, use **Start break**, **End break**, **Switch work** (then **Record switch**) or **Clock out** for them. Each needs a reason, and each is recorded under your name.
+- **Who's working** shows each worker's live status. If a worker forgot a break or a job change, use **Start break**, **End break**, **Switch work** (then **Record switch**) or **Clock out** for them. Each needs a reason, and each is recorded under your name.
 - **Lock all time clocks** (Time-clock kiosks page) stops every tablet from taking sign-ins right away and signs out anyone signed in. It needs a reason. Only **Unlock all time clocks** reopens them. Supervisors can't do this; ask an administrator.
 
 ## Review shifts
@@ -16,7 +16,7 @@
 - **Approve one shift.** After you approve, **Undo** stays open for 15 minutes (**Undo**, then **Confirm undo**). Only approvals can be undone.
 - **Bulk review.** Select up to 100 shifts, then **Approve {n}** or **Send back {n}** with a reason. Where review batches are on, it's all or nothing: if any shift can't be saved, none are. Otherwise the ones that can't be saved are skipped and the rest go through.
 - **Worked during lunch.** When a worker reports it (phone or time clock), the shift goes back to waiting with a **Worked during lunch** badge, even if it was approved. The report doesn't pay anything by itself: the lunch stays unpaid until you open the shift, tap **Mark lunch paid (worked)** for that lunch, and approve the shift. If you don't, the worker is underpaid.
-- **Break names.** Workers see **Lunch** and **Short break** (or your company's own break names); Review shifts and Who's working use the same words.
+- **Break names.** Workers see **Lunch** and **Short break** (or your company's own break names); Review shifts uses the same words; Who's working, Record work and the Fix drawer match once #1522 (merging) ships.
 - **Change requests from workers.** **Approve change** then **Apply change** turns the worker's request into a correction; the shift still needs your approval afterwards. **Reject** then **Reject change** needs a reason.
 - **Cutoff passed vs. a locked period.** After the payroll cutoff you can still review, edit and approve shifts, and workers can still clock in and out. A **locked period** is different: clocking, breaks, time recovery, corrections and review decisions for it are refused until an administrator or the client manager unlocks it.
 

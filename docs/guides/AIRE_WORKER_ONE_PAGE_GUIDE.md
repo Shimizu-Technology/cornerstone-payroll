@@ -18,13 +18,13 @@
 | Every shift waited for approval | A normal clock-in and clock-out is **approved automatically** |
 | You could change your own hours | Any change you make to your hours **waits for your supervisor** |
 
-**Your PIN.** Keep your **current PIN**. It works on the new tablet the first time you use it. Never used the tablet? Set a PIN in the app.
+**Your PIN.** Keep your **current PIN**. It works on the new tablet the first time you use it. Never used the tablet? Set a PIN in the app, or ask your supervisor. (This is being set up before the start date.)
 
 ## Office tablet
 
-1. Type your **PIN** (the same one as before) and tap **Continue**. If the wrong name shows, tap **This isn't me**.
+1. Type your **PIN** (the same one as before, once that's set up before the start date) and tap **Continue**. If the wrong name shows, tap **This isn't me**.
 2. **Clock in.** If you have one job, tap **Clock in**. If you have more than one, tap your job; that clocks you in.
-3. **The tablet counts to 5, then saves.** Tapped the wrong thing? Tap **Cancel**. You can walk away; it still saves. After it saves, **Undo** shows for about 10 seconds.
+3. **The tablet counts to 5, then saves.** Tapped the wrong thing? Tap **Cancel**. In a hurry? Tap **Clock in now** or **Clock out now**. You can walk away; it still saves. After it saves, **Undo** shows for about 10 seconds.
 4. **Lunch.** Tap **Lunch** when you stop to eat. When you're back, type your PIN and tap **Back to work**. Leaving for the day from lunch? Tap **Go home**.
 5. **Switch work.** Tap **Switch work**, tap the job, then **Switch**. You stay clocked in. You need at least one minute on the current job first.
 6. **Clock out.** Tap **Clock out**. Forgot to clock out earlier? Tap **I stopped earlier** and set the time you really stopped. Your supervisor checks it.
@@ -55,7 +55,7 @@ The tablet also shows how many of your shifts are **waiting for approval**.
 2. Enter the date, start and end time, your work category, any lunch, and a short note if you like (student, aircraft or lesson).
 3. Tap **Send for approval**. It shows **Waiting for approval** until your supervisor approves it.
 4. Your supervisor approves every hour you log.
-5. Made a mistake before it's approved? Tap **Request change**, or **Withdraw entry** and log it again.
+5. Made a mistake before it's approved? Tap **Request change**, or tap **Withdraw**, then **Withdraw entry**, and log it again.
 
 ## Approval
 

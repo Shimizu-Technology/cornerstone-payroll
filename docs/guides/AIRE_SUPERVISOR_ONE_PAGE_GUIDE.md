@@ -4,21 +4,20 @@
 
 **One rule.** From the start date, every clock-in, clock-out and hand-entered shift goes only into the new system. Never tell a worker to use the old clock "just for today". Time worked before the start date stays in the old clock.
 
-**Who approves.** Review groups are **CFI**, **Maintenance** and **Administration**. The **CFI approver** approves CFIs; the **operations approver** approves everyone else. As client managers, both of you can see all three groups. Only you two approve time.
+**Who approves.** Review groups are **CFI**, **Maintenance** and **Administration**. The **CFI approver** approves CFIs; the **operations approver** approves everyone else. As client managers, both of you see all three groups in **Review shifts** and **Who's working**. Only you two approve time.
 
 ## Where things are (Time menu)
 
-- **Today & Who's Working:** what needs you today.
 - **Review shifts:** approve, fix, send back.
 - **Who's working:** live status, **Record work**, and break or job fixes for a worker.
-- **Time-clock kiosks:** tablets (**Devices** tab) and **Time clock PINs**.
+- **Time-clock kiosks:** tablets (**Time clocks** tab) and **Time clock PINs**.
 
 ## What's different for you
 
 | Before | Now |
 |---|---|
 | Approvals page | **Review shifts** |
-| You could approve your own time | The same: you **can approve your own time**. Each self-approval is recorded in the audit trail |
+| You could approve your own time | Being built, on before launch: you'll **approve your own time**, and each self-approval is recorded. Until it's on, approve each other's |
 | "Approve all for this person" | Search for the person, tick the box at the top, **Approve selected** |
 | Deny | **Needs a fix** (or **Deny**) in the shift, with a reason |
 | Every break unpaid | Workers record **lunch only**. A lunch under 30 minutes is **paid**, as the law requires |
@@ -28,8 +27,8 @@
 
 ## Every day (about 5 minutes)
 
-1. **Today & Who's Working** lists what needs you. Ordinary shifts are already approved, so the list is short. **All clear** means nothing does.
-2. **Review shifts.**
+1. Open **Review shifts**. Ordinary shifts are already approved, so the list is short.
+2. **Review the waiting shifts.**
    - **Approve** a shift that looks right. **Undo** stays open for 15 minutes.
    - **Approve many:** tick shifts (up to 100), then **Approve selected**. When the page says **all or nothing**, one shift that can't be saved stops them all, and you'll see why.
    - **Needs a fix** (or **Send back for a fix** for several) needs a short reason the worker will see.
@@ -53,19 +52,19 @@
 ## Tablet and PINs
 
 - **One tablet** in the office. Each worker chooses the tablet or the phone.
-- **Workers keep their current PINs.** Each old PIN works the first time the worker uses the new tablet. A worker who never uses the tablet can set a PIN in the app.
-- **Forgot PIN or locked out:** **Time-clock kiosks › Time clock PINs**, find the worker, **Unlock** or **New PIN**. A new PIN shows once; hand the slip to the worker, then close it.
-- **Tablet paused** after many wrong PINs: unlock it in the **Devices** tab.
-- **"Didn't save" list:** check it daily and add any missing punch in Review shifts.
-- **Lost or broken tablet:** **Revoke** it right away, then pair a new one.
+- **Workers keep their current PINs** (being built before launch). Each old PIN works the first time the worker uses the new tablet. A worker who never uses the tablet can set a PIN in the app.
+- **Forgot PIN or locked out:** **Time-clock kiosks › Time clock PINs**, find the worker, **Unlock** or **New PIN**. A new PIN shows once; give it to the worker in person, then tap **Done**.
+- **Tablet paused** after many wrong PINs: unlock it in the **Time clocks** tab.
+- **"Didn't save" list:** check it daily. Add missing time on **Who's working › Record work**; fix an existing shift in **Review shifts**.
+- **Lost or broken tablet:** **Revoke kiosk** right away, then pair a new one.
 
 ## Before each payroll cutoff
 
-Clear every waiting or flagged shift in **Review shifts**, including every **Worked during lunch**. After the cutoff you can still approve; once the dates are **locked**, only an administrator can unlock them.
+Clear every waiting or flagged shift in **Review shifts**, including every **Worked during lunch**. After the cutoff you can still approve; once the dates are **locked**, only Cornerstone's administrator (or a manager given lock access) can unlock them.
 
 ## The week before the switch
 
-- **PINs.** Nothing to hand out: workers keep their current PINs.
+- **PINs.** Nothing to hand out: workers keep their current PINs (being built before launch; Cornerstone confirms it's on).
 - **Edits need approval.** Tell workers that changing their own hours now waits for you.
 - Show each CFI **Log completed work** once. CFIs can log the same day or later.
 - Remind everyone: **Lunch** replaces Start break, and the tablet **counts to 5** before it saves.
