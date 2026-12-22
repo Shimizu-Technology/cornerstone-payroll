@@ -16,59 +16,160 @@
 #   the client has no portal to link to.
 #
 # No new table: every column sits on an existing RLS-protected Tax table.
+# Each step takes its lock with a 5 second timeout; checks are added NOT
+# VALID and validated separately, and indexes are built concurrently, so a
+# busy table is never blocked for long. down refuses while any skipped
+# notice exists rather than deleting that history.
 class AddTaxClientStatusEmails < ActiveRecord::Migration[8.1]
+  disable_ddl_transaction!
+
+  NOTICES = :tax_practice_notifications
+  STATUS_CHECK = "tax_practice_notifications_status_check"
+  RECIPIENT_CHECK = "tax_practice_notifications_email_recipient"
+  WIDE_STATUSES = "status IN ('pending', 'sent', 'failed', 'read', 'dismissed', 'skipped')"
+  NARROW_STATUSES = "status IN ('pending', 'sent', 'failed', 'read', 'dismissed')"
+  WIDE_RECIPIENT = "channel <> 'email' OR recipient_email IS NOT NULL OR status = 'skipped'"
+  NARROW_RECIPIENT = "channel <> 'email' OR recipient_email IS NOT NULL"
+  NEW_CHECKS = {
+    "tax_practice_notifications_skipped" => "status <> 'skipped' OR (skipped_at IS NOT NULL AND skip_reason IS NOT NULL)",
+    "tax_practice_notifications_skip_reason_check" => "skip_reason IS NULL OR skip_reason ~ '^[a-z][a-z0-9_]{0,59}$'",
+    "tax_practice_notifications_attempts_check" => "attempts BETWEEN 0 AND 100",
+    "tax_practice_notifications_dedupe_key_length" => "dedupe_key IS NULL OR char_length(dedupe_key) BETWEEN 1 AND 120"
+  }.freeze
+  HOURS_CHECK = "tax_practice_settings_firm_hours_length"
+  DEDUPE_INDEX = "idx_tax_practice_notifications_dedupe"
+  DUE_INDEX = "idx_tax_practice_notifications_due"
+  REFUSAL = "Cannot remove client status emails while skipped notices exist; they are the return's email history."
+
   def up
-    change_table :tax_practice_notifications, bulk: true do |t|
-      t.timestamptz :deliver_after
-      t.integer :attempts, null: false, default: 0
-      t.timestamptz :next_attempt_at
-      t.string :skip_reason
-      t.timestamptz :skipped_at
-      t.string :dedupe_key
+    locked_step do
+      add_column NOTICES, :deliver_after, :timestamptz unless column_exists?(NOTICES, :deliver_after)
+      add_column NOTICES, :attempts, :integer, null: false, default: 0 unless column_exists?(NOTICES, :attempts)
+      add_column NOTICES, :next_attempt_at, :timestamptz unless column_exists?(NOTICES, :next_attempt_at)
+      add_column NOTICES, :skip_reason, :string unless column_exists?(NOTICES, :skip_reason)
+      add_column NOTICES, :skipped_at, :timestamptz unless column_exists?(NOTICES, :skipped_at)
+      add_column NOTICES, :dedupe_key, :string unless column_exists?(NOTICES, :dedupe_key)
     end
-    remove_check_constraint :tax_practice_notifications, name: "tax_practice_notifications_status_check"
-    add_check_constraint :tax_practice_notifications,
-      "status IN ('pending', 'sent', 'failed', 'read', 'dismissed', 'skipped')", name: "tax_practice_notifications_status_check"
-    remove_check_constraint :tax_practice_notifications, name: "tax_practice_notifications_email_recipient"
-    add_check_constraint :tax_practice_notifications,
-      "channel <> 'email' OR recipient_email IS NOT NULL OR status = 'skipped'", name: "tax_practice_notifications_email_recipient"
-    add_check_constraint :tax_practice_notifications, "status <> 'skipped' OR (skipped_at IS NOT NULL AND skip_reason IS NOT NULL)",
-      name: "tax_practice_notifications_skipped"
-    add_check_constraint :tax_practice_notifications, "skip_reason IS NULL OR skip_reason ~ '^[a-z][a-z0-9_]{0,59}$'",
-      name: "tax_practice_notifications_skip_reason_check"
-    add_check_constraint :tax_practice_notifications, "attempts BETWEEN 0 AND 100",
-      name: "tax_practice_notifications_attempts_check"
-    add_check_constraint :tax_practice_notifications,
-      "dedupe_key IS NULL OR char_length(dedupe_key) BETWEEN 1 AND 120", name: "tax_practice_notifications_dedupe_key_length"
-    add_index :tax_practice_notifications, %i[organization_id dedupe_key], unique: true, where: "dedupe_key IS NOT NULL",
-      name: "idx_tax_practice_notifications_dedupe"
-    add_index :tax_practice_notifications, %i[deliver_after id], where: "status = 'pending' AND deliver_after IS NOT NULL",
-      name: "idx_tax_practice_notifications_due"
+    replace_check(NOTICES, STATUS_CHECK, WIDE_STATUSES, includes: "skipped")
+    replace_check(NOTICES, RECIPIENT_CHECK, WIDE_RECIPIENT, includes: "skipped")
+    NEW_CHECKS.each do |name, expression|
+      locked_step { add_check_constraint NOTICES, expression, name: name, validate: false unless check_exists?(NOTICES, name) }
+      locked_step { validate_check_constraint NOTICES, name: name unless validated?(NOTICES, name) }
+    end
+    drop_invalid_index(DEDUPE_INDEX)
+    add_index NOTICES, %i[organization_id dedupe_key], unique: true, where: "dedupe_key IS NOT NULL",
+      name: DEDUPE_INDEX, algorithm: :concurrently, if_not_exists: true
+    drop_invalid_index(DUE_INDEX)
+    add_index NOTICES, %i[deliver_after id], where: "status = 'pending' AND deliver_after IS NOT NULL",
+      name: DUE_INDEX, algorithm: :concurrently, if_not_exists: true
 
-    add_column :tax_returns, :client_emails_off, :boolean, null: false, default: false
-
-    add_column :tax_practice_settings, :firm_hours, :string
-    add_check_constraint :tax_practice_settings, "firm_hours IS NULL OR char_length(firm_hours) <= 200",
-      name: "tax_practice_settings_firm_hours_length"
+    locked_step do
+      add_column :tax_returns, :client_emails_off, :boolean, null: false, default: false unless column_exists?(:tax_returns, :client_emails_off)
+      add_column :tax_practice_settings, :firm_hours, :string unless column_exists?(:tax_practice_settings, :firm_hours)
+    end
+    locked_step do
+      unless check_exists?(:tax_practice_settings, HOURS_CHECK)
+        add_check_constraint :tax_practice_settings, "firm_hours IS NULL OR char_length(firm_hours) <= 200",
+          name: HOURS_CHECK, validate: false
+      end
+    end
+    locked_step { validate_check_constraint :tax_practice_settings, name: HOURS_CHECK unless validated?(:tax_practice_settings, HOURS_CHECK) }
   end
 
   def down
-    remove_check_constraint :tax_practice_settings, name: "tax_practice_settings_firm_hours_length"
-    remove_column :tax_practice_settings, :firm_hours
-    remove_column :tax_returns, :client_emails_off
+    refuse_while_skipped_notices_exist!
+    locked_step do
+      remove_check_constraint :tax_practice_settings, name: HOURS_CHECK if check_exists?(:tax_practice_settings, HOURS_CHECK)
+      remove_column :tax_practice_settings, :firm_hours if column_exists?(:tax_practice_settings, :firm_hours)
+      remove_column :tax_returns, :client_emails_off if column_exists?(:tax_returns, :client_emails_off)
+    end
+    remove_index NOTICES, name: DUE_INDEX, algorithm: :concurrently, if_exists: true
+    remove_index NOTICES, name: DEDUPE_INDEX, algorithm: :concurrently, if_exists: true
+    locked_step(tax_rows: true) do
+      # Under the table lock, so no skipped notice can appear between the check and the narrowing.
+      execute "LOCK TABLE #{NOTICES} IN SHARE ROW EXCLUSIVE MODE"
+      raise ActiveRecord::IrreversibleMigration, REFUSAL if any_skipped_notices?
 
-    execute "DELETE FROM tax_practice_notifications WHERE status = 'skipped'"
-    remove_index :tax_practice_notifications, name: "idx_tax_practice_notifications_due"
-    remove_index :tax_practice_notifications, name: "idx_tax_practice_notifications_dedupe"
-    %w[dedupe_key_length attempts_check skip_reason_check skipped email_recipient status_check].each do |suffix|
-      remove_check_constraint :tax_practice_notifications, name: "tax_practice_notifications_#{suffix}"
+      NEW_CHECKS.each_key { |name| remove_check_constraint NOTICES, name: name if check_exists?(NOTICES, name) }
+      [ [ STATUS_CHECK, NARROW_STATUSES ], [ RECIPIENT_CHECK, NARROW_RECIPIENT ] ].each do |name, expression|
+        remove_check_constraint NOTICES, name: name if check_exists?(NOTICES, name)
+        add_check_constraint NOTICES, expression, name: name, validate: false
+      end
     end
-    add_check_constraint :tax_practice_notifications, "status IN ('pending', 'sent', 'failed', 'read', 'dismissed')",
-      name: "tax_practice_notifications_status_check"
-    add_check_constraint :tax_practice_notifications, "channel <> 'email' OR recipient_email IS NOT NULL",
-      name: "tax_practice_notifications_email_recipient"
-    change_table :tax_practice_notifications, bulk: true do |t|
-      t.remove :deliver_after, :attempts, :next_attempt_at, :skip_reason, :skipped_at, :dedupe_key
+    # Validation scans every row, so it needs the Tax system scope too.
+    locked_step(tax_rows: true) do
+      [ STATUS_CHECK, RECIPIENT_CHECK ].each { |name| validate_check_constraint NOTICES, name: name unless validated?(NOTICES, name) }
     end
+    locked_step do
+      %i[deliver_after attempts next_attempt_at skip_reason skipped_at dedupe_key].each do |column|
+        remove_column NOTICES, column if column_exists?(NOTICES, column)
+      end
+    end
+  end
+
+  private
+
+  # DDL steps read no rows, so row security is off for them. A step that
+  # reads rows sets the Tax system scope for its own transaction, because
+  # the Tax tables force row-level security and Payroll's system mode does
+  # not open them.
+  def locked_step(tax_rows: false)
+    transaction do
+      execute "SET LOCAL lock_timeout = '5s'"
+      # Set either way, so a step never inherits the setting of the one before.
+      execute "SET LOCAL row_security = #{tax_rows ? 'on' : 'off'}"
+      if tax_rows
+        execute "SELECT set_config('app.rls_mode', 'tax_system', true), set_config('app.tax_scope', 'system', true)"
+      end
+      yield
+    end
+  end
+
+  # Swaps a check for a wider one, NOT VALID first, then validates it.
+  def replace_check(table, name, expression, includes:)
+    locked_step do
+      unless check_definition(table, name)&.include?(includes)
+        remove_check_constraint table, name: name if check_exists?(table, name)
+        add_check_constraint table, expression, name: name, validate: false
+      end
+    end
+    locked_step { validate_check_constraint table, name: name unless validated?(table, name) }
+  end
+
+  def refuse_while_skipped_notices_exist!
+    found = locked_step(tax_rows: true) { any_skipped_notices? }
+    raise ActiveRecord::IrreversibleMigration, REFUSAL if found
+  end
+
+  def any_skipped_notices?
+    column_exists?(NOTICES, :skip_reason) &&
+      connection.select_value("SELECT EXISTS (SELECT 1 FROM #{NOTICES} WHERE status = 'skipped')") == true
+  end
+
+  # A concurrent build that was interrupted leaves an invalid index behind;
+  # drop it so the rerun builds it again.
+  def drop_invalid_index(name)
+    invalid = connection.select_value(<<~SQL.squish)
+      SELECT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE c.relname = #{connection.quote(name)} AND NOT i.indisvalid)
+    SQL
+    execute "DROP INDEX CONCURRENTLY IF EXISTS #{connection.quote_table_name(name)}" if invalid
+  end
+
+  def check_exists?(table, name)
+    !check_definition(table, name).nil?
+  end
+
+  def check_definition(table, name)
+    connection.select_value(<<~SQL.squish)
+      SELECT pg_get_constraintdef(oid) FROM pg_constraint
+      WHERE conrelid = '#{table}'::regclass AND conname = #{connection.quote(name)}
+    SQL
+  end
+
+  def validated?(table, name)
+    connection.select_value(<<~SQL.squish) == true
+      SELECT convalidated FROM pg_constraint WHERE conrelid = '#{table}'::regclass AND conname = #{connection.quote(name)}
+    SQL
   end
 end

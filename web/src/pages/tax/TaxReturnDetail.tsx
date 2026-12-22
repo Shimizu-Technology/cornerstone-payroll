@@ -180,11 +180,17 @@ export function TaxReturnDetail(): ReactElement {
             onRetryStages={() => setStagesAttempt((value) => value + 1)}
             onSaved={saved}
           />
-          <TaxReturnClientEmails
-            key={`${taxReturn.id}:${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}`}
-            returnId={taxReturn.id}
-            clientHref={taxClientPath(taxReturn.tax_client_id)}
-          />
+          {/* Its own boundary: a problem in the email history never hides the Stage panel above it. */}
+          <TaxPanelErrorBoundary
+            resetKey={`${taxReturn.id}:${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}`}
+            title="Client emails couldn’t be shown. Nothing was lost."
+          >
+            <TaxReturnClientEmails
+              key={`${taxReturn.id}:${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}`}
+              returnId={taxReturn.id}
+              clientHref={taxClientPath(taxReturn.tax_client_id)}
+            />
+          </TaxPanelErrorBoundary>
           <TaxReturnFilingPanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnOutcomePanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnFacts taxReturn={taxReturn} people={staffPeople} onSaved={saved} />

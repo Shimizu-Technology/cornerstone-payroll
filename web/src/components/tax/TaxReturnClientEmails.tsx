@@ -9,12 +9,37 @@ import { taxPracticeApi, type TaxClientEmail, type TaxClientEmailState, type Tax
 import { CheckboxRow } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
-const STATUS: Record<TaxClientEmailStatus, { label: string; variant: 'info' | 'success' | 'outline' | 'danger' }> = {
+type StatusStyle = { label: string; variant: 'info' | 'success' | 'outline' | 'danger' };
+
+const STATUS: Record<TaxClientEmailStatus, StatusStyle> = {
   pending: { label: 'Waiting to send', variant: 'info' },
   sent: { label: 'Sent', variant: 'success' },
   skipped: { label: 'Not sent', variant: 'outline' },
   failed: { label: 'Couldn’t send', variant: 'danger' },
 };
+
+/** A status this page doesn't know yet (a newer API) still renders. */
+const UNKNOWN_STATUS: StatusStyle = { label: 'Unknown', variant: 'outline' };
+
+function statusStyle(status: string): StatusStyle {
+  return Object.hasOwn(STATUS, status) ? STATUS[status as TaxClientEmailStatus] : UNKNOWN_STATUS;
+}
+
+/**
+ * Reads the client email panel's state defensively: a missing or malformed
+ * response (an older API, a test double) becomes an empty list rather than a
+ * crash, so the rest of the return page still renders.
+ */
+function normalizeClientEmailState(raw: unknown): TaxClientEmailState {
+  const value = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof TaxClientEmailState, unknown>>;
+  const list = Array.isArray(value.client_emails) ? value.client_emails : [];
+  return {
+    client_emails: list.filter((item): item is TaxClientEmail => Boolean(item) && typeof item === 'object' && typeof (item as TaxClientEmail).id === 'number'),
+    client_emails_off: value.client_emails_off === true,
+    client_wants_email: value.client_wants_email !== false,
+    client_has_email: value.client_has_email !== false,
+  };
+}
 
 function detail(email: TaxClientEmail): string {
   if (email.status === 'sent') return `Sent ${guamDateTime(email.sent_at)}${email.sent_to_portal ? ' · with a portal link' : ''}`;
@@ -22,7 +47,8 @@ function detail(email: TaxClientEmail): string {
     return email.attempts > 0 ? `Trying again soon (${email.attempts} tries so far)` : `Goes out ${guamDateTime(email.deliver_after)}`;
   }
   if (email.status === 'failed') return `Gave up after ${email.attempts} tries`;
-  return email.skip_label ?? 'Not sent';
+  if (email.status === 'skipped') return email.skip_label ?? 'Not sent';
+  return '';
 }
 
 /** A return's automatic client status emails, and its "Don't email this client" switch. */
@@ -37,7 +63,7 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
     const controller = new AbortController();
     setFailed(false);
     taxPracticeApi.listClientEmails(returnId, controller.signal)
-      .then((next) => { if (!controller.signal.aborted) setState(next); })
+      .then((next) => { if (!controller.signal.aborted) setState(normalizeClientEmailState(next)); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [returnId, attempt]);
@@ -46,7 +72,7 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
     await run(async () => {
       setProblem(undefined);
       try {
-        setState(await taxPracticeApi.setClientEmailsOff(returnId, off));
+        setState(normalizeClientEmailState(await taxPracticeApi.setClientEmailsOff(returnId, off)));
       } catch (error) {
         setProblem(`${validationMessage(error, 'The setting couldn’t be saved.')} Nothing was changed.`);
       }
@@ -106,10 +132,10 @@ export function TaxReturnClientEmails({ returnId, clientHref }: { returnId: numb
               {state.client_emails.map((email) => (
                 <li key={email.id} className="flex flex-col gap-2 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 space-y-1">
-                    <p className="break-words text-sm font-semibold text-neutral-950">{email.subject}</p>
+                    <p className="break-words text-sm font-semibold text-neutral-950">{email.subject || 'Client status email'}</p>
                     <p className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-600">
-                      <Badge variant={STATUS[email.status].variant}>{STATUS[email.status].label}</Badge>
-                      <span>{detail(email)}</span>
+                      <Badge variant={statusStyle(email.status).variant}>{statusStyle(email.status).label}</Badge>
+                      {detail(email) && <span>{detail(email)}</span>}
                     </p>
                   </div>
                   {email.status === 'pending' && (

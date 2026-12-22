@@ -91,21 +91,79 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
     expect(reload(notice).sent_at).to be_present
   end
 
-  it "links to the client portal when the client has an active portal login" do
-    portal_user = create(:user, organization: organization, company: company, role: :client, email: "avery.portal@example.test")
-    as_tax_staff(organization) do
-      TaxClientAccountLink.create!(organization: organization, tax_client: client, user: portal_user, relationship: "self",
-        status: "active", accepted_at: Time.current)
-    end
-    allow(TaxPortalOriginRegistry).to receive(:portal_origin).with("harbor-example").and_return("https://harbor-example.portal.test")
-    notice = move!("ready_to_sign")
-    travel_to(6.minutes.from_now) { expect(deliver(notice)).to eq(:sent) }
+  describe "the portal link" do
+    let(:portal_user) { create(:user, organization: organization, company: company, role: :client, email: "avery.portal@example.test") }
 
-    email = PortalNotifications::Transport.captured.sole
-    expect(email[:subject]).to eq("Your tax return is ready for your review and signature")
-    expect(email[:text]).to include("Form 8879", "Open my client portal: https://harbor-example.portal.test")
-    expect(email[:text]).not_to include("671-555-0100")
-    expect(reload(notice).metadata).to include("portal_link" => true)
+    before do
+      allow(TaxPortalOriginRegistry).to receive(:portal_origin).with("harbor-example").and_return("https://harbor-example.portal.test")
+    end
+
+    def portal_on!
+      TenantScope.as_system(reason: "Spec client portal") do
+        OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY,
+          turned_on_at: Time.current)
+      end
+    end
+
+    def own_login!(**attributes)
+      as_tax_staff(organization) do
+        TaxClientAccountLink.create!({ organization: organization, tax_client: client, user: portal_user, relationship: "self",
+          status: "active", accepted_at: Time.current }.merge(attributes))
+      end
+    end
+
+    def show_in_portal!
+      as_tax_staff(organization) { TaxReturn.find(tax_return.id).update!(portal_visible: true) }
+    end
+
+    def sent_email
+      notice = move!("ready_to_sign")
+      travel_to(6.minutes.from_now) { expect(deliver(notice)).to eq(:sent) }
+      [ PortalNotifications::Transport.captured.sole, reload(notice) ]
+    end
+
+    it "links to the portal when it is on, the return is shown there, and the client has their own login" do
+      portal_on!
+      show_in_portal!
+      own_login!
+      email, notice = sent_email
+      expect(email[:subject]).to eq("Your tax return is ready for your review and signature")
+      expect(email[:text]).to include("Form 8879", "Open my client portal: https://harbor-example.portal.test")
+      expect(email[:text]).not_to include("671-555-0100")
+      expect(notice.metadata).to include("portal_link" => true)
+    end
+
+    it "gives the office phone instead while the practice's client portal is off" do
+      show_in_portal!
+      own_login!
+      email, notice = sent_email
+      expect(email[:text]).to include("671-555-0100")
+      expect(email[:text]).not_to include("portal.test")
+      expect(notice.metadata).to include("portal_link" => false)
+    end
+
+    it "gives the office phone instead while the return isn't shown in the portal" do
+      portal_on!
+      own_login!
+      email, = sent_email
+      expect(email[:text]).not_to include("portal.test")
+    end
+
+    it "counts an entity officer's login only when it belongs to the address the email goes to" do
+      portal_on!
+      show_in_portal!
+      # Another officer's login doesn't give this address a portal to open.
+      own_login!(relationship: "business_owner", authorization_basis: "entity_officer", invited_email: "other.officer@example.test")
+      email, = sent_email
+      expect(email[:text]).not_to include("portal.test")
+
+      PortalNotifications::Transport.clear_captured!
+      own_login!(relationship: "business_owner", authorization_basis: "entity_officer", invited_email: "AVERY.SAMPLE@example.test",
+        user: create(:user, organization: organization, company: company, role: :client, email: "avery.officer@example.test"))
+      move!("in_preparation")
+      email, = sent_email
+      expect(email[:text]).to include("Open my client portal: https://harbor-example.portal.test")
+    end
   end
 
   it "names the balance due on the ready email and nothing else about money" do
@@ -164,10 +222,22 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
     expect(reload(notice).failure_reason).not_to include("avery")
   end
 
-  it "is picked up by the sweep when its delivery job was lost" do
+it "waits its throttle after a failed send too, so a provider rate limit gets room" do
+  notice = move!("documents_pending")
+  allow(PortalNotifications::Transport).to receive(:deliver).and_raise(StandardError, "rate limited")
+  described_class.throttle_seconds = 0.25
+  job = described_class.new(organization.id, notice.id)
+  expect(job).to receive(:sleep).with(0.25)
+  travel_to(6.minutes.from_now) { expect(job.perform_now).to eq(:retry) }
+end
+
+it "is picked up by the sweep, after its grace, when its delivery job was lost" do
     notice = move!("documents_pending")
     expect(TaxStageNoticeSweepJob.perform_now).to eq(0)
-    travel_to(20.minutes.from_now) do
+    travel_to(TaxReturns::StageNotice::HOLD.from_now + 20.minutes) do
+      expect(TaxStageNoticeSweepJob.perform_now).to eq(0)
+    end
+    travel_to(TaxReturns::StageNotice::HOLD.from_now + TaxStageNoticeSweepJob::GRACE + 1.minute) do
       expect { TaxStageNoticeSweepJob.perform_now }.to have_enqueued_job(described_class).with(organization.id, notice.id)
     end
   end

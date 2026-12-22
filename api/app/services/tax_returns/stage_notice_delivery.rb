@@ -55,7 +55,7 @@ module TaxReturns
       end
 
       client = tax_return.tax_client
-      portal_url = portal_url_for(organization, client)
+      portal_url = portal_url_for(organization, client, tax_return)
       office = office_for(organization).with(portal_url: portal_url)
       content = StageNoticeEmail.content(StageNoticeEmail.template_for(stage), tax_return: tax_return,
         stage_name: stage.name, office: office)
@@ -141,11 +141,27 @@ module TaxReturns
       nil
     end
 
-    # The portal, when the client has an active portal login.
-    def portal_url_for(organization, client)
-      active = TaxClientAccountLink.for_organization(@organization_id)
-        .where(tax_client_id: client.id, status: "active").where.not(user_id: nil).exists?
-      active ? TaxPortalOriginRegistry.portal_origin(organization.portal_host_label) : nil
+    # The portal button goes in only when the practice's client portal is
+    # on, staff have shown this return in the portal, and the address the
+    # email goes to has its own active portal login (the client's own, or an
+    # entity officer's for a business). Otherwise: office phone and hours.
+    def portal_url_for(organization, client, tax_return)
+      return nil unless tax_return.portal_visible && client_portal_on?
+
+      address = client.email.to_s.strip.downcase
+      own_login = TaxClientAccountLink.for_organization(@organization_id)
+        .where(tax_client_id: client.id, status: "active").where.not(user_id: nil)
+        .where("relationship = 'self' OR (authorization_basis = 'entity_officer' AND lower(btrim(invited_email)) = ?)", address)
+        .exists?
+      own_login ? TaxPortalOriginRegistry.portal_origin(organization.portal_host_label) : nil
+    end
+
+    def client_portal_on?
+      sql = ActiveRecord::Base.sanitize_sql_array([
+        "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
+        OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY, @organization_id
+      ])
+      ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
     end
 
     def office_for(organization)

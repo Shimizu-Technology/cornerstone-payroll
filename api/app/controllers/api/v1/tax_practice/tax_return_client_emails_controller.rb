@@ -89,7 +89,7 @@ module Api
           {
             client_emails: emails.map { |notice| TaxReturns::StageNotice.payload(notice) },
             client_emails_off: @tax_return.client_emails_off,
-            client_wants_email: client.notification_preference != "none",
+            client_wants_email: client.notification_preference != "none" && !TaxReturns::StageNotice.portal_emails_off?(client),
             client_has_email: client.email.present?
           }
         end

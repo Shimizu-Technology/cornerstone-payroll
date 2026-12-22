@@ -59,7 +59,7 @@ function ClientEmailNotice({ state, emailClient, onChange, disabled }: {
   const preview = state.preview;
   if (preview && !preview.will_email) {
     return (
-      <p className={`${box} border-neutral-200 bg-neutral-50 text-neutral-700`} data-testid="client-email-notice">
+      <p className={`${box} border-neutral-200 bg-neutral-50 text-neutral-700`} data-testid="client-email-notice" role="status">
         <Mail aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-3px] text-neutral-500" />
         The client won’t be emailed: {preview.skip_label ?? 'email is off for this client'}.
       </p>
@@ -67,9 +67,10 @@ function ClientEmailNotice({ state, emailClient, onChange, disabled }: {
   }
   return (
     <div className={`${box} border-primary-200 bg-primary-50/50 text-neutral-800`} data-testid="client-email-notice">
-      <p className="font-medium text-neutral-950">
+      <p className="font-medium text-neutral-950" role="status">
         <Mail aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-3px] text-primary-700" />
-        {preview?.subject ? <>The client will be emailed: <span className="break-words">‘{preview.subject}’</span></> : 'This stage emails the client.'}
+        {!emailClient ? 'The client won’t be emailed about this move.'
+          : preview?.subject ? <>The client will be emailed: <span className="break-words">‘{preview.subject}’</span></> : 'This stage emails the client.'}
       </p>
       <CheckboxRow
         label="Email the client"
@@ -117,7 +118,11 @@ export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFail
     const controller = new AbortController();
     setEmailPreview({ stageId: emailingStageId });
     taxPracticeApi.previewClientEmail(taxReturn.id, emailingStageId, controller.signal)
-      .then((preview) => { if (!controller.signal.aborted) setEmailPreview({ stageId: emailingStageId, preview }); })
+      .then((preview) => {
+        if (controller.signal.aborted) return;
+        // No usable answer: assume the stage emails, so staff still get the skip box.
+        setEmailPreview(preview && typeof preview === 'object' ? { stageId: emailingStageId, preview } : { stageId: emailingStageId, failed: true });
+      })
       .catch(() => { if (!controller.signal.aborted) setEmailPreview({ stageId: emailingStageId, failed: true }); });
     return () => controller.abort();
   }, [taxReturn.id, emailingStageId]);
@@ -233,15 +238,19 @@ export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFail
           {onRetryStages && <Button type="button" variant="outline" onClick={onRetryStages}>Try again</Button>}
         </Alert>
       )}
-      <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
-        <div className="sm:w-80">
+      <div className="mt-4 sm:w-80">
           <Select label="Move to" value={target} disabled={busy || choices.length === 0} onChange={(event) => { setTarget(event.target.value); setSignatureRefused(false); setFailure(undefined); }}>
             <option value="">{stagesFailed ? 'Stages couldn’t load' : choices.length === 0 ? 'No other active stage' : 'Choose a stage'}</option>
             {choices.map((stage) => (
               <option key={stage.id} value={stage.id}>{stage.name}{stage.requires_signature_before_entry ? ' (needs signature)' : ''}</option>
             ))}
           </Select>
-        </div>
+      </div>
+      {/* Before the button, so the email is read before the move is made. */}
+      {emailingStageId && (
+        <ClientEmailNotice state={currentPreview} emailClient={emailClient} onChange={setEmailClient} disabled={busy} />
+      )}
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <Button type="button" disabled={!targetStage} loading={busy} onClick={() => { void move(); }}>
           <ArrowRightLeft aria-hidden="true" className="mr-2 h-4 w-4" />Move return
         </Button>
@@ -280,9 +289,6 @@ export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFail
             </div>
           </div>
         </div>
-      )}
-      {emailingStageId && (
-        <ClientEmailNotice state={currentPreview} emailClient={emailClient} onChange={setEmailClient} disabled={busy} />
       )}
       {needsSignature && !signatureRefused && (
         <p className="mt-2 text-sm text-warning-900">

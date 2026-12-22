@@ -253,7 +253,7 @@ function NotificationsPanel({ onUnavailable }: { onUnavailable: () => void }): R
                   {['pending', 'sent'].includes(item.status) && (
                     <Button type="button" variant="outline" disabled={busy} onClick={() => change(item, 'read')}><CheckCheck aria-hidden="true" className="mr-2 h-4 w-4" />Mark read</Button>
                   )}
-                  {item.status !== 'dismissed' && (
+                  {item.status !== 'dismissed' && item.status !== 'skipped' && (
                     <Button type="button" variant="ghost" disabled={busy} onClick={() => change(item, 'dismiss')}><X aria-hidden="true" className="mr-2 h-4 w-4" />Dismiss</Button>
                   )}
                 </div>

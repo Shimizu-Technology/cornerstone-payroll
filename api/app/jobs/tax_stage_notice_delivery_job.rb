@@ -20,12 +20,9 @@ class TaxStageNoticeDeliveryJob < ApplicationJob
     outcome = TaxReturns::StageNoticeDelivery.run!(organization_id: organization_id, notice_id: notice_id)
     PayrollTelemetry.log(:info, "tax_stage_notice_delivery", organization_id: organization_id,
       tax_practice_notification_id: notice_id, outcome: outcome)
-    case outcome
-    when :sent, :failed
-      sleep(throttle_seconds) if throttle_seconds.positive?
-    when :retry, :waiting
-      reschedule(organization_id, notice_id)
-    end
+    # A failed send (a 429 included) waits too, so the provider gets room.
+    sleep(throttle_seconds) if %i[sent failed retry].include?(outcome) && throttle_seconds.positive?
+    reschedule(organization_id, notice_id) if %i[retry waiting].include?(outcome)
     outcome
   end
 

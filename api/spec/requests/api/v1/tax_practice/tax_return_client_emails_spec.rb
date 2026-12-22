@@ -39,7 +39,11 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
     RlsDatabase.reset_isolated_runtime_cache!
     tax_workspace_on!(organization)
     tax_grant!(preparer, organization)
+    release_email! if released
   end
+
+  # Most examples send from a practice whose Tax email is released; the hold has its own examples.
+  let(:released) { true }
 
   after { RlsDatabase.reset_isolated_runtime_cache! }
 
@@ -141,7 +145,87 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
     expect(notices.last).to have_attributes(status: "skipped", skip_reason: "return_emails_off")
   end
 
+  it "records the email as skipped when the client's own portal login says don't email" do
+    as_tax_staff(organization) do
+      user = create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_tce_portal")
+      TaxClientAccountLink.create!(organization: organization, tax_client: client, user: user, relationship: "self",
+        status: "active", notification_preference: "none", accepted_at: Time.current)
+    end
+    move(stages.fetch("documents_pending"))
+    expect(notices.sole).to have_attributes(status: "skipped", skip_reason: "client_portal_emails_off")
+    get "#{returns_path}/#{tax_return.id}/client_emails", headers: headers
+    expect(response.parsed_body).to include("client_wants_email" => false)
+  end
+
+  context "when the practice's Tax email is still on hold" do
+    let(:released) { false }
+
+    it "records the email as skipped at once, schedules nothing, and audits the hold" do
+      body = nil
+      expect { body = move(stages.fetch("documents_pending")) }.not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
+      expect(body.dig("client_email", "status")).to eq("skipped")
+      expect(notices.sole).to have_attributes(status: "skipped", skip_reason: "email_on_hold")
+      expect(tax_audit_entries.map(&:action)).to include("tax_stage_notice#held")
+    end
+  end
+
+  describe "races" do
+    def call_enqueue(from:, to:)
+      as_tax_staff(organization) do
+        TaxReturns::StageNotice.enqueue_for(TaxReturn.find(tax_return.id), from: from, to: to, actor: preparer)
+      end
+    end
+
+    it "records nothing for a stale caller whose return has already moved on, and keeps the valid email waiting" do
+      move(stages.fetch("documents_pending"))
+      move(stages.fetch("intake_received"))
+      valid = notices.last
+      expect(valid).to have_attributes(status: "pending", subject: "We received your documents")
+
+      # A late caller still thinks the return just entered "documents pending".
+      stale = nil
+      expect { stale = call_enqueue(from: stages.fetch("in_preparation"), to: stages.fetch("documents_pending")) }
+        .not_to(change { notices.size })
+      expect(stale).to be_nil
+      expect(valid.reload.status).to eq("pending")
+    end
+
+    it "returns the same waiting email to a second caller for one stage entry without skipping it" do
+      first = move(stages.fetch("documents_pending")).fetch("client_email")
+      second = nil
+      expect { second = call_enqueue(from: stages.fetch("in_preparation"), to: stages.fetch("documents_pending")) }
+        .not_to have_enqueued_job(TaxStageNoticeDeliveryJob)
+      expect(second.id).to eq(first.fetch("id"))
+      expect(notices.sole).to have_attributes(status: "pending", skip_reason: nil)
+    end
+
+    it "records the bulk form with one batch of delivery jobs" do
+      other = as_tax_staff(organization) do
+        TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2025, stage: stages.fetch("in_preparation"))
+      end
+      to = stages.fetch("documents_pending")
+      results = nil
+      as_tax_staff(organization) do
+        [ tax_return, other ].each do |item|
+          reloaded = TaxReturn.find(item.id)
+          reloaded.update!(stage: to)
+          TaxReturnWorkflowEvent.record_return_changes!(reloaded, actor: preparer)
+        end
+      end
+      expect(ActiveJob).to receive(:perform_all_later).once.and_call_original
+      expect do
+        results = as_tax_staff(organization) do
+          moves = [ tax_return, other ].map { |item| [ TaxReturn.find(item.id), stages.fetch("in_preparation") ] }
+          TaxReturns::StageNotice.enqueue_for_many(moves, to: to, actor: preparer)
+        end
+      end.to have_enqueued_job(TaxStageNoticeDeliveryJob).exactly(2).times
+      expect(results.map(&:status)).to eq(%w[pending pending])
+    end
+  end
+
   describe "preview" do
+    let(:released) { false }
+
     def preview(stage)
       get "#{returns_path}/#{tax_return.id}/client_emails/preview", headers: headers, params: { tax_workflow_stage_id: stage.id }
       expect(response).to have_http_status(:ok), response.body

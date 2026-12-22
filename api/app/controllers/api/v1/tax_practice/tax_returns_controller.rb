@@ -136,7 +136,11 @@ module Api
 
           previous_stage_id = nil
           unchanged = false
-          save_return!(@tax_return, stage_change: true) do
+          client_email = nil
+          # The client email is recorded in the move's transaction, under the
+          # return's lock, so a stale concurrent move can't skip it.
+          after_record = -> { client_email = client_email_after_move(previous_stage_id) }
+          save_return!(@tax_return, stage_change: true, after_record: after_record) do
             @tax_return.lock!
             previous_stage_id = @tax_return.tax_workflow_stage_id
             # FOR SHARE keeps an admin from changing the stage's flags while
@@ -149,18 +153,19 @@ module Api
           return if performed?
 
           tax_audit("read", resource: @tax_return, metadata: { already_in_stage: true }) if unchanged
-          client_email = client_email_after_move(previous_stage_id) unless unchanged
           render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id, client_email: client_email }
         end
 
         private
 
         # The client status email for the move (TaxReturns::StageNotice), or
-        # nil. skip_client_email: true records it as skipped by staff. The
-        # move is already saved, so a failure here is reported, not raised.
+        # nil. skip_client_email: true records it as skipped by staff. It runs
+        # in one savepoint, so a failure is reported and never undoes the move.
         def client_email_after_move(previous_stage_id)
-          notice = TaxReturns::StageNotice.enqueue_for(@tax_return, from: previous_stage_id, to: @tax_return.stage,
-            actor: current_user, skip: ActiveModel::Type::Boolean.new.cast(params[:skip_client_email]) == true)
+          notice = TaxReturn.transaction(requires_new: true) do
+            TaxReturns::StageNotice.enqueue_for(@tax_return, from: previous_stage_id, to: @tax_return.stage,
+              actor: current_user, skip: ActiveModel::Type::Boolean.new.cast(params[:skip_client_email]) == true)
+          end
           notice && TaxReturns::StageNotice.payload(notice)
         rescue StandardError => error
           Rails.error.report(error, handled: true, context: { tax_return_id: @tax_return.id, area: "tax_stage_notice" })
@@ -220,8 +225,9 @@ module Api
         end
 
         # Runs the block in a transaction, then records the return's workflow
-        # events and the mutation. A refusal is logged and rendered as 422.
-        def save_return!(tax_return, stage_change: false)
+        # events and the mutation, then after_record (still in the transaction).
+        # A refusal is logged and rendered as 422.
+        def save_return!(tax_return, stage_change: false, after_record: nil)
           created = tax_return.new_record?
           TaxReturn.transaction do
             yield
@@ -232,6 +238,7 @@ module Api
               changed_fields: (tax_return.saved_changes.keys - %w[id updated_at created_at]).sort, created: created,
               stage_id: (tax_return.tax_workflow_stage_id if stage_change || created)
             }.compact)
+            after_record&.call
           end
         rescue ActiveRecord::RecordInvalid
           if tax_return.signature_refused?

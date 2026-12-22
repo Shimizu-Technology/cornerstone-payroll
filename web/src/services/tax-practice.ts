@@ -662,7 +662,7 @@ export const taxPracticeApi = {
     api.get<TaxClientEmailState>(`${returnPath(returnId)}/client_emails`, undefined, { signal }),
   previewClientEmail: (returnId: number, stageId: number, signal?: AbortSignal) =>
     api.get<{ preview: TaxClientEmailPreview }>(`${returnPath(returnId)}/client_emails/preview`, { tax_workflow_stage_id: stageId }, { signal })
-      .then((response) => response.preview),
+      .then((response) => response?.preview ?? null),
   skipClientEmail: (returnId: number, emailId: number) =>
     api.post<{ email: TaxClientEmail }>(`${returnPath(returnId)}/client_emails/${emailId}/skip`, {}).then((response) => response.email),
   setClientEmailsOff: (returnId: number, off: boolean) =>

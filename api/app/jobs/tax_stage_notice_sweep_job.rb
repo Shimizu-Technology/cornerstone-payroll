@@ -8,7 +8,10 @@
 class TaxStageNoticeSweepJob < ApplicationJob
   queue_as :default
 
-  GRACE = 10.minutes
+  # Longer than draining a 2,000-return bulk move one email at a time (about
+  # 20 minutes at the delivery job's throttle), so the sweep doesn't queue
+  # duplicates of jobs that are only waiting their turn.
+  GRACE = 45.minutes
   BATCH_SIZE = 200
 
   def perform(now: Time.current)

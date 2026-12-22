@@ -404,8 +404,14 @@ describe('Client status emails', () => {
     expect(mocks.api.previewClientEmail).toHaveBeenCalledWith(71, 4, expect.anything());
     const box = screen.getByRole('checkbox', { name: /Email the client/ });
     expect((box as HTMLInputElement).checked).toBe(true);
+    // The notice comes before the button, so it is read before the move is made.
+    const notice = screen.getByTestId('client-email-notice');
+    const moveButton = screen.getByRole('button', { name: /Move return/ });
+    expect(notice.compareDocumentPosition(moveButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(notice).getByRole('status').textContent).toMatch(/The client will be emailed/);
     await userEvent.click(box);
-    await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
+    expect(within(notice).getByRole('status').textContent).toMatch(/The client won’t be emailed about this move\./);
+    await userEvent.click(moveButton);
     expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4, { skipClientEmail: true });
     expect(await screen.findByText('Moved to Ready to Sign. The client wasn’t emailed.')).toBeTruthy();
   });
@@ -425,6 +431,35 @@ describe('Client status emails', () => {
     expect(screen.queryByRole('checkbox', { name: /Email the client/ })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
     expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4);
+  });
+
+  it('still lets staff move the return when the email data is missing or malformed', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue([...STAGES, readyToSign]);
+    // An older API or an outage: a bare list envelope, and no preview.
+    mocks.api.listClientEmails.mockResolvedValue({ data: [], meta: {} } as never);
+    mocks.api.previewClientEmail.mockResolvedValue(null as never);
+    mocks.api.transitionReturn.mockResolvedValue(record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }));
+    renderDetail();
+    const select = await screen.findByLabelText('Move to');
+    expect(await screen.findByText('No client emails yet.')).toBeTruthy();
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'Ready to Sign' })).toBeTruthy());
+    await userEvent.selectOptions(select, '4');
+    // No usable preview: assume the stage emails, so the skip box is still there.
+    expect(await screen.findByRole('checkbox', { name: /Email the client/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
+    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4);
+  });
+
+  it('shows an email with a status this page doesn’t know yet', async () => {
+    mocks.api.listClientEmails.mockResolvedValue(emailState({ client_emails: [{
+      id: 5, status: 'bounced' as never, subject: 'We received your documents', skip_reason: null, skip_label: null, failure_reason: null,
+      attempts: 0, stage_id: 2, sent_to_portal: null, created_by_id: 3, deliver_after: null, sent_at: null, skipped_at: null,
+      created_at: '2026-12-22T01:00:00Z',
+    }] }));
+    renderDetail();
+    const list = await screen.findByRole('list', { name: 'Client emails' });
+    expect(within(list).getByText('Unknown')).toBeTruthy();
+    expect(await screen.findByLabelText('Move to')).toBeTruthy();
   });
 
   it('never asks about email for a stage that doesn’t email the client', async () => {
