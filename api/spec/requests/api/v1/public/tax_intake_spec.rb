@@ -261,6 +261,48 @@ RSpec.describe "Api::V1::Public::TaxIntake", type: :request do
       expect(result.errors).to eq(%w[first_name])
     end
 
+    describe "front-desk tablet code" do
+      def submit_with_code(code)
+        post submissions_path, params: { submission: intake_answers(source: "kiosk") },
+          headers: { "Origin" => origin, TaxIntakeOfficeToken::HEADER => code }, as: :json
+      end
+
+      it "lets the intake page send the code across origins" do
+        process :options, submissions_path, headers: { "Origin" => origin, "Access-Control-Request-Method" => "POST",
+          "Access-Control-Request-Headers" => "content-type, x-tax-intake-office-token" }
+        expect(response.headers["Access-Control-Allow-Origin"]).to eq(origin)
+        expect(response.headers["Access-Control-Allow-Headers"].to_s.downcase).to include("x-tax-intake-office-token")
+      end
+
+      it "stages a submission sent with the organization's own code and records that a tablet sent it" do
+        code, = TaxIntakeOfficeToken.issue(organization_id: organization.id)
+        submit_with_code(code)
+
+        expect(response).to have_http_status(:created), response.body
+        entry = intake_audit_entries.last
+        expect(entry).to have_attributes(action: "tax_intake.submission_created")
+        expect(entry.metadata).to include("front_desk_tablet" => true, "source" => "kiosk")
+        expect(entry.metadata.to_json).not_to include(code)
+      end
+
+      it "refuses another organization's code, which skipped the per-IP limit, and stages nothing" do
+        code, = TaxIntakeOfficeToken.issue(organization_id: other_org.id)
+        submit_with_code(code)
+
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body).to include("code" => "tax_intake_office_token_mismatch")
+        expect(TenantScope.as_tax_system(reason: "Count spec submissions", actor: "spec") { TaxIntakeSubmission.count }).to eq(0)
+        expect(intake_audit_entries.last).to have_attributes(outcome: "denied", http_status: 403)
+      end
+
+      it "treats a tampered or expired code like no code, since it got the ordinary limit" do
+        code, = TaxIntakeOfficeToken.issue(organization_id: organization.id)
+        submit_with_code("#{code}x")
+        expect(response).to have_http_status(:created), response.body
+        expect(intake_audit_entries.last.metadata).not_to have_key("front_desk_tablet")
+      end
+    end
+
     it "refuses invalid answers with field names only" do
       submit(origin, intake_answers(email: "not-an-email", bank_routing_number: "123", notice_acknowledged: false))
       expect(response).to have_http_status(:unprocessable_content)

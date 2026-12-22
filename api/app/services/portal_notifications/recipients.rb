@@ -223,7 +223,8 @@ module PortalNotifications
         end
 
         return subject.is_a?(Company) && subject.id == event.company_id if event.event_type == "admin_override"
-        if event.event_type.in?(%w[credential_expiry_reminder_staff timekeeping_kiosk_paused timekeeping_kiosk_renewal_due])
+        if event.event_type.in?(%w[credential_expiry_reminder_staff timekeeping_kiosk_paused timekeeping_kiosk_pin_conflict
+                                   timekeeping_kiosk_pin_probe timekeeping_kiosk_renewal_due])
           return subject.is_a?(Company) && subject.id == event.company_id
         end
         if event.event_type == "credential_expiry_reminder_client"
@@ -492,7 +493,8 @@ module PortalNotifications
             CompanyStaffAccess.active_staff_for_company?(user_id: user.id, company: company, capability: :payroll_operations)
           elsif event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w4_renewal_staff w4_lapsed_staff w9_submitted w9_link_reported w4_link_reported])
             StaffRolePolicy.allowed?(user, :payroll_operations, company: company)
-          elsif event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_renewal_due])
+          elsif event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_pin_conflict timekeeping_kiosk_pin_probe
+                                        timekeeping_kiosk_renewal_due])
             # The staff who can unlock and renew kiosks (StaffRolePolicy, timekeeping_kiosks).
             StaffRolePolicy.allowed?(user, :manage_client_administration, company: company)
           else

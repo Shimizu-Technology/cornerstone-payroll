@@ -17,6 +17,43 @@ RSpec.describe Timekeeping::KioskPinPolicy do
     end
   end
 
+  describe ".weak?" do
+    it "flags one digit repeated, straight runs either way, and a short block repeated" do
+      %w[0000 1111 99999999 1234 4321 8901 123456 654321 12345678 87654321 1212 121212 123123 12341234 909090].each do |pin|
+        expect(described_class.weak?(pin)).to be(true), pin
+      end
+    end
+
+    it "passes ordinary PINs, including common ones only the generators skip" do
+      %w[5821 2580 1122 4826 58203 902451 1231 12312 58203917].each do |pin|
+        expect(described_class.weak?(pin)).to be(false), pin
+      end
+    end
+  end
+
+  describe ".pin_only_problem" do
+    it "takes the company minimum up to 8 digits, never below 4" do
+      { 4 => %w[5821 58203 582039 5820391 58203917], 5 => %w[58203 58203917], 6 => %w[582039 58203917] }.each do |minimum, pins|
+        pins.each { |pin| expect(described_class.pin_only_problem(pin, minimum: minimum)).to be_nil, "#{minimum}: #{pin}" }
+      end
+      { 4 => %w[582 582039175 58a1], 5 => %w[5821], 6 => %w[5821 58203], 2 => %w[582] }.each do |minimum, pins|
+        pins.each do |pin|
+          problem = described_class.pin_only_problem(pin, minimum: minimum)
+          expect(problem&.code).to eq("invalid_pin"), "#{minimum}: #{pin}"
+          expect(problem.message).to eq("PIN must be #{[ minimum, 4 ].max} to 8 digits.")
+          expect(problem.message).not_to include(pin)
+        end
+      end
+      expect(described_class.pin_only_problem(nil, minimum: 4)&.code).to eq("invalid_pin")
+    end
+
+    it "refuses a weak PIN with copy that says what is blocked" do
+      problem = described_class.pin_only_problem("1234", minimum: 4)
+      expect(problem.code).to eq("pin_too_simple")
+      expect(problem.message).to include("one digit repeated (1111)", "a straight run (1234 or 4321)", "a short pattern repeated (1212 or 123123)")
+    end
+  end
+
   describe ".validate_chosen_pin!" do
     it "needs 4 to 8 digits and a matching confirmation" do
       expect(described_class.validate_chosen_pin!("5821", confirmation: "5821")).to eq("5821")

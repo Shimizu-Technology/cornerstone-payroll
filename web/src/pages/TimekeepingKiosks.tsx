@@ -605,6 +605,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
             onSaved={handleSettingsSaved}
             onGivePins={givePins}
             onBusyChange={setSettingsBusy}
+            audience={audience}
           />
           {workspace.module_open && (
             <KioskBreakSettings onBusyChange={setBreaksBusy} audience={audience} key={workspace.company_id} companyId={workspace.company_id} />

@@ -16,6 +16,12 @@ require "set"
 # lookarounds over unbounded runs. spec/lib/sensitive_text_patterns_spec.rb
 # times 50 KB adversarial inputs.
 module SensitiveTextPatterns
+  # bcrypt digests ("$2a$12$" and 53 characters), such as AIRE kiosk PIN
+  # digests. Runs first so the hex and base64 patterns can't split one, and
+  # takes the rest of the token too (up to a space, quote or closing
+  # bracket), so nothing glued to the digest survives.
+  # %r!! so the closing brace in the class needs no escape (sentry.ts parity).
+  BCRYPT_HASH_PATTERN = %r!\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}[^\s"'`,;)\]}>]*!
   EMAIL_PATTERN = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/
   # Secrets in "Authorization: Bearer x", "password=x", JSON `"token":"x"`
   # (also when cut off before its closing quote), JWTs, and vendor-prefixed
@@ -53,7 +59,7 @@ module SensitiveTextPatterns
   # The order redact_text applies the patterns in; web/src/lib/sentry.ts
   # exports the same list.
   REDACTION_ORDER = %w[
-    EMAIL_PATTERN AUTH_SCHEME_PATTERN KEY_VALUE_SECRET_PATTERN JWT_PATTERN TOKEN_PREFIX_PATTERN
+    BCRYPT_HASH_PATTERN EMAIL_PATTERN AUTH_SCHEME_PATTERN KEY_VALUE_SECRET_PATTERN JWT_PATTERN TOKEN_PREFIX_PATTERN
     HEX_TOKEN_PATTERN BASE64URL_TOKEN_PATTERN DOCUMENT_FILENAME_PATTERN URL_ENCODED_SSN_PATTERN
     SSN_PATTERN EIN_PATTERN GROUPED_ACCOUNT_PATTERN PHONE_PATTERN LONG_DIGIT_PATTERN
   ].freeze

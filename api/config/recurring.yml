@@ -38,7 +38,7 @@ production:
   # env vars are set.
   backup_tax_documents:
     class: TaxDocumentBackupJob
-    queue: default
+    queue: tax_documents
     schedule: "45 3 * * * Pacific/Guam"
 
   send_credential_expiry_reminders:
@@ -254,7 +254,7 @@ production:
   # are configured.
   recover_pending_tax_document_scans:
     class: TaxDocumentScanRecoveryJob
-    queue: default
+    queue: tax_documents
     schedule: every 5 minutes
 
   # Daily purge of abandoned public intake uploads and leftover infected Tax
@@ -262,7 +262,7 @@ production:
   # closed if the isolated Tax runtime isn't verified.
   purge_tax_quarantine:
     class: TaxQuarantineCleanupJob
-    queue: default
+    queue: tax_documents
     schedule: "15 4 * * * Pacific/Guam"
 
   # Records portal alert outcomes. Email sends only when

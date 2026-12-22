@@ -31,9 +31,15 @@ export type KioskPauseTrigger = 'hourly_device' | 'daily_device' | 'hourly_compa
 /** Most a Lock all reason can hold (the database check). */
 export const KIOSK_LOCK_REASON_MAX = 1000;
 
+/** The shortest PIN-only PIN a company may allow. */
+export type KioskPinMinimum = 4 | 5 | 6;
+
 export interface KioskSettings {
   identification_mode: KioskIdentificationMode;
+  /** The shortest PIN-only PIN the company allows; PINs may be longer, up to pin_max. */
   pin_length?: number;
+  pin_length_options?: number[];
+  pin_max?: number;
   break_types: KioskBreakType[];
   pairing_duration_days?: KioskPairingDurationDays;
   configured?: boolean;
@@ -128,6 +134,21 @@ export interface AdminKioskWorkerRow {
   pay_frequency?: string | null;
   employee_app_status?: KioskWorkerAppStatus;
   review_group_name?: string | null;
+  /** The worker's AIRE kiosk PIN is waiting to move to Payroll at their first time clock sign-in. */
+  legacy_pin_waiting?: boolean;
+}
+
+/** AIRE kiosk PINs carried over for the move to Payroll: counts only. */
+export interface KioskLegacyPinsSummary {
+  /** Whether Payroll has AIRE's lookup key; without it the stored PINs can't sign in. */
+  key_configured: boolean;
+  /** PINs that can still sign in: stored, not expired, and the key is set. */
+  waiting_count: number;
+  /** Every stored AIRE PIN, including expired ones. */
+  stored_count: number;
+  expires_at: string | null;
+  /** Workers whose AIRE PIN was refused because a Payroll worker uses it too, and who still need a Payroll PIN. */
+  conflict_employee_ids?: Array<number | string>;
 }
 
 /** What "Give PINs" would do right now, worked out by the server so the Workers list counts the same way. */
@@ -161,6 +182,9 @@ export interface TimekeepingKiosksWorkspace {
   bulk_pins?: KioskBulkPinsPreview;
   company_lock?: KioskCompanyLock | null;
   unsaved_open_count?: number;
+  legacy_pins?: KioskLegacyPinsSummary;
+  /** PIN-only PINs shorter than the company minimum, or carried over from AIRE, that staff should replace. */
+  pin_rotation_count?: number;
 }
 
 export interface CreateKioskDeviceResponse {
@@ -261,6 +285,7 @@ const createTimekeepingKiosksApi = (base: '/admin' | '/client') => ({
     identification_mode?: KioskIdentificationMode;
     break_types?: KioskBreakType[];
     pairing_duration_days?: KioskPairingDurationDays;
+    pin_length?: KioskPinMinimum;
   }) =>
     api.put<UpdateKioskSettingsResponse>(`${base}/timekeeping_kiosks/settings`, payload),
 
@@ -310,5 +335,10 @@ const createTimekeepingKiosksApi = (base: '/admin' | '/client') => ({
     ),
 });
 
-export const timekeepingKiosksApi = createTimekeepingKiosksApi('/admin');
+export const timekeepingKiosksApi = {
+  ...createTimekeepingKiosksApi('/admin'),
+  // Staff only: deletes every AIRE PIN copy for the company. The client API has no such call.
+  expireLegacyPins: () =>
+    api.post<{ deleted_count: number; legacy_pins: KioskLegacyPinsSummary }>('/admin/timekeeping_kiosks/legacy_pins/expire', {}),
+};
 export const clientTimekeepingKiosksApi = createTimekeepingKiosksApi('/client');
