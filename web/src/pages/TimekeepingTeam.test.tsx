@@ -1057,7 +1057,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       reason: 'Stepped away for lunch without phone',
     });
     expect(startBreak.mock.calls[1][0].action_key).not.toBe(startBreak.mock.calls[0][0].action_key);
-    expect(await screen.findByText(/Started lunch break for Ana Cruz at 10:00 AM/)).toBeTruthy();
+    expect(await screen.findByText(/Started lunch for Ana Cruz at 10:00 AM/)).toBeTruthy();
   });
 
   it('ends a lunch break with the lunch relief prompt when the company asks, and supports client portal managers', async () => {
@@ -1125,7 +1125,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       fully_relieved: true,
       reason: 'Returned from uninterrupted lunch',
     });
-    expect(await screen.findByText(/Ended lunch break for Cora Lim at 10:35 AM \(unpaid meal\)/)).toBeTruthy();
+    expect(await screen.findByText(/Ended lunch for Cora Lim at 10:35 AM \(unpaid\)/)).toBeTruthy();
   });
 
   it('omits the lunch relief prompt when ending a paid rest break', async () => {
@@ -1166,7 +1166,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
 
     await waitFor(() => expect(endBreak).toHaveBeenCalledTimes(1));
     expect(endBreak.mock.calls[0][0]).not.toHaveProperty('fully_relieved');
-    expect(await screen.findByText(/Ended rest break for Cora Lim at 10:15 AM \(paid\)/)).toBeTruthy();
+    expect(await screen.findByText(/Ended short break for Cora Lim at 10:15 AM \(paid\)/)).toBeTruthy();
   });
 
   it('shows the company lunch rule instead of the relief question when the question is off, and never sends fully_relieved', async () => {
