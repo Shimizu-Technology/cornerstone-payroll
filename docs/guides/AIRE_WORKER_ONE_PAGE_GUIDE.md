@@ -4,7 +4,7 @@
 
 **One rule.** From the start date, clock in and out **only** on the new clock. Never use the old clock again, and never clock in twice.
 
-**Tablet or phone: your choice.** You can clock in on the **office tablet** with your PIN. If you already sign in to the AIRE app or website, you can also use your phone. Use whichever you like.
+**Tablet or phone: your choice.** Clock in on the **office tablet** with your PIN, or on your phone in the AIRE app or website. Use whichever you like.
 
 **Mostly the same as before.** Same work categories, in the same A to Z order. Your supervisor still approves your time.
 
@@ -15,12 +15,14 @@
 | Start break / End break | **Lunch**, then **Back to work** (tablet) or **Clock back in** (phone) |
 | Tablet saves right away | The tablet **counts to 5**, then saves. **Undo** shows after |
 | Log time (phone) | **Log completed work** |
+| Every shift waited for approval | A normal clock-in and clock-out is **approved automatically** |
+| You could change your own hours | Any change you make to your hours **waits for your supervisor** |
 
-**Your PIN.** We plan to keep your **same PIN**. If that changes, your supervisor will give you a new PIN on a slip before the start date.
+**Your PIN.** Keep your **current PIN**. It works on the new tablet the first time you use it. Never used the tablet? Set a PIN in the app.
 
 ## Office tablet
 
-1. Type your **PIN** and tap **Continue**. If the wrong name shows, tap **This isn't me**.
+1. Type your **PIN** (the same one as before) and tap **Continue**. If the wrong name shows, tap **This isn't me**.
 2. **Clock in.** If you have one job, tap **Clock in**. If you have more than one, tap your job; that clocks you in.
 3. **The tablet counts to 5, then saves.** Tapped the wrong thing? Tap **Cancel**. You can walk away; it still saves. After it saves, **Undo** shows for about 10 seconds.
 4. **Lunch.** Tap **Lunch** when you stop to eat. When you're back, type your PIN and tap **Back to work**. Leaving for the day from lunch? Tap **Go home**.
@@ -32,7 +34,7 @@ The tablet also shows how many of your shifts are **waiting for approval**.
 
 **Forgot to clock in, or worked during lunch?** Tell your supervisor. They can add the time or pay the lunch. On the tablet, after lunch, you can also tap **Worked during lunch? Tell your manager**.
 
-## Phone (only if you already sign in to the app or website)
+## Phone
 
 1. Open the app and tap **Clock**.
 2. **Clock in.** Your last job is already picked. Tap another to change it, then tap **Clock in**. The app checks your location once when you clock in, to confirm you're at work. It never tracks you after.
@@ -52,12 +54,14 @@ The tablet also shows how many of your shifts are **waiting for approval**.
 1. Open **Clock**, then **Log completed work** (this used to be **Log time**).
 2. Enter the date, start and end time, your work category, any lunch, and a short note if you like (student, aircraft or lesson).
 3. Tap **Send for approval**. It shows **Waiting for approval** until your supervisor approves it.
-4. Made a mistake before it's approved? Tap **Request change**, or **Withdraw entry** and log it again.
+4. Your supervisor approves every hour you log.
+5. Made a mistake before it's approved? Tap **Request change**, or **Withdraw entry** and log it again.
 
 ## Approval
 
 - A normal clock-in and clock-out on the tablet or phone is **approved automatically**.
-- **Overtime**, hours you **enter by hand**, and any **change you make** to your own hours wait for your supervisor.
+- **Overtime**, hours you **enter by hand**, and any **change you make** to your own hours wait for your supervisor. This is the biggest change: before, you could edit your hours freely.
+- **Forgot to clock out?** After 12 hours the shift closes by itself and waits for your supervisor to set the real time.
 
 ## Lunch and pay
 
