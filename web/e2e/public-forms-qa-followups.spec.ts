@@ -94,7 +94,9 @@ async function mockApi(page: Page) {
     });
     if (path.endsWith('/admin/timekeeping_kiosk_pins')) return respond({
       scope: 'company', module_open: true, can_reset: true, identification_mode: 'pin_only', locked_count: 0,
-      kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, workers: [],
+      kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, review_groups_assigned: true,
+      workers: [{ employee_id: String(contractorId), full_name: 'Contractor Synthetic', worker_code: '1101', locked_until: null,
+        pin_self_set_pending: false, contractor: true }],
     });
     if (path.endsWith('/admin/timekeeping_assignments')) return respond({
       company_id: companyId, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 1,
@@ -160,6 +162,22 @@ for (const width of [390, 1280]) {
         .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
         .map((animation) => animation.finished.catch(() => undefined))));
       await shot(page, '06-workers-panel-contractor-pin', width);
+    });
+
+    test('Time clock PINs offers a contractor no self-set PIN choice', async ({ page }) => {
+      await mockApi(page);
+      await page.goto(`/companies/${companyId}/timekeeping-kiosks?tab=workers`);
+      await page.getByRole('button', { name: 'Give Contractor Synthetic a new PIN' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('radio')).toHaveCount(2);
+      await expect(dialog.getByLabel("I'll type one")).toBeChecked();
+      await expect(dialog.getByLabel('Generate one')).toBeVisible();
+      await expect(dialog.getByLabel('Let them set it in the app')).toHaveCount(0);
+      // Finite animations only: a spinner elsewhere on the page loops forever.
+      await page.evaluate(() => Promise.all(document.getAnimations()
+        .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+        .map((animation) => animation.finished.catch(() => undefined))));
+      await shot(page, '07-pin-help-contractor-pin', width);
     });
 
     test('W-9 invites show the Guam day, and a demo send shows no one-time link', async ({ page }) => {

@@ -355,9 +355,26 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(body.fetch("workers").first.fetch("locked_until")).to be_present
       expect(body.fetch("workers").map { |row| row.fetch("worker_code") }).to contain_exactly("1101", "1102", "1103", "1104")
       expect(body.fetch("workers").flat_map(&:keys).uniq).to contain_exactly(
-        "employee_id", "full_name", "worker_code", "pin_self_set_pending", "locked_until"
+        "employee_id", "full_name", "worker_code", "pin_self_set_pending", "contractor", "locked_until"
       )
+      expect(body.fetch("workers").map { |row| row.fetch("contractor") }).to all(be(false))
       expect_no_secrets!("2468", "1357", "8642", "9753")
+    end
+
+    it "marks a 1099 contractor so the reset choices leave out a self-set PIN, which the server refuses anyway" do
+      TenantScope.with_company(company.id) do
+        employee_k.update_columns(employment_type: "contractor", contractor_type: "individual", contractor_pay_type: "flat_fee")
+      end
+      get "/api/v1/admin/timekeeping_kiosk_pins", headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      rows = response.parsed_body.fetch("workers").index_by { |row| row.fetch("worker_code") }
+      expect(rows.fetch("1103").fetch("contractor")).to be(true)
+      expect(rows.except("1103").values.map { |row| row.fetch("contractor") }).to all(be(false))
+
+      post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_k.id}/reset",
+        params: { mode: "worker_self_set" }.to_json, headers: staff_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq("contractor_self_set_unavailable")
     end
 
     it "unlocks a locked number so the worker signs in with the PIN they have" do
