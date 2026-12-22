@@ -96,6 +96,7 @@ module AirePayrollCalendar
             override_id: reopen.override_id,
             state: (state = reopen.reopen_state(@now)),
             refused_message: (reopen.publication&.rejection_message if state == "refused"),
+            blocked_message: (reopen.publication&.reopen_redelivery_blocked_reason if state == "blocked"),
             reason: reopen.reason,
             set_by_name: reopen.set_by_name,
             set_at: reopen.created_at,

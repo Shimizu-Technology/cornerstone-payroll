@@ -52,3 +52,11 @@ it('requires an explicit review reason to cancel an unapplied reserved claim', a
   fireEvent.click(screen.getByRole('button', { name: 'Cancel unpaid claim' }));
   await waitFor(() => expect(payPeriodsApi.cancelLateHours).toHaveBeenCalledWith(17, 8, 'Reviewed changed source; select current hours'));
 });
+it('says why no adjustment can start while a lock reopen is on its way', async () => {
+  vi.mocked(payPeriodsApi.lateHours).mockResolvedValue({ ...review,
+    blocked_reason: "A reopen of this period's lock is still on its way to time tracking. Pay late hours once it's confirmed or refused." });
+  mount(); fireEvent.click(screen.getByRole('button', { name: 'Pay late hours' }));
+  expect(await screen.findByText(/still on its way to time tracking/)).toBeTruthy();
+  expect(screen.getByRole('checkbox', { name: /Pilot One/ })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Create adjustment run' })).toHaveProperty('disabled', true);
+});

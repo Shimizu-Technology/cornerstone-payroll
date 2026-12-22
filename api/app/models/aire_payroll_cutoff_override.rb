@@ -55,6 +55,8 @@ class AirePayrollCutoffOverride < ApplicationRecord
   # can't be any more), so the batch stands. pending: anything else, including
   # an attempt whose answer was lost: AIRE may have applied it, so the batch
   # stays blocked and delivery keeps retrying (Delivery#retry_allowed?).
+  # blocked: it was sent, but these hours were paid here since, so it is never
+  # sent again; the batch stays blocked until an operator reconciles with AIRE.
   def reopen_state(_now = Time.current)
     return unless reopen?
 
@@ -63,6 +65,10 @@ class AirePayrollCutoffOverride < ApplicationRecord
     return "applied" if publication_row.delivered?
     return "refused" if publication_row.rejected?
     return "refused" if publication_row.delivery_attempts.zero? && publication_row.next_delivery_attempt_at.nil?
+    # Sent at least once, so AIRE may have applied it, but it will never be sent
+    # again (Delivery#claim!). Terminal, and fail-closed like pending: the old
+    # batch stays blocked and an operator reconciles the period with AIRE.
+    return "blocked" if publication_row.next_delivery_attempt_at.nil? && publication_row.reopen_redelivery_blocked_reason
 
     "pending"
   end

@@ -1300,7 +1300,7 @@ export interface AireCutoffControl {
 /** One reopen of a lock time tracking already finalized. pending: AIRE hasn't confirmed it yet. */
 export interface AireLockReopenEntry {
   override_id: string;
-  state: 'applied' | 'pending' | 'refused';
+  state: 'applied' | 'pending' | 'refused' | 'blocked';
   reason: string;
   set_by_name: string | null;
   set_at: string;
@@ -1309,6 +1309,8 @@ export interface AireLockReopenEntry {
   superseded_payroll_batch_id: string | null;
   /** Why AIRE refused this reopen; set only when state is refused. */
   refused_message?: string | null;
+  /** Why a reopen that may have reached AIRE will never be sent again; set only when state is blocked. */
+  blocked_message?: string | null;
 }
 
 export interface AireLockReopen {
@@ -1468,6 +1470,8 @@ export interface AirePayrollCockpitPeriod {
   finalized_at?: string;
   finalization_attempts?: number;
   last_finalization_error?: string;
+  /** The earlier reopened period this one waits for before it can lock. */
+  waiting_on_reopen?: { external_pay_period_id: string; start_date: string; end_date: string; message: string } | null;
 }
 
 export interface AirePayrollReadiness {

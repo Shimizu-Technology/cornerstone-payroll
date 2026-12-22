@@ -11,6 +11,8 @@ export type LateHoursRun = { id: number; pay_period_id: number; pay_date: string
   state?: string; closed?: boolean };
 export type LateHoursReview = {
   period_version: number | null; source_error?: string; can_pay: boolean; runs: LateHoursRun[];
+  /** Why no new adjustment can start right now (for example, a lock reopen still on its way). */
+  blocked_reason?: string | null;
   cases: { id: string; version: number; employee: { name: string }; reason: string; total_hours: number; blocked_reason?: string | null;
     adjustments: { line_key: string; source_time_entry_id: string; original_work_date: string; category?: { name?: string };
       regular_hours: number; overtime_hours: number; payroll_rate: number | null }[] }[];
@@ -99,10 +101,11 @@ export function PayLateHours({ payPeriodId, canPay }: { payPeriodId: number; can
                 </div>}</>}
             <p className="mt-1 text-neutral-600">Pay date {formatDate(run.pay_date)}{!run.closed && ` · ${run.applied ? 'Hours imported; continue the payroll flow' : 'Uses the same saved source selection'}`}</p>
           </div>)}
+          {review.blocked_reason && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-950">{review.blocked_reason}</p>}
           {!review.cases.length && !review.source_error && <p className="text-sm text-neutral-600">No approved late hours are waiting for an adjustment. Hours already paid, reserved, routed elsewhere or awaiting approval are excluded.</p>}
           {review.cases.map(row => <label key={row.id} className="flex items-start gap-3 rounded-lg border border-neutral-200 p-3 text-sm">
             <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" aria-label={`${row.employee.name} · ${row.total_hours.toFixed(2)} hours`}
-              checked={selected.includes(row.id)} disabled={busy || !!row.blocked_reason || !review.can_pay}
+              checked={selected.includes(row.id)} disabled={busy || !!row.blocked_reason || !review.can_pay || !!review.blocked_reason}
               onChange={event => { commandId.current = null; setSelected(event.target.checked ? [...selected, row.id] : selected.filter(id => id !== row.id)); }} />
             <span className="min-w-0 break-words"><span className="block font-semibold">{row.employee.name}</span>
               <span className="block text-neutral-600">{row.reason.replaceAll('_', ' ')} · {row.total_hours.toFixed(2)} hours</span>
@@ -117,7 +120,7 @@ export function PayLateHours({ payPeriodId, canPay }: { payPeriodId: number; can
         </div>}
         <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Close</Button>
           {!review && !busy && <Button type="button" onClick={() => void load()}>Try again</Button>}
-          {!!review?.cases.length && <Button type="button" disabled={busy || !review.can_pay || !selected.length || !payDate} onClick={() => void submit()}>{busy ? 'Creating adjustment…' : 'Create adjustment run'}</Button>}
+          {!!review?.cases.length && <Button type="button" disabled={busy || !review.can_pay || !!review.blocked_reason || !selected.length || !payDate} onClick={() => void submit()}>{busy ? 'Creating adjustment…' : 'Create adjustment run'}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

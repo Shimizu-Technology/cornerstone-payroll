@@ -56,6 +56,14 @@ const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text
 
 function ReopenLine({ entry, refusedMessage }: { entry: AireLockReopenEntry; refusedMessage: string | null }): ReactElement {
   const who = entry.set_by_name || 'An admin';
+  if (entry.state === 'blocked') {
+    return (
+      <div role="status" className="rounded-lg border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-900">
+        <p className="font-semibold">This reopen couldn&apos;t finish{entry.blocked_message ? `: ${entry.blocked_message}` : '.'}</p>
+        <p className="mt-1 break-words">{who} asked on {formatLockTime(entry.set_at)}: {entry.reason}. Time tracking may already have reopened the lock, so these hours stay out of pay runs until Cornerstone checks it with time tracking.</p>
+      </div>
+    );
+  }
   if (entry.state === 'refused') {
     return (
       <div role="status" className="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-950">

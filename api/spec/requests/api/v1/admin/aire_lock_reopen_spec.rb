@@ -82,4 +82,24 @@ RSpec.describe "AIRE lock reopen endpoints", type: :request do
     expect(response).to have_http_status(:unprocessable_entity)
     expect(AirePayrollCutoffOverride.where(action: "reopen")).to be_empty
   end
+
+  it "re-checks under the pay period and source locks before re-queueing, and refuses a committed pay run" do
+    post "#{base}/reopen_lock", params: reopen_params, as: :json
+    publication = calendar.reload.latest_publication
+    publication.update_columns(delivery_status: "failed", delivery_attempts: 1, last_error: "Net::ReadTimeout")
+    # The early check passes; the commit lands before the locks are taken.
+    allow_any_instance_of(AirePayrollCalendarPublication).to receive(:reopen_redelivery_blocked_reason).and_wrap_original do |original|
+      @checks = (@checks || 0) + 1
+      @checks == 1 ? nil : original.call
+    end
+    allow_any_instance_of(PayPeriod).to receive(:can_edit?).and_return(false)
+    scheduled = publication.reload.next_delivery_attempt_at
+
+    travel 1.minute
+    post "#{base}/retry_delivery", as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to match(/already committed/)
+    expect(publication.reload.next_delivery_attempt_at).to eq(scheduled) # not re-queued
+    expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!).with(publication.id)
+  end
 end

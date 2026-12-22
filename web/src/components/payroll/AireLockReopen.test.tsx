@@ -128,6 +128,14 @@ describe('Reopen lock', () => {
     expect(screen.getByText("AIRE didn't reopen the lock: Older refusal")).toBeTruthy();
   });
 
+  it('shows a reopen that can never be sent again as blocked, with its reason', () => {
+    renderControl({ ...calendar, lock_reopen: { ...reopen, available: false, history: [
+      { ...entry, state: 'blocked', blocked_message: 'Late hours from this period are already being paid, so this reopen won\'t be sent.' },
+    ] } });
+    expect(screen.getByText(/This reopen couldn.t finish: Late hours from this period/)).toBeTruthy();
+    expect(screen.getByText(/stay out of pay runs until Cornerstone checks it/)).toBeTruthy();
+  });
+
   it('shows a reopen still waiting for AIRE, and one AIRE refused', () => {
     renderControl({ ...calendar, lock_reopen: { ...reopen, available: false, history: [{ ...entry, state: 'pending' }] } });
     expect(screen.getByText(/Waiting for AIRE to confirm/)).toBeTruthy();

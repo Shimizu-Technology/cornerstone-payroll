@@ -101,11 +101,21 @@ class AirePayrollCalendarPublication < ApplicationRecord
     return unless reopen? && !delivered?
     return "Time tracking refused this reopen, so it won't be sent again. Reopen the lock again if it's still allowed." if rejected?
 
+    if delivery_attempts.zero? && next_delivery_attempt_at.nil?
+      return "This reopen wasn't sent before its lock time passed, so it won't be sent. Reopen the lock again if it's still allowed."
+    end
+
     calendar_period = aire_payroll_calendar_period
     batch_id = payload.dig("cutoff_override", "supersedes_payroll_batch_id")
+    unless calendar_period.pay_period.can_edit?
+      return "This pay run is already committed, so this reopen won't be sent."
+    end
     if TimeTrackingImport.where(time_tracking_source_id: calendar_period.time_tracking_source_id, external_batch_id: batch_id)
         .where.not(status: "previewed").exists?
       return "These hours were already added to a pay run, so this reopen won't be sent."
+    end
+    if TimeTrackingCorrectionDisposition.where(time_tracking_source_id: calendar_period.time_tracking_source_id, batch_id: batch_id).exists?
+      return "An accounting correction was recorded for these hours, so this reopen won't be sent."
     end
     if TimeTrackingLateHoursRun.where(origin_pay_period_id: calendar_period.pay_period_id).where.not(state: %w[rejected cancelled]).exists?
       return "Late hours from this period are already being paid, so this reopen won't be sent."

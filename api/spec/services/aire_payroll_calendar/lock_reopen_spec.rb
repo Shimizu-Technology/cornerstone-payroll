@@ -235,6 +235,27 @@ RSpec.describe AirePayrollCalendar::LockReopen do
         .to include(state: "pending")
     end
 
+    it "keeps retrying when AIRE answers busy (503), with the old batch still blocked" do
+      publication = reopen!.publication
+      busy = Object.new
+      busy.define_singleton_method(:publish_payroll_calendar_period) do |**|
+        raise TimeTracking::Client::Error.new("A payroll batch is being sent to Cornerstone Payroll right now. Retry this publication.",
+          response_status: 503)
+      end
+      result = AirePayrollCalendar::Delivery.new(publication_id: publication.id, client_factory: ->(_source) { busy }).call
+      expect(result).to include(status: "failed")
+      publication.reload
+
+      expect(publication).to have_attributes(last_response_status: 503, delivery_attempts: 1)
+      expect(publication.next_delivery_attempt_at).to be_present
+      expect(publication).not_to be_rejected
+      expect(publication.reopen_redelivery_blocked_reason).to be_nil
+      travel_to(guam.local(2026, 10, 29, 12)) do # past the new lock time, still waiting on AIRE
+        expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("pending")
+        expect(AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: old_batch_id)).to be(true)
+      end
+    end
+
     it "treats a reopen that was never sent and expired as refused" do
       publication = reopen!.publication
       publication.update_columns(delivery_status: "failed", delivery_attempts: 0, next_delivery_attempt_at: nil)
@@ -321,6 +342,91 @@ RSpec.describe AirePayrollCalendar::LockReopen do
     it "refuses to reopen a committed pay run" do
       allow(pay_period).to receive(:can_edit?).and_return(false)
       expect { reopen! }.to raise_error(described_class::Error, /already committed/)
+    end
+  end
+
+  describe "round 2: no wedge between late hours, previews and a pending reopen" do
+    def late_hours_service
+      TimeTracking::LateHoursRunService.new(pay_period: pay_period, source: source, actor: org_admin)
+    end
+
+    # Reach the source lock as a valid request would; the check under it is the one tested.
+    def create_late_hours!
+      service = late_hours_service
+      allow(service).to receive(:authorize!)
+      allow(service).to receive(:normalize_request).and_return({ "cases" => [] })
+      allow(service).to receive(:create_intent!) { raise "late hours must not be recorded during a pending reopen" }
+      service.create!(command_id: SecureRandom.uuid, cases: [], pay_date: "2026-10-31", expected_version: 1)
+    end
+
+    [
+      [ "AIRE answered busy (503)", { last_response_status: 503, last_error: "TimeTracking::Client::Error: busy" } ],
+      [ "AIRE applied it but the answer was lost", { last_response_status: nil, last_error: "Net::ReadTimeout" } ]
+    ].each do |label, failure|
+      it "refuses late hours while a reopen is pending because #{label}, and keeps the reopen retrying" do
+        publication = reopen!.publication
+        publication.update_columns(delivery_status: "failed", delivery_attempts: 1,
+          next_delivery_attempt_at: 5.minutes.from_now, **failure)
+
+        expect { create_late_hours! }.to raise_error(TimeTracking::LateHoursRunService::Error, /still on its way to time tracking/)
+        expect(TimeTrackingLateHoursRun.where(origin_pay_period_id: pay_period.id)).to be_empty
+        allow_any_instance_of(TimeTracking::Client).to receive(:payroll_cockpit_late_hours).and_return({ "cases" => [], "period_version" => 1 })
+        expect(late_hours_service.review).to include("blocked_reason" => /still on its way/)
+
+        expect(publication.reload.reopen_redelivery_blocked_reason).to be_nil
+        expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("pending")
+      end
+    end
+
+    it "refuses late hours once the old batch is replaced and the new lock hasn't arrived" do
+      confirm_delivery!(reopen!.publication)
+      expect { create_late_hours! }.to raise_error(TimeTracking::LateHoursRunService::Error, /locking this period again after a reopen/)
+    end
+
+    it "ends a reopen that can never be sent again in a visible blocked state, with the old batch still held" do
+      publication = reopen!.publication
+      publication.update_columns(delivery_status: "failed", delivery_attempts: 1, last_error: "Net::ReadTimeout",
+        next_delivery_attempt_at: Time.current)
+      # A late-hours run that got past every check (as Gemini's race would have it).
+      adjustment = create(:pay_period, company: company, start_date: pay_period.start_date, end_date: pay_period.end_date,
+        pay_date: Date.new(2026, 10, 24), run_purpose: "adjustment")
+      TimeTrackingLateHoursRun.create!(company: company, time_tracking_source: source, origin_pay_period: pay_period,
+        adjustment_pay_period: adjustment, created_by: org_admin, command_id: SecureRandom.uuid, state: "pending",
+        request_payload: {}, rate_snapshot: [], selection_snapshot: [])
+
+      expect(AirePayrollCalendar::Delivery.new(publication_id: publication.id).send(:claim!)).to include(status: "refused")
+      override = AirePayrollCutoffOverride.find_by!(action: "reopen")
+      expect(override.reopen_state).to eq("blocked")
+      expect(AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: old_batch_id)).to be(true)
+      state = AirePayrollCalendar::Presenter.call(pay_period.reload).fetch(:lock_reopen)
+      expect(state.fetch(:history).first).to include(state: "blocked", blocked_message: /Late hours from this period/)
+      expect(state).to include(available: false, unavailable_reason: /couldn't finish/)
+    end
+
+    it "never sends a reopen that expired unsent, or once a correction or a commit happened" do
+      publication = reopen!.publication
+      publication.update_columns(delivery_status: "failed", delivery_attempts: 0, next_delivery_attempt_at: nil)
+      expect(publication.reload.reopen_redelivery_blocked_reason).to match(/wasn't sent before its lock time/)
+
+      publication.update_columns(delivery_attempts: 1, next_delivery_attempt_at: Time.current)
+      relation = instance_double(ActiveRecord::Relation, exists?: true)
+      allow(TimeTrackingCorrectionDisposition).to receive(:where).and_call_original
+      allow(TimeTrackingCorrectionDisposition).to receive(:where)
+        .with(time_tracking_source_id: source.id, batch_id: old_batch_id).and_return(relation)
+      expect(publication.reload.reopen_redelivery_blocked_reason).to match(/accounting correction/)
+
+      allow_any_instance_of(PayPeriod).to receive(:can_edit?).and_return(false)
+      expect(publication.reload.reopen_redelivery_blocked_reason).to match(/already committed/)
+    end
+
+    it "re-checks a preview of the replaced batch under the source lock before saving it" do
+      reopen!
+      service = TimeTracking::BatchImportPreviewService.new(pay_period: pay_period, source: source)
+      raw = { "batch_id" => old_batch_id, "export" => { "checksum" => Digest::SHA256.hexdigest(old_batch_id) },
+              "schema_version" => "2.0", "cutoff_at" => policy_cutoff.iso8601 }
+      expect { service.send(:persist_preview!, raw, { rows: [] }, []) }
+        .to raise_error(ArgumentError, /replaced when its lock was reopened/)
+      expect(TimeTrackingImport.where(external_batch_id: old_batch_id)).to be_empty
     end
   end
 end

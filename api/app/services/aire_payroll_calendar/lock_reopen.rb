@@ -153,6 +153,9 @@ module AirePayrollCalendar
       applied = calendar_period.latest_delivered_publication
       return "Only scheduled locks can be reopened" if applied && applied.payload.fetch("lock_mode", "scheduled") != "scheduled"
       return "This pay run is already committed, so the lock can't be reopened. Use Pay late hours instead." unless @pay_period.can_edit?
+      if calendar_period.lock_reopens.any? { |reopen| reopen.reopen_state(@now) == "blocked" }
+        return "The last reopen couldn't finish because these hours were paid here. Ask Cornerstone to check it with time tracking."
+      end
       return "Time tracking hasn't locked this period yet" unless event
       return "Wait until Payroll finishes checking the locked hours" unless event.verified?
       if calendar_period.lock_reopens.any? { |reopen| reopen.reopen_state(@now) == "pending" }

@@ -287,6 +287,9 @@ module TimeTracking
         # Re-check under the fence row's FOR SHARE lock, in this write's own
         # transaction (the check in #call held no lock across the AIRE fetch).
         Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: pay_period)
+        # A lock reopen takes this source lock too and flags the previews it
+        # finds; one that committed during the AIRE fetch is seen here.
+        refuse_superseded_batch!(batch_id) unless @supplemental_payload
         existing = TimeTrackingImport.lock.find_by(time_tracking_source: source, external_batch_id: batch_id)
         return refresh_existing_preview!(validate_existing_import!(existing, checksum), processed, warnings) if existing
 
