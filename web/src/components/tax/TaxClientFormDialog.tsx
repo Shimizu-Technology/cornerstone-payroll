@@ -251,9 +251,9 @@ export function TaxClientFormDialog({ open, client, onClose, onSaved }: TaxClien
             <Textarea id={`${formId}-address`} rows={2} value={draft.mailing_address} onChange={(event) => update('mailing_address', event.target.value)} />
           </div>
           <Segmented<'email' | 'none'>
-            label="Return updates"
+            label="Status emails about their returns"
             value={draft.notification_preference}
-            options={[{ value: 'email', label: 'Email them' }, { value: 'none', label: 'Don’t send updates' }]}
+            options={[{ value: 'email', label: 'Email them' }, { value: 'none', label: 'Don’t email this client' }]}
             onChange={(value) => update('notification_preference', value)}
           />
         </FieldGroup>

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_22_170000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -8458,25 +8458,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_170000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.timestamptz "deliver_after"
+    t.integer "attempts", default: 0, null: false
+    t.timestamptz "next_attempt_at"
+    t.string "skip_reason"
+    t.timestamptz "skipped_at"
+    t.string "dedupe_key"
     t.index ["created_by_id", "organization_id"], name: "idx_tax_practice_notifications_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["deliver_after", "id"], name: "idx_tax_practice_notifications_due", where: "(((status)::text = 'pending'::text) AND (deliver_after IS NOT NULL))"
+    t.index ["organization_id", "dedupe_key"], name: "idx_tax_practice_notifications_dedupe", unique: true, where: "(dedupe_key IS NOT NULL)"
     t.index ["organization_id", "legacy_source_id"], name: "idx_tax_practice_notifications_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "status", "created_at"], name: "idx_tax_practice_notifications_org_status"
     t.index ["tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_client", where: "(tax_client_id IS NOT NULL)"
     t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_return", where: "(tax_return_id IS NOT NULL)"
     t.index ["tax_transmittal_id", "tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_transmittal", where: "(tax_transmittal_id IS NOT NULL)"
+    t.check_constraint "attempts >= 0 AND attempts <= 100", name: "tax_practice_notifications_attempts_check"
     t.check_constraint "body_preview IS NULL OR char_length(body_preview) <= 2000", name: "tax_practice_notifications_body_preview_length"
-    t.check_constraint "channel::text <> 'email'::text OR recipient_email IS NOT NULL", name: "tax_practice_notifications_email_recipient"
+    t.check_constraint "channel::text <> 'email'::text OR recipient_email IS NOT NULL OR status::text = 'skipped'::text", name: "tax_practice_notifications_email_recipient"
     t.check_constraint "channel::text = ANY (ARRAY['email'::character varying::text, 'in_app'::character varying::text, 'manual'::character varying::text])", name: "tax_practice_notifications_channel_check"
     t.check_constraint "char_length(btrim(subject::text)) >= 1 AND char_length(btrim(subject::text)) <= 200", name: "tax_practice_notifications_subject_check"
+    t.check_constraint "dedupe_key IS NULL OR char_length(dedupe_key::text) >= 1 AND char_length(dedupe_key::text) <= 120", name: "tax_practice_notifications_dedupe_key_length"
     t.check_constraint "failure_reason IS NULL OR char_length(failure_reason::text) <= 200", name: "tax_practice_notifications_failure_reason_length"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text AND octet_length(metadata::text) <= 8000", name: "tax_practice_notifications_metadata_check"
     t.check_constraint "kind::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_practice_notifications_kind_check"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_practice_notifications_legacy_source_id_check"
     t.check_constraint "recipient_email IS NULL OR char_length(recipient_email::text) <= 320", name: "tax_practice_notifications_recipient_email_length"
+    t.check_constraint "skip_reason IS NULL OR skip_reason::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_practice_notifications_skip_reason_check"
     t.check_constraint "status::text <> 'dismissed'::text OR dismissed_at IS NOT NULL", name: "tax_practice_notifications_dismissed_at"
     t.check_constraint "status::text <> 'read'::text OR read_at IS NOT NULL", name: "tax_practice_notifications_read_at"
     t.check_constraint "status::text <> 'sent'::text OR sent_at IS NOT NULL", name: "tax_practice_notifications_sent_at"
-    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'failed'::character varying::text, 'read'::character varying::text, 'dismissed'::character varying::text])", name: "tax_practice_notifications_status_check"
+    t.check_constraint "status::text <> 'skipped'::text OR skipped_at IS NOT NULL AND skip_reason IS NOT NULL", name: "tax_practice_notifications_skipped"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'failed'::character varying::text, 'read'::character varying::text, 'dismissed'::character varying::text, 'skipped'::character varying::text])", name: "tax_practice_notifications_status_check"
     t.check_constraint "tax_return_id IS NULL AND tax_transmittal_id IS NULL OR tax_client_id IS NOT NULL", name: "tax_practice_notifications_client_required"
   end
 
@@ -8513,6 +8525,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_170000) do
     t.string "infected_file_policy", default: "delete_immediately", null: false
     t.string "contractor_notice_version", limit: 50
     t.timestamptz "contractor_notice_acknowledged_at"
+    t.string "firm_hours"
     t.index ["organization_id"], name: "index_tax_practice_settings_on_organization_id", unique: true
     t.check_constraint "archive_retention_years >= 3 AND archive_retention_years <= 15", name: "tax_practice_settings_archive_retention_years_check"
     t.check_constraint "audit_log_retention_years >= 6 AND audit_log_retention_years <= 15", name: "tax_practice_settings_audit_log_retention_years_check"
@@ -8527,6 +8540,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_170000) do
     t.check_constraint "default_tax_year IS NULL OR default_tax_year >= 1990 AND default_tax_year <= 2100", name: "tax_practice_settings_default_tax_year_check"
     t.check_constraint "firm_address IS NULL OR char_length(firm_address) <= 500", name: "tax_practice_settings_firm_address_length"
     t.check_constraint "firm_email IS NULL OR char_length(firm_email::text) <= 320", name: "tax_practice_settings_firm_email_length"
+    t.check_constraint "firm_hours IS NULL OR char_length(firm_hours::text) <= 200", name: "tax_practice_settings_firm_hours_length"
     t.check_constraint "firm_name IS NULL OR char_length(firm_name::text) <= 200", name: "tax_practice_settings_firm_name_length"
     t.check_constraint "firm_phone IS NULL OR char_length(firm_phone::text) <= 40", name: "tax_practice_settings_firm_phone_length"
     t.check_constraint "hosting_region_policy::text = ANY (ARRAY['us_only'::character varying::text, 'us_preferred_interim_apac'::character varying::text, 'custom'::character varying::text])", name: "tax_practice_settings_hosting_region_policy_check"
@@ -8759,6 +8773,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_22_170000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.bigint "linked_invoice_id"
+    t.boolean "client_emails_off", default: false, null: false
     t.index ["id", "organization_id"], name: "idx_tax_returns_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_returns_client_tenant_key", unique: true
     t.index ["linked_invoice_id"], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"
