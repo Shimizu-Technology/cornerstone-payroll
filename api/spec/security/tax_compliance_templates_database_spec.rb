@@ -24,7 +24,7 @@ RSpec.describe "Tax compliance templates & policy settings database guards", :rl
   it "registers tax_compliance_templates in RLS_TAX_PROTECTED_TABLES with forced Tax RLS and registers tax_practice_region_policy_lookup" do
     expect(RlsTables::PROTECTED_TABLES.size).to eq(330)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_compliance_templates")
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(27)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(7)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS)

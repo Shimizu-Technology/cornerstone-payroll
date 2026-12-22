@@ -18,6 +18,10 @@ module Api
       #   403 tax_portal_disabled, so nothing new is sent while the portal is
       #   dark; listing and revoking stay available so admins can always see
       #   and end access.
+      # - invitations also emails the invitation in the background
+      #   (TaxPortal::InviteBatch.start_single!, the bulk invites' job) when
+      #   the firm's client email can go out, and says so in email. A self
+      #   invitation replaces the client's expired one in place.
       # - index and invitations include email_hold ({ held, released, reason }
       #   from TaxPortal::EmailHold, #1313), so staff can see when the firm's
       #   client emails are on hold. It names no address and not the raw
@@ -58,7 +62,7 @@ module Api
           refusal = nil
           TaxClientAccountLink.transaction do
             result = ::TaxPortal::StaffPortalAccessService.new(organization: tax_organization, tax_client: @client,
-              actor: current_user).invite(body.permit(*PERMITTED).to_h.symbolize_keys)
+              actor: current_user).invite(body.permit(*PERMITTED).to_h.symbolize_keys, replace: :expired)
             if result.is_a?(::TaxPortal::StaffPortalAccessService::Refusal)
               refusal = result
               raise ActiveRecord::Rollback
@@ -74,7 +78,8 @@ module Api
             link: summary(invitation.link),
             invite_token: invitation.raw_token,
             invite_url: ::TaxPortal::StaffPortalAccessService.invite_url(tax_organization, invitation.raw_token),
-            email_hold: email_hold_status
+            email_hold: email_hold_status,
+            email: queue_invite_email(invitation)
           }, status: :created
         end
 
@@ -108,6 +113,24 @@ module Api
         end
 
         private
+
+        # Emails the new invitation in the background, through the same job
+        # as bulk invites (TaxPortal::InviteBatch.start_single!), when the
+        # firm's client email can go out: { status: queued, batch_id }, or
+        # { status: not_sent, code } naming why it can't (staff then send the
+        # link themselves).
+        def queue_invite_email(invitation)
+          ::TaxPortal::InviteBatch.ensure_ready!(tax_organization)
+          batch = ::TaxPortal::InviteBatch.start_single!(organization: tax_organization, actor: current_user,
+            link: invitation.link, raw_token: invitation.raw_token)
+          { status: "queued", batch_id: batch.id }
+        rescue ::TaxPortal::InviteBatch::Refused => error
+          { status: "not_sent", code: error.code }
+        rescue StandardError => error
+          PayrollTelemetry.log(:error, "tax_portal_invite_email_queue_failed", organization_id: tax_organization.id,
+            error_class: error.class.name)
+          { status: "not_sent", code: "queue_failed" }
+        end
 
         def email_hold_status
           ::TaxPortal::EmailHold.status_for(tax_organization).slice(:held, :released, :reason)
@@ -146,7 +169,7 @@ module Api
             authorization_basis: link.authorization_basis, status: link.status, invited_email: link.invited_email,
             notification_preference: link.notification_preference, authority_document_id: link.authority_document_id,
             tax_return_consent_id: link.tax_return_consent_id, authorization_notes: link.authorization_notes,
-            user_id: link.user_id, invited_by_id: link.invited_by_id, invited_at: link.created_at.iso8601,
+            user_id: link.user_id, invited_by_id: link.invited_by_id, invited_at: (link.last_invited_at || link.created_at).iso8601,
             invite_expires_at: link.invite_expires_at&.iso8601,
             invite_expired: link.invited? && (link.invite_expires_at.nil? || link.invite_expires_at <= Time.current),
             accepted_at: link.accepted_at&.iso8601, revoked_at: link.revoked_at&.iso8601, revoked_by_id: link.revoked_by_id,

@@ -155,6 +155,13 @@ Rails.application.routes.draw do
           post "portal_access/invitations", to: "portal_access#invitations"
           post "portal_access/:id/revoke", to: "portal_access#revoke", as: :revoke_portal_access
         end
+        # Portal invites at scale: bulk invites, their progress and results.
+        resources :portal_invite_batches, only: %i[create show] do
+          collection do
+            post :preview
+            get :latest
+          end
+        end
         resources :service_types, only: %i[index create update] do
           resources :tasks, controller: "service_tasks", only: %i[index create update destroy]
         end
