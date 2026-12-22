@@ -15,7 +15,7 @@
 # - Caps recovery at MAX_PENDING_AGE by handing the job the final attempt index
 #   so an abandoned scan converges to terminal "error" instead of looping forever.
 class TaxDocumentScanRecoveryJob < ApplicationJob
-  queue_as :default
+  queue_as :tax_documents
 
   STALE_AFTER = 15.minutes
   STUCK_ALERT_AFTER = 30.minutes

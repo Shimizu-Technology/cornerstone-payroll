@@ -83,7 +83,7 @@ export const KNOWN_ERROR_CODES = [
   ...ASSIGNMENT_CODES, ...STATUS_CODES, ...TIME_CODES, ...Object.keys(SCHEDULE_CODE_BODIES), 'clock_action_key_reused', 'meal_relief_required',
   'long_break_check_required', 'shift_check_required', ...DELIVERY_STOP_CODES, 'intent_not_found',
   'leaving_report_not_allowed', 'break_type_not_allowed', 'invalid_break_relief', 'worker_ineligible',
-  'site_access_denied', 'kiosk_device_unauthorized', 'kiosk_device_expired', 'module_switched_off', 'site_archived',
+  'site_access_denied', 'shared_pin_needs_manager', 'kiosk_device_unauthorized', 'kiosk_device_expired', 'module_switched_off', 'site_archived',
   // The dated period ownership fence (p3.16, #889): native clock writes for this date are closed. Nothing was saved.
   'period_ownership_fence_blocked',
 ] as const;
@@ -154,8 +154,11 @@ export function mapErrorCode(code: string, ctx: ErrorContext = {}): ErrorMapping
     case 'break_type_not_allowed':
     case 'invalid_break_relief':
       return { titleKey: notSaved, bodyKey: 'notice.generic.b', next: 'workerRefresh' };
+    // shared_pin_needs_manager: the PIN is also an AIRE worker's that hasn't moved yet, so neither
+    // worker gets in until staff give the AIRE worker a Payroll PIN.
     case 'worker_ineligible':
     case 'site_access_denied':
+    case 'shared_pin_needs_manager':
       return { titleKey: 'error.noAccess.t', bodyKey: 'error.noAccess.b', next: 'idleNoAccess' };
     default:
       break;
@@ -235,6 +238,7 @@ export function signInFailureFrom(err: unknown): SignInFailure {
       return { kind: 'modeChanged', identification: identificationFrom(details.identification) };
     case 'worker_ineligible':
     case 'site_access_denied':
+    case 'shared_pin_needs_manager':
       return { kind: 'noAccess' };
     default:
       // Any other refusal says nothing about the PIN: ask for a fresh sign-in.

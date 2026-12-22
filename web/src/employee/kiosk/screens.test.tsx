@@ -259,3 +259,24 @@ describe('UI-07: feedback never moves or resizes the keypad or Continue', () => 
     expect(screen.getByText('Please wait 5 seconds').getAttribute('aria-live')).toBe('off');
   });
 });
+
+describe('IdleScreen with AIRE PINs of 4 to 8 digits', () => {
+  it('shows a 4 to 8 digit range and turns Continue on at 4 digits', () => {
+    const identification = { mode: 'pin_only' as const, pin_length: 6, pin_min: 4, pin_max: 8 };
+    const onContinue = vi.fn();
+    render(<IdleScreen {...idleProps({ identification, onContinue, state: idleState({ entry: { ...freshEntry(identification), digits: '4826' } }) })} />);
+    expect(document.querySelector('[data-kiosk-zone="info"]')?.textContent).toContain('4 to 8');
+    const continueButton = document.querySelector('[data-kiosk-continue]') as HTMLButtonElement;
+    expect(continueButton.disabled).toBe(false);
+    fireEvent.click(continueButton);
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the real range in the empty-PIN hint, not a fixed 4 to 8', () => {
+    const identification = { mode: 'pin_only' as const, pin_length: 6, pin_min: 6, pin_max: 8 };
+    render(<IdleScreen {...idleProps({ identification, state: idleState({ entry: freshEntry(identification) }) })} />);
+    const hint = document.querySelector('.k-hint');
+    expect(hint?.textContent).toBe('6 to 8 digits');
+    expect(document.body.textContent).not.toContain('4 to 8');
+  });
+});

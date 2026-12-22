@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import {
   type KioskIdentificationMode,
   type KioskPairingDurationDays,
+  type KioskPinMinimum,
   type TimekeepingKiosksWorkspace,
   type UpdateKioskSettingsResponse,
 } from '@/services/timekeeping-kiosks';
@@ -18,7 +19,10 @@ import {
   pairingDurationDays,
   pinOnlyLimit,
   pinLength,
+  pinMax,
   pinOnlyWarningAt,
+  PIN_MINIMUM_OPTIONS,
+  WEAK_PIN_RULE,
 } from './kiosk-admin';
 
 interface KioskSettingsCardProps {
@@ -27,6 +31,8 @@ interface KioskSettingsCardProps {
   // Gives new PINs to workers with a missing or duplicate one and shows the slips.
   onGivePins: () => Promise<boolean>;
   onBusyChange?: (busy: boolean) => void;
+  /** The shortest PIN allowed is staff only; a client manager sees it read only. */
+  audience?: 'staff' | 'client';
 }
 
 type Blocker =
@@ -34,14 +40,14 @@ type Blocker =
   | { kind: 'too_many'; active: number; limit: number };
 
 const modes = (
-  digits: number,
+  digits: string,
   limit: number,
   pinOnlyDefault: boolean,
 ): Array<{ value: KioskIdentificationMode; label: string; help: string }> => [
   {
     value: 'pin_only',
     label: pinOnlyDefault ? 'PIN only (default)' : 'PIN only',
-    help: `Workers type their ${digits}-digit PIN at the time clock (assigned by Payroll or chosen in the employee app). Default for up to ${limit} workers.`,
+    help: `Workers type their PIN (${digits}) at the time clock (assigned by Payroll or chosen in the employee app). Default for up to ${limit} workers.`,
   },
   {
     value: 'worker_code_and_pin',
@@ -50,12 +56,15 @@ const modes = (
   },
 ];
 
-export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange }: KioskSettingsCardProps) {
+export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange, audience = 'staff' }: KioskSettingsCardProps) {
+  const canSetMinimum = audience === 'staff';
   const timekeepingKiosksApi = useKiosksApi();
   const settings = workspace.settings;
   const moduleOpen = workspace.module_open;
   const [mode, setMode] = useState<KioskIdentificationMode>(settings?.identification_mode ?? 'pin_only');
   const [pairingDuration, setPairingDuration] = useState<KioskPairingDurationDays>(pairingDurationDays(workspace));
+  const savedMinimum = pinLength(workspace) as KioskPinMinimum;
+  const [pinMinimum, setPinMinimum] = useState<KioskPinMinimum>(savedMinimum);
   const [saving, setSaving] = useState(false);
   const [givingPins, setGivingPins] = useState(false);
   const [status, setStatus] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
@@ -66,25 +75,29 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
   // leaves the admin's pending choice alone.
   const savedMode = settings?.identification_mode;
   const savedDuration = pairingDurationDays(workspace);
-  const prevSavedRef = useRef({ mode: savedMode, duration: savedDuration });
+  const prevSavedRef = useRef({ mode: savedMode, duration: savedDuration, minimum: savedMinimum });
   useEffect(() => {
     if (savedMode === undefined) return;
     if (
       prevSavedRef.current.mode === savedMode
       && prevSavedRef.current.duration === savedDuration
+      && prevSavedRef.current.minimum === savedMinimum
     ) {
       return;
     }
-    prevSavedRef.current = { mode: savedMode, duration: savedDuration };
+    prevSavedRef.current = { mode: savedMode, duration: savedDuration, minimum: savedMinimum };
     setMode(savedMode);
     setPairingDuration(savedDuration);
-  }, [savedMode, savedDuration]);
+    setPinMinimum(savedMinimum);
+  }, [savedMode, savedDuration, savedMinimum]);
 
   const limit = pinOnlyLimit(workspace);
   const active = activeCredentialCount(workspace);
-  const modeOptions = modes(pinLength(workspace), limit, active <= limit);
+  const modeOptions = modes(`${pinMinimum} to ${pinMax(workspace)} digits`, limit, active <= limit);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
-  const activeWorkers = workspace.workers.filter((worker) => worker.status === 'active');
+  // A worker whose AIRE PIN is waiting gets a Payroll PIN at their first sign-in, so they need no setup
+  // (Give PINs skips them on the server too).
+  const activeWorkers = workspace.workers.filter((worker) => worker.status === 'active' && !worker.legacy_pin_waiting);
   // Matches assign_all_worker_pins! on the server: active credentials missing a PIN-only digest, excluding pending self-set.
   const bulkAssignableCount = activeWorkers.filter((worker) => worker.credential?.status === 'active'
     && worker.credential.pin_assigned === false
@@ -96,6 +109,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
     ? (
       mode !== settings.identification_mode
       || pairingDuration !== savedDuration
+      || pinMinimum !== savedMinimum
     )
     : false;
   const isPanelBusy = dirty || saving || givingPins;
@@ -127,6 +141,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
       const response = await timekeepingKiosksApi.updateSettings({
         identification_mode: mode,
         pairing_duration_days: pairingDuration,
+        ...(pinMinimum !== savedMinimum ? { pin_length: pinMinimum } : {}),
       });
       setStatus({
         tone: 'success',
@@ -216,7 +231,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
           {bulkAssignableCount > 0 && (
             <>
               <p className="font-semibold">
-                {bulkAssignableCount} active {bulkAssignableCount === 1 ? 'worker still needs' : 'workers still need'} a {pinLength(workspace)}-digit PIN before this sign-in setup is ready.
+                {bulkAssignableCount} active {bulkAssignableCount === 1 ? 'worker still needs' : 'workers still need'} a PIN before this sign-in setup is ready.
               </p>
               {moduleOpen && (
                 <Button type="button" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
@@ -236,6 +251,40 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
             </p>
           )}
         </div>
+      )}
+
+      {mode === 'pin_only' && (
+        <fieldset className="mt-5" disabled={!moduleOpen || saving || !canSetMinimum} data-testid="pin-minimum">
+          <legend className="text-sm font-medium text-neutral-800">Shortest PIN allowed</legend>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {PIN_MINIMUM_OPTIONS.map((option) => (
+              <label
+                key={option}
+                className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 ${pinMinimum === option ? 'border-primary-500 bg-primary-50/60' : 'border-neutral-200'}`}
+              >
+                <input
+                  type="radio"
+                  name="kiosk-pin-minimum"
+                  value={option}
+                  checked={pinMinimum === option}
+                  onChange={() => setPinMinimum(option)}
+                />
+                <span className="text-sm font-semibold text-neutral-900">{option} digits</span>
+              </label>
+            ))}
+          </div>
+          {!canSetMinimum && (
+            <p className="mt-2 text-xs text-neutral-600">Cornerstone staff set this. Ask them if it needs to change.</p>
+          )}
+          <p className="mt-2 text-xs text-neutral-600">
+            Workers can pick a longer one, up to {pinMax(workspace)}. {WEAK_PIN_RULE} Raising this later doesn’t lock anyone out: shorter PINs keep working and the Workers tab counts them so you can replace them.
+          </p>
+          {pinMinimum < 6 && (
+            <p className="mt-1 text-xs text-neutral-600">
+              With PINs shorter than 6 digits, time clocks pause sooner after wrong PINs and every pause emails kiosk admins.
+            </p>
+          )}
+        </fieldset>
       )}
 
       <fieldset className="mt-5" disabled={!moduleOpen || saving}>
