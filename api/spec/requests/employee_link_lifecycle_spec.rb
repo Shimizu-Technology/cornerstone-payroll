@@ -254,6 +254,44 @@ RSpec.describe "Employee link lifecycle", type: :request do
     end
   end
 
+  describe "an emailed W-4 link still open when the app login starts" do
+    def open_w4_link!
+      TenantScope.with_company(company.id) do
+        EmployeeW4Invite.create!(company: company, employee: employee, invited_by: staff, recipient_email: employee.email,
+          token_digest: EmployeeW4Invite.digest_token(SecureRandom.urlsafe_base64(32)), status: "pending",
+          expires_at: 14.days.from_now)
+      end
+    end
+
+    before { allow(OnboardingForms::W4Request).to receive(:online_open?).and_return(true) }
+
+    it "closes when the sign-up binds in /auth/me" do
+      w4_link = open_w4_link!
+      invite = invite!(employee, actor: staff)
+      user = sign_up_and_bind!(employee, token: invite.token)
+      expect(TenantScope.with_company(company.id) { w4_link.reload })
+        .to have_attributes(status: "revoked", revoke_reason: "app_route", revoked_by_id: user.id)
+    end
+
+    it "closes when an existing login claims the invite" do
+      staffer = create(:user, role: :accountant, company: company, name: "Riley Santos", clerk_id: "user_w4_claimer")
+      w4_link = open_w4_link!
+      invite = invite!(employee, actor: staff, delivery: "code")
+      post "/api/v1/employee/links/claim", params: activation_params(employee, code: invite.code).to_json,
+        headers: bearer("user_w4_claimer", fva: [ 0, 0 ], two_factor_enabled: true).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:created), response.body
+      expect(TenantScope.with_company(company.id) { w4_link.reload })
+        .to have_attributes(status: "revoked", revoke_reason: "app_route", revoked_by_id: staffer.id)
+    end
+
+    it "stays open while the app doesn't take W-4s" do
+      allow(OnboardingForms::W4Request).to receive(:online_open?).and_return(false)
+      w4_link = open_w4_link!
+      sign_up_and_bind!(employee, token: invite!(employee, actor: staff).token)
+      expect(TenantScope.with_company(company.id) { w4_link.reload }).to be_pending
+    end
+  end
+
   describe "failures that never reveal whether an employee exists" do
     let!(:invite) { invite!(employee, actor: staff) }
     let(:generic) do

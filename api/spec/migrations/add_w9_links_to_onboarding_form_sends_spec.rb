@@ -24,9 +24,13 @@ RSpec.describe AddW9LinksToOnboardingFormSends do
 
   it "keeps a W-4 send from naming a W-9 link or address digest" do
     employee = create(:employee, company: company)
+    attributes = { company_id: company.id, employee_id: employee.id, form_kind: "w4", wording: "please_complete",
+      status: "queued", sent_by_id: staff.id, recipient_email_digest: "a" * 64 }
+    expect(OnboardingFormSend.new(attributes)).not_to be_valid
+    # Inserted directly, past the model's own check: the database refuses it too.
     expect do
-      OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", wording: "please_complete",
-        status: "queued", sent_by: staff, recipient_email_digest: "a" * 64)
+      now = Time.current
+      OnboardingFormSend.insert_all!([ attributes.merge(created_at: now, updated_at: now) ])
     end.to raise_error(ActiveRecord::StatementInvalid, /onboarding_form_sends_kind_link_check/)
   end
 

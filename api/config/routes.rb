@@ -54,6 +54,17 @@ Rails.application.routes.draw do
           post :preview
           post :sign
         end if payroll_routes
+        # A W-2 employee's emailed W-4 link (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md).
+        scope "w4_invites", controller: :w4_invites, format: false do
+          post :exchange
+          post :send_otp
+          post :verify_otp
+          post :not_meant_for_me
+          post :draft
+          post :save_step
+          post :confirm
+          post :sign
+        end if payroll_routes
       end
 
       namespace :assisted_w4, format: false do

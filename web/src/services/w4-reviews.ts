@@ -28,6 +28,8 @@ export interface W4ReviewRow {
   attention: boolean;
   status: 'pending' | 'approved' | 'rejected' | 'superseded';
   signing_mode: 'paper' | 'self_service' | 'assisted_in_person';
+  /** Signed on an emailed W-4 link, without an app login. */
+  emailed_link?: boolean;
   changes: Change[];
   flags: string[];
 }

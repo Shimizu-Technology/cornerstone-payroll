@@ -169,6 +169,10 @@ module PortalNotifications
           return subject.is_a?(EmployeeW9Invite) && subject.company_id == event.company_id &&
             ModuleSwitch.on?(event.company, W9Digital::KEY)
         end
+        if event.event_type == "w4_link_reported"
+          return subject.is_a?(EmployeeW4Invite) && subject.company_id == event.company_id &&
+            ModuleSwitch.on?(event.company, W4PaperEntryService::KEY)
+        end
         return payroll_review_publication_actionable?(event) if event.event_type == "payroll_review_published"
 
         employee_submission = event.event_type == "employee_change_submitted" && subject.is_a?(EmployeeChangeRequest) &&
@@ -487,7 +491,7 @@ module PortalNotifications
 
           if event.event_type == "payroll_commit_receipt"
             CompanyStaffAccess.active_staff_for_company?(user_id: user.id, company: company, capability: :payroll_operations)
-          elsif event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w4_renewal_staff w4_lapsed_staff w9_submitted w9_link_reported])
+          elsif event.event_type.in?(%w[employee_contact_confirmation_requested tax_form_paper_required w2_ready_to_post credential_expiry_reminder_staff w4_submitted w4_review_due w4_renewal_staff w4_lapsed_staff w9_submitted w9_link_reported w4_link_reported])
             StaffRolePolicy.allowed?(user, :payroll_operations, company: company)
           elsif event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_pin_conflict timekeeping_kiosk_pin_probe
                                         timekeeping_kiosk_renewal_due])

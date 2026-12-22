@@ -19,7 +19,7 @@ import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyti
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
-import { isPublicIntakePath, isPublicPath, isPublicW9Path, isPublicWebsitePath } from '@/lib/public-routes';
+import { isPublicIntakePath, isPublicPath, isPublicW4Path, isPublicW9Path, isPublicWebsitePath } from '@/lib/public-routes';
 import { readStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
@@ -164,6 +164,7 @@ const TaxPracticeSetup = lazyPage(() => import('@/pages/TaxPracticeSetup').then(
 const Login = lazyPage(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
 const Invite = lazyPage(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
 const PublicW9SignPage = lazyPage(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
+const PublicW4SignPage = lazyPage(() => import('@/pages/PublicW4SignPage').then((module) => ({ default: module.PublicW4SignPage })));
 const AssistedW4SignPage = lazyPage(() => import('@/pages/AssistedW4SignPage').then((module) => ({ default: module.AssistedW4SignPage })));
 const PublicWebsitePreview = lazyPage(() => import('@/pages/website/PublicWebsitePreview').then((module) => ({ default: module.PublicWebsitePreview })));
 const PublicTaxIntake = lazyPage(() => import('@/pages/website/PublicTaxIntake').then((module) => ({ default: module.PublicTaxIntake })));
@@ -733,6 +734,17 @@ function AppContents() {
       <RouteErrorBoundary>
         <Suspense fallback={<PageLoader />}>
           <PublicW9SignPage />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
+  // A W-2 employee's emailed W-4 link: the same isolation.
+  if (isPublicW4Path(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <PublicW4SignPage />
         </Suspense>
       </RouteErrorBoundary>
     );

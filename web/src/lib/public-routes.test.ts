@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicIntakePath, isPublicPath, isPublicW9Path, isPublicWebsitePath } from './public-routes';
+import { isPublicFormLinkPath, isPublicIntakePath, isPublicPath, isPublicW4Path, isPublicW9Path, isPublicWebsitePath } from './public-routes';
 
 describe('isPublicPath', () => {
   it('lets the legal pages render without waiting for sign-in', () => {
@@ -39,6 +39,20 @@ describe('isPublicW9Path', () => {
     expect(isPublicW9Path(new URL('https://payroll.example.test/w9#t=fixture').pathname)).toBe(true);
     expect(['/w9/', '/w9//'].every(isPublicW9Path)).toBe(true);
     expect(['/w9-reviews', '/w99', '/w9/extra', '/assisted-w4'].some(isPublicW9Path)).toBe(false);
+  });
+});
+
+describe('isPublicW4Path', () => {
+  it('isolates the W-4 link page and not the assisted W-4 screen', () => {
+    expect(isPublicW4Path(new URL('https://payroll.example.test/w4#t=fixture').pathname)).toBe(true);
+    expect(isPublicW4Path('/w4/')).toBe(true);
+    expect(['/w4-reviews', '/w44', '/w4/extra', '/assisted-w4', '/w9'].some(isPublicW4Path)).toBe(false);
+    expect(isPublicPath('/w4')).toBe(false);
+  });
+
+  it('counts both link pages as emailed form links', () => {
+    expect(['/w4', '/w9'].every(isPublicFormLinkPath)).toBe(true);
+    expect(isPublicFormLinkPath('/assisted-w4')).toBe(false);
   });
 });
 

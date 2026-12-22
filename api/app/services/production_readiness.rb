@@ -187,6 +187,10 @@ class ProductionReadiness
         paths = route_paths.call.select { |path| path.start_with?("/api/v1/public/w9_invites") }
         process_role.call == ProcessRole::PAYROLL_WEB && paths.sort == ProcessRole::PUBLIC_W9_ROUTES.sort
       end
+      checks << check("payroll_web: employee W-4 link routes are mounted on fixed paths") do
+        paths = route_paths.call.select { |path| path.start_with?("/api/v1/public/w4_invites") }
+        process_role.call == ProcessRole::PAYROLL_WEB && paths.sort == ProcessRole::PUBLIC_W4_ROUTES.sort
+      end
     end
     unless employee_web?
       checks << resend_webhook_check
