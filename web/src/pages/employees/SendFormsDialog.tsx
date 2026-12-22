@@ -66,6 +66,11 @@ type Waited = { batch: FormsBatch } | { timedOut: true } | { pollError: string }
  */
 type Started = { batch: FormsBatch } | { refused: string; status?: number } | { unknown: string };
 
+type Kind = 'W-4' | 'W-9';
+type Notice = { tone: 'success' | 'warning'; text: string };
+/** What the W-4 part did: how many went out or are going, who it missed, and one sentence for later messages. */
+type W4Outcome = { sent: number; missing: Missed[]; said: string; finished: boolean };
+
 export function SendFormsDialog({
   w4Ids, w9Ids, api, companyId, audience, formYear, onClose, onFinished, onRefresh, pollMs = WAIT_POLL_MS, waitLimitMs = WAIT_LIMIT_MS,
 }: {
@@ -86,6 +91,10 @@ export function SendFormsDialog({
   const mounted = useRef(true);
   // Set before the first await, so a second click can't start a second send.
   const inFlight = useRef(false);
+  // A W-4 batch that finished: kept across Try again, so a retry only starts the W-9s.
+  const w4Done = useRef<W4Outcome | null>(null);
+  // Which kinds had a start with no clear answer: a later refusal of the same request can't prove nothing started.
+  const hadUnknown = useRef<Record<Kind, boolean>>({ 'W-4': false, 'W-9': false });
   // The status check in flight, aborted when the dialog closes.
   const pollAbort = useRef<AbortController | null>(null);
   const [w9Reload, setW9Reload] = useState(0);
@@ -191,17 +200,48 @@ export function SendFormsDialog({
     }
   }
 
+  function caughtMessage(caught: unknown, fallback: string): string {
+    if (isReverificationCancelledError(caught)) return 'Sign-in check cancelled.';
+    return caught instanceof ApiError || caught instanceof Error ? caught.message : fallback;
+  }
+
   /** A start with no clear answer: say so, offer the same request again, and refresh the tracker. */
-  function unclear(kind: 'W-4' | 'W-9', why: string, before = '') {
+  function unclear(kind: Kind, why: string, before = '') {
+    hadUnknown.current[kind] = true;
     setError(`${before}We couldn't tell whether the ${kind} invites started: ${why} `
       + 'Try again sends the same request, so nobody gets a second invite. Or close this and check the tracker.');
     setPhase('unknown');
     onRefresh?.();
   }
 
-  function caughtMessage(caught: unknown, fallback: string): string {
-    if (isReverificationCancelledError(caught)) return 'Sign-in check cancelled.';
-    return caught instanceof ApiError || caught instanceof Error ? caught.message : fallback;
+  /**
+   * A retry refused after an earlier start of the same kind had no clear answer. The sign-in and permission checks run
+   * before the server looks the request up, so the refusal says nothing about the first attempt: it stays unknown.
+   */
+  function stillUnclear(kind: Kind, why: string, before = '') {
+    setError(`${before}We still can't confirm whether the ${kind} invites started. Trying again was refused: ${why} `
+      + 'Check the tracker before sending these again. Try again is safe: it sends the same request, so nobody gets a second invite.');
+    setPhase('unknown');
+    onRefresh?.();
+  }
+
+  /** What an ended W-4 batch means for the rest of the send. */
+  function w4Ended(batch: FormsBatch, reviewed: Set<number>): { outcome: W4Outcome } | { notice: Notice } | { error: string } {
+    if (batch.status === 'cancelled') {
+      const went = `The W-4 invites were cancelled after ${plural(batch.counts?.sent ?? 0, 'W-4 invite')} went out`;
+      return { notice: { tone: 'warning', text: w9Count > 0
+        ? `${went}, so the W-9 invites did not start. Send the W-9s when you are ready.` : `${went}.` } };
+    }
+    if (batch.status !== 'finished') {
+      return { error: w9Count > 0
+        ? 'The W-4 invites stopped without finishing, so the W-9 invites did not start. '
+          + 'Close this and check the tracker to see what went out, then send the W-9s.'
+        : 'The W-4 invites stopped without finishing. Close this and check the tracker to see what went out.' };
+    }
+    const missing = w4Missed(batch, reviewed);
+    const sent = batch.counts?.sent ?? (w4Count - missing.length);
+    return { outcome: { sent, missing, finished: true, said: missing.length > 0
+      ? `${plural(sent, 'W-4 invite')} went out. Not sent: ${nameList(missing)}.` : `${plural(sent, 'W-4 invite')} went out.` } };
   }
 
   async function send() {
@@ -210,15 +250,12 @@ export function SendFormsDialog({
     setError(null);
     // The notice for the tracker, built here and shown after the send's own error handling: a failure while
     // showing it must not be reported as a failed send.
-    let notice: { tone: 'success' | 'warning'; text: string } | null = null;
-    let w4Started = false;
-    // What the W-4s did, for any later message: the W-9 batch replaces the W-4 card on the tracker.
-    let w4Said = 'The W-4 invites went out.';
+    let notice: Notice | null = null;
+    // A W-4 batch that already finished on an earlier attempt is kept: Try again only retries the W-9s.
+    let w4: W4Outcome | null = w4Done.current;
     const reviewedOut = new Set(w4Preview.excluded.map((row) => row.employee_id));
     try {
-      let w4Sent = 0;
-      let w4Missing: Missed[] = [];
-      if (w4Count > 0) {
+      if (w4Count > 0 && !w4) {
         setPhase('w4');
         const result = await start({ employee_ids: w4Preview.recipients.map((row) => row.employee_id), request_key: w4Key.current });
         if (!mounted.current) return;
@@ -227,45 +264,55 @@ export function SendFormsDialog({
           return;
         }
         if ('refused' in result) {
-          setError(`${result.refused} Nothing was sent.`);
-          setPhase('review');
+          if (hadUnknown.current['W-4']) {
+            stillUnclear('W-4', result.refused);
+          } else {
+            setError(`${result.refused} Nothing was sent.`);
+            setPhase('review');
+          }
           return;
         }
-        w4Started = true;
-        const startedBatch = result.batch;
-        w4Missing = leftOutAtStart(startedBatch, reviewedOut);
-        w4Sent = startedBatch.counts?.selected ?? (w4Count - w4Missing.length);
-        if (w4Missing.length > 0) w4Said = `${plural(w4Sent, 'W-4 invite')} started. Not sent: ${nameList(w4Missing)}.`;
-        if (w9Count > 0) {
+        // A replayed request can come back already ended: that is the result, with nothing to wait for.
+        let ended: FormsBatch | null = result.batch.status === 'running' ? null : result.batch;
+        if (!ended && w9Count > 0) {
           setPhase('waiting');
-          const waited = await waitForBatch(startedBatch.id);
+          const waited = await waitForBatch(result.batch.id);
           if (!mounted.current || 'closed' in waited) return;
-          if ('timedOut' in waited) {
-            notice = { tone: 'warning', text: `Sending ${plural(w4Sent, 'W-4 invite')}. `
-              + `${w4Missing.length > 0 ? `Not sent: ${nameList(w4Missing)}. ` : ''}`
-              + 'They are taking a while, so the W-9 invites have not started. Send the W-9s once the W-4s finish.' };
-          } else if ('pollError' in waited) {
+          if ('pollError' in waited) {
             setError(`The W-4 invites were started and may still be going out, but checking on them failed: ${waited.pollError} `
               + 'The W-9 invites did not start. Close this, check the tracker, then send the W-9s.');
             setPhase('done');
             return;
-          } else if (waited.batch.status === 'cancelled') {
-            notice = { tone: 'warning', text: `The W-4 invites were cancelled after ${plural(waited.batch.counts?.sent ?? 0, 'W-4 invite')} went out, `
-              + 'so the W-9 invites did not start. Send the W-9s when you are ready.' };
-          } else if (waited.batch.status !== 'finished') {
-            setError('The W-4 invites stopped without finishing, so the W-9 invites did not start. '
-              + 'Close this and check the tracker to see what went out, then send the W-9s.');
-            setPhase('done');
-            return;
+          }
+          if ('timedOut' in waited) {
+            const missing = leftOutAtStart(result.batch, reviewedOut);
+            const sending = result.batch.counts?.selected ?? (w4Count - missing.length);
+            notice = { tone: 'warning', text: `Sending ${plural(sending, 'W-4 invite')}. `
+              + `${missing.length > 0 ? `Not sent: ${nameList(missing)}. ` : ''}`
+              + 'They are taking a while, so the W-9 invites have not started. Send the W-9s once the W-4s finish.' };
           } else {
-            w4Sent = waited.batch.counts?.sent ?? w4Sent;
-            w4Missing = w4Missed(waited.batch, reviewedOut);
-            w4Said = w4Missing.length > 0
-              ? `${plural(w4Sent, 'W-4 invite')} went out. Not sent: ${nameList(w4Missing)}.`
-              : `${plural(w4Sent, 'W-4 invite')} went out.`;
+            ended = waited.batch;
           }
         }
+        if (ended) {
+          const what = w4Ended(ended, reviewedOut);
+          if ('error' in what) {
+            setError(what.error);
+            setPhase('done');
+            return;
+          }
+          if ('notice' in what) notice = what.notice;
+          else w4 = what.outcome;
+        } else if (!notice) {
+          // Still running, with no W-9s to wait for.
+          const missing = leftOutAtStart(result.batch, reviewedOut);
+          const sent = result.batch.counts?.selected ?? (w4Count - missing.length);
+          w4 = { sent, missing, finished: false, said: missing.length > 0
+            ? `${plural(sent, 'W-4 invite')} started. Not sent: ${nameList(missing)}.` : `${plural(sent, 'W-4 invite')} started.` };
+        }
+        if (w4?.finished) w4Done.current = w4;
       }
+      const before = w4 ? `${w4.said} ` : '';
       if (!notice && w9Count > 0) {
         setPhase('w9');
         const result = await start({
@@ -277,13 +324,15 @@ export function SendFormsDialog({
         });
         if (!mounted.current) return;
         if ('unknown' in result) {
-          unclear('W-9', result.unknown, w4Started ? `${w4Said} ` : '');
+          unclear('W-9', result.unknown, before);
           return;
         }
         if ('refused' in result) {
           const why = result.refused;
-          if (w4Started) {
-            setError(`${w4Said} The W-9 invites did not start: ${why} Close this and send the W-9s again.`);
+          if (hadUnknown.current['W-9']) {
+            stillUnclear('W-9', why, before);
+          } else if (w4) {
+            setError(`${before}The W-9 invites did not start: ${why} Close this and send the W-9s again.`);
             setPhase('done');
           } else {
             setError(`${why} Nothing was sent.`);
@@ -301,10 +350,11 @@ export function SendFormsDialog({
       }
       if (!notice) {
         const w9Part = w9Count > 0 ? plural(w9Count, 'W-9 invite') : null;
-        if (w4Missing.length > 0) {
-          notice = { tone: 'warning', text: `${w9Part ? `Sending ${w9Part}. ` : ''}${w4Said} This page updates as they go out.` };
+        if (w4 && (w4.missing.length > 0 || (w4.finished && !w9Part))) {
+          notice = { tone: w4.missing.length > 0 ? 'warning' : 'success',
+            text: `${w9Part ? `Sending ${w9Part}. ` : ''}${w4.said}${w9Part || !w4.finished ? ' This page updates as they go out.' : ''}` };
         } else {
-          const parts = [w4Count > 0 ? plural(w4Sent, 'W-4 invite') : null, w9Part].filter(Boolean);
+          const parts = [w4 ? plural(w4.sent, 'W-4 invite') : null, w9Part].filter(Boolean);
           notice = { tone: 'success', text: `Sending ${parts.join(' and ')}. This page updates as they go out.` };
         }
       }
@@ -312,7 +362,7 @@ export function SendFormsDialog({
       setPhase('done');
     } catch (caught) {
       if (!mounted.current) return;
-      unclear(w4Started ? 'W-9' : 'W-4', caughtMessage(caught, 'Something went wrong.'), w4Started ? `${w4Said} ` : '');
+      unclear(w4 ? 'W-9' : 'W-4', caughtMessage(caught, 'Something went wrong.'), w4 ? `${w4.said} ` : '');
       return;
     } finally {
       inFlight.current = false;

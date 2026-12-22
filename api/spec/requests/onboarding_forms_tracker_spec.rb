@@ -354,6 +354,24 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(data["other_batch"]).to be_nil
     end
 
+    it "never shows another company's batch as the second card" do
+      other_company = create(:company, name: "Harbor Synthetic Co")
+      batch_for = ->(owner, kind, started_at) do
+        OnboardingFormBatch.create!(company: owner, form_kind: kind, request_key: SecureRandom.uuid, status: "finished",
+          started_by: manager, started_by_staff: false, selected_count: 1, excluded_count: 0, started_at: started_at,
+          finished_at: started_at + 1.minute, exclusions: [])
+      end
+      w9 = batch_for.call(company, "w9", 1.hour.ago)
+      # Newer than this company's W-9 batch and of the other kind: exactly what the second card would pick, but not ours.
+      batch_for.call(other_company, "w4", 30.minutes.ago)
+      batch_for.call(other_company, "w9", 10.minutes.ago)
+
+      get base(manager), headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(data["batch"]).to include("id" => w9.id)
+      expect(data["other_batch"]).to be_nil
+    end
+
     it "lets a client manager see the full tracker with counts for their company" do
       missing = create(:employee, company: company, email: "missing.synthetic@example.test")
       imported = create(:employee, company: company, email: "imported@example.test")

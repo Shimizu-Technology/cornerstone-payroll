@@ -6,6 +6,9 @@ import type { FormsBatch, FormsBatchPreview, onboardingFormsApi } from '@/servic
 
 const stepUp = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock('@/lib/useOptionalStepUpRequest', () => ({ useOptionalStepUpRequest: () => stepUp.send }));
+vi.mock('@clerk/react/errors', () => ({
+  isReverificationCancelledError: (caught: unknown) => (caught as { code?: string } | null)?.code === 'reverification_cancelled',
+}));
 vi.mock('@/lib/useStepUpRequest', () => ({
   stepUpErrorMessage: (body: unknown, fallback: string) => (body as { error?: string } | null)?.error ?? fallback,
 }));
@@ -48,6 +51,9 @@ function batch(status: FormsBatch['status'], overrides: Partial<FormsBatch['coun
     },
   };
 }
+const cancelledCheck = () => Object.assign(new Error('User cancelled attempted verification'), { code: 'reverification_cancelled' });
+const emptyReply = () => new Response('{}', { status: 200 });
+const keysSent = () => stepUp.send.mock.calls.map(([body]) => (body as { request_key: string }).request_key);
 const started = (id: number) => new Response(JSON.stringify({ data: { id, status: 'running' } }), { status: 202 });
 const refused = (error: string, status = 422) => new Response(JSON.stringify({ error }), { status });
 
@@ -338,29 +344,161 @@ describe('SendFormsDialog', () => {
     expect((within(dialog).getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('offers Try again after a dropped W-9 start and replays both requests with the same keys', async () => {
+  it('after a dropped W-9 start, Try again keeps the finished W-4 result and retries only the W-9s with the same key', async () => {
     stepUp.send
       .mockResolvedValueOnce(started(21))
       .mockRejectedValueOnce(new Error('The connection was interrupted.'))
-      .mockResolvedValueOnce(new Response(JSON.stringify(batch('finished')), { status: 200 }))
       .mockResolvedValueOnce(started(22));
-    api.batch.mockResolvedValue(batch('finished'));
+    api.batch.mockResolvedValue(batch('finished', { sent: 1, failed: 1 }, [
+      { employee_id: 2, name: 'Jordan Synthetic', status: 'failed', message: 'Mailbox full' },
+    ]));
     const { onFinished, onRefresh, user } = renderDialog();
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByTestId('keep-open')).toBeTruthy();
     await confirmAndSend(user);
 
-    expect(await within(dialog).findByText(/^2 W-4 invites went out\. We couldn't tell whether the W-9 invites started: The connection was interrupted\. Try again sends the same request/))
+    expect(await within(dialog).findByText(/^1 W-4 invite went out\. Not sent: Jordan Synthetic \(failed\)\. We couldn't tell whether the W-9 invites started: The connection was interrupted\. Try again sends the same request/))
       .toBeTruthy();
     expect(onRefresh).toHaveBeenCalledTimes(1);
     await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
 
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'warning',
+      text: 'Sending 1 W-9 invite. 1 W-4 invite went out. Not sent: Jordan Synthetic (failed). This page updates as they go out.' }));
+    expect(stepUp.send).toHaveBeenCalledTimes(3);
+    expect(stepUp.send.mock.calls[2][0]).toMatchObject({ form_kind: 'w9' });
+    expect(api.batch).toHaveBeenCalledTimes(1);
+    const keys = keysSent();
+    expect(keys[2]).toBe(keys[1]);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('stays unknown when a W-4 retry is refused after a server error, and never says nothing was sent', async () => {
+    stepUp.send
+      .mockResolvedValueOnce(new Response('{}', { status: 502 }))
+      .mockResolvedValueOnce(refused('You can no longer send invites for this company.', 403));
+    const { onFinished, onRefresh, user } = renderDialog();
+    const dialog = await confirmAndSend(user);
+    await within(dialog).findByText(/We couldn't tell whether the W-4 invites started/);
+    await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+
+    expect(await within(dialog).findByText(/^We still can't confirm whether the W-4 invites started\. Trying again was refused: You can no longer send invites for this company\. Check the tracker/))
+      .toBeTruthy();
+    expect(within(dialog).queryByText(/Nothing was sent|did not start/)).toBeNull();
+    expect(within(dialog).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+    expect(onFinished).not.toHaveBeenCalled();
+    const keys = keysSent();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('stays unknown when the sign-in check is cancelled on a W-9 retry, and keeps the W-4 result', async () => {
+    stepUp.send
+      .mockResolvedValueOnce(started(21))
+      .mockRejectedValueOnce(new Error('The connection was interrupted.'))
+      .mockRejectedValueOnce(cancelledCheck());
+    api.batch.mockResolvedValue(batch('finished'));
+    const { user } = renderDialog();
+    const dialog = await confirmAndSend(user);
+    await within(dialog).findByText(/We couldn't tell whether the W-9 invites started/);
+    await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+
+    expect(await within(dialog).findByText(/^2 W-4 invites went out\. We still can't confirm whether the W-9 invites started\. Trying again was refused: Sign-in check cancelled\./))
+      .toBeTruthy();
+    expect(within(dialog).queryByText(/Nothing was sent|did not start/)).toBeNull();
+    expect(stepUp.send).toHaveBeenCalledTimes(3);
+    expect(stepUp.send.mock.calls[2][0]).toMatchObject({ form_kind: 'w9' });
+  });
+
+  it('says nothing was sent when the sign-in check is cancelled on the first attempt', async () => {
+    stepUp.send.mockRejectedValueOnce(cancelledCheck());
+    renderDialog();
+    const dialog = await confirmAndSend(userEvent.setup());
+
+    expect(await within(dialog).findByText('Sign-in check cancelled. Nothing was sent.')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Send 3 invites' })).toBeTruthy();
+  });
+
+  it('treats an empty reply to the W-4 start as unknown', async () => {
+    stepUp.send.mockResolvedValueOnce(emptyReply());
+    renderDialog();
+    const dialog = await confirmAndSend(userEvent.setup());
+
+    expect(await within(dialog).findByText(/^We couldn't tell whether the W-4 invites started: The server sent back an empty reply\./)).toBeTruthy();
+    expect(api.batch).not.toHaveBeenCalled();
+  });
+
+  it('treats an empty reply to the W-9 start as unknown and keeps what the W-4s did', async () => {
+    stepUp.send.mockResolvedValueOnce(started(21)).mockResolvedValueOnce(emptyReply());
+    api.batch.mockResolvedValue(batch('finished'));
+    renderDialog();
+    const dialog = await confirmAndSend(userEvent.setup());
+
+    expect(await within(dialog).findByText(/^2 W-4 invites went out\. We couldn't tell whether the W-9 invites started: The server sent back an empty reply\./))
+      .toBeTruthy();
+  });
+
+  it('uses the finished-batch result when a W-4-only retry comes back already finished', async () => {
+    api.previewW9.mockResolvedValue({ data: empty('w9') });
+    stepUp.send
+      .mockResolvedValueOnce(new Response('{}', { status: 500 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(batch('finished', { sent: 1, failed: 1 }, [
+        { employee_id: 2, name: 'Jordan Synthetic', status: 'failed', message: 'Mailbox full' },
+      ])), { status: 200 }));
+    const { onFinished, user } = renderDialog({ w9: [] });
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText(/W-9 for contractors/);
+    await user.click(within(dialog).getByRole('button', { name: 'Send 2 invites' }));
+    await within(dialog).findByText(/We couldn't tell whether the W-4 invites started/);
+    await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'warning',
+      text: '1 W-4 invite went out. Not sent: Jordan Synthetic (failed).' }));
+    expect(api.batch).not.toHaveBeenCalled();
+  });
+
+  it('uses the cancelled-batch result when a W-4-only retry comes back cancelled', async () => {
+    api.previewW9.mockResolvedValue({ data: empty('w9') });
+    stepUp.send
+      .mockResolvedValueOnce(new Response('{}', { status: 500 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(batch('cancelled', { sent: 1, cancelled: 1 })), { status: 200 }));
+    const { onFinished, user } = renderDialog({ w9: [] });
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText(/W-9 for contractors/);
+    await user.click(within(dialog).getByRole('button', { name: 'Send 2 invites' }));
+    await within(dialog).findByText(/We couldn't tell whether the W-4 invites started/);
+    await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'warning',
+      text: 'The W-4 invites were cancelled after 1 W-4 invite went out.' }));
+  });
+
+  it('does not wait on a W-4 batch that comes back already finished before starting the W-9s', async () => {
+    stepUp.send.mockResolvedValueOnce(new Response(JSON.stringify(batch('finished')), { status: 200 })).mockResolvedValueOnce(started(22));
+    const { onFinished } = renderDialog();
+    await confirmAndSend(userEvent.setup());
+
     await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'success',
       text: 'Sending 2 W-4 invites and 1 W-9 invite. This page updates as they go out.' }));
-    const keys = stepUp.send.mock.calls.map(([body]) => (body as { request_key: string }).request_key);
-    expect(keys[2]).toBe(keys[0]);
-    expect(keys[3]).toBe(keys[1]);
-    expect(keys[0]).not.toBe(keys[1]);
+    expect(api.batch).not.toHaveBeenCalled();
+  });
+
+  it('aborts the status check and reports nothing when the dialog closes while it waits', async () => {
+    stepUp.send.mockResolvedValueOnce(started(21));
+    const signals: AbortSignal[] = [];
+    api.batch.mockImplementation((_id: number, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }));
+    const { onFinished, onRefresh, unmount } = renderDialog();
+    await confirmAndSend(userEvent.setup());
+    await waitFor(() => expect(signals).toHaveLength(1));
+    unmount();
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 30); }); });
+
+    expect(signals[0].aborted).toBe(true);
+    expect(stepUp.send).toHaveBeenCalledTimes(1);
+    expect(onFinished).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
   });
 
   it('asks to keep the window open only when both kinds go out', async () => {
