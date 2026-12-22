@@ -151,6 +151,17 @@ describe('W9IntakePanel', () => {
     const notice = screen.getByTestId('w9-quarantined-notice');
     expect(notice.textContent).toContain('Reached the wrong person');
     expect(notice.textContent).toContain('resend the W-9');
+    // 20:00 UTC on Dec 18 is Dec 19 in Guam.
+    expect(notice.textContent).toContain('Dec 19, 2026');
+  });
+
+  it('dates the open request on the Guam business day', () => {
+    render(<W9IntakePanel companyId={1} employeeId={7} audience="client" onChanged={vi.fn()}
+      onboarding={state({ open_request: {
+        id: 32, employee_id: 7, form_kind: 'w9', channel: 'w9_link', status: 'open', close_reason: null, cancel_reason: null,
+        requested_at: '2026-12-21T14:30:00Z', requested_by_id: 2, due_on: '2026-12-29', closed_at: null, employee_w9_invite_id: 4,
+      } })} />);
+    expect(screen.getByText(/Requested Dec 22, 2026 · due Dec 29, 2026/)).toBeTruthy();
   });
 
   it('cancels the open request', async () => {

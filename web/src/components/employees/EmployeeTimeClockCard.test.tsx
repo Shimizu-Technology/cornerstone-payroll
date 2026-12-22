@@ -224,6 +224,14 @@ describe('EmployeeTimeClockCard', () => {
       expect(line).not.toContain('My info → Time clock PIN');
     });
 
+    it('tells a contractor\'s staff to set the PIN here, not to use an Employee app card contractors don\'t have', async () => {
+      hubWorkspace('not_invited');
+      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={{ ...employee, employment_type: 'contractor' } as Employee} enabled canEdit /></MemoryRouter></FeedbackProvider>);
+      const line = (await screen.findByTestId('time-clock-app-readiness')).textContent ?? '';
+      expect(line).toBe("Employee app: Not used. Contractors don't get the employee app, so set their PIN here.");
+      expect(line).not.toContain('Employee app card');
+    });
+
     it('shows no app readiness line when the server sends no status, and makes no extra app request', async () => {
       pinOnlyWorkspace();
       renderCard();

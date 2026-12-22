@@ -56,8 +56,14 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       expect(response.parsed_body["code"]).to eq("module_switched_off")
       post "/api/v1/client/w9_intake_contractors", params: intake_params, headers: headers(manager), as: :json
       expect(response).to have_http_status(:not_found)
-      get "/api/v1/client/onboarding_permissions", headers: headers(manager)
-      expect(response).to have_http_status(:not_found)
+      # Asked on every Employees page load, so it answers "not available"
+      # instead of a failing 404.
+      [ [ "admin", admin ], [ "client", manager ] ].each do |namespace, actor|
+        get "/api/v1/#{namespace}/onboarding_permissions", headers: headers(actor)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body["available"]).to be(false)
+        expect(response.parsed_body["data"].values).to all(be(false))
+      end
       get "/api/v1/client/employees/#{create(:employee, company: company).id}/w9_intake", headers: headers(manager)
       expect(response).to have_http_status(:not_found)
 
@@ -90,6 +96,7 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
 
       get "/api/v1/client/onboarding_permissions", headers: headers(manager)
       expect(response.parsed_body.dig("data", "add_contractor")).to be(true)
+      expect(response.parsed_body["available"]).to be(true)
     end
 
     it "refuses a viewer with 403 and a staff role without payroll operations (test 11)" do

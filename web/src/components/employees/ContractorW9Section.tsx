@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
+import { formatGuamDate } from '@/lib/utils';
 import { w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import {
@@ -112,8 +113,8 @@ export function ContractorW9Section({
         setInviteError(`Digital W-9 request created for ${data.masked_email}, but the email could not be sent right now.`);
       } else {
         setInviteMessage(
-          data.invite_url
-            ? `Digital W-9 invite created for ${data.masked_email}. Demo link: ${data.invite_url}`
+          data.demo
+            ? `Digital W-9 invite created for ${data.masked_email}. This is a demo company, so the email goes out only to addresses listed in Demo access. Open the link from that inbox.`
             : `Digital W-9 invite sent to ${data.masked_email}.`,
         );
       }
@@ -355,11 +356,11 @@ export function ContractorW9Section({
                         </Badge>
                       </div>
                       <p className="text-xs text-neutral-600">
-                        {sentLike ? 'Sent' : 'Created'} {formatDate(invite.created_at)}
-                        {invite.status === 'pending' ? ` · Expires ${formatDate(invite.expires_at)}` : ''}
-                        {invite.status === 'completed' && invite.completed_at ? ` · Signed ${formatDate(invite.completed_at)}` : ''}
+                        {sentLike ? 'Sent' : 'Created'} {formatGuamDate(invite.created_at)}
+                        {invite.status === 'pending' ? ` · Expires ${formatGuamDate(invite.expires_at)}` : ''}
+                        {invite.status === 'completed' && invite.completed_at ? ` · Signed ${formatGuamDate(invite.completed_at)}` : ''}
                         {invite.delivery_status === 'bounced' && invite.bounce_type ? ` · ${invite.bounce_type} bounce` : ''}
-                        {hasProviderUpdate && invite.delivery_status_at ? ` · Updated ${formatDate(invite.delivery_status_at)}` : ''}
+                        {hasProviderUpdate && invite.delivery_status_at ? ` · Updated ${formatGuamDate(invite.delivery_status_at)}` : ''}
                       </p>
                       {blocksCurrentEmail && (
                         <p className="text-xs font-medium text-danger-700">

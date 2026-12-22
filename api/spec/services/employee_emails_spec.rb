@@ -202,6 +202,32 @@ RSpec.describe "Employee emails" do
     end
   end
 
+  describe "form names" do
+    let(:brand) { EmployeeEmails::Brand.for(company) }
+    let(:nowrap) { %(<span style="white-space:nowrap;">W-4</span>) }
+
+    it "keeps W-4 on one line in the W-4 request heading and paragraphs, and leaves the text part alone" do
+      request = OnboardingForms::W4Request.new(wording: "please_complete", form_year: 2027, online_open: true)
+      message = OnboardingForms::W4RequestEmail.message(brand, request, "https://employees.example.test/taxes/withholding/form")
+      html = message.html
+
+      expect(heading_of(html)).to eq("Please complete your Form #{nowrap}")
+      expect(html).not_to match(%r{>[^<]*\bW-4\b[^<]*</h1>})
+      expect(html.scan(nowrap).size).to be >= 2
+      expect(message.text.lines.first.chomp).to eq("Please complete your Form W-4")
+      expect(message.text).not_to include("nowrap")
+      expect(message.payload(to: "kai@example.net")[:subject]).to eq("Please complete your Form W-4")
+    end
+
+    it "wraps only W-4 and W-9, after escaping, and not other form names" do
+      html = EmployeeEmails::Message.new(brand: brand, subject: "s", heading: "Complete your Form W-9 <b>now</b>",
+        paragraphs: [ "Your W-2GU and 1099-NEC are ready. W-40 isn't a form." ]).html
+
+      expect(heading_of(html)).to eq(%(Complete your Form <span style="white-space:nowrap;">W-9</span> &lt;b&gt;now&lt;/b&gt;))
+      expect(html).to include("Your W-2GU and 1099-NEC are ready. W-40 isn&#39;t a form.")
+    end
+  end
+
   describe W9Notifications::InviteEmail do
     let(:sent) { [] }
     let(:w9_invite) do

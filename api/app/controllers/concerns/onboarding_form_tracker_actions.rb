@@ -223,7 +223,7 @@ module OnboardingFormTrackerActions
   def viewer_counts(rows)
     { w4: rows.count { |row| row.form == "w4" }, w9: rows.count { |row| row.form == "w9" },
       by_status: rows.group_by(&:status).transform_values(&:size), missing: rows.count(&:missing?),
-      no_email: 0, never_received: 0, redo_needed: 0, open_request: 0 }
+      no_email: 0, never_received: 0, never_received_searched: 0, redo_needed: 0, open_request: 0 }
   end
 
   def counts(rows)
@@ -235,6 +235,9 @@ module OnboardingFormTrackerActions
       missing: rows.count(&:missing?),
       no_email: rows.count(&:no_email_pile),
       never_received: w4.count(&:never_received),
+      # Of those, the ones someone searched paper for and recorded "not found".
+      # The rest (new hires, mostly) were never looked for.
+      never_received_searched: w4.count { |row| row.never_received && row.search.present? },
       redo_needed: rows.count(&:redo_needed),
       # Only requests still waiting on the worker: not ones answered, closed, or on file.
       open_request: rows.count(&:awaiting_worker)

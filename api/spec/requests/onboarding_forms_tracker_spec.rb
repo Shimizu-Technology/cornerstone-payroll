@@ -347,6 +347,23 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(data["counts"]).to include("no_email" => 1, "never_received" => 2)
       expect(data["permissions"]).to include("can_send" => true, "can_print_codes" => false, "staff" => false)
     end
+
+    it "counts the never-received W-4s someone searched paper for apart from new hires nobody looked for" do
+      new_hire = create(:employee, company: company, email: "new.hire@example.test")
+      searched = create(:employee, company: company, email: "searched@example.test")
+      elect!(searched, source: "legacy_profile")
+      EmployeeFormSearch.create!(company: company, employee: searched, recorded_by: staff, form_kind: "w4",
+        outcome: "not_found", reason: "Checked the paper files", recorded_at: Time.current)
+
+      get base(manager), headers: headers(manager)
+      by_id = data["rows"].index_by { |row| row["employee_id"] }
+      expect(by_id[new_hire.id]).to include("status" => "missing", "never_received" => true, "search" => nil)
+      expect(by_id[searched.id]).to include("status" => "missing_no_paper_found", "never_received" => true)
+      expect(data["counts"]).to include("never_received" => 2, "never_received_searched" => 1)
+
+      get base(viewer), headers: headers(viewer)
+      expect(data["counts"]).to include("never_received" => 0, "never_received_searched" => 0)
+    end
   end
 
   describe "Send W-4 invite" do
