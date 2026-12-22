@@ -3,6 +3,9 @@
 # One conservative eligibility check shared by the read-only preview and the
 # locked mutation. A paper package is not evidence that a check was delivered.
 class PayrollRevisionPaymentPreflight
+  SUPPLEMENTAL_VOID_BLOCKER = "This payroll has supplemental paychecks that correct it. " \
+    "Void those supplemental paychecks first, then void this payroll"
+
   attr_reader :pay_period, :employee_items, :other_payments, :result
 
   def initialize(pay_period:, lock: false, payroll_item: nil)
@@ -69,6 +72,13 @@ class PayrollRevisionPaymentPreflight
     end
     blockers << "This payroll has recorded paid or submitted tax filing evidence or an unresolved filing exception; use the filing correction workflow" if filing_evidence?
     later_ids = later_committed_runs.distinct.order(:id).pluck(:id)
+    # A whole-payroll void of an original is refused while a committed
+    # supplemental still pays its workers. A supplemental itself, a single
+    # paycheck reversal (held by its own check) and reopen (below) are not.
+    if !reopen && !@single_paycheck && !pay_period.supplemental? &&
+        pay_period.supplemental_pay_periods.reportable_committed.exists?
+      blockers << SUPPLEMENTAL_VOID_BLOCKER
+    end
     if reopen
       if pay_period.time_tracking_imports.where(status: "applied").any?(&:finalized_batch?) ||
           TimeTrackingEntryAllocation.where(payroll_item_id: employee_items.map(&:id)).exists? ||
