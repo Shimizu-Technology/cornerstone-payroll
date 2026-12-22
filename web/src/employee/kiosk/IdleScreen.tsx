@@ -5,7 +5,7 @@ import { Icon } from './icons';
 import { Keypad } from './Keypad';
 import { Panel } from './Panel';
 import { PinDots, type PinDotsMode } from './PinDots';
-import { entryReady, type IdleMessage, type KioskState } from './state';
+import { entryReady, pinMax, pinNeeded, type IdleMessage, type KioskState } from './state';
 import { useTapGuardHandle } from './tapGuard';
 
 const DAY_MS = 86_400_000;
@@ -203,11 +203,14 @@ export function IdleScreen({
     }
   }
 
+  // PIN only shows a fixed row of dots, unless AIRE PINs of 4 to 8 digits can still sign in.
+  const pinLow = pinNeeded(identification);
+  const pinHigh = pinMax(identification);
   const dotsMode: PinDotsMode = isCode
     ? { kind: 'code' }
-    : identification.mode === 'pin_only'
+    : identification.mode === 'pin_only' && pinLow === pinHigh
       ? { kind: 'pin', length: identification.pin_length }
-      : { kind: 'pinRange', min: identification.pin_min, max: identification.pin_max };
+      : { kind: 'pinRange', min: pinLow, max: pinHigh };
 
   let continueLabel: ReactNode = <><span>{t('idle.continue')}</span><Icon name="right" /></>;
   if (busy) continueLabel = <><span className="k-spin" aria-hidden="true" /><span>{t('idle.checking')}</span></>;

@@ -2,11 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import type { KioskBreakEndResponse, KioskClockActionResponse, KioskSessionResponse, KioskWorker } from '../kiosk-api';
 import {
+  entryReady,
   firstView,
   initialModel,
   isKeyBounce,
   kioskReducer,
   PARTIAL_CLEAR_MS,
+  pinMax,
+  pinNeeded,
   screenKey,
   type DeviceSnapshot,
   type KioskEvent,
@@ -541,5 +544,24 @@ describe('kioskReducer', () => {
     expect(after.state.view).toBe('switchWork');
     expect(after.state.switched).toEqual(switched);
     expect(after.state.session.data.worker.work_switch).toEqual(workSwitch);
+  });
+});
+
+describe('PIN only with AIRE PINs of 4 to 8 digits', () => {
+  const variable: DeviceSnapshot = { ...pinOnly, identification: { mode: 'pin_only', pin_length: 6, pin_min: 4, pin_max: 8 } };
+
+  it('turns Continue on at 4 digits, takes up to 8, and never submits by itself', () => {
+    let model = digits(ready(variable), '482');
+    expect(entryReady(idle(model).entry, variable.identification)).toBe(false);
+    model = digits(model, '6', 1_000);
+    expect(entryReady(idle(model).entry, variable.identification)).toBe(true);
+    model = digits(model, '9123456', 2_000);
+    expect(idle(model).entry.digits).toBe('48269123');
+    expect(model.state.kind).toBe('idle');
+  });
+
+  it('keeps the fixed 6 when the server sends no range', () => {
+    expect([pinNeeded(pinOnly.identification), pinMax(pinOnly.identification)]).toEqual([6, 6]);
+    expect([pinNeeded(variable.identification), pinMax(variable.identification)]).toEqual([4, 8]);
   });
 });

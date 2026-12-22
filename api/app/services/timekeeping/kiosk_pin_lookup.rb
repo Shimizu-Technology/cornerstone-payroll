@@ -50,16 +50,26 @@ module Timekeeping
       end.reduce(:or)
     end
 
+    # Whether a PIN is already someone's in the company: an active Payroll
+    # credential's under a live key version, or an unmoved AIRE PIN
+    # (KioskLegacyPins.taken?). except_credential leaves out the worker's own
+    # credential and their own AIRE PIN.
+    def taken?(pin, company_id:, except_credential: nil, versions: live_versions(company_id))
+      scope = matching(pin, company_id: company_id, versions: versions)
+      scope = scope.where.not(id: except_credential.id) if except_credential
+      scope.exists? || KioskLegacyPins.taken?(pin, company_id: company_id, except_employee_id: except_credential&.employee_id)
+    end
+
     # Redraws simple PINs (KioskPinPolicy.simple?), the worker's own number
     # when known, and any PIN already in use in the company under a live key
-    # version. Callers hold the company's kiosk advisory lock,
+    # version, or an unmoved AIRE PIN. Callers hold the company's kiosk advisory lock,
     # so no other assignment can take the same PIN before it is saved.
     def generate!(company_id:, versions: live_versions(company_id), random: SecureRandom, worker_code: nil)
       MAX_DRAWS.times do
         pin = format("%06d", random.random_number(1_000_000))
         next if KioskPinPolicy.simple?(pin) ||
           (worker_code.present? && pin == worker_code.to_s) ||
-          matching(pin, company_id: company_id, versions: versions).exists?
+          taken?(pin, company_id: company_id, versions: versions)
 
         return pin
       end

@@ -279,3 +279,53 @@ describe('KioskWorkersPanel bulk PINs match the server', () => {
     expect(dialog.textContent).toContain('hand out 5 new slips');
   });
 });
+
+describe('KioskWorkersPanel AIRE PINs not yet moved', () => {
+  const legacyWorkspace = (overrides: Partial<NonNullable<TimekeepingKiosksWorkspace['legacy_pins']>> = {}) => ({
+    ...workspace([
+      worker('21', 'Test Alpha', null, { legacy_pin_waiting: true }),
+      worker('22', 'Test Bravo', null),
+    ]),
+    legacy_pins: { key_configured: true, waiting_count: 1, stored_count: 1, expires_at: '2027-02-14T14:00:00Z', ...overrides },
+  });
+
+  it('shows the count, keeps waiting workers out of "needs a PIN", and expires them after confirming', async () => {
+    const expire = vi.spyOn(timekeepingKiosksApi, 'expireLegacyPins')
+      .mockResolvedValue({ deleted_count: 1, legacy_pins: { key_configured: true, waiting_count: 0, stored_count: 0, expires_at: null } });
+    const reload = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+    renderPanel(legacyWorkspace(), { reload, notify });
+
+    const card = screen.getByTestId('workers-legacy-pins');
+    expect(within(card).getByRole('heading', { name: 'AIRE PINs not yet moved: 1' })).toBeTruthy();
+    expect(screen.getByTestId('workers-pin-count').textContent).toContain('1 worker needs a PIN');
+    expect(screen.getAllByText('Keeps their AIRE PIN (moves at first sign-in)').length).toBeGreaterThan(0);
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Expire AIRE PINs' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('1 AIRE PIN will stop working');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Expire AIRE PINs' }));
+    await waitFor(() => expect(expire).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(notify).toHaveBeenCalledWith('success', 'Removed 1 AIRE PIN.');
+  });
+
+  it('warns when the AIRE key is missing, and hides the expire action from the client portal', () => {
+    render(
+      <MemoryRouter>
+        <ManagementAudience.Provider value="client">
+          <KioskWorkersPanel workspace={legacyWorkspace({ key_configured: false, waiting_count: 0 })} notify={vi.fn()}
+            reload={vi.fn().mockResolvedValue(undefined)} showSlips={vi.fn()} switchToWorkerCode={vi.fn().mockResolvedValue(true)} />
+        </ManagementAudience.Provider>
+      </MemoryRouter>,
+    );
+    const card = screen.getByTestId('workers-legacy-pins');
+    expect(card.textContent).toContain('Payroll doesn’t have AIRE’s PIN key');
+    expect(within(card).queryByRole('button', { name: 'Expire AIRE PINs' })).toBeNull();
+  });
+
+  it('shows nothing when no AIRE PINs are stored', () => {
+    renderPanel(legacyWorkspace({ stored_count: 0, waiting_count: 0 }));
+    expect(screen.queryByTestId('workers-legacy-pins')).toBeNull();
+  });
+});

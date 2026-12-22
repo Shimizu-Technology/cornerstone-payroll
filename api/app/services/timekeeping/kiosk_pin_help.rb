@@ -79,7 +79,7 @@ module Timekeeping
 
           reject_reason = if credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)
             "matches_worker_number"
-          elsif KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential.id).exists?
+          elsif KioskPinLookup.taken?(pin, company_id: locked_company.id, except_credential: credential)
             "duplicate"
           end
 
@@ -322,7 +322,7 @@ module Timekeeping
             # Neutral for staff and supervisors alike here; Site kiosks gives
             # staff the specific reason (Kiosk#staff_custom_pin_problem).
             if (credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)) ||
-                KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential.id).exists?
+                KioskPinLookup.taken?(pin, company_id: locked_company.id, except_credential: credential)
               raise ValidationError.new("pin_unavailable", Kiosk::PIN_UNAVAILABLE_MESSAGE)
             end
             credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))

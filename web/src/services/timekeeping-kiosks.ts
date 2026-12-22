@@ -128,6 +128,19 @@ export interface AdminKioskWorkerRow {
   pay_frequency?: string | null;
   employee_app_status?: KioskWorkerAppStatus;
   review_group_name?: string | null;
+  /** The worker's AIRE kiosk PIN is waiting to move to Payroll at their first time clock sign-in. */
+  legacy_pin_waiting?: boolean;
+}
+
+/** AIRE kiosk PINs carried over for the move to Payroll: counts only. */
+export interface KioskLegacyPinsSummary {
+  /** Whether Payroll has AIRE's lookup key; without it the stored PINs can't sign in. */
+  key_configured: boolean;
+  /** PINs that can still sign in: stored, not expired, and the key is set. */
+  waiting_count: number;
+  /** Every stored AIRE PIN, including expired ones. */
+  stored_count: number;
+  expires_at: string | null;
 }
 
 /** What "Give PINs" would do right now, worked out by the server so the Workers list counts the same way. */
@@ -161,6 +174,7 @@ export interface TimekeepingKiosksWorkspace {
   bulk_pins?: KioskBulkPinsPreview;
   company_lock?: KioskCompanyLock | null;
   unsaved_open_count?: number;
+  legacy_pins?: KioskLegacyPinsSummary;
 }
 
 export interface CreateKioskDeviceResponse {
@@ -278,6 +292,10 @@ const createTimekeepingKiosksApi = (base: '/admin' | '/client') => ({
 
   unlockDevice: (deviceId: string) =>
     api.post<{ device: AdminKioskDevice }>(`${base}/timekeeping_kiosks/${deviceId}/unlock`, {}),
+
+  // Deletes every AIRE PIN copy for the company (staff only).
+  expireLegacyPins: () =>
+    api.post<{ deleted_count: number; legacy_pins: KioskLegacyPinsSummary }>(`${base}/timekeeping_kiosks/legacy_pins/expire`, {}),
 
   unlockAllDevices: () =>
     api.post<{ unlocked: boolean; devices_count: number }>(`${base}/timekeeping_kiosks/unlock_all`, {}),

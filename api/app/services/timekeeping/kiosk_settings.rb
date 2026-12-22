@@ -17,10 +17,16 @@ module Timekeeping
         identification_mode == "pin_only"
       end
 
-      # What the tablet needs to draw its keypad steps (spec 8.2).
-      def identification_payload
+      # What the tablet needs to draw its keypad steps (spec 8.2). PIN only
+      # adds pin_min and pin_max while AIRE PINs, 4 to 8 digits, can sign in
+      # (KioskLegacyPins.variable_length?); the tablet then waits for
+      # Continue instead of a fixed length. pin_length stays for older tablets.
+      def identification_payload(variable_length: false)
         if pin_only?
-          { "mode" => identification_mode, "pin_length" => pin_length }
+          payload = { "mode" => identification_mode, "pin_length" => pin_length }
+          return payload unless variable_length
+
+          payload.merge("pin_min" => KioskLegacyPins::PIN_MIN, "pin_max" => KioskLegacyPins::PIN_MAX)
         else
           {
             "mode" => identification_mode,

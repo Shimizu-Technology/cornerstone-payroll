@@ -207,6 +207,7 @@ module Timekeeping
       # versions across every credential.
       settings = KioskSettings.for(company)
       code_lockout = code_lockout_for(company, settings: settings)
+      legacy_waiting = KioskLegacyPins.waiting_employee_ids(company.id)
 
       {
         company_id: company.id,
@@ -218,6 +219,8 @@ module Timekeeping
         active_credential_count: credentials_by_emp.values.count(&:active?),
         # What Give PINs would do now, so the Workers list counts what the button covers.
         bulk_pins: bulk_pin_summary(bulk_pin_plan(company, settings, Time.current)),
+        # AIRE PINs not yet moved (KioskLegacyPins): counts only.
+        legacy_pins: KioskLegacyPins.summary(company.id),
         # The Didn't save badge (spec 8.8).
         unsaved_open_count: KioskDelivery.unsaved_scope(company_id: company.id, state: "open", now: Time.current).count,
         sites: sites.map do |site|
@@ -249,6 +252,7 @@ module Timekeeping
             full_name: emp.full_name,
             status: emp.status,
             credential: cred ? serialize_admin_credential(cred, lockout: code_lockout) : nil,
+            legacy_pin_waiting: legacy_waiting.include?(emp.id),
             **worker_roster_summary(emp, assignment, app_links_by_emp[emp.id], portal_on: portal_on),
             assigned_sites: assigned_sites.sort_by { |s| [ s.name.downcase, s.id ] }.map do |s|
               { id: s.id.to_s, name: s.name }
@@ -832,7 +836,7 @@ module Timekeeping
           .lock("FOR UPDATE")
           .first
         activating = !credential&.active?
-        assert_pin_only_capacity!(locked_company) if activating && settings.pin_only?
+        assert_pin_only_capacity!(locked_company, employee_id: employee.id) if activating && settings.pin_only?
 
         now = Time.current
         target_worker_code = if credential
@@ -1014,6 +1018,17 @@ module Timekeeping
 
         { pins: slips, assigned_count: slips.size, created_count: created_slips.size, skipped_for_limit_count: skipped_count,
           skipped_for_unsealed_payroll_count: skipped_unsealed }
+      end
+    end
+
+    # "Expire AIRE PINs" (KioskLegacyPins): deletes every AIRE PIN copy for
+    # the company, moved or not. Works while the switch is paused, like
+    # revoking, so a manager can always take them away.
+    def expire_legacy_pins!(company:, authorize:)
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
+        KioskLockout.acquire!(locked_company.id)
+        deleted = KioskLegacyPins.expire_all!(company: locked_company, actor: actor)
+        { deleted_count: deleted, legacy_pins: KioskLegacyPins.summary(locked_company.id) }
       end
     end
 
@@ -1375,7 +1390,7 @@ module Timekeeping
         now = Time.current
         assert_device_current!(device, now)
         settings = KioskSettings.for(locked_company)
-        raise identification_mode_changed_error(settings) if worker_code_present == settings.pin_only?
+        raise identification_mode_changed_error(settings, locked_company) if worker_code_present == settings.pin_only?
 
         clean_code = settings.pin_only? ? nil : worker_code.to_s.strip.upcase
         unless pin.is_a?(String) && (settings.pin_only? || clean_code.present?)
@@ -1393,13 +1408,36 @@ module Timekeeping
         lockout.assert_attempt_allowed!(code: lockout_code)
 
         credential = employee = subject = assignment = nil
-        if settings.pin_only? ? KioskPinLookup.valid_format?(pin) : KioskPinVerifier.valid_pin_format?(pin)
+        # An AIRE PIN waiting to move (KioskLegacyPins), and the credential
+        # row it will update, if the worker already has one without a PIN.
+        legacy_pin = legacy_credential = nil
+        format_ok = if settings.pin_only?
+          KioskLegacyPins.valid_sign_in_format?(pin, company_id: locked_company.id, now: now)
+        else
+          KioskPinVerifier.valid_pin_format?(pin)
+        end
+        if format_ok
           credential, employee, subject = if settings.pin_only?
             lock_worker_by_pin(locked_company, pin)
           else
             lock_worker_by_code(locked_company, clean_code)
           end
-          assignment = lock_site_assignment(company: locked_company, clock_subject: subject, site_id: site.id) if subject && credential&.active?
+          if settings.pin_only?
+            legacy_match = KioskLegacyPins.find_live(pin, company_id: locked_company.id, now: now)
+            if legacy_match && credential && legacy_match.employee_id != credential.employee_id
+              # The PIN is both a Payroll worker's and an unmoved AIRE worker's,
+              # so nobody can tell who typed it. Refuse it, and drop the AIRE
+              # copy so the Payroll worker's next try works; the AIRE worker
+              # gets a Payroll PIN from staff.
+              retire_conflicting_legacy_pin!(locked_company, device, legacy_match, credential)
+              credential = employee = subject = nil
+            elsif legacy_match && credential.nil?
+              legacy_pin, legacy_credential, employee, subject = lock_worker_by_legacy_pin(locked_company, legacy_match, pin, now)
+            end
+          end
+          if subject && (credential&.active? || legacy_pin)
+            assignment = lock_site_assignment(company: locked_company, clock_subject: subject, site_id: site.id)
+          end
         end
         now = Time.current
         assert_device_current!(device, now)
@@ -1417,7 +1455,9 @@ module Timekeeping
         # other attempt (unknown number, wrong site, wrong-length PIN, or a
         # worker who hasn't finished choosing their own PIN yet) runs the same
         # one scrypt derivation and counts as a miss.
-        pin_valid = if assignment && !credential.pin_self_set_pending? && employee_eligible_for_kiosk?(employee, now)
+        pin_valid = if assignment && legacy_pin && employee_eligible_for_kiosk?(employee, now)
+          KioskLegacyPins.verify_digest(pin, legacy_pin.pin_digest)
+        elsif assignment && credential && !credential.pin_self_set_pending? && employee_eligible_for_kiosk?(employee, now)
           KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
         else
           KioskPinVerifier.dummy_verify!
@@ -1438,6 +1478,7 @@ module Timekeeping
 
         lockout.record_success!
         device.update!(last_seen_at: now)
+        move_legacy_pin!(locked_company, device, legacy_pin, legacy_credential, employee, subject, pin, now) if legacy_pin
 
         # End any prior open session on this kiosk so no two worker sessions ever overlap.
         close_active_sessions_for_device!(
@@ -4175,6 +4216,80 @@ module Timekeeping
       [ credential, employee, subject ]
     end
 
+    # Takes the worker locks for an AIRE PIN in the order sign-in uses
+    # (employee, clock subject, credential), then the AIRE row, and rechecks
+    # the row under its lock. The worker must already have a clock subject
+    # (site assignment makes one); sign-in never creates it. Only a worker
+    # with no credential, or an active one still without a PIN, can use an
+    # AIRE PIN: a disabled credential stays disabled.
+    def lock_worker_by_legacy_pin(locked_company, legacy_match, pin, now)
+      none = [ nil, nil, nil, nil ]
+      employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: legacy_match.employee_id)
+      return none unless employee
+
+      subject = TimekeepingClockSubject.where(company_id: locked_company.id, subject_kind: "employee", employee_id: employee.id)
+        .lock("FOR UPDATE")
+        .first
+      return none unless subject
+
+      credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id)
+        .lock("FOR UPDATE")
+        .first
+      return none if credential && !(credential.active? && credential.pin_lookup_digest.nil?)
+
+      legacy_pin = TimekeepingKioskLegacyPin.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: legacy_match.id)
+      expected = KioskLegacyPins.lookup_hash(pin)
+      unless legacy_pin && legacy_pin.employee_id == employee.id && legacy_pin.expires_at > now && expected &&
+          ActiveSupport::SecurityUtils.secure_compare(legacy_pin.lookup_hash, expected)
+        return none
+      end
+
+      [ legacy_pin, credential, employee, subject ]
+    end
+
+    # The first good sign-in with an AIRE PIN: the same PIN becomes a normal
+    # Payroll credential (scrypt plus the Payroll lookup) and the AIRE copy is
+    # deleted, in the sign-in's own transaction. The importing admin stands as
+    # the credential's configurer. The PIN-only seat limit isn't checked here:
+    # the worker already counted against it from the import.
+    def move_legacy_pin!(locked_company, device, legacy_pin, credential, employee, subject, pin, now)
+      attributes = system_pin_attributes(locked_company, pin, actor: legacy_pin.imported_by_user, now: now)
+        .merge(legacy_pin_carried_over: true)
+      if credential
+        credential.update!(attributes)
+      else
+        credential = TimekeepingKioskWorkerCredential.create!(
+          attributes.merge(company: locked_company, clock_subject: subject, employee: employee,
+            worker_code: next_worker_code(locked_company))
+        )
+      end
+      TimekeepingKioskLegacyPin.where(company_id: locked_company.id, id: legacy_pin.id).delete_all
+
+      audit_kiosk_event!(
+        company: locked_company,
+        device: device,
+        action: "timekeeping_kiosk#legacy_pin_moved",
+        record_type: "TimekeepingKioskWorkerCredential",
+        record_id: credential.id,
+        metadata: { credential_id: credential.id, employee_id: employee.id, clock_subject_id: subject.id, source: legacy_pin.source }
+      )
+      credential
+    end
+
+    def retire_conflicting_legacy_pin!(locked_company, device, legacy_match, credential)
+      deleted = TimekeepingKioskLegacyPin.where(company_id: locked_company.id, id: legacy_match.id).delete_all
+      return if deleted.zero?
+
+      audit_kiosk_event!(
+        company: locked_company,
+        device: device,
+        action: "timekeeping_kiosk#legacy_pin_conflict",
+        record_type: "TimekeepingKioskWorkerCredential",
+        record_id: credential.id,
+        metadata: { credential_id: credential.id, legacy_employee_id: legacy_match.employee_id, source: legacy_match.source }
+      )
+    end
+
     def lock_and_verify_active_site!(company:, site_id:)
       site = TimekeepingSite.where(company_id: company.id).lock("FOR SHARE").find_by(id: site_id)
       unless site&.active?
@@ -4965,18 +5080,22 @@ module Timekeeping
       KioskSettings.for(company).identification_mode
     end
 
-    def identification_mode_changed_error(settings)
+    def identification_mode_changed_error(settings, company)
       ValidationError.new(
         "identification_mode_changed",
         "The sign-in steps changed. Please start again.",
-        details: { "identification" => settings.identification_payload }
+        details: { "identification" => identification_payload_for(company, settings) }
       )
+    end
+
+    def identification_payload_for(company, settings)
+      settings.identification_payload(variable_length: settings.pin_only? && KioskLegacyPins.variable_length?(company.id))
     end
 
     # Fields status and pair share (spec 8.2).
     def kiosk_configuration_fields(company, device, timezone, settings: KioskSettings.for(company))
       {
-        "identification" => settings.identification_payload,
+        "identification" => identification_payload_for(company, settings),
         **PolicySettings.for(company).break_configuration(settings.break_types, company: company),
         "renew_by" => device.expires_at && format_instant(device.expires_at, timezone),
         "phone_clock_allowed" => phone_clock_allowed?(company)
@@ -5028,13 +5147,23 @@ module Timekeeping
         details: { "missing_digest_count" => missing, "duplicate_digest_count" => duplicate })
     end
 
-    def assert_pin_only_capacity!(locked_company)
-      active_count = KioskSettings.active_credential_count(locked_company.id)
+    def assert_pin_only_capacity!(locked_company, employee_id: nil)
+      # A waiting AIRE PIN holds its worker's seat until it moves or expires;
+      # the worker being given a PIN doesn't count twice.
+      active_count = KioskSettings.active_credential_count(locked_company.id) +
+        legacy_reserved_seats(locked_company, except_employee_id: employee_id)
       return if active_count < KioskSettings::PIN_ONLY_LIMIT
 
       raise ValidationError.new("pin_only_size_limit",
         "PIN only allows at most #{KioskSettings::PIN_ONLY_LIMIT} workers. Switch to worker number + PIN to add more.",
         details: { "active_count" => active_count, "limit" => KioskSettings::PIN_ONLY_LIMIT })
+    end
+
+    def legacy_reserved_seats(locked_company, except_employee_id: nil)
+      waiting = KioskLegacyPins.waiting_employee_ids(locked_company.id) - [ except_employee_id ]
+      return 0 if waiting.empty?
+
+      (waiting - TimekeepingKioskWorkerCredential.active.where(company_id: locked_company.id).pluck(:employee_id)).size
     end
 
     # Why staff can't give a worker a PIN they typed, or nil. Staff may learn
@@ -5044,7 +5173,7 @@ module Timekeeping
     def staff_custom_pin_problem(locked_company, pin, worker_code:)
       if worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, worker_code.to_s)
         ValidationError.new("pin_matches_worker_number", PIN_MATCHES_WORKER_NUMBER_MESSAGE)
-      elsif KioskPinLookup.matching(pin, company_id: locked_company.id).exists?
+      elsif KioskPinLookup.taken?(pin, company_id: locked_company.id)
         ValidationError.new("pin_in_use", PIN_IN_USE_MESSAGE)
       end
     end
@@ -5236,17 +5365,23 @@ module Timekeeping
         .select { |_key, group| group.size > 1 }
         .keys
         .to_set
+      # Workers whose AIRE PIN is still waiting keep it (KioskLegacyPins): Give
+      # PINs leaves them out, and their seat stays reserved in PIN only.
+      legacy_waiting = settings.pin_only? ? KioskLegacyPins.waiting_employee_ids(company.id, now: now) : Set.new
       needing = eligible_credentials.select do |credential|
+        next false if legacy_waiting.include?(credential.employee_id) && !credential.pin_assigned?
+
         !credential.pin_assigned? ||
           duplicate_keys.include?([ credential.pin_lookup_key_version, credential.pin_lookup_digest ])
       end
+      reserved = (legacy_waiting - active_credentials.map(&:employee_id)).size
       {
         eligible_credentials: eligible_credentials,
         needing: needing,
-        valid_count: eligible_credentials.size - needing.size,
-        new_worker_ids: (eligible_ids - credentialed_ids).to_a.sort,
+        valid_count: eligible_credentials.count(&:pin_assigned?) - needing.count(&:pin_assigned?),
+        new_worker_ids: (eligible_ids - credentialed_ids - legacy_waiting).to_a.sort,
         # Seats left in PIN only; nil when the mode has no limit.
-        room: settings.pin_only? ? [ KioskSettings::PIN_ONLY_LIMIT - active_credentials.size, 0 ].max : nil
+        room: settings.pin_only? ? [ KioskSettings::PIN_ONLY_LIMIT - active_credentials.size - reserved, 0 ].max : nil
       }
     end
 

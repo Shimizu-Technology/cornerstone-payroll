@@ -1,12 +1,14 @@
 import { useMediaQuery } from '@/employee/useMediaQuery';
-import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useContext, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
+import { ManagementAudience } from '@/components/timekeeping/ManagementAudience';
 import { employeePath } from '@/lib/routes';
 import { KeyRound, LockOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
+  timekeepingKiosksApi,
   type AdminKioskWorkerRow,
   type KioskPinMode,
   type KioskPinSlip,
@@ -21,6 +23,7 @@ import {
   apiErrorCode,
   apiErrorNumber,
   errorText,
+  formatDate,
   formatTime,
   isCodeTypable,
   isConflict,
@@ -73,6 +76,9 @@ function skippedText(limitSkipped: number, unsealedSkipped: number, limit: numbe
 
 function pinStatus(worker: AdminKioskWorkerRow): string {
   const credential = worker.credential;
+  if (credential?.status !== 'disabled' && credential?.pin_assigned !== true && worker.legacy_pin_waiting) {
+    return 'Keeps their AIRE PIN (moves at first sign-in)';
+  }
   if (!credential) return 'Needs a PIN';
   if (credential.status === 'disabled') return 'Disabled';
   if (credential.pin_self_set_pending) return 'Waiting for worker to set PIN';
@@ -89,6 +95,8 @@ const APP_STATUS_TEXT: Record<KioskWorkerAppStatus, string> = {
 export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
   const audienceApi = useKiosksApi();
   const kioskApi: KioskWorkersApi = api ?? audienceApi;
+  // Only staff can expire AIRE PINs; a client portal sees the count.
+  const staffAudience = useContext(ManagementAudience) !== 'client';
   const moduleOpen = workspace.module_open;
   const pinOnly = workspace.settings?.identification_mode === 'pin_only';
   const now = new Date();
@@ -102,6 +110,8 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
   const [switching, setSwitching] = useState(false);
 
   const [givingPins, setGivingPins] = useState(false);
+  const [expireOpen, setExpireOpen] = useState(false);
+  const [expiring, setExpiring] = useState(false);
   const [rotateOpen, setRotateOpen] = useState(false);
   const [rotateCount, setRotateCount] = useState(0);
   const [rotateSlips, setRotateSlips] = useState(0);
@@ -151,7 +161,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
   const skippedForLimit = preview?.skipped_for_limit_count ?? 0;
   const needingPin = preview
     ? preview.repair_count + preview.create_count
-    : workspace.workers.filter((worker) => worker.status === 'active'
+    : workspace.workers.filter((worker) => worker.status === 'active' && !worker.legacy_pin_waiting
       && (!worker.credential
         || (worker.credential.status === 'active' && worker.credential.pin_assigned === false && !worker.credential.pin_self_set_pending))).length;
   // Pending self-set credentials are excluded from rotation on the server; it corrects this number if it differs.
@@ -289,6 +299,20 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
     }
   }
 
+  async function handleExpireLegacyPins() {
+    setExpiring(true);
+    try {
+      const res = await timekeepingKiosksApi.expireLegacyPins();
+      setExpireOpen(false);
+      notify('success', res.deleted_count === 1 ? 'Removed 1 AIRE PIN.' : `Removed ${res.deleted_count} AIRE PINs.`);
+      await reload();
+    } catch (err) {
+      notify('error', errorText(err, 'Unable to remove the AIRE PINs.'));
+    } finally {
+      setExpiring(false);
+    }
+  }
+
   function openRotate() {
     setRotateCount(validPinEstimate);
     setRotateSlips(rotateSlipCount);
@@ -366,6 +390,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
   }
 
   const rotateConfirmText = `ROTATE ${rotateCount}`;
+  const legacy = workspace.legacy_pins;
   const editorCodeHasLetters = workerCode.trim() !== '' && !/^\d+$/.test(workerCode.trim());
 
   // Mount one set of form controls so labels and focus always target the visible editor.
@@ -640,6 +665,47 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
           )}
         </div>
       )}
+
+      {pinOnly && legacy && legacy.stored_count > 0 && (
+        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4" data-testid="workers-legacy-pins">
+          <h3 className="text-sm font-semibold text-neutral-900">AIRE PINs not yet moved: {legacy.waiting_count}</h3>
+          <p className="mt-1 text-sm text-neutral-800">
+            These workers can sign in with the PIN they used in AIRE. It moves to Payroll the first time they sign in at a time clock{legacy.expires_at ? `, until ${formatDate(legacy.expires_at)}` : ''}.
+            Workers who don’t use the time clock can set a PIN in the employee app, or you can give them one here.
+          </p>
+          {!legacy.key_configured && (
+            <p className="mt-1 flex items-start gap-2 text-sm text-amber-800">
+              <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+              AIRE PINs can’t sign in right now: Payroll doesn’t have AIRE’s PIN key. Ask Cornerstone support.
+            </p>
+          )}
+          {legacy.stored_count > legacy.waiting_count && legacy.key_configured && (
+            <p className="mt-1 text-sm text-neutral-700">{legacy.stored_count - legacy.waiting_count} more {legacy.stored_count - legacy.waiting_count === 1 ? 'has' : 'have'} expired.</p>
+          )}
+          {staffAudience && (
+            <Button type="button" variant="outline" className="mt-3" onClick={() => setExpireOpen(true)}>
+              Expire AIRE PINs
+            </Button>
+          )}
+        </div>
+      )}
+
+      <Dialog open={expireOpen} onOpenChange={(next) => { if (!next && !expiring) setExpireOpen(false); }}>
+        <DialogContent className="w-full max-w-md">
+          <DialogHeader>
+            <DialogTitle>Expire AIRE PINs?</DialogTitle>
+            <DialogDescription>
+              {legacy?.stored_count === 1 ? '1 AIRE PIN' : `${legacy?.stored_count ?? 0} AIRE PINs`} will stop working right away and be deleted. Those workers will need a Payroll PIN. PINs that already moved to Payroll keep working.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={expiring} onClick={() => setExpireOpen(false)}>Cancel</Button>
+            <Button type="button" loading={expiring} loadingLabel="Expiring…" onClick={() => { void handleExpireLegacyPins(); }}>
+              Expire AIRE PINs
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {workspace.workers.length === 0 ? (
         <p className="mt-3 text-sm text-neutral-600">No workers found in this company.</p>

@@ -14,6 +14,8 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
   scope :disabled, -> { where(status: "disabled") }
 
   before_validation :normalize_fields
+  before_save :clear_legacy_carry_over_on_new_pin
+  after_save :retire_legacy_pin
 
   validates :status, inclusion: { in: STATUSES }
   validates :worker_code, format: { with: WORKER_CODE_PATTERN }
@@ -51,6 +53,22 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
   end
 
   private
+
+  # A carried-over AIRE PIN may be 4 to 8 digits (Timekeeping::KioskLegacyPins);
+  # any later PIN change is a normal Payroll PIN again.
+  def clear_legacy_carry_over_on_new_pin
+    return unless will_save_change_to_pin_verifier? && !will_save_change_to_legacy_pin_carried_over?
+
+    self.legacy_pin_carried_over = false
+  end
+
+  # Once the worker has a Payroll PIN, their AIRE copy has no use: delete it
+  # in the same transaction, whichever path set the PIN.
+  def retire_legacy_pin
+    return unless active? && pin_lookup_digest.present? && saved_change_to_pin_verifier?
+
+    TimekeepingKioskLegacyPin.where(company_id: company_id, employee_id: employee_id).delete_all
+  end
 
   def normalize_fields
     self.worker_code = worker_code.to_s.strip.upcase

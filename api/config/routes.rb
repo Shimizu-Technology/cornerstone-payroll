@@ -462,6 +462,7 @@ Rails.application.routes.draw do
         patch "timekeeping_kiosks/devices/:id/site", to: "timekeeping_kiosks#change_site"
         post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
         post "timekeeping_kiosks/lock_all", to: "timekeeping_kiosks#lock_all"
+        post "timekeeping_kiosks/legacy_pins/expire", to: "timekeeping_kiosks#expire_legacy_pins"
         get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
         post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"

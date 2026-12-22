@@ -1,0 +1,320 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# AIRE kiosk PIN carry-over (Timekeeping::KioskLegacyPins). Every PIN, digest
+# and key here is made up in the test; no real AIRE value is used.
+RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
+  include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:organization) { create(:organization) }
+  let(:company) do
+    create(:company,
+      organization: organization,
+      name: "Carry Over Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "carry-over-kiosk-demo",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "carry-over-kiosk-demo" })
+  end
+  let(:admin) { create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_carry_over_admin") }
+  let(:employee_a) { create(:employee, company: company, department: nil, first_name: "Test", last_name: "Alpha") }
+  let(:employee_b) { create(:employee, company: company, department: nil, first_name: "Test", last_name: "Bravo") }
+  let(:auth) { ->(_locked) { admin } }
+  let(:legacy_key) { SecureRandom.hex(64) }
+
+  around do |example|
+    saved = ENV[DemoOutbound::ENV_KEY]
+    saved_key = ENV[Timekeeping::KioskLegacyPins::ENV_NAME]
+    ENV[DemoOutbound::ENV_KEY] = "carry.over.kiosk@demo-clock.example"
+    example.run
+  ensure
+    ENV[DemoOutbound::ENV_KEY] = saved
+    saved_key.nil? ? ENV.delete(Timekeeping::KioskLegacyPins::ENV_NAME) : ENV[Timekeeping::KioskLegacyPins::ENV_NAME] = saved_key
+  end
+
+  before do
+    ENV[Timekeeping::KioskLegacyPins::ENV_NAME] = legacy_key
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+    enable_employee_app!(company, subdomain: true)
+    TenantSubdomainRegistry.invalidate!
+    allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
+    allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
+    allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
+
+    TenantScope.with_company(company.id) do
+      ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+      assignments = Timekeeping::Assignments.new
+      @site = assignments.create_site!(company: company, params: { name: "Carry Site", code: "CAR" }, authorize: auth)[:id]
+      [ employee_a, employee_b ].each do |employee|
+        assignments.assign_worker!(company: company, employee_id: employee.id,
+          params: { site_ids: [ @site ], primary_site_id: @site }, authorize: auth)
+      end
+    end
+  end
+
+  def admin_headers
+    bearer(admin.clerk_id).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+  end
+
+  def pair_kiosk!(name, site_id = @site, headers: admin_headers)
+    post "/api/v1/admin/timekeeping_kiosks", params: { site_id: site_id, name: name }.to_json, headers: headers
+    expect(response).to have_http_status(:created), response.body
+    device_id = response.parsed_body.dig("device", "id")
+    post "/api/v1/kiosk/pair", params: { pairing_code: response.parsed_body.fetch("pairing_code") }.to_json,
+      headers: { "CONTENT_TYPE" => "application/json" }
+    expect(response).to have_http_status(:created)
+    { id: device_id, token: response.parsed_body.fetch("device_token"), pair: response.parsed_body }
+  end
+
+  def sign_in(device, pin)
+    post "/api/v1/kiosk/sessions", params: { pin: pin }.to_json,
+      headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device[:token] }
+    response
+  end
+
+  def status_identification(device)
+    get "/api/v1/kiosk/status", headers: { "X-Kiosk-Device-Token" => device[:token] }
+    response.parsed_body.fetch("identification")
+  end
+
+  # A made-up AIRE row: bcrypt at the lowest cost and the HMAC AIRE would
+  # have stored under the test key.
+  def legacy_pin!(employee, pin, expires_at: 30.days.from_now, target: company, user_id: employee.id.to_s)
+    TenantScope.with_company(target.id) do
+      TimekeepingKioskLegacyPin.create!(
+        company_id: target.id, employee: employee, source: "aire_services", source_user_id: user_id,
+        pin_digest: BCrypt::Password.create(pin, cost: BCrypt::Engine::MIN_COST),
+        lookup_hash: OpenSSL::HMAC.hexdigest("SHA256", legacy_key, pin),
+        expires_at: expires_at, imported_by_user: admin
+      )
+    end
+  end
+
+  def legacy_rows
+    TenantScope.with_company(company.id) { TimekeepingKioskLegacyPin.where(company_id: company.id).to_a }
+  end
+
+  def credential_for(employee)
+    TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.find_by(company_id: company.id, employee_id: employee.id) }
+  end
+
+  def audit_rows(action)
+    TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: action).order(:id).to_a }
+  end
+
+  # A credential still waiting for the worker to choose their own PIN.
+  def pending_credential!(employee, status: "active")
+    TenantScope.with_company(company.id) do
+      subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+      TimekeepingKioskWorkerCredential.create!(company: company, clock_subject: subject, employee: employee,
+        worker_code: "7#{employee.id}", pin_verifier: Timekeeping::KioskPinVerifier.unusable_pending_verifier,
+        pin_self_set_pending: status == "active", status: status, configured_by_user: admin, configured_at: Time.current,
+        disabled_at: status == "disabled" ? Time.current : nil, disabled_by_user: status == "disabled" ? admin : nil)
+    end
+  end
+
+  def assign_custom_pin(employee, pin)
+    post "/api/v1/admin/timekeeping_kiosks/workers/#{employee.id}/pin", params: { mode: "custom", pin: pin }.to_json,
+      headers: admin_headers
+    response
+  end
+
+  describe "sign-in with an AIRE PIN" do
+    it "signs in with a 4-digit AIRE PIN, moves it to a Payroll credential, and the next sign-in uses that credential" do
+      legacy_pin!(employee_a, "4826")
+      device = pair_kiosk!("Front")
+      expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6, "pin_min" => 4, "pin_max" => 8)
+
+      expect(sign_in(device, "4826")).to have_http_status(:created)
+      expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
+      expect(legacy_rows).to be_empty
+
+      credential = credential_for(employee_a)
+      expect(credential).to have_attributes(status: "active", legacy_pin_carried_over: true, pin_lookup_key_version: 1,
+        configured_by_user_id: admin.id)
+      expect(credential.pin_lookup_digest).to eq(TenantScope.with_company(company.id) { Timekeeping::KioskPinLookup.compute("4826", company_id: company.id) })
+      expect(Timekeeping::KioskPinVerifier.verify_pin("4826", credential.pin_verifier)).to be(true)
+      moved = audit_rows("timekeeping_kiosk#legacy_pin_moved")
+      expect(moved.size).to eq(1)
+      expect(moved.first.metadata.to_json).not_to include(credential.pin_verifier, credential.pin_lookup_digest)
+
+      # The carried-over PIN keeps the keypad open to 4 to 8 digits; bcrypt is never used again.
+      expect(status_identification(device)).to include("pin_min" => 4, "pin_max" => 8)
+      expect(BCrypt::Password).not_to receive(:new)
+      expect(sign_in(device, "4826")).to have_http_status(:created)
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_moved").size).to eq(1)
+    end
+
+    it "accepts an 8-digit AIRE PIN" do
+      legacy_pin!(employee_b, "73915048")
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "73915048")).to have_http_status(:created)
+      expect(credential_for(employee_b)).to have_attributes(legacy_pin_carried_over: true)
+    end
+
+    it "fills in a worker whose credential was waiting for them to set a PIN" do
+      pending_id = pending_credential!(employee_a).id
+      expect(credential_for(employee_a).pin_self_set_pending).to be(true)
+      legacy_pin!(employee_a, "5172")
+      device = pair_kiosk!("Front")
+
+      expect(sign_in(device, "5172")).to have_http_status(:created)
+      expect(credential_for(employee_a)).to have_attributes(id: pending_id, pin_self_set_pending: false, legacy_pin_carried_over: true)
+    end
+
+    it "refuses a wrong PIN like any miss, keeps the AIRE row, and counts toward the short wait" do
+      legacy_pin!(employee_a, "4826")
+      device = pair_kiosk!("Front")
+      %w[4827 1111 48261 482600].each_with_index do |wrong, index|
+        sign_in(device, wrong)
+        expected = index < 3 ? "invalid_credentials" : "pin_retry_delay"
+        expect(response.parsed_body.fetch("code")).to eq(expected), "attempt #{index + 1}"
+      end
+      expect(legacy_rows.size).to eq(1)
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskLockEvent.failures.where(company_id: company.id).count }).to eq(4)
+
+      # The wait applies to the AIRE PIN too, until it ends.
+      sign_in(device, "4826")
+      expect(response.parsed_body.fetch("code")).to eq("pin_retry_delay")
+      travel 6.seconds
+      expect(sign_in(device, "4826")).to have_http_status(:created)
+    end
+
+    it "ignores an expired AIRE row and keeps the keypad at 6 digits" do
+      legacy_pin!(employee_a, "4826", expires_at: 1.minute.ago)
+      device = pair_kiosk!("Front")
+      expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
+      expect(sign_in(device, "4826")).to have_http_status(:unauthorized)
+      expect(credential_for(employee_a)).to be_nil
+    end
+
+    it "does nothing with AIRE rows when the key is not set" do
+      legacy_pin!(employee_a, "4826")
+      legacy_pin!(employee_b, "482691")
+      ENV.delete(Timekeeping::KioskLegacyPins::ENV_NAME)
+      device = pair_kiosk!("Front")
+
+      expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
+      expect(BCrypt::Password).not_to receive(:new)
+      expect(sign_in(device, "4826")).to have_http_status(:unauthorized)
+      expect(sign_in(device, "482691")).to have_http_status(:unauthorized)
+      expect(legacy_rows.size).to eq(2)
+      # An admin may give a Payroll PIN that matches the inert row; it can never sign in.
+      expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
+    end
+
+    it "treats a key that is too short as missing" do
+      legacy_pin!(employee_a, "4826")
+      ENV[Timekeeping::KioskLegacyPins::ENV_NAME] = "short"
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "4826")).to have_http_status(:unauthorized)
+    end
+
+    it "never signs in with another company's AIRE row" do
+      other_company = create(:company, organization: organization, name: "Other Carry Co", payroll_environment: "live", demo: true,
+        subdomain_slug: "other-carry-demo",
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "other-carry-demo" })
+      outsider = create(:employee, company: other_company, department: nil, first_name: "Test", last_name: "Other")
+      legacy_pin!(outsider, "4826", target: other_company)
+      device = pair_kiosk!("Front")
+
+      expect(status_identification(device)).to eq("mode" => "pin_only", "pin_length" => 6)
+      expect(sign_in(device, "4826")).to have_http_status(:unauthorized)
+      # Even with a row of this company's own making the keypad wider, the other company's PIN never matches.
+      legacy_pin!(employee_b, "9081")
+      expect(sign_in(device, "4826")).to have_http_status(:unauthorized)
+      expect(TenantScope.with_company(other_company.id) { TimekeepingKioskLegacyPin.where(company_id: other_company.id).count }).to eq(1)
+      expect(credential_for(employee_b)).to be_nil
+    end
+
+    it "keeps a disabled worker disabled" do
+      pending_credential!(employee_a, status: "disabled")
+      legacy_pin!(employee_a, "4826")
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "4826")).to have_http_status(:unauthorized)
+      expect(credential_for(employee_a).status).to eq("disabled")
+    end
+  end
+
+  describe "collisions" do
+    it "refuses a new Payroll PIN that an unmoved AIRE worker still uses" do
+      legacy_pin!(employee_a, "482691")
+      expect(assign_custom_pin(employee_b, "482691")).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("pin_in_use")
+      # Once it has moved, it is a Payroll PIN and still taken.
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(assign_custom_pin(employee_b, "482691").parsed_body.fetch("code")).to eq("pin_in_use")
+    end
+
+    it "never generates a PIN an unmoved AIRE worker still uses" do
+      legacy_pin!(employee_a, "482691")
+      draws = [ 482_691, 593_027 ]
+      random = Object.new
+      random.define_singleton_method(:random_number) { |_max| draws.shift }
+      pin = TenantScope.with_company(company.id) { Timekeeping::KioskPinLookup.generate!(company_id: company.id, random: random) }
+      expect(pin).to eq("593027")
+    end
+
+    it "refuses a PIN that is both a Payroll worker's and an AIRE worker's, then drops the AIRE copy" do
+      expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
+      # Imported after the Payroll PIN was given, so the import could not see the match.
+      legacy_pin!(employee_b, "482691")
+      device = pair_kiosk!("Front")
+
+      expect(sign_in(device, "482691")).to have_http_status(:unauthorized)
+      expect(legacy_rows).to be_empty
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_conflict").map { |row| row.metadata["legacy_employee_id"] }).to eq([ employee_b.id ])
+      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
+      expect(credential_for(employee_b)).to be_nil
+    end
+  end
+
+  describe "admin view" do
+    it "counts AIRE PINs not yet moved, leaves those workers out of Give PINs, and expires them" do
+      legacy_pin!(employee_a, "4826")
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      expect(body.fetch("legacy_pins")).to include("key_configured" => true, "waiting_count" => 1, "stored_count" => 1)
+      expect(body.to_json).not_to include(legacy_rows.first.pin_digest, legacy_rows.first.lookup_hash)
+      rows = body.fetch("workers").index_by { |row| row.fetch("employee_id") }
+      expect(rows.dig(employee_a.id.to_s, "legacy_pin_waiting")).to be(true)
+      expect(rows.dig(employee_b.id.to_s, "legacy_pin_waiting")).to be(false)
+      expect(body.dig("bulk_pins", "create_count")).to eq(1)
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("pins").map { |slip| slip.fetch("employee_id") }).to eq([ employee_b.id.to_s ])
+      expect(legacy_rows.size).to eq(1)
+
+      post "/api/v1/admin/timekeeping_kiosks/legacy_pins/expire", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("deleted_count" => 1)
+      expect(response.parsed_body.fetch("legacy_pins")).to include("waiting_count" => 0, "stored_count" => 0)
+      expect(legacy_rows).to be_empty
+      expect(audit_rows("timekeeping_kiosk#legacy_pins_expired").map { |row| row.metadata["deleted_count"] }).to eq([ 1 ])
+    end
+
+    it "deletes a worker's AIRE row when staff give them a Payroll PIN" do
+      legacy_pin!(employee_a, "4826")
+      expect(assign_custom_pin(employee_a, "593027")).to have_http_status(:ok)
+      expect(legacy_rows).to be_empty
+      expect(credential_for(employee_a).legacy_pin_carried_over).to be(false)
+    end
+
+    it "lets only staff who can manage kiosks expire AIRE PINs" do
+      viewer = create(:user, role: :accountant, organization: organization, company: company, clerk_id: "user_carry_over_viewer")
+      legacy_pin!(employee_a, "4826")
+      post "/api/v1/admin/timekeeping_kiosks/legacy_pins/expire", params: {}.to_json,
+        headers: bearer(viewer.clerk_id).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+      expect(response.status).to be_in([ 403, 404 ])
+      expect(legacy_rows.size).to eq(1)
+    end
+  end
+end
