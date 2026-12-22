@@ -3,8 +3,9 @@
 //   PATCH /employee/kiosk_pin  { pin, pin_confirmation } (behind step-up) -> the same shape
 // null means staff haven't given this worker a time clock number. The PIN is
 // never sent back. The checks below mirror Timekeeping::KioskPinPolicy, so the
-// server's refusals are rare and never the first a worker sees. Simple PINs
-// like 1234 are allowed; the time clock locks after repeated wrong PINs.
+// server's refusals are rare and never the first a worker sees. In worker
+// number + PIN mode simple PINs like 1234 are allowed; in PIN only the PIN must
+// be from the company's minimum to 8 digits and not easy to guess (weakPin).
 import type { EmployeeApi } from './api';
 
 export interface KioskPinStatus {
@@ -16,7 +17,10 @@ export interface KioskPinStatus {
   canChange: boolean;
   canGenerate: boolean;
   identificationMode: 'pin_only' | 'worker_code_and_pin';
+  /** PIN only: the shortest PIN the company allows. */
   pinLength: number;
+  /** PIN only: the longest PIN allowed. */
+  pinMax: number;
   pinSelfSetPending: boolean;
 }
 
@@ -42,6 +46,7 @@ export function parseKioskPin(data: unknown): KioskPinStatus | null {
     canGenerate: row.can_generate === true,
     identificationMode: row.identification_mode === 'pin_only' ? 'pin_only' : 'worker_code_and_pin',
     pinLength: typeof row.pin_length === 'number' ? row.pin_length : (row.identification_mode === 'pin_only' ? 6 : 4),
+    pinMax: typeof row.pin_max === 'number' ? row.pin_max : 8,
     pinSelfSetPending: row.pin_self_set_pending === true,
   };
 }
@@ -71,8 +76,38 @@ export interface KioskPinProblems {
   confirmation?: string;
 }
 
-export function kioskPinProblems(pin: string, confirmation: string, workerCode: string, pinOnly = false): KioskPinProblems {
-  if (!(pinOnly ? /^\d{6}$/.test(pin) : PIN_FORMAT.test(pin))) return { pin: pinOnly ? 'Enter 6 digits.' : 'Enter 4 to 8 digits.' };
+/** What PIN only refuses as too easy to guess, in plain words. */
+export const WEAK_PIN_HINT = 'Not one digit repeated (1111), a straight run (1234 or 4321), or a short pattern repeated (1212).';
+
+/**
+ * Mirrors Timekeeping::KioskPinPolicy.weak?: one digit repeated, a straight
+ * run up or down (wrapping 9 to 0), or a block of 2 to 4 digits repeated.
+ */
+export function weakPin(pin: string): boolean {
+  const digits = [...pin].map(Number);
+  if (new Set(digits).size === 1) return true;
+  const pairs = digits.slice(1).map((digit, index) => [digits[index], digit] as const);
+  if (pairs.every(([a, b]) => b === (a + 1) % 10)) return true;
+  if (pairs.every(([a, b]) => b === (a + 9) % 10)) return true;
+  for (let size = 2; size <= Math.floor(pin.length / 2); size += 1) {
+    if (pin.length % size === 0 && pin === pin.slice(0, size).repeat(pin.length / size)) return true;
+  }
+  return false;
+}
+
+export function kioskPinProblems(
+  pin: string,
+  confirmation: string,
+  workerCode: string,
+  pinOnly = false,
+  range: { min: number; max: number } = { min: 6, max: 8 },
+): KioskPinProblems {
+  if (pinOnly) {
+    if (!/^\d+$/.test(pin) || pin.length < range.min || pin.length > range.max) return { pin: `Enter ${range.min} to ${range.max} digits.` };
+    if (weakPin(pin)) return { pin: `That PIN is too easy to guess. ${WEAK_PIN_HINT}` };
+  } else if (!PIN_FORMAT.test(pin)) {
+    return { pin: 'Enter 4 to 8 digits.' };
+  }
   if (!pinOnly && pin === workerCode) return { pin: "Your PIN can't be the same as your worker number." };
   if (pin !== confirmation) return { confirmation: "The two PINs don't match." };
   return {};

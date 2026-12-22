@@ -210,7 +210,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       )
       expect(response.parsed_body.fetch("kiosk_pin").keys).to contain_exactly(
         "worker_code", "set_by", "configured_at", "locked_until", "can_change",
-        "can_generate", "identification_mode", "pin_length", "pin_self_set_pending"
+        "can_generate", "identification_mode", "pin_length", "pin_max", "pin_self_set_pending"
       )
       expect_no_secrets!("2468")
     end
@@ -561,6 +561,68 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       response
     end
 
+    def custom_reset(user, employee, pin, namespace: "admin/timekeeping_kiosk_pins")
+      post "/api/v1/#{namespace}/workers/#{employee.id}/reset", params: { mode: "custom", pin: pin }.to_json,
+        headers: staff_headers(user)
+      response
+    end
+
+    def pin_digest_of(employee) = credential_for(employee).pin_lookup_digest
+
+    it "spends a custom reset from the same typed-PIN budget as Site kiosks, for staff and supervisors" do
+      limiter = Timekeeping::KioskTypedPinLimiter
+      stub_const("#{limiter}::NORMAL", {
+        "user" => { "minute" => 2, "hour" => 1_000, "day" => 1_000 },
+        "company" => { "minute" => 1_000, "hour" => 1_000, "day" => 1_000 }
+      })
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_k.id}/pin/check", params: { pin: "582039" }.to_json,
+        headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(custom_reset(admin, employee_k, "582047")).to have_http_status(:ok), response.body
+
+      before_b = pin_digest_of(employee_b)
+      expect(custom_reset(admin, employee_b, "582053")).to have_http_status(:too_many_requests)
+      expect(response.parsed_body).to eq("code" => "pin_check_rate_limited", "error" => "Too many PIN checks. Wait a minute, then try again.")
+      expect(pin_digest_of(employee_b)).to eq(before_b)
+      # A generated reset types no PIN: it spends from the generate budget, not the typed minute.
+      expect(reset_for(admin, employee_k, "admin/timekeeping_kiosk_pins")).to have_http_status(:ok)
+
+      # A supervisor's custom resets count against its own budget.
+      expect(custom_reset(supervisor, employee_k, "582061", namespace: "supervisor/kiosk_pins")).to have_http_status(:ok), response.body
+      expect(custom_reset(supervisor, employee_k, "582079", namespace: "supervisor/kiosk_pins")).to have_http_status(:ok)
+      expect(custom_reset(supervisor, employee_k, "582083", namespace: "supervisor/kiosk_pins")).to have_http_status(:too_many_requests)
+      expect(audits(limiter::LIMITED_ACTION).map { |row| [ row.user_id, row.metadata["endpoint"] ] })
+        .to eq([ [ admin.id, "pin_help_reset" ], [ supervisor.id, "pin_help_reset" ] ])
+    end
+
+    it "spends a generated reset from the generate budget, so repeated draws can't map the PINs in use" do
+      limiter = Timekeeping::KioskTypedPinLimiter
+      stub_const("#{limiter}::GENERATE_NORMAL", {
+        "user" => { "hour" => 1, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 }
+      })
+      expect(reset_for(supervisor, employee_k, "supervisor/kiosk_pins")).to have_http_status(:ok), response.body
+      before_k = pin_digest_of(employee_k)
+      expect(reset_for(supervisor, employee_k, "supervisor/kiosk_pins")).to have_http_status(:too_many_requests)
+      expect(response.parsed_body).to eq("code" => "pin_check_rate_limited",
+        "error" => "Too many new PINs this hour. Try again later, or use Give PINs.")
+      expect(pin_digest_of(employee_k)).to eq(before_k)
+      expect(audits(limiter::LIMITED_ACTION).map { |row| row.metadata.slice("kind", "endpoint", "limit_window") })
+        .to eq([ { "kind" => "generate", "endpoint" => "pin_help_reset", "limit_window" => "hour" } ])
+    end
+
+    it "reads a worker's own current PIN as unavailable on a custom reset, so nobody learns whose PIN it is" do
+      expect(custom_reset(supervisor, employee_k, "582039", namespace: "supervisor/kiosk_pins")).to have_http_status(:ok)
+      own = custom_reset(supervisor, employee_k, "582039", namespace: "supervisor/kiosk_pins")
+      own_body = own.parsed_body
+      expect(own).to have_http_status(:unprocessable_entity)
+      other = custom_reset(supervisor, employee_a, "582039", namespace: "supervisor/kiosk_pins")
+      expect(other).to have_http_status(:unprocessable_entity)
+      expect([ own_body, other.parsed_body ].uniq)
+        .to eq([ { "code" => "pin_unavailable", "error" => Timekeeping::Kiosk::PIN_UNAVAILABLE_MESSAGE } ])
+      # Neither refusal changed anything or wrote a reset row.
+      expect(audits(Timekeeping::KioskPinHelp::RESET_ACTION).size).to eq(1)
+    end
+
     it "lets staff give a kiosk-only worker a system PIN that signs in on its own and clocks in" do
       device = pair_kiosk!
       before_other = credential_for(employee_other).pin_verifier
@@ -682,7 +744,32 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       )
     end
 
-    it "lets a worker choose a 6-digit PIN or generate one in PIN-only mode, with neutral errors and a 5/day cap" do
+    it "won't let a worker whose PIN an AIRE worker also knows choose that same PIN again" do
+      TenantScope.with_company(company.id) do
+        credential_for(employee_a).update!(
+          pin_verifier: Timekeeping::KioskPinVerifier.hash_pin("582039"),
+          pin_lookup_digest: Timekeeping::KioskPinLookup.compute("582039", company_id: company.id),
+          pin_lookup_key_version: Timekeeping::KioskLookupKey::CURRENT_VERSION,
+          configured_at: 1.minute.ago
+        )
+        AuditLog.record!(user: admin, company_id: company.id, action: Timekeeping::KioskLegacyPins::CONFLICT_ACTION,
+          record_type: "TimekeepingKioskWorkerCredential", record_id: credential_for(employee_a).id, event_category: "security",
+          metadata: { credential_id: credential_for(employee_a).id, legacy_pin_id: 0 })
+      end
+      expect(Timekeeping::KioskLegacyPins.replacement_needed?(credential_for(employee_a))).to be(true)
+
+      change_pin(worker_a, link_a, "582039")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used. Pick a different one.")
+      expect(Timekeeping::KioskLegacyPins.replacement_needed?(credential_for(employee_a))).to be(true)
+
+      travel 1.second
+      change_pin(worker_a, link_a, "739184")
+      expect(response).to have_http_status(:ok), response.body
+      expect(Timekeeping::KioskLegacyPins.replacement_needed?(credential_for(employee_a))).to be(false)
+    end
+
+    it "lets a worker choose a PIN of 6 to 8 digits or generate one in PIN-only mode, with neutral errors and a 5/day cap" do
       other_pin = TenantScope.with_company(company.id) do
         pin = Timekeeping::KioskPinLookup.generate!(company_id: company.id)
         credential_for(employee_b).update!(
@@ -701,16 +788,22 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
         "can_generate" => true,
         "identification_mode" => "pin_only",
         "pin_length" => 6,
+        "pin_max" => 8,
         "pin_self_set_pending" => false
       )
 
-      # Format errors must require 6 digits in PIN-only mode.
+      # Format errors follow the company minimum (6 here) in PIN-only mode.
       change_pin(worker_a, link_a, "5821")
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("code")).to eq("invalid_pin")
+      expect(response.parsed_body).to eq("code" => "invalid_pin", "error" => "PIN must be 6 to 8 digits.")
 
-      # A simple PIN is allowed.
+      # A weak PIN is refused before the daily cap counts it.
       change_pin(worker_a, link_a, "123456")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("pin_too_simple")
+
+      # An 8-digit PIN is allowed.
+      change_pin(worker_a, link_a, "58203917")
       expect(response).to have_http_status(:ok), response.body
 
       # A coworker's PIN gets a neutral error that never says it is taken (no enumeration).

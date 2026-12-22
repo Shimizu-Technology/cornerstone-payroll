@@ -190,6 +190,14 @@ Rails.application.routes.draw do
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
             post :sync_payment
           end
+          # Automatic client status emails (TaxReturns::StageNotice).
+          resources :client_emails, controller: "tax_return_client_emails", only: :index do
+            collection do
+              get :preview
+              patch :settings
+            end
+            member { post :skip }
+          end
         end
         # The Tax audit log viewer and export, Tax admins only (#981).
         resources :audit_logs, only: :index do
@@ -227,6 +235,8 @@ Rails.application.routes.draw do
           end
         end
         resource :settings, controller: "practice_settings", only: %i[show update]
+        # A front-desk tablet code for the public intake page (#1531).
+        post "settings/front_desk_code", to: "practice_settings#front_desk_code"
         # The Intake Match Review queue for staged public intake (#987).
         resources :intake_submissions, only: %i[index show] do
           member do
@@ -1322,6 +1332,8 @@ Rails.application.routes.draw do
         post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
         post "timekeeping_staff_time_history/items/bulk_accept_unassigned", to: "timekeeping_staff_time_history#bulk_accept_unassigned"
         concerns :company_timekeeping
+        # Staff only: deletes a company's stored AIRE kiosk PINs (never on /client).
+        post "timekeeping_kiosks/legacy_pins/expire", to: "timekeeping_kiosks#expire_legacy_pins"
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
         post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"

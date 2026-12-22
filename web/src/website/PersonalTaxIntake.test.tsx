@@ -220,6 +220,34 @@ describe('Public Personal Tax Intake (#991)', () => {
       expect(sessionStorage.length).toBe(0);
     });
 
+    it('sends the tablet code from front-desk mode only, and offers staff the setup (#1531)', async () => {
+      localStorage.setItem('public-tax-intake:front-desk-code', 'tablet-code--sig');
+      try {
+        mockApi();
+        renderIntake('?mode=kiosk');
+        expect(screen.getByText('Office staff: set up this tablet')).toBeTruthy();
+        fillRequired();
+        fireEvent.click(screen.getByRole('button', { name: 'Send my answers' }));
+        await screen.findByRole('heading', { name: 'Thanks, we got your answers' });
+        const submitted = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/public/tax_intake/submissions'));
+        expect(new Headers(submitted?.[1]?.headers).get('X-Tax-Intake-Office-Token')).toBe('tablet-code--sig');
+        expect(localStorage.getItem('public-tax-intake:front-desk-code')).toBe('tablet-code--sig');
+
+        cleanup();
+        fetchMock.mockClear();
+        mockApi();
+        renderIntake('');
+        expect(screen.queryByText('Office staff: set up this tablet')).toBeNull();
+        fillRequired();
+        fireEvent.click(screen.getByRole('button', { name: 'Send my answers' }));
+        await screen.findByRole('heading', { name: 'Thanks, we got your answers' });
+        const web = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/public/tax_intake/submissions'));
+        expect(new Headers(web?.[1]?.headers).get('X-Tax-Intake-Office-Token')).toBeNull();
+      } finally {
+        localStorage.clear();
+      }
+    });
+
     it('clears every answer, the upload token and the file list 15 seconds after sending', async () => {
       mockApi();
       renderIntake('?mode=kiosk');

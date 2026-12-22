@@ -123,6 +123,19 @@ async function mockApi(page: Page, scenario: Scenario): Promise<{ taxRequests: s
     if (path === '/admin/tax_staff_access_grants') {
       return json({ data: [{ id: 81, organization_id: 1, user_id: 8, user_email: 'staff@example.test', user_name: 'Sample Staff', user_role: 'manager', user_active: true, tax_role: 'employee', tax_user_id: null, status: 'active', granted_by_id: 3, granted_at: '2026-12-01T00:00:00Z', revoked_by_id: null, revoked_at: null, revocation_reason: null, metadata: {}, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }], organization_id: 1 });
     }
+    if (path === '/tax_practice/settings') {
+      return json({ settings: {
+        transmittal_prefix: 'TR', firm_name: 'Example Firm', firm_address: null, firm_phone: null, firm_email: null, pdf_footer_text: null,
+        transmittal_instructions: null, default_tax_year: 2026, notify_on_transmittal_sent: false, notify_on_transmittal_acknowledged: false,
+        firm_display_name: 'Example Firm', saved: true, number_format: 'TR-YYYY-NNNN', updated_at: '2026-12-01T00:00:00Z',
+      } });
+    }
+    if (path === '/tax_practice/settings/front_desk_code' && request.method() === 'POST') {
+      // A synthetic code of a realistic length, so the field's wrapping is what staff will see.
+      return json({ front_desk_code: { code: `eyJfcmFpbHMiOnsiZGF0YSI6eyJvIjoxfX19${'Q'.repeat(96)}--0123456789abcdef0123456789abcdef01234567`, expires_at: '2027-12-22T09:00:00Z' } }, 201);
+    }
+    if (path === '/tax_practice/notifications') return json({ notifications: [], meta: { page: 1, per_page: 50, total: 0 } });
+    if (path === '/tax_practice/compliance_templates') return json({ effective_templates: [], templates: [], template_keys: [] });
     if (path === '/admin/users') return json({ data: [{ id: 8, name: 'Sample Staff', email: 'staff@example.test', role: 'manager', organization_id: 1, active: true }] });
     if (path === '/admin/organizations/1/compliance_clearances') return json({ organization_id: 1, organization_name: 'Example Firm', demo: false, data: [] });
     return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
@@ -275,6 +288,21 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('link', { name: /Pay periods|Employees|Client overview/i })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
       expect(await horizontalOverflow(page)).toBe(0);
+    });
+
+    test('a Tax admin makes a front-desk tablet code in Tax Practice settings (#1531)', async ({ page }) => {
+      await mockApi(page, { role: 'tax_only', taxStaff: true });
+      await page.goto('/tax/settings');
+      const panel = page.getByRole('region', { name: 'Front-desk tablet' });
+      await expect(panel).toBeVisible();
+      await expect(panel.getByText(/public limit of 30 forms an hour/)).toBeVisible();
+      await panel.getByRole('button', { name: 'Make a tablet code' }).click();
+      await expect(panel.getByLabel('Tablet code')).toHaveValue(/--0123456789abcdef/);
+      await expect(panel.getByText(/won’t be shown again, and it works until Dec 22, 2027/)).toBeVisible();
+      expect(await horizontalOverflow(page)).toBe(0);
+      if (viewport.width < 640) expect(await smallTargets(page, 'main section[aria-labelledby="tax-front-desk-title"] button')).toEqual([]);
+      await panel.scrollIntoViewIfNeeded();
+      if (process.env.E2E_EVIDENCE_DIR) await panel.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/front-desk-settings-${viewport.width}.png`, animations: 'disabled' });
     });
 
     test('Tax Practice setup shows readiness reasons and who has access', async ({ page }) => {
