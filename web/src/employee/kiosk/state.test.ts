@@ -548,20 +548,22 @@ describe('kioskReducer', () => {
 });
 
 describe('PIN only with AIRE PINs of 4 to 8 digits', () => {
-  const variable: DeviceSnapshot = { ...pinOnly, identification: { mode: 'pin_only', pin_length: 6, pin_min: 4, pin_max: 8 } };
+  const range = { mode: 'pin_only', pin_length: 6, pin_min: 4, pin_max: 8 } as const;
+  const fixed = { mode: 'pin_only', pin_length: 6 } as const;
+  const variable: DeviceSnapshot = { ...pinOnly, identification: range };
 
   it('turns Continue on at 4 digits, takes up to 8, and never submits by itself', () => {
     let model = digits(ready(variable), '482');
-    expect(entryReady(idle(model).entry, variable.identification)).toBe(false);
+    expect(entryReady(idle(model).entry, range)).toBe(false);
     model = digits(model, '6', 1_000);
-    expect(entryReady(idle(model).entry, variable.identification)).toBe(true);
+    expect(entryReady(idle(model).entry, range)).toBe(true);
     model = digits(model, '9123456', 2_000);
     expect(idle(model).entry.digits).toBe('48269123');
     expect(model.state.kind).toBe('idle');
   });
 
   it('keeps the fixed 6 when the server sends no range', () => {
-    expect([pinNeeded(pinOnly.identification), pinMax(pinOnly.identification)]).toEqual([6, 6]);
-    expect([pinNeeded(variable.identification), pinMax(variable.identification)]).toEqual([4, 8]);
+    expect([pinNeeded(fixed), pinMax(fixed)]).toEqual([6, 6]);
+    expect([pinNeeded(range), pinMax(range)]).toEqual([4, 8]);
   });
 });
