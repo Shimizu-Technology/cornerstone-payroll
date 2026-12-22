@@ -561,6 +561,53 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       response
     end
 
+    def custom_reset(user, employee, pin, namespace: "admin/timekeeping_kiosk_pins")
+      post "/api/v1/#{namespace}/workers/#{employee.id}/reset", params: { mode: "custom", pin: pin }.to_json,
+        headers: staff_headers(user)
+      response
+    end
+
+    def pin_digest_of(employee) = credential_for(employee).pin_lookup_digest
+
+    it "spends a custom reset from the same typed-PIN budget as Site kiosks, for staff and supervisors" do
+      limiter = Timekeeping::KioskTypedPinLimiter
+      stub_const("#{limiter}::NORMAL", {
+        "user" => { "minute" => 2, "hour" => 1_000, "day" => 1_000 },
+        "company" => { "minute" => 1_000, "hour" => 1_000, "day" => 1_000 }
+      })
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_k.id}/pin/check", params: { pin: "582039" }.to_json,
+        headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(custom_reset(admin, employee_k, "582047")).to have_http_status(:ok), response.body
+
+      before_b = pin_digest_of(employee_b)
+      expect(custom_reset(admin, employee_b, "582053")).to have_http_status(:too_many_requests)
+      expect(response.parsed_body).to eq("code" => "pin_check_rate_limited", "error" => "Too many PIN checks. Wait a minute, then try again.")
+      expect(pin_digest_of(employee_b)).to eq(before_b)
+      # A generated reset types no PIN, so it is never limited.
+      expect(reset_for(admin, employee_k, "admin/timekeeping_kiosk_pins")).to have_http_status(:ok)
+
+      # A supervisor's custom resets count against its own budget.
+      expect(custom_reset(supervisor, employee_k, "582061", namespace: "supervisor/kiosk_pins")).to have_http_status(:ok), response.body
+      expect(custom_reset(supervisor, employee_k, "582079", namespace: "supervisor/kiosk_pins")).to have_http_status(:ok)
+      expect(custom_reset(supervisor, employee_k, "582083", namespace: "supervisor/kiosk_pins")).to have_http_status(:too_many_requests)
+      expect(audits(limiter::LIMITED_ACTION).map { |row| [ row.user_id, row.metadata["endpoint"] ] })
+        .to eq([ [ admin.id, "pin_help_reset" ], [ supervisor.id, "pin_help_reset" ] ])
+    end
+
+    it "reads a worker's own current PIN as unavailable on a custom reset, so nobody learns whose PIN it is" do
+      expect(custom_reset(supervisor, employee_k, "582039", namespace: "supervisor/kiosk_pins")).to have_http_status(:ok)
+      own = custom_reset(supervisor, employee_k, "582039", namespace: "supervisor/kiosk_pins")
+      own_body = own.parsed_body
+      expect(own).to have_http_status(:unprocessable_entity)
+      other = custom_reset(supervisor, employee_a, "582039", namespace: "supervisor/kiosk_pins")
+      expect(other).to have_http_status(:unprocessable_entity)
+      expect([ own_body, other.parsed_body ].uniq)
+        .to eq([ { "code" => "pin_unavailable", "error" => Timekeeping::Kiosk::PIN_UNAVAILABLE_MESSAGE } ])
+      # Neither refusal changed anything or wrote a reset row.
+      expect(audits(Timekeeping::KioskPinHelp::RESET_ACTION).size).to eq(1)
+    end
+
     it "lets staff give a kiosk-only worker a system PIN that signs in on its own and clocks in" do
       device = pair_kiosk!
       before_other = credential_for(employee_other).pin_verifier

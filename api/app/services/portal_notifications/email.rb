@@ -86,6 +86,11 @@ module PortalNotifications
         "A worker typed a PIN that is also an AIRE PIN that hasn't moved yet, so the time clock refused it. " \
           "Sign in to Site kiosks, Workers, and give the worker listed in red a new PIN."
       ],
+      "timekeeping_kiosk_pin_probe" => [
+        "Many time clock PINs were tried",
+        "Someone typed many PINs into Site kiosks or PIN help, which can be a way to look for workers' PINs. " \
+          "Check the security log in Payroll, and if it wasn't expected, review who can manage time clocks."
+      ],
       "timekeeping_kiosk_renewal_due" => [
         "Time clock setup ends soon",
         "Renew it in Site kiosks before it ends, or the tablet will need to be set up again."
@@ -236,7 +241,8 @@ module PortalNotifications
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
         return [ :credentials, event.company_id ]
       end
-      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_pin_conflict timekeeping_kiosk_renewal_due])
+      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_pin_conflict timekeeping_kiosk_pin_probe
+                                   timekeeping_kiosk_renewal_due])
         return [ :timekeeping_kiosks, event.company_id ]
       end
 
@@ -305,6 +311,13 @@ module PortalNotifications
       elsif events.one? && event.event_type == "timekeeping_kiosk_pin_conflict"
         site = safe_display_text(event.metadata["site_name"])
         line = site ? "A shared PIN was refused at #{site}." : "A shared PIN was refused at a site kiosk."
+        details = [ line, details.last ].compact
+      elsif events.one? && event.event_type == "timekeeping_kiosk_pin_probe"
+        line = case event.metadata["kind"]
+        when "in_use" then "One person got many \"PIN already in use\" answers in an hour."
+        when "day" then "One person or company used up the daily limit for typed PINs."
+        else "One person or company used up the hourly limit for typed PINs."
+        end
         details = [ line, details.last ].compact
       elsif events.one? && event.event_type == "timekeeping_kiosk_renewal_due"
         tablet = safe_display_text(event.metadata["device_name"]) || "A time clock"

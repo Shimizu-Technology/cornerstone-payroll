@@ -1496,11 +1496,18 @@ module Timekeeping
         # other attempt (unknown number, wrong site, wrong-length PIN, or a
         # worker who hasn't finished choosing their own PIN yet) runs the same
         # one scrypt derivation and counts as a miss.
-        pin_valid = if shared_pin
+        # The shared-PIN refusal is only for a tablet at a site one of the two
+        # workers is assigned to; anywhere else it is an ordinary miss, so the
+        # tablet learns nothing about either worker.
+        shared_on_site = shared_pin && (assignment.present? || legacy_worker_on_site?(locked_company, shared_pin, site))
+        pin_valid = if shared_pin && shared_on_site
           # Confirms the typed PIN really is the Payroll worker's before the
           # tablet says to see a manager; the same one scrypt check as a
           # normal sign-in.
           KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
+        elsif shared_pin
+          KioskPinVerifier.dummy_verify!
+          false
         elsif assignment && legacy_pin && employee_eligible_for_kiosk?(employee, now)
           KioskLegacyPins.verify_digest(pin, legacy_pin.pin_digest)
         elsif assignment && credential && !credential.pin_self_set_pending? && employee_eligible_for_kiosk?(employee, now)
@@ -4377,6 +4384,16 @@ module Timekeeping
       nil
     end
 
+    # Whether the AIRE worker of a shared PIN is assigned to this site. Read
+    # without a lock: it only decides between two refusals.
+    def legacy_worker_on_site?(locked_company, legacy_pin, site)
+      subject = TimekeepingClockSubject.find_by(company_id: locked_company.id, subject_kind: "employee", employee_id: legacy_pin.employee_id)
+      return false unless subject
+
+      TimekeepingWorkerAssignment.active.where(company_id: locked_company.id, clock_subject_id: subject.id)
+        .joins(:assignment_sites).where(timekeeping_worker_assignment_sites: { site_id: site.id }).exists?
+    end
+
     # The first refusal of a shared PIN is audited (the Workers card's red
     # list reads it) and returns the staff email to send after the commit.
     # Later refusals of the same row only count as strikes.
@@ -5481,8 +5498,15 @@ module Timekeeping
         .keys
         .to_set
       # Workers whose AIRE PIN is still waiting keep it (KioskLegacyPins): Give
-      # PINs leaves them out, and their seat stays reserved in PIN only.
-      legacy_waiting = settings.pin_only? ? KioskLegacyPins.waiting_employee_ids(company.id, now: now) : Set.new
+      # PINs leaves them out, and their seat stays reserved in PIN only. Not
+      # one whose AIRE PIN is also a Payroll worker's: the time clock refuses
+      # that PIN, so Give PINs gives them a Payroll PIN, which deletes the row
+      # and settles the collision.
+      legacy_waiting = if settings.pin_only?
+        KioskLegacyPins.waiting_employee_ids(company.id, now: now) - KioskLegacyPins.conflict_employee_ids(company.id, now: now)
+      else
+        Set.new
+      end
       needing = eligible_credentials.select do |credential|
         next false if legacy_waiting.include?(credential.employee_id) && !credential.pin_assigned?
 

@@ -320,9 +320,11 @@ module Timekeeping
           if settings.pin_only?
             KioskPinPolicy.assert_pin_only_pin!(pin, minimum: settings.pin_length)
             # Neutral for staff and supervisors alike here; Site kiosks gives
-            # staff the specific reason (Kiosk#staff_custom_pin_problem).
+            # staff the specific reason (Kiosk#staff_custom_pin_problem). The
+            # worker's own current PIN reads as unavailable too, so a known
+            # PIN can't be tried against each worker to learn whose it is.
             if (credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)) ||
-                KioskPinLookup.taken?(pin, company_id: locked_company.id, except_credential: credential)
+                KioskPinLookup.taken?(pin, company_id: locked_company.id)
               raise ValidationError.new("pin_unavailable", Kiosk::PIN_UNAVAILABLE_MESSAGE)
             end
             credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))

@@ -186,6 +186,7 @@ module PortalNotifications
     "credential_expiry_reminder_client" => { category: "credential_reminders_client", client_managers_only: true },
     "timekeeping_kiosk_paused" => { category: "timekeeping_kiosk_alerts" },
     "timekeeping_kiosk_pin_conflict" => { category: "timekeeping_kiosk_alerts" },
+    "timekeeping_kiosk_pin_probe" => { category: "timekeeping_kiosk_alerts" },
     "timekeeping_kiosk_renewal_due" => { category: "timekeeping_kiosk_alerts" }
   }.freeze
 
@@ -435,6 +436,21 @@ module PortalNotifications
       end
     rescue StandardError => error
       Rails.logger.error("Kiosk PIN conflict notification failed: company=#{company.id} error=#{error.class}")
+      nil
+    end
+
+    # Someone typed many PINs into Site kiosks or PIN help (an hourly or daily
+    # typed-PIN budget ran out, or many answers said "in use"): possible PIN
+    # hunting. Once per audit row (KioskTypedPinLimiter dedupes those per
+    # hour). Names no PIN; the audit row names the user.
+    def timekeeping_kiosk_pin_probe!(company:, audit_log:, kind:)
+      ApplicationRecord.transaction(requires_new: true) do
+        record!(event_type: "timekeeping_kiosk_pin_probe", company: company, actor: nil, subject: company,
+          dedupe_key: "timekeeping_kiosk_pin_probe:#{audit_log.id}", occurred_at: audit_log.created_at || Time.current,
+          metadata: { audit_log_id: audit_log.id, kind: kind })
+      end
+    rescue StandardError => error
+      Rails.logger.error("Kiosk PIN probe notification failed: company=#{company.id} error=#{error.class}")
       nil
     end
 

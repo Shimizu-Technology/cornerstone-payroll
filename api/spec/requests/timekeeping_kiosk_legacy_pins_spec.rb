@@ -432,6 +432,47 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(legacy_rows).to be_empty
     end
 
+    it "lets Give PINs settle a shared PIN: the AIRE worker gets a Payroll PIN, then each signs in with their own" do
+      expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
+      legacy_pin!(employee_b, "482691")
+      device = pair_kiosk!("Front")
+      expect(sign_in(device, "482691")).to have_http_status(:forbidden)
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([ employee_b.id ])
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      slips = response.parsed_body.fetch("pins")
+      expect(slips.map { |slip| slip["employee_id"].to_i }).to eq([ employee_b.id ])
+      expect(legacy_rows).to be_empty
+      expect(legacy_summary.fetch("conflict_employee_ids")).to eq([])
+
+      travel 6.seconds
+      expect(sign_in(device, "482691")).to have_http_status(:created)
+      expect(response.parsed_body.dig("worker", "display_name")).to eq("Test A.")
+      expect(sign_in(device, slips.first.fetch("pin"))).to have_http_status(:created)
+      expect(response.parsed_body.dig("worker", "display_name")).to eq("Test B.")
+    end
+
+    it "treats a shared PIN typed at a site neither worker is assigned to as an ordinary miss" do
+      expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
+      legacy_pin!(employee_b, "482691")
+      other_site = TenantScope.with_company(company.id) do
+        Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Far Site", code: "FAR" }, authorize: auth)[:id]
+      end
+      device = pair_kiosk!("Far tablet", other_site)
+
+      expect(Timekeeping::KioskPinVerifier).to receive(:dummy_verify!).once.and_call_original
+      expect(Timekeeping::KioskPinVerifier).not_to receive(:verify_pin)
+      expect(sign_in(device, "482691")).to have_http_status(:unauthorized)
+      expect(response.parsed_body).to eq("code" => "invalid_credentials", "error" => "Invalid worker code or PIN.")
+      # No conflict was recorded or emailed, and the row stays for the AIRE worker.
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_conflict")).to be_empty
+      expect(TenantScope.with_company(company.id) do
+        PortalNotificationEvent.where(company_id: company.id, event_type: "timekeeping_kiosk_pin_conflict").count
+      end).to eq(0)
+      expect(legacy_rows.map(&:employee_id)).to eq([ employee_b.id ])
+    end
+
     it "lets the Payroll worker in, with no miss, when the AIRE worker couldn't sign in anyway" do
       expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
       legacy_pin!(employee_b, "482691")

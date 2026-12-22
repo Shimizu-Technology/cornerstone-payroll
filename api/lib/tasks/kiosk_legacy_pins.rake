@@ -54,7 +54,8 @@ namespace :kiosk_legacy_pins do
     end
     if result[:payroll_pin_count].positive?
       puts "#{result[:payroll_pin_count]} workers already have a Payroll PIN. If an AIRE PIN matches one of them, " \
-           "the first sign-in with it is refused and that AIRE PIN is dropped (runbook, Collisions)."
+           "the time clock refuses that PIN for both workers and emails the kiosk admins, until staff give the AIRE " \
+           "worker a Payroll PIN (Give PINs or a staff PIN). Runbook, Collisions."
     end
   rescue Timekeeping::KioskLegacyPins::ImportError => e
     abort "Import refused: #{e.message}. Nothing was saved."
