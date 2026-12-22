@@ -20,6 +20,11 @@ module Timekeeping
     # from original pairing; after that the tablet must be paired again with a new code.
     MAX_PAIRING_AGE = 365.days
     UNSET = Object.new.freeze
+    # A PIN that is both a Payroll worker's and an AIRE worker's still waiting
+    # to move. The tablet shows "You can't use this time clock right now. Ask
+    # your manager." until staff give the AIRE worker a Payroll PIN.
+    SHARED_PIN_CODE = "shared_pin_needs_manager"
+    SHARED_PIN_MESSAGE = "This PIN can't be used right now. Please see your manager."
     SESSION_TTL = 2.minutes
     MAX_ACTION_KEY_LENGTH = Timekeeping::PhoneClock::MAX_ACTION_KEY_LENGTH
     ACTION_KEY_PATTERN = Timekeeping::PhoneClock::ACTION_KEY_PATTERN
@@ -1393,6 +1398,7 @@ module Timekeeping
 
       failure_to_raise = nil
       pending_alert = nil
+      conflict_alert = nil
       response_payload = nil
       notice_company = notice_employee = nil
 
@@ -1439,6 +1445,9 @@ module Timekeeping
         # An AIRE PIN waiting to move (KioskLegacyPins), and the credential
         # row it will update, if the worker already has one without a PIN.
         legacy_pin = legacy_credential = nil
+        # An AIRE row whose PIN is also this Payroll worker's, while the AIRE
+        # worker could still use it: nobody can tell who typed it.
+        shared_pin = nil
         # Any 4 to 8 digits in PIN only, whatever the company minimum, so a
         # PIN set before the minimum was raised still works. Every other
         # attempt fails the same way as a wrong PIN.
@@ -1458,13 +1467,11 @@ module Timekeeping
             if legacy_match && credential && legacy_match.employee_id != credential.employee_id
               # The PIN is both a Payroll worker's and an AIRE worker's. If the
               # AIRE worker can't sign in anyway, drop their copy and let the
-              # Payroll worker in. Otherwise nobody can tell who typed it:
-              # refuse it and drop the AIRE copy so the Payroll worker's next
-              # try works; the AIRE worker shows on the Workers card until
-              # staff give them a Payroll PIN.
-              if retire_conflicting_legacy_pin!(locked_company, device, legacy_match, credential, now)
-                credential = employee = subject = nil
-              end
+              # Payroll worker in. Otherwise nobody can tell who typed it, so
+              # the PIN is refused for both, every time, until staff give the
+              # AIRE worker a Payroll PIN (that deletes the row). The row stays
+              # so a second try can't reach the Payroll worker's session.
+              shared_pin = shared_legacy_pin(locked_company, device, legacy_match, credential, now)
             elsif legacy_match && credential.nil?
               legacy_pin, legacy_credential, employee, subject = lock_worker_by_legacy_pin(locked_company, legacy_match, pin, now)
             end
@@ -1489,7 +1496,12 @@ module Timekeeping
         # other attempt (unknown number, wrong site, wrong-length PIN, or a
         # worker who hasn't finished choosing their own PIN yet) runs the same
         # one scrypt derivation and counts as a miss.
-        pin_valid = if assignment && legacy_pin && employee_eligible_for_kiosk?(employee, now)
+        pin_valid = if shared_pin
+          # Confirms the typed PIN really is the Payroll worker's before the
+          # tablet says to see a manager; the same one scrypt check as a
+          # normal sign-in.
+          KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
+        elsif assignment && legacy_pin && employee_eligible_for_kiosk?(employee, now)
           KioskLegacyPins.verify_digest(pin, legacy_pin.pin_digest)
         elsif assignment && credential && !credential.pin_self_set_pending? && employee_eligible_for_kiosk?(employee, now)
           KioskPinVerifier.verify_pin(pin, credential.pin_verifier)
@@ -1498,6 +1510,26 @@ module Timekeeping
         end
         now = Time.current
         assert_device_current!(device, now)
+        if shared_pin && pin_valid
+          # Counts as a strike, so the shared PIN can't be tried without
+          # limit. Staff hear once per AIRE row (audit plus email).
+          failure_lockout = KioskLockout.new(
+            company: locked_company,
+            device: device,
+            identification_mode: lockout.identification_mode,
+            now: now,
+            strict: lockout.strict
+          )
+          # A pause or wait the strike trips still wins; otherwise the tablet
+          # says to see a manager instead of "wrong PIN".
+          failure_to_raise = failure_lockout.record_failure!(code: lockout_code)
+          if failure_to_raise.nil? || failure_to_raise.code == "invalid_credentials"
+            failure_to_raise = ForbiddenError.new(SHARED_PIN_CODE, SHARED_PIN_MESSAGE)
+          end
+          pending_alert = failure_lockout.pending_alert
+          conflict_alert = record_shared_legacy_pin!(locked_company, device, shared_pin, credential, site, now)
+          next
+        end
         unless pin_valid && employee_eligible_for_kiosk?(employee, now)
           failure_lockout = KioskLockout.new(
             company: locked_company,
@@ -1618,6 +1650,7 @@ module Timekeeping
 
       # Alerts go out after the commit, never while holding the advisory lock.
       PortalNotifications.timekeeping_kiosk_paused!(**pending_alert) if pending_alert
+      PortalNotifications.timekeeping_kiosk_pin_conflict!(**conflict_alert) if conflict_alert
       raise failure_to_raise if failure_to_raise
 
       attach_cutoff_notice!(response_payload, notice_company, notice_employee) if notice_company
@@ -4316,30 +4349,50 @@ module Timekeeping
       credential
     end
 
-    # Deletes an AIRE row whose PIN a Payroll worker also uses, locked after
-    # the Payroll worker's rows (sign-in's order). Returns true when the AIRE
-    # worker could still sign in, so the attempt must be refused; false when
-    # their row was unusable anyway (not eligible, terminated, a disabled
-    # credential or already a Payroll PIN) and the Payroll worker goes on.
-    def retire_conflicting_legacy_pin!(locked_company, device, legacy_match, credential, now)
+    # An AIRE row whose PIN a Payroll worker also uses, locked after the
+    # Payroll worker's rows (sign-in's order). Returns the row while the AIRE
+    # worker could still sign in with it: the attempt is refused and the row
+    # kept. When the row was unusable anyway (not eligible, terminated, a
+    # disabled credential or already a Payroll PIN), it is deleted and
+    # audited as retired, and the Payroll worker goes on (nil).
+    def shared_legacy_pin(locked_company, device, legacy_match, credential, now)
       legacy_pin = TimekeepingKioskLegacyPin.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: legacy_match.id)
-      return false unless legacy_pin
+      return nil unless legacy_pin
 
       legacy_employee = Employee.where(company_id: locked_company.id).find_by(id: legacy_pin.employee_id)
       legacy_credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: legacy_pin.employee_id).first
       usable = employee_eligible_for_kiosk?(legacy_employee, now) &&
         (legacy_credential.nil? || (legacy_credential.active? && legacy_credential.pin_lookup_digest.nil?))
-      TimekeepingKioskLegacyPin.where(company_id: locked_company.id, id: legacy_pin.id).delete_all
+      return legacy_pin if usable
 
+      TimekeepingKioskLegacyPin.where(company_id: locked_company.id, id: legacy_pin.id).delete_all
       audit_kiosk_event!(
         company: locked_company,
         device: device,
-        action: usable ? KioskLegacyPins::CONFLICT_ACTION : "timekeeping_kiosk#legacy_pin_retired",
+        action: "timekeeping_kiosk#legacy_pin_retired",
         record_type: "TimekeepingKioskWorkerCredential",
         record_id: credential.id,
         metadata: { credential_id: credential.id, legacy_employee_id: legacy_pin.employee_id, source: legacy_pin.source }
       )
-      usable
+      nil
+    end
+
+    # The first refusal of a shared PIN is audited (the Workers card's red
+    # list reads it) and returns the staff email to send after the commit.
+    # Later refusals of the same row only count as strikes.
+    def record_shared_legacy_pin!(locked_company, device, legacy_pin, credential, site, now)
+      return nil if KioskLegacyPins.conflict_recorded?(locked_company.id, legacy_pin.id, now: now)
+
+      audit_kiosk_event!(
+        company: locked_company,
+        device: device,
+        action: KioskLegacyPins::CONFLICT_ACTION,
+        record_type: "TimekeepingKioskWorkerCredential",
+        record_id: credential.id,
+        metadata: { credential_id: credential.id, legacy_employee_id: legacy_pin.employee_id, legacy_pin_id: legacy_pin.id,
+                    source: legacy_pin.source }
+      )
+      { company: locked_company, legacy_pin_id: legacy_pin.id, site_name: site&.name }
     end
 
     def lock_and_verify_active_site!(company:, site_id:)

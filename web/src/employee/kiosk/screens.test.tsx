@@ -271,4 +271,12 @@ describe('IdleScreen with AIRE PINs of 4 to 8 digits', () => {
     fireEvent.click(continueButton);
     expect(onContinue).toHaveBeenCalledTimes(1);
   });
+
+  it('names the real range in the empty-PIN hint, not a fixed 4 to 8', () => {
+    const identification = { mode: 'pin_only' as const, pin_length: 6, pin_min: 6, pin_max: 8 };
+    render(<IdleScreen {...idleProps({ identification, state: idleState({ entry: freshEntry(identification) }) })} />);
+    const hint = document.querySelector('.k-hint');
+    expect(hint?.textContent).toBe('6 to 8 digits');
+    expect(document.body.textContent).not.toContain('4 to 8');
+  });
 });

@@ -245,6 +245,23 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(save).not.toHaveBeenCalled();
     });
 
+    it('leaves workers whose AIRE PIN is waiting out of the PIN setup counts', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        settings: { identification_mode: 'pin_only', break_types: ['paid_rest', 'unpaid_meal'] },
+        workers: [
+          { ...worker('21', 'Ana Cruz', null), legacy_pin_waiting: true },
+          { ...worker('22', 'Ben Santos', credential({ pin_assigned: false })), legacy_pin_waiting: true },
+          worker('23', 'Cai Reyes', credential({ pin_assigned: false })),
+        ],
+      }));
+      renderPage('/timekeeping-kiosks?tab=settings');
+      await screen.findByText('Sign-in settings');
+      // Only Cai needs a PIN; Ana and Ben move their AIRE PIN at first sign-in.
+      expect(screen.getByText('1 active worker still needs a PIN before this sign-in setup is ready.')).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/2 active workers still need/);
+      expect(document.body.textContent).not.toMatch(/not have a time clock login yet/);
+    });
+
     it('switches to PIN only without overwriting break settings and refreshes', async () => {
       const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
         settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'] },

@@ -17,8 +17,11 @@ require "set"
 # times 50 KB adversarial inputs.
 module SensitiveTextPatterns
   # bcrypt digests ("$2a$12$" and 53 characters), such as AIRE kiosk PIN
-  # digests. Runs first so the hex and base64 patterns can't split one.
-  BCRYPT_HASH_PATTERN = %r{\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}}
+  # digests. Runs first so the hex and base64 patterns can't split one, and
+  # takes the rest of the token too (up to a space, quote or closing
+  # bracket), so nothing glued to the digest survives.
+  # %r!! so the closing brace in the class needs no escape (sentry.ts parity).
+  BCRYPT_HASH_PATTERN = %r!\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}[^\s"'`,;)\]}>]*!
   EMAIL_PATTERN = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/
   # Secrets in "Authorization: Bearer x", "password=x", JSON `"token":"x"`
   # (also when cut off before its closing quote), JWTs, and vendor-prefixed

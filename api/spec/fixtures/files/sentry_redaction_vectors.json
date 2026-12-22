@@ -6,6 +6,14 @@
       "expected": "legacy digest [REDACTED] rejected"
     },
     {
+      "input": "legacy digest $2b$10$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0Tail-9xQ+/= rejected",
+      "expected": "legacy digest [REDACTED] rejected"
+    },
+    {
+      "input": "{\"pin_digest\":\"$2y$04$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0suffix7\"}",
+      "expected": "{\"pin_digest\":\"[REDACTED]\"}"
+    },
+    {
       "input": "SSN 123-45-6789",
       "expected": "SSN [REDACTED]"
     },

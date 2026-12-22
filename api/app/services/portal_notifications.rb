@@ -185,6 +185,7 @@ module PortalNotifications
     "credential_expiry_reminder_staff" => { category: "credential_reminders_staff" },
     "credential_expiry_reminder_client" => { category: "credential_reminders_client", client_managers_only: true },
     "timekeeping_kiosk_paused" => { category: "timekeeping_kiosk_alerts" },
+    "timekeeping_kiosk_pin_conflict" => { category: "timekeeping_kiosk_alerts" },
     "timekeeping_kiosk_renewal_due" => { category: "timekeeping_kiosk_alerts" }
   }.freeze
 
@@ -418,6 +419,22 @@ module PortalNotifications
       end
     rescue StandardError => error
       Rails.logger.error("Kiosk pause notification failed: lock_event=#{lock_event.id} error=#{error.class}")
+      nil
+    end
+
+    # A typed PIN matched both a Payroll worker and an AIRE worker whose PIN
+    # hasn't moved yet, so the time clock refuses it for both until staff
+    # give the AIRE worker a Payroll PIN. Once per AIRE row; names no worker.
+    def timekeeping_kiosk_pin_conflict!(company:, legacy_pin_id:, site_name:)
+      dedupe_key = "timekeeping_kiosk_pin_conflict:#{legacy_pin_id}"
+      ApplicationRecord.transaction(requires_new: true) do
+        next if PortalNotificationEvent.exists?(dedupe_key: dedupe_key)
+
+        record!(event_type: "timekeeping_kiosk_pin_conflict", company: company, actor: nil, subject: company,
+          dedupe_key: dedupe_key, occurred_at: Time.current, metadata: { site_name: site_name })
+      end
+    rescue StandardError => error
+      Rails.logger.error("Kiosk PIN conflict notification failed: company=#{company.id} error=#{error.class}")
       nil
     end
 

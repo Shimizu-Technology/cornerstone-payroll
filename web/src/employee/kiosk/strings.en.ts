@@ -17,7 +17,7 @@ export const STRINGS = {
   'idle.promptCode': 'Enter your worker number',
   'idle.promptSub': 'to clock in, clock out, or take a break',
   'idle.nowContinue': 'Now tap Continue',
-  'idle.pinRange': '4 to 8 digits',
+  'idle.pinRange': '{min} to {max} digits',
   'idle.continue': 'Continue',
   'idle.checking': 'Checking…',
   'idle.slow': 'Still checking. This is taking longer than usual.',

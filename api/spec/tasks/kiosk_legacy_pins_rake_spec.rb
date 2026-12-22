@@ -127,6 +127,35 @@ RSpec.describe "kiosk_legacy_pins tasks" do
     expect(stored).to be_empty
   end
 
+  it "refuses an import that would take PIN only past its seat limit, before replacing any row" do
+    stub_const("Timekeeping::KioskSettings::PIN_ONLY_LIMIT", 2)
+    map!("11", employee_a)
+    map!("12", employee_b)
+    employee_c = create(:employee, company: company, first_name: "Test", last_name: "Charlie")
+    map!("13", employee_c)
+    one = "aire_user_id,kiosk_pin_digest,kiosk_pin_lookup_hash\n11,#{digest('4826')},#{lookup('4826')}\n"
+    TenantScope.with_company(company.id) do
+      Timekeeping::KioskLegacyPins.import!(company: company, csv: one, actor: admin, expires_at: 30.days.from_now)
+    end
+    expect(stored.map(&:source_user_id)).to eq([ "11" ])
+
+    three = one + "12,#{digest('73915048')},#{lookup('73915048')}\n13,#{digest('5172')},#{lookup('5172')}\n"
+    expect do
+      TenantScope.with_company(company.id) do
+        Timekeeping::KioskLegacyPins.import!(company: company, csv: three, actor: admin, expires_at: 30.days.from_now)
+      end
+    end.to raise_error(Timekeeping::KioskLegacyPins::ImportError, /3 workers.*at most 2/)
+    # The earlier rows are untouched and nothing was audited for the refused import.
+    expect(stored.map(&:source_user_id)).to eq([ "11" ])
+    expect(TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: "timekeeping_kiosk#legacy_pins_imported").count }).to eq(1)
+    # Two fit.
+    two = one + "12,#{digest('73915048')},#{lookup('73915048')}\n"
+    result = TenantScope.with_company(company.id) do
+      Timekeeping::KioskLegacyPins.import!(company: company, csv: two, actor: admin, expires_at: 30.days.from_now)
+    end
+    expect(result).to include(imported: 2, replaced: 1)
+  end
+
   it "refuses a bad header, a window past 120 days, another company's source, and a missing actor" do
     csv = "user,digest\n1,x\n"
     expect do

@@ -17,7 +17,7 @@ Payroll stores a copy of both per company and worker, with an expiry. When a typ
 - **Length:** Payroll's own PIN rules cover this permanently (`Timekeeping::KioskPinLength`). Each company chooses its shortest PIN-only PIN (4, 5 or 6 digits, default 6); PINs may be up to 8. AIRE PINs are 4 to 8 digits. The keypad submits by itself at 6 only when the minimum is 6, every PIN in use is exactly 6 and no AIRE PIN is waiting; otherwise it takes 4 to 8 digits and waits for Continue or Enter. Moved AIRE PINs are marked carried over: they skip the weak-PIN check (workers didn't choose them here) and the Workers tab counts them as ones to replace.
 - **Who it covers:** a worker can use their AIRE PIN only if they are active, assigned to the time clock's site, and have no Payroll PIN yet. A disabled credential stays disabled. Giving the worker a Payroll PIN in any way (staff, supervisor, employee app, Give PINs) deletes their AIRE row. Give PINs leaves out workers whose AIRE PIN is waiting.
 - **PIN only:** the AIRE path works in PIN-only mode only. Worker number + PIN mode ignores the rows.
-- **Seats:** a waiting AIRE PIN holds its worker's PIN-only seat.
+- **Seats:** a waiting AIRE PIN holds its worker's PIN-only seat, but only while that worker could use it (active, not terminated, no disabled credential or Payroll PIN). Rows nobody can use don't hold seats or widen the keypad and lockout. The import refuses a file that would take the company past the PIN-only limit (100), before replacing any row.
 
 ## The key
 
@@ -83,7 +83,7 @@ Then delete the export file securely.
 
 ### 5. During the window
 
-Site kiosks → Workers shows "AIRE PINs not yet moved: N", each waiting worker's status, how many workers should get a new PIN (shorter than the company minimum, or carried over from AIRE), and, in red, any worker whose AIRE PIN was turned off by a collision (see Collisions). Workers who never use the time clock can set a PIN in the employee app, or staff can give them one. Either way, their AIRE row is deleted.
+Site kiosks → Workers shows "AIRE PINs not yet moved: N", each waiting worker's status, how many workers should get a new PIN (shorter than the company minimum, or carried over from AIRE), and, in red, any AIRE worker whose PIN is also a Payroll worker's (see Collisions). Workers who never use the time clock can set a PIN in the employee app, or staff can give them one. Either way, their AIRE row is deleted.
 
 `bin/rails kiosk_legacy_pins:status COMPANY_ID=<id>` prints the same counts (`waiting_count`, `stored_count`, `conflict_employee_ids`). The Workers tab also counts PINs to replace.
 
@@ -100,7 +100,8 @@ Site kiosks → Workers shows "AIRE PINs not yet moved: N", each waiting worker'
 - **A new Payroll PIN against an unmoved AIRE PIN:** generated, typed, and self-chosen Payroll PINs are refused when they match an unmoved AIRE PIN in the same company, the same way a PIN already in use is refused.
 - **An AIRE PIN against an existing Payroll PIN:** the import can't see this, because neither side stores the PIN. If a typed PIN matches both a Payroll credential and an AIRE row for a different worker:
   - If the AIRE worker couldn't sign in anyway (inactive, terminated, a disabled credential, or already a Payroll PIN), Payroll deletes the AIRE row, writes `timekeeping_kiosk#legacy_pin_retired`, and signs the Payroll worker in. No miss is counted.
-  - Otherwise nobody can tell who typed it. Payroll refuses that sign-in, deletes the AIRE row, and writes `timekeeping_kiosk#legacy_pin_conflict` naming the AIRE worker's employee id. The Payroll worker's next try works. The AIRE worker is named in red on Site kiosks → Workers until staff give them a Payroll PIN.
+  - Otherwise nobody can tell who typed it, so the PIN is refused for **both** workers, on every try, and the AIRE row stays (deleting it would let the AIRE worker's next try open the Payroll worker's session). The tablet says "You can't use this time clock right now. Nothing was saved. Ask your manager." (code `shared_pin_needs_manager`). Each refusal counts as a strike, so the PIN can't be tried without limit. The first refusal writes `timekeeping_kiosk#legacy_pin_conflict` (the AIRE worker's employee id and the row id) and emails the kiosk admins once ("Two workers share a time clock PIN", naming no worker). The AIRE worker is named in red on Site kiosks → Workers.
+  - **To fix it:** give the AIRE worker a Payroll PIN (staff PIN, Give PINs or the employee app). That deletes their AIRE row; the Payroll worker's PIN works again at once and the red name goes away. Disabling or terminating the AIRE worker, or expiring the AIRE PINs, also settles it.
   - To avoid this entirely, import before handing out Payroll PINs in the AIRE company.
 - **Import skips:** workers with a disabled kiosk credential count as `ineligible`, like inactive or terminated ones.
 

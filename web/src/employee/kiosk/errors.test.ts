@@ -72,6 +72,9 @@ describe('errors.ts', () => {
 
   it('turns sign-in errors into idle outcomes using details, never the message', () => {
     expect(signInFailureFrom(new KioskApiError(RAW, 401, 'invalid_credentials'))).toEqual({ kind: 'wrong' });
+    // A PIN that is also an unmoved AIRE worker's: neither worker gets in, and the tablet says to ask a manager.
+    expect(signInFailureFrom(new KioskApiError(RAW, 403, 'shared_pin_needs_manager'))).toEqual({ kind: 'noAccess' });
+    expect(mapErrorCode('shared_pin_needs_manager')).toMatchObject({ titleKey: 'error.noAccess.t', bodyKey: 'error.noAccess.b' });
     expect(signInFailureFrom(new KioskApiError(RAW, 429, 'pin_retry_delay', 10))).toEqual({ kind: 'wait', seconds: 10 });
     expect(signInFailureFrom(new KioskApiError(RAW, 429, 'kiosk_paused', 2140, {
       paused_until: '2026-12-07T13:05:00+10:00', requires_manager: false, scope: 'device',

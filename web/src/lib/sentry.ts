@@ -42,7 +42,7 @@ const REDACTED = '[REDACTED]';
 // (all-year runs excepted), phone numbers and 8+ digit runs. Every pattern
 // stays linear on long inputs.
 const BCRYPT_HASH_PATTERN =
-  /\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}/g;
+  /\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}[^\s"'`,;)\]}>]*/g;
 const EMAIL_PATTERN =
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 const AUTH_SCHEME_PATTERN =

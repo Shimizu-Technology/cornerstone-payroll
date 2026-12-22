@@ -203,7 +203,8 @@ export function IdleScreen({
     }
   }
 
-  // PIN only shows a fixed row of dots, unless AIRE PINs of 4 to 8 digits can still sign in.
+  // PIN only shows a fixed row of dots when every PIN is the same length; otherwise the
+  // server's range (the company minimum, or 4 while AIRE PINs wait, up to 8).
   const pinLow = pinNeeded(identification);
   const pinHigh = pinMax(identification);
   const dotsMode: PinDotsMode = isCode

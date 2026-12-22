@@ -81,6 +81,11 @@ module PortalNotifications
         "Possible PIN guessing",
         "A site kiosk was paused after many wrong PINs. Sign in to Site kiosks to review and unlock it."
       ],
+      "timekeeping_kiosk_pin_conflict" => [
+        "Two workers share a time clock PIN",
+        "A worker typed a PIN that is also an AIRE PIN that hasn't moved yet, so the time clock refused it. " \
+          "Sign in to Site kiosks, Workers, and give the worker listed in red a new PIN."
+      ],
       "timekeeping_kiosk_renewal_due" => [
         "Time clock setup ends soon",
         "Renew it in Site kiosks before it ends, or the tablet will need to be set up again."
@@ -231,7 +236,7 @@ module PortalNotifications
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
         return [ :credentials, event.company_id ]
       end
-      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_renewal_due])
+      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_pin_conflict timekeeping_kiosk_renewal_due])
         return [ :timekeeping_kiosks, event.company_id ]
       end
 
@@ -296,6 +301,10 @@ module PortalNotifications
         else
           "Possible PIN guessing at #{safe_display_text(event.metadata['site_name']) || 'a site kiosk'}: #{count} wrong PINs in #{window}."
         end
+        details = [ line, details.last ].compact
+      elsif events.one? && event.event_type == "timekeeping_kiosk_pin_conflict"
+        site = safe_display_text(event.metadata["site_name"])
+        line = site ? "A shared PIN was refused at #{site}." : "A shared PIN was refused at a site kiosk."
         details = [ line, details.last ].compact
       elsif events.one? && event.event_type == "timekeeping_kiosk_renewal_due"
         tablet = safe_display_text(event.metadata["device_name"]) || "A time clock"

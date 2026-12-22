@@ -466,7 +466,9 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       own = assign_pin!(employee_b)
       audit_count = AuditLog.count
 
-      expect(check_pin(employee_a, "582039")).to have_http_status(:ok)
+      # Generated PINs are random 6-digit PINs, so pick one neither drew.
+      free_pin = %w[582039 582047 582053].find { |candidate| ![ taken, own ].include?(candidate) }
+      expect(check_pin(employee_a, free_pin)).to have_http_status(:ok)
       expect(response.parsed_body).to eq("available" => true)
       %w[123456 654321 111111 121212 123123].each do |weak|
         check_pin(employee_a, weak)

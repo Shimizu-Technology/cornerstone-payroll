@@ -310,6 +310,22 @@ describe('KioskWorkersPanel AIRE PINs not yet moved', () => {
     expect(notify).toHaveBeenCalledWith('success', 'Removed 1 AIRE PIN.');
   });
 
+  it('shows the summary the expire returned even when the refresh after it fails', async () => {
+    vi.spyOn(timekeepingKiosksApi, 'expireLegacyPins')
+      .mockResolvedValue({ deleted_count: 1, legacy_pins: { key_configured: true, waiting_count: 0, stored_count: 0, expires_at: null } });
+    const reload = vi.fn().mockRejectedValue(new Error('offline'));
+    const notify = vi.fn();
+    renderPanel(legacyWorkspace(), { reload, notify });
+
+    fireEvent.click(within(screen.getByTestId('workers-legacy-pins')).getByRole('button', { name: 'Expire AIRE PINs' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Expire AIRE PINs' }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    // Nothing stored any more, so the AIRE card goes away without waiting for the refresh.
+    await waitFor(() => expect(screen.queryByTestId('workers-legacy-pins')).toBeNull());
+    expect(notify).toHaveBeenCalledWith('success', 'Removed 1 AIRE PIN.');
+    expect(notify).not.toHaveBeenCalledWith('error', expect.anything());
+  });
+
   it('warns when the AIRE key is missing, and hides the expire action from the client portal', () => {
     render(
       <MemoryRouter>

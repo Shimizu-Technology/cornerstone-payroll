@@ -92,7 +92,9 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
   const active = activeCredentialCount(workspace);
   const modeOptions = modes(`${pinMinimum} to ${pinMax(workspace)} digits`, limit, active <= limit);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
-  const activeWorkers = workspace.workers.filter((worker) => worker.status === 'active');
+  // A worker whose AIRE PIN is waiting gets a Payroll PIN at their first sign-in, so they need no setup
+  // (Give PINs skips them on the server too).
+  const activeWorkers = workspace.workers.filter((worker) => worker.status === 'active' && !worker.legacy_pin_waiting);
   // Matches assign_all_worker_pins! on the server: active credentials missing a PIN-only digest, excluding pending self-set.
   const bulkAssignableCount = activeWorkers.filter((worker) => worker.credential?.status === 'active'
     && worker.credential.pin_assigned === false

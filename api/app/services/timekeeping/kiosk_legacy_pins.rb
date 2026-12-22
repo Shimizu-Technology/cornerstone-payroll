@@ -55,8 +55,28 @@ module Timekeeping
       TimekeepingKioskLegacyPin.where(company_id: company_id).unexpired(now)
     end
 
+    # Live rows whose worker could still sign in with them: active, not
+    # terminated, and with no disabled credential or Payroll PIN. Only these
+    # hold a PIN-only seat or widen the keypad and lockout (KioskPinLength).
+    # An unusable row stays stored until it expires or is expired; sign-in
+    # deletes it if its PIN collides with a Payroll worker's.
+    def usable_scope(company_id, now: Time.current, env: ENV)
+      today = PayrollBusinessClock.date_for(now)
+      eligible = Employee.where(company_id: company_id, status: "active")
+        .where("employees.termination_date IS NULL OR employees.termination_date > ?", today)
+        .select(:id)
+      settled = TimekeepingKioskWorkerCredential.where(company_id: company_id)
+        .merge(TimekeepingKioskWorkerCredential.disabled.or(TimekeepingKioskWorkerCredential.where.not(pin_lookup_digest: nil)))
+        .select(:employee_id)
+      live_scope(company_id, now: now, env: env).where(employee_id: eligible).where.not(employee_id: settled)
+    end
+
     def live?(company_id, now: Time.current, env: ENV)
       live_scope(company_id, now: now, env: env).exists?
+    end
+
+    def usable?(company_id, now: Time.current, env: ENV)
+      usable_scope(company_id, now: now, env: env).exists?
     end
 
     def find_live(pin, company_id:, now: Time.current, env: ENV)
@@ -74,26 +94,28 @@ module Timekeeping
       row.present? && row.employee_id != except_employee_id
     end
 
-    # Workers whose AIRE PIN was refused because a Payroll worker uses the
-    # same PIN, and who still have no Payroll PIN. They need one from staff.
+    # AIRE workers whose PIN is also a Payroll worker's. The time clock
+    # refuses that PIN for both until staff give the AIRE worker a Payroll
+    # PIN (which deletes the row) or expire the AIRE PINs. Keyed by the
+    # refused row, so a re-import (new rows) starts clean, and only rows a
+    # worker could still use count: a terminated worker, a disabled
+    # credential or a Payroll PIN settles it.
     def conflict_employee_ids(company_id, now: Time.current)
-      ids = AuditLog.where(company_id: company_id, action: CONFLICT_ACTION)
-        .where("created_at > ?", now - CONFLICT_LOOKBACK)
-        .pluck(Arel.sql("metadata ->> 'legacy_employee_id'"))
+      row_ids = conflict_audits(company_id, now: now)
+        .pluck(Arel.sql("metadata ->> 'legacy_pin_id'"))
         .filter_map { |value| Integer(value, exception: false) }
         .uniq
-      return [] if ids.empty?
+      return [] if row_ids.empty?
 
-      # Settled: a Payroll PIN, a disabled credential (staff turned them
-      # off), or a live AIRE row again after a re-import.
-      settled = TimekeepingKioskWorkerCredential.where(company_id: company_id, employee_id: ids)
-        .merge(TimekeepingKioskWorkerCredential.disabled.or(TimekeepingKioskWorkerCredential.where.not(pin_lookup_digest: nil)))
-        .pluck(:employee_id)
-      settled += live_scope(company_id, now: now).where(employee_id: ids).pluck(:employee_id)
-      today = PayrollBusinessClock.date_for(now)
-      Employee.where(company_id: company_id, id: ids - settled, status: "active")
-        .where("termination_date IS NULL OR termination_date > ?", today)
-        .order(:id).pluck(:id)
+      usable_scope(company_id, now: now).where(id: row_ids).distinct.order(:employee_id).pluck(:employee_id)
+    end
+
+    def conflict_recorded?(company_id, legacy_pin_id, now: Time.current)
+      conflict_audits(company_id, now: now).where("metadata ->> 'legacy_pin_id' = ?", legacy_pin_id.to_s).exists?
+    end
+
+    def conflict_audits(company_id, now:)
+      AuditLog.where(company_id: company_id, action: CONFLICT_ACTION).where("created_at > ?", now - CONFLICT_LOOKBACK)
     end
 
     def verify_digest(pin, digest)
@@ -104,14 +126,15 @@ module Timekeeping
       false
     end
 
+    # Workers who still hold a PIN-only seat for their AIRE PIN.
     def waiting_employee_ids(company_id, now: Time.current, env: ENV)
-      live_scope(company_id, now: now, env: env).pluck(:employee_id).to_set
+      usable_scope(company_id, now: now, env: env).pluck(:employee_id).to_set
     end
 
     # What the Site kiosks admin card shows. Counts only, never a digest.
     def summary(company_id, now: Time.current, env: ENV)
       all_rows = TimekeepingKioskLegacyPin.where(company_id: company_id)
-      waiting = live_scope(company_id, now: now, env: env)
+      waiting = usable_scope(company_id, now: now, env: env)
       {
         key_configured: key_configured?(env: env),
         waiting_count: waiting.count,
@@ -201,6 +224,15 @@ module Timekeeping
 
       TimekeepingKioskLegacyPin.transaction do
         KioskLockout.acquire!(company.id)
+        # Each waiting AIRE PIN holds a PIN-only seat, so the import can't
+        # take the company past the limit. Checked under the kiosk lock,
+        # before any row is replaced.
+        seated = TimekeepingKioskWorkerCredential.active.where(company_id: company.id).pluck(:employee_id).to_set
+        seats = seated.size + accepted.count { |row| !seated.include?(row[:employee_id]) }
+        if seats > KioskSettings::PIN_ONLY_LIMIT
+          raise ImportError, "This import would give #{seats} workers a time clock PIN; PIN only allows at most " \
+            "#{KioskSettings::PIN_ONLY_LIMIT}. Nothing was imported."
+        end
         existing = TimekeepingKioskLegacyPin.where(company_id: company.id).lock("FOR UPDATE").to_a
         result[:replaced] = existing.size
         TimekeepingKioskLegacyPin.where(company_id: company.id).delete_all

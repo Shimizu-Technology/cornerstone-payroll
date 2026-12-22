@@ -57,7 +57,8 @@ module Timekeeping
     def state(company_id, minimum: minimum_for(company_id), now: Time.current, env: ENV)
       scope = pin_only_scope(company_id, now: now)
       lengths = scope.distinct.pluck(Arel.sql(DIGITS_SQL))
-      legacy = KioskLegacyPins.live?(company_id, now: now, env: env)
+      # Only rows a worker could still sign in with (KioskLegacyPins.usable_scope).
+      legacy = KioskLegacyPins.usable?(company_id, now: now, env: env)
       shortest = ([ minimum ] + lengths + (legacy ? [ KioskLegacyPins::PIN_MIN ] : [])).min
       State.new(
         minimum: minimum,

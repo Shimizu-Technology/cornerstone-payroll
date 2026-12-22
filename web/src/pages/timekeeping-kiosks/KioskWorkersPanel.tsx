@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import {
   timekeepingKiosksApi,
   type AdminKioskWorkerRow,
+  type KioskLegacyPinsSummary,
   type KioskPinMode,
   type KioskPinSlip,
   type KioskWorkerAppStatus,
@@ -115,6 +116,9 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
   const [givingPins, setGivingPins] = useState(false);
   const [expireOpen, setExpireOpen] = useState(false);
   const [expiring, setExpiring] = useState(false);
+  // The summary an expire returned, shown until the next workspace arrives, so the card is right
+  // even if the refresh after it fails.
+  const [expiredLegacy, setExpiredLegacy] = useState<{ from: TimekeepingKiosksWorkspace; summary: KioskLegacyPinsSummary } | null>(null);
   const [rotateOpen, setRotateOpen] = useState(false);
   const [rotateCount, setRotateCount] = useState(0);
   const [rotateSlips, setRotateSlips] = useState(0);
@@ -310,8 +314,10 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
     try {
       const res = await timekeepingKiosksApi.expireLegacyPins();
       setExpireOpen(false);
+      setExpiredLegacy({ from: workspace, summary: res.legacy_pins });
       notify('success', res.deleted_count === 1 ? 'Removed 1 AIRE PIN.' : `Removed ${res.deleted_count} AIRE PINs.`);
-      await reload();
+      // Best effort: the card already shows the returned summary.
+      reload().catch(() => undefined);
     } catch (err) {
       notify('error', errorText(err, 'Unable to remove the AIRE PINs.'));
     } finally {
@@ -396,7 +402,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
   }
 
   const rotateConfirmText = `ROTATE ${rotateCount}`;
-  const legacy = workspace.legacy_pins;
+  const legacy = expiredLegacy && expiredLegacy.from === workspace ? expiredLegacy.summary : workspace.legacy_pins;
   const rotationCount = workspace.pin_rotation_count ?? 0;
   const conflictIds = new Set((legacy?.conflict_employee_ids ?? []).map(String));
   const conflictNames = workspace.workers.filter((worker) => conflictIds.has(String(worker.employee_id))).map((worker) => worker.full_name);
@@ -684,7 +690,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
               <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
                 {conflictNames.length === 1 ? 'This worker needs' : 'These workers need'} a Payroll PIN: {conflictNames.join(', ')}.
-                {' '}Their AIRE PIN was turned off because another worker uses the same PIN.
+                {' '}Their AIRE PIN is also another worker's PIN, so the time clock refuses it for both of them until you give them a new one.
               </span>
             </div>
           )}
