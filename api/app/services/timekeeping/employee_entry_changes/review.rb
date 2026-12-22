@@ -96,6 +96,9 @@ module Timekeeping
           end
 
           locked = TimekeepingShiftChangeRequest.where(company_id: company.id, id: request.id).lock("FOR UPDATE").first!
+          # Again on the locked rows (shift, then request: the existing order). A
+          # refusal here rolls back the correction made just above.
+          refuse_own_request!(company, User.find(actor.id), locked)
           next decided_result!(locked, actor, key, "approved", fingerprint) unless locked.pending?
 
           correction = TimekeepingShiftCorrection.find_by!(company_id: company.id, clock_subject_id: locked.clock_subject_id, action_key: key)
@@ -134,6 +137,7 @@ module Timekeeping
           locked_company = ctx.fetch(:company)
           fresh_actor = ctx.fetch(:actor)
           locked = TimekeepingShiftChangeRequest.where(company_id: locked_company.id, id: request.id).lock("FOR UPDATE").first!
+          refuse_own_request!(locked_company, fresh_actor, locked)
           next decided_result!(locked, fresh_actor, key, "rejected", fingerprint) unless locked.pending?
 
           locked.update!(
@@ -160,8 +164,11 @@ module Timekeeping
       # A named self-approver (Timekeeping::SelfApproval) still can't decide
       # their own change request: they fix their own time in Review shifts,
       # where each change is labeled and audited as their own.
+      # Checked before the locks and again on the locked request. Their own
+      # request means the shift's employee is theirs, or they sent it.
       def refuse_own_request!(company, actor, request)
-        return unless SelfApproval.own_shift?(company_id: company.id, employee_id: request.employee_id, actor_user_id: actor.id)
+        return unless request.requested_by_user_id == actor.id ||
+          SelfApproval.own_shift?(company_id: company.id, employee_id: request.employee_id, actor_user_id: actor.id)
 
         raise ForbiddenError.new("self_review_forbidden", "You can't decide your own change request. Another reviewer must act.")
       end

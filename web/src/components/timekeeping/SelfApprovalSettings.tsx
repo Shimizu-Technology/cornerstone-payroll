@@ -113,7 +113,10 @@ export function SelfApprovalSettings(): ReactElement {
               Off unless you name someone. Use it when an approver also clocks in and nobody else can approve their time, such as an owner who rarely clocks in.
             </p>
           </div>
-          <Badge variant={workspace?.enabled ? 'warning' : 'default'}>{workspace?.enabled ? 'On for some approvers' : 'Off'}</Badge>
+          {/* Only a loaded answer says On or Off: a failed load never claims Off. */}
+          {workspace && !loadFailed && (
+            <Badge variant={workspace.enabled ? 'warning' : 'default'}>{workspace.enabled ? 'On for some approvers' : 'Off'}</Badge>
+          )}
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -122,13 +125,13 @@ export function SelfApprovalSettings(): ReactElement {
           it’s saved in the audit trail and marked “Approved own time” in review history and reports. Everyone you don’t name still needs a second approver.
         </Alert>
         <div className="flex justify-end">
-          <Button type="button" variant="outline" disabled={!workspace} onClick={() => open({ kind: 'add' })}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add approver</Button>
+          <Button type="button" variant="outline" disabled={!workspace || loadFailed} onClick={() => open({ kind: 'add' })}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add approver</Button>
         </div>
         {saved && <Alert tone="success" role="status">{saved}</Alert>}
         {loadFailed ? (
           <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <span>This setting couldn’t be loaded.</span>
-            <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
+            <Button type="button" variant="outline" onClick={() => { setLoadFailed(false); setAttempt((value) => value + 1); }}>Try again</Button>
           </Alert>
         ) : !workspace ? <WorkspaceLoader label="Loading who can approve their own time" minHeightClassName="min-h-24" /> : current.length === 0 ? (
           <p className="text-sm text-neutral-600">Nobody can approve their own time here. Every approver’s shifts need someone else to approve them.</p>
@@ -151,7 +154,7 @@ export function SelfApprovalSettings(): ReactElement {
             ))}
           </ul>
         )}
-        {past.length > 0 && (
+        {!loadFailed && past.length > 0 && (
           <details className="text-sm">
             <summary className="min-h-11 cursor-pointer py-2.5 font-semibold text-neutral-800">History ({past.length})</summary>
             <ul className="space-y-1.5 pb-1 text-neutral-700">

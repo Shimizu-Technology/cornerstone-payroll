@@ -23,9 +23,9 @@ RSpec.describe "Self-approval stays out of attestation, work details and change 
   def with_company(&) = TenantScope.with_company(company.id, &)
 
   # The locks a named approver passes for their own shift, without a real shift.
-  def stub_review_locks(audience: nil)
+  def stub_review_locks(actor: approver)
     allow_any_instance_of(Timekeeping::ShiftReview).to receive(:with_shift_review_locks) do |_review, **_args, &block|
-      block.call(company: company, actor: approver, subject: subject_row, shift: double("shift", id: 5), activation: nil,
+      block.call(company: company, actor: actor, subject: subject_row, shift: double("shift", id: 5), activation: nil,
         now: Time.current, review_group: nil, assigned_group_ids: [])
     end
   end
@@ -34,6 +34,9 @@ RSpec.describe "Self-approval stays out of attestation, work details and change 
     with_company { create(:timekeeping_self_approval_grant, company: company, user: approver) }
   end
 
+  # Without a grant the real shift review locks already refuse with
+  # self_review_forbidden (403, nothing written); spec/requests/client_timekeeping_spec.rb
+  # covers both cases end to end. Here the locks are stubbed as a grantee passes them.
   describe "client employer attestation (finding 1)" do
     def attest(actor)
       Timekeeping::ClientAttestation.attest_exception!(
@@ -72,7 +75,7 @@ RSpec.describe "Self-approval stays out of attestation, work details and change 
   describe "worker change requests (finding 5)" do
     let(:service) { Timekeeping::EmployeeEntryChanges::Review.new(audience: :client) }
     let(:request_row) do
-      instance_double(TimekeepingShiftChangeRequest, id: 9, employee_id: employee.id, shift_id: 5, pending?: true)
+      instance_double(TimekeepingShiftChangeRequest, id: 9, employee_id: employee.id, requested_by_user_id: nil, shift_id: 5, pending?: true)
     end
 
     before do
@@ -91,6 +94,31 @@ RSpec.describe "Self-approval stays out of attestation, work details and change 
         expect do
           service.reject!(company: company, actor: approver, request_id: 9, action_key: "own-reject", reason: "No")
         end.to raise_error(Timekeeping::ShiftReview::ForbiddenError) { |error| expect(error.code).to eq("self_review_forbidden") }
+        expect(AuditLog.where(action: "timekeeping_shift_change_request#reject")).to be_empty
+      end
+    end
+
+    it "refuses a request the reviewer sent, even for someone else's shift" do
+      sent = instance_double(TimekeepingShiftChangeRequest, id: 10, employee_id: create(:employee, company: company).id,
+        requested_by_user_id: colleague.id, shift_id: 5, pending?: true)
+      allow(service).to receive(:find_request!).and_return(sent)
+      with_company do
+        expect { service.reject!(company: company, actor: colleague, request_id: 10, action_key: "sent", reason: "No") }
+          .to raise_error(Timekeeping::ShiftReview::ForbiddenError) { |error| expect(error.code).to eq("self_review_forbidden") }
+      end
+    end
+
+    it "checks again on the locked request, against the fresh actor" do
+      other = create(:employee, company: company)
+      unlocked = instance_double(TimekeepingShiftChangeRequest, id: 11, employee_id: other.id, requested_by_user_id: nil, shift_id: 5, pending?: true)
+      # By the time the row is locked it is the colleague's own request.
+      locked = instance_double(TimekeepingShiftChangeRequest, id: 11, employee_id: other.id, requested_by_user_id: colleague.id, pending?: true)
+      allow(service).to receive(:find_request!).and_return(unlocked)
+      allow(TimekeepingShiftChangeRequest).to receive(:where).and_return(double(lock: double(first!: locked)))
+      stub_review_locks(actor: colleague)
+      with_company do
+        expect { service.reject!(company: company, actor: colleague, request_id: 11, action_key: "locked", reason: "No") }
+          .to raise_error(Timekeeping::ShiftReview::ForbiddenError) { |error| expect(error.code).to eq("self_review_forbidden") }
         expect(AuditLog.where(action: "timekeeping_shift_change_request#reject")).to be_empty
       end
     end

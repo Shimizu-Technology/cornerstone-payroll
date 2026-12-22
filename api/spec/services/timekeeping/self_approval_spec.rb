@@ -61,4 +61,22 @@ RSpec.describe Timekeeping::SelfApproval do
     end
     expect(described_class::LABELS.values).to include("Sent back own time", "Fixed own time")
   end
+
+  it "reads symbol keys as strings, so a symbol mark or import flag can't slip past" do
+    record = Struct.new(:company_id, :employee_id, :actor_user_id, :metadata, :review_status)
+    with_company do
+      imported = record.new(company.id, employee.id, approver.id, { external_origin: { "source" => "x" }, self_review: true }, "approved")
+      described_class.mark!(imported)
+      expect(imported.metadata).to eq("external_origin" => { "source" => "x" })
+      expect(described_class.self_review?(imported)).to be(false)
+
+      forged = record.new(company.id, employee.id, admin.id, { self_review: true, note: "x" }, "approved")
+      described_class.mark!(forged)
+      expect(forged.metadata).to eq("note" => "x")
+
+      own = record.new(company.id, employee.id, approver.id, { note: "x" }, "approved")
+      described_class.mark!(own)
+      expect(own.metadata).to eq("note" => "x", "self_review" => true)
+    end
+  end
 end

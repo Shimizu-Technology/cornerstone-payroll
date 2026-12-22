@@ -78,7 +78,8 @@ module Timekeeping
     # "self_review" key is dropped from imported records and from anyone
     # else's shift.
     def mark!(record)
-      metadata = (record.metadata.is_a?(Hash) ? record.metadata : {}).except(METADATA_KEY)
+      # String keys first, so a symbol :self_review or :external_origin can't slip past.
+      metadata = (record.metadata.is_a?(Hash) ? record.metadata.stringify_keys : {}).except(METADATA_KEY)
       own = !metadata.key?("external_origin") &&
         own_shift?(company_id: record.company_id, employee_id: record.employee_id, actor_user_id: record.actor_user_id)
       record.metadata = own ? metadata.merge(METADATA_KEY => true) : metadata

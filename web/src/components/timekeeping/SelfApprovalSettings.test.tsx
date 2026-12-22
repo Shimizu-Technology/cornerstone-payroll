@@ -67,6 +67,44 @@ describe('SelfApprovalSettings', () => {
     expect(await screen.findByText('History (1)')).toBeTruthy();
   });
 
+  it('after a failed reload shows no status, no history and no Add approver, until Try again loads it', async () => {
+    const revoked = grant({ id: '3', status: 'revoked', revoked_by: 'Demo Admin', revoked_at: '2026-12-21T10:00:00+10:00', revocation_reason: 'Left' });
+    api.workspace.mockResolvedValueOnce({ enabled: true, grants: [grant(), revoked], candidates: [{ id: '10', name: 'Demo Instructor', email: 'cfi@example.test' }] });
+    api.revoke.mockResolvedValue({ grant: grant({ status: 'revoked' }) });
+    render(<SelfApprovalSettings />);
+    expect(await screen.findByText('On for some approvers')).toBeTruthy();
+    expect(screen.getByText('History (1)')).toBeTruthy();
+
+    // A save succeeds, then the reload after it fails: the earlier answer is still in memory.
+    api.workspace.mockRejectedValueOnce(new ApiError('Server error', 500));
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off for Demo Owner' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Turn off for Demo Owner?' });
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: 'Second approver hired' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off' }));
+
+    expect(await screen.findByText('This setting couldn’t be loaded.')).toBeTruthy();
+    expect(screen.queryByText('On for some approvers')).toBeNull();
+    expect(screen.queryByText('Off')).toBeNull();
+    expect(screen.queryByText(/^History/)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Add approver' }) as HTMLButtonElement).disabled).toBe(true);
+
+    api.workspace.mockResolvedValueOnce({ enabled: false, grants: [revoked], candidates: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Off')).toBeTruthy();
+    expect(screen.queryByText('This setting couldn’t be loaded.')).toBeNull();
+    expect(screen.getByText('History (1)')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Add approver' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('never says Off before or after a first load that fails', async () => {
+    api.workspace.mockRejectedValueOnce(new ApiError('Server error', 500));
+    render(<SelfApprovalSettings />);
+    expect(screen.queryByText('Off')).toBeNull();
+    expect(await screen.findByText('This setting couldn’t be loaded.')).toBeTruthy();
+    expect(screen.queryByText('Off')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Add approver' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('hides itself from someone without Client management', async () => {
     api.workspace.mockRejectedValue(new ApiError('Only staff with Client management for this company can change this.', 403));
     const { container } = render(<SelfApprovalSettings />);
