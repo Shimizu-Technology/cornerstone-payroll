@@ -83,59 +83,83 @@ RSpec.describe AddTaxFormToEmployeeDocuments do
     end
   end
 
-  it "marks existing tax forms W-2GU under forced row security, validates both checks and swaps the index" do
-    stub = TenantScope.with_company(company.id) do
-      period = create(:pay_period, :committed, company: company)
-      create(:payroll_item, company: company, employee: employee, pay_period: period)
-    end
-    migrate(:down)
-    w2 = legacy_row!(tax_year: 2026)
-    pay_stub = legacy_row!(tax_year: nil, payroll_item: stub)
+  # db:safe_prepare runs migrations with the RLS guard off, where
+  # TenantScope.as_system sets nothing.
+  def with_guard(mode)
+    allow(RlsContextGuard).to receive(:enabled?).and_return(false) if mode == :off
+    yield
+  ensure
+    allow(RlsContextGuard).to receive(:enabled?).and_call_original
+  end
+
+  # Forced row security, tables owned by a role it applies to, and the
+  # guard on or off: the shape the migration must work in.
+  def migrate_restricted(direction, guard:)
     force_rls!
-
-    as_nobypass_owner { migrate(:up) }
-
-    expect(form_of(w2)).to eq("w2gu")
-    expect(form_of(pay_stub)).to be_nil
-    expect(check(:employee_documents, "employee_documents_tax_form")).to include("convalidated" => true)
-    expect(check(:employee_document_notices, "employee_document_notices_kind"))
-      .to include("convalidated" => true, "definition" => a_string_including("form_1099_nec_available"))
-    expect(index?("idx_employee_documents_tax_form_revision")).to be(true)
-    expect(index?("idx_on_employee_id_tax_year_revision_dbe51f3d5c")).to be(false)
-
-    # A second run finds every step done and changes nothing.
-    expect { migrate(:up) }.not_to raise_error
-    expect(form_of(w2)).to eq("w2gu")
-
-    # A W-2GU and a 1099-NEC for the same worker and year can both be revision 1.
-    document!(tax_form: "form_1099_nec")
-    expect(TenantScope.with_company(company.id) { EmployeeDocument.tax_forms.where(employee_id: employee.id).count }).to eq(2)
+    with_guard(guard) { as_nobypass_owner { migrate(direction) } }
   end
 
-  it "rolls back to the old index and notice kinds when no 1099-NEC exists, and runs again" do
-    document!(tax_form: "w2gu")
-    migrate(:down)
+  REFUSED = /1099-NEC copies or 1099-NEC notices/
 
-    expect(connection.column_exists?(:employee_documents, :tax_form)).to be(false)
-    expect(index?("idx_on_employee_id_tax_year_revision_dbe51f3d5c")).to be(true)
-    expect(index?("idx_employee_documents_tax_form_revision")).to be(false)
-    expect(check(:employee_document_notices, "employee_document_notices_kind")["definition"]).not_to include("form_1099_nec_available")
+  %i[on off].each do |guard|
+    context "with the RLS guard #{guard}" do
+      it "marks existing tax forms W-2GU under forced row security, validates both checks and swaps the index" do
+        stub = TenantScope.with_company(company.id) do
+          period = create(:pay_period, :committed, company: company)
+          create(:payroll_item, company: company, employee: employee, pay_period: period)
+        end
+        migrate(:down)
+        w2 = legacy_row!(tax_year: 2026)
+        pay_stub = legacy_row!(tax_year: nil, payroll_item: stub)
 
-    migrate(:up)
-    expect(connection.column_exists?(:employee_documents, :tax_form)).to be(true)
-  end
+        migrate_restricted(:up, guard: guard)
 
-  it "refuses to roll back while a 1099-NEC copy or a 1099-NEC notice exists" do
-    nec = document!(tax_form: "form_1099_nec")
-    expect { migrate(:down) }.to raise_error(ActiveRecord::IrreversibleMigration, /1099-NEC copies or 1099-NEC notices/)
-    expect(connection.column_exists?(:employee_documents, :tax_form)).to be(true)
+        expect(form_of(w2)).to eq("w2gu")
+        expect(form_of(pay_stub)).to be_nil
+        expect(check(:employee_documents, "employee_documents_tax_form")).to include("convalidated" => true)
+        expect(check(:employee_document_notices, "employee_document_notices_kind"))
+          .to include("convalidated" => true, "definition" => a_string_including("form_1099_nec_available"))
+        expect(index?("idx_employee_documents_tax_form_revision")).to be(true)
+        expect(index?("idx_on_employee_id_tax_year_revision_dbe51f3d5c")).to be(false)
 
-    w2 = document!(tax_form: "w2gu")
-    TenantScope.with_company(company.id) do
-      EmployeeDocumentNotice.create!(company: company, employee: employee, employee_document: w2, kind: "form_1099_nec_available")
-      nec.notices.delete_all
-      EmployeeDocument.where(id: nec.id).delete_all
+        # A second run finds every step done and changes nothing.
+        expect { migrate_restricted(:up, guard: guard) }.not_to raise_error
+        expect(form_of(w2)).to eq("w2gu")
+
+        # A W-2GU and a 1099-NEC for the same worker and year can both be revision 1.
+        document!(tax_form: "form_1099_nec")
+        expect(TenantScope.with_company(company.id) { EmployeeDocument.tax_forms.where(employee_id: employee.id).count }).to eq(2)
+      end
+
+      it "rolls back under forced row security when no 1099-NEC exists, and runs again" do
+        document!(tax_form: "w2gu")
+        migrate_restricted(:down, guard: guard)
+
+        expect(connection.column_exists?(:employee_documents, :tax_form)).to be(false)
+        expect(index?("idx_on_employee_id_tax_year_revision_dbe51f3d5c")).to be(true)
+        expect(index?("idx_employee_documents_tax_form_revision")).to be(false)
+        narrowed = check(:employee_document_notices, "employee_document_notices_kind")
+        expect(narrowed["convalidated"]).to be(true)
+        expect(narrowed["definition"]).not_to include("form_1099_nec_available")
+
+        migrate_restricted(:up, guard: guard)
+        expect(connection.column_exists?(:employee_documents, :tax_form)).to be(true)
+      end
+
+      it "refuses to roll back under forced row security while a 1099-NEC copy or a 1099-NEC notice exists" do
+        nec = document!(tax_form: "form_1099_nec")
+        expect { migrate_restricted(:down, guard: guard) }.to raise_error(ActiveRecord::IrreversibleMigration, REFUSED)
+        expect(connection.column_exists?(:employee_documents, :tax_form)).to be(true)
+
+        w2 = document!(tax_form: "w2gu")
+        TenantScope.with_company(company.id) do
+          EmployeeDocumentNotice.create!(company: company, employee: employee, employee_document: w2, kind: "form_1099_nec_available")
+          nec.notices.delete_all
+          EmployeeDocument.where(id: nec.id).delete_all
+        end
+        expect { migrate_restricted(:down, guard: guard) }.to raise_error(ActiveRecord::IrreversibleMigration, REFUSED)
+        expect(check(:employee_document_notices, "employee_document_notices_kind")["definition"]).to include("form_1099_nec_available")
+      end
     end
-    expect { migrate(:down) }.to raise_error(ActiveRecord::IrreversibleMigration, /1099-NEC copies or 1099-NEC notices/)
   end
 end

@@ -23,8 +23,11 @@
 #   6. Widen the notice-kind check on employee_document_notices NOT VALID,
 #      then validate it.
 #
-# Rolling back refuses while any 1099-NEC copy or notice exists: the old
-# index and kind check can't hold them. Zero new tables, so the RLS table
+# Every step that reads or writes rows runs in the system tenant scope with
+# row security on and app.rls_mode set to system for its own transaction,
+# so it sees every company's rows under FORCE RLS even when db:safe_prepare
+# runs with the RLS guard off. Rolling back refuses while any 1099-NEC copy
+# or notice exists: the old index and kind check can't hold them. Zero new tables, so the RLS table
 # count is unchanged.
 class AddTaxFormToEmployeeDocuments < ActiveRecord::Migration[8.1]
   disable_ddl_transaction!
@@ -45,13 +48,11 @@ class AddTaxFormToEmployeeDocuments < ActiveRecord::Migration[8.1]
     locked_step do
       add_check_constraint DOCUMENTS, FORM_EXPR, name: FORM_CHECK, validate: false unless check_exists?(DOCUMENTS, FORM_CHECK)
     end
-    TenantScope.as_system(reason: "Mark existing employee tax form copies as W-2GU") do
-      locked_step(row_security: true) do
-        filled = exec_update(<<~SQL.squish)
-          UPDATE employee_documents SET tax_form = 'w2gu' WHERE tax_year IS NOT NULL AND tax_form IS NULL
-        SQL
-        say "Marked #{filled} existing employee tax form cop#{filled == 1 ? 'y' : 'ies'} as W-2GU", true
-      end
+    system_step("Mark existing employee tax form copies as W-2GU") do
+      filled = exec_update(<<~SQL.squish)
+        UPDATE employee_documents SET tax_form = 'w2gu' WHERE tax_year IS NOT NULL AND tax_form IS NULL
+      SQL
+      say "Marked #{filled} existing employee tax form cop#{filled == 1 ? 'y' : 'ies'} as W-2GU", true
     end
     locked_step { validate_check_constraint DOCUMENTS, name: FORM_CHECK unless validated?(DOCUMENTS, FORM_CHECK) }
     drop_invalid_index(NEW_INDEX)
@@ -68,20 +69,26 @@ class AddTaxFormToEmployeeDocuments < ActiveRecord::Migration[8.1]
     locked_step { validate_check_constraint NOTICES, name: KIND_CHECK unless validated?(NOTICES, KIND_CHECK) }
   end
 
+  # Every check for 1099-NEC rows reads in the system scope with row
+  # security on (system_step), so under FORCE RLS it sees every company's
+  # rows instead of failing or quietly seeing none.
   def down
     refuse_while_1099_rows_exist!
-    locked_step do
+    system_step("Narrow the employee document notice kinds") do
       # Blocks new notices until the narrowing commits.
       execute "LOCK TABLE #{NOTICES} IN SHARE ROW EXCLUSIVE MODE"
       raise ActiveRecord::IrreversibleMigration, REFUSAL if any_1099_notices?
 
-      remove_check_constraint NOTICES, name: KIND_CHECK if check_exists?(NOTICES, KIND_CHECK)
-      add_check_constraint NOTICES, NARROW_KINDS, name: KIND_CHECK
+      unless check_definition(NOTICES, KIND_CHECK)&.exclude?("form_1099_nec_available")
+        remove_check_constraint NOTICES, name: KIND_CHECK if check_exists?(NOTICES, KIND_CHECK)
+        add_check_constraint NOTICES, NARROW_KINDS, name: KIND_CHECK, validate: false
+      end
     end
+    locked_step { validate_check_constraint NOTICES, name: KIND_CHECK unless validated?(NOTICES, KIND_CHECK) }
     drop_invalid_index(OLD_INDEX)
     add_index DOCUMENTS, %i[employee_id tax_year revision], unique: true, where: "tax_year IS NOT NULL",
       name: OLD_INDEX, algorithm: :concurrently, if_not_exists: true
-    locked_step do
+    system_step("Remove the employee document tax form column") do
       # Blocks new copies until the column is gone.
       execute "LOCK TABLE #{DOCUMENTS} IN SHARE ROW EXCLUSIVE MODE"
       raise ActiveRecord::IrreversibleMigration, REFUSAL if any_1099_documents?
@@ -94,19 +101,29 @@ class AddTaxFormToEmployeeDocuments < ActiveRecord::Migration[8.1]
 
   private
 
-  # row_security stays on for the backfill, which runs in the system tenant
-  # scope; DDL steps read no rows.
+  # DDL steps read no rows, so row security is off for them. A step that
+  # reads or writes rows runs as system_step instead.
   def locked_step(row_security: false)
     transaction do
       execute "SET LOCAL lock_timeout = '5s'"
       # Set either way, so a step never inherits the setting of the one before.
       execute "SET LOCAL row_security = #{row_security ? 'on' : 'off'}"
+      # db:safe_prepare runs migrations with the RLS guard off, where
+      # TenantScope.as_system sets nothing; the policies still need system
+      # mode for this transaction to see every company's rows.
+      execute "SELECT set_config('app.rls_mode', 'system', true)" if row_security
       yield
     end
   end
 
+  # A step that reads or writes rows: in the system tenant scope, with row
+  # security on and system mode set in its own transaction.
+  def system_step(reason, &)
+    TenantScope.as_system(reason: reason) { locked_step(row_security: true, &) }
+  end
+
   def refuse_while_1099_rows_exist!
-    found = TenantScope.as_system(reason: "Check for 1099-NEC copies before removing the tax form column") do
+    found = system_step("Check for 1099-NEC copies before removing the tax form column") do
       any_1099_documents? || any_1099_notices?
     end
     raise ActiveRecord::IrreversibleMigration, REFUSAL if found
