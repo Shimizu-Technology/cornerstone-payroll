@@ -551,10 +551,14 @@ class ProductionReadiness
     networks = CloudflareIpRanges::NETWORKS
     networks.present? && networks.all? do |network|
       max_width = network.ipv4? ? 12 : 28
-      range = network.to_range
-      network.prefix >= max_width &&
-        PRIVATE_PROXY_NETWORKS.none? { |private_network| private_network.include?(range.first) || private_network.include?(range.last) }
+      network.prefix >= max_width && PRIVATE_PROXY_NETWORKS.none? { |private_network| overlaps?(network, private_network) }
     end
+  end
+
+  # Two CIDRs of one family overlap exactly when one contains the other's start.
+  def overlaps?(network, other)
+    network.family == other.family &&
+      (network.include?(other.to_range.first) || other.include?(network.to_range.first))
   end
 
   def private_proxy_network?(proxy)

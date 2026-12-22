@@ -20,11 +20,16 @@ require "ipaddr"
 # True-Client-IP is never read: Cloudflare only writes it on Enterprise zones.
 class CanonicalProxyHeaders
   ORIGINAL_FORWARDED_FOR = "payroll.original_x_forwarded_for"
-  MAX_HOPS = 20
+  # Private hops Render may add after the Cloudflare edge. Only this many,
+  # plus the edge and the client, are read from the right; anything further
+  # left is client-supplied and never parsed, however long it is.
+  MAX_PRIVATE_HOPS = 3
+  TAIL_HOPS = MAX_PRIVATE_HOPS + 2
   IP_LITERAL = /\A[0-9a-f:.]{2,45}\z/i
 
   def initialize(app)
     @app = app
+    @warned = {}
   end
 
   def call(env)
@@ -43,11 +48,12 @@ class CanonicalProxyHeaders
     remote = parse(env["REMOTE_ADDR"])
     return unless remote && trusted_proxy?(remote)
 
-    hops = forwarded.split(",", MAX_HOPS + 1).map(&:strip)
-    return if hops.size > MAX_HOPS
+    hops = tail_hops(forwarded)
+    MAX_PRIVATE_HOPS.times do
+      break unless hops.any? && (hop = parse(hops.last)) && trusted_proxy?(hop)
 
-    # Render may add its own private hops after the Cloudflare edge.
-    hops.pop while hops.any? && (hop = parse(hops.last)) && trusted_proxy?(hop)
+      hops.pop
+    end
     return unless CloudflareIpRanges.include?(parse(hops.pop))
 
     client = parse(hops.pop)
@@ -62,8 +68,26 @@ class CanonicalProxyHeaders
     env["HTTP_X_FORWARDED_FOR"] = client.to_s
   end
 
+  # The last TAIL_HOPS entries, found from the right, so an oversized
+  # client-supplied prefix costs nothing and cannot opt out of resolution.
+  def tail_hops(forwarded)
+    hops = []
+    stop = forwarded.length
+    TAIL_HOPS.times do
+      comma = stop.zero? ? nil : forwarded.rindex(",", stop - 1)
+      hops.unshift(forwarded[(comma ? comma + 1 : 0)...stop])
+      break unless comma
+
+      stop = comma
+    end
+    hops
+  end
+
   def parse(value)
-    value = value.to_s.strip
+    value = value.to_s
+    return if value.length > 64
+
+    value = value.strip
     return unless IP_LITERAL.match?(value)
 
     IPAddr.new(value).native
@@ -80,7 +104,6 @@ class CanonicalProxyHeaders
   # Header names only, never addresses: tells the deploy check why a
   # Cloudflare-shaped request kept the edge address.
   def warn_once(reason)
-    @warned ||= {}
     return if @warned[reason]
 
     @warned[reason] = true

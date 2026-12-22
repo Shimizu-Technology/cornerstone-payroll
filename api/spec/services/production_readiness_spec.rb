@@ -743,11 +743,15 @@ RSpec.describe ProductionReadiness do
     expect(report.failures.map(&:name)).to include("effective trusted proxies reject arbitrary public clients")
   end
 
-  it "accepts the vendored Cloudflare edge ranges and rejects a widened or private one" do
+  it "accepts the vendored Cloudflare edge ranges" do
     expect(readiness.run(live: false).failures.map(&:name))
       .not_to include("vendored Cloudflare edge ranges are bounded public networks")
+  end
 
-    [ "0.0.0.0/0", "10.0.0.0/8", "::/0" ].each do |network|
+  # Wider than published, inside a private block, or (the last three)
+  # containing a private block while both endpoints are public.
+  [ "0.0.0.0/0", "10.0.0.0/8", "::/0", "fc00::/32", "192.160.0.0/12", "169.240.0.0/12", "::/28" ].each do |network|
+    it "rejects a vendored Cloudflare range of #{network}" do
       stub_const("CloudflareIpRanges::NETWORKS", [ *CloudflareIpRanges::NETWORKS, IPAddr.new(network) ])
 
       expect(readiness.run(live: false).failures.map(&:name))

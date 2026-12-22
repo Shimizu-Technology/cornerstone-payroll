@@ -57,6 +57,24 @@ RSpec.describe CanonicalProxyHeaders do
       expect(resolved(xff: "203.0.113.9, #{worker}, #{edge}", cf: worker)).to eq(worker)
     end
 
+    it "still resolves the client behind an overlong client-supplied prefix" do
+      prefix = ([ "203.0.113.9" ] * 500).join(", ")
+      env = call(xff: "#{prefix}, #{client}, #{edge}", cf: client)
+
+      expect(env["HTTP_X_FORWARDED_FOR"]).to eq(client)
+    end
+
+    it "cannot be opted out of with a run of empty entries" do
+      expect(resolved(xff: "#{',' * 19}#{client}, #{edge}", cf: client)).to eq(client)
+      expect(resolved(xff: "#{',' * 5000} #{client}, #{edge}, 10.1.2.3", cf: client)).to eq(client)
+    end
+
+    it "keeps today's chain when Render adds more private hops than it ever has" do
+      xff = "#{client}, #{edge}, 10.1.2.3, 10.1.2.4, 10.1.2.5, 10.1.2.6"
+
+      expect(call(xff: xff, cf: client)["HTTP_X_FORWARDED_FOR"]).to eq(xff)
+    end
+
     it "still strips Forwarded and Client-Ip" do
       env = call(xff: "#{client}, #{edge}", cf: client, "HTTP_FORWARDED" => "for=203.0.113.9", "HTTP_CLIENT_IP" => "203.0.113.9")
 
@@ -88,9 +106,7 @@ RSpec.describe CanonicalProxyHeaders do
       "a CIDR instead of an address" =>
         { xff: "198.51.100.0/24, 172.70.1.2", cf: "198.51.100.0/24" },
       "an address with a port" =>
-        { xff: "198.51.100.25:443, 172.70.1.2", cf: "198.51.100.25:443" },
-      "an overlong chain" =>
-        { xff: ([ "198.51.100.25" ] * 25 + [ "172.70.1.2" ]).join(", "), cf: "198.51.100.25" }
+        { xff: "198.51.100.25:443, 172.70.1.2", cf: "198.51.100.25:443" }
     }.each do |label, options|
       it "for #{label}" do
         env = call(**options)
@@ -108,6 +124,28 @@ RSpec.describe CanonicalProxyHeaders do
 
     it "leaves requests without X-Forwarded-For alone" do
       expect(call(xff: nil, cf: client)).not_to have_key("HTTP_X_FORWARDED_FOR")
+    end
+  end
+
+  describe "fallback warnings" do
+    let(:logger) { instance_double(Logger, warn: nil) }
+
+    before { allow(Rails).to receive(:logger).and_return(logger) }
+
+    it "warns once per reason, naming only the reason" do
+      2.times { call(xff: "#{client}, #{edge}") }
+      2.times { call(xff: "#{client}, #{edge}", cf: "203.0.113.9") }
+
+      expect(logger).to have_received(:warn).twice
+      expect(logger).to have_received(:warn).with(/\(cf_connecting_ip_missing\)\z/).once
+      expect(logger).to have_received(:warn).with(/\(cf_connecting_ip_mismatch\)\z/).once
+      expect(logger).not_to have_received(:warn).with(/\d+\.\d+\.\d+\.\d+|[0-9a-f]*:[0-9a-f]*:/i)
+    end
+
+    it "does not warn when the request never came through Cloudflare" do
+      call(xff: "203.0.113.9, #{client}", cf: "203.0.113.9")
+
+      expect(logger).not_to have_received(:warn)
     end
   end
 
