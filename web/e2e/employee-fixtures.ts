@@ -157,7 +157,7 @@ export async function mockEmployeeApi(page: Page, mock: EmployeeMock = {}): Prom
     const verified = request.headers().authorization === 'Bearer dev-preview-token-verified';
     const needsStepUp = method !== 'GET' && !['/employee/activation', '/employee/phone_sign_in'].includes(path);
     // Like EmployeeLinkCheckParams: the invite check is read from the body only.
-    if (['/employee/activation', '/employee/links/claim', '/employee/links/reactivate'].includes(path) && ['token', 'code', 'date_of_birth', 'ssn_last4'].some((field) => url.searchParams.has(field))) {
+    if (['/employee/activation', '/employee/links/claim', '/employee/links/reactivate'].includes(path) && ['token', 'code', 'date_of_birth', 'ssn_last4', 'ein'].some((field) => url.searchParams.has(field))) {
       return json(route, { error: 'Invalid activation request' }, 400);
     }
     if (needsStepUp && !verified) return json(route, REVERIFY, 403);

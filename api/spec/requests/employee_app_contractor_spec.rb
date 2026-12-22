@@ -3,8 +3,8 @@
 require "rails_helper"
 
 # Contractors get the employee app, set up like employees (Leon, Dec 22 2026):
-# invited and signed up the same way, then shown as a contractor (1099) with
-# nothing withheld. Real Clerk token checks, RLS guard on. Fictional people only.
+# invited and signed up the same way (a business with its EIN), then shown as
+# a contractor (1099) with nothing withheld. Real Clerk token checks, RLS guard on. Fictional people only.
 RSpec.describe "Contractors in the employee app", type: :request do
   include EmployeeLinkHelpers
 
@@ -89,9 +89,96 @@ RSpec.describe "Contractors in the employee app", type: :request do
     expect(EmployeeAccountLink.where(employee_id: contractor.id)).to be_empty
   end
 
-  it "refuses a business contractor, who has an EIN and no SSN to sign up with" do
-    business = create(:employee, :business_contractor, company: company, email: "books@example.net", contractor_ein: "12-3456789")
-    expect { invite!(business, actor: staff) }.to raise_error(EmployeeLinks::Error, EmployeeLinks::InviteEligibility::BUSINESS_CONTRACTOR_MESSAGE)
-    expect(EmployeeAccountLink.where(employee_id: business.id)).to be_empty
+  # A business contractor has an EIN and no SSN, so it can't answer date of
+  # birth and SSN last 4. It answers with the business's full 9-digit EIN
+  # instead, on the same emailed invite, under the same failure count and lock.
+  describe "a business contractor (EIN on file, no SSN)" do
+    let(:business) do
+      create(:employee, :business_contractor, company: company, first_name: "Robin", last_name: "Synthetic",
+        business_name: "Harbor Design LLC", email: "books@example.net", contractor_ein: "12-3456789")
+    end
+
+    def business_attempt(invite, ein)
+      post_activation({ token: invite.token, ein: ein, email: business.email })
+      response.parsed_body
+    end
+
+    let(:generic) { { "error" => Api::V1::EmployeePortal::ActivationsController::FAILED, "code" => "activation_failed" } }
+
+    it "signs up with the business's full EIN and the emailed invite, then uses the app as a contractor" do
+      invite = invite!(business, actor: staff)
+      post_activation({ token: invite.token, ein: "12-3456789", email: business.email })
+      expect_sign_up_started
+      accept_clerk_invitation!("user_casey")
+      get "/api/v1/auth/me", headers: bearer("user_casey")
+      expect(response).to have_http_status(:ok), response.body
+      link = invite.link.reload
+      expect(link).to be_active
+
+      get "/api/v1/employee/context", headers: app_headers(link)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("worker_type" => "1099")
+    end
+
+    it "takes the EIN typed with spaces or a spaced dash" do
+      [ "12 3456789", " 12 - 3456789 " ].each_with_index do |typed, index|
+        other = create(:employee, :business_contractor, company: company, business_name: "Typed EIN #{index} LLC",
+          email: "typed#{index}@example.net", contractor_ein: format("%02d-3456789", 20 + index))
+        invite = invite!(other, actor: staff)
+        post_activation({ token: invite.token, ein: typed.sub("12", (20 + index).to_s), email: other.email })
+        expect_sign_up_started
+      end
+    end
+
+    it "counts a wrong EIN like any wrong detail, and locks the invite for 24 hours after five" do
+      invite = invite!(business, actor: staff)
+      4.times { expect(business_attempt(invite, "123456780")).to eq(generic) }
+      expect(invite.link.reload).to have_attributes(failed_activation_attempts: 4, activation_locked_until: nil)
+
+      expect(business_attempt(invite, "123456780")).to eq(generic)
+      link = invite.link.reload
+      expect(link.activation_locked_until).to be_within(1.minute).of(24.hours.from_now)
+      expect(link_audits(link, "activation_locked").count).to eq(1)
+
+      # Locked: even the right EIN gets the same answer, and nothing starts.
+      expect(business_attempt(invite, "12-3456789")).to eq(generic)
+      expect(link.reload.user).to be_nil
+      expect(clerk_invitations).to be_empty
+    end
+
+    it "never takes date of birth and SSN last 4 on a business invite" do
+      invite = invite!(business, actor: staff)
+      post_activation({ token: invite.token, date_of_birth: "1988-05-02", ssn_last4: "6789", email: business.email })
+      expect(response.parsed_body).to eq(generic)
+      expect(invite.link.reload.failed_activation_attempts).to eq(1)
+    end
+
+    it "refuses the EIN path on an individual contractor's invite, even with an EIN on file, and counts the try" do
+      contractor.update_columns(contractor_ein: "12-3456789")
+      invite = invite!(contractor, actor: staff)
+      post_activation({ token: invite.token, ein: "12-3456789", email: contractor.email })
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq(generic)
+      expect(invite.link.reload.failed_activation_attempts).to eq(1)
+      expect(clerk_invitations).to be_empty
+
+      # The person's own details still work.
+      post_activation(activation_params(contractor, token: invite.token))
+      expect_sign_up_started
+    end
+
+    it "asks staff for the EIN in plain words before inviting a business with none on file" do
+      business.update_columns(contractor_ein: nil)
+      expect { invite!(business, actor: staff) }.to raise_error(EmployeeLinks::Error,
+        "Add the business's 9-digit EIN before inviting this contractor to the employee app. A business signs up with its EIN.")
+      expect(EmployeeAccountLink.where(employee_id: business.id)).to be_empty
+    end
+
+    it "fails sign-up the usual way if the EIN is removed after the invite went out" do
+      invite = invite!(business, actor: staff)
+      business.update_columns(contractor_ein: nil)
+      expect(business_attempt(invite, "12-3456789")).to eq(generic)
+      expect(clerk_invitations).to be_empty
+    end
   end
 end

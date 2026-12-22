@@ -7,7 +7,7 @@ import { HelpTab } from './help';
 
 const stableSession = vi.hoisted(() => ({
   api: { helpContacts: vi.fn().mockResolvedValue([]) },
-  state: { status: 'ready' as const, link: { id: 'link-1' } },
+  state: { status: 'ready' as const, link: { id: 'link-1' }, info: { workerType: 'w2' as 'w2' | '1099' } },
   reportError: vi.fn(),
 }));
 
@@ -46,5 +46,17 @@ describe('HelpTab', () => {
     expect(screen.getByText(/Add to Home Screen/)).toBeTruthy();
     expect(screen.getByText(/Android \(Chrome\):/)).toBeTruthy();
     expect(screen.getByText(/Install app/)).toBeTruthy();
+    expect(screen.getByText('Where is my W-2GU?')).toBeTruthy();
+  });
+
+  it('leaves the W-2GU question out for a 1099 contractor', () => {
+    stableSession.state.info.workerType = '1099';
+    try {
+      render(<HelpTab />);
+      expect(screen.queryByText('Where is my W-2GU?')).toBeNull();
+      expect(screen.getByText('Add this app to your Home Screen')).toBeTruthy();
+    } finally {
+      stableSession.state.info.workerType = 'w2';
+    }
   });
 });

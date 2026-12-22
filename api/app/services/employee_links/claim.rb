@@ -22,12 +22,12 @@ module EmployeeLinks
       new(...).call
     end
 
-    def initialize(user:, token:, code:, date_of_birth:, ssn_last4:, azp: nil, request: nil, terms_version: nil, session: nil,
+    def initialize(user:, token:, code:, date_of_birth:, ssn_last4:, ein: nil, azp: nil, request: nil, terms_version: nil, session: nil,
       clerk: ClerkInvitationService.new)
       @user = user
       # The verified Clerk token payload (Reactivate checks when it was issued).
       @session = session
-      @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4 }
+      @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4, ein: ein }
       @azp = azp
       @request = request
       @terms_version = terms_version
