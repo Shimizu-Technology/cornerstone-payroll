@@ -78,7 +78,10 @@ module Timekeeping
 
           reject_reason = if credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)
             "matches_worker_number"
-          elsif KioskPinLookup.taken?(pin, company_id: locked_company.id, except_credential: credential)
+          # A PIN another worker also knows (KioskLegacyPins.replacement_needed?)
+          # can't be chosen again: it counts as taken, like anyone else's.
+          elsif KioskPinLookup.taken?(pin, company_id: locked_company.id,
+              except_credential: (credential unless KioskLegacyPins.replacement_needed?(credential)))
             "duplicate"
           end
 

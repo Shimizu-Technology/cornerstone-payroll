@@ -174,16 +174,12 @@ RSpec.describe "Kiosk PIN length", type: :request do
       .merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
     path = "/api/v1/client/timekeeping_kiosks/settings"
 
-    other_status = update_settings(headers: headers, path: path, pairing_duration_days: 30).status
+    expect(update_settings(headers: headers, path: path, pairing_duration_days: 30)).to have_http_status(:ok)
     length = update_settings(headers: headers, path: path, pin_length: 4)
-    if other_status == 200
-      expect(length).to have_http_status(:forbidden)
-      expect(length.parsed_body.fetch("code")).to eq("pin_length_staff_only")
-      # Sending the current minimum with other changes is fine.
-      expect(update_settings(headers: headers, path: path, pin_length: 6, pairing_duration_days: 30)).to have_http_status(:ok)
-    else
-      expect(length.status).to eq(other_status)
-    end
+    expect(length).to have_http_status(:forbidden)
+    expect(length.parsed_body.fetch("code")).to eq("pin_length_staff_only")
+    # Sending the current minimum with other changes is fine.
+    expect(update_settings(headers: headers, path: path, pin_length: 6, pairing_duration_days: 30)).to have_http_status(:ok)
     expect(workspace_body.dig("settings", "pin_length")).to eq(6)
   end
 

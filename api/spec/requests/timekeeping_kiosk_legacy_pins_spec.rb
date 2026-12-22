@@ -526,6 +526,53 @@ RSpec.describe "Kiosk AIRE PIN carry-over", type: :request do
       expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([])
     end
 
+    it "changes nothing when that PIN is typed at a site where neither worker is assigned, or the Payroll worker can't sign in" do
+      expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
+      legacy_pin!(employee_b, "482691")
+      terminate!(employee_b)
+      other_site = TenantScope.with_company(company.id) do
+        Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Far Site", code: "FAR" }, authorize: auth)[:id]
+      end
+      far = pair_kiosk!("Far tablet", other_site)
+
+      expect(Timekeeping::KioskPinVerifier).not_to receive(:verify_pin)
+      expect(sign_in(far, "482691")).to have_http_status(:unauthorized)
+      expect(response.parsed_body).to eq("code" => "invalid_credentials", "error" => "Invalid worker code or PIN.")
+      expect(legacy_rows.map(&:employee_id)).to eq([ employee_b.id ])
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_retired")).to be_empty
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_conflict")).to be_empty
+      expect(TenantScope.with_company(company.id) do
+        PortalNotificationEvent.where(company_id: company.id, event_type: "timekeeping_kiosk_pin_conflict").count
+      end).to eq(0)
+      expect(legacy_summary.fetch("replace_pin_employee_ids")).to eq([])
+
+      # A Payroll worker who can't sign in gets the ordinary miss too, flagged or not.
+      device = pair_kiosk!("Front")
+      terminate!(employee_a)
+      travel 6.seconds
+      expect(sign_in(device, "482691")).to have_http_status(:unauthorized)
+      expect(audit_rows("timekeeping_kiosk#legacy_pin_conflict")).to be_empty
+      expect(legacy_rows.map(&:employee_id)).to eq([ employee_b.id ])
+    end
+
+    it "keeps a waiting AIRE worker out of Give PINs in worker number + PIN too, so their row survives" do
+      legacy_pin!(employee_b, "482691")
+      put "/api/v1/admin/timekeeping_kiosks/settings", params: { identification_mode: "worker_code_and_pin" }.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("pins").map { |slip| slip["employee_id"].to_i }).not_to include(employee_b.id)
+      expect(legacy_rows.map(&:employee_id)).to eq([ employee_b.id ])
+      expect(credential_for(employee_b)).to be_nil
+
+      # And while the key is unset: the row is inert, but kept for when it is set.
+      ENV.delete(Timekeeping::KioskLegacyPins::ENV_NAME)
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(legacy_rows.map(&:employee_id)).to eq([ employee_b.id ])
+    end
+
     it "refuses the Payroll PIN when the AIRE worker's credential is disabled, since they still know it" do
       expect(assign_custom_pin(employee_a, "482691")).to have_http_status(:ok)
       pending_credential!(employee_b, status: "disabled")

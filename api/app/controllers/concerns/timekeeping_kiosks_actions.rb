@@ -23,7 +23,8 @@ module TimekeepingKiosksActions
     before_action :require_module_enabled!,
       only: %i[create renew change_site configure_worker_credential update_settings assign_worker_pin check_worker_pin
                assign_all_worker_pins]
-    before_action :limit_typed_pins!, only: %i[check_worker_pin assign_worker_pin assign_all_worker_pins]
+    before_action :limit_typed_pins!,
+      only: %i[check_worker_pin assign_worker_pin assign_all_worker_pins configure_worker_credential]
     before_action :require_switch_history!,
       only: %i[index revoke disable_worker_credential unlock unlock_all lock_all unlock_worker_credential unsaved_actions
                handle_unsaved_action]
@@ -152,9 +153,10 @@ module TimekeepingKiosksActions
       confirm: input["confirm"],
       authorize: write_authorizer
     )
-    # Each repaired credential is a generated PIN, the same draw as giving
-    # one worker a PIN, so it counts against that budget too.
-    typed_pin_limiter.count!("generate", result[:assigned_count] - result[:created_count]) unless input["rotate_valid"] == true
+    # Repairs were checked and spent before the run (limit_typed_pins!).
+    # Rotated PINs are draws too: counted after, as the rotate budget
+    # already limits the runs.
+    typed_pin_limiter.count!("generate", result[:assigned_count] - result[:created_count]) if input["rotate_valid"] == true
     render json: result
   end
 
@@ -241,9 +243,14 @@ module TimekeepingKiosksActions
     kind = typed_pin_kind
     return unless kind
 
-    # Authentication has already resolved the trusted user here, which
-    # Rack::Attack's middleware cannot key on.
-    render_typed_pin_refusal(typed_pin_limiter.spend!(kind))
+    requests = [ [ kind, 1 ] ]
+    # Each credential a Give PINs run repairs is a generated PIN, the same
+    # draw as giving one worker a PIN: checked against that budget before
+    # anything is drawn, so a clear-and-repair loop stops at it.
+    if kind == "bulk"
+      requests << [ "generate", service.bulk_pin_repair_count(company: current_company) ]
+    end
+    render_typed_pin_refusal(typed_pin_limiter.spend_all!(requests))
   end
 
   # check and a custom PIN answer whether a typed PIN is free; a generated
@@ -251,6 +258,9 @@ module TimekeepingKiosksActions
   # draws show which are. "Let them set it" returns no PIN.
   def typed_pin_kind
     return "typed" if action_name == "check_worker_pin"
+    # A manager's PIN in worker number + PIN leaves a credential with no
+    # PIN-only PIN, which Give PINs then repairs with a fresh draw.
+    return "generate" if action_name == "configure_worker_credential"
 
     if action_name == "assign_all_worker_pins"
       input = request.request_parameters

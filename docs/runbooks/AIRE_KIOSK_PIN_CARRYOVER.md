@@ -101,7 +101,7 @@ Site kiosks → Workers shows "AIRE PINs not yet moved: N", each waiting worker'
 
 Before this PR, Payroll and the tablet accepted only 6-digit PINs. A PIN of 4, 5, 7 or 8 digits (an AIRE PIN moved over, or any PIN set after the company minimum was lowered) stops working if the API or the tablet app is rolled back to that version.
 
-1. **Before reverting,** replace every PIN that isn't 6 digits. Set the company minimum to 6. Then use Site kiosks → Workers, "N workers should get a new PIN", and Give PINs with rotation. Check that the rotate count is 0 in every company.
+1. **Before reverting,** replace every PIN that isn't 6 digits. Set the company minimum to 6, then run Give PINs with rotation (Site kiosks → Workers, Give PINs, the option to replace valid PINs too, confirmed with `ROTATE <n>`) in every company. A rotate count of 0 alone doesn't prove it: a worker may have picked a 7- or 8-digit PIN. Rotation gives every worker a 6-digit PIN. It can run 2 times an hour and 3 times a day, so plan one run per company. Check with `SELECT company_id, count(*) FROM timekeeping_kiosk_worker_credentials WHERE status = 'active' AND pin_digits IS NOT NULL AND pin_digits <> 6 GROUP BY 1` (read only): it should return no rows.
 2. **Keep the AIRE table** (`timekeeping_kiosk_legacy_pins`) and `AIRE_LEGACY_PIN_LOOKUP_KEY` until every waiting AIRE PIN has moved or been expired. A rollback that drops the table loses the workers who haven't signed in yet. Revert the code only, never the migrations, until then.
 3. If the code is reverted anyway, workers with an unmoved AIRE PIN can't sign in until staff give them a PIN.
 

@@ -744,6 +744,46 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
         expect(response.parsed_body.fetch("error")).to eq("Too many new PINs this hour. Try again later, or use Give PINs.")
       end
 
+      it "refuses a Give PINs run whose repairs would pass the generated-PIN budget, before drawing any" do
+        stub_const("#{limiter}::GENERATE_NORMAL", { "user" => { "hour" => 1, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 } })
+        stub_const("#{limiter}::GENERATE_STRICT", limiter::GENERATE_NORMAL)
+        [ employee_a, employee_b ].each do |employee|
+          TenantScope.with_company(company.id) do
+            Timekeeping::Kiosk.new.assign_worker_pin!(company: company, employee_id: employee.id, authorize: auth, mode: "generate")
+            credential_for(employee).update_columns(pin_lookup_digest: nil, pin_lookup_key_version: nil, pin_digits: nil)
+          end
+        end
+        before = [ employee_a, employee_b ].map { |employee| credential_for(employee).pin_verifier }
+        expect(run_give_pins).to have_http_status(:too_many_requests)
+        expect(response.parsed_body.fetch("error")).to eq("Too many new PINs this hour. Try again later, or use Give PINs.")
+        expect([ employee_a, employee_b ].map { |employee| credential_for(employee).pin_verifier }).to eq(before)
+        expect(audit_rows(limiter::LIMITED_ACTION).map { |row| row.metadata.slice("kind", "endpoint") })
+          .to eq([ { "kind" => "generate", "endpoint" => "assign_all_worker_pins" } ])
+        expect(probe_alerts.map { |event| event.metadata["kind"] }).to eq([ "generate_hour" ])
+        # The run itself wasn't counted either.
+        stub_const("#{limiter}::GENERATE_NORMAL", { "user" => { "hour" => 1_000, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 } })
+        stub_const("#{limiter}::GENERATE_STRICT", limiter::GENERATE_NORMAL)
+        stub_const("#{limiter}::BULK_NORMAL", { "user" => { "hour" => 1, "day" => 1 }, "company" => { "hour" => 1, "day" => 1 } })
+        stub_const("#{limiter}::BULK_STRICT", limiter::BULK_NORMAL)
+        expect(run_give_pins).to have_http_status(:ok), response.body
+      end
+
+      it "keeps the strict budgets after a switch to worker number + PIN, and budgets a manager's PIN there" do
+        update_settings!(pin_length: 4)
+        update_settings!(identification_mode: "worker_code_and_pin")
+        expect(limiter.strict?(company)).to be(true)
+
+        stub_const("#{limiter}::GENERATE_STRICT", { "user" => { "hour" => 1, "day" => 1_000 }, "company" => { "hour" => 1_000, "day" => 1_000 } })
+        put "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential",
+          params: { worker_code: "1101", pin: "2468" }.to_json, headers: admin_headers
+        expect(response).to have_http_status(:ok), response.body
+        put "/api/v1/admin/timekeeping_kiosks/workers/#{employee_b.id}/credential",
+          params: { worker_code: "1102", pin: "3579" }.to_json, headers: admin_headers
+        expect(response).to have_http_status(:too_many_requests)
+        expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.where(employee_id: employee_b.id).exists? })
+          .to be(false)
+      end
+
       it "spends nothing, minute buckets included, on a request it refuses or can't count" do
         stub_const("#{limiter}::NORMAL", budgets(user: { "hour" => 1 }))
         expect(check_pin(employee_a, "582039")).to have_http_status(:ok)

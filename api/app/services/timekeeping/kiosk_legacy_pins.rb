@@ -61,7 +61,7 @@ module Timekeeping
     # hold a PIN-only seat or widen the keypad and lockout (KioskPinLength).
     # An unusable row stays stored until it expires or is expired; sign-in
     # deletes it if its PIN collides with a Payroll worker's.
-    def usable_scope(company_id, now: Time.current, env: ENV)
+    def usable_scope(company_id, now: Time.current, env: ENV, require_key: true)
       today = PayrollBusinessClock.date_for(now)
       eligible = Employee.where(company_id: company_id, status: "active")
         .where("employees.termination_date IS NULL OR employees.termination_date > ?", today)
@@ -69,7 +69,8 @@ module Timekeeping
       settled = TimekeepingKioskWorkerCredential.where(company_id: company_id)
         .merge(TimekeepingKioskWorkerCredential.disabled.or(TimekeepingKioskWorkerCredential.where.not(pin_lookup_digest: nil)))
         .select(:employee_id)
-      live_scope(company_id, now: now, env: env).where(employee_id: eligible).where.not(employee_id: settled)
+      rows = require_key ? live_scope(company_id, now: now, env: env) : TimekeepingKioskLegacyPin.where(company_id: company_id).unexpired(now)
+      rows.where(employee_id: eligible).where.not(employee_id: settled)
     end
 
     def live?(company_id, now: Time.current, env: ENV)
@@ -208,6 +209,12 @@ module Timekeeping
     # Workers who still hold a PIN-only seat for their AIRE PIN.
     def waiting_employee_ids(company_id, now: Time.current, env: ENV)
       usable_scope(company_id, now: now, env: env).pluck(:employee_id).to_set
+    end
+
+    # Workers Give PINs leaves alone so their AIRE row survives: those with a
+    # row they could use once the key is set, even while it isn't.
+    def held_employee_ids(company_id, now: Time.current)
+      usable_scope(company_id, now: now, require_key: false).pluck(:employee_id).to_set
     end
 
     # What the Site kiosks admin card shows. Counts only, never a digest.

@@ -744,6 +744,31 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       )
     end
 
+    it "won't let a worker whose PIN an AIRE worker also knows choose that same PIN again" do
+      TenantScope.with_company(company.id) do
+        credential_for(employee_a).update!(
+          pin_verifier: Timekeeping::KioskPinVerifier.hash_pin("582039"),
+          pin_lookup_digest: Timekeeping::KioskPinLookup.compute("582039", company_id: company.id),
+          pin_lookup_key_version: Timekeeping::KioskLookupKey::CURRENT_VERSION,
+          configured_at: 1.minute.ago
+        )
+        AuditLog.record!(user: admin, company_id: company.id, action: Timekeeping::KioskLegacyPins::CONFLICT_ACTION,
+          record_type: "TimekeepingKioskWorkerCredential", record_id: credential_for(employee_a).id, event_category: "security",
+          metadata: { credential_id: credential_for(employee_a).id, legacy_pin_id: 0 })
+      end
+      expect(Timekeeping::KioskLegacyPins.replacement_needed?(credential_for(employee_a))).to be(true)
+
+      change_pin(worker_a, link_a, "582039")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used. Pick a different one.")
+      expect(Timekeeping::KioskLegacyPins.replacement_needed?(credential_for(employee_a))).to be(true)
+
+      travel 1.second
+      change_pin(worker_a, link_a, "739184")
+      expect(response).to have_http_status(:ok), response.body
+      expect(Timekeeping::KioskLegacyPins.replacement_needed?(credential_for(employee_a))).to be(false)
+    end
+
     it "lets a worker choose a PIN of 6 to 8 digits or generate one in PIN-only mode, with neutral errors and a 5/day cap" do
       other_pin = TenantScope.with_company(company.id) do
         pin = Timekeeping::KioskPinLookup.generate!(company_id: company.id)

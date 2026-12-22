@@ -8,7 +8,9 @@ module Timekeeping
   # - typed: Site kiosks' check and custom PIN, PIN help's custom reset. Each
   #   answer says whether a typed PIN is free.
   # - generate: a generated PIN for one worker (Site kiosks' assign, PIN help's
-  #   reset), plus every credential Give PINs repairs. KioskPinLookup.generate!
+  #   reset), a manager's PIN in worker number + PIN (it leaves a credential
+  #   Give PINs then repairs), and every credential Give PINs repairs (checked
+  #   before the run draws) or rotates (counted after). KioskPinLookup.generate!
   #   never draws a PIN in use (waiting AIRE PINs included), so many draws show
   #   which PINs are never handed out: the ones in use.
   # - bulk and bulk_rotate: Give PINs runs, and Give PINs that also replaces
@@ -25,8 +27,8 @@ module Timekeeping
   # - typed, normal (PIN-only minimum 6 and every PIN 6 or more digits, or
   #   worker number + PIN): user 30 a minute, 200 an hour, 500 a day; company
   #   60, 400, 1,000.
-  # - typed, strict (KioskPinLength#strict: a PIN-only PIN can be under 6
-  #   digits): user 15, 100, 150; company 30, 120, 200. 4-digit PINs (10,000)
+  # - typed, strict (KioskPinLength#strict, in either mode: a PIN can be
+  #   under 6 digits, or an AIRE PIN is waiting): user 15, 100, 150; company 30, 120, 200. 4-digit PINs (10,000)
   #   take a user over two months to sweep.
   # - generate, normal: user 80 an hour, 200 a day; company 160, 400.
   # - generate, strict: user 40 an hour, 60 a day; company 60, 100. One
@@ -138,9 +140,10 @@ module Timekeeping
         end
       end
 
+      # Whatever the mode: switching to worker number + PIN must not loosen
+      # the budgets while short PINs or AIRE PINs are in play.
       def strict?(company)
-        settings = KioskSettings.for(company)
-        settings.pin_only? && KioskPinLength.state(company.id, minimum: settings.pin_length).strict
+        KioskPinLength.state(company.id, minimum: KioskSettings.for(company).pin_length).strict
       end
     end
 
@@ -167,26 +170,40 @@ module Timekeeping
 
     # Spends one request of this kind. Returns nil when allowed, a Refusal
     # when a budget is used up, or UNAVAILABLE when it can't be counted.
-    def spend!(kind = "typed")
+    def spend!(kind = "typed", amount: 1) = spend_all!([ [ kind, amount ] ])
+
+    # Spends several kinds at once (a Give PINs run, and the PINs it will
+    # draw for credentials that already exist): every bucket of every kind
+    # is read first, and nothing is counted unless all of them allow it.
+    def spend_all!(requests)
       return UNAVAILABLE unless shared_store?
 
-      budgets = limits(kind)
+      requests = requests.select { |_kind, amount| amount.positive? }
+      return nil if requests.empty?
+
       refusal = nil
       near_cap = []
-      counted = with_counter_lock(kind) do
-        estimates = estimates_for(kind, budgets)
-        budgets.each do |scope, windows|
-          windows.each do |window, limit|
-            next if refusal || estimates.fetch([ scope, window ]) + 1 <= limit
+      counted = with_counter_lock(requests.map(&:first)) do
+        plans = requests.map do |kind, amount|
+          budgets = limits(kind)
+          [ kind, amount, budgets, estimates_for(kind, budgets) ]
+        end
+        plans.each do |kind, amount, budgets, estimates|
+          budgets.each do |scope, windows|
+            windows.each do |window, limit|
+              next if refusal || estimates.fetch([ scope, window ]) + amount <= limit
 
-            refusal = Refusal.new(scope: scope, window: window, limit: limit, kind: kind)
+              refusal = Refusal.new(scope: scope, window: window, limit: limit, kind: kind)
+            end
           end
         end
         unless refusal
-          budgets.each { |scope, windows| windows.each_key { |window| add!(kind, scope, window, 1) } }
-          if kind == "typed" && strict?
-            near_cap = budgets.filter_map do |scope, windows|
-              scope if estimates.fetch([ scope, "day" ]) + 1 >= (windows.fetch("day") * NEAR_CAP_SHARE).ceil
+          plans.each do |kind, amount, budgets, estimates|
+            budgets.each { |scope, windows| windows.each_key { |window| add!(kind, scope, window, amount) } }
+            next unless kind == "typed" && strict?
+
+            near_cap += budgets.filter_map do |scope, windows|
+              scope if estimates.fetch([ scope, "day" ]) + amount >= (windows.fetch("day") * NEAR_CAP_SHARE).ceil
             end
           end
         end
@@ -209,7 +226,7 @@ module Timekeeping
       return true unless amount.positive?
       return false unless shared_store?
 
-      with_counter_lock(kind) do
+      with_counter_lock([ kind ]) do
         limits(kind).each do |scope, windows|
           windows.each_key { |window| add!(kind, scope, window, amount) if ROLLING.include?(window) }
         end
@@ -222,7 +239,7 @@ module Timekeeping
       return unless shared_store?
 
       estimates = nil
-      counted = with_counter_lock("in_use") do
+      counted = with_counter_lock([ "in_use" ]) do
         add!("in_use", "user", "hour", 1)
         add!("in_use", "user", "day", 1)
         estimates = estimates_for("in_use", { "user" => { "hour" => nil, "day" => nil } })
@@ -339,13 +356,15 @@ module Timekeeping
     # Solid Cache reads a count and writes it back under a row lock, but a new
     # window's count has no row yet, so requests at the same moment could all
     # read "none" (EmployeeLinks::PhoneSignInAttempts). Locks this user's and
-    # this company's counters for the kind, in a fixed order, around the
+    # this company's counters for the kinds, in a fixed order, around the
     # reads and the counts. Returns nil when a count can't be had.
-    def with_counter_lock(kind, &block)
+    def with_counter_lock(kinds, &block)
       return block.call unless @cache.is_a?(SolidCache::Store)
 
-      ids = [ "company:#{@company.id}", "user:#{@user.id}:company:#{@company.id}" ]
-        .map { |owner| Digest::SHA256.digest("kiosk_typed_pins:#{kind}:#{owner}").unpack1("q>") }
+      owners = [ "company:#{@company.id}", "user:#{@user.id}:company:#{@company.id}" ]
+      ids = kinds.uniq.product(owners)
+        .map { |kind, owner| Digest::SHA256.digest("kiosk_typed_pins:#{kind}:#{owner}").unpack1("q>") }
+        .uniq
         .sort
       SolidCache::Entry.with_connection do |connection|
         connection.transaction do
