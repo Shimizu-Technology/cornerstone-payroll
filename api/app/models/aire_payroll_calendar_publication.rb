@@ -124,6 +124,16 @@ class AirePayrollCalendarPublication < ApplicationRecord
     nil
   end
 
+  # Ends a reopen that must never be sent (again) for the given reason: no
+  # retry is scheduled, and it reads as failed, so the card shows it stopped
+  # instead of "waiting for delivery". AIRE's own refusal text is kept, since
+  # the card shows it (rejection_message).
+  def stop_redelivery!(reason)
+    attributes = { delivery_status: "failed", next_delivery_attempt_at: nil, delivery_enqueued_until: nil }
+    attributes[:last_error] = reason unless rejected?
+    update!(attributes)
+  end
+
   # A definitive AIRE refusal, as opposed to a lost response or an outage,
   # after which AIRE may still have applied the publication.
   def rejected?

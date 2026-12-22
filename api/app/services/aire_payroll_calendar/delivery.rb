@@ -4,9 +4,16 @@ module AirePayrollCalendar
   class Delivery
     RETRY_DELAYS = [ 1.minute, 5.minutes, 15.minutes, 30.minutes, 1.hour, 6.hours ].freeze
     # A reopen holds its pay period's row lock across the PUT (see
-    # with_send_locks), so a commit waits at most this long. A timeout is an
-    # unknown answer: the reopen stays pending and is retried.
-    REOPEN_SEND_TIMEOUT_SECONDS = 15
+    # with_send_locks): one deadline for connecting and the response together,
+    # so a commit waits at most this long. A timeout is an unknown answer: the
+    # reopen stays pending and is retried.
+    REOPEN_SEND_DEADLINE_SECONDS = 12
+    # Row locks for the pay period and source. NO KEY UPDATE still serializes
+    # with commit!, LockReopen, retry_delivery and other source writers (FOR
+    # UPDATE or NO KEY UPDATE), but lets the FOR KEY SHARE that a foreign key
+    # check takes through. A preview or late-hours run holds the source and
+    # inserts rows referencing the pay period, so FOR UPDATE here would deadlock.
+    ROW_LOCK = "FOR NO KEY UPDATE"
 
     def initialize(publication_id:, now: Time.current, client_factory: nil)
       @publication_id = publication_id
@@ -37,7 +44,7 @@ module AirePayrollCalendar
 
         send_options = { external_pay_period_id: period.external_pay_period_id, payload: publication.payload,
                          idempotency_key: publication.publication_id }
-        send_options[:total_response_timeout] = REOPEN_SEND_TIMEOUT_SECONDS if publication.reopen?
+        send_options[:deadline_seconds] = REOPEN_SEND_DEADLINE_SECONDS if publication.reopen?
         response = @client_factory.call(period.time_tracking_source).publish_payroll_calendar_period(**send_options)
         source_state = response.fetch("payroll_calendar_period")
         validate_response!(period, publication, source_state)
@@ -59,14 +66,14 @@ module AirePayrollCalendar
         # imports, late hours, corrections and LockReopen take, so none of them
         # can change what reopen_redelivery_blocked_reason reads before the
         # claim is saved.
-        PayPeriod.lock.find(calendar_period.pay_period_id)
-        TimeTrackingSource.lock.find(calendar_period.time_tracking_source_id)
+        PayPeriod.lock(ROW_LOCK).find(calendar_period.pay_period_id)
+        TimeTrackingSource.lock(ROW_LOCK).find(calendar_period.time_tracking_source_id)
         publication = AirePayrollCalendarPublication.lock.includes(
           aire_payroll_calendar_period: :time_tracking_source
         ).find(@publication_id)
         return { publication_id: publication.id, status: "delivered" } if publication.delivered?
         if (reason = publication.reopen_redelivery_blocked_reason)
-          publication.update!(next_delivery_attempt_at: nil, delivery_enqueued_until: nil, last_error: reason)
+          publication.stop_redelivery!(reason)
           return { publication_id: publication.id, status: "refused", error: reason }
         end
         if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(publication)
@@ -103,13 +110,13 @@ module AirePayrollCalendar
     # and the send: commit! takes the pay period lock but not the source lock,
     # so without it a commit could land between the re-check and the PUT. The
     # trade-off is a row lock held across an HTTP call, bounded by
-    # REOPEN_SEND_TIMEOUT_SECONDS, with no lock beyond these two.
+    # REOPEN_SEND_DEADLINE_SECONDS, with no lock beyond these two (ROW_LOCK).
     def with_send_locks(period, publication, &block)
-      return period.time_tracking_source.with_lock(&block) unless publication.reopen?
+      return period.time_tracking_source.with_lock(ROW_LOCK, &block) unless publication.reopen?
 
       PayPeriod.transaction do
-        PayPeriod.lock.find(period.pay_period_id)
-        period.time_tracking_source.with_lock(&block)
+        PayPeriod.lock(ROW_LOCK).find(period.pay_period_id)
+        period.time_tracking_source.with_lock(ROW_LOCK, &block)
       end
     end
 
@@ -122,7 +129,7 @@ module AirePayrollCalendar
       reason = publication.reopen_redelivery_blocked_reason
       return unless reason
 
-      publication.update!(next_delivery_attempt_at: nil, delivery_enqueued_until: nil, last_error: reason)
+      publication.stop_redelivery!(reason)
       { publication_id: publication.id, status: "blocked", error: reason }
     end
 

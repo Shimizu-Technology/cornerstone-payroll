@@ -41,7 +41,10 @@ module AirePayrollCalendar
 
     def call
       result = PayPeriod.transaction(requires_new: true) do
-        @pay_period.lock!
+        # NO KEY UPDATE, as Delivery and Publisher take them: a preview or
+        # late-hours run holding the source can still insert rows that
+        # reference this pay period, so the two can't deadlock.
+        @pay_period.lock!(Delivery::ROW_LOCK)
         replay = replay_result
         next replay if replay
 
@@ -50,7 +53,7 @@ module AirePayrollCalendar
         calendar_period = @pay_period.aire_payroll_calendar_period
         raise Error, "Publish this pay period to time tracking first" unless calendar_period
         source = calendar_period.time_tracking_source
-        source.lock!
+        source.lock!(Delivery::ROW_LOCK)
         calendar_period.publications.lock.load
 
         event = validate_state!(calendar_period, source)

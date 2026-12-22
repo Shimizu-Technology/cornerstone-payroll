@@ -532,8 +532,8 @@ RSpec.describe AirePayrollCalendar::LockReopen do
       result = delivery.call
       expect(result).to include(status: "blocked", error: /already committed/)
       publication.reload
-      expect(publication).to have_attributes(delivery_attempts: 1, next_delivery_attempt_at: nil, delivery_enqueued_until: nil,
-        last_error: /already committed/)
+      expect(publication).to have_attributes(delivery_status: "failed", delivery_attempts: 1, next_delivery_attempt_at: nil,
+        delivery_enqueued_until: nil, last_error: /already committed/)
       expect(publication).not_to be_delivered
       expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("blocked")
       expect(AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: old_batch_id)).to be(true)
@@ -562,6 +562,66 @@ RSpec.describe AirePayrollCalendar::LockReopen do
       state = AirePayrollCalendar::Presenter.call(pay_period.reload)
       expect(state).to include(can_retry: false)
       expect(state.fetch(:lock_reopen).fetch(:history).first).to include(state: "blocked")
+    end
+  end
+
+  describe "round 4: a stopped reopen reads as stopped, and keeps AIRE's refusal" do
+    def pay_late_hours_here!
+      adjustment = create(:pay_period, company: company, start_date: pay_period.start_date, end_date: pay_period.end_date,
+        pay_date: Date.new(2026, 10, 24), run_purpose: "adjustment")
+      TimeTrackingLateHoursRun.create!(company: company, time_tracking_source: source, origin_pay_period: pay_period,
+        adjustment_pay_period: adjustment, created_by: org_admin, command_id: SecureRandom.uuid, state: "pending",
+        request_payload: {}, rate_snapshot: [], selection_snapshot: [])
+    end
+
+    it "ends a reopen the claim finds blocked as failed, so the card stops saying it is waiting, with no retry" do
+      publication = reopen!.publication
+      # Mid-retry: still pending, one attempt sent, the next one due.
+      publication.update_columns(delivery_status: "pending", delivery_attempts: 1, next_delivery_attempt_at: Time.current)
+      pay_late_hours_here!
+
+      expect(TimeTracking::Client).not_to receive(:new)
+      result = AirePayrollCalendar::Delivery.new(publication_id: publication.id).call
+      expect(result).to include(status: "refused", error: /Late hours from this period/)
+      expect(publication.reload).to have_attributes(delivery_status: "failed", next_delivery_attempt_at: nil,
+        delivery_enqueued_until: nil, last_error: /Late hours from this period/)
+      state = AirePayrollCalendar::Presenter.call(pay_period.reload)
+      expect(state).to include(cutoff_state: "publication_failed", can_retry: false)
+      expect(state.fetch(:lock_reopen).fetch(:history).first).to include(state: "blocked")
+    end
+
+    it "keeps AIRE's refusal message when the claim stops a refused reopen" do
+      publication = reopen!.publication
+      reject_delivery!(publication, "Hours were already claimed", status: 409)
+      publication.update_columns(next_delivery_attempt_at: Time.current)
+
+      AirePayrollCalendar::Delivery.new(publication_id: publication.id).send(:claim!)
+      publication.reload
+      expect(publication.last_error).to eq("TimeTracking::Client::Error: Hours were already claimed")
+      expect(publication.rejection_message).to eq("Hours were already claimed")
+      history = AirePayrollCalendar::Presenter.call(pay_period.reload).fetch(:lock_reopen).fetch(:history)
+      expect(history.first).to include(state: "refused", refused_message: "Hours were already claimed")
+    end
+
+    it "keeps AIRE's refusal message when the final re-check before the send stops a refused reopen" do
+      publication = reopen!.publication
+      reject_delivery!(publication, "Hours were already claimed", status: 409)
+
+      result = AirePayrollCalendar::Delivery.new(publication_id: publication.id).send(:block_reopen!, publication.reload)
+      expect(result).to include(status: "blocked")
+      expect(publication.reload).to have_attributes(delivery_status: "failed", next_delivery_attempt_at: nil)
+      expect(publication.rejection_message).to eq("Hours were already claimed")
+    end
+
+    it "sends a reopen with one deadline for connecting and the response" do
+      publication = reopen!.publication
+      publication.update_columns(next_delivery_attempt_at: Time.current)
+      client = instance_double(TimeTracking::Client)
+      expect(client).to receive(:publish_payroll_calendar_period)
+        .with(hash_including(deadline_seconds: AirePayrollCalendar::Delivery::REOPEN_SEND_DEADLINE_SECONDS))
+        .and_raise(TimeTracking::Client::Error, "Net::ReadTimeout")
+      AirePayrollCalendar::Delivery.new(publication_id: publication.id, client_factory: ->(_source) { client }).call
+      expect(AirePayrollCalendar::Delivery::REOPEN_SEND_DEADLINE_SECONDS).to be_between(10, 15)
     end
   end
 end

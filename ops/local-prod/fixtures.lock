@@ -58,6 +58,7 @@ code - api/app/channels/application_cable/channel.rb
 code - api/app/channels/client_inbox_channel.rb
 code - api/app/models/aire_history_review.rb
 code - api/app/models/aire_payroll_acknowledgement.rb
+code - api/app/models/aire_payroll_calendar_period.rb
 code - api/app/models/aire_payroll_calendar_publication.rb
 code - api/app/models/aire_payroll_entry_acknowledgement.rb
 code - api/app/models/aire_payroll_event.rb

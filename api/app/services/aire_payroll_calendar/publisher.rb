@@ -57,10 +57,13 @@ module AirePayrollCalendar
         # A savepoint, so a unique-key race inside CutoffChange's transaction
         # rolls back only this attempt and the retry runs on a usable connection.
         PayPeriod.transaction(requires_new: true) do
-          @pay_period.lock!
+          # NO KEY UPDATE for both rows (see Delivery::ROW_LOCK): exclusive among
+          # writers, but a preview or late-hours run holding the source can still
+          # insert rows referencing this pay period, so the two can't deadlock.
+          @pay_period.lock!(Delivery::ROW_LOCK)
           # Retired history is reference evidence for a period, never its live run.
           raise Error, "Retired payroll history can't be published to time tracking. Publish the period's live pay run instead." if @pay_period.retired_history?
-          @source.lock!
+          @source.lock!(Delivery::ROW_LOCK)
           unless @integration_authorized || StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @pay_period.company)
             raise Error, "Client configuration access required"
           end

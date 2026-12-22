@@ -185,7 +185,8 @@ export function AirePayrollCalendarCard({ payPeriodId, calendar, payPeriodStatus
               {recordedWithoutSchedule ? 'Not used for this payroll' : calendar.publication?.delivery_status === 'delivered'
                 ? 'Schedule received'
                 : calendar.publication?.delivery_status === 'failed'
-                  ? 'Retry required'
+                  // A reopen that can never be sent again is failed with no retry offered.
+                  ? calendar.can_retry ? 'Retry required' : 'Stopped'
                   : calendar.publication ? 'Waiting for delivery' : 'Not sent'}
             </p>
             <p className="mt-2 text-xs text-neutral-500">{calendar.source_name}</p>

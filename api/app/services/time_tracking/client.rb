@@ -101,10 +101,10 @@ module TimeTracking
       request_json(payroll_batch_uri(batch_id), validate_source: true)
     end
 
-    # total_response_timeout: a caller holding row locks across the call (a
-    # lock reopen holds its pay period) passes a shorter one.
-    def publish_payroll_calendar_period(external_pay_period_id:, payload:, idempotency_key:,
-                                        total_response_timeout: TOTAL_RESPONSE_TIMEOUT_SECONDS)
+    # deadline_seconds: one budget for the whole call, connecting included,
+    # for a caller holding row locks across it (a lock reopen holds its pay
+    # period). Without it, the usual open and response timeouts apply.
+    def publish_payroll_calendar_period(external_pay_period_id:, payload:, idempotency_key:, deadline_seconds: nil)
       require_capability!(:payroll_calendar_v2)
       request_json(
         payroll_calendar_period_uri(external_pay_period_id),
@@ -112,7 +112,7 @@ module TimeTracking
         method: :put,
         body: payload,
         headers: { "Idempotency-Key" => idempotency_key },
-        total_response_timeout: total_response_timeout,
+        deadline_seconds: deadline_seconds,
         # Admins see why AIRE refused a calendar (a lock time that arrived too
         # late, say). Other failure bodies stay out of stored errors.
         surface_remote_error: ->(status) { AirePayrollCalendarPublication::REJECTED_RESPONSE_STATUSES.include?(status) }
@@ -619,7 +619,7 @@ module TimeTracking
 
     def request_json(uri, validate_source:, method: :get, body: nil, headers: {}, surface_remote_error: false,
                      historical_manual_issue: false, read_timeout: READ_TIMEOUT_SECONDS,
-                     total_response_timeout: TOTAL_RESPONSE_TIMEOUT_SECONDS)
+                     total_response_timeout: TOTAL_RESPONSE_TIMEOUT_SECONDS, deadline_seconds: nil)
       ConnectedPayrollMode.require_enabled!
       StagingOutboundPolicy.integration!(uri.to_s)
       request = case method
@@ -640,10 +640,12 @@ module TimeTracking
         request.body = JSON.generate(body)
       end
 
-      connection_deadline = @monotonic_clock.call + OPEN_TIMEOUT_SECONDS
+      started = @monotonic_clock.call
+      call_deadline = deadline_seconds && started + deadline_seconds
+      connection_deadline = [ started + OPEN_TIMEOUT_SECONDS, call_deadline ].compact.min
       pinned_ips = resolve_public_addresses(uri, connection_deadline)
       response, body = perform_request(uri, request, pinned_ips, connection_deadline,
-        read_timeout: read_timeout, total_response_timeout: total_response_timeout)
+        read_timeout: read_timeout, total_response_timeout: total_response_timeout, call_deadline: call_deadline)
 
       unless response.is_a?(Net::HTTPSuccess)
         surface = surface_remote_error.respond_to?(:call) ? surface_remote_error.call(response.code.to_i) : surface_remote_error
@@ -898,7 +900,7 @@ module TimeTracking
       end
     end
 
-    def perform_request(uri, request, pinned_ips, connection_deadline, read_timeout:, total_response_timeout:)
+    def perform_request(uri, request, pinned_ips, connection_deadline, read_timeout:, total_response_timeout:, call_deadline: nil)
       last_connection_error = nil
 
       pinned_ips.each do |pinned_ip|
@@ -914,7 +916,11 @@ module TimeTracking
         end
 
         begin
-          return read_response(http, request, total_response_timeout: total_response_timeout)
+          # What is left of the call's own deadline, when it has one.
+          response_timeout = call_deadline ? [ total_response_timeout, remaining_timeout(call_deadline) ].min : total_response_timeout
+          raise Net::ReadTimeout unless response_timeout.positive?
+
+          return read_response(http, request, total_response_timeout: response_timeout)
         ensure
           http.finish if http.started?
         end

@@ -54,7 +54,7 @@ module AirePayrollCalendar
 
     def call
       result = PayPeriod.transaction(requires_new: true) do
-        @pay_period.lock!
+        @pay_period.lock!(Delivery::ROW_LOCK) # see Delivery::ROW_LOCK
         replay = replay_result
         next replay if replay
 
@@ -65,7 +65,7 @@ module AirePayrollCalendar
         source = calendar_period.time_tracking_source
         raise Error.new("This request does not belong to this pay period's time tracking source", status: :forbidden) if @source && @source.id != source.id
 
-        source.lock!
+        source.lock!(Delivery::ROW_LOCK)
         contract = source.connector.calendar_contract(@pay_period)
         current = contract.payload
         applied = validate_state!(calendar_period, source, current)

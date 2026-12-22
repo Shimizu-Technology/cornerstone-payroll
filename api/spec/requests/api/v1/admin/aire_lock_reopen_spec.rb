@@ -56,6 +56,9 @@ RSpec.describe "AIRE lock reopen endpoints", type: :request do
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body.fetch("error")).to match(/refused this reopen/)
     expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!).with(publication.id)
+    # AIRE's own reason stays on the publication for the card and history.
+    expect(publication.reload.last_error).to eq("TimeTracking::Client::Error: Hours were already claimed")
+    expect(publication.rejection_message).to eq("Hours were already claimed")
   end
 
   it "refuses a retry once the old batch was added to a pay run" do
@@ -103,9 +106,28 @@ RSpec.describe "AIRE lock reopen endpoints", type: :request do
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body.fetch("error")).to match(/already committed/)
     # Not re-queued, and no scheduled retry is left to keep it reading as pending.
-    expect(publication.reload).to have_attributes(next_delivery_attempt_at: nil, delivery_enqueued_until: nil,
-      last_error: /already committed/)
+    expect(publication.reload).to have_attributes(delivery_status: "failed", next_delivery_attempt_at: nil,
+      delivery_enqueued_until: nil, last_error: /already committed/)
     expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("blocked")
+    expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!).with(publication.id)
+  end
+
+  it "answers 200 with the delivered state when an in-flight send delivered the reopen while the retry waited for its locks" do
+    post "#{base}/reopen_lock", params: reopen_params, as: :json
+    publication = calendar.reload.latest_publication
+    publication.update_columns(delivery_status: "failed", delivery_attempts: 1, last_error: "Net::ReadTimeout",
+      next_delivery_attempt_at: 6.hours.from_now)
+    # The send this request queued behind finishes and records the delivery.
+    allow_any_instance_of(AirePayrollCalendarPublication).to receive(:lock!).and_wrap_original do |original, *args|
+      AirePayrollCalendarPublication.where(id: original.receiver.id)
+        .update_all(delivery_status: "delivered", delivered_at: Time.current, next_delivery_attempt_at: nil, last_error: nil)
+      original.call(*args)
+    end
+
+    post "#{base}/retry_delivery", as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("aire_payroll_calendar")).to include("cutoff_delivery")
+    expect(publication.reload).to have_attributes(delivery_status: "delivered", next_delivery_attempt_at: nil)
     expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!).with(publication.id)
   end
 end

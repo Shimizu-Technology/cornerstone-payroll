@@ -47,25 +47,35 @@ module Api
           return render json: { aire_payroll_calendar: AirePayrollCalendar::Presenter.call(@pay_period) } if publication.delivered?
 
           blocked = nil
-          @pay_period.company.with_lock do
+          delivered = false
+          # NO KEY UPDATE (see AirePayrollCalendar::Delivery::ROW_LOCK): still
+          # exclusive among writers, but a preview or late-hours run holding the
+          # source can insert rows that reference these through.
+          @pay_period.company.with_lock(AirePayrollCalendar::Delivery::ROW_LOCK) do
             revalidate_current_company_write_access!(company: @pay_period.company, capability: :manage_client_configuration)
             # A fenced publication was stopped for good; re-queueing it must fail
             # fast with 409 instead of answering 200 for a delivery that never runs.
             Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: @pay_period)
             # Re-checked under the pay period and source locks that imports,
             # late hours and corrections take, so none can slip in before this.
-            @pay_period.lock!
-            publication.aire_payroll_calendar_period.time_tracking_source.lock!
+            @pay_period.lock!(AirePayrollCalendar::Delivery::ROW_LOCK)
+            publication.aire_payroll_calendar_period.time_tracking_source.lock!(AirePayrollCalendar::Delivery::ROW_LOCK)
             publication.lock!
+            # An in-flight send this waited behind may have delivered it.
+            if publication.delivered?
+              delivered = true
+              next
+            end
             blocked = publication.reopen_redelivery_blocked_reason
             if blocked
               # Never sent again: drop any scheduled retry so it ends blocked now.
-              publication.update!(next_delivery_attempt_at: nil, delivery_enqueued_until: nil, last_error: blocked)
+              publication.stop_redelivery!(blocked)
               next
             end
 
             publication.update!(next_delivery_attempt_at: Time.current, delivery_enqueued_until: nil)
           end
+          return render json: { aire_payroll_calendar: AirePayrollCalendar::Presenter.call(@pay_period.reload) } if delivered
           return render json: { error: blocked }, status: :conflict if blocked
           AirePayrollCalendarPublication.dispatch_one!(publication.id)
           render json: { aire_payroll_calendar: AirePayrollCalendar::Presenter.call(@pay_period.reload) }
