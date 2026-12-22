@@ -24,12 +24,19 @@ module TaxPortal
   #
   # A self invitation takes over the client's staged self link (an invited
   # link with no token, as the Phase 4 migration stages a legacy portal
-  # login) rather than adding a second one beside it.
+  # login) rather than adding a second one beside it. With replace:, a self
+  # invitation also takes over an earlier invitation in place, so a client
+  # never holds two live invitations: :expired replaces one that has
+  # expired, and :any (a bulk "resend") one still waiting too. Any other
+  # invited self link of the client is revoked as replaced. Each issued
+  # invitation stamps last_invited_at.
   class StaffPortalAccessService
     Refusal = Data.define(:status, :code, :error, :fields)
     Invitation = Data.define(:link, :raw_token)
 
     MAX_INVITE_DAYS = 30
+    REPLACE_MODES = [ nil, :expired, :any ].freeze
+    REPLACED_REASON = "Replaced by a new invitation"
     DOCUMENT_REQUIRED_BASES = %w[form_2848_poa form_8821 entity_officer].freeze
     BASIS_RELATIONSHIPS = {
       "joint_return_spouse" => %w[spouse],
@@ -51,8 +58,14 @@ module TaxPortal
     # An Invitation, or a Refusal naming the fields (never their values).
     # Holds the client FOR NO KEY UPDATE until the caller's transaction ends,
     # so concurrent invitations for one client never both pass the duplicate
-    # checks, and the client can't be archived meanwhile.
-    def invite(attributes)
+    # checks, and the client can't be archived meanwhile. A self invitation
+    # also holds the client's waiting self links FOR UPDATE before those
+    # checks, so a redemption or revoke of one (which lock the link) either
+    # commits first and is seen, or waits until this invitation commits.
+    def invite(attributes, replace: nil)
+      raise ArgumentError, "replace must be nil, :expired or :any" unless REPLACE_MODES.include?(replace)
+
+      @replace = replace
       @tax_client = TaxClient.for_organization(@organization).lock("FOR NO KEY UPDATE").find(@tax_client.id)
       return refuse(:unprocessable_content, "tax_client_archived", "An archived client can't be invited to the portal") if @tax_client.archived?
       return refuse(:unprocessable_content, "tax_client_internal", "The firm's internal client has no portal") if @tax_client.internal?
@@ -82,19 +95,22 @@ module TaxPortal
       basis_refusal, document, consent = relationship == "self" ? self_basis(basis, attributes) : non_self_basis(basis, relationship, attributes)
       return basis_refusal if basis_refusal
 
+      lock_invited_self_links! if relationship == "self"
       conflict = duplicate_refusal(relationship, email)
       return conflict if conflict
 
       raw_token, digest = TaxClientAccountLink.generate_invite_token
-      link = (staged_self_link if relationship == "self") ||
+      link = (reusable_self_link if relationship == "self") ||
         TaxClientAccountLink.new(organization: @organization, tax_client: @tax_client)
+      replaced = relationship == "self" && @replace ? replace_other_invitations!(link) : nil
+      return replaced if replaced.is_a?(Refusal)
       link.assign_attributes(
         relationship: relationship,
         authorization_basis: relationship == "self" ? "self" : basis, authority_document: document, tax_return_consent: consent,
         authorization_notes: notes.presence,
         notification_preference: attributes[:notification_preference].presence || "email",
         status: "invited", invite_token_digest: digest, invite_expires_at: lifetime.from_now,
-        invited_by: @actor, invited_email: email
+        invited_by: @actor, invited_email: email, last_invited_at: Time.current
       )
       return refuse(:unprocessable_content, "portal_invite_invalid", "Validation failed", link.errors.attribute_names.map(&:to_s).uniq.sort) unless link.save
 
@@ -162,11 +178,41 @@ module TaxPortal
       [ nil, document, consent ]
     end
 
-    # The client's oldest self link staged without a token, if any.
-    def staged_self_link
-      TaxClientAccountLink.for_organization(@organization)
-        .where(tax_client_id: @tax_client.id, relationship: "self", status: "invited", invite_token_digest: nil, invite_expires_at: nil)
-        .order(:id).first
+    # The client's oldest self link staged without a token, or with replace:,
+    # the oldest invited self link that may be replaced; nil if none.
+    # Locked (lock_invited_self_links! already holds it), and still invited.
+    def reusable_self_link
+      link = TaxClientAccountLink.uncached { replaceable_self_links.order(:id).lock("FOR UPDATE").first }
+      link if link&.invited?
+    end
+
+    # FOR UPDATE, in id order, on the client's waiting self links. Rows a
+    # concurrent redemption or revoke changed are re-read once it commits.
+    def lock_invited_self_links!
+      TaxClientAccountLink.uncached { invited_self_links.order(:id).lock("FOR UPDATE").load }
+    end
+
+    def invited_self_links
+      TaxClientAccountLink.for_organization(@organization).invited.where(tax_client_id: @tax_client.id, relationship: "self")
+    end
+
+    def replaceable_self_links
+      staged = invited_self_links.where(invite_token_digest: nil, invite_expires_at: nil)
+      case @replace
+      when :any then invited_self_links
+      when :expired then staged.or(invited_self_links.where(TaxClientAccountLink.arel_table[:invite_expires_at].lteq(Time.current)))
+      else staged
+      end
+    end
+
+    # Revokes the client's other replaceable invited self links, so only the
+    # one being issued stays live. A Refusal if one can't be revoked.
+    def replace_other_invitations!(keep)
+      others = TaxClientAccountLink.uncached { replaceable_self_links.where.not(id: keep.id).lock("FOR UPDATE").to_a }
+      others.each { |other| other.revoke!(actor: @actor, reason: REPLACED_REASON) }
+      nil
+    rescue ActiveRecord::RecordInvalid
+      refuse(:unprocessable_content, "portal_invite_invalid", "An earlier invitation couldn't be replaced")
     end
 
     def duplicate_refusal(relationship, email)
@@ -175,10 +221,20 @@ module TaxPortal
         return refuse(:conflict, "portal_self_link_exists", "This client already has an active self link; revoke it first")
       end
 
-      pending = links.invited.where(invited_email: email).where(TaxClientAccountLink.arel_table[:invite_expires_at].gt(Time.current))
-      return unless TaxClientAccountLink.uncached { pending.exists? }
+      unexpired = links.invited.where(TaxClientAccountLink.arel_table[:invite_expires_at].gt(Time.current))
+      # A resend (replace: :any) replaces the client's own waiting taxpayer
+      # invitation in place; nothing else replaces a waiting one.
+      resend = relationship == "self" && @replace == :any
+      pending = unexpired.where(invited_email: email)
+      pending = pending.where.not(relationship: "self") if resend
+      if TaxClientAccountLink.uncached { pending.exists? }
+        return refuse(:conflict, "portal_invite_pending", "An unexpired invitation to this email is pending; revoke it first")
+      end
 
-      refuse(:conflict, "portal_invite_pending", "An unexpired invitation to this email is pending; revoke it first")
+      # One live taxpayer invitation per client, whatever address it went to.
+      return unless relationship == "self" && !resend && TaxClientAccountLink.uncached { unexpired.where(relationship: "self").exists? }
+
+      refuse(:conflict, "portal_self_invite_pending", "This client's taxpayer invitation to another address is still waiting; revoke it first")
     end
 
     def invite_lifetime(value)

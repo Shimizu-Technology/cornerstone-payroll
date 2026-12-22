@@ -11,8 +11,10 @@ import type { StaffPortalLink, TaxPortalEmailHold } from '@/services/tax-portal-
 const mocks = vi.hoisted(() => ({
   access: { list: vi.fn(), invite: vi.fn(), revoke: vi.fn() },
   practice: { listClientReturns: vi.fn(), listDocuments: vi.fn(), listConsents: vi.fn() },
+  invites: { show: vi.fn() },
 }));
 vi.mock('@/services/tax-portal-access', () => ({ taxPortalAccessApi: mocks.access }));
+vi.mock('@/services/tax-portal-invites', () => ({ portalInvitesApi: mocks.invites }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.practice }));
 
 import { ApiError } from '@/services/api';
@@ -155,6 +157,28 @@ describe('Staff Portal Access', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
     const ready = await screen.findByRole('dialog', { name: 'Invitation ready' });
     expect(within(ready).getByText(/so the portal didn’t email this invitation/)).toBeTruthy();
+  });
+
+  it('emails a new invitation in the background and says once it went out', async () => {
+    mocks.access.invite.mockResolvedValue({
+      link: link({ id: 26, status: 'invited', accepted_at: null, user_id: null }),
+      invite_token: 'e'.repeat(64),
+      invite_url: `https://sample-firm.portal.portal-base.example.test/invite#token=${'e'.repeat(64)}`,
+      email_hold: RELEASED,
+      email: { status: 'queued', batch_id: 44 },
+    });
+    mocks.invites.show.mockResolvedValue({
+      batch: { id: 44, kind: 'single', state: 'finished', total: 1, done: 1, sent: 1, skipped: 0, failed: 0 }, results: [], meta: { page: 1, per_page: 100, total: 1 },
+    });
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: 'Invite someone' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Their email'), 'sample.taxpayer@example.test');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
+    const ready = await screen.findByRole('dialog', { name: 'Invitation ready' });
+    expect(await within(ready).findByText(/The portal emailed this invitation/)).toBeTruthy();
+    expect(mocks.invites.show).toHaveBeenCalledWith(44, {}, expect.any(AbortSignal));
+    expect(within(ready).getByRole('button', { name: /Copy link/ })).toBeTruthy();
   });
 
   it('shows no hold notice once the firm is released', async () => {

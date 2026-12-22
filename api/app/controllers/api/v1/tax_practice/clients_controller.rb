@@ -30,18 +30,27 @@ module Api
           unless ARCHIVE_FILTERS.include?(archived) && (client_type.nil? || TaxClient::CLIENT_TYPES.include?(client_type))
             return render json: { error: "Unknown archived or client_type filter" }, status: :unprocessable_content
           end
+          # Portal status filter (portal invites at scale): its own param.
+          portal_status = params[:portal_status].presence
+          unless portal_status.nil? || ::TaxPortal::ClientPortalStatus.valid?(portal_status)
+            return render json: { error: "Unknown portal_status filter" }, status: :unprocessable_content
+          end
 
           scope = TaxClient.for_organization(tax_organization).search(params[:q])
           scope = scope.active if archived == "active"
           scope = scope.archived if archived == "archived"
           scope = scope.where(client_type: client_type) if client_type
+          scope = ::TaxPortal::ClientPortalStatus.filter(scope, portal_status)
           total = scope.count
           clients = scope.ordered.offset((page - 1) * per_page).limit(per_page).to_a
+          portal = ::TaxPortal::ClientPortalStatus.for_clients(tax_organization, clients.map(&:id))
           # The search text may hold a name, so only whether one was sent is logged.
           tax_audit("read", metadata: { result_count: clients.size, total: total, archived: archived,
-            client_type: client_type, searched: params[:q].present? })
+            client_type: client_type, searched: params[:q].present?, **{ portal_status: portal_status }.compact })
           latest = latest_returns_for(clients)
-          render json: { clients: clients.map { |client| TaxClientPayload.summary(client).merge(latest_return: latest[client.id]) },
+          render json: { clients: clients.map { |client|
+                           TaxClientPayload.summary(client).merge(latest_return: latest[client.id], portal: portal[client.id])
+                         },
             meta: { page: page, per_page: per_page, total: total } }
         end
 

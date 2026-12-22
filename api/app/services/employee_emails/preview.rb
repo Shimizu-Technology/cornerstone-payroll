@@ -22,6 +22,11 @@ module EmployeeEmails
       }
     end
 
+    def tax_firm
+      TaxPortal::InviteEmail::Firm.new(name: "Harbor Finch Tax Services", email: "help@harborfinch.example.test",
+        phone: "(671) 555-0142")
+    end
+
     def messages
       expires_at = Time.zone.parse("2026-12-10 09:00") || Time.current
       token_url = "https://harborfinch.example.test/activate#token=PREVIEW-not-a-real-token-0123456789abcdefghij"
@@ -40,7 +45,11 @@ module EmployeeEmails
         "consent_withdrawn_w2gu" => DeliveryConsents::WithdrawalConfirmation.message(brands[:badge], kind: "w2gu",
           withdrawn_at: expires_at, app_url: "https://harborfinch.example.test"),
         "consent_withdrawn_pay_statements" => DeliveryConsents::WithdrawalConfirmation.message(brands[:logo],
-          kind: "pay_statements", withdrawn_at: expires_at, app_url: nil)
+          kind: "pay_statements", withdrawn_at: expires_at, app_url: nil),
+        "tax_portal_invite_new" => TaxPortal::InviteEmail.message(firm: tax_firm,
+          url: "https://harbor-tax.portal.example.test/invite#token=PREVIEW", expires_at: expires_at, template: "new"),
+        "tax_portal_invite_carried_over" => TaxPortal::InviteEmail.message(firm: tax_firm,
+          url: "https://harbor-tax.portal.example.test/invite#token=PREVIEW", expires_at: expires_at, template: "carried_over")
       }
     end
 

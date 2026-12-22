@@ -1,4 +1,5 @@
 import api from '@/services/api';
+import type { TaxClientPortalSummary, TaxPortalStatus } from '@/services/tax-portal-invites';
 
 // Tax Practice staff APIs (/api/v1/tax_practice). Every request is checked on
 // the server for an active Tax staff grant, a verified second factor and the
@@ -44,6 +45,8 @@ export interface TaxClientSummary {
   updated_at: string;
   /** The client's newest return (list only), worked out on the server. */
   latest_return?: TaxClientLatestReturn | null;
+  /** Portal status (portal invites at scale); absent on older responses. */
+  portal?: TaxClientPortalSummary | null;
 }
 
 export interface TaxClientLatestReturn {
@@ -626,11 +629,11 @@ export const taxPracticeApi = {
     (await api.get<{ staff_members: TaxStaffMember[] }>(`${base}/staff_members`, undefined, { signal })).staff_members,
 
   listClients: async (
-    params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number },
+    params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number; portal_status?: TaxPortalStatus },
     signal?: AbortSignal,
   ): Promise<Paged<TaxClientSummary>> => {
     const response = await api.get<{ clients: TaxClientSummary[]; meta: { page: number; per_page: number; total: number } }>(
-      `${base}/clients`, { q: params.q || undefined, client_type: params.client_type, archived: params.archived, page: params.page, per_page: params.per_page },
+      `${base}/clients`, { q: params.q || undefined, client_type: params.client_type, archived: params.archived, page: params.page, per_page: params.per_page, portal_status: params.portal_status },
       { signal });
     return { items: response.clients, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total };
   },
