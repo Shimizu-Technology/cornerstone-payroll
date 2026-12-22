@@ -60,6 +60,7 @@ require_relative "../db/migrate/support/timekeeping_handoff_rehearsal_guards"
 require_relative "../db/migrate/support/external_workforce_evidence_hold_guards"
 require_relative "../db/migrate/support/employee_tin_match_result_guards"
 require_relative "../db/migrate/support/check_non_clearing_proof_guards"
+require_relative "../db/migrate/support/employee_document_tax_form_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -104,7 +105,8 @@ module DatabaseIntegrity
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
-    LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES
+    LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES,
+    EmployeeDocumentTaxFormGuards::FUNCTION_NAME => EmployeeDocumentTaxFormGuards::FUNCTION_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -239,7 +241,8 @@ module DatabaseIntegrity
       TimekeepingHandoffRehearsalGuards.schema_sql +
       ExternalWorkforceEvidenceHoldGuards.schema_sql +
       CheckNonClearingProofGuards.schema_sql +
-      EmployeeTinMatchResultGuards.schema_sql
+      EmployeeTinMatchResultGuards.schema_sql +
+      EmployeeDocumentTaxFormGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)
