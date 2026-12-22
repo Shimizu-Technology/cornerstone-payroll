@@ -235,6 +235,24 @@ RSpec.describe AirePayrollCalendar::LockReopen do
         .to include(state: "pending")
     end
 
+    it "refuses a late send of the old batch that lands after the reopen was recorded, changing nothing" do
+      reopen! # pending: AIRE may be committing it while its old send is still in flight
+      events_before = AirePayrollEvent.count
+      state_before = AirePayrollCalendar::Presenter.call(pay_period.reload).except(:lock_reopen, :cutoff_control)
+
+      # The in-flight send is the same finalized event Payroll already verified: answered from the stored row.
+      expect(deliver_event(@old_payload)).to eq(@old_event)
+      # Any other delivery for the replaced batch is refused.
+      expect { deliver_event(@old_payload.merge("event_id" => SecureRandom.uuid)) }
+        .to raise_error(AirePayrollEvents::Receiver::ConflictError, /replaced when its lock was reopened/)
+
+      expect(AirePayrollEvent.count).to eq(events_before)
+      expect(@old_event.reload.verification_status).to eq("verified")
+      expect(calendar.reload.latest_live_event).to be_nil
+      expect(AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: old_batch_id)).to be(true)
+      expect(AirePayrollCalendar::Presenter.call(pay_period.reload).except(:lock_reopen, :cutoff_control)).to eq(state_before)
+    end
+
     it "keeps retrying when AIRE answers busy (503), with the old batch still blocked" do
       publication = reopen!.publication
       busy = Object.new
