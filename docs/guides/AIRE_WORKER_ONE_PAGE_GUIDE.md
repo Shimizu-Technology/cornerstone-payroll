@@ -2,35 +2,40 @@
 
 **When it starts.** Your supervisor will tell you the exact date. The target is **Saturday, January 16, 2027** at 12:00 AM (Guam time). It may move to **Monday, February 1, 2027**. Until your supervisor says it has started, keep using the old clock.
 
-**One rule.** From the start date, clock in and out **only** on the new clock: the **phone app** or the **office tablet**. Never use the old clock again, and never clock in on both.
+**One rule.** From the start date, clock in and out **only** on the new clock. Never use the old clock again, and never clock in twice.
 
-**Mostly the same as before.** Same work categories (Admin Duties, Aircraft Maintenance, Flight Hours, Ground Instruction, Other, Solo), in the same A to Z order. Your supervisor still approves your time.
+**Tablet or phone: your choice.** You can clock in on the **office tablet** with your PIN. If you already sign in to the AIRE app or website, you can also use your phone. Use whichever you like.
+
+**Mostly the same as before.** Same work categories, in the same A to Z order. Your supervisor still approves your time.
 
 ## What's different
 
 | Before | Now |
 |---|---|
-| Your old kiosk PIN | A **6-digit PIN**. You'll get a slip from the office, or set your own 6 digits in the phone app if your supervisor offers that. A 4, 5, 7 or 8-digit PIN won't work |
-| Start break / End break | **Lunch**, then **Clock back in** (phone) or **Back to work** (tablet) |
-| Log time | **Log completed work** |
+| Start break / End break | **Lunch**, then **Back to work** (tablet) or **Clock back in** (phone) |
 | Tablet saves right away | The tablet **counts to 5**, then saves. **Undo** shows after |
+| Log time (phone) | **Log completed work** |
+
+**Your PIN.** We plan to keep your **same PIN**. If that changes, your supervisor will give you a new PIN on a slip before the start date.
 
 ## Office tablet
 
-1. Type your **6-digit PIN** and tap **Continue**. If the wrong name shows, tap **This isn't me**.
-2. **Clock in.** If you have one job, tap **Clock in**. If you have more than one, tap your job's tile; that clocks you in.
+1. Type your **PIN** and tap **Continue**. If the wrong name shows, tap **This isn't me**.
+2. **Clock in.** If you have one job, tap **Clock in**. If you have more than one, tap your job; that clocks you in.
 3. **The tablet counts to 5, then saves.** Tapped the wrong thing? Tap **Cancel**. You can walk away; it still saves. After it saves, **Undo** shows for about 10 seconds.
-4. **Lunch.** Tap **Lunch** when you stop to eat. When you're back, enter your PIN and tap **Back to work**. Leaving for the day from lunch? Tap **Go home**.
+4. **Lunch.** Tap **Lunch** when you stop to eat. When you're back, type your PIN and tap **Back to work**. Leaving for the day from lunch? Tap **Go home**.
 5. **Switch work.** Tap **Switch work**, tap the job, then **Switch**. You stay clocked in. You need at least one minute on the current job first.
-6. **Clock out.** Tap **Clock out**. Forgot to clock out earlier? Tap **I stopped earlier** and set the time you really stopped.
+6. **Clock out.** Tap **Clock out**. Forgot to clock out earlier? Tap **I stopped earlier** and set the time you really stopped. Your supervisor checks it.
 7. Tap **Done** or **Exit**. If you walk away, the tablet asks "Still here?" and then signs you out.
 
 The tablet also shows how many of your shifts are **waiting for approval**.
 
-## Phone app
+**Forgot to clock in, or worked during lunch?** Tell your supervisor. They can add the time or pay the lunch. On the tablet, after lunch, you can also tap **Worked during lunch? Tell your manager**.
+
+## Phone (only if you already sign in to the app or website)
 
 1. Open the app and tap **Clock**.
-2. **Clock in.** Your last job is already picked. Tap another to change it, then tap **Clock in**. If your company checks location, the app checks it once when you clock in, never after.
+2. **Clock in.** Your last job is already picked. Tap another to change it, then tap **Clock in**. The app checks your location once when you clock in, to confirm you're at work. It never tracks you after.
 3. **Lunch.** Tap **Lunch**. When you're back, tap **Clock back in**. Started lunch by mistake? Tap **Undo**.
 4. **Switch work.** You stay clocked in.
    - One other job: tap **Switch to** that job, then confirm.
@@ -43,22 +48,24 @@ The tablet also shows how many of your shifts are **waiting for approval**.
 
 **Can't clock in because of location?** Tap **Record the time I worked**, or use the office tablet.
 
-## CFIs: logging hours after a flight
-
-1. In the phone app, open **Clock**, then **Log completed work** (this used to be **Log time**).
-2. Enter the date, start and end time, your work category, any breaks, and a short note if you like (student, aircraft or lesson).
+**CFIs logging hours after a flight** (the same day or later):
+1. Open **Clock**, then **Log completed work** (this used to be **Log time**).
+2. Enter the date, start and end time, your work category, any lunch, and a short note if you like (student, aircraft or lesson).
 3. Tap **Send for approval**. It shows **Waiting for approval** until your supervisor approves it.
-4. Made a mistake before it's approved? Tap **Request change**, or **Withdraw** it and log it again.
+4. Made a mistake before it's approved? Tap **Request change**, or **Withdraw entry** and log it again.
+
+## Approval
+
+- A normal clock-in and clock-out on the tablet or phone is **approved automatically**.
+- **Overtime**, hours you **enter by hand**, and any **change you make** to your own hours wait for your supervisor.
 
 ## Lunch and pay
 
 - A lunch of **30 minutes or more** is unpaid when you're fully off duty. A shorter lunch is paid.
-- **Worked during lunch?** On the phone, tap **I worked during lunch** on that shift. On the tablet, tap **Worked during lunch? Tell your manager**. This tells your supervisor, who then marks that lunch paid. If it isn't fixed by payday, ask your supervisor.
+- **Worked during lunch?** Tell your supervisor, or tap **Worked during lunch? Tell your manager** on the tablet (phone: **I worked during lunch** on that shift). Your supervisor then marks that lunch paid. If it isn't fixed by payday, ask your supervisor.
 
 ## Problems
 
-- **Forgot your PIN, or locked out?** Ask your supervisor for a new PIN.
+- **Forgot your PIN, or locked out?** Ask your supervisor.
 - **Tablet says something didn't save?** Tell your supervisor right away. They can add the time.
-- **Forgot to clock in?** Use **Log completed work** on the phone, or ask your supervisor to record it.
-- **Overnight shift on the start date?** Clock out on the old clock at 11:59 PM, then clock in on the new one at 12:00 AM.
-- Never share your PIN or your sign-in code.
+- Never share your PIN.

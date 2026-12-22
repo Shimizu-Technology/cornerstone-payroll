@@ -6,29 +6,29 @@ Written Dec 22, 2026. Goal: when AIRE moves from its own time clock (the AIRE Se
 
 **Sources.** The AIRE Services app's code (`backend/app/services/time_clock_service.rb`, `aire_kiosk_service.rb`, `models/user.rb`, `models/setting.rb`, `models/settings_catalog.rb`, `db/seeds.rb`; `frontend/src/pages/aire/AireKiosk.tsx`, `components/time-tracking/ClockInOutCard.tsx`, `components/myhours/ShiftForm.tsx`, `components/approvals/*`), read at its `main` (`70748782`). Payroll at `origin/main` `60d84f68c`: `web/src/employee/clock.tsx`, `web/src/employee/kiosk/*`, `web/src/pages/TimekeepingTeam.tsx`, `web/src/pages/TimekeepingShiftReview.tsx`, and `api/app/services/timekeeping/*`. The W-G walkthrough findings of Dec 21.
 
-**Not checked.** No production database on either side. AIRE's live settings (location enforcement, radius, auto-approval, managers approving their own time) are known only as code defaults; section 5 asks AIRE to confirm them, and the read-only cutover check before Step 3 of the cutover runbook reads them.
+**Not checked.** No production database on either side. The product owner answered AIRE's questions on Dec 22 (section 5), so this doc uses those answers. The exact location pin, radius and longest auto-approved shift still come from a read-only production check before Step 3 of the cutover runbook; until then they show as placeholders.
 
-**Who's who.** 32 active workers in Payroll: 25 hourly, 6 hourly contractors and 1 salaried (from the Dec 17 confirmation pack). AIRE's review groups hold 29 of them: CFI 11, Maintenance 12, Administration 6; the other 3 have no group yet (section 5, question 12). Office and maintenance staff use one shared kiosk tablet with a PIN and usually pick one work category. CFIs use their phones and lately log their hours by hand after flying. Approvers by department: the **CFI approver** for CFIs, the **operations approver** for everyone else. AIRE's payroll admin sets up workers and categories.
+**Who's who.** 32 active workers in Payroll: 25 hourly, 6 hourly contractors and 1 salaried (from the Dec 17 confirmation pack). AIRE's review groups hold 29 of them: CFI 11, Maintenance 12, Administration 6; the other 3 have no group yet (section 5, question 12). **Phone or tablet is each worker's own choice, not their role or department.** Some workers sign in to the app or site and can also use the tablet. Others have no login and use only the tablet; these are often less tech-savvy, so the tablet path must be complete on its own. There is **one** shared tablet. CFIs log their hours by hand after flying, the same day or later. Approvers by department: the **CFI approver** for CFIs, the **operations approver** for everyone else. AIRE's payroll admin sets up workers and categories.
 
 ## 1. Summary
 
 | Area | Same? | Confusion risk | Fix | Payroll already has a matching setting? |
 |---|---|---|---|---|
-| PIN on the kiosk | Different: AIRE 4 to 8 digits, Payroll 6 | **High** | New 6-digit PIN slip for every kiosk worker, handed out the week before | No 4-digit PIN-only mode. Intentional (security floor) |
-| Carry over old PINs | Not possible safely | n/a | Don't import. See 2.1 | n/a |
+| PIN on the kiosk | Different: AIRE 4 to 8 digits, Payroll's PIN-only mode 6 | **High** | **Pending: AIRE wants old PINs carried over**, and a safe carry-over is being designed (2.1). Fallback: new 6-digit PIN slips, handed out in person the week before | No. A carry-over needs new code |
+| Carry over old PINs | Wanted by AIRE; being designed | n/a | Plan "your PIN stays the same (pending)"; slips if it can't ship. Constraints in 2.1 | n/a |
 | Category names | Same names | Low | Keep AIRE's names exactly | Yes (categories are per company) |
 | Category order | Same (A to Z) | Low | None | Both sort by name |
 | Kiosk: picking a job | One job: a single **Clock in** button. Two or more: job tiles, and tapping a tile clocks in | Low | Brief only | Yes (follows each worker's assigned categories) |
-| Breaks and lunch | Different: AIRE deducts every break; Payroll has Lunch and pays any lunch under 30 minutes | **Medium**, and a **compliance issue** in AIRE today | Lunch-only default; brief workers and supervisors that a short break is paid | Yes (break types per company; lunch-only is the default) |
-| Location check (phone) | Similar; Payroll's allowance for weak GPS is smaller | Medium | Set the site radius to AIRE's radius + 150 m | Yes (per site, 25 to 3,000 m; off / flag / require) |
-| Auto-approve ordinary shifts | Same idea, same exclusions | Low | Copy AIRE's live on/off and longest-shift hours | Yes (**Ordinary-shift auto-approval** in clock rules) |
+| Breaks and lunch | Different: AIRE deducts every break; Payroll has Lunch and pays any lunch under 30 minutes | **Medium**, and a **compliance issue** in AIRE today | **Lunch only** (AIRE doesn't track short breaks); brief workers and supervisors that a lunch under 30 minutes is paid | Yes (lunch-only is the default) |
+| Location check (phone) | On at AIRE today. Payroll's allowance for weak GPS is smaller | Medium | **require**, radius = AIRE's live radius + 150 m (placeholder until the read-only check) | Yes (per site, 25 to 3,000 m; off / flag / require) |
+| Auto-approve ordinary shifts | AIRE: tablet and app clock-ins approve themselves unless there's overtime | **Medium** | Turn it on; set hours alerts so only overtime trips them (2.7) | Yes (**Ordinary-shift auto-approval** in clock rules) |
 | Kiosk 5-second wait and Undo | New in Payroll | **Medium** | Brief workers: "wait for the count, or tap Save now" | Fixed behavior, no setting |
 | Kiosk clock-out confirm | AIRE asks "Clock out at 3:05 PM?"; Payroll counts down 5 seconds | Low | Brief only | n/a |
 | One minute before switching work | Same on both | Low | None | Same rule |
 | Switching work | Same idea: switch in place, stay clocked in. Payroll's phone confirms only when there's one other job | Low | Brief only | Yes |
 | CFI after-the-fact entry | Same idea: "Log time" becomes "Log completed work" | Medium | Wording in the guide; walk CFIs through once | Yes |
 | Supervisor approval, bulk approve | Close match; no "approve all for this person" button | Low | Search for the person, tick the header box, **Approve selected** | Yes |
-| Approving your own time | **Different**: AIRE lets managers approve their own time by default; Payroll never does | **High** for the two approvers | The two approvers approve each other's time | No, intentional |
+| Approving your own time | **Different**: AIRE lets managers approve their own time; Payroll doesn't, today | **High** for the two approvers | The two approvers approve each other's time. An optional self-approval setting is **planned** (being built); don't promise it | Not yet (planned) |
 | Worker sees "waiting for approval" | Now matches (fixed Dec 21, #1509) | Low | None | n/a |
 | Lunch / Short break names | Fixed for workers and Review shifts (#1509, #1510); Team page and record forms fixed in the wording PR | Low | See section 4 | n/a |
 | Kiosk timeouts | Payroll waits longer | Low | None | Fixed |
@@ -46,16 +46,23 @@ Written Dec 22, 2026. Goal: when AIRE moves from its own time clock (the AIRE Se
 
 **PIN length.** AIRE allows 4 to 8 digits, chosen by the worker or an admin, and checks they're unique. Payroll has two modes. PIN-only mode (the default for companies with up to 100 kiosk workers, so AIRE's) uses **exactly 6 digits**. The PIN can be generated by Payroll, typed in by staff or a supervisor as a custom PIN (refused if another worker already has it), or set by the worker in the phone app (`KioskPinHelp`: `generate`, `custom`, `worker_self_set`). Worker-number-plus-PIN mode allows chosen 4 to 8 digit PINs but adds a step: the worker types their worker number first. A 6-digit length is a deliberate security choice recorded in the cutover runbook.
 
-**Can existing AIRE PINs carry over? No, not safely.** How each side stores a PIN:
+**Can existing AIRE PINs carry over with what's stored today? Not directly.** How each side stores a PIN:
 
 - AIRE keeps a bcrypt digest (`has_secure_password :kiosk_pin`) plus a lookup hash, HMAC-SHA256 of the PIN keyed with AIRE's own `secret_key_base` (`User.kiosk_pin_lookup_hash_for`). The plain PIN is never stored.
 - Payroll keeps an scrypt verifier (`KioskPinVerifier.hash_pin`) plus a lookup digest, HMAC-SHA256 of `kiosk-pin:<company id>:<PIN>` keyed with Payroll's own credential (`KioskLookupKey`).
 
 To import, Payroll would need either the plain PINs (never stored, and they must not travel) or AIRE's `secret_key_base` (AIRE's master secret, which must never leave AIRE). Without one of those, Payroll can't find a worker by PIN in PIN-only mode. Also, some AIRE PINs are 4, 5, 7 or 8 digits, which PIN-only mode doesn't accept.
 
-The only safe import path, described here and not built: switch AIRE to worker-number-plus-PIN mode, teach `KioskPinVerifier` to accept a bcrypt digest as a legacy verifier, copy each worker's bcrypt digest across once, and rehash to scrypt on that worker's first successful sign-in. It works because the worker number, not the PIN, finds the person. It costs more than it saves: every kiosk worker learns a new worker-number step, which is a bigger change than learning a new PIN, it needs a one-time read of PIN digests from AIRE's production database, and it adds a second verifier format to security-sensitive code during the cutover freeze.
+**AIRE's decision (Dec 22): carry the old PINs over.** A safe carry-over is being designed separately; nothing here builds it. The plan for workers is **"your PIN stays the same (pending)"**, with new PIN slips as the fallback if the carry-over doesn't ship in time. Constraints for that design, from the code above:
 
-**Recommendation.** Stay in PIN-only mode. In the week before the switch, give each of the 18 office and maintenance workers a 6-digit PIN in person: a generated slip, or, for a worker who uses the phone app, let them set their own. A worker whose old AIRE PIN happens to be 6 digits may choose the same digits again; that is the worker's own choice and never an import. Tell everyone: "New clock, 6-digit PIN. A shorter or longer old PIN won't work." CFIs who use only their phones need no PIN.
+- Never move plain PINs or AIRE's `secret_key_base` between systems.
+- PIN-only mode requires exactly 6 digits; AIRE PINs can be 4 to 8, so a carry-over must handle other lengths (or keep those workers on slips).
+- Payroll's PIN-only lookup is keyed by Payroll's own credential over the plain PIN, so a lookup for an imported PIN can't be computed from AIRE's stored data alone.
+- Any legacy verifier format must be rehashed to scrypt on first use and must not change behavior for other companies.
+
+One path that meets these, as an input to that design: switch AIRE to worker-number-plus-PIN mode, teach `KioskPinVerifier` to accept a bcrypt digest as a legacy verifier, copy each worker's bcrypt digest across once, and rehash to scrypt on that worker's first successful sign-in. It works because the worker number, not the PIN, finds the person. It costs more than it saves: every kiosk worker learns a new worker-number step, which is a bigger change than learning a new PIN, it needs a one-time read of PIN digests from AIRE's production database, and it adds a second verifier format to security-sensitive code during the cutover freeze.
+
+**Fallback if the carry-over doesn't ship.** Stay in PIN-only mode and give each tablet user a 6-digit PIN in person the week before, as a generated slip. A worker with an app login may set their own instead; a tablet-only worker never needs one. A worker whose old PIN happens to be 6 digits may choose the same digits again; that is their own choice, not an import. CFIs and others who use only their phones need no PIN.
 
 ### 2.2 Clocking in
 
@@ -69,13 +76,13 @@ The only safe import path, described here and not built: switch AIRE to worker-n
 
 **Category names and order.** Use AIRE's six names exactly: Admin Duties, Aircraft Maintenance, Flight Hours, Ground Instruction, Other, Solo. Both apps sort a worker's categories A to Z by name (AIRE `available_categories_for` orders by name; Payroll `Assignments` sorts by lower-cased name), so the order matches as long as the names match. Each worker sees only the categories assigned to them on both sides. AIRE's `db/seeds.rb` still lists older demo names (Flight Instruction, Ground School, Office / Admin, Dispatch / Ops, Training); production uses the six names above, so seeds aren't a guide.
 
-**Kiosk jobs.** Most kiosk workers use one category. If a worker is assigned only that one, the kiosk shows a single **Clock in** button. A worker assigned two or more sees job tiles, and tapping a tile clocks them in (there's no separate Clock in button and no pre-picked job). Brief: "Tap Clock in, or tap your job." Assigning each kiosk worker only the categories they really use keeps it to one tap.
+**Kiosk jobs.** Tablet users usually pick one category. If a worker is assigned only that one, the kiosk shows a single **Clock in** button. A worker assigned two or more sees job tiles, and tapping a tile clocks them in (there's no separate Clock in button and no pre-picked job). Brief: "Tap Clock in, or tap your job." Assigning each kiosk worker only the categories they really use keeps it to one tap.
 
 **5-second wait (new).** Every kiosk tap in Payroll waits 5 seconds before saving, so a wrong tap can be cancelled. Walking away during the count still saves. AIRE has no countdown, but it does ask "Clock out at 3:05 PM?" before clocking out. Risk: workers think the tap didn't work and tap again, or walk off early. The second tap is safe (nothing is saved twice), and walking away saves. **Fix:** brief only: "After you tap, the screen counts to 5, then saves. Tap Cancel if you tapped the wrong thing. You can walk away; it still saves."
 
 **Undo (new).** After saving, the kiosk offers **Undo** for about 10 seconds (the server accepts it for 15). The phone offers Undo only for a break started by mistake or a very short lunch; every phone clock-out asks first ("Clock out now?"). **Fix:** brief only.
 
-**Location radius.** AIRE's code default is a 1,000 m radius around one pin, enforcement off by default, plus up to 250 m for the phone's reported accuracy. Payroll allows up to 100 m. To accept the same phones, set AIRE's Payroll site radius to **AIRE's live radius + 150 m** (1,150 m if AIRE uses the default). If AIRE has the check on, use **require**, with "location unavailable" set to **block**, which is what AIRE does today. Payroll's **Record the time I worked** gives a blocked worker a way to send their time for review. If AIRE has the check off, use **off**. Payroll has every setting needed (Time › Location rules).
+**Location radius.** AIRE has the check **on** today (Dec 22 answer). Its code default is a 1,000 m radius around one pin, plus up to 250 m for the phone's reported accuracy; Payroll allows up to 100 m. Set Payroll's site to **require**, with "location unavailable" set to **block**, which is what AIRE does, and radius = **AIRE's live radius + 150 m**. **Placeholder:** pin `[from read-only check]`, AIRE radius `[from read-only check]` m, so Payroll radius `[AIRE radius + 150]` m. Payroll's **Record the time I worked** gives a blocked worker a way to send their time for review. The tablet is never location-checked. Payroll has every setting needed (Time › Location rules).
 
 ### 2.3 While working: breaks and lunch
 
@@ -96,7 +103,7 @@ The only safe import path, described here and not built: switch AIRE to worker-n
 
 Sources: `docs/GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md`, items 11 and 13. **AIRE deducting every break, whatever its length, is an FLSA compliance issue for short breaks.** Payroll's rule (a lunch under 30 minutes stays paid; short breaks are always paid) is the compliant one. Converted AIRE history keeps AIRE's recorded deductions (`docs/EXTERNAL_WORKFORCE_CONVERSION.md`); flag past short deductions to Cornerstone's payroll lead as a separate question.
 
-Workers won't mind; supervisors may notice slightly higher hours. **Fix:** keep the lunch-only default (Payroll already has it). Brief workers: "Tap Lunch when you stop to eat. Tap Clock back in (phone) or Back to work (kiosk) when you're back." Brief supervisors on the 30-minute rule and on **Mark lunch paid (worked)**. If AIRE wants a paid short break button too, turn on Short break in break settings. Ask (section 5, question 3).
+Workers won't mind; supervisors may notice slightly higher hours. **Fix:** keep the lunch-only default (Payroll already has it). Brief workers: "Tap Lunch when you stop to eat. Tap Clock back in (phone) or Back to work (kiosk) when you're back." Brief supervisors on the 30-minute rule and on **Mark lunch paid (worked)**. AIRE tracks lunch only (section 5, question 3), so Short break and On-duty meal stay off.
 
 ### 2.4 Switching work
 
@@ -128,7 +135,7 @@ Workers won't mind; supervisors may notice slightly higher hours. **Fix:** keep 
 | Limits | Overlapping shifts refused | Up to 24 hours, can't end in the future, overlapping shifts refused |
 | Approval | The CFI approver | The CFI approver. Review shifts labels it **Worker entry**. Never auto-approved |
 
-**Risk: medium.** The steps match but the button names change. **Fix:** in the worker guide, map the old words to the new ones ("Log time" is now "Log completed work"). Walk the 11 CFIs through one entry at the first CFI meeting after the switch. Payroll has everything needed.
+**Risk: medium.** The steps match but the button names change. **Fix:** in the worker guide, map the old words to the new ones ("Log time" is now "Log completed work"). Walk the CFIs who use the app through one entry at the first CFI meeting after the switch. Payroll has everything needed.
 
 ### 2.7 Supervisor approval
 
@@ -142,13 +149,15 @@ Workers won't mind; supervisors may notice slightly higher hours. **Fix:** keep 
 
 **Bulk approve.** Payroll has no "approve all for this person" button. Filter Review shifts to the person (search by name), tick the header box, then **Approve selected**. **Risk: low.** Brief only.
 
-**Auto-approval of ordinary shifts.** Both apps have it, off by default, and both apply it only at the worker's own phone or kiosk clock-out, with nothing edited, no overtime or hours alert, under a longest-shift limit (AIRE default 12 hours, counted from first clock-in to last clock-out). Hand-entered or recovered time is never auto-approved on either side. One difference: AIRE skips scheduled shifts; Payroll checks them against attendance rules instead. Payroll's settings are under clock rules, section **Ordinary-shift auto-approval**: **Automatically approve ordinary shifts** and **Maximum shift length (hours)**. They need the company's clock-rules switch on. **Fix:** copy AIRE's live on/off and hours exactly (section 5, question 5). If AIRE has it on and Payroll doesn't, the approvers suddenly see every shift waiting, which is the most likely "why is my list so long" surprise.
+**Auto-approval (AIRE's rule, Dec 22):** tablet and app clock-ins are approved automatically unless there's overtime. Overtime and hand-entered hours need approval, and so does any edit a worker makes to their own hours. Payroll's auto-approval covers the same ground: it runs only at the worker's own phone or tablet clock-out, and never for hand-entered or recovered time, a corrected or edited shift, or overtime. Payroll's settings are under clock rules, section **Ordinary-shift auto-approval**: **Automatically approve ordinary shifts** and **Maximum shift length (hours)**. They need the company's clock-rules switch on.
+
+Two Payroll extras would hold more shifts than AIRE does: any **hours alert** that fires, and a **location-flagged** clock-in. **Fix:** turn auto-approval on; leave the **daily** hours alert blank and set the **weekly** alert to 40 hours, so only overtime trips it; with location on **require** (2.2), nothing gets flagged, because an outside clock-in is refused. Set **Maximum shift length** to AIRE's live value (placeholder `[from read-only check]`, AIRE's default is 12 hours). Otherwise approvers suddenly see ordinary shifts waiting, the most likely "why is my list so long" surprise. A worker's **Request change** or **I stopped earlier** always goes to the approver, matching AIRE.
 
 ### 2.8 Approving your own time
 
-AIRE: **Managers can approve their own time** is on by default. A manager's own clocked time still waits in the list, but they may approve it. Payroll: nobody reviews, corrects or undoes a decision on their own shift ("A worker cannot review or correct their own shift."). There's no setting; it's deliberate separation of duties.
+AIRE: managers may approve their own time. Payroll today: nobody reviews, corrects or undoes a decision on their own shift ("A worker cannot review or correct their own shift."). An **optional self-approval setting is planned** and being built; until it ships, don't tell the approvers they can approve their own time.
 
-The CFI approver is also a CFI and logs flight time. Under Payroll the operations approver approves it, and the CFI approver approves the operations approver's time if that person clocks time. **Risk: high for those two people**, because their own shift will show as blocked for them. **Fix:** brief both: "You can't approve your own time. Approve each other's." Decide who covers when one is away (section 5, question 7). The cutover runbook names only these two as reviewers.
+AIRE confirmed only the two approvers review time. The CFI approver is also a CFI and logs flight time. Until the planned setting ships, the operations approver approves it, and the CFI approver approves the operations approver's time if that person clocks time. **Risk: high for those two people**, because their own shift will show as blocked for them. **Fix:** brief both: "For now, you can't approve your own time. Approve each other's." Decide who covers when one is away (section 5, question 7).
 
 ### 2.9 What workers see after a shift
 
@@ -165,11 +174,11 @@ AIRE: after 30 seconds without a tap, a 10-second warning, then the name clears;
 
 ## 3. Changes to make before the switch (settings, no code)
 
-1. Kiosk: PIN-only mode, 6-digit PINs for the 18 kiosk workers (slips or self-set), handed out in person the week before. Assign each kiosk worker only the categories they use.
-2. Categories: AIRE's six names exactly, each worker assigned the same categories as in AIRE.
-3. Breaks: lunch only, no off-duty question (the default).
-4. Location: one site at AIRE's pin, radius = AIRE's live radius + 150 m; require/block if AIRE enforces today, off if not.
-5. Clock rules: auto-approve ordinary shifts and longest shift copied from AIRE's live values.
+1. Tablet: one paired tablet, PIN-only mode. PINs: carry-over **pending**; fallback 6-digit slips handed out in person the week before. Assign each tablet user only the categories they use.
+2. Categories: AIRE's six names exactly, each worker assigned the same categories as in AIRE. AIRE can edit them later (rename, add, archive) in Payroll.
+3. Breaks: lunch only (AIRE doesn't track short breaks), no off-duty question (the default).
+4. Location: on. One site at AIRE's pin, **require** with "unavailable" set to **block**, radius = AIRE's live radius + 150 m (placeholders until the read-only check).
+5. Clock rules: auto-approve ordinary shifts on; Maximum shift length from AIRE's live value; daily alert blank, weekly alert 40 hours.
 6. Review groups: CFI, Maintenance, Administration; the two approvers as client managers.
 7. Split workweek: either start date falls mid-week, so old-clock hours count toward the 40-hour overtime threshold for the new-clock days of that week (Sun Jan 10 – Sat Jan 16 for a Jan 16 start; Sun Jan 31 – Sat Feb 6 for a Feb 1 start). Confirm the old-clock hours are final before approving that payroll.
 
@@ -185,17 +194,18 @@ None of these needs a frozen file. Left as is: the payroll hours worksheet ("Pai
 
 ## 5. Questions only AIRE can answer
 
-For the operations approver and the CFI approver:
+Answered Dec 22 by the product owner unless marked open.
 
-1. Do any office or maintenance workers clock in on their phones instead of the tablet? Do any CFIs use the tablet?
-2. Is one tablet enough, or should we set up a second one as a backup?
-3. Do people take short paid breaks during the day, or only lunch? Should the clock have a "Short break" button too, or just Lunch?
-4. Is the location check on for phone clock-ins today? If yes, how far from the office can someone be (the radius)?
-5. Are ordinary shifts approved automatically today? If yes, what's the longest shift that gets approved on its own?
-6. Does anyone besides the two of you approve time today?
-7. You can't approve your own time in the new system, so you'll approve each other's. When one of you is away, who should approve the other's time?
-8. Do the CFIs log flights the same day, or in a batch later in the week? Does anyone log more than one day at a time?
-9. Is there any worker whose usual category isn't one of these six: Admin Duties, Aircraft Maintenance, Flight Hours, Ground Instruction, Other, Solo?
-10. What's the best time the week before the switch to hand out the new 6-digit PIN slips and show the CFIs the phone app?
-11. Does anyone work overnight across midnight, so their shift would run through the switch at midnight?
-12. Three of the 32 workers aren't in the CFI, Maintenance or Administration group. Which group should each one be in, or do they not clock time?
+1. ~~Phone or tablet by department?~~ **Answered:** each worker chooses; it doesn't depend on role. Some use the app or site and can also use the tablet; others have no login and use only the tablet.
+2. ~~One tablet or a backup?~~ **Answered:** one tablet.
+3. ~~Short breaks or only lunch?~~ **Answered:** lunch only; short breaks aren't tracked.
+4. ~~Location check on? Radius?~~ **Answered:** on. Exact pin and radius: **open**, from the read-only production check.
+5. ~~Auto-approval?~~ **Answered:** tablet and app clock-ins are auto-approved unless there's overtime; overtime, hand-entered hours and a worker's own edits need approval. Longest auto-approved shift: **open**, from the read-only check.
+6. ~~Anyone else approving?~~ **Answered:** only the two approvers.
+7. **Open:** when one approver is away, who approves the other's time? (Self-approval is planned as an optional setting, not available yet.)
+8. ~~When do CFIs log flights?~~ **Answered:** the same day or later.
+9. ~~Other categories?~~ **Answered:** the six, and AIRE can edit them.
+10. **Open:** best time the week before the switch to brief tablet users (and hand out PIN slips, if the carry-over doesn't ship) and show app users the phone clock.
+11. ~~Overnight shifts?~~ **Answered:** none at AIRE.
+12. **Open:** three of the 32 workers aren't in the CFI, Maintenance or Administration group. Which group should each one be in, or do they not clock time?
+13. ~~Carry over old PINs?~~ **Answered:** yes, wanted; a safe carry-over is being designed. Fallback: new 6-digit slips.
