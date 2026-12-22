@@ -17,7 +17,7 @@ export interface TaxClientPortalSummary {
 export type PortalInviteOutcome = 'sent' | 'skipped' | 'failed';
 
 export type PortalInviteReason =
-  | 'no_email' | 'has_access' | 'invite_pending' | 'archived' | 'internal' | 'not_found'
+  | 'no_email' | 'has_access' | 'invite_pending' | 'already_sent' | 'archived' | 'internal' | 'not_found'
   | 'invite_refused' | 'email_held' | 'email_skipped' | 'email_failed' | 'email_rate_limited' | 'stopped' | 'error'
   | 'link_changed';
 

@@ -23,6 +23,7 @@ export const PORTAL_INVITE_REASON_TEXT: Record<PortalInviteReason, string> = {
   no_email: 'No email on file',
   has_access: 'Already on the portal',
   invite_pending: 'Invite still waiting',
+  already_sent: 'Already invited since this started',
   archived: 'Archived client',
   internal: 'Your firm’s own client',
   not_found: 'Client not found',

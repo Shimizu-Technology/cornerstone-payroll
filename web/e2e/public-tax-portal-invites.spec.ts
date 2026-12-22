@@ -128,7 +128,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('checkbox', { name: 'Pick Aguon, Sample' }).filter({ visible: true }).check();
       await page.getByRole('checkbox', { name: 'Pick Cruz, Demo' }).filter({ visible: true }).check();
       await page.getByRole('checkbox', { name: 'Pick Duenas, Test' }).filter({ visible: true }).check();
-      await expect(page.getByText('3 clients picked')).toBeVisible();
+      await expect(page.locator('p:not(.sr-only)', { hasText: '3 clients picked' })).toBeVisible();
       await snap(page, '2-clients-picked', viewport.width);
 
       await page.getByRole('button', { name: 'Invite to portal' }).last().click();

@@ -47,6 +47,7 @@ function inviteProblem(error: unknown): string {
     case 'tax_portal_disabled': return 'The tax portal is off for your firm, so no invitation was sent. An organization admin can turn it on in Tax Practice setup.';
     case 'portal_self_link_exists': return 'This client already has an active taxpayer link. End it first to invite someone else as the taxpayer.';
     case 'portal_invite_pending': return 'An invitation to this email is still waiting. End it first to send a new one.';
+    case 'portal_self_invite_pending': return 'This client’s invitation to another email is still waiting. End it first to send a new one.';
     case 'authority_document_required': return 'Choose the signed authority document from this client’s documents.';
     case 'authority_document_invalid': return 'That document can’t be used. Choose a clean file from this client’s documents.';
     case 'authorization_consent_required': return 'Choose the client’s active signed consent to share access.';

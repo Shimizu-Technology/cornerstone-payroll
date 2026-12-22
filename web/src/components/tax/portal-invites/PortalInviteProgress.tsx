@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { FilterChip } from '../FilterChipRow';
 import { taxClientPath } from '@/lib/tax-practice';
 import { PORTAL_INVITE_REASON_TEXT, PORTAL_INVITE_STOP_TEXT } from '@/lib/tax-portal-invites';
 import { formatGuamDateTime } from '@/lib/utils';
@@ -14,7 +15,7 @@ import { TaxDialog } from '../TaxFormParts';
 const POLL_MS = 3000;
 const DISMISSED_KEY = 'tax-portal-invites:dismissed';
 
-const OUTCOME_TABS: { value: PortalInviteOutcome | 'all'; label: string }[] = [
+const OUTCOME_FILTERS: { value: PortalInviteOutcome | 'all'; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'failed', label: 'Couldn’t send' },
   { value: 'skipped', label: 'Skipped' },
@@ -67,12 +68,9 @@ function ResultsDialog({ batch, open, onClose }: { batch: PortalInviteBatch; ope
       description={`Started ${formatGuamDateTime(batch.started_at)} by ${batch.started_by}. Problems are listed first.`}
       footer={<Button type="button" onClick={onClose}>Done</Button>}>
       <div className="space-y-3">
-        <div role="tablist" aria-label="Show results" className="flex gap-2 overflow-x-auto pb-1">
-          {OUTCOME_TABS.map((option) => (
-            <button key={option.value} type="button" role="tab" aria-selected={tab === option.value} onClick={() => setTab(option.value)}
-              className="min-h-11 shrink-0 whitespace-nowrap rounded-full border border-neutral-300 px-3 text-sm font-semibold text-neutral-700 aria-selected:border-primary-500 aria-selected:bg-primary-50 aria-selected:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10">
-              {option.label}
-            </button>
+        <div role="group" aria-label="Show results" className="flex gap-2 overflow-x-auto pb-1">
+          {OUTCOME_FILTERS.map((option) => (
+            <FilterChip key={option.value} label={option.label} active={tab === option.value} onClick={() => setTab(option.value)} />
           ))}
         </div>
         {failed ? <Alert tone="error">Results couldn’t be loaded. Try again in a moment.</Alert>
@@ -117,7 +115,10 @@ export function PortalInviteProgress({ started, onChanged }: {
   const [batch, setBatch] = useState<PortalInviteBatch | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(readDismissed);
   const [showResults, setShowResults] = useState(false);
-  const lastDone = useRef<number | null>(null);
+  // The batch and progress the list last refreshed for. Seeded from a batch
+  // this page just started, so one that finishes before the first poll
+  // still refreshes the list.
+  const seen = useRef<{ id: number; done: number } | null>(null);
   const onChangedRef = useRef(onChanged);
   useEffect(() => { onChangedRef.current = onChanged; });
 
@@ -126,19 +127,24 @@ export function PortalInviteProgress({ started, onChanged }: {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
+    if (started) seen.current = { id: started.id, done: started.done };
     const load = () => {
       portalInvitesApi.latest(controller.signal)
         .then((result) => {
           if (controller.signal.aborted) return;
-          setBatch(result.batch);
-          if (result.batch && lastDone.current !== null && result.batch.done !== lastDone.current) onChangedRef.current?.();
-          lastDone.current = result.batch?.done ?? null;
+          const next = result.batch;
+          setBatch(next);
+          const before = seen.current;
+          if (next && before && (next.id !== before.id || next.done !== before.done)) onChangedRef.current?.();
+          seen.current = next ? { id: next.id, done: next.done } : null;
           if (result.batch?.state === 'running') timer = setTimeout(load, POLL_MS);
         })
         .catch(() => { if (!controller.signal.aborted) timer = setTimeout(load, POLL_MS * 3); });
     };
     load();
     return () => { controller.abort(); if (timer) clearTimeout(timer); };
+    // Restarts only for a newly started batch, not a re-render of the same one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [started?.id]);
 
   if (!batch || batch.id === dismissed) return null;

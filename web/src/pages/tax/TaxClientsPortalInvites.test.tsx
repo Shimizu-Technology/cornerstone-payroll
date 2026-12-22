@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
+import { ApiError } from '@/services/api';
 import type { TaxClientSummary } from '@/services/tax-practice';
 import type { PortalInviteBatch } from '@/services/tax-portal-invites';
 import { TaxClients } from './TaxClients';
@@ -70,6 +71,11 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+/** The on-screen copy of a text the page also announces. */
+function visibleText(text: string): HTMLElement {
+  return screen.getAllByText(text).find((element) => !element.classList.contains('sr-only')) as HTMLElement;
+}
+
 describe('Portal invites on the Clients page', () => {
   it('shows each client’s portal status and filters by it on the server', async () => {
     renderList('/tax/clients?portal=expired');
@@ -97,9 +103,9 @@ describe('Portal invites on the Clients page', () => {
     const table = await screen.findByRole('table', { name: 'Tax clients' });
     await userEvent.click(within(table).getByRole('checkbox', { name: 'Pick Sample Taxpayer' }));
     await userEvent.click(within(table).getByRole('checkbox', { name: 'Pick Waiting Client' }));
-    expect(screen.getByText('2 clients picked')).toBeTruthy();
+    expect(visibleText('2 clients picked')).toBeTruthy();
 
-    const bar = screen.getByText('2 clients picked').parentElement as HTMLElement;
+    const bar = visibleText('2 clients picked').parentElement as HTMLElement;
     await userEvent.click(within(bar).getByRole('button', { name: 'Invite to portal' }));
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('1 invite will go out.')).toBeTruthy();
@@ -113,7 +119,7 @@ describe('Portal invites on the Clients page', () => {
     expect(mocks.start).toHaveBeenCalledWith({ tax_client_ids: [11, 12], resend_pending: true }, expect.any(String));
     expect(await screen.findByRole('heading', { name: 'Portal invites sent' })).toBeTruthy();
     expect(screen.getByText(/1 sent · 1 skipped · 0 couldn’t send/)).toBeTruthy();
-    expect(screen.queryByText('2 clients picked')).toBeNull();
+    expect(screen.queryAllByText('2 clients picked')).toHaveLength(0);
   });
 
   it('invites everyone matching the filters, and blocks sending while client emails are held', async () => {
@@ -129,6 +135,53 @@ describe('Portal invites on the Clients page', () => {
     expect(await within(dialog).findByText(/Client emails are on hold/)).toBeTruthy();
     expect(mocks.preview).toHaveBeenCalledWith({ filter: { q: 'smith', client_type: 'individual', portal_status: undefined }, resend_pending: false }, expect.any(AbortSignal));
     expect((within(dialog).getByRole('button', { name: 'Send 40 invites' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('marks the page checkbox as mixed for a partial pick and announces each change to the selection', async () => {
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Tax clients' });
+    const pageBox = within(table).getByRole('checkbox', { name: 'Pick every client on this page' }) as HTMLInputElement;
+    const announcer = screen.getAllByText((_, element) => element?.getAttribute('aria-live') === 'polite' && element.classList.contains('sr-only'))
+      .find((element) => element.tagName === 'P') as HTMLElement;
+    expect(announcer.textContent).toBe('');
+
+    await userEvent.click(within(table).getByRole('checkbox', { name: 'Pick Sample Taxpayer' }));
+    expect(pageBox.indeterminate).toBe(true);
+    expect(pageBox.getAttribute('aria-checked')).toBe('mixed');
+    expect(announcer.textContent).toBe('1 client picked');
+
+    await userEvent.click(pageBox);
+    expect(pageBox.indeterminate).toBe(false);
+    expect(pageBox.checked).toBe(true);
+    expect(announcer.textContent).toBe('3 clients picked');
+  });
+
+  it('retries a send that hit a server error with the same request key, and a refused one with a new key', async () => {
+    mocks.preview.mockResolvedValue({
+      preview: { total: 1, ready: 1, no_email: 0, has_access: 0, invite_pending: 0, archived: 0, internal: 0, not_found: 0 },
+      readiness: { ready: true },
+    });
+    mocks.start.mockRejectedValueOnce(new ApiError('Server error', 503))
+      .mockRejectedValueOnce(new ApiError('Busy', 409, undefined, { code: 'already_running', error: 'Busy' }))
+      .mockResolvedValue(batch());
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Tax clients' });
+    await userEvent.click(within(table).getByRole('checkbox', { name: 'Pick Sample Taxpayer' }));
+    await userEvent.click(within(visibleText('1 client picked').parentElement as HTMLElement).getByRole('button', { name: 'Invite to portal' }));
+    const dialog = await screen.findByRole('dialog');
+    const send = await within(dialog).findByRole('button', { name: 'Send 1 invite' });
+
+    await userEvent.click(send);
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(1));
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Send 1 invite' }));
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(2));
+    expect(await within(dialog).findByText(/already going out/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send 1 invite' }));
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(3));
+
+    const keys = mocks.start.mock.calls.map((call) => call[1] as string);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
   });
 
   it('shows no picking or inviting to a Tax employee', async () => {

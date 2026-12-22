@@ -43,9 +43,13 @@ module TaxPortal
       return false unless link&.relationship == "self"
       return true if link.legacy_portal_login
 
-      TaxClientAccountLink.uncached do
-        TaxClientAccountLink.where(organization_id: link.organization_id, tax_client_id: link.tax_client_id,
-          relationship: "self", legacy_portal_login: true).exists?
+      # In the organization's Tax staff scope (the caller's, or its own), so
+      # forced RLS sees the client's other links.
+      TenantScope.with_tax_staff(link.organization_id) do
+        TaxClientAccountLink.uncached do
+          TaxClientAccountLink.where(organization_id: link.organization_id, tax_client_id: link.tax_client_id,
+            relationship: "self", legacy_portal_login: true).exists?
+        end
       end
     end
 
@@ -111,7 +115,9 @@ module TaxPortal
     # :sent, :captured, :held, :skipped, :rate_limited or :failed.
     # :rate_limited means the mail service turned this send away for now
     # (HTTP 429); the caller may wait and try again with the same link.
-    def deliver(organization:, link:, raw_token:, template: nil)
+    # on_rate_limit, if given, is called first with the service's
+    # Retry-After seconds (or nil).
+    def deliver(organization:, link:, raw_token:, template: nil, on_rate_limit: nil)
       if TaxPortal::EmailHold.held?(organization)
         TaxPortal::EmailHold.audit_held!(organization: organization, action: "tax_portal_email#held", actor: Current.user,
           resource_type: "TaxClientAccountLink", resource_id: link&.id&.to_s, tax_client_id: link&.tax_client_id,
@@ -133,8 +139,9 @@ module TaxPortal
       return :skipped if response["suppressed"]
 
       response["captured"] || response["staging_captured"] ? :captured : :sent
-    rescue Resend::Error::RateLimitExceededError
+    rescue Resend::Error::RateLimitExceededError => error
       Rails.logger.warn("[TaxPortal::InviteEmail] Mail service rate limit reached")
+      on_rate_limit&.call(error.retry_after)
       :rate_limited
     rescue StandardError => error
       Rails.logger.warn("[TaxPortal::InviteEmail] Delivery failed: #{error.class}")

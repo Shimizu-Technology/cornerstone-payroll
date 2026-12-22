@@ -204,6 +204,19 @@ RSpec.describe "Api::V1::TaxPractice::PortalInviteBatches", type: :request do
       expect(response.parsed_body.dig("batch", "sent")).to eq(1)
     end
 
+    it "refuses a second taxpayer invitation while one to another address is still waiting" do
+      client = client!("Second")
+      waiting = link!(client, status: "invited", invite_token_digest: "b" * 64, invite_expires_at: 4.days.from_now,
+        invited_email: "older.address@example.test", last_invited_at: 1.day.ago)
+      post_json("/api/v1/tax_practice/clients/#{client.id}/portal_access/invitations",
+        { invitation: { relationship: "self", invited_email: "newer.address@example.test" } })
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("portal_self_invite_pending")
+      expect(as_tax_staff(organization) { TaxClientAccountLink.for_organization(organization).where(tax_client_id: client.id).pluck(:id) })
+        .to eq([ waiting.id ])
+      expect(TaxPortalInviteBatchJob).not_to have_been_enqueued
+    end
+
     it "says the email wasn't sent while the firm's client email is held" do
       ENV[TaxPortal::EmailHold::ENV_KEY] = ""
       client = client!("Heldsingle")

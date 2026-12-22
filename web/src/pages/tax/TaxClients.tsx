@@ -46,6 +46,13 @@ function readPage(value: string | null): number {
   return Number.isInteger(page) && page > 0 ? page : 1;
 }
 
+/** A 40px target around a 16px checkbox, pulled left so the column stays put. */
+const CHECKBOX_HIT_AREA = '-my-1 -ml-3 flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-neutral-100';
+
+function pickedText(count: number): string {
+  return count === 1 ? '1 client picked' : `${count.toLocaleString()} clients picked`;
+}
+
 function ClientIcon({ type }: { type: TaxClientType }): ReactElement {
   const Icon = type === 'business' ? Building2 : UserRound;
   return <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" />;
@@ -169,6 +176,7 @@ export function TaxClients(): ReactElement {
 
   const pageIds = result?.items.filter((client) => !client.internal).map((client) => client.id) ?? [];
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+  const somePageSelected = !allPageSelected && pageIds.some((id) => selected.has(id));
   const toggleSelected = (id: number) => setSelected((current) => {
     const next = new Set(current);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -252,9 +260,11 @@ export function TaxClients(): ReactElement {
       </div>
 
       {isAdmin && <PortalInviteProgress started={startedInvites} onChanged={() => setAttempt((value) => value + 1)} />}
+      {/* Always mounted, so each change to the selection is announced. */}
+      {isAdmin && <p className="sr-only" aria-live="polite">{selected.size > 0 ? pickedText(selected.size) : ''}</p>}
       {isAdmin && selected.size > 0 && (
         <div className="flex flex-col gap-2 rounded-2xl border border-primary-200 bg-primary-50/60 p-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm font-semibold text-neutral-950" aria-live="polite">{selected.size === 1 ? '1 client picked' : `${selected.size} clients picked`}</p>
+          <p className="text-sm font-semibold text-neutral-950">{pickedText(selected.size)}</p>
           <div className="flex flex-col gap-2 sm:flex-row">
             <Button type="button" onClick={() => setInviting(true)}><MailPlus aria-hidden="true" className="mr-2 h-4 w-4" />Invite to portal</Button>
             <Button type="button" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>
@@ -346,18 +356,20 @@ export function TaxClients(): ReactElement {
                 <TableRow>
                   <TableHead stickyLeft className="z-30 min-w-56 bg-neutral-50">
                     {isAdmin ? (
-                      <span className="flex items-center gap-3">
-                        <input type="checkbox" className="h-4 w-4" checked={allPageSelected} disabled={pageIds.length === 0} onChange={togglePage}
-                          aria-label="Pick every client on this page" />
+                      <span className="flex items-center gap-1">
+                        <label className={CHECKBOX_HIT_AREA}>
+                          <input type="checkbox" className="h-4 w-4" checked={allPageSelected} disabled={pageIds.length === 0} onChange={togglePage}
+                            ref={(element) => { if (element) element.indeterminate = somePageSelected; }}
+                            aria-checked={somePageSelected ? 'mixed' : allPageSelected} aria-label="Pick every client on this page" />
+                        </label>
                         Client
                       </span>
                     ) : 'Client'}
                   </TableHead>
-                  <TableHead className="bg-neutral-50">Type</TableHead>
                   <TableHead className="bg-neutral-50">Latest return</TableHead>
                   <TableHead className="bg-neutral-50">Email</TableHead>
                   <TableHead className="bg-neutral-50">Phone</TableHead>
-                  <TableHead className="bg-neutral-50">Filing status</TableHead>
+                  <TableHead className="hidden bg-neutral-50 2xl:table-cell">Filing status</TableHead>
                   <TableHead className="bg-neutral-50">Portal</TableHead>
                   <TableHead className="bg-neutral-50">Status</TableHead>
                   <TableHead className="bg-neutral-50">Last changed</TableHead>
@@ -370,18 +382,21 @@ export function TaxClients(): ReactElement {
                   return (
                     <TableRow key={client.id} className="bg-white">
                       <TableCell stickyLeft className="bg-white py-3">
-                        <span className="flex items-center gap-3">
-                          {isAdmin && (client.internal ? <span aria-hidden="true" className="w-4 shrink-0" /> : (
-                            <input type="checkbox" className="h-4 w-4 shrink-0" checked={selected.has(client.id)} onChange={() => toggleSelected(client.id)}
-                              aria-label={`Pick ${client.display_name}`} />
+                        <span className="flex items-center gap-1">
+                          {isAdmin && (client.internal ? <span aria-hidden="true" className="w-10 shrink-0 -ml-3" /> : (
+                            <label className={CHECKBOX_HIT_AREA}>
+                              <input type="checkbox" className="h-4 w-4" checked={selected.has(client.id)} onChange={() => toggleSelected(client.id)}
+                                aria-label={`Pick ${client.display_name}`} />
+                            </label>
                           ))}
                           <Link to={taxClientPath(client.id)} className="flex min-h-10 items-center gap-2 font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
                             <ClientIcon type={client.client_type} />
                             <span className="max-w-[18rem] truncate">{client.display_name}</span>
                           </Link>
+                          {/* The icon shows the type; this says it. */}
+                          <span className="sr-only">{CLIENT_TYPE_LABELS[client.client_type]}</span>
                         </span>
                       </TableCell>
-                      <TableCell className="py-3 text-neutral-700">{CLIENT_TYPE_LABELS[client.client_type]}</TableCell>
                       <TableCell className="whitespace-nowrap py-3">
                         {latest ? (
                           <Link to={taxReturnPath(latest.id)} className="inline-flex items-center gap-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
@@ -393,7 +408,7 @@ export function TaxClients(): ReactElement {
                       </TableCell>
                       <TableCell className="py-3 text-neutral-700">{client.email ?? '—'}</TableCell>
                       <TableCell className="py-3 text-neutral-700">{client.phone ?? '—'}</TableCell>
-                      <TableCell className="py-3 text-neutral-700">{client.filing_status ? FILING_STATUS_LABELS[client.filing_status] : '—'}</TableCell>
+                      <TableCell className="hidden py-3 text-neutral-700 2xl:table-cell">{client.filing_status ? FILING_STATUS_LABELS[client.filing_status] : '—'}</TableCell>
                       <TableCell className="whitespace-nowrap py-3"><PortalStatusBadge portal={client.portal} /></TableCell>
                       <TableCell className="py-3"><StatusBadge client={client} /></TableCell>
                       <TableCell className="py-3 text-neutral-700">{formatGuamDate(client.updated_at)}</TableCell>

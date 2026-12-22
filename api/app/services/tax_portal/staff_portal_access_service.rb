@@ -209,12 +209,20 @@ module TaxPortal
         return refuse(:conflict, "portal_self_link_exists", "This client already has an active self link; revoke it first")
       end
 
-      pending = links.invited.where(invited_email: email).where(TaxClientAccountLink.arel_table[:invite_expires_at].gt(Time.current))
-      # A bulk resend replaces the client's own waiting invitation in place.
-      pending = pending.where.not(relationship: "self") if relationship == "self" && @replace == :any
-      return unless TaxClientAccountLink.uncached { pending.exists? }
+      unexpired = links.invited.where(TaxClientAccountLink.arel_table[:invite_expires_at].gt(Time.current))
+      # A resend (replace: :any) replaces the client's own waiting taxpayer
+      # invitation in place; nothing else replaces a waiting one.
+      resend = relationship == "self" && @replace == :any
+      pending = unexpired.where(invited_email: email)
+      pending = pending.where.not(relationship: "self") if resend
+      if TaxClientAccountLink.uncached { pending.exists? }
+        return refuse(:conflict, "portal_invite_pending", "An unexpired invitation to this email is pending; revoke it first")
+      end
 
-      refuse(:conflict, "portal_invite_pending", "An unexpired invitation to this email is pending; revoke it first")
+      # One live taxpayer invitation per client, whatever address it went to.
+      return unless relationship == "self" && !resend && TaxClientAccountLink.uncached { unexpired.where(relationship: "self").exists? }
+
+      refuse(:conflict, "portal_self_invite_pending", "This client's taxpayer invitation to another address is still waiting; revoke it first")
     end
 
     def invite_lifetime(value)

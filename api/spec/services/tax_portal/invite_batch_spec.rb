@@ -5,7 +5,7 @@ require "rails_helper"
 # Portal invites at scale: a Tax admin invites many clients at once; the job
 # invites each in the background, paced, with one result and one audit entry
 # per client. Never two live invitations for a client, never sent twice.
-RSpec.describe TaxPortal::InviteBatch do
+RSpec.describe TaxPortal::InviteBatch, :rls do
   include TaxPracticeRequestHelpers
 
   let(:portal_domain) { "portal-batch.example.test" }
@@ -233,6 +233,128 @@ RSpec.describe TaxPortal::InviteBatch do
     finished = run!(batch)
     expect(finished.summary).to include(state: "stopped", failed: 2, stopped_reason: "starter_not_admin")
     expect(sent).to be_empty
+  end
+
+  it "stops partway with every client still waiting recorded as stopped, so the counts and the audit log add up" do
+    clients = Array.new(25) { |index| client!(format("Many%02d", index)) }
+    batch, = start!(client_ids: clients.map(&:id))
+    as_tax_staff(organization) { expect(described_class.find(organization, batch.id).process_slice!(sleeper: sleeper)).to be(true) }
+    expect(sent.size).to eq(described_class::SLICE_SIZE)
+
+    TenantScope.as_system(reason: "Spec revoke grant") do
+      TaxStaffAccessGrant.where(user: tax_admin, organization: organization).update_all(tax_role: "employee")
+    end
+    finished = run!(batch)
+
+    expect(finished.summary).to include(state: "stopped", total: 25, done: 25, sent: 20, failed: 5, stopped_reason: "starter_not_admin")
+    expect(finished.summary[:reasons]).to eq("stopped" => 5)
+    results = tax_audit_entries.select { |entry| entry.action == described_class::RESULT }
+    expect(results.size).to eq(25)
+    expect(results.count { |entry| entry.metadata["reason"] == "stopped" }).to eq(5)
+    expect(sent.size).to eq(20)
+  end
+
+  it "reads each client again just before inviting it: a changed email, an archive or a new joiner mid-run" do
+    first = client!("Mid0")
+    moved = client!("Mid1")
+    archived = client!("Mid2")
+    joined = client!("Mid3")
+    allow(StagingMailTransport).to receive(:deliver) do |payload, **|
+      if sent.empty?
+        as_tax_staff(organization) do
+          moved.update!(email: "fixed.address@example.test")
+          archived.archive!(tax_admin)
+        end
+        link!(joined, relationship: "spouse", authorization_basis: "joint_return_spouse", status: "active",
+          user: create(:user, organization: organization, company: nil, role: :tax_client), accepted_at: Time.current)
+      end
+      sent << payload
+      { "id" => "msg_#{sent.size}" }
+    end
+
+    batch, = start!(client_ids: [ first, moved, archived, joined ].map(&:id))
+    finished = run!(batch)
+
+    expect(sent.map { |payload| payload[:to] }).to eq([ first.email, "fixed.address@example.test" ])
+    expect(finished.results.fetch(archived.id.to_s)).to include("outcome" => "skipped", "reason" => "archived")
+    expect(finished.results.fetch(joined.id.to_s)).to include("outcome" => "skipped", "reason" => "has_access")
+    expect(links_for(moved).sole.invited_email).to eq("fixed.address@example.test")
+  end
+
+  it "never replaces or resends an invitation issued after the batch started (a restart, or a single invite meanwhile)" do
+    restarted = client!("Restart")
+    manual = client!("Manual")
+    batch, = start!(client_ids: [ restarted.id, manual.id ], resend_pending: true)
+
+    # The batch's own invitation, issued before its job stopped without
+    # recording it, and a single invite staff sent while the batch waited.
+    issued = [ restarted, manual ].map do |client|
+      as_tax_staff(organization) do
+        TaxPortal::StaffPortalAccessService.new(organization: organization, tax_client: client, actor: tax_admin)
+          .invite({ relationship: "self", invited_email: client.email }, replace: :expired).link.invite_token_digest
+      end
+    end
+
+    finished = run!(batch)
+    expect(sent).to be_empty
+    expect(finished.summary).to include(sent: 0, skipped: 2)
+    expect(finished.summary[:reasons]).to eq("already_sent" => 2)
+    expect([ restarted, manual ].map { |client| links_for(client).sole.invite_token_digest }).to eq(issued)
+  end
+
+  it "refuses a second live taxpayer invitation to another address, and the bulk run skips that client" do
+    client = client!("Twice")
+    waiting = link!(client, status: "invited", invite_token_digest: "a" * 64, invite_expires_at: 5.days.from_now,
+      invited_email: "older.address@example.test", last_invited_at: 1.day.ago)
+
+    refusal = as_tax_staff(organization) do
+      TaxPortal::StaffPortalAccessService.new(organization: organization, tax_client: client, actor: tax_admin)
+        .invite({ relationship: "self", invited_email: client.email }, replace: :expired)
+    end
+    expect(refusal).to be_a(TaxPortal::StaffPortalAccessService::Refusal)
+    expect(refusal.code).to eq("portal_self_invite_pending")
+
+    batch, = start!(client_ids: [ client.id ])
+    finished = run!(batch)
+    expect(finished.results.fetch(client.id.to_s)).to include("outcome" => "skipped", "reason" => "invite_pending")
+    expect(links_for(client).map(&:id)).to eq([ waiting.id ])
+    expect(sent).to be_empty
+  end
+
+  it "waits out the mail service's Retry-After, and gives up on one too long to wait" do
+    client = client!("RetryAfter")
+    calls = 0
+    allow(StagingMailTransport).to receive(:deliver) do |payload, **|
+      calls += 1
+      raise Resend::Error::RateLimitExceededError.new("slow down", 429, { "retry-after" => "5" }) if calls == 1
+
+      sent << payload
+      { "id" => "msg_#{sent.size}" }
+    end
+    batch, = start!(client_ids: [ client.id ])
+    expect(run!(batch).summary).to include(sent: 1)
+    expect(sleeps).to include(5)
+
+    later = client!("RetryLater")
+    allow(StagingMailTransport).to receive(:deliver)
+      .and_raise(Resend::Error::RateLimitExceededError.new("slow down", 429, { "retry-after" => "120" }))
+    sleeps.clear
+    second, = start!(client_ids: [ later.id ])
+    expect(run!(second).results.fetch(later.id.to_s)).to include("outcome" => "failed", "reason" => "email_rate_limited")
+    expect(sleeps).not_to include(120)
+  end
+
+  it "picks the moved-portal wording from the client's other links even outside a Tax scope" do
+    client = client!("Wording")
+    staged_legacy!(client)
+    fresh = TenantScope.as_tax_system(reason: "Spec second link", actor: "spec", organization_id: organization.id) do
+      TaxClientAccountLink.create!(organization: organization, tax_client: client, relationship: "self", authorization_basis: "self",
+        status: "revoked", invited_email: client.email, revoked_at: Time.current, revocation_reason: "spec")
+    end
+    expect(RlsConfiguration.mode).to eq("raise")
+    expect(fresh.legacy_portal_login).to be(false)
+    # Strict (:rls): an unscoped Tax query raises.
+    expect(TaxPortal::InviteEmail.template_for(fresh)).to eq("carried_over")
   end
 
   it "refuses to start while the firm's client email is held" do

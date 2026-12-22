@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { errorCode, validationMessage } from '@/lib/tax-practice';
+import { ApiError } from '@/services/api';
 import {
   portalInvitesApi, type PortalInviteBatch, type PortalInviteFilter, type PortalInvitePreview, type PortalInviteReadiness,
   type PortalInviteSelection,
@@ -71,7 +72,6 @@ export function PortalInviteDialog({ open, selectedIds, filter, onClose, onStart
     setScope(selectedIds.length > 0 ? 'selected' : 'matching');
     setResend(false);
     setProblem(undefined);
-    setRequestKey(newRequestKey());
     // Only when the dialog opens: the selection can't change while it's open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -79,6 +79,10 @@ export function PortalInviteDialog({ open, selectedIds, filter, onClose, onStart
   const selection = useMemo<PortalInviteSelection>(() => (
     scope === 'selected' ? { tax_client_ids: selectedIds, resend_pending: resend } : { filter, resend_pending: resend }
   ), [scope, selectedIds, filter, resend]);
+
+  // One key per selection: a retry of the same send (after a network error
+  // or a server error) reuses it, so it can't start a second group.
+  useEffect(() => { if (open) setRequestKey(newRequestKey()); }, [open, selection]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -107,8 +111,9 @@ export function PortalInviteDialog({ open, selectedIds, filter, onClose, onStart
       onStarted(await portalInvitesApi.start(selection, requestKey));
     } catch (error) {
       setProblem(startProblem(error));
-      // A new key, so trying again after a refusal starts a new group.
-      setRequestKey(newRequestKey());
+      // A refusal (4xx) settled this key: trying again starts a new group.
+      // A network or server error keeps it, so the retry is the same request.
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500) setRequestKey(newRequestKey());
     } finally {
       setBusy(false);
     }

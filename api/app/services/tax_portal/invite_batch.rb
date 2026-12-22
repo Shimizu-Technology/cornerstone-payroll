@@ -10,20 +10,27 @@ module TaxPortal
   # - sent: a fresh single-use invitation was issued and emailed.
   # - skipped: no_email, has_access (someone already joined), invite_pending
   #   (an invitation is still waiting; a "resend" batch replaces it instead),
-  #   archived, internal (the firm's own client) or not_found.
+  #   already_sent (an invitation went out after this batch started: this
+  #   batch's own before a restart, or someone's single invite), archived,
+  #   internal (the firm's own client) or not_found.
   # - failed: invite_refused (the invitation rules said no), email_held,
   #   email_skipped, email_failed or email_rate_limited (the invitation was
   #   issued but its email didn't go out: resend it), stopped (the batch
   #   stopped first: the starter lost Tax admin access, the portal or its
-  #   email was turned off, or a newer batch took over) or error.
+  #   email was turned off, or a newer batch took over; every client still
+  #   waiting gets this result) or error.
+  #
+  # Each client is checked again just before its invitation, holding the
+  # client row: its email, archive and portal status as they are then, not
+  # as the batch found them.
   #
   # Never two live invitations for one client: an expired invitation (or one
   # the migration staged) is replaced in place, a waiting one is skipped or,
   # with resend_pending, replaced (StaffPortalAccessService replace:). Never
   # sent twice: a repeated request key returns the batch it started, only one
   # bulk batch runs per organization at a time, the job skips clients that
-  # already have a result, and a client whose invitation this batch issued
-  # before a crash gets it replaced rather than skipped.
+  # already have a result, and an invitation issued after the batch started
+  # is never replaced or sent again (already_sent).
   #
   # A single invite created on a client's Portal access page is a "single"
   # batch: the invitation exists already, and the job emails it. Its raw token
@@ -57,9 +64,13 @@ module TaxPortal
     SHOWN_FOR = 1.day
     RATE_LIMIT_RETRIES = 3
     RATE_LIMIT_WAIT = 2.seconds
+    # The longest Retry-After the job waits out; a longer one records the
+    # send as rate limited, to resend later.
+    MAX_RETRY_AFTER = 30.seconds
+    STOP_CHUNK = 500
     RESULTS_PER_PAGE = 100
     OUTCOMES = %w[sent skipped failed].freeze
-    SKIP_REASONS = %w[no_email has_access invite_pending archived internal not_found].freeze
+    SKIP_REASONS = %w[no_email has_access invite_pending already_sent archived internal not_found].freeze
     FAIL_REASONS = %w[
       invite_refused email_held email_skipped email_failed email_rate_limited stopped error link_changed
     ].freeze
@@ -321,7 +332,7 @@ module TaxPortal
 
       Current.set(user: batch.started_by) do
         if (reason = stop_reason)
-          pending.each { |client_id| record!(client_id, outcome: "failed", reason: "stopped") }
+          record_stopped!(remaining_ids)
           return finish!(stopped_reason: reason)
         end
 
@@ -365,11 +376,8 @@ module TaxPortal
     end
 
     def process_clients!(pending, sleeper)
-      clients = TaxClient.for_organization(batch.organization_id).where(id: pending).index_by(&:id)
-      statuses = ClientPortalStatus.for_clients(batch.organization_id, pending)
       pending.each do |client_id|
-        result = invite_client(clients[client_id], statuses[client_id], sleeper)
-        record!(client_id, **result)
+        record!(client_id, **invite_client(client_id, sleeper))
       rescue StandardError => error
         PayrollTelemetry.log(:error, "tax_portal_invite_batch_client_failed", organization_id: batch.organization_id,
           batch_id: batch.id, tax_client_id: client_id, error_class: error.class.name)
@@ -377,33 +385,42 @@ module TaxPortal
       end
     end
 
-    # { outcome:, reason:, template:, link: }
-    def invite_client(client, status, sleeper)
-      verdict = self.class.classify(client, status, batch.resend_pending)
-      verdict = "ready" if verdict == "invite_pending" && issued_by_this_batch?(client)
-      return { outcome: "skipped", reason: verdict } unless verdict == "ready"
-
-      replace = batch.resend_pending || issued_by_this_batch?(client) ? :any : :expired
+    # { outcome:, reason:, template:, link: }. Reads the client and its portal
+    # status again holding the client row (StaffPortalAccessService holds it
+    # too), so the invitation follows the client as it is now. The email goes
+    # out after that transaction, so no row stays locked while it waits.
+    def invite_client(client_id, sleeper)
+      verdict = nil
       invitation = nil
       TaxClientAccountLink.transaction(requires_new: true) do
+        client = TaxClient.uncached do
+          TaxClient.for_organization(batch.organization_id).lock("FOR NO KEY UPDATE").find_by(id: client_id)
+        end
+        status = client && ClientPortalStatus.for_clients(batch.organization_id, [ client.id ])[client.id]
+        verdict = self.class.classify(client, status, batch.resend_pending)
+        verdict = "already_sent" if %w[ready invite_pending].include?(verdict) && invited_since_start?(client)
+        next unless verdict == "ready"
+
         invitation = TaxPortal::StaffPortalAccessService.new(organization: organization, tax_client: client,
-          actor: batch.started_by).invite({ relationship: "self", invited_email: client.email.strip.downcase }, replace: replace)
+          actor: batch.started_by).invite({ relationship: "self", invited_email: client.email.strip.downcase },
+            replace: batch.resend_pending ? :any : :expired)
         raise ActiveRecord::Rollback if invitation.is_a?(TaxPortal::StaffPortalAccessService::Refusal)
       end
+      return { outcome: "skipped", reason: verdict } unless verdict == "ready"
       return { outcome: "failed", reason: "invite_refused", code: invitation.code } if invitation.is_a?(TaxPortal::StaffPortalAccessService::Refusal)
 
       deliver(invitation.link, invitation.raw_token, sleeper)
     end
 
-    # A waiting invitation this batch issued itself (its job stopped before
-    # recording the result) is replaced, not skipped.
-    def issued_by_this_batch?(client)
-      return false unless client
-
+    # Whether the client has a live taxpayer invitation issued since this
+    # batch started: this batch's own, from a run that stopped before
+    # recording it, or one staff sent meanwhile. Either way its email went
+    # out (or is going out); replacing it would kill that link.
+    def invited_since_start?(client)
       TaxClientAccountLink.uncached do
         TaxClientAccountLink.for_organization(batch.organization_id).invited
-          .where(tax_client_id: client.id, relationship: "self", invited_by_id: batch.started_by_id)
-          .where(last_invited_at: batch.started_at..).exists?
+          .where(tax_client_id: client.id, relationship: "self", last_invited_at: batch.started_at..)
+          .where(TaxClientAccountLink.arel_table[:invite_expires_at].gt(Time.current)).exists?
       end
     end
 
@@ -420,15 +437,23 @@ module TaxPortal
       record!(client_id, **deliver(link, raw_token, sleeper))
     end
 
+    # Paced; a rate-limited send waits (the mail service's Retry-After when
+    # it gives one, up to MAX_RETRY_AFTER) and tries again, RATE_LIMIT_RETRIES
+    # times at most.
     def deliver(link, raw_token, sleeper)
       template = TaxPortal::InviteEmail.template_for(link)
       delivery = nil
       (RATE_LIMIT_RETRIES + 1).times do |attempt|
         InvitePace.wait_for_slot!(sleeper: sleeper)
-        delivery = TaxPortal::InviteEmail.deliver(organization: organization, link: link, raw_token: raw_token, template: template)
-        break unless delivery == :rate_limited
+        retry_after = nil
+        delivery = TaxPortal::InviteEmail.deliver(organization: organization, link: link, raw_token: raw_token, template: template,
+          on_rate_limit: ->(seconds) { retry_after = seconds })
+        break unless delivery == :rate_limited && attempt < RATE_LIMIT_RETRIES
 
-        sleeper.call(RATE_LIMIT_WAIT.to_f * (attempt + 1)) if attempt < RATE_LIMIT_RETRIES
+        wait = retry_after.to_i.positive? ? retry_after.to_i : RATE_LIMIT_WAIT.to_f * (attempt + 1)
+        break if wait > MAX_RETRY_AFTER.to_f
+
+        sleeper.call(wait)
       end
       outcome = DELIVERED.include?(delivery) ? "sent" : "failed"
       { outcome: outcome, reason: (outcome == "sent" ? nil : "email_#{delivery}"), template: template, link: link,
@@ -451,6 +476,26 @@ module TaxPortal
       results[client_id.to_s] = entry
       @recorded_at = Time.current
       nil
+    end
+
+    # Every client still waiting when the batch stops: one result and one
+    # audit entry each, written STOP_CHUNK at a time.
+    def record_stopped!(client_ids)
+      entry = { "outcome" => "failed", "reason" => "stopped", "at" => Time.current.utc.iso8601 }
+      client_ids.each_slice(STOP_CHUNK) do |chunk|
+        ApplicationRecord.transaction(requires_new: true) do
+          chunk.each do |client_id|
+            TaxAuditLog.append!(**audit_identity, event_category: "mutation", action: RESULT, outcome: "error",
+              resource_type: "TaxClient", resource_id: client_id.to_s, tax_client_id: (client_id if client_exists?(client_id)),
+              metadata: { batch_id: batch.id, kind: batch.kind, result: "failed", reason: "stopped" })
+          end
+          TaxPortalInviteBatch.where(id: batch.id, organization_id: batch.organization_id).update_all([
+            "results = results || ?::jsonb, updated_at = ?", chunk.to_h { |client_id| [ client_id.to_s, entry ] }.to_json, Time.current
+          ])
+        end
+        chunk.each { |client_id| results[client_id.to_s] = entry }
+      end
+      @recorded_at = Time.current
     end
 
     def client_exists?(client_id)
