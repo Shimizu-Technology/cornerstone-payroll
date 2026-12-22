@@ -445,6 +445,59 @@ describe('Returns pipeline', () => {
     expect(mocks.api.bulkUpdateReturns).toHaveBeenCalledTimes(1);
   });
 
+  it('stops following a long change after a while and leaves Check again, with new changes held', async () => {
+    const items = Array.from({ length: 50 }, (_, index) => summary({ id: 5000 + index, client_display_name: `Long ${index}` }));
+    mocks.api.listReturns.mockResolvedValue({ items, page: 1, perPage: 50, total: 1240 });
+    const running = { token: 'd'.repeat(32), status: 'running' as const, bulk_action: 'set_priority' as const, total: 1240, processed: 10, changed: 10, unchanged: 0, failed: 0, results: [] };
+    mocks.api.bulkUpdateReturns.mockResolvedValue({ ...running, status: 'queued', processed: 0, changed: 0 });
+    const realNow = Date.now.bind(Date);
+    let skipped = 0;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skipped);
+    // Each check finds it still running, and the clock jumps past the 10-minute follow window.
+    mocks.api.getBulkRun.mockImplementation(async () => { skipped = 11 * 60_000; return running; });
+    try {
+      renderList('/tax/returns');
+      const table = await screen.findByRole('table', { name: 'Returns' });
+      await userEvent.click(within(table).getByLabelText('Select every return on this page'));
+      const bar = screen.getByRole('region', { name: 'Change selected returns' });
+      await userEvent.click(within(bar).getByRole('button', { name: 'Select all 1240' }));
+      await userEvent.selectOptions(within(bar).getByLabelText('Change'), 'set_priority');
+      await userEvent.selectOptions(within(bar).getByLabelText('Priority'), 'urgent');
+      await userEvent.click(within(bar).getByRole('button', { name: 'Apply to 1240' }));
+      await userEvent.click(within(await screen.findByRole('dialog', { name: 'Change 1240 returns?' })).getByRole('button', { name: 'Change 1240' }));
+
+      expect(await screen.findByText('This change is still running in the background. Check again in a few minutes.', undefined, { timeout: 4000 })).toBeTruthy();
+      expect(mocks.api.getBulkRun).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy();
+      await userEvent.click(within(table).getByLabelText(/^Select Long 1 /));
+      expect((within(screen.getByRole('region', { name: 'Change selected returns' })).getByLabelText('Change') as HTMLSelectElement).disabled).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('drops a return from the selection once it is moved from its row', async () => {
+    const inReview = { id: 2, name: 'In Review', color: null, is_terminal: false };
+    mocks.api.listReturns.mockResolvedValue({
+      items: [summary({ id: 71, client_display_name: 'First Taxpayer', reviewed_by: { id: 4, name: 'Example Checker' } }), summary({ id: 72, client_display_name: 'Second Taxpayer' })],
+      page: 1, perPage: 50, total: 2,
+    });
+    mocks.api.transitionReturn.mockImplementation(async () => {
+      serverNowHas(summary({ id: 71, client_display_name: 'First Taxpayer', stage: inReview, reviewed_by: { id: 4, name: 'Example Checker' } }), summary({ id: 72, client_display_name: 'Second Taxpayer' }));
+      return { ...summary({ id: 71 }), stage: inReview };
+    });
+    renderList('/tax/returns');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText(/^Select First Taxpayer 2026/));
+    await userEvent.click(within(table).getByLabelText(/^Select Second Taxpayer 2026/));
+    await userEvent.selectOptions(within(table).getByLabelText('Stage for First Taxpayer 2026'), '2');
+
+    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2));
+    await waitFor(() => expect((within(table).getByLabelText(/^Select First Taxpayer 2026/) as HTMLInputElement).checked).toBe(false));
+    expect((within(table).getByLabelText(/^Select Second Taxpayer 2026/) as HTMLInputElement).checked).toBe(true);
+    expect(within(screen.getByRole('region', { name: 'Change selected returns' })).getByText('Selected 1 of 2')).toBeTruthy();
+  });
+
   it('says Nothing was changed only when the server refused the change', async () => {
     mocks.api.listReturns.mockResolvedValue({ items: [summary({ id: 71, client_display_name: 'First Taxpayer' })], page: 1, perPage: 50, total: 1 });
     mocks.api.bulkUpdateReturns.mockRejectedValueOnce(new ApiError('Server error', 500))

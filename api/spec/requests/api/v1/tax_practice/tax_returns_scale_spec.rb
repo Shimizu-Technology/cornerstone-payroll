@@ -5,6 +5,10 @@ require "rails_helper"
 # The staff Tax screens at 1,000+ returns: server-side filters and counts,
 # the Clients page's per-client aggregate, and bulk changes to returns.
 RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
+  after { travel_back }
+
   include ActiveJob::TestHelper
 
   let(:organization) { create(:organization) }
@@ -207,7 +211,12 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
     end
 
     it "marks the 8879 signature requested, leaving signed returns alone" do
+      before_count = tax_audit_entries.size
       body = bulk!(bulk_action: "request_signature", ids: [ first.id, signed.id ])
+      summary = tax_audit_entries.drop(before_count).find { |entry| entry.metadata["bulk_summary"] }
+      # Already signed is unchanged, not a failure.
+      expect(summary.metadata).to include("failed" => 0)
+      expect(summary.metadata).not_to have_key("failure_codes")
       results = body.dig("run", "results").index_by { |row| row.fetch("id") }
       expect(results.dig(first.id, "outcome")).to eq("changed")
       expect(results.dig(signed.id, "code")).to eq("already_signed")
@@ -270,6 +279,23 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       expect(body.dig("run", "remaining_ids")).to contain_exactly(signed.id, third.id)
       expect(reload_return(first.id).priority).to eq("urgent")
       expect(reload_return(signed.id).priority).to eq("normal")
+    end
+
+    it "fails a move whose stage was removed after the request was checked, instead of calling it unchanged" do
+      results = as_tax_staff(organization) do
+        updater = TaxReturnBulkUpdate.new(organization: organization, actor: preparer, action: "move_stage",
+          value: stages.fetch("in_review").id)
+        allow(TaxWorkflowStage).to receive(:for_organization).and_return(TaxWorkflowStage.none)
+        updater.run([ first.id ])
+      end
+      expect(results.map(&:to_h)).to contain_exactly(include(id: first.id, outcome: "failed", code: "invalid"))
+      expect(reload_return(first.id).tax_workflow_stage_id).to eq(stages.fetch("in_preparation").id)
+    end
+
+    it "treats a person whose role can't hold Tax access as not allowed, even with a grant on file" do
+      expect(TaxReturnBulkUpdate.staff_allowed?(preparer, organization)).to be(true)
+      preparer.role = "employee"
+      expect(TaxReturnBulkUpdate.staff_allowed?(preparer, organization)).to be(false)
     end
 
     it "is refused for someone without Tax staff access" do
@@ -339,14 +365,73 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
         expect(reload_return(first.id).priority).to eq("high")
       end
 
-      it "closes a run whose worker went quiet, so it stops blocking new changes" do
+      it "closes a queued run no worker ever took, so it stops blocking new changes" do
         token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
         as_tax_staff(organization) do
-          TaxReturnBulkRun.where(public_id: token).update_all(updated_at: (TaxReturnBulkRun::STALE_AFTER + 1.minute).ago)
+          TaxReturnBulkRun.where(public_id: token).update_all(created_at: (TaxReturnBulkRun::QUEUED_STALE_AFTER + 1.minute).ago)
         end
         bulk!(bulk_action: "set_priority", value: "high", ids: [ first.id ])
         expect(response).to have_http_status(:ok)
         expect(stored_run(token)).to have_attributes(status: "failed", error_code: "stopped")
+      end
+
+      # A run some worker claimed and then went silent on.
+      def claim_and_silence!(token, silent_for)
+        as_tax_staff(organization) do
+          run = TaxReturnBulkRun.claim(TaxReturnBulkRun.for_organization(organization), TaxReturnBulkRun.find_by!(public_id: token).id)
+          TaxReturnBulkRun.where(id: run.id).update_all(heartbeat_at: silent_for.ago)
+        end
+      end
+
+      it "closes a silent running run when the person checks on it, so Check again always ends" do
+        token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
+        claim_and_silence!(token, TaxReturnBulkRun::STALE_AFTER + 1.minute)
+
+        status = get_json("#{returns_path}/bulk/#{token}")
+        expect(status.fetch("run")).to include("status" => "failed", "error" => "stopped")
+        expect(status.dig("run", "remaining_ids")).to match_array(many.map(&:id))
+        expect(stored_run(token)).to have_attributes(status: "failed", error_code: "stopped")
+      end
+
+      it "leaves a run with a recent heartbeat running when the person checks on it" do
+        token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
+        claim_and_silence!(token, TaxReturnBulkRun::STALE_AFTER - 1.minute)
+        expect(get_json("#{returns_path}/bulk/#{token}").fetch("run")).to include("status" => "running")
+      end
+
+      it "stops a worker whose run was closed while it ran, changing nothing more and keeping the run stopped" do
+        token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
+        calls = 0
+        allow_any_instance_of(TaxReturnBulkUpdate).to receive(:apply_one).and_wrap_original do |original, *args|
+          calls += 1
+          if calls == 3
+            # The worker stalls; a status check finds it silent and closes the run.
+            run_id = TaxReturnBulkRun.find_by!(public_id: token).id
+            TaxReturnBulkRun.where(id: run_id).update_all(heartbeat_at: (TaxReturnBulkRun::STALE_AFTER + 1.minute).ago)
+            TaxReturnBulkRun.close_stale!(TaxReturnBulkRun.where(id: run_id))
+          end
+          original.call(*args)
+        end
+        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+
+        expect(as_tax_staff(organization) { TaxReturn.where(priority: "urgent").pluck(:id) }).to match_array(many.first(2).map(&:id))
+        expect(stored_run(token)).to have_attributes(status: "failed", error_code: "stopped")
+        expect(calls).to eq(3)
+      end
+
+      it "keeps a slow worker that still beats running, even past the stale window in total" do
+        token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
+        closed_checks = []
+        allow_any_instance_of(TaxReturnBulkUpdate).to receive(:apply_one).and_wrap_original do |original, *args|
+          # Each return takes most of the stale window; checks in between find it alive.
+          travel(TaxReturnBulkRun::STALE_AFTER - 1.minute)
+          closed_checks << TaxReturnBulkRun.close_stale!(TaxReturnBulkRun.where(public_id: token))
+          original.call(*args)
+        end
+        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+
+        expect(closed_checks).to all(eq(0))
+        expect(stored_run(token)).to have_attributes(status: "done", processed: many.size, changed_count: many.size)
       end
 
       it "records the request with the run, before any return changes" do
@@ -367,13 +452,33 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
         expect(body.dig("run", "remaining_ids")).to match_array(many.map(&:id))
       end
 
-      it "checks the isolated runtime before it starts" do
-        bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id))
+      it "fails closed without a verified isolated runtime: it raises and writes nothing" do
+        token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
+        before = stored_run(token)
+        returns_touched_at = as_tax_staff(organization) { TaxReturn.maximum(:updated_at) }
         expect(RlsDatabase).to receive(:verify_isolated_runtime!).and_raise(RlsDatabase::IsolatedRuntimeNotReadyError, "not ready")
-        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+
+        expect { perform_enqueued_jobs(only: TaxReturnBulkUpdateJob) }.to raise_error(RlsDatabase::IsolatedRuntimeNotReadyError)
+
+        after = stored_run(token)
+        expect(after).to have_attributes(status: "queued", processed: 0, claim_token: nil, error_code: nil, finished_at: nil)
+        expect(after.updated_at).to eq(before.updated_at)
+        expect(as_tax_staff(organization) { TaxReturn.maximum(:updated_at) }).to eq(returns_touched_at)
         expect(as_tax_staff(organization) { TaxReturn.where(priority: "urgent").count }).to eq(0)
-        token = response.parsed_body.dig("run", "token")
-        expect(stored_run(token)).to have_attributes(status: "failed", error_code: "stopped", processed: 0)
+      end
+
+      it "leaves a run another worker owns alone when a duplicate delivery fails before claiming it" do
+        token = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id)).dig("run", "token")
+        owner = as_tax_staff(organization) do
+          TaxReturnBulkRun.claim(TaxReturnBulkRun.for_organization(organization), TaxReturnBulkRun.find_by!(public_id: token).id)
+        end
+        as_tax_staff(organization) { owner.record_progress!([ TaxReturnBulkUpdate::Result.new(id: many.first.id, outcome: "changed") ]) }
+        allow(TaxReturnBulkRun).to receive(:claim).and_raise(ActiveRecord::ConnectionNotEstablished, "lost the database")
+
+        TaxReturnBulkUpdateJob.perform_now(organization.id, owner.id)
+
+        expect(stored_run(token)).to have_attributes(status: "running", processed: 1, changed_count: 1,
+          claim_token: owner.claim_token, error_code: nil)
       end
 
       it "reports the returns it already changed when it stops before the first progress update" do

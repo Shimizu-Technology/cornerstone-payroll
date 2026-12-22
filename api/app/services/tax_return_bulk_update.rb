@@ -97,6 +97,7 @@ class TaxReturnBulkUpdate
   # staff grant and the Tax workspace on. A queued job checks again.
   def self.staff_allowed?(user, organization)
     return false unless user && organization&.active?
+    return false if TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES.include?(user.role)
     return false unless TaxStaffAccessGrant.lookup_active(user_id: user.id, organization_id: organization.id)
 
     sql = ActiveRecord::Base.sanitize_sql_array([
@@ -109,8 +110,10 @@ class TaxReturnBulkUpdate
   attr_reader :organization, :actor, :action, :value
 
   # audit_context: ip_address, user_agent and request_id of the request
-  # that asked for the change.
-  def initialize(organization:, actor:, action:, value:, audit_context: {}, selection: "ids", run_id: nil)
+  # that asked for the change. row_guard, when given, is called inside each
+  # return's transaction just before it commits (TaxReturnBulkRun#heartbeat!):
+  # if it raises, that return rolls back and the run stops there.
+  def initialize(organization:, actor:, action:, value:, audit_context: {}, selection: "ids", run_id: nil, row_guard: nil)
     @organization = organization
     @actor = actor
     @action = action
@@ -118,6 +121,7 @@ class TaxReturnBulkUpdate
     @audit_context = audit_context.to_h.symbolize_keys.slice(:ip_address, :user_agent, :request_id)
     @selection = selection
     @run_id = run_id
+    @row_guard = row_guard
   end
 
   # Applies the change to each ID in order and returns the results. Yields
@@ -127,7 +131,11 @@ class TaxReturnBulkUpdate
   # still shows which returns changed.
   def run(ids, every: 25, results: [])
     ids.each_with_index do |id, index|
-      results << apply_one(id)
+      result = apply_one(id)
+      # A refused return rolled back before its guard ran: check in now, so
+      # a long run of refusals still reads as alive and still stops if fenced.
+      @row_guard&.call if result.outcome == "failed"
+      results << result
       yield(index + 1, results) if block_given? && ((index + 1) % every).zero?
     end
     yield(ids.size, results) if block_given?
@@ -149,19 +157,22 @@ class TaxReturnBulkUpdate
     tax_return = nil
     previous_stage_id = nil
     outcome = TaxReturn.transaction(requires_new: true) do
-      tax_return = TaxReturn.for_organization(organization).find_by(id: id)
-      if tax_return
-        tax_return.lock!
+      # One locked read: a return deleted meanwhile is simply not found.
+      tax_return = TaxReturn.for_organization(organization).lock.find_by(id: id)
+      row_outcome = if tax_return
         previous_stage_id = tax_return.tax_workflow_stage_id
         change_one(tax_return)
       else
         :not_found
       end
+      @row_guard&.call
+      row_outcome
     end
     # After the row commits, so nothing the hook does can undo the move.
     after_stage_moved(tax_return, previous_stage_id) if outcome == :changed && action == "move_stage"
     case outcome
     when :not_found then failed(id, "not_found")
+    when :stage_missing then failed(id, "invalid")
     when :already_signed then Result.new(id: id, outcome: "unchanged", code: "already_signed", message: MESSAGES["already_signed"])
     when :unchanged then Result.new(id: id, outcome: "unchanged")
     else Result.new(id: id, outcome: "changed")
@@ -190,7 +201,7 @@ class TaxReturnBulkUpdate
     when "move_stage"
       return :unchanged if tax_return.tax_workflow_stage_id == value
     end
-    lock_stage!(tax_return)
+    return :stage_missing if lock_stage!(tax_return) == :stage_missing
     return :unchanged unless tax_return.changed?
 
     tax_return.save!
@@ -221,6 +232,10 @@ class TaxReturnBulkUpdate
     return if stage_id.blank?
 
     locked = TaxWorkflowStage.for_organization(organization).lock("FOR SHARE").find_by(id: stage_id)
+    # The stage a move targets was removed after the request was checked:
+    # that return fails, it doesn't read as already there.
+    return :stage_missing if locked.nil? && action == "move_stage"
+
     tax_return.stage = locked if locked
   end
 
@@ -243,7 +258,8 @@ class TaxReturnBulkUpdate
     counts = self.class.tally(results)
     # A list of { code, count }, not a hash keyed by code: the audit log
     # redacts any key that names a signature, which would hide the counts.
-    codes = results.filter_map(&:code).tally.map { |code, count| { code: code, count: count } }
+    # Only refusals count: an unchanged return's code (already_signed) isn't a failure.
+    codes = results.select { |result| result.outcome == "failed" }.filter_map(&:code).tally.map { |code, count| { code: code, count: count } }
     append_audit!(resource_type: "TaxReturn",
       metadata: { bulk: true, bulk_summary: true, bulk_action: action, selection: @selection, requested: results.size,
         **counts, failure_codes: codes.presence, bulk_run_id: @run_id }.compact)

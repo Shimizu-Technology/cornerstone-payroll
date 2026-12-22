@@ -39,6 +39,22 @@ RSpec.describe "Tax return bulk runs database guards", :rls do
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_return_bulk_runs" }
     expect(status).to include("installed" => true, "enabled" => true, "forced" => true, "policy" => true)
     expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([])
+    expect(DatabaseIntegrity.snapshot_sql(connection)).to include(TaxReturnBulkRunGuards.organization_trigger_name)
+    expect(DatabaseIntegrity.verify!(connection)).to be(true)
+  end
+
+  def move_to_org_b!(run)
+    connection.execute(<<~SQL)
+      UPDATE tax_return_bulk_runs SET organization_id = #{org_b.id}, requested_by_id = #{staff_b.id} WHERE id = #{run.id}
+    SQL
+  end
+
+  it "pins a run to its organization, even for the Tax system scope moving it with its requester" do
+    run = run!(org_a, staff_a)
+    TenantScope.as_tax_system(reason: "Prove a bulk run can't change organization", actor: "spec") do
+      refused(/rows never move to another organization/) { move_to_org_b!(run) }
+    end
+    expect(TenantScope.with_tax_staff(org_a.id) { TaxReturnBulkRun.find(run.id).organization_id }).to eq(org_a.id)
   end
 
   it "keeps the counts, status and size inside their limits" do
@@ -48,6 +64,9 @@ RSpec.describe "Tax return bulk runs database guards", :rls do
       refused(/tax_return_bulk_runs_finished_check/) { run.update_columns(status: "done") }
       refused(/tax_return_bulk_runs_return_ids_check/) { run.update_columns(total: 3) }
       refused(/tax_return_bulk_runs_public_id_check/) { run.update_columns(public_id: "not-a-token") }
+      # A running run always carries its worker's claim and heartbeat.
+      refused(/tax_return_bulk_runs_running_claim_check/) { run.update_columns(status: "running") }
+      refused(/tax_return_bulk_runs_claim_token_check/) { run.update_columns(claim_token: "nope") }
     end
   end
 
@@ -63,6 +82,13 @@ RSpec.describe "Tax return bulk runs database guards", :rls do
 
     context "under the runtime role" do
     before { enforce_as_runtime_role! }
+
+    it "pins a run to its organization under the runtime role too" do
+      run = run!(org_a, staff_a)
+      TenantScope.as_tax_system(reason: "Prove a bulk run can't change organization", actor: "spec") do
+        refused(/rows never move to another organization/) { move_to_org_b!(run) }
+      end
+    end
 
     it "shows each organization only its own runs, and Payroll scopes none" do
       run = run!(org_a, staff_a)

@@ -79,6 +79,15 @@ interface BulkReport {
   label?: string;
 }
 
+// Following a queued change: start quick, ease off to every 10 seconds, and
+// stop after 10 minutes (about 70 checks), leaving Check again. Each check
+// is one audited read, so a long run can't keep writing audit rows.
+const POLL_FIRST_MS = 1500;
+const POLL_MAX_MS = 10_000;
+const POLL_FOR_MS = 10 * 60_000;
+
+class StillRunning extends Error {}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = globalThis.setTimeout(resolve, ms);
@@ -381,9 +390,13 @@ export function TaxReturns(): ReactElement {
 
   async function waitForRun(run: TaxBulkRun, signal: AbortSignal): Promise<TaxBulkRun> {
     let current = run;
+    let delay = POLL_FIRST_MS;
+    const stopAt = Date.now() + POLL_FOR_MS;
     while (current.token && (current.status === 'queued' || current.status === 'running')) {
       setBulkProgress({ processed: current.processed, total: current.total });
-      await sleep(1500, signal);
+      if (Date.now() + delay > stopAt) throw new StillRunning();
+      await sleep(delay, signal);
+      delay = Math.min(Math.round(delay * 1.5), POLL_MAX_MS);
       current = await taxPracticeApi.getBulkRun(current.token, signal);
     }
     return current;
@@ -434,7 +447,9 @@ export function TaxReturns(): ReactElement {
         : undefined;
       if (accepted?.token) {
         // The change was accepted and may still be running: keep its token.
-        holdUnfinished(accepted.token, label, 'We couldn’t confirm the result. It may still be running in the background. Check again in a moment, or check the returns list.');
+        holdUnfinished(accepted.token, label, error instanceof StillRunning
+          ? 'This change is still running in the background. Check again in a few minutes.'
+          : 'We couldn’t confirm the result. It may still be running in the background. Check again in a moment, or check the returns list.');
         clearSelection();
       } else if (activeRun?.token) {
         holdUnfinished(activeRun.token, 'Your earlier change', 'Your earlier change to several returns is still running. Check on it before starting another. Nothing new was changed.');
@@ -473,9 +488,11 @@ export function TaxReturns(): ReactElement {
       setUnfinishedRun(undefined);
       reportRun(run, label, new Map((result?.items ?? []).map((item) => [item.id, `${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`])));
       setAttempt((current) => current + 1);
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return;
-      holdUnfinished(token, label, 'We still couldn’t confirm the result. Check the returns list, or try again in a moment.');
+      holdUnfinished(token, label, error instanceof StillRunning
+        ? 'This change is still running in the background. Check again in a few minutes.'
+        : 'We still couldn’t confirm the result. Check the returns list, or try again in a moment.');
     } finally {
       if (!controller.signal.aborted) {
         setBulkBusy(false);
@@ -583,7 +600,16 @@ export function TaxReturns(): ReactElement {
       setSavingRowId(null);
       // The page and its counts come from the server: reload them so a moved
       // return lands where the filters and sorting now put it.
-      if (moved) setAttempt((current) => current + 1);
+      if (moved) {
+        // It may now sit outside the list's filters: don't keep it selected unseen.
+        setSelectedIds((current) => {
+          if (!current.has(item.id)) return current;
+          const next = new Set(current);
+          next.delete(item.id);
+          return next;
+        });
+        setAttempt((current) => current + 1);
+      }
     }
   }
 

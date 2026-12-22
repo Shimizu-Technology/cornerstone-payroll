@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "support/tax_client_master_guards"
+require_relative "support/tax_return_bulk_run_guards"
+
 # One bulk change to Tax returns (assign, move stage, due date, priority,
 # 8879 requested) and how it went, so a queued change never depends on a
 # cache entry: the job reads its run from here, records progress and
@@ -11,9 +14,10 @@
 # Tax system scope read or write it. The person who started a run is tied to
 # the organization by a composite foreign key. public_id is a random
 # identifier the API shows instead of the row ID; a run is only ever read
-# back for the person who started it.
+# back for the person who started it. organization_id is pinned for life
+# (TaxReturnBulkRunGuards, also installed by DatabaseIntegrity).
 class CreateTaxReturnBulkRuns < ActiveRecord::Migration[8.1]
-  TABLE = "tax_return_bulk_runs"
+  TABLE = TaxReturnBulkRunGuards::TABLE
   ACTIONS = %w[assign_preparer assign_reviewer move_stage set_due_date set_priority request_signature].freeze
   STATUSES = %w[queued running done failed].freeze
   MAX_ROWS = 2_000
@@ -40,6 +44,11 @@ class CreateTaxReturnBulkRuns < ActiveRecord::Migration[8.1]
       t.string :error_code
       t.timestamptz :started_at
       t.timestamptz :finished_at
+      # The worker that claimed the run, and when it last finished a return.
+      # Its writes only land while the run is still running under this claim
+      # (TaxReturnBulkRun#fenced_update!), so a run closed as stale stays closed.
+      t.string :claim_token
+      t.timestamptz :heartbeat_at
       t.timestamps null: false
 
       t.check_constraint "public_id ~ '^[0-9a-f]{32}$'", name: "#{TABLE}_public_id_check"
@@ -56,6 +65,9 @@ class CreateTaxReturnBulkRuns < ActiveRecord::Migration[8.1]
       t.check_constraint "value IS NULL OR octet_length(value::text) <= 200", name: "#{TABLE}_value_check"
       t.check_constraint "error_code IS NULL OR error_code ~ '^[a-z_]{1,40}$'", name: "#{TABLE}_error_code_check"
       t.check_constraint "(status IN ('done', 'failed')) = (finished_at IS NOT NULL)", name: "#{TABLE}_finished_check"
+      t.check_constraint "claim_token IS NULL OR claim_token ~ '^[0-9a-f]{32}$'", name: "#{TABLE}_claim_token_check"
+      t.check_constraint "status <> 'running' OR (claim_token IS NOT NULL AND heartbeat_at IS NOT NULL)",
+        name: "#{TABLE}_running_claim_check"
     end
 
     add_index TABLE, :public_id, unique: true, name: "idx_#{TABLE}_public_id"
@@ -67,11 +79,13 @@ class CreateTaxReturnBulkRuns < ActiveRecord::Migration[8.1]
     add_foreign_key TABLE, :users, column: %i[requested_by_id organization_id], primary_key: %i[id organization_id],
       name: "fk_#{TABLE}_requested_by_tenant", on_delete: :restrict
 
+    execute TaxReturnBulkRunGuards.schema_sql(current_schema)
     RlsDatabase.install_tax_policy!(connection, TABLE)
   end
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    execute TaxReturnBulkRunGuards.drop_sql(current_schema)
     drop_table TABLE
   end
 

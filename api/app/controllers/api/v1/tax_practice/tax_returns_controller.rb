@@ -119,6 +119,9 @@ module Api
             return render_tax_denied(:not_found, reason: "Bulk change not found for this person")
           end
 
+          # The same stale rule as a new request: a run whose worker went
+          # quiet is closed as stopped here, so checking on it always ends.
+          run.close_if_stale!
           tax_audit("read", resource: run, metadata: { bulk_status: true, status: run.status })
           render json: { run: run.payload }
         end
@@ -413,22 +416,33 @@ module Api
 
         # Runs the change now. Whatever happens once returns start changing,
         # the response is the run as it ended.
+        # Claimed and fenced like the job: each return commits with a heartbeat.
         def run_bulk_inline(run)
           results = []
-          run.update_columns(status: "running", started_at: Time.current, updated_at: Time.current)
+          claimed = TaxReturnBulkRun.claim(TaxReturnBulkRun.for_organization(tax_organization), run.id)
+          raise TaxReturnBulkRun::Fenced, "Bulk run #{run.id} was taken before it started" unless claimed
+
+          run = claimed
           bulk_updater(run).run(run.return_ids, results: results)
           run.finish!(results, status: "done")
           render json: { run: run.payload }
+        rescue TaxReturnBulkRun::Fenced
+          render json: { run: run.reload.payload }
         rescue StandardError => error
           Rails.error.report(error, handled: true, severity: :error,
             context: { event: "tax_return_bulk_inline_stopped", bulk_run_id: run.id })
-          run.finish!(results, status: "failed", error_code: "stopped")
+          begin
+            run.finish!(results, status: "failed", error_code: "stopped")
+          rescue TaxReturnBulkRun::Fenced
+            run.reload
+          end
           render json: { run: run.payload }
         end
 
         def bulk_updater(run)
           TaxReturnBulkUpdate.new(organization: tax_organization, actor: current_user, action: run.bulk_action,
-            value: run.value, audit_context: bulk_audit_context, selection: run.selection, run_id: run.id)
+            value: run.value, audit_context: bulk_audit_context, selection: run.selection, run_id: run.id,
+            row_guard: -> { run.heartbeat! })
         end
 
         def bulk_audit_context

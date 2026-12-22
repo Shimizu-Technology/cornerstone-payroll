@@ -8561,6 +8561,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_130000) do
     t.string "error_code"
     t.timestamptz "started_at"
     t.timestamptz "finished_at"
+    t.string "claim_token"
+    t.timestamptz "heartbeat_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["organization_id", "requested_by_id"], name: "idx_tax_return_bulk_runs_one_active_per_requester", unique: true, where: "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]))"
@@ -8569,12 +8571,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_130000) do
     t.check_constraint "(status::text = ANY (ARRAY['done'::character varying, 'failed'::character varying]::text[])) = (finished_at IS NOT NULL)", name: "tax_return_bulk_runs_finished_check"
     t.check_constraint "bulk_action::text = ANY (ARRAY['assign_preparer'::character varying, 'assign_reviewer'::character varying, 'move_stage'::character varying, 'set_due_date'::character varying, 'set_priority'::character varying, 'request_signature'::character varying]::text[])", name: "tax_return_bulk_runs_bulk_action_check"
     t.check_constraint "cardinality(return_ids) >= 1 AND cardinality(return_ids) <= 2000 AND total = cardinality(return_ids)", name: "tax_return_bulk_runs_return_ids_check"
+    t.check_constraint "claim_token IS NULL OR claim_token::text ~ '^[0-9a-f]{32}$'::text", name: "tax_return_bulk_runs_claim_token_check"
     t.check_constraint "error_code IS NULL OR error_code::text ~ '^[a-z_]{1,40}$'::text", name: "tax_return_bulk_runs_error_code_check"
     t.check_constraint "expected_total IS NULL OR expected_total >= 1 AND expected_total <= 2000", name: "tax_return_bulk_runs_expected_total_check"
     t.check_constraint "jsonb_typeof(results) = 'array'::text AND jsonb_array_length(results) <= 2000 AND octet_length(results::text) <= 1000000", name: "tax_return_bulk_runs_results_check"
     t.check_constraint "processed >= 0 AND processed <= total AND changed_count >= 0 AND unchanged_count >= 0 AND failed_count >= 0 AND (changed_count + unchanged_count + failed_count) = processed", name: "tax_return_bulk_runs_counts_check"
     t.check_constraint "public_id::text ~ '^[0-9a-f]{32}$'::text", name: "tax_return_bulk_runs_public_id_check"
     t.check_constraint "selection::text = ANY (ARRAY['ids'::character varying, 'filter'::character varying]::text[])", name: "tax_return_bulk_runs_selection_check"
+    t.check_constraint "status::text <> 'running'::text OR claim_token IS NOT NULL AND heartbeat_at IS NOT NULL", name: "tax_return_bulk_runs_running_claim_check"
     t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'done'::character varying, 'failed'::character varying]::text[])", name: "tax_return_bulk_runs_status_check"
     t.check_constraint "value IS NULL OR octet_length(value::text) <= 200", name: "tax_return_bulk_runs_value_check"
   end
