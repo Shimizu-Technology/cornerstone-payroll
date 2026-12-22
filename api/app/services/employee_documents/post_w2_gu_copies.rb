@@ -88,7 +88,7 @@ module EmployeeDocuments
     end
 
     def documented_employee_ids
-      EmployeeDocument.where(company_id: @company.id, tax_year: @year).order(:employee_id).distinct.pluck(:employee_id).to_set
+      EmployeeDocument.w2gu_forms.where(company_id: @company.id, tax_year: @year).order(:employee_id).distinct.pluck(:employee_id).to_set
     end
 
     def pending_employee_ids(report)
@@ -108,7 +108,7 @@ module EmployeeDocuments
           employee = employees[employee_id]
           next unless employee
 
-          staged[employee_id] = FreezePdf.stage(bytes: bytes, source: employee, revision: 1, tax_year: @year)
+          staged[employee_id] = FreezePdf.stage(bytes: bytes, source: employee, revision: 1, tax_year: @year, tax_form: EmployeeDocument::W2GU)
         end
         outcome = yield staged
         kept = outcome.map(&:storage_key) if outcome.is_a?(Array)
@@ -137,7 +137,7 @@ module EmployeeDocuments
           # The W-2 inputs the copy was drawn from, so staff can see when
           # the figures change after posting (a copy is never reposted).
           facts = { payroll_facts_sha256: snapshot[:fingerprint], payroll_facts_checked_at: posted_at }
-          document = FreezePdf.record_staged!(upload, source: employee, tax_year: @year, posted_at: posted_at, revision: 1,
+          document = FreezePdf.record_staged!(upload, source: employee, tax_year: @year, tax_form: EmployeeDocument::W2GU, posted_at: posted_at, revision: 1,
             payroll_facts: facts)
           TaxFormRetention.extend_former_access!(employee: employee, tax_year: @year, actor: @actor, user: @user)
           document

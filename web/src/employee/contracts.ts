@@ -509,15 +509,19 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
 }
 
 // ---------- GET /employee/tax_forms ----------
-// Served (TaxFormsController, M4-5): { tax_forms: [{ id, tax_year, kind: "w2gu",
-//   status: "posted" | "withdrawn", corrected, posted_at, pdf_available, available_through }] },
-// newest year first. "posted" can be downloaded; "withdrawn" means staff pulled
-// it and a corrected form is being prepared (no W-2c yet). PDF (frozen,
-// no-store): /employee/tax_forms/:id/pdf.
+// Served (TaxFormsController, M4-5): { tax_forms: [{ id, tax_year,
+//   kind: "w2gu" | "form_1099_nec", status: "posted" | "withdrawn", corrected,
+//   posted_at, pdf_available, available_through }] }, newest year first. A
+// contractor's 1099-NEC Copy B is "form_1099_nec". "posted" can be downloaded;
+// "withdrawn" means staff pulled it and a corrected form is being prepared.
+// PDF (frozen, no-store): /employee/tax_forms/:id/pdf.
+
+export type TaxFormKind = 'w2gu' | 'form_1099_nec';
 
 export interface TaxForm {
   id: string;
   taxYear: number;
+  kind: TaxFormKind;
   status: 'posted' | 'withdrawn';
   corrected: boolean;
 }
@@ -528,8 +532,8 @@ export function parseTaxForms(data: unknown): TaxForm[] {
     const formId = id(form?.id);
     const year = form?.tax_year;
     if (!form || !formId || !Number.isInteger(year)) return [];
-    if (form.kind !== 'w2gu' || (form.status !== 'posted' && form.status !== 'withdrawn')) return [];
-    return [{ id: formId, taxYear: year as number, status: form.status, corrected: bool(form.corrected) }];
+    if ((form.kind !== 'w2gu' && form.kind !== 'form_1099_nec') || (form.status !== 'posted' && form.status !== 'withdrawn')) return [];
+    return [{ id: formId, taxYear: year as number, kind: form.kind, status: form.status, corrected: bool(form.corrected) }];
   });
 }
 

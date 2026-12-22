@@ -3,7 +3,8 @@ import { context, employeeBaseUrl, job, json, mockEmployeeApi, signIn, tenantQue
 
 // A 1099 contractor signed in to the employee app (Leon, Dec 22 2026): Home,
 // a pay stub and Tax forms say they're a contractor, that no taxes are
-// withheld, and that their 1099-NEC comes later. Fictional data only.
+// withheld, and where their 1099-NEC appears; once it's posted, Tax forms
+// lists it to download. Fictional data only.
 const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
 
 test.skip(Boolean(process.env.E2E_BASE_URL), 'Needs the local employee dev server');
@@ -33,13 +34,13 @@ const contractDetail = {
   earlier_versions: [],
 };
 
-async function asContractor(page: Page): Promise<void> {
+async function asContractor(page: Page, taxForms: unknown[] = []): Promise<void> {
   await signIn(page);
   await mockEmployeeApi(page, {
     context: { ...context, first_name: 'Casey', worker_type: '1099' },
     job: { ...job, role: 'Graphic design', department: null, worker_type: '1099', pay: { type: 'flat_fee', per_period: '500.00', change: null } },
     statements: () => [contractStub],
-    taxForms: [],
+    taxForms,
   });
   // Registered after the shared mock, so it answers first.
   await page.route('**/api/v1/employee/statements/701', (route) => json(route, contractDetail));
@@ -87,6 +88,25 @@ for (const width of [390, 1280]) {
       await expect(page.getByText("Your 1099-NEC will appear here after it's issued")).toBeVisible();
       await expect(page.getByText(/W-2GU|W-4/)).toHaveCount(0);
       await shot(page, 'contractor-03-tax-forms', width);
+    });
+
+    test('Tax forms lists a posted 1099-NEC and downloads it, with a withdrawn one shown as being corrected', async ({ page }) => {
+      await asContractor(page, [
+        { id: '91', tax_year: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false, pdf_available: true },
+        { id: '90', tax_year: 2025, kind: 'form_1099_nec', status: 'withdrawn', corrected: false, pdf_available: false },
+      ]);
+      await page.goto(`/taxes?${tenantQuery}`);
+      const current = page.getByRole('region', { name: '2026 1099-NEC' });
+      await expect(current).toContainText('Your 2026 Form 1099-NEC. It shows what you were paid as a contractor.');
+      await expect(current).toContainText("You'll also get a paper copy.");
+      await expect(page.getByRole('region', { name: '2025 1099-NEC' })).toContainText('A corrected form is being prepared');
+      await expect(page.getByText("Your 1099-NEC will appear here after it's issued")).toHaveCount(0);
+      await expect(page.getByText(/W-2GU|W-4/)).toHaveCount(0);
+      await shot(page, 'contractor-04-tax-forms-1099-nec', width);
+
+      const download = page.waitForEvent('download');
+      await current.getByRole('button', { name: /Download 1099-NEC/ }).click();
+      expect((await download).suggestedFilename()).toBe('1099-nec-2026.pdf');
     });
   });
 }

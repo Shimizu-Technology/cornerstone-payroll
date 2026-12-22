@@ -109,10 +109,42 @@ describe('a contractor in the employee app', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
     expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
-    expect(screen.getByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
+    expect(await screen.findByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
     expect(screen.queryByText(/W-2GU/)).toBeNull();
     expect(screen.queryByText(/W-4/)).toBeNull();
-    // Nothing asks for W-2GU copies a contractor never gets.
+    // The list is read, so a posted 1099-NEC shows once it's issued.
+    expect(calledPaths(fetchMock)).toContain('/employee/tax_forms');
+  });
+
+  it('lists a posted 1099-NEC in place of the placeholder, and a withdrawn one as being corrected', async () => {
+    window.history.pushState({}, '', '/taxes');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/tax_forms': () => Response.json({ tax_forms: [
+        { id: '91', tax_year: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false, pdf_available: true },
+        { id: '90', tax_year: 2025, kind: 'form_1099_nec', status: 'withdrawn', corrected: false, pdf_available: false },
+      ] }),
+    }));
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { name: '2026 1099-NEC' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Download 1099-NEC/ })).toBeTruthy();
+    expect(screen.getByText('Your 2026 Form 1099-NEC. It shows what you were paid as a contractor.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '2025 1099-NEC' })).toBeTruthy();
+    expect(screen.getByText('A corrected form is being prepared')).toBeTruthy();
+    expect(screen.queryByText("Your 1099-NEC will appear here after it's issued")).toBeNull();
+    expect(screen.queryByText(/W-2GU/)).toBeNull();
+  });
+
+  it('shows the placeholder without asking for forms while the app\'s tax forms are off', async () => {
+    window.history.pushState({}, '', '/taxes');
+    const fetchMock = routes('1099', {
+      '/employee/context': () => Response.json({
+        first_name: 'Casey', status: 'active', worker_type: '1099', w2_delivery: 'mailed',
+        features: { stubs: true, tax_forms: false, profile_requests: false, delivery_consent: false },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+    expect(await screen.findByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
     expect(calledPaths(fetchMock)).not.toContain('/employee/tax_forms');
   });
 

@@ -175,7 +175,7 @@ module EmployeeDocuments
     # A bounce or complaint is recorded for staff, without the address.
     def audit_problem!(notice)
       company = notice.company
-      source = notice.kind == TaxFormNotice::KIND ? "employee_tax_forms" : "employee_pay_stubs"
+      source = TaxFormNotice.tax_form_kind?(notice.kind) ? "employee_tax_forms" : "employee_pay_stubs"
       AuditLog.record!(
         actor: AuditActor.system_job(name), organization_id: company.organization_id, company_id: company.id,
         action: "#{source}#notice_#{notice.delivery_status}", record_type: "EmployeeDocumentNotice",
