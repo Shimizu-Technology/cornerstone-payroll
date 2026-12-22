@@ -642,7 +642,7 @@ module Api
           end
 
           def seed_default_pages!(site)
-            WebsitePageSchema.default_pages_for(site.template_key).each do |page_attrs|
+            WebsitePageSchema.default_pages_for(site.template_key, layout_style: site.branding["layout_style"]).each do |page_attrs|
               site.pages.create!(
                 organization_id: site.organization_id,
                 company_id: site.company_id,

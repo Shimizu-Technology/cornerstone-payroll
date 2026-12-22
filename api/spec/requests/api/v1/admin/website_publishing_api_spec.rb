@@ -510,6 +510,8 @@ RSpec.describe "Website publishing admin API", type: :request do
       post "#{company_path}/media", headers: headers, params: { file: file, kind: "photo", alt_text: "Sample" }
       expect(response).to have_http_status(:created), response.body
       id = response.parsed_body.dig("media", "id")
+      put company_path, headers: headers, as: :json, params: { site: { seo_metadata: { favicon_media_asset_id: id } } }
+      expect(response).to have_http_status(:ok), response.body
       member = { name: "Sample Member", role: "Director", media_asset_id: id, image_alt: "Studio director", featured: true }
       patch "#{company_path}/pages/home", headers: headers, as: :json, params: { page: { sections: [ { type: "team_roster", items: [ member ] } ] } }
       expect(response).to have_http_status(:ok), response.body
@@ -520,7 +522,7 @@ RSpec.describe "Website publishing admin API", type: :request do
       expect(response).to have_http_status(:accepted), response.body
       expect(WebsiteMediaStorage).not_to have_received(:load)
       perform_enqueued_jobs(only: WebsitePublishJob)
-      expect(memory.live_files("studio-team").fetch("/index.html")).to include("Sample Member", "/assets/media/", 'alt="Studio director"')
+      expect(memory.live_files("studio-team").fetch("/index.html")).to include("Sample Member", '<link rel="icon" href="/assets/media/', 'alt="Studio director"')
     end
   end
 

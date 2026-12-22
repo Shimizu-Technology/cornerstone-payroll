@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { WebsiteRelease } from '@/services/website-admin';
-import { choiceLabel, primaryColorFeedback, releaseDisplay, siteHostFor, sitesBaseDomain, slugProblem, usableDraft, websiteDraftStamp, websiteErrorMessage } from './website-admin';
+import { analyticsProblem, choiceLabel, primaryColorFeedback, releaseDisplay, siteHostFor, sitesBaseDomain, slugProblem, usableDraft, websiteDraftStamp, websiteErrorMessage } from './website-admin';
 import { cleanSections, fieldMax, httpsUrlProblem, linkProblem, SECTION_SPECS, sectionProblems } from './website-sections';
 
 const release = (overrides: Partial<WebsiteRelease>): WebsiteRelease => ({
@@ -11,6 +11,28 @@ const release = (overrides: Partial<WebsiteRelease>): WebsiteRelease => ({
 });
 
 describe('website admin helpers', () => {
+  it('requires a matching public analytics identifier and provider', () => {
+    const domain = ('a'.repeat(63) + '.').repeat(3) + 'b'.repeat(61);
+    expect(analyticsProblem({ analytics_provider: 'plausible', analytics_id: domain })).toBeUndefined();
+    expect(analyticsProblem({ analytics_provider: 'plausible', analytics_id: domain + 'b' })).toBeTruthy();
+    expect(analyticsProblem({})).toBeUndefined();
+    expect(analyticsProblem({ analytics_id: 'example.com' })).toBeTruthy();
+    for (const [provider, valid, invalid] of [
+      ['ga4', 'G-123456', 'G-12345'], ['ga4', 'G-ABCDEF01234567', 'G-ABCDEF012345678'],
+      ['plausible', 'a-b.example.com', 'Example.com'], ['plausible', 'example.com', 'example.com/path'],
+      ['cloudflare_web_analytics', '01af'.repeat(8), '01AF'.repeat(8)],
+    ] as const) {
+      expect(analyticsProblem({ analytics_provider: provider })).toBeTruthy();
+      expect(analyticsProblem({ analytics_provider: provider, analytics_id: valid })).toBeUndefined();
+      expect(analyticsProblem({ analytics_provider: provider, analytics_id: invalid })).toBeTruthy();
+    }
+  });
+
+  it('suggests a brand color for the selected layout', () => {
+    expect(primaryColorFeedback('invalid', 'employer_business', 'training_and_tours').text).toContain('#0f2942');
+    expect(primaryColorFeedback('invalid', 'accounting_tax_firm', 'training_and_tours').text).toContain('#1d3a5f');
+  });
+
   it('ignores blank topic lines before validating and saving', () => {
     const section = { type: 'form_embed', form_kind: 'contact', topics: [' Classes ', '', 'Events', '  '] } as const;
     const draft = { ...section, topics: [...section.topics] };

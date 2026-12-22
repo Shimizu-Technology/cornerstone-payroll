@@ -303,9 +303,11 @@ describe('WebsiteAdmin address and publishing', () => {
 describe('WebsiteAdmin pages, brand and preview', () => {
   it('waits for library results and reports a failed fetch without blaming the selected photo', async () => {
     let reject!: (reason: Error) => void;
-    mocks.website.media.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    mocks.website.media.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
     mocks.website.overview.mockResolvedValue(overview({ site: site({ branding: { logo_media_asset_id: 4 } }) }));
     renderAt('/settings/website?tab=content');
+    // The picker can mount before the provider's effect starts the request.
+    await waitFor(() => expect(mocks.website.media).toHaveBeenCalledTimes(1));
     const picker = await screen.findByLabelText('Logo from library');
     expect(picker.getAttribute('aria-invalid')).toBe('false');
     await act(async () => reject(new Error('Unavailable')));
@@ -501,6 +503,27 @@ describe('WebsiteAdmin pages, brand and preview', () => {
     expect(screen.getByText(/Home, section 1 \(Large banner\): fill in heading\./)).toBeTruthy();
     expect(screen.getByText(/button link must start with https:\/\/ or \//)).toBeTruthy();
     expect(mocks.website.savePage).not.toHaveBeenCalled();
+  });
+
+  it('trims the favicon URL only on save and omits it when cleared with spaces', async () => {
+    mocks.website.saveSite.mockImplementation(async (_scope, input) => ({ site: site(input), pages: pages() }));
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=content');
+    const favicon = await screen.findByLabelText<HTMLInputElement>('Favicon URL (optional)');
+    const url = 'https://example.com/icon.png';
+    await user.click(favicon);
+    await user.paste(' ' + url + ' ');
+    expect(favicon.value).toBe(' ' + url + ' ');
+    await user.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(favicon.value).toBe(url));
+    expect(mocks.website.saveSite.mock.calls[0][1].seo_metadata).toEqual({ favicon_url: url });
+
+    await user.clear(favicon);
+    await user.paste('   ');
+    await user.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(mocks.website.saveSite).toHaveBeenCalledTimes(2));
+    expect(mocks.website.saveSite.mock.calls[1][1].seo_metadata).not.toHaveProperty('favicon_url');
+    await waitFor(() => expect(favicon.value).toBe(''));
   });
 
   it('gives brand color contrast feedback and saves brand changes to the site', async () => {

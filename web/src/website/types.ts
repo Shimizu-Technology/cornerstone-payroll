@@ -11,6 +11,7 @@ export type WebsiteFormKind = 'contact' | 'interest' | 'business_tax_inquiry';
 export interface SocialLink { platform: string; url: string; label?: string }
 export interface DirectoryPhone { label: string; number: string; whatsapp?: boolean }
 export interface WebsiteBranding {
+  layout_style?: 'standard' | 'training_and_tours';
   social_links?: SocialLink[];
   display_name?: string;
   tagline?: string;
@@ -25,6 +26,12 @@ export interface WebsiteBranding {
 }
 
 export interface WebsiteSeoMetadata {
+  favicon_media_asset_id?: number;
+  favicon_url?: string;
+  schema_type?: string;
+  twitter_card?: 'summary' | 'summary_large_image';
+  analytics_provider?: 'plausible' | 'cloudflare_web_analytics' | 'ga4';
+  analytics_id?: string;
   title_template?: string;
   default_description?: string;
   og_image_media_asset_id?: number;
@@ -33,6 +40,7 @@ export interface WebsiteSeoMetadata {
 }
 
 export interface WebsiteListItem {
+  image_url?: string;
   media_asset_id?: number;
   image_alt?: string;
   title?: string;
@@ -96,6 +104,7 @@ export interface WebsitePage {
 }
 
 export interface WebsiteSiteData {
+  canonical_origin?: string;
   media?: import('./media').WebsiteMedia[];
   site: {
     site_host_label: string;

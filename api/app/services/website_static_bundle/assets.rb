@@ -9,6 +9,45 @@ class WebsiteStaticBundle
   module Assets
     module_function
 
+    GA4 = <<~JS.freeze
+      (function () {
+        var script = document.currentScript;
+        var id = script && script.dataset.gaId;
+        if (!id || !/^G-[A-Z0-9]{6,14}$/.test(id)) return;
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { window.dataLayer.push(arguments); }
+        gtag('js', new Date());
+        gtag('config', id, {
+          allow_google_signals: false, allow_ad_personalization_signals: false,
+          page_location: location.origin + location.pathname
+        });
+      }());
+    JS
+
+    TOURS = <<~CSS.freeze
+      .hero{position:relative;isolation:isolate;color:white;padding:clamp(5rem,10vw,9rem) 0}
+      .hero-grid{display:block}
+      .hero-grid>div:first-child{max-width:42rem}
+      .hero .visual,.hero:before{position:absolute;inset:0;z-index:-2}
+      .hero .visual>*{height:100%;border-radius:0}
+      .hero:before{content:"";z-index:-1;background:linear-gradient(100deg,rgba(4,21,38,.85),rgba(4,21,38,.62))}
+      .hero h1,.hero h2{font-size:clamp(2.6rem,5.6vw,4.75rem);letter-spacing:-.045em;line-height:1.03;color:white}
+      .hero .button-light{background:white;color:var(--ink)}
+      .hero .button-outline{color:white;border-color:white}
+      .hero .eyebrow{letter-spacing:.14em;text-transform:uppercase;font-size:.8rem}
+      .cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:1.5rem;margin-top:2rem}
+      .card,.team article,.gallery figure{overflow:hidden;border-radius:1rem;box-shadow:0 10px 30px #0f294215}
+      .card{padding:1.5rem;border-top:0}
+      .card .photo{max-width:none;width:calc(100% + 3rem);margin:-1.5rem -1.5rem 1.25rem;border-radius:0}
+      .card strong{display:inline-block;padding:.25rem .75rem;border-radius:2rem;background:#f1f5f9;color:var(--text)}
+      .card h3{font-size:1.35rem}
+      .team{grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))}
+      .team article{border-top:4px solid var(--accent)}
+      .monogram{display:grid;place-items:center;background:var(--primary);color:var(--on-primary);width:4rem;height:4rem;border-radius:50%;font-size:1.75rem;font-weight:700;margin:1.25rem 0 0 1.25rem}
+      .gallery .photo{border-radius:0}
+      .gallery figcaption{padding:.8rem 1rem}
+    CSS
+
     CUSTOM_NAVIGATION_CSS = <<~CSS.freeze
         .nav-wide{max-width:100%;min-width:0;overflow-x:auto}
         .nav-wide ul{flex-wrap:nowrap;white-space:nowrap}

@@ -2,7 +2,10 @@
 
 require "rails_helper"
 
-RSpec.describe OnboardingForms::Tracker do
+# Every example, setup included, runs at noon Guam on the tracker's today, so
+# the employee app's profile (effective the day it is made), elections dated
+# Date.current and relative travel all share that one date.
+RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam").local(2026, 12, 21, 12) do
   include EmployeeLinkHelpers
   include W9SpecHelpers
   include W4ReviewSpecHelpers
