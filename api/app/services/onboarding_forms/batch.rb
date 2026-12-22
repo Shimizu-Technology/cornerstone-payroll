@@ -313,8 +313,11 @@ module OnboardingForms
       batch.form_kind == "w9" ? OnboardingFormW9BatchJob : OnboardingFormBatchJob
     end
 
-    def latest(company)
-      OnboardingFormBatch.where(company_id: company.id, started_at: 1.day.ago..).order(started_at: :desc, id: :desc).first
+    # form_kind: the latest batch of that form only ("w4" or "w9").
+    def latest(company, form_kind: nil)
+      scope = OnboardingFormBatch.where(company_id: company.id, started_at: 1.day.ago..)
+      scope = scope.where(form_kind: form_kind) if form_kind
+      scope.order(started_at: :desc, id: :desc).first
     end
 
     # sends, links and invites: pass the batch's loaded sends, its

@@ -321,6 +321,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       get base(viewer), headers: headers(viewer)
       expect(response).to have_http_status(:ok)
       expect(data["batch"]).to be_nil
+      expect(data["other_batch"]).to be_nil
       expect(data["counts"]).to include("no_email" => 0, "never_received" => 0, "open_request" => 0)
       expect(response.body).not_to include("Excluded Synthetic")
 
@@ -329,6 +330,28 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       get "#{base(viewer)}/blank_forms", headers: headers(viewer), params: { form: "w4", employee_ids: employee.id.to_s }
       expect(response).to have_http_status(:forbidden)
       expect(batch.reload).to be_running
+    end
+
+    it "keeps the W-4 batch's card when a W-9 batch starts after it, so its left-out rows stay visible" do
+      finished = ->(kind, started_at, exclusions) do
+        OnboardingFormBatch.create!(company: company, form_kind: kind, request_key: SecureRandom.uuid, status: "finished",
+          started_by: manager, started_by_staff: false, selected_count: 1, excluded_count: exclusions.size, started_at: started_at,
+          finished_at: started_at + 1.minute, exclusions: exclusions)
+      end
+      finished.call("w4", 3.days.ago, [])
+      w4 = finished.call("w4", 2.hours.ago, [ { employee_id: 998, name: "Left Out Synthetic", reason: "Add email first" } ])
+      w9 = finished.call("w9", 1.hour.ago, [])
+
+      get base(manager), headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(data["batch"]).to include("id" => w9.id, "form_kind" => "w9")
+      expect(data["other_batch"]).to include("id" => w4.id, "form_kind" => "w4")
+      expect(data["other_batch"]["excluded"]).to contain_exactly(include("name" => "Left Out Synthetic", "reason" => "Add email first"))
+
+      # Older than a day: no card, as for the latest batch.
+      w4.update!(started_at: 2.days.ago)
+      get base(manager), headers: headers(manager)
+      expect(data["other_batch"]).to be_nil
     end
 
     it "lets a client manager see the full tracker with counts for their company" do

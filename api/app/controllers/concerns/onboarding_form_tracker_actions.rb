@@ -43,7 +43,11 @@ module OnboardingFormTrackerActions
     # Viewers never see a batch, and their reads never write (spec v6 §3.5).
     latest = OnboardingForms::Batch.latest(current_company) unless viewer?
     OnboardingForms::Batch.nudge!(latest) if latest && !impersonated?
-    render json: { data: tracker_payload(tracker, latest&.reload) }
+    # A mixed send runs a W-4 batch, then a W-9 batch. Keep the other form's latest batch on the page too, so its
+    # failed, skipped and left-out rows stay visible after the next batch starts. One batch runs at a time, so
+    # this one is never the running one.
+    other = OnboardingForms::Batch.latest(current_company, form_kind: latest.form_kind == "w9" ? "w4" : "w9") if latest
+    render json: { data: tracker_payload(tracker, latest&.reload, other) }
   end
 
   def preview
@@ -188,7 +192,7 @@ module OnboardingFormTrackerActions
     can_send? && W9InviteService.inviter_allowed?(current_user, current_company)
   end
 
-  def tracker_payload(tracker, latest)
+  def tracker_payload(tracker, latest, other = nil)
     rows = tracker.rows
     setting = tracker.setting
     w4_link_enabled = OnboardingForms::W4Delivery.link_enabled?(current_company, setting: setting)
@@ -198,6 +202,7 @@ module OnboardingFormTrackerActions
       counts: viewer? ? viewer_counts(rows) : counts(rows),
       setting: setting_payload(setting),
       batch: latest && OnboardingForms::Batch.payload(latest, for_staff: staff?),
+      other_batch: other && OnboardingForms::Batch.payload(other, for_staff: staff?),
       app_enabled: tracker.app_enabled?,
       # A worker can sign a W-4 online in the app, or on an emailed W-4 link
       # (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md §3), which needs no app.

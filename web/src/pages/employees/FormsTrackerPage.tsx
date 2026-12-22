@@ -30,7 +30,7 @@ import {
   type FormsTrackerRow,
 } from '@/services/onboarding-forms-api';
 import { SendFormsDialog } from './SendFormsDialog';
-import { w4RouteLabel, w4RouteSentence } from './w4-route';
+import { W4_ROUTE_RECHECK, w4RouteLabel, w4RouteSentence } from './w4-route';
 import { W9BulkReviewDialog } from './W9BulkReviewDialog';
 
 // The forms tracker (onboarding spec v6 §3, §4). Staff and client managers
@@ -307,6 +307,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
             {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch}
               canCancel={tracker.batch.form_kind === 'w9' ? canSendW9 : canSend} api={api}
               onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+            {/* The other form's last batch: a mixed send's W-4 results stay here after its W-9 batch starts. */}
+            {!viewOnly && tracker.other_batch && <BatchCard batch={tracker.other_batch} canCancel={false} api={api}
+              onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
 
             {!viewOnly && tracker.counts.never_received > 0 && (
               <Card>
@@ -443,7 +446,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
         {dialog?.kind === 'mixed' && tracker && (
           <SendFormsDialog w4Ids={selectedW4.map((row) => row.employee_id)} w9Ids={selectedW9.map((row) => row.employee_id)}
             api={api} companyId={companyId} audience={audience} formYear={tracker.w4_form_year}
-            onClose={() => { setDialog(null); void load(); }}
+            onClose={() => { setDialog(null); void load(); }} onRefresh={() => { void load(); }}
             onFinished={(next) => { setDialog(null); setSelected(new Set()); setNotice(next); void load(); }} />
         )}
         {dialog?.kind === 'preview' && tracker && (
@@ -799,7 +802,7 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
           <DialogTitle>Review W-4 invites</DialogTitle>
           <DialogDescription>
             Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4.
-            {routeSentence ? ` ${routeSentence}` : ''}
+            {routeSentence ? ` ${routeSentence} ${W4_ROUTE_RECHECK}` : ''}
             {' '}You'll confirm it's you before they go out.
           </DialogDescription>
         </DialogHeader>

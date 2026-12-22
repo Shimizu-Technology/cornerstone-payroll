@@ -140,7 +140,7 @@ describe('FormsTrackerPage sending W-4s and W-9s together', () => {
       .toBeTruthy();
     expect(stepUp.send).toHaveBeenNthCalledWith(1, expect.objectContaining({ employee_ids: [1, 2] }));
     expect(stepUp.send.mock.calls[0][0]).not.toHaveProperty('form_kind');
-    expect(api.batch).toHaveBeenCalledWith(21);
+    expect(api.batch).toHaveBeenCalledWith(21, expect.any(AbortSignal));
     expect(stepUp.send).toHaveBeenNthCalledWith(2, expect.objectContaining({
       employee_ids: [11], form_kind: 'w9', email_binding_confirmed: true, confirmation_key: 'b'.repeat(64),
     }));
@@ -168,7 +168,7 @@ describe('FormsTrackerPage sending W-4s and W-9s together', () => {
     await user.click(within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Send 3 invites' }));
 
-    await waitFor(() => expect(within(dialog).getByText(/The W-4 invites went out\. The W-9 invites did not start: The list changed\./))
+    await waitFor(() => expect(within(dialog).getByText(/2 W-4 invites went out\. The W-9 invites did not start: The list changed\./))
       .toBeTruthy(), { timeout: 8000 });
     expect(within(dialog).getByRole('button', { name: 'Close' })).toBeTruthy();
   }, 15_000);
@@ -181,6 +181,22 @@ describe('FormsTrackerPage W-4 routes and paused sends', () => {
     api.previewW9.mockResolvedValue({ data: w9Preview });
   });
   afterEach(cleanup);
+
+  it('keeps the W-4 card under the W-9 card, so who the W-4s missed stays in view', async () => {
+    const counts = { selected: 2, excluded: 1, sent: 2, queued: 0, skipped: 0, failed: 0, cancelled: 0, revoked: 0, revoke_failed: 0 };
+    api.get.mockResolvedValue({ data: tracker({
+      batch: { id: 22, form_kind: 'w9', status: 'finished', started_at: '2026-12-23T01:00:00Z', finished_at: '2026-12-23T01:01:00Z',
+        started_by: 'Morgan Synthetic', counts: { ...counts, selected: 1, sent: 1, excluded: 0 }, excluded: [], results: [] },
+      other_batch: { id: 21, form_kind: 'w4', status: 'finished', started_at: '2026-12-23T00:00:00Z', finished_at: '2026-12-23T00:01:00Z',
+        started_by: 'Morgan Synthetic', counts, excluded: [{ employee_id: 3, name: 'Casey Synthetic', reason: 'Add email first' }],
+        results: [] },
+    }) });
+    renderPage();
+    expect(await screen.findByText('W-9 invites sent')).toBeTruthy();
+    expect(screen.getByText('W-4 invites sent')).toBeTruthy();
+    expect(screen.getByText('Casey Synthetic')).toBeTruthy();
+    expect(screen.queryAllByRole('button', { name: 'Cancel batch' })).toHaveLength(0);
+  });
 
   it('says why sending is paused while a batch runs', async () => {
     api.get.mockResolvedValue({ data: tracker({ batch: {
@@ -222,6 +238,8 @@ describe('FormsTrackerPage W-4 routes and paused sends', () => {
     api.get.mockResolvedValue({ data: tracker() });
     const dialog = await openW4Review();
     expect(within(dialog).getByText(/The list shows who gets an emailed link and who signs in the employee app\./)).toBeTruthy();
+    // The route is a prediction made at review time.
+    expect(within(dialog).getByText(/This is checked again when you send/)).toBeTruthy();
     expect(within(dialog).getByText('a••••@example.test · Please complete · Emailed link')).toBeTruthy();
     expect(within(dialog).getByText('j••••@example.test · Please complete · Employee app')).toBeTruthy();
   });

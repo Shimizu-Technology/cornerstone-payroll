@@ -51,13 +51,18 @@ function batch(status: FormsBatch['status'], overrides: Partial<FormsBatch['coun
 const started = (id: number) => new Response(JSON.stringify({ data: { id, status: 'running' } }), { status: 202 });
 const refused = (error: string, status = 422) => new Response(JSON.stringify({ error }), { status });
 
-function renderDialog({ w4 = [1, 2], w9 = [11] }: { w4?: number[]; w9?: number[] } = {}) {
-  const onFinished = vi.fn();
-  render(
+type Notice = { tone: 'success' | 'warning'; text: string };
+
+function renderDialog({ w4 = [1, 2], w9 = [11], onFinished = vi.fn<(notice: Notice) => void>(), waitLimitMs }: {
+  w4?: number[]; w9?: number[]; onFinished?: (notice: Notice) => void; waitLimitMs?: number;
+} = {}) {
+  const onRefresh = vi.fn();
+  const view = render(
     <SendFormsDialog w4Ids={w4} w9Ids={w9} api={api as unknown as ReturnType<typeof onboardingFormsApi>} companyId={7}
-      audience="client" formYear={2027} onClose={vi.fn()} onFinished={onFinished} pollMs={5} />,
+      audience="client" formYear={2027} onClose={vi.fn()} onFinished={onFinished} onRefresh={onRefresh} pollMs={5}
+      waitLimitMs={waitLimitMs} />,
   );
-  return { onFinished, user: userEvent.setup() };
+  return { onFinished, onRefresh, unmount: view.unmount, user: userEvent.setup() };
 }
 
 async function confirmAndSend(user: ReturnType<typeof userEvent.setup>, label = 'Send 3 invites') {
@@ -192,7 +197,8 @@ describe('SendFormsDialog', () => {
     ] }) });
     renderDialog();
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('Each gets an invite to sign in the employee app.')).toBeTruthy();
+    expect(await within(dialog).findByText(/^Each gets an invite to sign in the employee app\. This is checked again when you send/))
+      .toBeTruthy();
     expect(within(dialog).getByText('a••••@example.test · Employee app')).toBeTruthy();
     cleanup();
 
@@ -205,5 +211,163 @@ describe('SendFormsDialog', () => {
     expect(await within(again).findByText('a••••@example.test')).toBeTruthy();
     expect(within(again).queryByText(/Emailed link|Employee app/)).toBeNull();
     expect(within(again).queryByText(/Each gets an emailed link|Each gets an invite to sign in the employee app/)).toBeNull();
+  });
+
+  it('does not start the W-9s when the W-4 batch ends in a status it does not know', async () => {
+    stepUp.send.mockResolvedValueOnce(started(21));
+    api.batch.mockResolvedValue({ data: { ...batch('finished').data, status: 'stalled' as FormsBatch['status'] } });
+    const { onFinished } = renderDialog();
+    const dialog = await confirmAndSend(userEvent.setup());
+
+    expect(await within(dialog).findByText(/The W-4 invites stopped without finishing, so the W-9 invites did not start\./)).toBeTruthy();
+    expect(stepUp.send).toHaveBeenCalledTimes(1);
+    expect(onFinished).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: /Send|Try again/ })).toBeNull();
+  });
+
+  it('names who the W-4 start left out that the review did not, on a W-4-only send', async () => {
+    api.preview.mockResolvedValue({ data: w4Preview({
+      excluded: [{ employee_id: 3, name: 'Casey Synthetic', reason: 'Already signed' }],
+    }) });
+    api.previewW9.mockResolvedValue({ data: empty('w9') });
+    const startedBatch = batch('running', { selected: 1, excluded: 2, sent: 0, queued: 1 }).data;
+    startedBatch.excluded = [
+      { employee_id: 3, name: 'Casey Synthetic', reason: 'Already signed' },
+      { employee_id: 2, name: 'Jordan Synthetic', reason: 'Add email first' },
+    ];
+    stepUp.send.mockResolvedValueOnce(new Response(JSON.stringify({ data: startedBatch }), { status: 202 }));
+    const { onFinished, user } = renderDialog({ w9: [] });
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText(/W-9 for contractors/);
+    await user.click(within(dialog).getByRole('button', { name: 'Send 2 invites' }));
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'warning',
+      text: '1 W-4 invite started. Not sent: Jordan Synthetic (left out: Add email first). This page updates as they go out.' }));
+    expect(api.batch).not.toHaveBeenCalled();
+  });
+
+  it('counts what the finished W-4 batch sent and names at most five it missed, start-time exclusions included', async () => {
+    const startedBatch = batch('running', { selected: 1, excluded: 1 }).data;
+    startedBatch.excluded = [{ employee_id: 2, name: 'Jordan Synthetic', reason: 'Add email first' }];
+    stepUp.send.mockResolvedValueOnce(new Response(JSON.stringify({ data: startedBatch }), { status: 202 })).mockResolvedValueOnce(started(22));
+    const failed = Array.from({ length: 6 }, (_, index) => ({ employee_id: 40 + index, name: `Failed ${index + 1} Synthetic`, status: 'failed' }));
+    const finished = batch('finished', { selected: 7, sent: 1, failed: 6, excluded: 1 }, failed).data;
+    finished.excluded = startedBatch.excluded;
+    api.batch.mockResolvedValue({ data: finished });
+    const { onFinished } = renderDialog();
+    await confirmAndSend(userEvent.setup());
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'warning', text: 'Sending 1 W-9 invite. 1 W-4 invite went out. '
+      + 'Not sent: Failed 1 Synthetic (failed), Failed 2 Synthetic (failed), Failed 3 Synthetic (failed), Failed 4 Synthetic (failed), '
+      + 'Failed 5 Synthetic (failed), and 2 more. This page updates as they go out.' }));
+  });
+
+  it('keeps the send done, and never says the W-9s failed, when showing the result throws', async () => {
+    stepUp.send.mockResolvedValueOnce(started(21)).mockResolvedValueOnce(started(22));
+    api.batch.mockResolvedValue(batch('finished'));
+    const onFinished = vi.fn<(notice: Notice) => void>(() => { throw new Error('The tracker could not update.'); });
+    renderDialog({ onFinished });
+    const dialog = await confirmAndSend(userEvent.setup());
+
+    expect(await within(dialog).findByText(
+      'Sending 2 W-4 invites and 1 W-9 invite. This page updates as they go out. Close this and check the tracker.',
+    )).toBeTruthy();
+    expect(within(dialog).queryByText(/did not start/)).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /Send|Try again/ })).toBeNull();
+    expect(stepUp.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('does nothing more when the dialog closes while the W-4 start is in flight', async () => {
+    let answer: (response: Response) => void = () => undefined;
+    stepUp.send.mockReturnValueOnce(new Promise<Response>((resolve) => { answer = resolve; }));
+    const { onFinished, onRefresh, unmount } = renderDialog();
+    await confirmAndSend(userEvent.setup());
+    unmount();
+    // A server error would report an unknown outcome and refresh the tracker, had the dialog still been open.
+    await act(async () => { answer(new Response('{}', { status: 500 })); await new Promise((resolve) => { setTimeout(resolve, 30); }); });
+
+    expect(stepUp.send).toHaveBeenCalledTimes(1);
+    expect(api.batch).not.toHaveBeenCalled();
+    expect(onFinished).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('shows that it is checking the contractors again after a W-9 start is refused', async () => {
+    api.preview.mockResolvedValue({ data: empty('w4') });
+    let reload: (value: { data: FormsBatchPreview }) => void = () => undefined;
+    api.previewW9.mockResolvedValueOnce({ data: w9Preview() })
+      .mockReturnValueOnce(new Promise((resolve) => { reload = resolve; }));
+    stepUp.send.mockResolvedValueOnce(refused('The list changed.'));
+    renderDialog({ w4: [] });
+    const dialog = await confirmAndSend(userEvent.setup(), 'Send 1 invite');
+
+    expect(await within(dialog).findByText('Checking the contractor list and addresses again…')).toBeTruthy();
+    expect(within(dialog).getByText('The list changed. Nothing was sent.')).toBeTruthy();
+    await act(async () => { reload({ data: w9Preview({ confirmation_key: 'c'.repeat(64) }) }); });
+    await waitFor(() => expect(within(dialog).queryByText('Checking the contractor list and addresses again…')).toBeNull());
+    expect((within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('cuts off a status check that hangs at the wait limit and treats it as taking a while', async () => {
+    stepUp.send.mockResolvedValueOnce(started(21));
+    const signals: AbortSignal[] = [];
+    api.batch.mockImplementation((_id: number, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }));
+    const { onFinished } = renderDialog({ waitLimitMs: 60 });
+    await confirmAndSend(userEvent.setup());
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith(expect.objectContaining({ tone: 'warning',
+      text: expect.stringContaining('They are taking a while, so the W-9 invites have not started.') })));
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(true);
+    expect(stepUp.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the W-4 outcome is unknown on a server error, not that nothing was sent', async () => {
+    stepUp.send.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Internal error' }), { status: 500 }));
+    const { onRefresh } = renderDialog();
+    const dialog = await confirmAndSend(userEvent.setup());
+
+    expect(await within(dialog).findByText(/We couldn't tell whether the W-4 invites started: The server answered with an error \(500\)\./))
+      .toBeTruthy();
+    expect(within(dialog).queryByText(/Nothing was sent/)).toBeNull();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect((within(dialog).getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('offers Try again after a dropped W-9 start and replays both requests with the same keys', async () => {
+    stepUp.send
+      .mockResolvedValueOnce(started(21))
+      .mockRejectedValueOnce(new Error('The connection was interrupted.'))
+      .mockResolvedValueOnce(new Response(JSON.stringify(batch('finished')), { status: 200 }))
+      .mockResolvedValueOnce(started(22));
+    api.batch.mockResolvedValue(batch('finished'));
+    const { onFinished, onRefresh, user } = renderDialog();
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByTestId('keep-open')).toBeTruthy();
+    await confirmAndSend(user);
+
+    expect(await within(dialog).findByText(/^2 W-4 invites went out\. We couldn't tell whether the W-9 invites started: The connection was interrupted\. Try again sends the same request/))
+      .toBeTruthy();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({ tone: 'success',
+      text: 'Sending 2 W-4 invites and 1 W-9 invite. This page updates as they go out.' }));
+    const keys = stepUp.send.mock.calls.map(([body]) => (body as { request_key: string }).request_key);
+    expect(keys[2]).toBe(keys[0]);
+    expect(keys[3]).toBe(keys[1]);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('asks to keep the window open only when both kinds go out', async () => {
+    api.previewW9.mockResolvedValue({ data: empty('w9') });
+    renderDialog({ w9: [] });
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText(/W-9 for contractors/);
+    expect(within(dialog).queryByTestId('keep-open')).toBeNull();
   });
 });

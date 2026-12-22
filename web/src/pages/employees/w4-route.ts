@@ -27,3 +27,10 @@ export function w4RouteSentence(routes: W4Route[]): string | null {
     default: return null;
   }
 }
+
+/**
+ * The routes in a review are a prediction: the send checks each person again, so the header says so wherever it
+ * names a route.
+ */
+export const W4_ROUTE_RECHECK = 'This is checked again when you send, so anyone who starts or stops using the employee app '
+  + 'before then gets the other kind of invite.';
