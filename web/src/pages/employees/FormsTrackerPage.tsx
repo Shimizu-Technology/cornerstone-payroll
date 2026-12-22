@@ -29,6 +29,7 @@ import {
   type FormsTracker,
   type FormsTrackerRow,
 } from '@/services/onboarding-forms-api';
+import { W9BulkReviewDialog } from './W9BulkReviewDialog';
 
 // The forms tracker (onboarding spec v6 §3, §4). Staff and client managers
 // run it; client viewers read it. Withholding never changes from here.
@@ -108,6 +109,11 @@ function isSelectable(row: FormsTrackerRow): boolean {
   return row.form === 'w4' && !row.send_block;
 }
 
+/** A contractor's W-9 row that can go in a bulk W-9 invite now: nothing blocks it and no W-9 link is already out or going out. */
+function isSelectableW9(row: FormsTrackerRow): boolean {
+  return row.form === 'w9' && !row.send_block && !row.open_request_on;
+}
+
 function matches(row: FormsTrackerRow, filter: Filter): boolean {
   switch (filter) {
     case 'w4': return row.form === 'w4';
@@ -148,7 +154,8 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
-  const [dialog, setDialog] = useState<null | { kind: 'send'; row: FormsTrackerRow } | { kind: 'search'; row: FormsTrackerRow } | { kind: 'preview' }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'send'; row: FormsTrackerRow } | { kind: 'search'; row: FormsTrackerRow } | { kind: 'preview' }
+    | { kind: 'w9preview' }>(null);
   const seeded = useRef(false);
   // Only the newest load may update the page: a poll that started before a
   // setting change (or another load) can finish after it.
@@ -183,6 +190,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   // A client viewer, or a session that can't write (Sign in as, View As): no write controls at all.
   const viewOnly = viewOnlyHint || Boolean(permissions?.view_only);
   const canSend = Boolean(permissions?.can_send) && !viewOnly;
+  const canSendW9 = canSend && Boolean(permissions?.can_send_w9);
   // The server mirrors the review screens' own checks (module switch, client
   // gate and manager setting, staff payroll operations), so Review never 403s.
   const canReview = { w4: Boolean(permissions?.can_review_w4) && !viewOnly, w9: Boolean(permissions?.can_review_w9) && !viewOnly };
@@ -196,6 +204,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   // since (a W-4 arrived for review) is unchecked and no longer counted.
   const selectedW4 = useMemo(() => rows.filter((row) => isSelectable(row) && selected.has(row.employee_id)), [rows, selected]);
   const maxBatch = tracker?.max_batch_size ?? 50;
+  const w9Rows = useMemo(() => rows.filter((row) => row.form === 'w9'), [rows]);
+  const selectedW9 = useMemo(() => (canSendW9 ? w9Rows.filter((row) => isSelectableW9(row) && selected.has(row.employee_id)) : []),
+    [canSendW9, w9Rows, selected]);
+  // The suggested W-9 selection: contractors still missing one who can get an invite now.
+  const suggestedW9 = useMemo(() => w9Rows.filter((row) => isSelectableW9(row) && row.default_selected).slice(0, maxBatch),
+    [w9Rows, maxBatch]);
 
   function toggle(row: FormsTrackerRow) {
     setSelected((current) => {
@@ -263,6 +277,10 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
             )}
             {!viewOnly && !tracker.app_enabled && (
               <Alert tone="warning">The employee app isn't turned on for this company, so W-4 invites can't go out. Use paper for now.</Alert>
+            )}
+
+            {canSendW9 && tracker.w9_unavailable && tracker.counts.w9 > 0 && (
+              <Alert tone="info">W-9 invites can't go out from here yet. {tracker.w9_unavailable}</Alert>
             )}
 
             {!viewOnly && (
@@ -343,7 +361,7 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                   <ul className="divide-y divide-neutral-200" aria-label="Workers and their forms">
                     {shown.map((row) => (
                       <TrackerRow key={`${row.form}:${row.employee_id}`} row={row} companyId={companyId}
-                        viewOnly={viewOnly} canSend={canSend}
+                        viewOnly={viewOnly} canSend={canSend} canSendW9={canSendW9} w9Unavailable={tracker.w9_unavailable ?? null}
                         canSearch={Boolean(permissions?.can_record_search) && !viewOnly}
                         canReview={canReview[row.form]}
                         canPrintCodes={Boolean(permissions?.can_print_codes)}
@@ -359,6 +377,11 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
               <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 p-3 shadow-sm backdrop-blur">
                 <p className="text-sm text-neutral-700" aria-live="polite">
                   {selectedW4.length} selected for a W-4 invite{selectedW4.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
+                  {canSendW9 && w9Rows.length > 0 && (
+                    <span data-testid="w9-selected-count">
+                      {' · '}{selectedW9.length} for a W-9 invite{selectedW9.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
+                    </span>
+                  )}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {selected.size > 0 && <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear</Button>}
@@ -366,6 +389,19 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                     onClick={() => setDialog({ kind: 'preview' })}>
                     <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-4 invites
                   </Button>
+                  {canSendW9 && w9Rows.length > 0 && selectedW9.length === 0 && suggestedW9.length > 0 && (
+                    <Button variant="outline" size="sm" onClick={() => setSelected((current) => {
+                      const next = new Set(current);
+                      suggestedW9.forEach((row) => next.add(row.employee_id));
+                      return next;
+                    })}>Select missing W-9s ({suggestedW9.length})</Button>
+                  )}
+                  {canSendW9 && w9Rows.length > 0 && (
+                    <Button size="sm" disabled={selectedW9.length === 0 || selectedW9.length > maxBatch || running || Boolean(tracker.w9_unavailable)}
+                      onClick={() => setDialog({ kind: 'w9preview' })}>
+                      <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-9 invites
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
@@ -380,6 +416,11 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
           <SearchDialog row={dialog.row} api={api} onClose={() => setDialog(null)}
             onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); void load(); }} />
         )}
+        {dialog?.kind === 'w9preview' && (
+          <W9BulkReviewDialog ids={selectedW9.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
+            onClose={() => setDialog(null)}
+            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); void load(); }} />
+        )}
         {dialog?.kind === 'preview' && tracker && (
           <PreviewDialog ids={selectedW4.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
             formYear={tracker.w4_form_year} onClose={() => setDialog(null)}
@@ -390,8 +431,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   );
 }
 
-function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, canPrintCodes, selected, onToggle, onSend, onSearch }: {
-  row: FormsTrackerRow; companyId: number; viewOnly: boolean; canSend: boolean; canSearch: boolean; canReview: boolean; canPrintCodes: boolean;
+function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailable, canSearch, canReview, canPrintCodes, selected, onToggle, onSend, onSearch }: {
+  row: FormsTrackerRow; companyId: number; viewOnly: boolean; canSend: boolean; canSendW9: boolean; w9Unavailable: string | null;
+  canSearch: boolean; canReview: boolean; canPrintCodes: boolean;
   selected: boolean; onToggle: () => void; onSend: () => void; onSearch: () => void;
 }): ReactElement {
   const selectable = canSend && isSelectable(row);
@@ -407,7 +449,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, c
     : null;
   return (
     <li className="flex gap-3 px-4 py-3.5" data-testid="forms-row">
-      {/* W-4 invites only: a W-9 row keeps the column, with no checkbox. */}
+      {/* A W-9 row has a checkbox only for someone who may send W-9 invites. */}
       {canSend && (
         <div className="w-5 shrink-0 pt-0.5">
           {row.form === 'w4' && (
@@ -417,6 +459,17 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, c
               aria-label={`Select ${row.name} for a W-4 invite`}
               checked={selected && selectable}
               disabled={!selectable}
+              title={row.send_block ?? undefined}
+              onChange={onToggle}
+            />
+          )}
+          {row.form === 'w9' && canSendW9 && (
+            <input
+              type="checkbox"
+              className="h-5 w-5 rounded border-neutral-300"
+              aria-label={`Select ${row.name} for a W-9 invite`}
+              checked={selected && isSelectableW9(row)}
+              disabled={!isSelectableW9(row)}
               title={row.send_block ?? undefined}
               onChange={onToggle}
             />
@@ -442,6 +495,9 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canReview, c
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
             {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
             {row.form === 'w4' && row.send_block && row.send_block !== row.request_line && <p className="text-amber-800">{row.send_block}</p>}
+            {/* A W-9 row's reason it can't get an invite, unless it's done or the whole company's reason (shown once above). */}
+            {row.form === 'w9' && canSendW9 && row.send_block && !isDone(row) && row.send_block !== row.request_line
+              && row.send_block !== w9Unavailable && <p className="text-amber-800">{row.send_block}</p>}
           </div>
         )}
         {!viewOnly && (
@@ -528,7 +584,8 @@ function BatchCard({ batch, canCancel, api, onChanged, onError }: {
       setCancelling(false);
     }
   }
-  const title = batch.status === 'running' ? 'Sending W-4 invites' : batch.status === 'cancelled' ? 'W-4 invites cancelled' : 'W-4 invites sent';
+  const formLabel = batch.form_kind === 'w9' ? 'W-9' : 'W-4';
+  const title = batch.status === 'running' ? `Sending ${formLabel} invites` : batch.status === 'cancelled' ? `${formLabel} invites cancelled` : `${formLabel} invites sent`;
   return (
     <Card>
       <CardContent className="space-y-2 py-4" aria-live="polite">

@@ -17,6 +17,9 @@ module OnboardingForms
   # generation this send issued, is revoked. The revoke and the send's new
   # status commit together, so nothing is revoked twice.
   #
+  # A W-9 batch's send closes its Form W-9 link the same way, under
+  # W9Batch.revoke_invite!'s locks (company, employee, link, request).
+  #
   # Job arguments, logs and error reports carry ids and error classes only.
   module CancelRevocation
     class GaveUp < StandardError; end
@@ -56,7 +59,13 @@ module OnboardingForms
         link = EmployeeAccountLink.where(company_id: send.company_id, employee_id: send.employee_id)
           .find_by(id: send.employee_account_link_id)
         skipped = nil
-        outcome = if link
+        outcome = if send.form_kind == "w9"
+          W9Batch.revoke_invite!(send, actor: actor) do
+            state = owed.call(send)
+            skipped = state unless state == :owed
+            skipped.nil?
+          end
+        elsif link
           Batch.revoke_open_invite!(link, actor, request, generation: send.invite_generation,
             audit_actor: (AuditActor.system_job(SWEEP_ACTOR) unless actor)) do
             state = owed.call(send)
@@ -71,7 +80,7 @@ module OnboardingForms
         settle!(send, outcome) unless outcome.in?(%i[not_owed not_due])
       end
       outcome
-    rescue EmployeeLinks::Error, EmployeeLinks::Forbidden, ActiveRecord::ActiveRecordError => error
+    rescue EmployeeLinks::Error, EmployeeLinks::Forbidden, W9Routes::EmployeeNotLocked, ActiveRecord::ActiveRecordError => error
       record_failure!(send_id, error, actor, request)
     end
 
@@ -81,7 +90,7 @@ module OnboardingForms
 
     def retry_due!(limit: 100)
       due_send_ids(limit: limit).count do |send_id|
-        attempt!(send_id, sweep: true).in?(%i[revoked superseded signed_up ended])
+        attempt!(send_id, sweep: true).in?(%i[revoked superseded signed_up signed ended])
       end
     end
 
@@ -96,6 +105,7 @@ module OnboardingForms
       revoked: "Invite revoked when the batch was cancelled",
       superseded: "A newer invite replaced this one before the cancel, so the newer one stays open.",
       signed_up: "Already signed up when the batch was cancelled. Their app login stays.",
+      signed: "Signed the W-9 before the batch was cancelled.",
       ended: "The invite link had already ended when the batch was cancelled."
     }.freeze
 

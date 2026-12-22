@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -5437,19 +5437,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
     t.datetime "sent_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "employee_w9_invite_id"
+    t.string "recipient_email_digest"
     t.index ["company_id", "employee_id", "form_kind", "created_at"], name: "idx_onboarding_form_sends_employee"
     t.index ["employee_account_link_id"], name: "idx_onboarding_form_sends_link", where: "(employee_account_link_id IS NOT NULL)"
+    t.index ["employee_w9_invite_id"], name: "idx_onboarding_form_sends_w9_invite", where: "(employee_w9_invite_id IS NOT NULL)"
     t.index ["id", "company_id"], name: "idx_onboarding_form_sends_tenant_key", unique: true
     t.index ["onboarding_form_batch_id", "employee_id"], name: "idx_onboarding_form_sends_batch_person", unique: true, where: "(onboarding_form_batch_id IS NOT NULL)"
     t.index ["revoke_due_at"], name: "idx_onboarding_form_sends_revoke_due", where: "((status)::text = 'revoke_pending'::text)"
     t.index ["sent_by_id"], name: "idx_onboarding_form_sends_sent_by"
     t.check_constraint "(status::text <> 'sent'::text OR sent_at IS NOT NULL) AND ((status::text <> ALL (ARRAY['queued'::character varying, 'cancelled'::character varying, 'skipped'::character varying]::text[])) OR sent_at IS NULL)", name: "onboarding_form_sends_sent_at_check"
     t.check_constraint "(status::text = 'revoke_pending'::text) = (revoke_due_at IS NOT NULL)", name: "onboarding_form_sends_revoke_due_check"
-    t.check_constraint "channel IS NULL OR (channel::text = ANY (ARRAY['invite'::character varying, 'resend'::character varying, 'app_request'::character varying]::text[]))", name: "onboarding_form_sends_channel_check"
+    t.check_constraint "channel IS NULL OR (channel::text = ANY (ARRAY['invite'::character varying, 'resend'::character varying, 'app_request'::character varying, 'w9_link'::character varying]::text[]))", name: "onboarding_form_sends_channel_check"
+    t.check_constraint "form_kind::text = 'w9'::text AND employee_account_link_id IS NULL AND (channel IS NULL OR channel::text = 'w9_link'::text) OR form_kind::text = 'w4'::text AND employee_w9_invite_id IS NULL AND recipient_email_digest IS NULL AND (channel IS NULL OR channel::text <> 'w9_link'::text)", name: "onboarding_form_sends_kind_link_check"
     t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying]::text[])", name: "onboarding_form_sends_kind_check"
     t.check_constraint "invite_generation IS NULL OR invite_generation > 0", name: "onboarding_form_sends_invite_generation_check"
     t.check_constraint "message IS NULL OR char_length(message) <= 500", name: "onboarding_form_sends_message_check"
     t.check_constraint "reason_code IS NULL OR reason_code::text ~ '^[a-z_]{1,50}$'::text", name: "onboarding_form_sends_reason_code_check"
+    t.check_constraint "recipient_email_digest IS NULL OR recipient_email_digest::text ~ '^[0-9a-f]{64}$'::text", name: "onboarding_form_sends_email_digest_check"
     t.check_constraint "revoke_attempts >= 0", name: "onboarding_form_sends_revoke_attempts_check"
     t.check_constraint "staff_message IS NULL OR char_length(staff_message) <= 500", name: "onboarding_form_sends_staff_message_check"
     t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sent'::character varying, 'failed'::character varying, 'skipped'::character varying, 'cancelled'::character varying, 'revoke_pending'::character varying, 'revoked'::character varying, 'revoke_failed'::character varying]::text[])", name: "onboarding_form_sends_status_check"
@@ -12876,6 +12881,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_150000) do
   add_foreign_key "onboarding_form_requests", "users", column: "requested_by_id", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "companies", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_onboarding_form_sends_link", on_delete: :restrict
+  add_foreign_key "onboarding_form_sends", "employee_w9_invites", column: ["employee_w9_invite_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_onboarding_form_sends_w9_invite", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_sends_employee", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "onboarding_form_batches", column: ["onboarding_form_batch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_sends_batch", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "users", column: "sent_by_id", on_delete: :restrict
