@@ -119,6 +119,20 @@ RSpec.describe "Employee W-4 signing", type: :request do
       assert_error(:not_found, "w4_signing_unavailable")
     end
 
+    it "closes W-4 history, signing and paper W-4 uploads to a 1099 contractor" do
+      get "/api/v1/employee/w4", headers: headers
+      expect(response).to have_http_status(:ok)
+
+      employee.update_columns(employment_type: "contractor")
+      get "/api/v1/employee/w4", headers: headers
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/employee/w4_uploads", headers: headers
+      expect([ response.status, response.body ]).to eq([ 404, "" ])
+      get "/api/v1/employee/context", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("features")).not_to include("withholding", "w4_drafts")
+    end
+
     it "returns the module-off response for paper history while preserving its own upload switch" do
       get "/api/v1/employee/w4_uploads", headers: headers
       assert_error(:not_found, "module_switched_off")

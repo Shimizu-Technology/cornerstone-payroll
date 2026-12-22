@@ -7,6 +7,9 @@ FactoryBot.define do
     first_name { Faker::Name.first_name }
     last_name { Faker::Name.last_name }
     sequence(:ssn_encrypted) { |n| format("100-70-%04d", n % 10_000) }
+    # Employee-app sign-up checks date of birth, so an invite needs one
+    # (EmployeeLinks::InviteEligibility).
+    date_of_birth { Date.new(1990, 6, 15) }
     employment_type { "hourly" }
     pay_rate { 15.00 }
     pay_frequency { "biweekly" }

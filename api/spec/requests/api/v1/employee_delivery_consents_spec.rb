@@ -81,6 +81,49 @@ RSpec.describe "Employee electronic-delivery consents", :portal_notifications, t
     match[1]
   end
 
+  # A 1099 contractor gets no W-2GU, so there is nothing to consent to or keep
+  # on paper for it. Pay statements work as for anyone.
+  describe "a 1099 contractor" do
+    before { employee.update_columns(employment_type: "contractor") }
+
+    it "lists only pay statements and refuses every W-2GU step" do
+      get base, headers: employee_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("consents").pluck("kind")).to eq([ "pay_statements" ])
+
+      post "#{base}/w2gu_access_proof/pdf", headers: employee_headers, as: :json
+      expect_not_found
+
+      disclosure = DeliveryDisclosure.current_for("w2gu")
+      post base, params: { kind: "w2gu", acknowledged: true, disclosure_version: disclosure.version,
+        disclosure_digest: disclosure.digest }, headers: employee_headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "invalid_kind")
+
+      post "#{base}/keep_paper", params: { kind: "w2gu" }, headers: employee_headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "invalid_kind")
+      expect(DeliveryConsent.count + DeliveryPreference.count).to eq(0)
+
+      post "#{base}/keep_paper", params: { kind: "pay_statements" }, headers: employee_headers, as: :json
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "still shows and lets them withdraw a W-2GU consent from months as an employee" do
+      disclosure = DeliveryDisclosure.current_for("w2gu")
+      DeliveryConsent.create!(company_id: company.id, user: worker, employee: employee, employee_account_link: link,
+        delivery_disclosure: disclosure, kind: "w2gu", disclosure_version: disclosure.version, disclosure_digest: disclosure.digest,
+        given_at: 1.month.ago, method: "employee_portal_pdf_verified", access_proof_verified_at: 1.month.ago)
+
+      get base, headers: employee_headers
+      expect(response.parsed_body.fetch("consents").pluck("kind")).to eq(%w[pay_statements w2gu])
+
+      post "#{base}/withdraw", params: { kind: "w2gu" }, headers: employee_headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(DeliveryConsent.find_by(kind: "w2gu").withdrawn_at).to be_present
+    end
+  end
+
   describe "feature gating and non-enumerating 404s" do
     it "returns the same empty 404 for every endpoint when delivery_consent is off" do
       @operating_profile.update!(options: { "employee_portal" => { "features" => { "delivery_consent" => false } } })

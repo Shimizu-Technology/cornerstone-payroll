@@ -15,8 +15,10 @@ class W4EmployeeSigning
   SSN_ATTEMPT_LIMIT = 5
   SSN_MISMATCH_ACTION = "employee_w4#ssn_mismatch"
 
+  # A 1099 contractor has no W-4, so W-4 history and signing stay closed.
   def self.history_open?(link)
-    link && CompanyFeatures.for(link.company).employee_portal_feature?(:tax_forms) && ModuleSwitch.on?(link.company, KEY)
+    link && link.employee&.w2_employee? &&
+      CompanyFeatures.for(link.company).employee_portal_feature?(:tax_forms) && ModuleSwitch.on?(link.company, KEY)
   end
 
   def self.signing_open?(link)

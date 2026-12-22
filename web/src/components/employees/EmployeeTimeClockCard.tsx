@@ -96,9 +96,7 @@ function draftFrom(assignment: TimekeepingWorkerAssignment | null, catalog: Cata
 
 // From the kiosk roster's employee_app_status, which the server works out with the same test the
 // "Let them set it in the app" choice applies, so this line and that choice always agree.
-// A 1099 contractor has no employee app account (and no Employee app card), so a "Not invited"
-// contractor gets a typed or generated PIN instead of an invite.
-function appReadiness(status: KioskWorkerAppStatus | null, contractor = false): { label: string; detail: string } | null {
+function appReadiness(status: KioskWorkerAppStatus | null): { label: string; detail: string } | null {
   switch (status) {
     case null:
       return null;
@@ -109,9 +107,7 @@ function appReadiness(status: KioskWorkerAppStatus | null, contractor = false): 
     case 'inactive':
       return { label: 'Not available for a self-set PIN', detail: 'Their app sign-in is off, locked or not allowed right now, so type or generate a PIN for them.' };
     default:
-      return contractor
-        ? { label: 'Not used', detail: "Contractors don't get the employee app, so set their PIN here." }
-        : { label: 'Not invited', detail: 'Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.' };
+      return { label: 'Not invited', detail: 'Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.' };
   }
 }
 
@@ -376,7 +372,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   const pinOnly = mode === 'pin_only';
 
   const workerName = [employee.first_name, employee.last_name].filter(Boolean).join(' ');
-  const readiness = appReadiness(appStatus, employee.employment_type === 'contractor');
+  const readiness = appReadiness(appStatus);
   const sitesText = assignment?.sites.length
     ? assignment.sites.map((site) => (site.is_primary && assignment.sites.length > 1 ? `${site.name} (primary)` : site.name)).join(', ')
     : 'Not assigned';

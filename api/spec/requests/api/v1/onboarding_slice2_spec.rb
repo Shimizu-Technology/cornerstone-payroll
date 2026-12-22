@@ -78,6 +78,29 @@ RSpec.describe "Onboarding slice 2 endpoints", type: :request do
       get "/api/v1/admin/w9_reviews/#{review.id}", headers: headers(admin)
       expect(response.parsed_body.dig("data", "can_quarantine")).to be(false)
     end
+
+    # The gate-off 200 skips only the gate check. A caller from another company
+    # is still refused before it, and an accountant (who has payroll operations,
+    # so is let in) learns only that nothing is available.
+    it "still refuses onboarding_permissions to a caller from another company and shows an accountant nothing" do
+      other_company = create(:company)
+      outsider = create(:user, role: :org_admin, company: other_company, organization: other_company.organization,
+        clerk_id: "clerk_s2_outsider")
+      other_manager = create(:user, :with_client_assignment, role: :client, client_access_level: "manager",
+        company: other_company, organization: other_company.organization, clerk_id: "clerk_s2_other_manager")
+      [ [ "admin", outsider ], [ "client", other_manager ] ].each do |namespace, actor|
+        get "/api/v1/#{namespace}/onboarding_permissions", headers: headers(actor)
+        expect(response).to have_http_status(:forbidden), namespace
+        expect(response.parsed_body).to include("code" => "company_context_unavailable")
+        expect(response.parsed_body).not_to have_key("available")
+        expect(response.parsed_body).not_to have_key("data")
+      end
+
+      get "/api/v1/admin/onboarding_permissions", headers: headers(accountant)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["available"]).to be(false)
+      expect(response.parsed_body["data"].values).to all(be(false))
+    end
   end
 
   describe "with the gates on" do

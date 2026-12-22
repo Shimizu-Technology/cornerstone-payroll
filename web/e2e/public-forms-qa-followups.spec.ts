@@ -122,11 +122,11 @@ for (const width of [390, 1280]) {
       await shot(page, '01-never-received-card', width);
     });
 
-    test('a contractor\'s Time clock card points to setting the PIN, not an Employee app card', async ({ page }) => {
+    test('a contractor\'s Time clock card shows their real employee app status, like an employee', async ({ page }) => {
       await mockApi(page);
       await page.goto(`/companies/${companyId}/employees/${contractorId}/overview`);
       const line = page.getByTestId('time-clock-app-readiness');
-      await expect(line).toHaveText("Employee app: Not used. Contractors don't get the employee app, so set their PIN here.");
+      await expect(line).toHaveText('Employee app: Not invited. Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.');
       await line.scrollIntoViewIfNeeded();
       await shot(page, '02-contractor-time-clock', width);
     });

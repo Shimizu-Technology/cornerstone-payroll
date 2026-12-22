@@ -320,7 +320,8 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
   };
   const at = now ?? new Date();
   const showPay = unanswered('pay_statements');
-  const showW2 = unanswered('w2gu') && inW2GuSeason(at);
+  // A 1099 contractor gets no W-2GU.
+  const showW2 = session.info.workerType !== '1099' && unanswered('w2gu') && inW2GuSeason(at);
   if (!showPay && !showW2) return null;
 
   return (

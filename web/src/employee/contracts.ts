@@ -78,7 +78,8 @@ function oneOf<T extends string>(value: unknown, options: readonly T[]): T | nul
 
 // ---------- GET /employee/context ----------
 // Served (ContextController, M4-4c):
-// { first_name, status: "active" | "former", former_access_until: "2028-03-01" | null
+// { first_name, status: "active" | "former", worker_type: "w2" | "1099",
+//   former_access_until: "2028-03-01" | null
 //   (the last Guam day of access), next_payday: "2026-12-04" | null,
 //   next_payday_expected: boolean,
 //   w2_delivery: "mailed" | "handed_out" | null (the company's setting, M4-5),
@@ -93,6 +94,8 @@ export type W2Delivery = 'mailed' | 'handed_out';
 export interface EmployeeContextInfo {
   firstName: string | null;
   status: 'active' | 'former';
+  /** "1099" for a contractor: no taxes withheld, no W-2GU or W-4. parseContext always sets it; missing means W-2. */
+  workerType?: 'w2' | '1099';
   formerAccessUntil: string | null;
   /** Shown only when the API knows it from a real upcoming pay period or a confirmed schedule (§8a). */
   nextPayday: string | null;
@@ -145,6 +148,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
   return {
     firstName: text(body.first_name),
     status: body.status === 'former' ? 'former' : 'active',
+    workerType: body.worker_type === '1099' ? '1099' : 'w2',
     formerAccessUntil: accessDay(body.former_access_until),
     nextPayday: isoDate(body.next_payday),
     nextPaydayExpected: bool(body.next_payday_expected),
@@ -812,19 +816,22 @@ export function verificationIdFrom(data: unknown): string | null {
 // POST /employee/links/reactivate (ReactivationsController), signed in, behind step-up:
 //   { token | code, date_of_birth, ssn_last4 } -> 201 { link: { id, company_name, ... } }
 //   -> 404 { code: "claim_failed" } for every failed check, including a locked invite
+// A business contractor sends { token | code, ein } (the business's 9-digit EIN) in place of
+// date_of_birth and ssn_last4; the API matches it only on a business contractor's invite.
 // 5 failed checks lock the invite for 24 hours, but the answer stays the same
 // 422 or 404 (no 423), so a lock never says the details were close.
 // The API requires the current server-published terms version for acceptance.
 
-export interface IdentityCheck {
-  token?: string;
-  code?: string;
-  dateOfBirth: string;
-  ssnLast4: string;
-}
+export type IdentityCheck = { token?: string; code?: string } & (
+  | { dateOfBirth: string; ssnLast4: string; ein?: undefined }
+  | { ein: string; dateOfBirth?: undefined; ssnLast4?: undefined }
+);
 
+/** A business sends only its EIN; a person only date of birth and SSN last 4. */
 export function identityBody(check: IdentityCheck): Record<string, string> {
-  const body: Record<string, string> = { date_of_birth: check.dateOfBirth, ssn_last4: check.ssnLast4 };
+  const body: Record<string, string> = check.ein !== undefined
+    ? { ein: check.ein }
+    : { date_of_birth: check.dateOfBirth, ssn_last4: check.ssnLast4 };
   if (check.token) body.token = check.token;
   else if (check.code) body.code = check.code;
   return body;
