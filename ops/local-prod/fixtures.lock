@@ -370,7 +370,9 @@ code - api/app/services/timekeeping/kiosk.rb
 code - api/app/services/timekeeping/kiosk_legacy_pins.rb
 code - api/app/services/timekeeping/kiosk_lockout.rb
 code - api/app/services/timekeeping/kiosk_lookup_key.rb
+code - api/app/services/timekeeping/kiosk_pin_length.rb
 code - api/app/services/timekeeping/kiosk_pin_lookup.rb
+code - api/app/services/timekeeping/kiosk_pin_policy.rb
 code - api/app/services/timekeeping/kiosk_pin_verifier.rb
 code - api/app/services/timekeeping/kiosk_settings.rb
 code - api/app/services/timekeeping/management_audience.rb

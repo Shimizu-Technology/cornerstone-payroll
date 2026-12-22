@@ -547,6 +547,24 @@ describe('kioskReducer', () => {
   });
 });
 
+describe('PIN only with a company range of 6 to 8 digits', () => {
+  // A company whose minimum is 6 but where some PIN is 7 or 8 digits.
+  const longer = { mode: 'pin_only', pin_length: 6, pin_min: 6, pin_max: 8 } as const;
+  const snapshot: DeviceSnapshot = { ...pinOnly, identification: longer };
+
+  it('waits for Continue at 6 instead of submitting, and takes an 8-digit PIN', () => {
+    let model = digits(ready(snapshot), '58203');
+    expect(entryReady(idle(model).entry, longer)).toBe(false);
+    model = digits(model, '9', 1_000);
+    expect(entryReady(idle(model).entry, longer)).toBe(true);
+    expect(model.state.kind).toBe('idle');
+    model = digits(model, '1745', 2_000);
+    expect(idle(model).entry.digits).toBe('58203917');
+    expect(model.state.kind).toBe('idle');
+    expect([pinNeeded(longer), pinMax(longer)]).toEqual([6, 8]);
+  });
+});
+
 describe('PIN only with AIRE PINs of 4 to 8 digits', () => {
   const range = { mode: 'pin_only', pin_length: 6, pin_min: 4, pin_max: 8 } as const;
   const fixed = { mode: 'pin_only', pin_length: 6 } as const;

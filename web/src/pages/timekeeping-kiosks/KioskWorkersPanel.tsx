@@ -1,5 +1,5 @@
 import { useMediaQuery } from '@/employee/useMediaQuery';
-import { Fragment, useContext, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { ManagementAudience } from '@/components/timekeeping/ManagementAudience';
@@ -29,11 +29,14 @@ import {
   isConflict,
   isFuture,
   pinLength,
+  pinMax,
+  pinRangeText,
   pinsMayHaveChanged,
   pinOnlyLimit,
   pinOnlyWarningAt,
   staffPinProblemText,
   suggestWorkerCode,
+  WEAK_PIN_RULE,
   type KioskNotify,
 } from './kiosk-admin';
 import { useStaffPinCheck } from './useStaffPinCheck';
@@ -148,10 +151,13 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
     onBusyChangeRef.current?.(false);
   }, []);
 
-  const digits = pinLength(workspace);
-  const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, digits, kioskApi.checkWorkerPin);
+  // PIN only: from the company's shortest allowed PIN up to 8 digits.
+  const pinMinimum = pinLength(workspace);
+  const pinLongest = pinMax(workspace);
+  const pinRange = useMemo(() => ({ min: pinMinimum, max: pinLongest }), [pinMinimum, pinLongest]);
+  const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, pinRange, kioskApi.checkWorkerPin);
   const customPinBlocked = pinMode === 'custom'
-    && (customPin.length !== digits || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem');
+    && (customPin.length < pinMinimum || customPin.length > pinLongest || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem');
   const active = activeCredentialCount(workspace);
   const limit = pinOnlyLimit(workspace);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
@@ -391,10 +397,11 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
 
   const rotateConfirmText = `ROTATE ${rotateCount}`;
   const legacy = workspace.legacy_pins;
-  const shortPinCount = legacy?.short_pin_count ?? 0;
+  const rotationCount = workspace.pin_rotation_count ?? 0;
   const conflictIds = new Set((legacy?.conflict_employee_ids ?? []).map(String));
   const conflictNames = workspace.workers.filter((worker) => conflictIds.has(String(worker.employee_id))).map((worker) => worker.full_name);
-  const showLegacyCard = Boolean(legacy && (legacy.stored_count > 0 || shortPinCount > 0 || conflictNames.length > 0));
+  const legacyStored = (legacy?.stored_count ?? 0) > 0;
+  const showLegacyCard = Boolean(legacy && (legacyStored || conflictNames.length > 0));
   const editorCodeHasLetters = workerCode.trim() !== '' && !/^\d+$/.test(workerCode.trim());
 
   // Mount one set of form controls so labels and focus always target the visible editor.
@@ -632,7 +639,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
       <h2 id="kiosk-workers-heading" className="text-lg font-semibold text-neutral-900">Workers</h2>
       <p className="mt-1 text-sm text-neutral-600">
         {pinOnly
-          ? `Workers sign in with their ${digits}-digit PIN. You can generate one, type one, or let them set their own in the employee app. Workers must also be assigned to the time clock’s site.`
+          ? `Workers sign in with their PIN (${pinRangeText(workspace)}). You can generate one, type one, or let them set their own in the employee app. Workers must also be assigned to the time clock’s site.`
           : 'Workers sign in with their worker number, then their PIN. Use numbers only, so the number can be typed on the keypad. Workers must also be assigned to the time clock’s site.'}
       </p>
 
@@ -681,34 +688,43 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
               </span>
             </div>
           )}
-          <h3 className="text-sm font-semibold text-neutral-900">AIRE PINs not yet moved: {legacy.waiting_count}</h3>
-          {!pinOnly && legacy.stored_count > 0 && (
-            <p className="mt-1 text-sm text-neutral-700">The time clocks don’t use PIN only right now, so these PINs can’t sign in until they do.</p>
+          {/* Only while AIRE rows are stored: after Expire, the key is removed on purpose (runbook step 6). */}
+          {legacyStored && (
+            <>
+              <h3 className="text-sm font-semibold text-neutral-900">AIRE PINs not yet moved: {legacy.waiting_count}</h3>
+              {!pinOnly && (
+                <p className="mt-1 text-sm text-neutral-700">The time clocks don’t use PIN only right now, so these PINs can’t sign in until they do.</p>
+              )}
+              <p className="mt-1 text-sm text-neutral-800">
+                These workers can sign in with the PIN they used in AIRE. It moves to Payroll the first time they sign in at a time clock{legacy.expires_at ? `, until ${formatDate(legacy.expires_at)}` : ''}.
+                Workers who don’t use the time clock can set a PIN in the employee app, or you can give them one here.
+              </p>
+              {!legacy.key_configured && (
+                <p className="mt-1 flex items-start gap-2 text-sm text-amber-800">
+                  <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                  AIRE PINs can’t sign in right now: Payroll doesn’t have AIRE’s PIN key. Ask Cornerstone support.
+                </p>
+              )}
+              {legacy.stored_count > legacy.waiting_count && legacy.key_configured && (
+                <p className="mt-1 text-sm text-neutral-700">{legacy.stored_count - legacy.waiting_count} more {legacy.stored_count - legacy.waiting_count === 1 ? 'has' : 'have'} expired.</p>
+              )}
+            </>
           )}
-          <p className="mt-1 text-sm text-neutral-800">
-            These workers can sign in with the PIN they used in AIRE. It moves to Payroll the first time they sign in at a time clock{legacy.expires_at ? `, until ${formatDate(legacy.expires_at)}` : ''}.
-            Workers who don’t use the time clock can set a PIN in the employee app, or you can give them one here.
-          </p>
-          {!legacy.key_configured && (
-            <p className="mt-1 flex items-start gap-2 text-sm text-amber-800">
-              <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-              AIRE PINs can’t sign in right now: Payroll doesn’t have AIRE’s PIN key. Ask Cornerstone support.
-            </p>
-          )}
-          {legacy.stored_count > legacy.waiting_count && legacy.key_configured && (
-            <p className="mt-1 text-sm text-neutral-700">{legacy.stored_count - legacy.waiting_count} more {legacy.stored_count - legacy.waiting_count === 1 ? 'has' : 'have'} expired.</p>
-          )}
-          {shortPinCount > 0 && (
-            <p className="mt-1 text-sm text-neutral-700" data-testid="workers-legacy-short-pins">
-              {shortPinCount === 1 ? '1 worker still signs in' : `${shortPinCount} workers still sign in`} with an AIRE PIN that isn’t 6 digits, so the time clock keeps taking 4 to 8 digits. Give them a 6-digit Payroll PIN to go back to 6.
-            </p>
-          )}
-          {staffAudience && legacy.stored_count > 0 && (
+          {staffAudience && legacyStored && (
             <Button type="button" variant="outline" className="mt-3" onClick={() => setExpireOpen(true)}>
               Expire AIRE PINs
             </Button>
           )}
         </div>
+      )}
+
+      {pinOnly && rotationCount > 0 && (
+        <p className="mt-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-testid="workers-pin-rotation">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            {rotationCount === 1 ? '1 worker should get a new PIN' : `${rotationCount} workers should get a new PIN`}: shorter than {pinMinimum} digits, or carried over from AIRE. They still sign in until you replace it.
+          </span>
+        </p>
       )}
 
       <Dialog open={expireOpen} onOpenChange={(next) => { if (!next && !expiring) setExpireOpen(false); }}>
@@ -773,13 +789,13 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
           </fieldset>
           {pinMode === 'custom' && (
             <div>
-              <label htmlFor="worker-custom-pin" className="text-sm font-medium">{digits}-digit PIN</label>
+              <label htmlFor="worker-custom-pin" className="text-sm font-medium">PIN ({pinMinimum}–{pinLongest} digits)</label>
               <input
                 id="worker-custom-pin"
                 inputMode="numeric"
-                maxLength={digits}
+                maxLength={pinLongest}
                 value={customPin}
-                onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, digits))}
+                onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, pinLongest))}
                 readOnly={busy !== null}
                 autoComplete="off"
                 aria-describedby="worker-custom-pin-status"
@@ -794,7 +810,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
                 data-testid="worker-custom-pin-status"
                 className={`mt-1 min-h-10 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
               >
-                {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : ''}
+                {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : WEAK_PIN_RULE}
               </p>
             </div>
           )}

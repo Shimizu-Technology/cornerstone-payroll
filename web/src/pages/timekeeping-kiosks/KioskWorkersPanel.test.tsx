@@ -331,13 +331,23 @@ describe('KioskWorkersPanel AIRE PINs not yet moved', () => {
     expect(within(card).getByRole('button', { name: 'Expire AIRE PINs' })).toBeTruthy();
   });
 
-  it('names workers whose AIRE PIN was refused and counts short carried-over PINs', () => {
-    renderPanel(legacyWorkspace({ stored_count: 0, waiting_count: 0, short_pin_count: 2, conflict_employee_ids: [22] }));
+  it('names workers whose AIRE PIN was refused, without the AIRE copy once nothing is stored', () => {
+    // After Expire the key is removed on purpose (runbook step 6), so no missing-key warning either.
+    renderPanel(legacyWorkspace({ stored_count: 0, waiting_count: 0, key_configured: false, conflict_employee_ids: [22] }));
     const card = screen.getByTestId('workers-legacy-pins');
     expect(within(card).getByTestId('workers-legacy-pin-conflicts').textContent).toContain('This worker needs a Payroll PIN: Test Bravo.');
-    expect(within(card).getByTestId('workers-legacy-short-pins').textContent).toContain('2 workers still sign in');
+    expect(card.textContent).not.toContain('Payroll doesn’t have AIRE’s PIN key');
+    expect(card.textContent).not.toContain('These workers can sign in');
+    expect(within(card).queryByRole('heading')).toBeNull();
     // Nothing stored, so nothing to expire.
     expect(within(card).queryByRole('button', { name: 'Expire AIRE PINs' })).toBeNull();
+  });
+
+  it('counts PINs to rotate: shorter than the minimum or carried over from AIRE', () => {
+    renderPanel({ ...legacyWorkspace({ stored_count: 0, waiting_count: 0 }), pin_rotation_count: 2 });
+    expect(screen.getByTestId('workers-pin-rotation').textContent)
+      .toContain('2 workers should get a new PIN: shorter than 6 digits, or carried over from AIRE');
+    expect(screen.queryByTestId('workers-legacy-pins')).toBeNull();
   });
 
   it('shows nothing when no AIRE PINs are stored', () => {

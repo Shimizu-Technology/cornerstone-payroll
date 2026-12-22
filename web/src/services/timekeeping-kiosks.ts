@@ -31,9 +31,15 @@ export type KioskPauseTrigger = 'hourly_device' | 'daily_device' | 'hourly_compa
 /** Most a Lock all reason can hold (the database check). */
 export const KIOSK_LOCK_REASON_MAX = 1000;
 
+/** The shortest PIN-only PIN a company may allow. */
+export type KioskPinMinimum = 4 | 5 | 6;
+
 export interface KioskSettings {
   identification_mode: KioskIdentificationMode;
+  /** The shortest PIN-only PIN the company allows; PINs may be longer, up to pin_max. */
   pin_length?: number;
+  pin_length_options?: number[];
+  pin_max?: number;
   break_types: KioskBreakType[];
   pairing_duration_days?: KioskPairingDurationDays;
   configured?: boolean;
@@ -141,8 +147,6 @@ export interface KioskLegacyPinsSummary {
   /** Every stored AIRE PIN, including expired ones. */
   stored_count: number;
   expires_at: string | null;
-  /** Workers who can still sign in with a moved AIRE PIN that isn't 6 digits; they keep the keypad at 4 to 8 digits. */
-  short_pin_count?: number;
   /** Workers whose AIRE PIN was refused because a Payroll worker uses it too, and who still need a Payroll PIN. */
   conflict_employee_ids?: Array<number | string>;
 }
@@ -179,6 +183,8 @@ export interface TimekeepingKiosksWorkspace {
   company_lock?: KioskCompanyLock | null;
   unsaved_open_count?: number;
   legacy_pins?: KioskLegacyPinsSummary;
+  /** PIN-only PINs shorter than the company minimum, or carried over from AIRE, that staff should replace. */
+  pin_rotation_count?: number;
 }
 
 export interface CreateKioskDeviceResponse {
@@ -279,6 +285,7 @@ const createTimekeepingKiosksApi = (base: '/admin' | '/client') => ({
     identification_mode?: KioskIdentificationMode;
     break_types?: KioskBreakType[];
     pairing_duration_days?: KioskPairingDurationDays;
+    pin_length?: KioskPinMinimum;
   }) =>
     api.put<UpdateKioskSettingsResponse>(`${base}/timekeeping_kiosks/settings`, payload),
 

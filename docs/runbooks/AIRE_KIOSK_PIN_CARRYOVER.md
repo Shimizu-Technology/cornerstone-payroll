@@ -13,8 +13,8 @@ AIRE stores each worker's PIN twice:
 
 Payroll stores a copy of both per company and worker, with an expiry. When a typed PIN matches no Payroll credential, Payroll computes the AIRE lookup hash with AIRE's key, finds the row, and checks the bcrypt digest. If it matches, the worker is signed in. In the same transaction, the same PIN becomes a normal Payroll credential (scrypt plus Payroll's own lookup) and the AIRE row is deleted. Later sign-ins use the Payroll credential only.
 
-- **Lockout:** Payroll's lockout applies to every attempt, AIRE or not: the short wait after 3 misses, the device and company budgets. While the keypad takes 4 to 8 digits, the budgets are tighter because a 4-digit PIN is easier to guess: a tablet pauses after 10 misses in an hour (instead of 20) and needs a manager after 30 in a day (instead of 60); the company pauses after 20 in an hour (instead of 40) and needs a manager after 30 in a day (instead of 100). Every pause emails the kiosk admins, not only company and manager-only ones.
-- **Length:** AIRE PINs are 4 to 8 digits. While any AIRE PIN can still sign in, or an active worker still uses a carried-over PIN that isn't 6 digits, the PIN-only keypad accepts 4 to 8 digits and waits for Continue or Enter. Otherwise it stays at 6. A 6-digit AIRE PIN moves like any other but doesn't hold the keypad open. New Payroll PINs are still 6 digits.
+- **Lockout:** Payroll's lockout applies to every attempt, AIRE or not: the short wait after 3 misses, the device and company budgets. Whenever a PIN-only PIN can be shorter than 6 digits (the company minimum is below 6, a PIN in use is shorter, or an AIRE PIN is still waiting), the budgets are tighter because a short PIN is easier to guess: a tablet pauses after 10 misses in an hour (instead of 20) and needs a manager after 30 in a day (instead of 60); the company pauses after 20 in an hour (instead of 40) and needs a manager after 30 in a day (instead of 100). Every pause emails the kiosk admins, not only company and manager-only ones.
+- **Length:** Payroll's own PIN rules cover this permanently (`Timekeeping::KioskPinLength`). Each company chooses its shortest PIN-only PIN (4, 5 or 6 digits, default 6); PINs may be up to 8. AIRE PINs are 4 to 8 digits. The keypad submits by itself at 6 only when the minimum is 6, every PIN in use is exactly 6 and no AIRE PIN is waiting; otherwise it takes 4 to 8 digits and waits for Continue or Enter. Moved AIRE PINs are marked carried over: they skip the weak-PIN check (workers didn't choose them here) and the Workers tab counts them as ones to replace.
 - **Who it covers:** a worker can use their AIRE PIN only if they are active, assigned to the time clock's site, and have no Payroll PIN yet. A disabled credential stays disabled. Giving the worker a Payroll PIN in any way (staff, supervisor, employee app, Give PINs) deletes their AIRE row. Give PINs leaves out workers whose AIRE PIN is waiting.
 - **PIN only:** the AIRE path works in PIN-only mode only. Worker number + PIN mode ignores the rows.
 - **Seats:** a waiting AIRE PIN holds its worker's PIN-only seat.
@@ -58,6 +58,10 @@ Check the row count only (`wc -l`, minus the header). Expect about 30. Don't ope
 
 Each AIRE user must already map to a Payroll employee in `time_tracking_employee_mappings` under the company's AIRE source. The import matches only through those mappings and reports counts for unmapped, inactive, and already-moved workers.
 
+### At switch time: the PIN minimum (needs Leon's OK)
+
+Plan for a minimum of 4 digits for AIRE, so AIRE workers can keep 4-digit PINs and choose new ones that short. Don't set it ahead of time. At switch time, with Leon's OK, a Cornerstone admin sets Site kiosks → Sign-in settings → **Shortest PIN allowed: 4 digits** for the AIRE company only, and saves. The change is audited (`timekeeping_kiosk#settings_updated`, `pin_length_from` and `pin_length_to`). Moved AIRE PINs work at any minimum, so this step only decides how short new PINs may be.
+
 ### 3. Set the key
 
 Set `AIRE_LEGACY_PIN_LOOKUP_KEY` on the Payroll API service and restart it. Confirm with `kiosk_legacy_pins:status`, which prints `key_configured`.
@@ -79,17 +83,17 @@ Then delete the export file securely.
 
 ### 5. During the window
 
-Site kiosks → Workers shows "AIRE PINs not yet moved: N", each waiting worker's status, how many workers still sign in with a moved PIN that isn't 6 digits, and, in red, any worker whose AIRE PIN was turned off by a collision (see Collisions). Workers who never use the time clock can set a PIN in the employee app, or staff can give them one. Either way, their AIRE row is deleted.
+Site kiosks → Workers shows "AIRE PINs not yet moved: N", each waiting worker's status, how many workers should get a new PIN (shorter than the company minimum, or carried over from AIRE), and, in red, any worker whose AIRE PIN was turned off by a collision (see Collisions). Workers who never use the time clock can set a PIN in the employee app, or staff can give them one. Either way, their AIRE row is deleted.
 
-`bin/rails kiosk_legacy_pins:status COMPANY_ID=<id>` prints the same counts (`waiting_count`, `stored_count`, `short_pin_count`, `conflict_employee_ids`).
+`bin/rails kiosk_legacy_pins:status COMPANY_ID=<id>` prints the same counts (`waiting_count`, `stored_count`, `conflict_employee_ids`). The Workers tab also counts PINs to replace.
 
 ### 6. After the window
 
 1. In Site kiosks → Workers, choose **Expire AIRE PINs** (Cornerstone staff only; client managers don't see it), or run `bin/rails kiosk_legacy_pins:expire COMPANY_ID=<id> ACTOR_USER_ID=<id>`. Either one deletes every stored AIRE row for the company.
-2. Remove `AIRE_LEGACY_PIN_LOOKUP_KEY` from Payroll's environment and restart. Moved PINs keep working without it, because they are Payroll credentials now. A moved PIN that isn't 6 digits still needs this code: the keypad stays at 4 to 8 digits only because the code counts those workers.
+2. Remove `AIRE_LEGACY_PIN_LOOKUP_KEY` from Payroll's environment and restart. Moved PINs keep working without it, because they are Payroll credentials now, whatever their length.
 3. As soon as AIRE's kiosk is retired and the variable is gone from Payroll, rotate AIRE's own `secret_key_base`, even if AIRE stays online for other work. It was shared with Payroll for this migration. Rotating it signs AIRE users out; plan it with whoever still uses AIRE.
-4. Rotate the remaining short PINs: give every worker counted in "still sign in with an AIRE PIN that isn't 6 digits" (`short_pin_count`) a 6-digit Payroll PIN (Give PINs, a staff PIN, or the employee app). When the count is 0, the keypad goes back to 6 digits.
-5. Only after steps 1 to 4 (`stored_count` and `short_pin_count` both 0 in every AIRE company) can a later PR remove the table, the `legacy_pin_carried_over` column, the `bcrypt` gem, and this code. Removing it sooner would lock out workers whose PIN isn't 6 digits.
+4. Optionally replace carried-over PINs: Site kiosks → Workers shows "N workers should get a new PIN" (PINs shorter than the company minimum, or carried over from AIRE). They keep signing in until replaced, so this is for security, not to keep anyone working.
+5. After steps 1 to 3 (`stored_count` 0 in every AIRE company), a later PR can remove the AIRE table, the `bcrypt` gem and the AIRE code. Moved PINs of any length stay: the 4-to-8-digit rules are Payroll's own now, not part of the AIRE code.
 
 ## Collisions
 

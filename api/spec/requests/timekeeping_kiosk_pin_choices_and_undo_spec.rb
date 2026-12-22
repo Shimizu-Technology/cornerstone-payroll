@@ -165,7 +165,7 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
   end
 
   describe "Admin 3-way PIN assignment (generate, custom, worker_self_set)" do
-    it "supports simple custom PINs, says why a taken PIN can't be used, and worker_self_set until worker chooses" do
+    it "refuses weak custom PINs, says why a taken PIN can't be used, and worker_self_set until worker chooses" do
       device_token = pair_device!
 
       # 1. Admin types a custom 6-digit PIN for employee_b.
@@ -176,9 +176,17 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       expect(response.parsed_body).to include("pin" => nil, "mode" => "custom")
       expect(response.parsed_body.fetch("credential")).to include("pin_assigned" => true, "pin_self_set_pending" => false)
 
-      # Simple PINs are allowed; the kiosk's wrong-PIN lockout limits guessing.
+      # In PIN-only mode the PIN alone identifies the worker, so easy-to-guess
+      # PINs are refused and staff are told which patterns are blocked.
       post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
         params: { mode: "custom", pin: "123456" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("code" => "pin_too_simple",
+        "error" => Timekeeping::KioskPinPolicy::WEAK_PIN_MESSAGE)
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
+        params: { mode: "custom", pin: "305718" }.to_json,
         headers: admin_headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("credential")).to include("pin_assigned" => true)
