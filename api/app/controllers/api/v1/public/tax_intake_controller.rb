@@ -63,6 +63,14 @@ module Api
           body = params[:submission]
           return render_intake_refused(category: "mutation", fields: %w[submission]) unless body.respond_to?(:to_unsafe_h)
 
+          # A front-desk tablet code skipped the per-IP limit in Rack::Attack,
+          # so one made for another organization is refused here.
+          office_claims = TaxIntakeOfficeToken.verify(request.headers[TaxIntakeOfficeToken::HEADER])
+          if office_claims && office_claims.organization_id != @organization.id
+            return render_tax_denied(:forbidden, reason: "Front-desk tablet code belongs to another organization",
+              code: "tax_intake_office_token_mismatch", resource_type: "TaxIntakeSubmission")
+          end
+
           answers = body.to_unsafe_h
           source = answers.delete("source").presence || "public_intake"
           return render_intake_refused(category: "mutation", fields: %w[source]) unless TaxIntakeSubmission::SOURCES.include?(source)
@@ -83,6 +91,7 @@ module Api
                 submitted_at: now)
               record_tax_audit!("mutation", action: "tax_intake.submission_created", resource_type: "TaxIntakeSubmission",
                 resource_id: submission_id, metadata: { tenant_site_id: @tenant_site_id, source: source,
+                  front_desk_tablet: office_claims.present? || nil,
                   tax_year: result.payload["tax_year"], matched_existing_client: matched_id.present?,
                   matched_tax_client_id: matched_id }.compact)
             end
