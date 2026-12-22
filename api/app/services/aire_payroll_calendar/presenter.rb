@@ -94,7 +94,8 @@ module AirePayrollCalendar
         history: reopens.map do |reopen|
           {
             override_id: reopen.override_id,
-            state: reopen.reopen_state(@now),
+            state: (state = reopen.reopen_state(@now)),
+            refused_message: (reopen.publication&.rejection_message if state == "refused"),
             reason: reopen.reason,
             set_by_name: reopen.set_by_name,
             set_at: reopen.created_at,

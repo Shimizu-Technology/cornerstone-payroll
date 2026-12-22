@@ -50,16 +50,19 @@ class AirePayrollCutoffOverride < ApplicationRecord
       .find { |candidate| candidate.payload.dig("cutoff_override", "override_id") == override_id }
   end
 
-  # applied: AIRE confirmed it and superseded the batch. pending: still on its
-  # way, so the batch must not be imported. refused: AIRE refused it, or it
-  # can no longer be delivered; the batch stands.
-  def reopen_state(now = Time.current)
+  # applied: AIRE confirmed it and superseded the batch. refused: AIRE
+  # definitely didn't apply it (it answered 409 or 422, or it was never sent and
+  # can't be any more), so the batch stands. pending: anything else, including
+  # an attempt whose answer was lost: AIRE may have applied it, so the batch
+  # stays blocked and delivery keeps retrying (Delivery#retry_allowed?).
+  def reopen_state(_now = Time.current)
     return unless reopen?
 
     publication_row = publication
     return "pending" unless publication_row
     return "applied" if publication_row.delivered?
-    return "refused" if publication_row.rejected? || publication_row.expired?(now) || publication_row.next_delivery_attempt_at.nil?
+    return "refused" if publication_row.rejected?
+    return "refused" if publication_row.delivery_attempts.zero? && publication_row.next_delivery_attempt_at.nil?
 
     "pending"
   end

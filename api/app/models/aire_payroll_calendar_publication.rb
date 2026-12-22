@@ -90,6 +90,30 @@ class AirePayrollCalendarPublication < ApplicationRecord
     Time.iso8601(payload.fetch("cutoff_at"))
   end
 
+  def reopen?
+    payload.dig("cutoff_override", "action") == "reopen"
+  end
+
+  # Why a lock reopen must never be sent (again), or nil. Once AIRE refused it,
+  # the batch it named may have been imported or paid here; sending it later
+  # would let AIRE replace hours that are already in a pay run.
+  def reopen_redelivery_blocked_reason
+    return unless reopen? && !delivered?
+    return "Time tracking refused this reopen, so it won't be sent again. Reopen the lock again if it's still allowed." if rejected?
+
+    calendar_period = aire_payroll_calendar_period
+    batch_id = payload.dig("cutoff_override", "supersedes_payroll_batch_id")
+    if TimeTrackingImport.where(time_tracking_source_id: calendar_period.time_tracking_source_id, external_batch_id: batch_id)
+        .where.not(status: "previewed").exists?
+      return "These hours were already added to a pay run, so this reopen won't be sent."
+    end
+    if TimeTrackingLateHoursRun.where(origin_pay_period_id: calendar_period.pay_period_id).where.not(state: %w[rejected cancelled]).exists?
+      return "Late hours from this period are already being paid, so this reopen won't be sent."
+    end
+
+    nil
+  end
+
   # A definitive AIRE refusal, as opposed to a lost response or an outage,
   # after which AIRE may still have applied the publication.
   def rejected?

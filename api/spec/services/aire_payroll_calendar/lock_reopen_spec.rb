@@ -214,4 +214,113 @@ RSpec.describe AirePayrollCalendar::LockReopen do
       fixture.except("publication_id", "cutoff_override", "overtime_policy").keys.sort
     )
   end
+
+  describe "fix round: no double pay while AIRE's answer is unknown" do
+    def lost_answer!(publication)
+      publication.update_columns(delivery_status: "failed", delivery_attempts: 1, last_response_status: nil,
+        last_error: "Net::ReadTimeout", next_delivery_attempt_at: nil)
+      publication
+    end
+
+    it "keeps an ambiguous reopen pending and retrying, with the old batch still blocked" do
+      publication = lost_answer!(reopen!.publication)
+      travel_to(guam.local(2026, 10, 29, 12)) # past the new lock time
+
+      override = AirePayrollCutoffOverride.find_by!(action: "reopen")
+      expect(override.reopen_state).to eq("pending")
+      expect(AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: old_batch_id)).to be(true)
+      delivery = AirePayrollCalendar::Delivery.new(publication_id: publication.id)
+      expect(delivery.send(:retry_allowed?, publication.reload, rejected: false)).to be(true)
+      expect(AirePayrollCalendar::Presenter.call(pay_period.reload).fetch(:lock_reopen).fetch(:history).first)
+        .to include(state: "pending")
+    end
+
+    it "treats a reopen that was never sent and expired as refused" do
+      publication = reopen!.publication
+      publication.update_columns(delivery_status: "failed", delivery_attempts: 0, next_delivery_attempt_at: nil)
+      expect(AirePayrollCutoffOverride.find_by!(action: "reopen").reopen_state).to eq("refused")
+    end
+
+    it "never sends a refused reopen again" do
+      publication = reopen!.publication
+      reject_delivery!(publication, "Hours were already claimed", status: 409)
+      publication.update_columns(next_delivery_attempt_at: Time.current)
+
+      expect(TimeTracking::Client).not_to receive(:new)
+      result = AirePayrollCalendar::Delivery.new(publication_id: publication.id).send(:claim!)
+      expect(result).to include(status: "refused")
+      expect(publication.reload.next_delivery_attempt_at).to be_nil
+    end
+
+    it "never sends a reopen once the old batch was added to a pay run" do
+      publication = lost_answer!(reopen!.publication)
+      create(:time_tracking_import, :finalized_aire_batch, pay_period: pay_period, time_tracking_source: source,
+        external_batch_id: old_batch_id, status: "applied", applied_at: Time.current)
+      publication.update_columns(next_delivery_attempt_at: Time.current)
+
+      expect(publication.reload.reopen_redelivery_blocked_reason).to match(/already added to a pay run/)
+      result = AirePayrollCalendar::Delivery.new(publication_id: publication.id).send(:claim!)
+      expect(result).to include(status: "refused")
+    end
+
+    it "flags a preview of the replaced batch so the operator previews again" do
+      import = create(:time_tracking_import, :finalized_aire_batch, pay_period: pay_period, time_tracking_source: source,
+        external_batch_id: old_batch_id)
+      reopen!
+      expect(import.reload.status).to eq("previewed")
+      expect(import.warnings).to include(include("code" => "batch_superseded"))
+    end
+
+    it "shows each refused reopen with its own message" do
+      publication = reopen!.publication
+      reject_delivery!(publication, "Hours were already claimed", status: 409)
+      history = AirePayrollCalendar::Presenter.call(pay_period.reload).fetch(:lock_reopen).fetch(:history)
+      expect(history.first).to include(state: "refused", refused_message: "Hours were already claimed")
+    end
+  end
+
+  describe "fix round: corrections, reconciliation and committed runs" do
+    let(:import) do
+      create(:time_tracking_import, :finalized_aire_batch, pay_period: pay_period, time_tracking_source: source,
+        external_batch_id: old_batch_id)
+    end
+
+    it "refuses to reopen once a correction was recorded for the batch" do
+      relation = instance_double(ActiveRecord::Relation, exists?: true)
+      allow(TimeTrackingCorrectionDisposition).to receive(:where).and_call_original
+      allow(TimeTrackingCorrectionDisposition).to receive(:where)
+        .with(time_tracking_source_id: source.id, batch_id: old_batch_id).and_return(relation)
+      expect { reopen! }.to raise_error(described_class::Error, /accounting correction/)
+      expect(AirePayrollCutoffOverride.where(action: "reopen")).to be_empty
+    end
+
+    it "refuses a correction of the replaced batch after a reopen" do
+      import
+      reopen!
+      service = TimeTracking::ExactLineCorrectionService.new(import: import.reload, source_user_id: "1",
+        source_time_entry_id: "1", line_key: "regular", actor: org_admin)
+      allow(service).to receive(:validate_actor!)
+      expect { service.send(:validated_context!, remote_proof: nil) }
+        .to raise_error(ArgumentError, /replaced when its lock was reopened/)
+    end
+
+    it "refuses to reconcile the replaced batch after a reopen" do
+      import
+      reopen!
+      service = TimeTracking::ReconcileCommittedImportService.new(import: import.reload, mappings: [],
+        reconciled_by: org_admin, reconciliation_note: "Reconcile the committed hours")
+      # Reach the import lock as a committed run would; the check under it is the one tested.
+      allow(Timekeeping::PeriodOwnershipFence).to receive(:require_external_writable!)
+      allow_any_instance_of(TimeTrackingSource).to receive(:connector).and_return(double(require!: true))
+      allow_any_instance_of(PayPeriod).to receive(:committed?).and_return(true)
+      allow_any_instance_of(PayPeriod).to receive(:voided?).and_return(false)
+      expect(AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: old_batch_id)).to be(true)
+      expect { service.call }.to raise_error(ArgumentError, /replaced when its lock was reopened/)
+    end
+
+    it "refuses to reopen a committed pay run" do
+      allow(pay_period).to receive(:can_edit?).and_return(false)
+      expect { reopen! }.to raise_error(described_class::Error, /already committed/)
+    end
+  end
 end

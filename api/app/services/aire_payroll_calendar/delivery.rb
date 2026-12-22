@@ -50,6 +50,10 @@ module AirePayrollCalendar
           aire_payroll_calendar_period: :time_tracking_source
         ).find(@publication_id)
         return { publication_id: publication.id, status: "delivered" } if publication.delivered?
+        if (reason = publication.reopen_redelivery_blocked_reason)
+          publication.update!(next_delivery_attempt_at: nil, delivery_enqueued_until: nil, last_error: reason)
+          return { publication_id: publication.id, status: "refused", error: reason }
+        end
         if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(publication)
           next { publication_id: publication.id, status: "retired" }
         end
@@ -137,7 +141,12 @@ module AirePayrollCalendar
       return false if superseded_by(publication, rejected: rejected)
       # AIRE's refusal of a reopen is final: what it found (an import, a
       # payment, a settlement change) can't be undone, so the batch stands.
-      return false if rejected && publication.payload.dig("cutoff_override", "action") == "reopen"
+      return false if rejected && publication.reopen?
+      # A reopen that was sent may have been applied in AIRE even though the
+      # answer was lost. It keeps retrying until AIRE confirms it (AIRE replays a
+      # known publication_id before any time check) or refuses it, and the batch
+      # it names stays blocked meanwhile.
+      return true if publication.reopen? && publication.delivery_attempts >= 1
       return true if publication.payload["lock_mode"] == "manual" || publication.cutoff_at > @now ||
                      Publisher.lock_now_deliverable?(publication.payload, @now)
 

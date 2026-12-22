@@ -45,6 +45,9 @@ module Api
           publication = @pay_period.aire_payroll_calendar_period&.latest_publication
           return render json: { error: "Publish this pay period to time tracking first" }, status: :unprocessable_entity unless publication
           return render json: { aire_payroll_calendar: AirePayrollCalendar::Presenter.call(@pay_period) } if publication.delivered?
+          if (reason = publication.reopen_redelivery_blocked_reason)
+            return render json: { error: reason }, status: :conflict
+          end
 
           @pay_period.company.with_lock do
             revalidate_current_company_write_access!(company: @pay_period.company, capability: :manage_client_configuration)

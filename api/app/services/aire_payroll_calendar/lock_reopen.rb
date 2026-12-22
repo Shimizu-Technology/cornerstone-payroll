@@ -23,6 +23,7 @@ module AirePayrollCalendar
   class LockReopen
     Error = CutoffChange::Error
     Result = CutoffChange::Result
+    SUPERSEDED_WARNING = "batch_superseded"
 
     def initialize(pay_period:, reason:, cutoff_at:, actor:, request_id: nil, now: Time.current)
       @pay_period = pay_period
@@ -72,6 +73,7 @@ module AirePayrollCalendar
         unless publication.payload.dig("cutoff_override", "override_id") == override.override_id
           raise Error.new("The reopen could not be published. Refresh and try again.", status: :conflict)
         end
+        flag_replaced_previews!(source, event)
         record_audit!(override, publication, event)
         Result.new(override: override, publication: publication, idempotent: false)
       end
@@ -98,6 +100,21 @@ module AirePayrollCalendar
     end
 
     private
+
+    # A preview of the replaced batch holds no hours (only applying it does),
+    # and apply, corrections and reconciliation all refuse a replaced batch.
+    # The flag tells the operator to preview again after the new lock.
+    def flag_replaced_previews!(source, event)
+      TimeTrackingImport.where(time_tracking_source_id: source.id, external_batch_id: event.payroll_batch_id, status: "previewed")
+        .lock.find_each do |import|
+          next if Array(import.warnings).any? { |warning| warning["code"] == SUPERSEDED_WARNING }
+
+          import.update!(warnings: Array(import.warnings) + [ {
+            "code" => SUPERSEDED_WARNING,
+            "message" => "This preview is from a lock that was reopened. Preview again after the new lock."
+          } ])
+        end
+    end
 
     def replay_result
       return unless @request_id
@@ -135,6 +152,7 @@ module AirePayrollCalendar
       event = calendar_period.latest_live_event
       applied = calendar_period.latest_delivered_publication
       return "Only scheduled locks can be reopened" if applied && applied.payload.fetch("lock_mode", "scheduled") != "scheduled"
+      return "This pay run is already committed, so the lock can't be reopened. Use Pay late hours instead." unless @pay_period.can_edit?
       return "Time tracking hasn't locked this period yet" unless event
       return "Wait until Payroll finishes checking the locked hours" unless event.verified?
       if calendar_period.lock_reopens.any? { |reopen| reopen.reopen_state(@now) == "pending" }
@@ -147,6 +165,9 @@ module AirePayrollCalendar
       if TimeTrackingImport.where(time_tracking_source_id: source.id, external_batch_id: event.payroll_batch_id)
           .where.not(status: "previewed").exists?
         return "These hours were already added to a pay run, so the lock can't be reopened. Use Pay late hours instead."
+      end
+      if TimeTrackingCorrectionDisposition.where(time_tracking_source_id: source.id, batch_id: event.payroll_batch_id).exists?
+        return "An accounting correction was already recorded for these hours, so the lock can't be reopened. Use Pay late hours instead."
       end
       if TimeTrackingLateHoursRun.where(origin_pay_period_id: @pay_period.id).where.not(state: %w[rejected cancelled]).exists?
         return "Late hours from this period are already being paid, so the lock can't be reopened."

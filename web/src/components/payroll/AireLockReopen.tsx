@@ -27,7 +27,10 @@ export function AireLockReopen({ payPeriodId, reopen, lockedAt, canReopen, now, 
 
   return (
     <div className="mt-3 space-y-2">
-      {reopen.history.map((entry) => <ReopenLine key={entry.override_id} entry={entry} refusedMessage={reopen.refused_message} />)}
+      {reopen.history.map((entry, index) => (
+        <ReopenLine key={entry.override_id} entry={entry}
+          refusedMessage={entry.refused_message !== undefined ? entry.refused_message : index === 0 ? reopen.refused_message : null} />
+      ))}
       {showButton && (
         <Button type="button" size="sm" variant="outline" className="max-sm:min-h-[44px] max-sm:w-full" onClick={() => setOpen(true)}>
           <LockOpen className="mr-2 h-4 w-4" aria-hidden="true" />Reopen lock

@@ -1307,6 +1307,8 @@ export interface AireLockReopenEntry {
   cutoff_at: string;
   previous_cutoff_at: string;
   superseded_payroll_batch_id: string | null;
+  /** Why AIRE refused this reopen; set only when state is refused. */
+  refused_message?: string | null;
 }
 
 export interface AireLockReopen {

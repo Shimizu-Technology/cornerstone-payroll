@@ -32,6 +32,7 @@ module AirePayrollCalendar
     end
 
     AIRE_ADMIN_ROLES = %w[owner admin].freeze
+    CHANGE_ACTIONS = %w[lock_now change reset].freeze
     MIN_LEAD = 15.minutes
 
     Result = Data.define(:override, :publication, :idempotent)
@@ -155,7 +156,8 @@ module AirePayrollCalendar
     end
 
     def authorize!
-      raise Error, "Choose lock now, change, or reset" unless AirePayrollCutoffOverride::ACTIONS.include?(@action)
+      # Reopen has its own command (LockReopen) and its own checks.
+      raise Error, "Choose lock now, change, or reset" unless CHANGE_ACTIONS.include?(@action)
       raise Error, "Enter a reason for the change" if @reason.blank?
       raise Error, "Keep the reason under #{AirePayrollCutoffOverride::REASON_MAX} characters" if @reason.length > AirePayrollCutoffOverride::REASON_MAX
 

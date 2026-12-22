@@ -119,6 +119,15 @@ describe('Reopen lock', () => {
     expect(screen.queryByText(/Changed by/)).toBeNull();
   });
 
+  it('shows each refused reopen with its own message', () => {
+    renderControl({ ...calendar, lock_reopen: { ...reopen, refused_message: 'Newest refusal', history: [
+      { ...entry, override_id: 'r2', state: 'refused', refused_message: 'Newest refusal' },
+      { ...entry, override_id: 'r1', state: 'refused', refused_message: 'Older refusal' },
+    ] } });
+    expect(screen.getByText("AIRE didn't reopen the lock: Newest refusal")).toBeTruthy();
+    expect(screen.getByText("AIRE didn't reopen the lock: Older refusal")).toBeTruthy();
+  });
+
   it('shows a reopen still waiting for AIRE, and one AIRE refused', () => {
     renderControl({ ...calendar, lock_reopen: { ...reopen, available: false, history: [{ ...entry, state: 'pending' }] } });
     expect(screen.getByText(/Waiting for AIRE to confirm/)).toBeTruthy();
