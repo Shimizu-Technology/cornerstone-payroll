@@ -75,13 +75,13 @@ describe('break minutes match the phone and the time clock', () => {
   it('shows 31 min 40 sec as 31m, recorded or corrected', () => {
     expect(wholeBreakMinutes(1900)).toBe('31');
     expect(formatShiftBreakSummary(lunch(1900))).toBe('Lunch · Unpaid · Qualifying unpaid meal (31m)');
-    expect(formatShiftBreakSummary(corrected(1900, 0))).toBe('31m unpaid meal');
-    expect(formatShiftBreakSummary(corrected(1900, 1199))).toBe('31m unpaid meal · 19m paid breaks');
+    expect(formatShiftBreakSummary(corrected(1900, 0))).toBe('31m unpaid lunch');
+    expect(formatShiftBreakSummary(corrected(1900, 1199))).toBe('31m unpaid lunch · 19m paid breaks');
   });
 
   it('shows a break under a minute as < 1m instead of 0m or nothing', () => {
     expect(formatShiftBreakSummary(lunch(40))).toBe('Lunch · Unpaid · Qualifying unpaid meal (< 1m)');
-    expect(formatShiftBreakSummary(corrected(40, 0))).toBe('< 1m unpaid meal');
+    expect(formatShiftBreakSummary(corrected(40, 0))).toBe('< 1m unpaid lunch');
     expect(formatShiftBreakSummary(corrected(0, 40))).toBe('< 1m paid breaks');
     const short = lunch(40);
     short.breaks[0].paid = true;

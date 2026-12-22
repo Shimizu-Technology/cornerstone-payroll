@@ -349,7 +349,7 @@ describe('TimekeepingShiftReview', () => {
         paid_break_seconds: 1200,
       },
     });
-    expect(formatShiftBreakSummary(correctedShift)).toBe('30m unpaid meal · 20m paid breaks');
+    expect(formatShiftBreakSummary(correctedShift)).toBe('30m unpaid lunch · 20m paid breaks');
   });
 
   it('only treats active working/on_break shifts as still clocked in, never undone or non-active statuses', () => {
@@ -1267,7 +1267,7 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview />);
     const dialog = await openDrawerFor('Ana Cruz', 'Fix');
 
-    fireEvent.change(within(dialog).getByLabelText('Unpaid meal (minutes)'), { target: { value: '-5' } });
+    fireEvent.change(within(dialog).getByLabelText('Unpaid lunch (minutes)'), { target: { value: '-5' } });
     fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
       target: { value: 'Fixing meal break' },
     });
@@ -1282,7 +1282,7 @@ describe('TimekeepingShiftReview', () => {
     expect(timekeepingReviewsApi.createDecision).not.toHaveBeenCalled();
 
     // Valid non-negative value clears error and re-enables save
-    fireEvent.change(within(dialog).getByLabelText('Unpaid meal (minutes)'), { target: { value: '45' } });
+    fireEvent.change(within(dialog).getByLabelText('Unpaid lunch (minutes)'), { target: { value: '45' } });
     expect(within(dialog).queryByText('Enter 0 or more minutes.')).toBeNull();
     expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save time edits only' }).disabled).toBe(false);
     expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save & approve' }).disabled).toBe(false);
@@ -2211,7 +2211,7 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview />);
     const dialog = await openDrawerFor('Ana Cruz');
 
-    fireEvent.change(within(dialog).getByLabelText('Unpaid meal (minutes)'), { target: { value: '45' } });
+    fireEvent.change(within(dialog).getByLabelText('Unpaid lunch (minutes)'), { target: { value: '45' } });
     fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
       target: { value: 'Rebased correction note' },
     });
@@ -2399,13 +2399,13 @@ describe('TimekeepingShiftReview', () => {
       set(dialog, 'Clock out', '2026-12-05T18:30:49');
       expect(saveTimes(dialog).disabled).toBe(true);
 
-      set(dialog, 'Unpaid meal (minutes)', '45');
+      set(dialog, 'Unpaid lunch (minutes)', '45');
       expect(saveTimes(dialog).disabled).toBe(false);
-      set(dialog, 'Unpaid meal (minutes)', '30.001');
+      set(dialog, 'Unpaid lunch (minutes)', '30.001');
       expect(saveTimes(dialog).disabled).toBe(true);
-      set(dialog, 'Unpaid meal (minutes)', '');
+      set(dialog, 'Unpaid lunch (minutes)', '');
       expect(saveTimes(dialog).disabled).toBe(false);
-      set(dialog, 'Unpaid meal (minutes)', '30');
+      set(dialog, 'Unpaid lunch (minutes)', '30');
       expect(saveTimes(dialog).disabled).toBe(true);
 
       // With nothing changed, approving saves the note with the decision and no time edit.
@@ -2898,17 +2898,17 @@ describe('TimekeepingShiftReview', () => {
       expect(start.value).toMatch(/^2026-12-07T23:30(:00)?$/);
       expect(end.value).toMatch(/^2026-12-08T04:05(:00)?$/);
       expect(start.disabled).toBe(true);
-      expect(preview(dialog)).toEqual({ 'Paid breaks': '4 h 50 min', 'Unpaid meals': '0 min', Worked: '8 h 30 min' });
+      expect(preview(dialog)).toEqual({ 'Paid breaks': '4 h 50 min', 'Unpaid lunches': '0 min', Worked: '8 h 30 min' });
       const kioskOption = within(dialog).getByRole<HTMLOptionElement>('option', { name: /said so at the time clock/ });
       expect(kioskOption.disabled).toBe(true);
 
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real meal off this lunch/ }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real lunch off this lunch/ }));
       expect(start.disabled).toBe(false);
       fireEvent.change(end, { target: { value: '2026-12-08T00:15:00' } });
-      expect(preview(dialog)).toEqual({ 'Paid breaks': '15 min', 'Unpaid meals': '45 min', Worked: '7 h 45 min' });
-      expect(within(dialog).getByLabelText<HTMLInputElement>('Unpaid meal (minutes)').value).toBe('45');
+      expect(preview(dialog)).toEqual({ 'Paid breaks': '15 min', 'Unpaid lunches': '45 min', Worked: '7 h 45 min' });
+      expect(within(dialog).getByLabelText<HTMLInputElement>('Unpaid lunch (minutes)').value).toBe('45');
       expect(within(dialog).getByLabelText<HTMLInputElement>('Paid break (minutes)').value).toBe('15');
-      expect(within(dialog).getByLabelText<HTMLInputElement>('Unpaid meal (minutes)').readOnly).toBe(true);
+      expect(within(dialog).getByLabelText<HTMLInputElement>('Unpaid lunch (minutes)').readOnly).toBe(true);
       expect(within(dialog).getByLabelText<HTMLInputElement>('Paid break (minutes)').readOnly).toBe(true);
 
       fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
@@ -2938,7 +2938,7 @@ describe('TimekeepingShiftReview', () => {
       const start = within(dialog).getByLabelText<HTMLInputElement>(/Real break start/);
       expect(start.value).not.toContain('.');
 
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real meal off this lunch/ }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real lunch off this lunch/ }));
       fireEvent.change(within(dialog).getByLabelText(/Real break end/), { target: { value: '2026-12-08T00:15:00' } });
       expect(within(dialog).getByTestId('real-break-problem-2').textContent).toBe('');
 
@@ -2962,7 +2962,7 @@ describe('TimekeepingShiftReview', () => {
           mealEnd: clockOut,
         }),
       );
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real meal off this lunch/ }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real lunch off this lunch/ }));
       expect(within(dialog).getByTestId('real-break-problem-2').textContent).toBe('');
       expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save time edits only' }).disabled).toBe(false);
 
@@ -2995,7 +2995,7 @@ describe('TimekeepingShiftReview', () => {
       };
       const dialog = await renderAndOpenForCorrection(corrected);
       expect(
-        within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /Take the real meal off this lunch/ }).checked,
+        within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /Take the real lunch off this lunch/ }).checked,
       ).toBe(true);
       fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-08T05:30:00' } });
 
@@ -3040,7 +3040,7 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.change(within(dialog).getByLabelText('Note for employee (optional)'), {
         target: { value: 'Confirmed the real meal' },
       });
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real meal off this lunch/ }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real lunch off this lunch/ }));
       fireEvent.change(within(dialog).getByLabelText(/Real break end/), {
         target: { value: '2026-12-07T23:59:59' },
       });
@@ -4626,7 +4626,7 @@ describe('TimekeepingShiftReview', () => {
       render(<TimekeepingShiftReview />);
       const dialog = await openDrawerFor('Ana Cruz', 'Fix');
 
-      expect((within(dialog).getByLabelText('Unpaid meal (minutes)') as HTMLInputElement).value).toBe('35');
+      expect((within(dialog).getByLabelText('Unpaid lunch (minutes)') as HTMLInputElement).value).toBe('35');
       expect((within(dialog).getByLabelText('Paid break (minutes)') as HTMLInputElement).value).toBe('0');
 
       // Editing clock-out without touching break inputs must preserve exact 2123s and 23s without drift
