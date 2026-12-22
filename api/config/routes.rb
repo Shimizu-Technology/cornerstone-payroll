@@ -180,7 +180,12 @@ Rails.application.routes.draw do
           end
         end
         resources :returns, controller: "tax_returns", only: %i[index show create update] do
-          collection { get :options }
+          collection do
+            get :options
+            get :summary
+            post :bulk
+            get "bulk/:token", action: :bulk_status, as: :bulk_status
+          end
           member do
             post :transition
             get :events

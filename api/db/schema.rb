@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_23_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -8584,6 +8584,47 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
     t.check_constraint "transmittal_sequence_year IS NULL OR transmittal_sequence_year >= 1990 AND transmittal_sequence_year <= 2100", name: "tax_practice_settings_sequence_year_check"
   end
 
+  create_table "tax_return_bulk_runs", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "requested_by_id", null: false
+    t.string "public_id", null: false
+    t.string "bulk_action", null: false
+    t.jsonb "value"
+    t.string "selection", null: false
+    t.bigint "return_ids", default: [], null: false, array: true
+    t.integer "expected_total"
+    t.string "status", default: "queued", null: false
+    t.integer "total", default: 0, null: false
+    t.integer "processed", default: 0, null: false
+    t.integer "changed_count", default: 0, null: false
+    t.integer "unchanged_count", default: 0, null: false
+    t.integer "failed_count", default: 0, null: false
+    t.jsonb "results", default: [], null: false
+    t.string "error_code"
+    t.timestamptz "started_at"
+    t.timestamptz "finished_at"
+    t.string "claim_token"
+    t.timestamptz "heartbeat_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "requested_by_id", "created_at"], name: "idx_tax_return_bulk_runs_org_requester"
+    t.index ["organization_id", "requested_by_id"], name: "idx_tax_return_bulk_runs_one_active_per_requester", unique: true, where: "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]))"
+    t.index ["public_id"], name: "idx_tax_return_bulk_runs_public_id", unique: true
+    t.check_constraint "(status::text = ANY (ARRAY['done'::character varying, 'failed'::character varying]::text[])) = (finished_at IS NOT NULL)", name: "tax_return_bulk_runs_finished_check"
+    t.check_constraint "bulk_action::text = ANY (ARRAY['assign_preparer'::character varying, 'assign_reviewer'::character varying, 'move_stage'::character varying, 'set_due_date'::character varying, 'set_priority'::character varying, 'request_signature'::character varying]::text[])", name: "tax_return_bulk_runs_bulk_action_check"
+    t.check_constraint "cardinality(return_ids) >= 1 AND cardinality(return_ids) <= 2000 AND total = cardinality(return_ids)", name: "tax_return_bulk_runs_return_ids_check"
+    t.check_constraint "claim_token IS NULL OR claim_token::text ~ '^[0-9a-f]{32}$'::text", name: "tax_return_bulk_runs_claim_token_check"
+    t.check_constraint "error_code IS NULL OR error_code::text ~ '^[a-z_]{1,40}$'::text", name: "tax_return_bulk_runs_error_code_check"
+    t.check_constraint "expected_total IS NULL OR expected_total >= 1 AND expected_total <= 2000", name: "tax_return_bulk_runs_expected_total_check"
+    t.check_constraint "jsonb_typeof(results) = 'array'::text AND jsonb_array_length(results) <= 2000 AND octet_length(results::text) <= 1000000", name: "tax_return_bulk_runs_results_check"
+    t.check_constraint "processed >= 0 AND processed <= total AND changed_count >= 0 AND unchanged_count >= 0 AND failed_count >= 0 AND (changed_count + unchanged_count + failed_count) = processed", name: "tax_return_bulk_runs_counts_check"
+    t.check_constraint "public_id::text ~ '^[0-9a-f]{32}$'::text", name: "tax_return_bulk_runs_public_id_check"
+    t.check_constraint "selection::text = ANY (ARRAY['ids'::character varying, 'filter'::character varying]::text[])", name: "tax_return_bulk_runs_selection_check"
+    t.check_constraint "status::text <> 'running'::text OR claim_token IS NOT NULL AND heartbeat_at IS NOT NULL", name: "tax_return_bulk_runs_running_claim_check"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'done'::character varying, 'failed'::character varying]::text[])", name: "tax_return_bulk_runs_status_check"
+    t.check_constraint "value IS NULL OR octet_length(value::text) <= 200", name: "tax_return_bulk_runs_value_check"
+  end
+
   create_table "tax_return_consents", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "tax_client_id", null: false
@@ -13419,6 +13460,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_120000) do
   add_foreign_key "tax_practice_notifications", "tax_transmittals", column: ["tax_transmittal_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_practice_notifications_tax_transmittal_client", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "users", column: ["created_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_practice_notifications_created_by_tenant", on_delete: :restrict
   add_foreign_key "tax_practice_settings", "organizations", on_delete: :restrict
+  add_foreign_key "tax_return_bulk_runs", "organizations", on_delete: :restrict
+  add_foreign_key "tax_return_bulk_runs", "users", column: ["requested_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_bulk_runs_requested_by_tenant", on_delete: :restrict
   add_foreign_key "tax_return_consents", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_consents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_consents_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_return_consents", "tax_return_documents", column: ["signature_evidence_document_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_return_consents_evidence_document_client_tenant", on_delete: :restrict

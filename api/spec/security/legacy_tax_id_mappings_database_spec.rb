@@ -59,7 +59,7 @@ RSpec.describe "Legacy Tax ID crosswalk database guards", :rls do
     expect(RlsTables::PROTECTED_TABLES).not_to include("legacy_tax_id_mappings")
     expect(RlsTables::ISOLATED_PROTECTED_TABLES).to include("legacy_tax_id_mappings")
     expect(RlsTables::PROTECTED_TABLES.size).to eq(331)
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(27)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(28)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(7)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "legacy_tax_id_mappings" }

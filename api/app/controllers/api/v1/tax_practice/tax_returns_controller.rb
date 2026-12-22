@@ -15,7 +15,8 @@ module Api
       # The refusal is logged; the database enforces the same rule.
       #
       # Every change appends tax_return_workflow_events and logs a mutation
-      # with field names only.
+      # with field names only. Bulk changes (POST /returns/bulk) apply the
+      # same rules one return at a time and report each return's result.
       class TaxReturnsController < BaseController
         PER_PAGE = 50
         MAX_PER_PAGE = 100
@@ -29,17 +30,14 @@ module Api
         ].freeze
         FEE_LINE_FIELDS = %i[label amount_cents notes].freeze
         ID_FIELDS = %w[tax_client_id tax_workflow_stage_id assigned_to_id reviewed_by_id related_tax_return_id].freeze
-        FILTERS = {
-          return_type: TaxReturn::RETURN_TYPES, jurisdiction: TaxReturn::JURISDICTIONS, priority: TaxReturn::PRIORITIES,
-          filing_status: TaxReturn::FILING_STATUSES, signature_status: TaxReturn::SIGNATURE_STATUSES,
-          payment_status: TaxReturn::PAYMENT_STATUSES, notice_category: TaxReturn::NOTICE_CATEGORIES
-        }.freeze
-        ID_FILTERS = %i[tax_client_id tax_workflow_stage_id assigned_to_id].freeze
+        SUMMARY_PREVIEW = 10
         SIGNATURE_REFUSAL = "signature_required_before_filing"
 
         before_action :set_tax_return, only: %i[show update transition events]
 
         # GET /api/v1/tax_practice/returns
+        # Every filter the Returns list offers runs here, in SQL (see
+        # TaxReturnListQuery), so the list and its total stay right at any size.
         def index
           page = bounded_integer(params[:page], 1, 10_000) || 1
           per_page = bounded_integer(params[:per_page], 1, MAX_PER_PAGE) || PER_PAGE
@@ -47,13 +45,91 @@ module Api
           return unless scope
 
           total = scope.count
-          returns = scope.includes(:tax_client, :stage, :assigned_to, :reviewed_by).ordered
+          returns = list_query.ordered(scope.includes(:tax_client, :stage, :assigned_to, :reviewed_by), params)
             .offset((page - 1) * per_page).limit(per_page).to_a
           # The search text may hold a name, so only whether one was sent is logged.
           tax_audit("read", metadata: { result_count: returns.size, total: total, searched: params[:q].present?,
             filters: applied_filters })
           render json: { returns: returns.map { |tax_return| TaxReturnPayload.summary(tax_return) },
             meta: { page: page, per_page: per_page, total: total } }
+        end
+
+        # GET /api/v1/tax_practice/returns/summary
+        # The Tax Home counts for the whole practice, plus the first late
+        # returns and the first returns waiting for the signed-in reviewer.
+        def summary
+          query = list_query
+          counts = query.counts
+          late = query.late(query.base).includes(:tax_client, :stage, :assigned_to, :reviewed_by)
+            .order(due_on: :asc, id: :asc).limit(SUMMARY_PREVIEW).to_a
+          waiting = query.waiting_for_my_review(query.base).includes(:tax_client, :stage, :assigned_to, :reviewed_by)
+            .order(Arel.sql("tax_returns.due_on ASC NULLS LAST, tax_returns.id ASC")).limit(SUMMARY_PREVIEW).to_a
+          tax_audit("read", metadata: { summary: true, total: counts[:total], result_count: late.size + waiting.size })
+          render json: {
+            counts: counts.except(:by_stage), by_stage: counts[:by_stage], today: query.today.iso8601,
+            late_returns: late.map { |tax_return| TaxReturnPayload.summary(tax_return) },
+            waiting_for_my_review: waiting.map { |tax_return| TaxReturnPayload.summary(tax_return) }
+          }
+        end
+
+        # POST /api/v1/tax_practice/returns/bulk
+        # { bulk_action, value, ids: [...] } or { bulk_action, value,
+        # filters: {...index filters}, expected_total }. The same permission
+        # as editing one return. A filter selection whose size changed since
+        # the person confirmed it is refused (409) with the new total.
+        #
+        # Every accepted change is a TaxReturnBulkRun row, created with its
+        # audit entry in one transaction before any return changes (a failed
+        # audit write is a 503 and nothing runs). Up to INLINE_LIMIT returns
+        # change now and the finished run comes back (200); more are queued
+        # (202) and report progress at GET /returns/bulk/:token. Once returns
+        # start changing the response is always the run, done or failed,
+        # never an error that hides changes already made.
+        def bulk
+          action = params[:bulk_action].to_s
+          value = TaxReturnBulkUpdate.normalize_value!(action, params[:value], tax_organization)
+          ids, selection = bulk_ids
+          return if performed?
+          active = TaxReturnBulkRun.active_for(tax_organization, current_user)
+          return refuse_active_bulk_run(active) if active
+
+          run = create_bulk_run!(action, value, selection, ids)
+          return refuse_active_bulk_run(TaxReturnBulkRun.active_for(tax_organization, current_user)) unless run
+          return run_bulk_inline(run) if ids.size <= TaxReturnBulkUpdate::INLINE_LIMIT
+
+          begin
+            TaxReturnBulkUpdateJob.perform_later(tax_organization.id, run.id)
+          rescue StandardError => error
+            Rails.error.report(error, handled: true, severity: :error, context: { event: "tax_return_bulk_enqueue_failed" })
+            begin
+              run.finish!([], status: "failed", error_code: "enqueue_failed")
+            rescue TaxReturnBulkRun::Fenced
+              # A worker took the run after all (the enqueue failed late):
+              # it's running, so answer with it as queued work, not an error.
+              return render json: { run: run.reload.payload }, status: :accepted
+            end
+            return render json: { run: run.payload }
+          end
+          render json: { run: run.payload }, status: :accepted
+        rescue TaxReturnBulkUpdate::InvalidRequest => error
+          render_tax_refused(code: error.code, resource_type: "TaxReturn", error: error.message,
+            metadata: { bulk_action: params[:bulk_action].to_s.first(40) })
+        end
+
+        # GET /api/v1/tax_practice/returns/bulk/:token
+        # Only the person who started the run can read it; anyone else gets
+        # the same 404 as a token that doesn't exist.
+        def bulk_status
+          run = TaxReturnBulkRun.find_for(tax_organization, params[:token])
+          unless run && run.requested_by_id == current_user.id
+            return render_tax_denied(:not_found, reason: "Bulk change not found for this person")
+          end
+
+          # The same stale rule as a new request: a run whose worker went
+          # quiet is closed as stopped here, so checking on it always ends.
+          run.close_if_stale!
+          tax_audit("read", resource: run, metadata: { bulk_status: true, status: run.status })
+          render json: { run: run.payload }
         end
 
         # GET /api/v1/tax_practice/returns/options
@@ -272,40 +348,136 @@ module Api
             events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a)
         end
 
-        def filtered_scope
-          scope = TaxReturn.for_organization(tax_organization).search(params[:q])
-          FILTERS.each do |key, allowed|
-            value = params[key].presence
-            next unless value
-            return refuse_filter(key) unless allowed.include?(value)
+        def list_query
+          @list_query ||= TaxReturnListQuery.new(organization: tax_organization, user_id: current_user.id)
+        end
 
-            scope = scope.where(key => value)
-          end
-          ID_FILTERS.each do |key|
-            next if params[key].blank?
-
-            id = tax_record_id(params[key])
-            return refuse_filter(key) unless id
-
-            scope = scope.where(key => id)
-          end
-          if params[:tax_year].present?
-            year = bounded_integer(params[:tax_year], 1990, 2100)
-            return refuse_filter(:tax_year) unless year
-
-            scope = scope.where(tax_year: year)
-          end
-          scope
+        def filtered_scope(filters = params)
+          list_query.filtered(filters)
+        rescue TaxReturnListQuery::InvalidFilter => error
+          refuse_filter(error.key)
         end
 
         def applied_filters
-          (FILTERS.keys + ID_FILTERS + [ :tax_year ]).select { |key| params[key].present? }.map(&:to_s)
+          list_query.applied_filters(params)
         end
 
         def refuse_filter(key)
           tax_audit("read", metadata: { invalid_filter: key.to_s })
           render json: { error: "Unknown #{key} filter", code: "invalid_filter" }, status: :unprocessable_content
           nil
+        end
+
+        # [ids, selection]: the IDs sent, or every return matching filters
+        # once its count matches expected_total. Renders the refusal otherwise.
+        def bulk_ids
+          return bulk_ids_from_filters if params.key?(:filters)
+
+          raw = params[:ids]
+          ids = raw.is_a?(Array) ? raw.map { |id| tax_record_id(id) } : []
+          return refuse_bulk_ids("ids") if ids.empty? || ids.any?(&:nil?) || ids.size > TaxReturnBulkUpdate::MAX_ROWS
+
+          [ ids.uniq, "ids" ]
+        end
+
+        # Every return matching filters, read in one query capped one past
+        # MAX_ROWS, once its count matches the expected_total the person
+        # confirmed. An empty selection is refused like ids: [].
+        def bulk_ids_from_filters
+          filters = params[:filters].respond_to?(:permit) ? params[:filters] : ActionController::Parameters.new({})
+          scope = filtered_scope(filters)
+          return [ [], "filter" ] unless scope
+
+          ids = list_query.ordered(scope, filters).limit(TaxReturnBulkUpdate::MAX_ROWS + 1).pluck(:id)
+          if ids.size > TaxReturnBulkUpdate::MAX_ROWS
+            render_tax_refused(code: "bulk_too_many", resource_type: "TaxReturn",
+              error: "Choose at most #{TaxReturnBulkUpdate::MAX_ROWS} returns at a time")
+            return [ [], "filter" ]
+          end
+          expected = bounded_integer(params[:expected_total], 0, TaxReturnBulkUpdate::MAX_ROWS)
+          return refuse_bulk_ids("filter") if ids.empty? || expected.to_i.zero?
+
+          if expected != ids.size
+            record_tax_audit!("mutation", outcome: "denied", http_status: 409, reason: "Bulk selection changed",
+              resource_type: "TaxReturn", metadata: { code: "bulk_selection_changed", total: ids.size })
+            render json: { error: "The list changed. Check the new count and confirm again.", code: "bulk_selection_changed",
+              total: ids.size }, status: :conflict
+            return [ [], "filter" ]
+          end
+          [ ids, "filter" ]
+        end
+
+        def refuse_bulk_ids(selection)
+          render_tax_refused(code: "bulk_ids_invalid", resource_type: "TaxReturn",
+            error: "Choose between 1 and #{TaxReturnBulkUpdate::MAX_ROWS} returns")
+          [ [], selection ]
+        end
+
+        # One unfinished run per person: a second request (or a double tap)
+        # waits for the first, and gets its token to check on it.
+        def refuse_active_bulk_run(active)
+          record_tax_audit!("mutation", outcome: "denied", http_status: 409, reason: "Bulk change already running",
+            resource_type: "TaxReturnBulkRun", resource_id: active&.id, metadata: { code: "bulk_run_active" })
+          render json: { error: "Your last change to several returns is still running. Check on it before starting another.",
+            code: "bulk_run_active", run: active&.payload }.compact, status: :conflict
+        end
+
+        # The run and its audit entry, together or not at all. Nil when another
+        # request started this person's run first (the unique active-run index).
+        def create_bulk_run!(action, value, selection, ids)
+          TaxReturnBulkRun.transaction(requires_new: true) do
+            run = TaxReturnBulkRun.create!(organization: tax_organization, requested_by: current_user, bulk_action: action,
+              value: value, selection: selection, return_ids: ids, total: ids.size,
+              expected_total: (ids.size if selection == "filter"), status: "queued")
+            record_tax_audit!("mutation", resource: run, metadata: { bulk: true, bulk_requested: true, bulk_action: action,
+              selection: selection, total: ids.size, queued: ids.size > TaxReturnBulkUpdate::INLINE_LIMIT,
+              filters: (applied_bulk_filters if selection == "filter") }.compact)
+            run
+          end
+        rescue ActiveRecord::RecordNotUnique => error
+          raise unless error.message.include?("idx_tax_return_bulk_runs_one_active_per_requester")
+
+          nil
+        end
+
+        # Runs the change now. Whatever happens once returns start changing,
+        # the response is the run as it ended.
+        # Claimed and fenced like the job: each return commits with a heartbeat.
+        def run_bulk_inline(run)
+          results = []
+          claimed = TaxReturnBulkRun.claim(TaxReturnBulkRun.for_organization(tax_organization), run.id)
+          raise TaxReturnBulkRun::Fenced, "Bulk run #{run.id} was taken before it started" unless claimed
+
+          run = claimed
+          bulk_updater(run).run(run.return_ids, results: results)
+          run.finish!(results, status: "done")
+          render json: { run: run.payload }
+        rescue TaxReturnBulkRun::Fenced
+          render json: { run: run.reload.payload }
+        rescue StandardError => error
+          Rails.error.report(error, handled: true, severity: :error,
+            context: { event: "tax_return_bulk_inline_stopped", bulk_run_id: run.id })
+          begin
+            run.finish!(results, status: "failed", error_code: "stopped")
+          rescue TaxReturnBulkRun::Fenced
+            run.reload
+          end
+          render json: { run: run.payload }
+        end
+
+        def bulk_updater(run)
+          TaxReturnBulkUpdate.new(organization: tax_organization, actor: current_user, action: run.bulk_action,
+            value: run.value, audit_context: bulk_audit_context, selection: run.selection, run_id: run.id,
+            row_guard: -> { run.heartbeat! })
+        end
+
+        def bulk_audit_context
+          { ip_address: request.remote_ip, user_agent: request.user_agent, request_id: request.request_id }
+        end
+
+        def applied_bulk_filters
+          filters = params[:filters]
+          filters.respond_to?(:key?) ? list_query.applied_filters(filters) : []
         end
 
         def bounded_integer(value, min, max)

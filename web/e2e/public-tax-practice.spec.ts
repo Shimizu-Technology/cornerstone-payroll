@@ -83,6 +83,12 @@ async function mockApi(page: Page, scenario: Scenario): Promise<{ taxRequests: s
     if (path === '/tax_practice/returns') {
       return json({ returns: [], meta: { page: 1, per_page: 100, total: 0 } });
     }
+    if (path === '/tax_practice/returns/summary') {
+      return json({
+        counts: { total: 0, open: 0, finished: 0, late: 0, due_soon: 0, in_review: 0, ready_for_pickup: 0, unpaid: 0, mine: 0, waiting_for_my_review: 0 },
+        by_stage: [], today: '2026-12-11', late_returns: [], waiting_for_my_review: [],
+      });
+    }
     if (path === '/tax_practice/workflow_stages') {
       return json({ workflow_stages: [] });
     }
