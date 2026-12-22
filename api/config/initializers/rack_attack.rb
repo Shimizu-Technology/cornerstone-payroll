@@ -427,21 +427,26 @@ class Rack::Attack
     tax_intake_post?(request) && !throttle_path(request).include?("/documents")
   end
 
-  # A trusted office IP (TAX_INTAKE_OFFICE_IPS) gets a higher hourly limit for
-  # a front-desk tablet. If the check errors, the address counts as an
-  # ordinary one and keeps the normal limit.
-  def self.tax_intake_office_ip?(request)
-    TaxIntakeOfficeNetwork.office?(throttle_ip(request))
+  # A front-desk tablet code (TaxIntakeOfficeToken, made by a Tax admin)
+  # moves the submission from the anonymous per-IP bucket to the
+  # organization's front-desk bucket. This is identity, not IP: on Render
+  # every request resolves to a Cloudflare hop, so the office's IP can't be
+  # recognized. A missing, invalid or expired code, or any error while
+  # checking it, keeps the ordinary per-IP limit.
+  def self.tax_intake_office_key(request)
+    request.env.fetch("payroll.tax_intake_office_key") do
+      request.env["payroll.tax_intake_office_key"] = TaxIntakeOfficeToken.throttle_key(request)
+    end
   rescue StandardError
-    false
+    nil
   end
 
   throttle("tax_intake/submissions_ip", limit: ENV.fetch("TAX_INTAKE_SUBMISSION_THROTTLE_LIMIT", 30).to_i, period: 1.hour) do |request|
-    throttle_ip(request) if tax_intake_submission?(request) && !tax_intake_office_ip?(request)
+    throttle_ip(request) if tax_intake_submission?(request) && tax_intake_office_key(request).nil?
   end
 
-  throttle("tax_intake/submissions_office_ip", limit: ENV.fetch("TAX_INTAKE_OFFICE_SUBMISSION_THROTTLE_LIMIT", 300).to_i, period: 1.hour) do |request|
-    throttle_ip(request) if tax_intake_submission?(request) && tax_intake_office_ip?(request)
+  throttle("tax_intake/submissions_office", limit: ENV.fetch("TAX_INTAKE_OFFICE_SUBMISSION_THROTTLE_LIMIT", 300).to_i, period: 1.hour) do |request|
+    tax_intake_office_key(request) if tax_intake_submission?(request)
   end
 
   throttle("tax_intake/uploads_ip", limit: ENV.fetch("TAX_INTAKE_UPLOAD_THROTTLE_LIMIT", 120).to_i, period: 15.minutes) do |request|

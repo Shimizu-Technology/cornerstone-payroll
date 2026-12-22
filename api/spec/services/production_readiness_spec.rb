@@ -562,32 +562,19 @@ RSpec.describe ProductionReadiness do
       expect(run_with(live_tax_active: -> { true }).status).to eq("PASS")
     end
 
+    it "fails, whatever the Tax state, when reading the workers raises" do
+      allow(queue_relation).to receive(:pluck).and_raise(ActiveRecord::ConnectionNotEstablished)
+
+      check = run_with(live_tax_active: -> { false })
+      expect([ check.status, check.detail ]).to eq([ "FAIL", "ActiveRecord::ConnectionNotEstablished while verifying" ])
+    end
+
     it "warns while no live organization has Tax Practice on, and fails once one does" do
       worker_metadata.replace([ { "queues" => "default,solid_queue_recurring,employee" }, { "queues" => "ocr" }, {} ])
 
       expect(run_with(live_tax_active: -> { false }).status).to eq("WARN")
       expect(run_with(live_tax_active: -> { true }).status).to eq("FAIL")
       expect(run_with(live_tax_active: -> { raise "switch lookup failed" }).status).to eq("FAIL")
-    end
-  end
-
-  describe "Tax intake office IPs" do
-    let(:name) { "Tax intake office IPs are valid" }
-
-    it "is skipped when unset, passes with valid entries, and warns with counts only for ignored ones" do
-      expect(readiness.run(live: false).checks.map(&:name)).not_to include(name)
-
-      env["TAX_INTAKE_OFFICE_IPS"] = "203.0.113.10, 198.51.100.0/29"
-      check = readiness.run(live: false).checks.find { |item| item.name == name }
-      expect([ check.status, check.detail ]).to eq([ "PASS", "2 office networks" ])
-
-      env["TAX_INTAKE_OFFICE_IPS"] = "203.0.113.10, 0.0.0.0/0, not-an-ip"
-      report = readiness.run(live: false)
-      check = report.checks.find { |item| item.name == name }
-      expect(report).to be_passed
-      expect(check.status).to eq("WARN")
-      expect(check.detail).to include("2 entries", "ignored")
-      expect(report.as_json.to_json).not_to include("203.0.113.10")
     end
   end
 
@@ -945,6 +932,17 @@ RSpec.describe ProductionReadiness do
       expect(report).to be_passed
       expect(report.checks.length).to eq(27)
       expect(report.checks.map(&:name).grep(/\Aemployee_web:/).length).to eq(4)
+    end
+
+    it "skips the Tax document and Tax queue checks, which belong to Payroll web and the worker" do
+      polled = class_double(SolidQueue::Process)
+      allow(polled).to receive(:where).and_raise("the employee service never asks")
+      names = employee_report(live: true, **live_probes, queue_process: polled,
+        live_tax_practice_active: -> { raise "the employee service never asks" }).checks.map(&:name)
+
+      expect(names).not_to include("a Solid Queue worker polls the tax_documents queue", "Tax document storage is configured",
+        "Tax document malware scanner is configured")
+      expect(names).to include("Sentry error tracking is configured")
     end
 
     it "does not apply to payroll_web or all processes" do

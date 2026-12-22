@@ -262,7 +262,7 @@ production:
   # closed if the isolated Tax runtime isn't verified.
   purge_tax_quarantine:
     class: TaxQuarantineCleanupJob
-    queue: default
+    queue: tax_documents
     schedule: "15 4 * * * Pacific/Guam"
 
   # Records portal alert outcomes. Email sends only when

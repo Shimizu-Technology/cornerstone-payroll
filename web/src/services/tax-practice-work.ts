@@ -394,6 +394,11 @@ export interface TaxPracticeSettings {
   updated_at: string | null;
 }
 
+export interface FrontDeskCode {
+  code: string;
+  expires_at: string;
+}
+
 export type TaxPracticeSettingsInput = Partial<Omit<TaxPracticeSettings, 'firm_display_name' | 'saved' | 'number_format' | 'updated_at' | 'runtime_regions'>>;
 
 export type TaxComplianceTemplateKey =
@@ -657,6 +662,9 @@ export const taxWorkApi = {
     api.get<{ settings: TaxPracticeSettings }>(`${base}/settings`, undefined, { signal }).then((response) => response.settings),
   updateSettings: (input: TaxPracticeSettingsInput) =>
     api.patch<{ settings: TaxPracticeSettings }>(`${base}/settings`, { settings: input }).then((response) => response.settings),
+  /** A new front-desk tablet code (#1531). Shown once; the server keeps no copy. */
+  createFrontDeskCode: () =>
+    api.post<{ front_desk_code: FrontDeskCode }>(`${base}/settings/front_desk_code`, {}).then((response) => response.front_desk_code),
   listComplianceTemplates: (templateKey?: TaxComplianceTemplateKey, signal?: AbortSignal) =>
     api.get<TaxComplianceTemplatesResponse>(`${base}/compliance_templates`, query({ template_key: templateKey }), { signal }),
   createComplianceTemplate: (input: TaxComplianceTemplateInput, publish = false) =>
