@@ -490,6 +490,8 @@ export interface TaxBulkRun {
   unchanged: number;
   failed: number;
   results: TaxBulkResult[];
+  /** Once a run ends: the selected returns that didn't change or weren't reached. */
+  remaining_ids?: number[];
   error?: string;
 }
 

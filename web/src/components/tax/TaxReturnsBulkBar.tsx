@@ -26,6 +26,8 @@ export interface TaxReturnsBulkBarProps {
   pageFullySelected: boolean;
   allMatching: boolean;
   busy: boolean;
+  /** True while the list is reloading: nothing can be applied to rows that are about to change. */
+  disabled?: boolean;
   progress?: { processed: number; total: number };
   stages: TaxWorkflowStage[];
   people: TaxPersonReference[];
@@ -40,7 +42,7 @@ export interface TaxReturnsBulkBarProps {
  * sticks to the bottom of the screen, so it stays in reach on a phone.
  */
 export function TaxReturnsBulkBar({
-  selectedCount, totalMatching, pageFullySelected, allMatching, busy, progress, stages, people, userId,
+  selectedCount, totalMatching, pageFullySelected, allMatching, busy, disabled = false, progress, stages, people, userId,
   onSelectAllMatching, onClear, onApply,
 }: TaxReturnsBulkBarProps): ReactElement {
   const [action, setAction] = useState<TaxBulkAction | ''>('');
@@ -49,7 +51,8 @@ export function TaxReturnsBulkBar({
   const others = people.filter((person) => person.id !== userId);
   const me = people.find((person) => person.id === userId);
   const needsValue = action === 'move_stage' || action === 'set_priority';
-  const ready = action !== '' && (!needsValue || value !== '') && !busy;
+  const locked = busy || disabled;
+  const ready = action !== '' && (!needsValue || value !== '') && !locked;
 
   function describe(): string {
     if (action === '') return '';
@@ -88,7 +91,7 @@ export function TaxReturnsBulkBar({
         <div className="flex flex-wrap items-center gap-1">
           {canSelectAll && (
             totalMatching <= TAX_BULK_MAX ? (
-              <Button type="button" variant="ghost" disabled={busy} onClick={onSelectAllMatching}>
+              <Button type="button" variant="ghost" disabled={locked} onClick={onSelectAllMatching}>
                 Select all {totalMatching}
               </Button>
             ) : (
@@ -105,7 +108,7 @@ export function TaxReturnsBulkBar({
           <Select
             label="Change"
             value={action}
-            disabled={busy}
+            disabled={locked}
             onChange={(event) => { setAction(event.target.value as TaxBulkAction | ''); setValue(''); }}
           >
             <option value="">Choose a change</option>
@@ -114,7 +117,7 @@ export function TaxReturnsBulkBar({
         </div>
         {(action === 'assign_preparer' || action === 'assign_reviewer') && (
           <div className="min-w-0 sm:w-56">
-            <Select label={action === 'assign_preparer' ? 'Preparer' : 'Reviewer'} value={value} disabled={busy} onChange={(event) => setValue(event.target.value)}>
+            <Select label={action === 'assign_preparer' ? 'Preparer' : 'Reviewer'} value={value} disabled={locked} onChange={(event) => setValue(event.target.value)}>
               <option value="">Nobody</option>
               <option value={String(userId)}>{me?.name ? `${me.name} (Me)` : 'Me'}</option>
               {others.map((person) => <option key={person.id} value={String(person.id)}>{person.name}</option>)}
@@ -123,7 +126,7 @@ export function TaxReturnsBulkBar({
         )}
         {action === 'move_stage' && (
           <div className="min-w-0 sm:w-56">
-            <Select label="Stage" value={value} disabled={busy} onChange={(event) => setValue(event.target.value)}>
+            <Select label="Stage" value={value} disabled={locked} onChange={(event) => setValue(event.target.value)}>
               <option value="">Choose a stage</option>
               {activeStages.map((stage) => <option key={stage.id} value={String(stage.id)}>{stage.name}</option>)}
             </Select>
@@ -132,12 +135,12 @@ export function TaxReturnsBulkBar({
         {action === 'set_due_date' && (
           <div className="min-w-0 sm:w-48">
             <label className="block text-sm font-medium text-neutral-800" htmlFor="bulk-due-date">Due date</label>
-            <Input id="bulk-due-date" type="date" value={value} disabled={busy} onChange={(event) => setValue(event.target.value)} />
+            <Input id="bulk-due-date" type="date" value={value} disabled={locked} onChange={(event) => setValue(event.target.value)} />
           </div>
         )}
         {action === 'set_priority' && (
           <div className="min-w-0 sm:w-44">
-            <Select label="Priority" value={value} disabled={busy} onChange={(event) => setValue(event.target.value)}>
+            <Select label="Priority" value={value} disabled={locked} onChange={(event) => setValue(event.target.value)}>
               <option value="">Choose a priority</option>
               {Object.entries(PRIORITY_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </Select>

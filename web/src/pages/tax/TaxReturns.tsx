@@ -68,6 +68,24 @@ function SignatureBadge({ item }: { item: TaxReturnSummary }): ReactElement | nu
   return <Badge variant={signatureComplete(item.signature_status) ? 'success' : 'warning'}>{SIGNATURE_STATUS_LABELS[item.signature_status]}</Badge>;
 }
 
+interface BulkReport {
+  tone: 'success' | 'error' | 'info';
+  message: string;
+  failures: { id: number; name: string; message: string }[];
+  /** Returns that didn't change, so they can be selected and tried again. */
+  retryIds?: number[];
+  /** A queued change whose result couldn't be read: check it again with this. */
+  pendingToken?: string;
+  label?: string;
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = globalThis.setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => { globalThis.clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+  });
+}
+
 function SelectBox({ checked, indeterminate = false, label, onChange, disabled = false }: {
   checked: boolean;
   indeterminate?: boolean;
@@ -147,7 +165,11 @@ export function TaxReturns(): ReactElement {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<{ processed: number; total: number }>();
   const [bulkConfirm, setBulkConfirm] = useState<{ action: TaxBulkAction; value: string | number | null; label: string; open: boolean }>();
-  const [bulkReport, setBulkReport] = useState<{ tone: 'success' | 'error'; message: string; failures: { id: number; name: string; message: string }[] }>();
+  const [bulkReport, setBulkReport] = useState<BulkReport>();
+  const [selectionHint, setSelectionHint] = useState<string>();
+  // Stops polling a queued change when the page closes.
+  const pollRef = useRef<AbortController | null>(null);
+  useEffect(() => () => pollRef.current?.abort(), []);
   const [loadError, setLoadError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -283,8 +305,13 @@ export function TaxReturns(): ReactElement {
     return `${first}–${last} of ${result.total}`;
   }, [result, displayedItems.length, page]);
   const selectedCount = allMatching ? totalMatching : selectedIds.size;
-  const pageFullySelected = displayedItems.length > 0 && displayedItems.every((item) => selectedIds.has(item.id));
+  // "All matching" covers every page, so each page reads as fully selected.
+  const pageFullySelected = displayedItems.length > 0
+    && (allMatching || displayedItems.every((item) => selectedIds.has(item.id)));
   const pagePartlySelected = !pageFullySelected && displayedItems.some((item) => selectedIds.has(item.id));
+  // Rows and totals on screen belong to the filters that loaded them, so
+  // nothing can be selected or changed while a new list is loading.
+  const selectionLocked = loading || bulkBusy;
   const years = useMemo(() => {
     const current = Number(guamToday().slice(0, 4));
     return Array.from({ length: 7 }, (_, index) => current - index);
@@ -292,7 +319,15 @@ export function TaxReturns(): ReactElement {
   const shownClient = clientId && clientName?.id === clientId ? clientName.name : result?.items[0]?.client_display_name;
 
   function toggleRow(id: number): void {
-    setAllMatching(false);
+    if (selectionLocked) return;
+    if (allMatching) {
+      // Leaving "all matching": keep this page selected except the row tapped.
+      setAllMatching(false);
+      setSelectedIds(new Set(displayedItems.map((item) => item.id).filter((itemId) => itemId !== id)));
+      setSelectionHint('Now only the returns on this page are selected.');
+      return;
+    }
+    setSelectionHint(undefined);
     setSelectedIds((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -302,7 +337,13 @@ export function TaxReturns(): ReactElement {
   }
 
   function togglePage(): void {
-    setAllMatching(false);
+    if (selectionLocked) return;
+    setSelectionHint(undefined);
+    if (allMatching) {
+      setAllMatching(false);
+      setSelectedIds(new Set());
+      return;
+    }
     setSelectedIds((current) => {
       const next = new Set(current);
       if (pageFullySelected) displayedItems.forEach((item) => next.delete(item.id));
@@ -314,9 +355,18 @@ export function TaxReturns(): ReactElement {
   function clearSelection(): void {
     setSelectedIds(new Set());
     setAllMatching(false);
+    setSelectionHint(undefined);
+  }
+
+  function selectForRetry(ids: number[]): void {
+    setAllMatching(false);
+    setSelectedIds(new Set(ids));
+    setSelectionHint(`${ids.length} ${ids.length === 1 ? 'return that didn’t change is' : 'returns that didn’t change are'} selected. Some may be on other pages.`);
+    setBulkReport(undefined);
   }
 
   function requestBulk(action: TaxBulkAction, value: string | number | null, label: string): void {
+    if (selectionLocked) return;
     setBulkReport(undefined);
     // Changing every matching return always asks first; so does a big page selection.
     if (allMatching || selectedIds.size > 10) {
@@ -326,54 +376,103 @@ export function TaxReturns(): ReactElement {
     void runBulk(action, value, label);
   }
 
-  async function waitForRun(run: TaxBulkRun): Promise<TaxBulkRun> {
+  async function waitForRun(run: TaxBulkRun, signal: AbortSignal): Promise<TaxBulkRun> {
     let current = run;
     while (current.token && (current.status === 'queued' || current.status === 'running')) {
       setBulkProgress({ processed: current.processed, total: current.total });
-      await new Promise((resolve) => { globalThis.setTimeout(resolve, 1500); });
-      current = await taxPracticeApi.getBulkRun(current.token);
+      await sleep(1500, signal);
+      current = await taxPracticeApi.getBulkRun(current.token, signal);
     }
     return current;
   }
 
+  function reportRun(run: TaxBulkRun, label: string, names: Map<number, string>): void {
+    const failures = run.results
+      .filter((row) => row.outcome === 'failed')
+      .map((row) => ({ id: row.id, name: names.get(row.id) ?? `Return #${row.id}`, message: row.message ?? 'This return couldn’t be changed.' }));
+    const parts = [`${label}: ${run.changed} changed`];
+    if (run.unchanged > 0) parts.push(`${run.unchanged} already set`);
+    if (run.failed > 0) parts.push(`${run.failed} couldn’t change`);
+    const stopped = run.status === 'failed';
+    const retryIds = run.remaining_ids ?? failures.map((failure) => failure.id);
+    let message = `${parts.join(', ')}.`;
+    if (stopped) {
+      const reason = run.error === 'access_ended' ? ' because your Tax access ended' : '';
+      message = `${parts.join(', ')}. The change stopped before it finished${reason}.`;
+    }
+    setBulkReport({ tone: stopped || run.failed > 0 ? 'error' : 'success', message, failures, retryIds: retryIds.length > 0 ? retryIds : undefined });
+  }
+
   async function runBulk(action: TaxBulkAction, value: string | number | null, label: string): Promise<void> {
     if (bulkBusy) return;
-    const names = new Map((result?.items ?? []).map((item) => [item.id, `${item.client_display_name ?? 'Tax client'} ${item.tax_year}`]));
+    const names = new Map((result?.items ?? []).map((item) => [item.id, `${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`]));
     const selection: TaxBulkSelection = allMatching
       ? { filters: serverFilters, expected_total: totalMatching }
       : { ids: Array.from(selectedIds) };
+    pollRef.current?.abort();
+    const controller = new AbortController();
+    pollRef.current = controller;
     setBulkBusy(true);
     setInlineError(undefined);
     setInlineNotice(undefined);
+    setSelectionHint(undefined);
+    let accepted: TaxBulkRun | undefined;
     try {
-      const run = await waitForRun(await taxPracticeApi.bulkUpdateReturns(action, value, selection));
-      const failures = run.results
-        .filter((row) => row.outcome === 'failed')
-        .map((row) => ({ id: row.id, name: names.get(row.id) ?? `Return #${row.id}`, message: row.message ?? 'This return couldn’t be changed.' }));
-      const parts = [`${label}: ${run.changed} changed`];
-      if (run.unchanged > 0) parts.push(`${run.unchanged} already set`);
-      if (run.failed > 0) parts.push(`${run.failed} couldn’t change`);
-      const stopped = run.status === 'failed';
-      setBulkReport({
-        tone: stopped || run.failed > 0 ? 'error' : 'success',
-        message: stopped
-          ? `${parts.join(', ')}. The change stopped before it finished${run.error === 'access_ended' ? ' because your Tax access ended' : ''}. Run it again to finish the rest.`
-          : `${parts.join(', ')}.`,
-        failures,
-      });
+      accepted = await taxPracticeApi.bulkUpdateReturns(action, value, selection);
+      const run = await waitForRun(accepted, controller.signal);
+      if (controller.signal.aborted) return;
+      reportRun(run, label, names);
       clearSelection();
-      setAttempt((value) => value + 1);
+      setAttempt((current) => current + 1);
     } catch (error) {
-      if (errorCode(error) === 'bulk_selection_changed') {
+      if (controller.signal.aborted) return;
+      if (accepted?.token) {
+        // The change was accepted and may still be running: keep its token.
+        setBulkReport({
+          tone: 'info', failures: [], pendingToken: accepted.token, label,
+          message: 'We couldn’t confirm the result. It may still be running in the background. Check again in a moment, or check the returns list.',
+        });
+        clearSelection();
+      } else if (errorCode(error) === 'bulk_selection_changed') {
         setBulkReport({ tone: 'error', message: 'The list changed while you were choosing. Check the new count and try again. Nothing was changed.', failures: [] });
         setAllMatching(false);
-        setAttempt((value) => value + 1);
-      } else {
+        setAttempt((current) => current + 1);
+      } else if (error instanceof ApiError && error.status === 422) {
         setBulkReport({ tone: 'error', message: `${validationMessage(error, 'The change couldn’t be made.')} Nothing was changed.`, failures: [] });
+      } else {
+        setBulkReport({ tone: 'error', message: 'We couldn’t confirm the result. Check the returns list before trying again.', failures: [] });
+        clearSelection();
+        setAttempt((current) => current + 1);
       }
     } finally {
-      setBulkBusy(false);
-      setBulkProgress(undefined);
+      if (!controller.signal.aborted) {
+        setBulkBusy(false);
+        setBulkProgress(undefined);
+      }
+    }
+  }
+
+  async function checkPendingRun(token: string, label: string): Promise<void> {
+    pollRef.current?.abort();
+    const controller = new AbortController();
+    pollRef.current = controller;
+    setBulkBusy(true);
+    try {
+      const run = await waitForRun(await taxPracticeApi.getBulkRun(token, controller.signal), controller.signal);
+      if (controller.signal.aborted) return;
+      reportRun(run, label, new Map((result?.items ?? []).map((item) => [item.id, `${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`])));
+      setAttempt((current) => current + 1);
+    } catch {
+      if (controller.signal.aborted) return;
+      setBulkReport({
+        tone: 'info', failures: [], pendingToken: token, label,
+        message: 'We still couldn’t confirm the result. Check the returns list, or try again in a moment.',
+      });
+    } finally {
+      if (!controller.signal.aborted) {
+        setBulkBusy(false);
+        setBulkProgress(undefined);
+      }
     }
   }
 
@@ -409,6 +508,7 @@ export function TaxReturns(): ReactElement {
 
   async function moveReturn(item: TaxReturnSummary, nextStageId: number, targetStage?: TaxWorkflowStage, reviewerId: number | null = null): Promise<void> {
     if (savingRef.current) return;
+    let moved = false;
     savingRef.current = true;
     setSavingRowId(item.id);
     setInlineError(undefined);
@@ -435,6 +535,7 @@ export function TaxReturns(): ReactElement {
           } : row)),
         };
       });
+      moved = true;
       const clientLabel = item.client_display_name ?? 'Return';
       const stageName = saved.stage?.name ?? targetStage?.name ?? 'new stage';
       if (reviewerId === null) {
@@ -472,6 +573,9 @@ export function TaxReturns(): ReactElement {
     } finally {
       savingRef.current = false;
       setSavingRowId(null);
+      // The page and its counts come from the server: reload them so a moved
+      // return lands where the filters and sorting now put it.
+      if (moved) setAttempt((current) => current + 1);
     }
   }
 
@@ -491,6 +595,7 @@ export function TaxReturns(): ReactElement {
           items: current.items.map((row) => (row.id === item.id ? { ...row, assigned_to: saved.assigned_to } : row)),
         };
       });
+      setAttempt((current) => current + 1);
       setInlineNotice(saved.assigned_to?.name
         ? `${item.client_display_name ?? 'Return'} assigned to ${saved.assigned_to.name}.`
         : `${item.client_display_name ?? 'Return'} unassigned.`);
@@ -535,7 +640,8 @@ export function TaxReturns(): ReactElement {
         </Alert>
       )}
 
-      <div className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
+      {/* Filters stay put while a change runs, so its result matches the list on screen. */}
+      <fieldset disabled={bulkBusy} aria-label="Filter returns" className="m-0 min-w-0 space-y-3 rounded-2xl border border-neutral-200 bg-white p-3 disabled:opacity-80 sm:p-4">
         <div className="relative">
           <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
           <Input aria-label="Search returns" type="search" placeholder="Search by client, form or notice number" className="pl-10" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
@@ -641,7 +747,7 @@ export function TaxReturns(): ReactElement {
             </button>
           )}
         </FilterChipRow>
-      </div>
+      </fieldset>
 
       <div aria-live="polite" className="space-y-2">
         {inlineError && (
@@ -658,11 +764,24 @@ export function TaxReturns(): ReactElement {
           </Alert>
         )}
         {inlineNotice && <Alert tone="success" role="status">{inlineNotice}</Alert>}
+        {selectionHint && <Alert tone="info" role="status">{selectionHint}</Alert>}
         {bulkReport && (
           <Alert tone={bulkReport.tone} className="space-y-2">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
               <span>{bulkReport.message}</span>
-              <Button type="button" variant="ghost" onClick={() => setBulkReport(undefined)}>Dismiss</Button>
+              <span className="flex flex-col gap-2 sm:flex-row">
+                {bulkReport.retryIds && (
+                  <Button type="button" variant="outline" disabled={selectionLocked} onClick={() => selectForRetry(bulkReport.retryIds ?? [])}>
+                    Select the {bulkReport.retryIds.length} that didn’t change
+                  </Button>
+                )}
+                {bulkReport.pendingToken && (
+                  <Button type="button" variant="outline" disabled={bulkBusy} onClick={() => { void checkPendingRun(bulkReport.pendingToken ?? '', bulkReport.label ?? 'Change'); }}>
+                    Check again
+                  </Button>
+                )}
+                <Button type="button" variant="ghost" onClick={() => setBulkReport(undefined)}>Dismiss</Button>
+              </span>
             </div>
             {bulkReport.failures.length > 0 && (
               <ul aria-label="Returns that couldn’t change" className="space-y-1 text-sm">
@@ -726,10 +845,10 @@ export function TaxReturns(): ReactElement {
           </div>
           {pageCount > 1 && (
             <nav aria-label="Return pages" className="flex items-center justify-end gap-2 text-sm text-neutral-600">
-              <Button type="button" variant="outline" disabled={page <= 1} onClick={() => setParam({ page: page - 1 > 1 ? String(page - 1) : null }, false)} aria-label="Previous page">
+              <Button type="button" variant="outline" disabled={page <= 1 || bulkBusy} onClick={() => setParam({ page: page - 1 > 1 ? String(page - 1) : null }, false)} aria-label="Previous page">
                 <ChevronLeft aria-hidden="true" className="h-4 w-4" />
               </Button>
-              <Button type="button" variant="outline" disabled={page >= pageCount} onClick={() => setParam({ page: String(page + 1) }, false)} aria-label="Next page">
+              <Button type="button" variant="outline" disabled={page >= pageCount || bulkBusy} onClick={() => setParam({ page: String(page + 1) }, false)} aria-label="Next page">
                 <ChevronRight aria-hidden="true" className="h-4 w-4" />
               </Button>
             </nav>
@@ -742,7 +861,7 @@ export function TaxReturns(): ReactElement {
               checked={pageFullySelected}
               indeterminate={pagePartlySelected}
               label="Select every return on this page"
-              disabled={bulkBusy}
+              disabled={selectionLocked}
               onChange={togglePage}
             />
             <span className="text-sm text-neutral-700">Select this page</span>
@@ -756,8 +875,8 @@ export function TaxReturns(): ReactElement {
                   <span className="pt-2">
                     <SelectBox
                       checked={checked}
-                      label={`Select ${item.client_display_name ?? 'Tax client'} ${item.tax_year}`}
-                      disabled={bulkBusy}
+                      label={`Select ${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`}
+                      disabled={selectionLocked}
                       onChange={() => toggleRow(item.id)}
                     />
                   </span>
@@ -797,7 +916,7 @@ export function TaxReturns(): ReactElement {
                         checked={pageFullySelected}
                         indeterminate={pagePartlySelected}
                         label="Select every return on this page"
-                        disabled={bulkBusy}
+                        disabled={selectionLocked}
                         onChange={togglePage}
                       />
                       Client and return
@@ -831,8 +950,8 @@ export function TaxReturns(): ReactElement {
                         <span className="flex items-center gap-2">
                           <SelectBox
                             checked={rowChecked}
-                            label={`Select ${item.client_display_name ?? 'Tax client'} ${item.tax_year}`}
-                            disabled={bulkBusy}
+                            label={`Select ${item.client_display_name ?? 'Tax client'} ${returnTitle(item)}`}
+                            disabled={selectionLocked}
                             onChange={() => toggleRow(item.id)}
                           />
                           <Link to={taxReturnPath(item.id)} className="block min-h-10 min-w-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
@@ -903,16 +1022,16 @@ export function TaxReturns(): ReactElement {
             </span>
             {pageCount > 1 && (
               <span className="flex gap-2">
-                <Button type="button" variant="outline" disabled={page <= 1} onClick={() => setParam({ page: page - 1 > 1 ? String(page - 1) : null }, false)} aria-label="Previous page">
+                <Button type="button" variant="outline" disabled={page <= 1 || bulkBusy} onClick={() => setParam({ page: page - 1 > 1 ? String(page - 1) : null }, false)} aria-label="Previous page">
                   <ChevronLeft aria-hidden="true" className="h-4 w-4" />
                 </Button>
-                <Button type="button" variant="outline" disabled={page >= pageCount} onClick={() => setParam({ page: String(page + 1) }, false)} aria-label="Next page">
+                <Button type="button" variant="outline" disabled={page >= pageCount || bulkBusy} onClick={() => setParam({ page: String(page + 1) }, false)} aria-label="Next page">
                   <ChevronRight aria-hidden="true" className="h-4 w-4" />
                 </Button>
               </span>
             )}
           </nav>
-          {selectedCount > 0 && (
+          {(selectedCount > 0 || bulkBusy) && (
             <div className="sticky bottom-0 z-30 mt-3">
               <TaxReturnsBulkBar
                 selectedCount={selectedCount}
@@ -920,6 +1039,7 @@ export function TaxReturns(): ReactElement {
                 pageFullySelected={pageFullySelected}
                 allMatching={allMatching}
                 busy={bulkBusy}
+                disabled={loading}
                 progress={bulkProgress}
                 stages={stages}
                 people={staffPeople}

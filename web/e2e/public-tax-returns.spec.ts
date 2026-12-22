@@ -315,8 +315,8 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/returns?state=all');
       await expect(page.getByRole('heading', { name: 'Returns', exact: true })).toBeVisible();
       const scope = phone ? page.getByRole('list', { name: 'Returns' }) : page.getByRole('table', { name: 'Returns' });
-      await scope.getByLabel('Select Sample Taxpayer 2026').check();
-      await scope.getByLabel('Select Example Trading LLC 2026').check();
+      await scope.getByLabel(/^Select Sample Taxpayer 2026/).check();
+      await scope.getByLabel(/^Select Example Trading LLC 2026/).check();
       const bar = page.getByRole('region', { name: 'Change selected returns' });
       await expect(bar.getByText('Selected 2 of 2')).toBeVisible();
       await bar.getByLabel('Change').selectOption('set_priority');

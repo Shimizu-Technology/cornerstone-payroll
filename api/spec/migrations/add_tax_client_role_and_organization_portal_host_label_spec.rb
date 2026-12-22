@@ -9,7 +9,7 @@ RSpec.describe "AddTaxClientRoleAndOrganizationPortalHostLabel database constrai
 
   it "keeps Payroll and Tax RLS counts intact alongside Website isolation (EXPECT_RLS=267, Tax=26, Website=7, ISO_FUNCS=11)" do
     expect(RlsTables::PROTECTED_TABLES.size).to eq(330)
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(27)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(7)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
   end

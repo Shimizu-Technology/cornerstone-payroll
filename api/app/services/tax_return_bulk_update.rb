@@ -8,9 +8,13 @@
 # workflow events are appended and one mutation is audited per changed
 # return. A refused return never undoes another one; its result says why.
 #
-# Run it inside the Tax staff scope. An audit write that fails raises
-# TaxAuditable::AuditWriteFailed and stops the batch, so nothing changes
-# without its audit entry.
+# Run it inside the Tax staff scope. Each change is audited inside its own
+# savepoint: if that write fails the change rolls back, and
+# TaxAuditable::AuditWriteFailed stops the batch, so nothing changes without
+# its audit entry. The closing summary entry is best effort: by then every
+# change has its own entry, and the run's row (TaxReturnBulkRun) holds the
+# outcome, so a failed summary write never turns committed changes into an
+# error.
 class TaxReturnBulkUpdate
   class InvalidRequest < StandardError
     attr_reader :code
@@ -106,25 +110,28 @@ class TaxReturnBulkUpdate
 
   # audit_context: ip_address, user_agent and request_id of the request
   # that asked for the change.
-  def initialize(organization:, actor:, action:, value:, audit_context: {}, selection: "ids")
+  def initialize(organization:, actor:, action:, value:, audit_context: {}, selection: "ids", run_id: nil)
     @organization = organization
     @actor = actor
     @action = action
     @value = value
     @audit_context = audit_context.to_h.symbolize_keys.slice(:ip_address, :user_agent, :request_id)
     @selection = selection
+    @run_id = run_id
   end
 
   # Applies the change to each ID in order and returns the results. Yields
   # (processed, results) every `every` rows and at the end, for progress.
-  def run(ids, every: 25)
-    results = []
+  # Pass `results` to collect into the caller's own array: each row's result
+  # is appended as soon as that row commits, so a run that stops part way
+  # still shows which returns changed.
+  def run(ids, every: 25, results: [])
     ids.each_with_index do |id, index|
       results << apply_one(id)
       yield(index + 1, results) if block_given? && ((index + 1) % every).zero?
     end
     yield(ids.size, results) if block_given?
-    record_summary!(results)
+    record_summary(results)
     results
   end
 
@@ -140,15 +147,19 @@ class TaxReturnBulkUpdate
 
   def apply_one(id)
     tax_return = nil
+    previous_stage_id = nil
     outcome = TaxReturn.transaction(requires_new: true) do
       tax_return = TaxReturn.for_organization(organization).find_by(id: id)
       if tax_return
         tax_return.lock!
+        previous_stage_id = tax_return.tax_workflow_stage_id
         change_one(tax_return)
       else
         :not_found
       end
     end
+    # After the row commits, so nothing the hook does can undo the move.
+    after_stage_moved(tax_return, previous_stage_id) if outcome == :changed && action == "move_stage"
     case outcome
     when :not_found then failed(id, "not_found")
     when :already_signed then Result.new(id: id, outcome: "unchanged", code: "already_signed", message: MESSAGES["already_signed"])
@@ -186,8 +197,21 @@ class TaxReturnBulkUpdate
     TaxReturnWorkflowEvent.record_return_changes!(tax_return, actor: actor)
     append_audit!(resource_type: "TaxReturn", resource_id: tax_return.id, tax_client_id: tax_return.tax_client_id,
       metadata: { changed_fields: (tax_return.saved_changes.keys - %w[id updated_at created_at]).sort, bulk: true,
-        bulk_action: action, stage_id: (tax_return.tax_workflow_stage_id if action == "move_stage") }.compact)
+        bulk_action: action, bulk_run_id: @run_id,
+        stage_id: (tax_return.tax_workflow_stage_id if action == "move_stage") }.compact)
     :changed
+  end
+
+  # Called once for each return this run moved to a new stage, after that
+  # return's change has committed, with the stage it left. It does nothing
+  # yet: client stage notices (TaxReturns::StageNotice, #1533) hook in here.
+  # A failure is reported and never stops the batch or undoes the move.
+  def after_stage_moved(tax_return, previous_stage_id)
+    nil
+  rescue StandardError => error
+    Rails.error.report(error, handled: true, severity: :error,
+      context: { event: "tax_return_bulk_after_stage_moved_failed", tax_return_id: tax_return&.id,
+        previous_stage_id: previous_stage_id })
   end
 
   # The stage the return will be in, locked FOR SHARE so an admin can't
@@ -215,12 +239,16 @@ class TaxReturnBulkUpdate
 
   # One entry for the whole request: what was asked and how it went, with
   # return IDs and refusal codes only.
-  def record_summary!(results)
+  def record_summary(results)
     counts = self.class.tally(results)
-    codes = results.filter_map(&:code).tally
+    # A list of { code, count }, not a hash keyed by code: the audit log
+    # redacts any key that names a signature, which would hide the counts.
+    codes = results.filter_map(&:code).tally.map { |code, count| { code: code, count: count } }
     append_audit!(resource_type: "TaxReturn",
       metadata: { bulk: true, bulk_summary: true, bulk_action: action, selection: @selection, requested: results.size,
-        **counts, failure_codes: codes.presence }.compact)
+        **counts, failure_codes: codes.presence, bulk_run_id: @run_id }.compact)
+  rescue TaxAuditable::AuditWriteFailed
+    nil # Reported by append_audit!; each change already has its own entry.
   end
 
   def append_audit!(outcome: "success", **attributes)

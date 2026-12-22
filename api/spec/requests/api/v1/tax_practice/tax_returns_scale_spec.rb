@@ -170,7 +170,8 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       events = as_tax_staff(organization) { TaxReturnWorkflowEvent.where(event_type: "assigned").pluck(:tax_return_id) }
       expect(events).to contain_exactly(first.id, third.id)
       entries = tax_audit_entries.drop(before_count)
-      changes = entries.reject { |entry| entry.metadata["bulk_summary"] }
+      changes = entries.reject { |entry| entry.metadata["bulk_summary"] || entry.metadata["bulk_requested"] }
+      expect(entries.count { |entry| entry.metadata["bulk_requested"] }).to eq(1)
       expect(changes.map { |entry| entry.resource_id.to_i }).to contain_exactly(first.id, third.id)
       expect(changes.map(&:metadata)).to all(include("changed_fields" => [ "assigned_to_id" ], "bulk" => true))
       expect(entries.count { |entry| entry.metadata["bulk_summary"] }).to eq(1)
@@ -184,6 +185,25 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       expect(results.dig(signed.id, "outcome")).to eq("changed")
       expect(reload_return(first.id).tax_workflow_stage_id).to eq(stages.fetch("in_preparation").id)
       expect(reload_return(signed.id).tax_workflow_stage_id).to eq(stages.fetch("filing").id)
+    end
+
+    it "keeps refusal counts in the audit summary, including signature refusals" do
+      before_count = tax_audit_entries.size
+      bulk!(bulk_action: "move_stage", value: stages.fetch("filing").id, ids: [ first.id, third.id, signed.id ])
+      summary = tax_audit_entries.drop(before_count).find { |entry| entry.metadata["bulk_summary"] }
+      expect(summary.metadata).to include("changed" => 1, "failed" => 2)
+      expect(summary.metadata.fetch("failure_codes")).to eq([ { "code" => "signature_required_before_filing", "count" => 2 } ])
+      expect(summary.metadata.to_json).not_to include("[REDACTED]")
+    end
+
+    it "hands each moved return and the stage it left to the stage-moved hook, after it commits" do
+      moved = []
+      allow_any_instance_of(TaxReturnBulkUpdate).to receive(:after_stage_moved) do |_updater, tax_return, previous_stage_id|
+        moved << [ tax_return.id, previous_stage_id ]
+      end
+      bulk!(bulk_action: "move_stage", value: stages.fetch("in_review").id, ids: [ first.id, third.id ])
+      expect(moved.map(&:first)).to contain_exactly(first.id, third.id)
+      expect(moved.to_h).to eq(first.id => stages.fetch("in_preparation").id, third.id => nil)
     end
 
     it "marks the 8879 signature requested, leaving signed returns alone" do
@@ -216,6 +236,11 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       expect(response.parsed_body.fetch("code")).to eq("bulk_action_invalid")
       bulk!(bulk_action: "set_priority", value: "high", ids: [])
       expect(response.parsed_body.fetch("code")).to eq("bulk_ids_invalid")
+      bulk!(bulk_action: "set_priority", value: "high", filters: { tax_year: 1999 }, expected_total: 0)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq("bulk_ids_invalid")
+      bulk!(bulk_action: "set_priority", value: "high", filters: { state: "open" }, expected_total: 0)
+      expect(response.parsed_body.fetch("code")).to eq("bulk_ids_invalid")
       expect(reload_return(first.id).assigned_to_id).to be_nil
     end
 
@@ -231,6 +256,22 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       expect(reload_return(first.id).priority).to eq("high")
     end
 
+    it "answers with the run as it ended when an inline change stops partway" do
+      calls = 0
+      allow(TaxReturnWorkflowEvent).to receive(:record_return_changes!).and_wrap_original do |original, *args, **kwargs|
+        calls += 1
+        raise "lost the database" if calls == 2
+
+        original.call(*args, **kwargs)
+      end
+      body = bulk!(bulk_action: "set_priority", value: "urgent", ids: [ first.id, signed.id, third.id ])
+      expect(response).to have_http_status(:ok)
+      expect(body.fetch("run")).to include("status" => "failed", "error" => "stopped", "processed" => 1, "changed" => 1)
+      expect(body.dig("run", "remaining_ids")).to contain_exactly(signed.id, third.id)
+      expect(reload_return(first.id).priority).to eq("urgent")
+      expect(reload_return(signed.id).priority).to eq("normal")
+    end
+
     it "is refused for someone without Tax staff access" do
       bulk!(payroll_only, bulk_action: "set_priority", value: "high", ids: [ first.id ])
       expect(response).to have_http_status(:forbidden)
@@ -238,7 +279,6 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
     end
 
     context "with more than the inline limit" do
-      let(:cache) { ActiveSupport::Cache::MemoryStore.new }
       let!(:many) do
         as_tax_staff(organization) do
           clients = Array.new(TaxReturnBulkUpdate::INLINE_LIMIT + 5) do |index|
@@ -248,7 +288,9 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
         end
       end
 
-      before { allow(Rails).to receive(:cache).and_return(cache) }
+      def stored_run(token)
+        as_tax_staff(organization) { TaxReturnBulkRun.find_by!(public_id: token) }
+      end
 
       it "queues the change, reports progress, and keeps the run private to the organization" do
         ids = many.map(&:id)
@@ -257,14 +299,68 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
         token = body.dig("run", "token")
         expect(body.fetch("run")).to include("status" => "queued", "total" => ids.size)
 
+        run = stored_run(token)
+        expect(run).to have_attributes(status: "queued", requested_by_id: preparer.id, return_ids: ids)
+        expect(TaxReturnBulkUpdateJob).to have_been_enqueued.with(organization.id, run.id)
+
         perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
 
+        expect(stored_run(token)).to have_attributes(status: "done", processed: ids.size, changed_count: ids.size, error_code: nil)
+        expect(stored_run(token).finished_at).to be_present
         status = get_json("#{returns_path}/bulk/#{token}")
-        expect(status.fetch("run")).to include("status" => "done", "processed" => ids.size, "changed" => ids.size, "failed" => 0)
+        expect(status.fetch("run")).to include("status" => "done", "processed" => ids.size, "changed" => ids.size, "failed" => 0,
+          "remaining_ids" => [])
         expect(as_tax_staff(organization) { TaxReturn.where(id: ids).distinct.pluck(:reviewed_by_id) }).to eq([ reviewer.id ])
 
         get "#{returns_path}/bulk/#{token}", headers: tax_sign_in(outsider)
         expect(response).to have_http_status(:not_found)
+        # A colleague in the same practice can't read someone else's run either.
+        get "#{returns_path}/bulk/#{token}", headers: tax_sign_in(reviewer)
+        expect(response).to have_http_status(:not_found)
+      end
+
+      it "records the request with the run, before any return changes" do
+        before_count = tax_audit_entries.size
+        body = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id))
+        requested = tax_audit_entries.drop(before_count).select { |entry| entry.metadata["bulk_requested"] }
+        expect(requested.size).to eq(1)
+        expect(requested.first).to have_attributes(resource_type: "TaxReturnBulkRun")
+        expect(requested.first.metadata).to include("bulk_action" => "set_priority", "total" => many.size, "queued" => true)
+        expect(stored_run(body.dig("run", "token")).id).to eq(requested.first.resource_id.to_i)
+      end
+
+      it "ends the run as failed when the job can't be queued" do
+        allow(TaxReturnBulkUpdateJob).to receive(:perform_later).and_raise(StandardError, "queue down")
+        body = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id))
+        expect(response).to have_http_status(:ok)
+        expect(body.fetch("run")).to include("status" => "failed", "error" => "enqueue_failed", "processed" => 0)
+        expect(body.dig("run", "remaining_ids")).to match_array(many.map(&:id))
+      end
+
+      it "checks the isolated runtime before it starts" do
+        bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id))
+        expect(RlsDatabase).to receive(:verify_isolated_runtime!).and_raise(RlsDatabase::IsolatedRuntimeNotReadyError, "not ready")
+        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+        expect(as_tax_staff(organization) { TaxReturn.where(priority: "urgent").count }).to eq(0)
+        token = response.parsed_body.dig("run", "token")
+        expect(stored_run(token)).to have_attributes(status: "failed", error_code: "stopped", processed: 0)
+      end
+
+      it "reports the returns it already changed when it stops before the first progress update" do
+        body = bulk!(bulk_action: "set_priority", value: "urgent", ids: many.map(&:id))
+        calls = 0
+        allow(TaxReturnWorkflowEvent).to receive(:record_return_changes!).and_wrap_original do |original, *args, **kwargs|
+          calls += 1
+          raise "worker lost its connection" if calls == 3
+
+          original.call(*args, **kwargs)
+        end
+        perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
+        run = stored_run(body.dig("run", "token"))
+        expect(run).to have_attributes(status: "failed", error_code: "stopped", processed: 2, changed_count: 2)
+        expect(run.results.map { |row| row["id"] }).to eq(many.first(2).map(&:id))
+        expect(run.remaining_ids).to match_array(many.drop(2).map(&:id))
+        expect(as_tax_staff(organization) { TaxReturn.where(priority: "urgent").pluck(:id) }).to match_array(many.first(2).map(&:id))
       end
 
       it "stops a queued run when the person's Tax access ended" do
@@ -273,8 +369,8 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
           TaxStaffAccessGrant.where(user_id: preparer.id).update_all(status: "revoked", revoked_at: Time.current)
         end
         perform_enqueued_jobs(only: TaxReturnBulkUpdateJob)
-        run = TaxReturnBulkRun.read(organization.id, body.dig("run", "token"))
-        expect(run).to include("status" => "failed", "error" => "access_ended")
+        run = stored_run(body.dig("run", "token"))
+        expect(run).to have_attributes(status: "failed", error_code: "access_ended", processed: 0)
         expect(as_tax_staff(organization) { TaxReturn.where(priority: "urgent").count }).to eq(0)
       end
     end

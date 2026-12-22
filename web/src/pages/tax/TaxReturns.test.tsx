@@ -59,6 +59,11 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+// The list reloads from the server after an inline edit: make the server keep it.
+function serverNowHas(...items: TaxReturnSummary[]): void {
+  mocks.api.listReturns.mockResolvedValue({ items, page: 1, perPage: 50, total: items.length });
+}
+
 describe('Returns pipeline', () => {
   it('reads every filter from the URL, so back and reload land on the same list', async () => {
     renderList('/tax/returns?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
@@ -180,10 +185,17 @@ describe('Returns pipeline', () => {
   });
 
   it('supports 1-click inline Stage and Preparer edits and reverts cleanly if signature gate refuses', async () => {
+    const inReview = { id: 2, name: 'In Review', color: null, is_terminal: false };
     mocks.api.transitionReturn
-      .mockResolvedValueOnce({ ...summary(), stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false } })
+      .mockImplementationOnce(async () => {
+        serverNowHas(summary({ stage: inReview, reviewed_by: { id: 4, name: 'Example Checker' } }));
+        return { ...summary(), stage: inReview };
+      })
       .mockRejectedValueOnce(new ApiError('Signature required', 422, undefined, { code: 'signature_required_before_filing' }));
-    mocks.api.updateReturn.mockResolvedValue({ ...summary(), assigned_to: null });
+    mocks.api.updateReturn.mockImplementation(async () => {
+      serverNowHas(summary({ stage: inReview, assigned_to: null, reviewed_by: { id: 4, name: 'Example Checker' } }));
+      return { ...summary(), assigned_to: null };
+    });
     mocks.api.listReturns.mockResolvedValue({ items: [summary({ reviewed_by: { id: 4, name: 'Example Checker' } })], page: 1, perPage: 50, total: 1 });
 
     renderList();
@@ -274,8 +286,8 @@ describe('Returns pipeline', () => {
     });
     renderList('/tax/returns?state=all');
     const table = await screen.findByRole('table', { name: 'Returns' });
-    await userEvent.click(within(table).getByLabelText('Select First Taxpayer 2026'));
-    await userEvent.click(within(table).getByLabelText('Select Second Taxpayer 2026'));
+    await userEvent.click(within(table).getByLabelText(/^Select First Taxpayer 2026/));
+    await userEvent.click(within(table).getByLabelText(/^Select Second Taxpayer 2026/));
     const bar = screen.getByRole('region', { name: 'Change selected returns' });
     expect(within(bar).getByText('Selected 2 of 2')).toBeTruthy();
 
@@ -286,7 +298,7 @@ describe('Returns pipeline', () => {
     await waitFor(() => expect(mocks.api.bulkUpdateReturns).toHaveBeenCalledWith('move_stage', '3', { ids: [71, 72] }));
     expect(await screen.findByText('Move to Filing: 1 changed, 1 couldn’t change.')).toBeTruthy();
     const failures = screen.getByRole('list', { name: 'Returns that couldn’t change' });
-    expect(within(failures).getByRole('link', { name: 'Second Taxpayer 2026' }).getAttribute('href')).toBe('/tax/returns/72');
+    expect(within(failures).getByRole('link', { name: /^Second Taxpayer 2026/ }).getAttribute('href')).toBe('/tax/returns/72');
     expect(failures.textContent).toContain('Signed or Waived');
     expect(screen.queryByRole('region', { name: 'Change selected returns' })).toBeNull();
   });
@@ -319,7 +331,123 @@ describe('Returns pipeline', () => {
       filters: expect.objectContaining({ tax_year: 2026, state: 'open' }), expected_total: 1240,
     }));
     expect(await screen.findByText('Set priority to Urgent: 1240 changed.', undefined, { timeout: 4000 })).toBeTruthy();
-    expect(mocks.api.getBulkRun).toHaveBeenCalledWith('a'.repeat(32));
+    expect(mocks.api.getBulkRun).toHaveBeenCalledWith('a'.repeat(32), expect.any(AbortSignal));
+  });
+
+  it('keeps every row checked on any page while all matching are selected, and never inverts a tap', async () => {
+    const items = Array.from({ length: 50 }, (_, index) => summary({ id: 3000 + index, client_display_name: `Page Two ${index}` }));
+    mocks.api.listReturns.mockResolvedValue({ items, page: 2, perPage: 50, total: 1240 });
+    renderList('/tax/returns?page=2');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText('Select every return on this page'));
+    const bar = screen.getByRole('region', { name: 'Change selected returns' });
+    await userEvent.click(within(bar).getByRole('button', { name: 'Select all 1240' }));
+    const pageBox = within(table).getByLabelText('Select every return on this page') as HTMLInputElement;
+    expect(pageBox.checked).toBe(true);
+    expect(pageBox.indeterminate).toBe(false);
+    const row = within(table).getByLabelText(/^Select Page Two 3 /) as HTMLInputElement;
+    expect(row.checked).toBe(true);
+
+    await userEvent.click(row);
+    expect((within(table).getByLabelText(/^Select Page Two 3 /) as HTMLInputElement).checked).toBe(false);
+    expect((within(table).getByLabelText(/^Select Page Two 4 /) as HTMLInputElement).checked).toBe(true);
+    expect(within(bar).getByText('Selected 49 of 1240')).toBeTruthy();
+    expect(screen.getByText('Now only the returns on this page are selected.')).toBeTruthy();
+  });
+
+  it('gives each checkbox its own name, even for two returns of the same client and year', async () => {
+    mocks.api.listReturns.mockResolvedValue({
+      items: [summary({ id: 71 }), summary({ id: 72, return_type: 'business', form_type: '1120' })], page: 1, perPage: 50, total: 2,
+    });
+    renderList('/tax/returns');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    const names = within(table).getAllByRole('checkbox').map((box) => box.getAttribute('aria-label'));
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it('locks selection while a new list loads', async () => {
+    let finishLoad: (value: unknown) => void = () => undefined;
+    mocks.api.listReturns.mockImplementation((filters: { due?: string }) => (filters.due === 'late'
+      ? new Promise((resolve) => { finishLoad = resolve; })
+      : Promise.resolve({ items: [summary()], page: 1, perPage: 50, total: 1 })));
+    renderList('/tax/returns');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText(/^Select Sample Taxpayer 2026/));
+    expect(screen.getByRole('region', { name: 'Change selected returns' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Late' }));
+    // The filters changed: the old selection is gone and nothing can be picked until the new rows arrive.
+    expect(screen.queryByRole('region', { name: 'Change selected returns' })).toBeNull();
+    expect((within(table).getByLabelText(/^Select Sample Taxpayer 2026/) as HTMLInputElement).disabled).toBe(true);
+    await act(async () => { finishLoad({ items: [summary()], page: 1, perPage: 50, total: 1 }); });
+    await waitFor(() => expect((within(table).getByLabelText(/^Select Sample Taxpayer 2026/) as HTMLInputElement).disabled).toBe(false));
+  });
+
+  it('says the result is unconfirmed, not that nothing changed, when following a queued change fails', async () => {
+    const items = Array.from({ length: 50 }, (_, index) => summary({ id: 4000 + index, client_display_name: `Queued ${index}` }));
+    mocks.api.listReturns.mockResolvedValue({ items, page: 1, perPage: 50, total: 1240 });
+    mocks.api.bulkUpdateReturns.mockResolvedValue({
+      token: 'b'.repeat(32), status: 'queued', bulk_action: 'set_priority', total: 1240, processed: 0, changed: 0, unchanged: 0, failed: 0, results: [],
+    });
+    mocks.api.getBulkRun.mockRejectedValueOnce(new ApiError('Network down', 0)).mockResolvedValueOnce({
+      token: 'b'.repeat(32), status: 'done', bulk_action: 'set_priority', total: 1240, processed: 1240, changed: 1240, unchanged: 0, failed: 0, results: [], remaining_ids: [],
+    });
+    renderList('/tax/returns');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText('Select every return on this page'));
+    const bar = screen.getByRole('region', { name: 'Change selected returns' });
+    await userEvent.click(within(bar).getByRole('button', { name: 'Select all 1240' }));
+    await userEvent.selectOptions(within(bar).getByLabelText('Change'), 'set_priority');
+    await userEvent.selectOptions(within(bar).getByLabelText('Priority'), 'urgent');
+    await userEvent.click(within(bar).getByRole('button', { name: 'Apply to 1240' }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Change 1240 returns?' })).getByRole('button', { name: 'Change 1240' }));
+
+    expect(await screen.findByText(/We couldn’t confirm the result\. It may still be running in the background/, undefined, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByText(/Nothing was changed/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText('Set priority to Urgent: 1240 changed.')).toBeTruthy();
+    expect(mocks.api.getBulkRun).toHaveBeenLastCalledWith('b'.repeat(32), expect.any(AbortSignal));
+  });
+
+  it('says Nothing was changed only when the server refused the change', async () => {
+    mocks.api.listReturns.mockResolvedValue({ items: [summary({ id: 71, client_display_name: 'First Taxpayer' })], page: 1, perPage: 50, total: 1 });
+    mocks.api.bulkUpdateReturns.mockRejectedValueOnce(new ApiError('Server error', 500))
+      .mockRejectedValueOnce(new ApiError('Choose a priority', 422, undefined, { code: 'bulk_value_invalid', error: 'Choose a priority' }));
+    renderList('/tax/returns');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    const apply = async () => {
+      await userEvent.click(within(table).getByLabelText(/^Select First Taxpayer 2026/));
+      const bar = screen.getByRole('region', { name: 'Change selected returns' });
+      await userEvent.selectOptions(within(bar).getByLabelText('Change'), 'set_priority');
+      await userEvent.selectOptions(within(bar).getByLabelText('Priority'), 'urgent');
+      await userEvent.click(within(bar).getByRole('button', { name: 'Apply to 1' }));
+    };
+    await apply();
+    expect(await screen.findByText('We couldn’t confirm the result. Check the returns list before trying again.')).toBeTruthy();
+    await waitFor(() => expect((within(table).getByLabelText(/^Select First Taxpayer 2026/) as HTMLInputElement).disabled).toBe(false));
+    await apply();
+    expect(await screen.findByText(/Nothing was changed\./)).toBeTruthy();
+  });
+
+  it('offers to select the returns a stopped change didn’t reach', async () => {
+    const items = [71, 72, 73].map((id, index) => summary({ id, client_display_name: `Stopped ${index}` }));
+    mocks.api.listReturns.mockResolvedValue({ items, page: 1, perPage: 50, total: 3 });
+    mocks.api.bulkUpdateReturns.mockResolvedValue({
+      status: 'failed', error: 'stopped', bulk_action: 'set_priority', total: 3, processed: 1, changed: 1, unchanged: 0, failed: 0,
+      results: [{ id: 71, outcome: 'changed' }], remaining_ids: [72, 73],
+    });
+    renderList('/tax/returns');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.click(within(table).getByLabelText('Select every return on this page'));
+    const bar = screen.getByRole('region', { name: 'Change selected returns' });
+    await userEvent.selectOptions(within(bar).getByLabelText('Change'), 'set_priority');
+    await userEvent.selectOptions(within(bar).getByLabelText('Priority'), 'urgent');
+    await userEvent.click(within(bar).getByRole('button', { name: 'Apply to 3' }));
+    expect(await screen.findByText(/The change stopped before it finished\./)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Select the 2 that didn’t change' }));
+    await waitFor(() => expect((within(table).getByLabelText(/^Select Stopped 1 /) as HTMLInputElement).checked).toBe(true));
+    expect((within(table).getByLabelText(/^Select Stopped 2 /) as HTMLInputElement).checked).toBe(true);
+    expect((within(table).getByLabelText(/^Select Stopped 0 /) as HTMLInputElement).checked).toBe(false);
+    expect(within(screen.getByRole('region', { name: 'Change selected returns' })).getByText('Selected 2 of 3')).toBeTruthy();
   });
 
   it('disables all row inline dropdowns while a save is in flight and removes a row moved out of an active stage filter', async () => {
@@ -360,8 +488,12 @@ describe('Returns pipeline', () => {
 
   it('asks who should review when a return with no reviewer is moved to In Review from the list', async () => {
     mocks.api.listStaffMembers.mockResolvedValue([{ id: 3, name: 'Example Preparer' }, { id: 4, name: 'Example Checker' }]);
-    mocks.api.transitionReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
-    mocks.api.updateReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false }, reviewed_by: { id: 4, name: 'Example Checker' } });
+    const inReview = { id: 2, name: 'In Review', color: null, is_terminal: false };
+    mocks.api.transitionReturn.mockResolvedValue({ ...summary(), stage: inReview });
+    mocks.api.updateReturn.mockImplementation(async () => {
+      serverNowHas(summary({ stage: inReview, reviewed_by: { id: 4, name: 'Example Checker' } }));
+      return { ...summary(), stage: inReview, reviewed_by: { id: 4, name: 'Example Checker' } };
+    });
 
     renderList();
     const table = await screen.findByRole('table', { name: 'Returns' });
@@ -424,7 +556,11 @@ describe('Returns pipeline', () => {
 
   it('keeps the move when the reviewer can’t be saved, and links to the return to pick one', async () => {
     mocks.api.listStaffMembers.mockResolvedValue([{ id: 4, name: 'Example Checker' }]);
-    mocks.api.transitionReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
+    const inReview = { id: 2, name: 'In Review', color: null, is_terminal: false };
+    mocks.api.transitionReturn.mockImplementation(async () => {
+      serverNowHas(summary({ stage: inReview }));
+      return { ...summary(), stage: inReview };
+    });
     mocks.api.updateReturn.mockRejectedValue(new ApiError('Reviewer is not on the Tax team', 422));
 
     renderList();
