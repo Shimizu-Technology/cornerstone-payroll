@@ -1340,7 +1340,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted meals stay paid.
+                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
                       </p>
                     </div>
                   )}

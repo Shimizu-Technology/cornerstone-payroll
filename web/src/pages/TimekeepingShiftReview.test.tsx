@@ -2902,7 +2902,7 @@ describe('TimekeepingShiftReview', () => {
       const kioskOption = within(dialog).getByRole<HTMLOptionElement>('option', { name: /said so at the time clock/ });
       expect(kioskOption.disabled).toBe(true);
 
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real meal off this lunch/ }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real lunch off this lunch/ }));
       expect(start.disabled).toBe(false);
       fireEvent.change(end, { target: { value: '2026-12-08T00:15:00' } });
       expect(preview(dialog)).toEqual({ 'Paid breaks': '15 min', 'Unpaid lunches': '45 min', Worked: '7 h 45 min' });
@@ -2938,7 +2938,7 @@ describe('TimekeepingShiftReview', () => {
       const start = within(dialog).getByLabelText<HTMLInputElement>(/Real break start/);
       expect(start.value).not.toContain('.');
 
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real meal off this lunch/ }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real lunch off this lunch/ }));
       fireEvent.change(within(dialog).getByLabelText(/Real break end/), { target: { value: '2026-12-08T00:15:00' } });
       expect(within(dialog).getByTestId('real-break-problem-2').textContent).toBe('');
 
@@ -2962,7 +2962,7 @@ describe('TimekeepingShiftReview', () => {
           mealEnd: clockOut,
         }),
       );
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real meal off this lunch/ }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real lunch off this lunch/ }));
       expect(within(dialog).getByTestId('real-break-problem-2').textContent).toBe('');
       expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save time edits only' }).disabled).toBe(false);
 
@@ -2995,7 +2995,7 @@ describe('TimekeepingShiftReview', () => {
       };
       const dialog = await renderAndOpenForCorrection(corrected);
       expect(
-        within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /Take the real meal off this lunch/ }).checked,
+        within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /Take the real lunch off this lunch/ }).checked,
       ).toBe(true);
       fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-08T05:30:00' } });
 
@@ -3040,7 +3040,7 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.change(within(dialog).getByLabelText('Note for employee (optional)'), {
         target: { value: 'Confirmed the real meal' },
       });
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real meal off this lunch/ }));
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: /Take the real lunch off this lunch/ }));
       fireEvent.change(within(dialog).getByLabelText(/Real break end/), {
         target: { value: '2026-12-07T23:59:59' },
       });

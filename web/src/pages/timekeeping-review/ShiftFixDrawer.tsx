@@ -1006,7 +1006,7 @@ export function ShiftFixDrawer({
                                   onChange={(e) => onUpdateRealBreak(source.source_break_id, { enabled: e.target.checked })}
                                 />
                                 <span id={titleId} className="min-w-0 break-words">
-                                  Take the real meal off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
+                                  Take the real lunch off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
                                   {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
                                 </span>
                               </label>
