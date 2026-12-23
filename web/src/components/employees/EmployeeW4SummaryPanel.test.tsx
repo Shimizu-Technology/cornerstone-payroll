@@ -241,6 +241,32 @@ describe('EmployeeW4SummaryPanel', () => {
     printSpy.mockRestore();
   });
 
+  it('prints an online-signed W-4 as signed online, with the payroll staff applied it to', async () => {
+    const esigned = {
+      ...baseSummary.effective_election!, source: 'employee_esigned', source_label: 'Employee e-signed',
+      signed_by_label: 'Employee (electronic)', effective_on: '2026-12-23', w4_signed_on: '2026-12-23',
+      signing_channel: 'Signed online through an emailed link', first_pay_date: '2027-01-05',
+    };
+    mocks.getW4Summary.mockResolvedValue({ data: { ...baseSummary, effective_election: esigned, elections: [esigned] } });
+    render(
+      <MemoryRouter>
+        <EmployeeW4SummaryPanel companyId={1} employeeId={2} audience="admin" documentsHref="/companies/1/employees/2/documents" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'W-4 summary' })).toBeTruthy();
+    const howTile = screen.getByText('How it came in').closest('div')!;
+    expect(within(howTile).getByText('Signed online through an emailed link')).toBeTruthy();
+    expect(screen.queryByText('Paper source reference')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Print W-4 summary' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Form W-4 Summary · Signed online · Read-only')).toBeTruthy();
+    expect(within(dialog).queryByText(/Paper Form W-4/)).toBeNull();
+    expect(within(dialog).queryByText(/original signed paper Form W-4/)).toBeNull();
+    expect(within(dialog).getByText('Signed online through an emailed link')).toBeTruthy();
+    expect(within(dialog).getByText('Dec 23, 2026 · first payroll Jan 5, 2027')).toBeTruthy();
+  });
+
   it('hides internal source reference and change reason in client audience on screen and in print view', async () => {
     const clientSummary: EmployeeW4Summary = {
       ...baseSummary,

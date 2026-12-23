@@ -135,6 +135,17 @@ module EmployeeHrTaskActions
     HrComplianceTasks.exclude_non_hire_tasks(tasks, current_company_id)
   end
 
+  # How a done "Complete your W-4" was completed: the newest form received
+  # (signed online or on paper), so the checklist never calls an online
+  # signature paper.
+  def w4_completion(task)
+    election = @hr_employee.employee_w4_elections.where(source: EmployeeW4Election::RECEIPT_REQUIRED_SOURCES)
+      .includes(:employee_w4_signature).order(created_at: :desc, id: :desc).first
+    return {} unless election
+
+    { completed_via: W4SigningChannel.for_election(election), completed_signed_on: election.w4_signed_on&.iso8601 }
+  end
+
   def task_json(task, active:)
     definition = HrTaskCatalog.fetch(task.task_key)
     status_only = client_audience? && task.owner_party != "client"
@@ -146,6 +157,7 @@ module EmployeeHrTaskActions
       lock_version: task.lock_version, activation_ended_on: task.module_switch.turned_off_at
     }
     payload[:description] = HrOffboarding::APP_ACCESS_COPY if task.task_key == "employee_app_access"
+    payload.merge!(w4_completion(task)) if task.task_key == W4HrTasks::COMPLETE && task.status == "done"
     unless status_only
       payload.merge!(due_on: task.due_on, due_basis: task.due_basis, note: task.note, instructions: task.instructions)
       if HrComplianceTasks.family_for(task)

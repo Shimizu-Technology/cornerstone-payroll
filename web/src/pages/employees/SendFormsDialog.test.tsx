@@ -59,10 +59,9 @@ const refused = (error: string, status = 422) => new Response(JSON.stringify({ e
 
 type Notice = { tone: 'success' | 'warning'; text: string };
 
-function renderDialog({ w4 = [1, 2], w9 = [11], onFinished = vi.fn<(notice: Notice) => void>(), waitLimitMs }: {
-  w4?: number[]; w9?: number[]; onFinished?: (notice: Notice) => void; waitLimitMs?: number;
+function renderDialog({ w4 = [1, 2], w9 = [11], onFinished = vi.fn<(notice: Notice) => void>(), waitLimitMs, onRefresh = vi.fn() }: {
+  w4?: number[]; w9?: number[]; onFinished?: (notice: Notice) => void; waitLimitMs?: number; onRefresh?: () => void;
 } = {}) {
-  const onRefresh = vi.fn();
   const view = render(
     <SendFormsDialog w4Ids={w4} w9Ids={w9} api={api as unknown as ReturnType<typeof onboardingFormsApi>} companyId={7}
       audience="client" formYear={2027} onClose={vi.fn()} onFinished={onFinished} onRefresh={onRefresh} pollMs={5}
@@ -571,6 +570,35 @@ describe('SendFormsDialog', () => {
     const dialog = await confirmAndSend(user, 'Send 1 invite');
 
     expect(await within(dialog).findByText(/^We couldn't tell whether the W-9 invites started: The reply could not be read\./)).toBeTruthy();
+  });
+
+  it('counts a running W-9 batch by its own selected count when that differs from the review', async () => {
+    api.preview.mockResolvedValue({ data: empty('w4') });
+    api.previewW9.mockResolvedValue({ data: w9Preview({ recipients: [
+      ...w9Preview().recipients,
+      { employee_id: 12, name: 'Quinn Synthetic Contractor', masked_email: 'q••••@example.test', wording: 'w9_required', status_label: 'Missing' },
+    ] }) });
+    // The start re-checks the list under lock and selects one of the two the review showed.
+    stepUp.send.mockResolvedValueOnce(w9Batch('running', { selected: 1, sent: 0, queued: 1 }));
+    const { onFinished, user } = renderDialog({ w4: [], w9: [11, 12] });
+    await confirmAndSend(user, 'Send 2 invites');
+
+    await waitFor(() => expect(onFinished).toHaveBeenCalledWith({
+      tone: 'success', text: 'Sending 1 W-9 invite. This page updates as they go out.',
+    }));
+  });
+
+  it('keeps the unknown result and Try again when reloading the tracker throws', async () => {
+    stepUp.send.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Internal error' }), { status: 500 }));
+    const onRefresh = vi.fn(() => { throw new Error('The tracker could not reload.'); });
+    renderDialog({ onRefresh });
+    const dialog = await confirmAndSend(userEvent.setup());
+
+    expect(await within(dialog).findByText(/We couldn't tell whether the W-4 invites started: The server answered with an error \(500\)\./))
+      .toBeTruthy();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(within(dialog).queryByText(/The tracker could not reload/)).toBeNull();
+    expect((within(dialog).getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('asks to keep the window open only when both kinds go out', async () => {
