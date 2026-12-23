@@ -320,9 +320,29 @@ describe('phone clock: the background read never gets in the way', () => {
   it('recounts the cutoff notice only when the shift changes, and keeps it when a recount fails', async () => {
     let cutoffFails = false;
     let onBreak = false;
+    let reads = 0;
+    // Like the real API: every read fills each shift's policy summary from "now", on the open shift
+    // and on every recent one, so these numbers move on each poll without anything changing.
+    const policySummary = (base: number) => ({
+      elapsed_seconds: base + reads * 60, workday_worked_seconds: base + reads * 60, split_shift_span_seconds: base + reads * 60,
+      qualifying_unpaid_meal_taken: false, on_duty_meal_taken: false, meal_required: true,
+      workday_meal_waivers: { '2026-12-06': { work_date: '2026-12-06', worked_seconds: base + reads * 60, meal_required: true } },
+    });
+    const recent = () => shift({
+      id: '790', status: 'completed', clocked_in_at: '2026-12-05T08:00:00+10:00', clocked_out_at: '2026-12-05T16:00:00+10:00',
+      clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05', worked_seconds: 28_800, policy_summary: policySummary(28_800),
+    });
     const fetchMock = respond({
       ...baseRoutes,
-      'GET /employee/clock': () => Response.json(onBreak ? { ...onLunchState(), cutoff_controls_enabled: true } : clockState({ cutoff_controls_enabled: true })),
+      'GET /employee/clock': () => {
+        reads += 1;
+        const active = onBreak
+          ? shift({ status: 'on_break', active_break: lunch, breaks: [lunch], policy_summary: policySummary(8_040) })
+          : shift({ policy_summary: policySummary(8_040) });
+        return Response.json(clockState({
+          cutoff_controls_enabled: true, status: onBreak ? 'on_break' : 'working', active_shift: active, recent_shifts: [recent()],
+        }));
+      },
       'GET /employee/clock/cutoff_notice': () => (cutoffFails ? new Response(null, { status: 500 }) : Response.json({
         cutoff_notice: null,
         waiting_for_approval: {
@@ -337,8 +357,9 @@ describe('phone clock: the background read never gets in the way', () => {
     await flush();
     expect(screen.getByRole('region', { name: 'Waiting for approval' })).toBeTruthy();
     const first = cutoffReads();
-    // The same shift read again (only the server time moved): no recount.
-    await flush(CLOCK_BACKGROUND_REFRESH_MS * 2 + 100);
+    // The same shifts read again, with only the server time and the policy summaries moved: no recount.
+    await flush(CLOCK_BACKGROUND_REFRESH_MS * 3 + 100);
+    expect(reads).toBeGreaterThanOrEqual(4);
     expect(cutoffReads()).toBe(first);
     // The shift changed (a kiosk lunch): it recounts, and a failed recount keeps the notice.
     cutoffFails = true;

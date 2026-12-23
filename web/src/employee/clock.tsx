@@ -745,16 +745,23 @@ async function tracked<R>(counter: { current: number }, work: () => Promise<R>):
   }
 }
 
+/** Parts of a clock read that the server works out from "now", so they move on every read. */
+const PER_READ_CLOCK_KEYS = new Set(['serverNow', 'observedAtMs', 'observedAtMonotonicMs', 'hoursAlerts', 'policySummary']);
+
 /**
- * What the clock says, without the parts that change on every read (the server time and the
- * running hours), so the cutoff notice recounts only when a shift or break actually changed.
+ * What the clock says, without the parts that change on every read: the server time, the running
+ * hours, and each shift's policy summary (elapsed and workday worked seconds, meal-waiver worked
+ * seconds, split-shift span), which the server fills from "now" on the open shift and every recent
+ * one. What's left changes only when a shift, break, correction, review, exception or recovery
+ * does, so the cutoff notice recounts only then.
  */
+function clockRevision(data: PhoneClockState): string {
+  return JSON.stringify(data, (key, value: unknown) => (PER_READ_CLOCK_KEYS.has(key) ? undefined : value));
+}
+
 function useClockRevision(state: DataState<PhoneClockState>): string | undefined {
   const data = state.status === 'ready' ? state.data : null;
-  return useMemo(() => {
-    if (!data) return undefined;
-    return JSON.stringify({ ...data, serverNow: null, observedAtMs: null, observedAtMonotonicMs: null, hoursAlerts: null });
-  }, [data]);
+  return useMemo(() => (data ? clockRevision(data) : undefined), [data]);
 }
 
 /** How often an open clock reads its state again in the background, while visible. */
