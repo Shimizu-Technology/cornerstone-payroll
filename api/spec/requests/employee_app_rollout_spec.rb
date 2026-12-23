@@ -642,6 +642,50 @@ RSpec.describe "Employee app rollout administration", type: :request do
       expect(employee.employee_account_links.sole.claim_user).to eq(client)
     end
 
+    # The count uses the invite's own rule (InviteEligibility.blocker), so no
+    # one is counted ready whom the invite would then refuse.
+    it "lists people an invite would refuse as needs info, with the reason, and leaves them out of ready" do
+      employee
+      no_birth = create(:employee, company: company, first_name: "Avery", email: "avery@example.test", phone: "671-555-0104")
+      no_birth.update_columns(date_of_birth: nil)
+      no_ssn = create(:employee, :contractor, company: company, first_name: "Casey", email: "casey@example.test",
+        date_of_birth: Date.new(1990, 3, 4))
+      no_ssn.update_columns(ssn_encrypted: nil)
+      no_ein = create(:employee, :business_contractor, company: company, first_name: "Robin", email: "books@example.test")
+      no_ein.update_columns(contractor_ein: nil)
+      business = create(:employee, :business_contractor, company: company, first_name: "Jordan", email: "jordan@example.test")
+      # Turned off and missing a date of birth: shown as Turned off, so not
+      # counted under Needs info either.
+      turned_off = create(:employee, company: company, first_name: "Riley", email: "riley@example.test", phone: "671-555-0105")
+      turned_off.update_columns(date_of_birth: nil)
+      EmployeeAccountLink.create!(company: company, employee: turned_off, status: "revoked", revoked_at: 1.day.ago,
+        revoked_reason: "Left the restaurant")
+
+      [ staff, client ].each do |actor|
+        get rollout_path(actor), headers: headers(actor)
+        expect(response).to have_http_status(:ok)
+        expect(data.dig("counts", "ready_to_invite")).to eq(2)
+        expect(data.dig("counts", "needs_info")).to eq(3)
+        expect(data["candidates"].pluck("id")).to contain_exactly(employee.id, business.id)
+
+        people = data["people"].index_by { |row| row["id"] }
+        expect(people.fetch(no_birth.id)).to include("state" => "needs_info", "can_invite" => false, "needs_attention" => true,
+          "needs_info_reason" => "Add a date of birth before inviting this employee to the employee app.")
+        expect(people.fetch(no_ssn.id)).to include("state" => "needs_info",
+          "needs_info_reason" => "Add a 9-digit SSN before inviting this contractor to the employee app.")
+        expect(people.fetch(no_ein.id)).to include("state" => "needs_info",
+          "needs_info_reason" => EmployeeLinks::InviteEligibility::BUSINESS_EIN_MESSAGE)
+        expect(people.fetch(business.id)).to include("state" => "not_invited", "can_invite" => true, "needs_info_reason" => nil)
+        expect(people.fetch(employee.id)).to include("state" => "not_invited", "can_invite" => true)
+        expect(people.fetch(turned_off.id)).to include("state" => "turned_off", "needs_info_reason" => nil)
+        expect(data["people"].count { |row| row["state"] == "needs_info" }).to eq(data.dig("counts", "needs_info"))
+      end
+
+      # The invite says the same thing.
+      expect { invite!(no_birth, actor: staff) }.to raise_error(EmployeeLinks::Error,
+        "Add a date of birth before inviting this employee to the employee app.")
+    end
+
     it "counts current access, shows cleanup and pending work, and uses the existing lock alert" do
       locked = invite!(employee, actor: staff, delivery: "code").link
       locked.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 23.hours.from_now)
@@ -661,7 +705,7 @@ RSpec.describe "Employee app rollout administration", type: :request do
 
       get rollout_path(client), headers: headers(client)
       expect(response).to have_http_status(:ok)
-      expect(data["counts"]).to eq("ready_to_invite" => 1, "invited" => 1, "active" => 1,
+      expect(data["counts"]).to eq("ready_to_invite" => 1, "needs_info" => 0, "invited" => 1, "active" => 1,
         "needs_contact_details" => 1, "locked" => 1, "former" => 1)
       expect(data["candidates"].pluck("id")).to eq([ ready.id ])
       expect(data.dig("todo", "locked").pluck("id")).to eq([ employee.id ])

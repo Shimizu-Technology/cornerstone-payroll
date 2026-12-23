@@ -1,11 +1,17 @@
 # frozen_string_literal: true
 
 module OnboardingForms
-  # Send W-4 invite (onboarding spec v6 §2.3): the employee app invite, to the
-  # email on file only, that opens the W-4 after sign-up. A worker who already
-  # has an open invite gets a fresh link (the old one stops working); one who
-  # already uses the app gets an email that opens the W-4. The W-4 isn't
-  # attached and has no link of its own. Signing works exactly as today.
+  # Send W-4 invite (onboarding spec v6 §2.3), to the email on file only.
+  # W4Delivery picks the route (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md §3):
+  #
+  # - An emailed W-4 link for a worker who doesn't use the employee app, when
+  #   the company's link choice is on: they verify with an emailed code, then
+  #   fill in and sign without a login. A newer link replaces an older one.
+  # - Otherwise the employee app: one who already uses it gets an email that
+  #   opens the W-4; anyone else the app invite that opens the W-4 after
+  #   sign-up (an open invite gets a fresh link, and the old one stops
+  #   working). An app send closes any open W-4 link, so a worker never has
+  #   two routes.
   #
   # Who may send: Cornerstone staff, or a client manager (the people who
   # already manage invites). Never a read-only viewer, and never in a
@@ -51,8 +57,15 @@ module OnboardingForms
       form_request = W4Request.for(row.wording, company: company,
         exempt_deadline: (row.due_on if row.wording == "exempt_renewal"))
       link = EmployeeAppRollout.new(company).latest_access(@employee)
-      channel, result = deliver(link, form_request)
-      record!(channel: channel, wording: row.wording, link: result[:link], email_status: result[:email_status])
+      channel, result = deliver_link(company, form_request) if W4Delivery.route_for(@employee, link: link) == :link
+      # The app route, also when the worker's app login activated after the
+      # link route was chosen (deliver_link rechecks under the lock).
+      unless channel
+        link = EmployeeAppRollout.new(company).latest_access(@employee.reload)
+        close_open_links!(company)
+        channel, result = deliver(link, form_request)
+      end
+      record!(channel: channel, wording: row.wording, link: result[:link], invite: result[:invite], email_status: result[:email_status])
     rescue AlreadyTaken
       Result.new(send_record: (@batch_send || @reserved).reload, email_status: nil)
     rescue EmployeeLinks::SignUpAccepted => error
@@ -63,6 +76,9 @@ module OnboardingForms
       # A batch's job records this itself; a single send settles its row.
       record_failure!(row&.wording, error.message, status: "skipped", reason_code: "forbidden") if @reserved
       raise
+    rescue W4LinkService::Error => error
+      record_failure!(row&.wording, error.message, status: "skipped", reason_code: "invite_refused", client_safe: true)
+      raise Refused, error.message
     rescue EmployeeLinks::Error => error
       message = EmployeeLinks::AppUrl.client_message_for(error.message, @actor)
       record_failure!(row&.wording, message, status: "skipped", reason_code: "invite_refused")
@@ -135,6 +151,52 @@ module OnboardingForms
       [ "invite", { link: result.link, email_status: result.email_status.to_s } ]
     end
 
+    # The emailed W-4 link. Issued and recorded on the send in one commit,
+    # under the company → employee lock, before the email: a run that stops
+    # after it can't email a second link (Batch.process! settles it as
+    # unconfirmed), and a cancel can close it. The provider key is stable per
+    # send as well. nil when the worker's app login activated since the route
+    # was chosen: the app takes the W-4, and no link is issued.
+    def deliver_link(company, form_request)
+      invite = token = nil
+      issued = ApplicationRecord.transaction do
+        EmployeeLinks.lock_company!(company.id)
+        employee = Employee.where(company_id: company.id).lock("FOR NO KEY UPDATE").find(@employee.id)
+        send_row = OnboardingFormSend.where(company_id: company.id).lock.find((@batch_send || @reserved).id)
+        unless send_row.status == "queued" && send_row.employee_account_link_id.nil? && send_row.employee_w4_invite_id.nil?
+          raise AlreadyTaken
+        end
+        # Activating or claiming an app login holds this employee lock too
+        # (EmployeeLinks::Bind, Claim), so this sees one that committed first.
+        next false if W4Delivery.app_user?(employee)
+
+        invite, token = W4LinkService.issue!(employee: employee, actor: @actor)
+        send_row.update!(channel: "w4_link", employee_w4_invite_id: invite.id)
+        true
+      end
+      return unless issued
+
+      status = W4LinkEmail.deliver_invite(invite: invite, token: token, form_request: form_request,
+        idempotency_key: "onboarding-form-send-#{(@batch_send || @reserved).id}")
+      [ "w4_link", { invite: invite, email_status: status.to_s } ]
+    end
+
+    # An app send closes the worker's open W-4 links first (W4Routes).
+    def close_open_links!(company)
+      return unless EmployeeW4Invite.where(company_id: company.id, employee_id: @employee.id, status: "pending").exists?
+
+      ApplicationRecord.transaction do
+        EmployeeLinks.lock_company!(company.id)
+        employee = Employee.where(company_id: company.id).lock("FOR NO KEY UPDATE").find(@employee.id)
+        # deliver_link's lock order (company, employee, send): a run that
+        # already recorded a link on this send keeps it open.
+        send_row = OnboardingFormSend.where(company_id: company.id).lock.find((@batch_send || @reserved).id)
+        raise AlreadyTaken if send_row.employee_w4_invite_id || send_row.employee_account_link_id || send_row.status != "queued"
+
+        W4Routes.close_others!(employee: employee, reason: "app_route", actor: @actor)
+      end
+    end
+
     # Before any email, committed: the send names its link (and, for an invite
     # or resend, the generation it issued, inside the invite's own
     # transaction), so a cancel or the sweep can close it, and a recovered run
@@ -145,17 +207,20 @@ module OnboardingForms
     # nothing.
     def record_issue!(link, channel)
       send_row = OnboardingFormSend.where(company_id: @employee.company_id).lock.find((@batch_send || @reserved).id)
-      raise AlreadyTaken unless send_row.status == "queued" && send_row.employee_account_link_id.nil?
+      # Also not once another run recorded a W-4 link on it (deliver_link).
+      unless send_row.status == "queued" && send_row.employee_account_link_id.nil? && send_row.employee_w4_invite_id.nil?
+        raise AlreadyTaken
+      end
 
       send_row.update!(channel: channel, employee_account_link_id: link.id,
         invite_generation: (link.invite_generation if %w[invite resend].include?(channel)))
     end
 
-    def record!(channel:, wording:, link:, email_status:)
+    def record!(channel:, wording:, link:, email_status:, invite: nil)
       status = %w[sent captured].include?(email_status) ? "sent" : email_status == "skipped" ? "skipped" : "failed"
       attributes = {
         channel: channel, wording: wording, status: status, email_status: email_status,
-        employee_account_link_id: link&.id,
+        employee_account_link_id: link&.id, employee_w4_invite_id: invite&.id,
         invite_generation: (link&.invite_generation if %w[invite resend].include?(channel)), sent_at: (Time.current if status == "sent"),
         message: ({ "skipped" => "email is off", "failed" => "email failed" }[status])
       }

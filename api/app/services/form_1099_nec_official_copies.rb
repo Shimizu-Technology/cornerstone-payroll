@@ -110,7 +110,9 @@ class Form1099NecOfficialCopies < OfficialPdfOverlay
 
   # report: unmodified Form1099NecAggregator output for company and its year.
   # practice: a test or practice workspace, whose copies are always drafts.
-  def initialize(company:, report:, kind:, draft:, practice: false)
+  # employee_id: one contractor's Copy B only, for the employee app. That
+  # path makes final copies only; a draft is refused.
+  def initialize(company:, report:, kind:, draft:, practice: false, employee_id: nil)
     raise ReportValidationError, "Unknown 1099-NEC copy: #{kind}" unless KINDS.include?(kind.to_s)
 
     @company = company
@@ -118,7 +120,13 @@ class Form1099NecOfficialCopies < OfficialPdfOverlay
     @kind = kind.to_s
     @practice = practice
     @draft = draft || practice
+    @employee_id = employee_id
     raise TemplateUnavailableError, self.class.unsupported_message(year) unless self.class.supported_tax_year?(year)
+    if employee_id
+      raise ReportValidationError, "A single contractor's 1099-NEC is only Copy B" unless @kind == "recipient"
+      raise ReportValidationError, "A single contractor's 1099-NEC is made only when the 1099s are final" if @draft
+      raise ReportValidationError, "No #{year} 1099-NEC for that contractor" if payees.empty?
+    end
 
     super(template_path: TEMPLATE_PATH, page_sizes: [ PAGE_SIZE ])
   end
@@ -181,7 +189,7 @@ class Form1099NecOfficialCopies < OfficialPdfOverlay
 
   private
 
-  attr_reader :company, :report, :kind, :draft, :practice
+  attr_reader :company, :report, :kind, :draft, :practice, :employee_id
 
   def year
     report.dig(:meta, :year).to_i
@@ -192,6 +200,7 @@ class Form1099NecOfficialCopies < OfficialPdfOverlay
   def payees
     @payees ||= begin
       rows = Array(report[:reportable_contractors]).select { |row| row[:employee_id] }.index_by { |row| row[:employee_id] }
+      rows = rows.slice(employee_id) if employee_id
       Employee.where(company_id: company.id, id: rows.keys).to_a
         .map { |employee| { employee: employee, row: rows.fetch(employee.id) } }
         .sort_by { |payee| sort_key(payee[:employee]) }
@@ -255,6 +264,8 @@ class Form1099NecOfficialCopies < OfficialPdfOverlay
     note = if kind == "payer"
       "Payer's record (the IRS Copy 1 page). Keep with your filing records; not mailed when you e-file with Guam DRT. · " \
         "#{company.name} · #{year} 1099-NEC · #{display_name(employee)} · form #{page_number} of #{sheets.length}"
+    elsif employee_id
+      "#{display_name(employee)} · #{company.name} · #{year} 1099-NEC"
     else
       position = (page_number + 1) / 2
       "#{display_name(employee)} · #{company.name} · #{year} 1099-NEC · contractor #{position} of #{payees.length}"

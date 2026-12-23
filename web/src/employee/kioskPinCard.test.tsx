@@ -85,23 +85,30 @@ describe('Time clock PIN card', () => {
     expect(card.textContent).toContain("gives out PINs automatically, so you can't choose your own");
   });
 
-  it('hides the worker number in PIN-only mode, lets workers choose a simple six-digit PIN, and keeps a refusal generic', async () => {
+  it('hides the worker number in PIN-only mode, takes the company’s range, refuses weak PINs, and keeps a refusal generic', async () => {
     const fetchMock = show((init) => init?.method === 'PATCH'
       ? Response.json({ code: 'pin_unavailable', error: "That PIN can't be used. Pick a different one." }, { status: 422 })
       : Response.json({ kiosk_pin: { ...PIN_STATUS, identification_mode: 'pin_only', pin_length: 6, pin_self_set_pending: true } }));
     const card = await screen.findByRole('region', { name: 'Time clock PIN' });
     expect(within(card).queryByText('Worker number')).toBeNull();
-    expect(within(card).getByText('Set your 6-digit time clock PIN to start clocking in.')).toBeTruthy();
+    expect(within(card).getByText('Set your 6–8 digit time clock PIN to start clocking in.')).toBeTruthy();
     expect(within(card).getByRole('button', { name: 'Choose my own PIN' })).toBeTruthy();
     await userEvent.click(within(card).getByRole('button', { name: 'Choose my own PIN' }));
-    expect(within(card).getByLabelText(/^New PIN/).getAttribute('maxlength')).toBe('6');
+    expect(within(card).getByLabelText(/^New PIN/).getAttribute('maxlength')).toBe('8');
+    expect(card.textContent).toContain('Choose 6 to 8 digits. Not one digit repeated (1111), a straight run (1234 or 4321)');
     await userEvent.type(within(card).getByLabelText(/^New PIN/), '123456');
     await userEvent.type(within(card).getByLabelText('Type the new PIN again'), '123456');
+    await userEvent.click(within(card).getByRole('button', { name: 'Save new PIN' }));
+    expect(await within(card).findByText(/That PIN is too easy to guess/)).toBeTruthy();
+    await userEvent.clear(within(card).getByLabelText(/^New PIN/));
+    await userEvent.clear(within(card).getByLabelText('Type the new PIN again'));
+    await userEvent.type(within(card).getByLabelText(/^New PIN/), '582039');
+    await userEvent.type(within(card).getByLabelText('Type the new PIN again'), '582039');
     await userEvent.click(within(card).getByRole('button', { name: 'Save new PIN' }));
     expect(await within(card).findByText("That PIN can't be used. Pick a different one.")).toBeTruthy();
     expect(card.textContent).not.toMatch(/already uses|another worker/i);
     const patches = pinCalls(fetchMock).filter((init) => init.method === 'PATCH');
-    expect(patches.map((init) => JSON.parse(String(init.body)))).toEqual([{ pin: '123456', pin_confirmation: '123456' }]);
+    expect(patches.map((init) => JSON.parse(String(init.body)))).toEqual([{ pin: '582039', pin_confirmation: '582039' }]);
   });
 
   it('asks for a 4–8 digit PIN, not a 6-digit one, while the company signs in with a worker number', async () => {

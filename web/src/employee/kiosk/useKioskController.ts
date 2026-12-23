@@ -15,6 +15,7 @@ import {
   KioskApiError,
   KioskNetworkError,
   type KioskActionKeyPrefix,
+  type KioskBreakOption,
   type KioskBreakType,
   type KioskLastActionProblem,
   type KioskPairResponse,
@@ -57,7 +58,7 @@ import {
 } from './state';
 import { INPUT_LOCK_MS } from './tapGuard';
 import { deadlineFromServer, monotonicNow, serverNowMs, SLEEP_GAP_MS, useSleepGap } from './timers';
-import { activeShiftPaidSeconds } from './view';
+import { activeShiftPaidSeconds, breakOptionsFor } from './view';
 
 export const HEARTBEAT_MS = 5 * 60_000;
 export const HEARTBEAT_RETRY_MS = 10_000;
@@ -283,6 +284,22 @@ export function breakTypesFor(worker: KioskWorker, companyTypes: KioskBreakType[
   return worker.break_types ?? companyTypes;
 }
 
+/** The breaks this worker can start (W-B1): break_options, else the built-ins for break_types. */
+export function breakOptionsOf(worker: KioskWorker, companyTypes: KioskBreakType[]): KioskBreakOption[] {
+  return breakOptionsFor(worker, breakTypesFor(worker, companyTypes));
+}
+
+/**
+ * The lunch the success screen offers to report (W-B v2.1): a just-ended unpaid lunch that counted
+ * as unpaid. Its session stays open so "Worked during lunch? Tell your manager" can still send.
+ */
+export function reportableEndedLunch(result: ActionResult): { breakId: string; endedAt: string | null } | null {
+  if (result.action !== 'break_end' && result.action !== 'break_end_clock_out') return null;
+  const brk = result.break;
+  if (brk.break_type !== 'unpaid_meal' || brk.paid !== false) return null;
+  return { breakId: brk.id, endedAt: brk.ended_at ?? null };
+}
+
 /** The notice for a switch the server refused, or one we couldn't confirm (AP-2). */
 export function switchNotice(code: string | null, network: boolean): WorkerNotice {
   if (network) return { tone: 'info', titleKey: 'notice.switchUnconfirmed.t', bodyKey: 'notice.switchUnconfirmed.b' };
@@ -368,7 +385,8 @@ export interface KioskController {
   clockOut: () => void;
   clockOutAnyway: () => void;
   startBreak: () => void;
-  chooseBreakType: (type: KioskBreakType) => void;
+  /** A built-in kind, or one of the company's break options (W-B1). */
+  chooseBreakType: (choice: KioskBreakType | KioskBreakOption) => void;
   endBreak: (clockOut: boolean) => void;
   answerMeal: (fullyRelieved: boolean) => void;
   answerCheck: (answer: 'still_working' | 'forgot_clock_out' | 'still_on_break' | 'forgot_break_end') => void;
@@ -1119,11 +1137,13 @@ export function useKioskController({
     clockOutNow();
   }, [clockOutNow, send]);
 
-  const chooseBreakType = useCallback((type: KioskBreakType) => {
+  const chooseBreakType = useCallback((choice: KioskBreakType | KioskBreakOption) => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'working') return;
+    const option = typeof choice === 'string' ? null : choice;
     beginImmediateSave('break_start', {
-      breakType: type,
+      breakType: option ? option.kind : (choice as KioskBreakType),
+      ...(option?.company_break_type_id ? { companyBreakTypeId: option.company_break_type_id } : {}),
       shiftId: w.worker.active_shift?.id ?? null,
       ...(w.s.shiftCheck === 'still_working' ? { shiftCheck: 'still_working' as const } : {}),
     });
@@ -1132,9 +1152,10 @@ export function useKioskController({
   const startBreak = useCallback(() => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'working') return;
-    const types = breakTypesFor(w.worker, modelRef.current.config.breakTypes);
-    if (types.length === 0) return;
-    if (types.length === 1) chooseBreakType(types[0]);
+    const options = breakOptionsOf(w.worker, modelRef.current.config.breakTypes);
+    if (options.length === 0) return;
+    // One offered break (the lunch-only default) needs no "which break" step (4.8).
+    if (options.length === 1) chooseBreakType(options[0]);
     else send({ type: 'SHOW_VIEW', view: 'breakType' });
   }, [chooseBreakType, send]);
 
@@ -1144,8 +1165,11 @@ export function useKioskController({
     const kind: ActionKind = withClockOut ? 'break_end_clock_out' : 'break_end';
     const brk = w.worker.active_break;
     const startedMs = isoMs(brk?.started_at);
-    // The meal question: one minute before the recorded minimum, never after a long-break check answer (4.9, 4.19).
-    const asks = !w.s.breakCheck
+    // The meal question: one minute before the recorded minimum, never after a long-break check answer (4.9, 4.19),
+    // and only where the company asks it (W-B1, off by default). Otherwise the answer is left out and the server
+    // applies the company's policy.
+    const asks = w.worker.meal_relief_question === true
+      && !w.s.breakCheck
       && brk?.break_type === 'unpaid_meal'
       && brk.open_check?.state !== 'long'
       && startedMs !== null && w.serverMs !== null && w.serverMs - startedMs >= mealQuestionMs(w.worker);
@@ -1316,12 +1340,15 @@ export function useKioskController({
         // Undo is offered only well inside the server's 15 s limit, counted from the tap.
         const undoUntil = pending ? pending.countdownStartedAt + UNDO_OFFER_MS : null;
         const canUndo = undoable && undoUntil !== null && monotonicNow() < undoUntil;
+        // "Worked during lunch? Tell your manager" needs the live session, so it keeps it open too (W-B v2.1).
+        const lunchReport = session && !nextSession ? reportableEndedLunch(event.result) : null;
+        const keepOpen = canUndo || lunchReport !== null;
         epochRef.current += 1;
         // Keep the session open during the 5 s Undo window; close it on Done or auto-return.
         // A leaving report ended its session in the same transaction (8.10): nothing to send.
-        if (session && !nextSession && !canUndo && event.result.action !== 'leaving') endServerSession(session);
-        else if (session && !canUndo) queue.endSession(session.token);
-        send({ type: 'SAVE_OK', actionKey: key, result: event.result, nextSession, canUndo, undoUntil, now: monotonicNow() });
+        if (session && !nextSession && !keepOpen && event.result.action !== 'leaving') endServerSession(session);
+        else if (session && !keepOpen) queue.endSession(session.token);
+        send({ type: 'SAVE_OK', actionKey: key, result: event.result, nextSession, canUndo, undoUntil, lunchReport, now: monotonicNow() });
         return;
       }
       case 'gaveUp':

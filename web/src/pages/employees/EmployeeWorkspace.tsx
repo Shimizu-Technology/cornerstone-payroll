@@ -6,6 +6,7 @@ import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockC
 import { EmployeeFinalPayRehearsalPanel } from '@/components/employees/EmployeeFinalPayRehearsalPanel';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { EmployeeSignedFormsCard } from '@/components/employees/EmployeeSignedFormsCard';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import {
@@ -354,7 +355,7 @@ export function EmployeeWorkspace(): ReactElement {
               <ArrowLeft className="h-4 w-4" />Back
             </Link>
             {!readOnly && <Link className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-4 text-sm font-semibold text-white transition hover:bg-primary-800" to={employeeEditPath(companyId, employeeId, { returnTo: currentPath })}>
-              <Pencil className="h-4 w-4" />Edit employee
+              <Pencil className="h-4 w-4" />{employee.employment_type === 'contractor' ? 'Edit contractor' : 'Edit employee'}
             </Link>}
           </div>
         }
@@ -369,7 +370,7 @@ export function EmployeeWorkspace(): ReactElement {
           <Badge variant={employee.payment_delivery_method ? 'info' : 'warning'}>{employeePaymentDelivery(employee).label}</Badge>
           {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
           {employee.configuration_source === 'quickbooks_history' && <Badge variant={employee.configuration_review_status === 'needs_review' ? 'warning' : 'success'}>{employee.configuration_review_status === 'needs_review' ? 'Imported setup review' : 'Imported setup reviewed'}</Badge>}
-          <span className="text-sm font-medium text-neutral-500">Employee #{employee.id}</span>
+          <span className="text-sm font-medium text-neutral-500">{employee.employment_type === 'contractor' ? 'Contractor' : 'Employee'} #{employee.id}</span>
         </div>
       </section>
 
@@ -483,8 +484,11 @@ export function EmployeeWorkspace(): ReactElement {
           />
         )}
         {activeTab === 'documents' && (
-          <EmployeeDocumentsPanel employeeId={employee.id} isClient={false} canWrite={!readOnly}
-            canReview={canReviewDocuments} onReadinessChange={handleDocumentReadinessChange} />
+          <div className="space-y-6">
+            <EmployeeSignedFormsCard companyId={companyId} employeeId={employee.id} />
+            <EmployeeDocumentsPanel employeeId={employee.id} isClient={false} canWrite={!readOnly}
+              canReview={canReviewDocuments} onReadinessChange={handleDocumentReadinessChange} />
+          </div>
         )}
         {activeTab === 'pay-history' && (
           <PayHistory companyId={companyId} report={payHistory} returnTo={currentPath} readOnly={readOnly} />

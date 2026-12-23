@@ -181,6 +181,22 @@ RSpec.describe "Financial correction ownership recovery" do
     expect([ item.reload.attributes, EmployeeYtdTotal.find_by!(employee: employee, year: 2026).attributes, period.payroll_liability_postings.map(&:attributes) ]).to eq(before)
   end
 
+  it "refuses a successor whose voided original still has a committed supplemental" do
+    period, item = build_correction(commit: false)
+    # The state a void allowed before the supplemental blocker: the original
+    # was voided while its supplemental stayed committed and paid the worker.
+    supplemental = create(:pay_period, :committed, company: company, cycle: "supplemental", corrects_pay_period: original_period,
+      start_date: original_period.start_date, end_date: original_period.end_date, pay_date: original_period.pay_date + 7)
+    expect { PayPeriodLifecycleService.new(pay_period: period, actor: actor).commit! }
+      .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Paid or unsupported prior payment/)
+    expect(period.reload.status).to eq("approved")
+    expect(item.time_tracking_financial_correction_links.reload).to be_empty
+
+    supplemental.update!(correction_status: "voided", voided_at: Time.current, void_reason: "Wrong supplemental")
+    PayPeriodLifecycleService.new(pay_period: period, actor: actor).commit!
+    expect(period.reload).to be_committed
+  end
+
   it "holds an unverified linked successor that already has payment evidence" do
     period, item = build_correction
     item.check_events.insert_all!([ { event_type: "delivered", check_number: item.check_number, payroll_item_id: item.id, effective_on: PayrollBusinessClock.today, created_at: Time.current, updated_at: Time.current } ])

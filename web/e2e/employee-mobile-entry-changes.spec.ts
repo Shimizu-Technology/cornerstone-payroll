@@ -66,7 +66,7 @@ async function mockClock(page: Page): Promise<EntryMock> {
     if (path === '/employee/clock') {
       return json(route, {
         status: 'clocked_out', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T09:00:00+10:00', local_date: '2026-12-07',
-        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, meal_relief_question: true,
         active_shift: null, recent_shifts: state.withdrawn ? [phoneShift] : [logged, phoneShift],
       });
     }
@@ -114,7 +114,7 @@ for (const width of [390, 1280]) {
       await page.goto(`/clock?${tenantQuery}`);
       const row = page.getByTestId('entry-changes-801');
       await expect(row.getByRole('button', { name: 'Withdraw', exact: true })).toBeVisible();
-      await expect(page.getByTestId('entry-changes-790').getByTestId('entry-change-status')).toContainText('Change requested');
+      await expect(page.getByTestId('entry-changes-790').getByTestId('entry-change-status')).toContainText('Sent for approval');
       await expectTargets(page, ['Withdraw', 'Request change']);
       await expectNoSidewaysScroll(page);
       await row.scrollIntoViewIfNeeded();
@@ -122,7 +122,9 @@ for (const width of [390, 1280]) {
 
       await row.getByRole('button', { name: 'Request change' }).click();
       await expect(row.getByRole('form', { name: 'Request a change' })).toBeVisible();
-      await expectTargets(page, ['Send request']);
+      // Scoped to this form: Log completed work has its own Send for approval.
+      const sendBox = await row.getByRole('form', { name: 'Request a change' }).getByRole('button', { name: 'Send for approval', exact: true }).boundingBox();
+      expect(sendBox?.height ?? 0).toBeGreaterThanOrEqual(44);
       await expectNoSidewaysScroll(page);
       await snap(page, 'entry-02-request-change-form');
     });

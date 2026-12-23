@@ -60,10 +60,19 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
   end
 
-  def clock_thread_in_company(ready = Queue.new, &operation)
+  # With go:, the thread checks out its connection and reports its backend
+  # pid, then waits to start. Examples that hold a lock start these threads
+  # first, so a slow checkout never counts against the hold.
+  # Every Timeout in this file is a hang guard, never the synchronization:
+  # threads coordinate through queues. A loaded CI runner can take many
+  # seconds for a connection checkout or a request, so the guard is generous.
+  def safety_timeout = 60
+
+  def clock_thread_in_company(ready = Queue.new, go: nil, &operation)
     Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |connection|
         ready << connection.select_value("SELECT pg_backend_pid()")
+        Timeout.timeout(safety_timeout) { go.pop } if go
         TenantScope.with_company(company.id, &operation)
       end
     end
@@ -71,7 +80,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
 
   def join_fixture_threads(*threads)
     stalled = threads.compact.reject do |thread|
-      thread.join(15)
+      thread.join(safety_timeout)
     rescue StandardError
       # The example checks thread errors through #value. Still join the other
       # threads before the committed fixture teardown starts.
@@ -130,18 +139,22 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     Timekeeping::PhoneClock.new(context: fresh_link, actor: fresh_user, link: fresh_link)
   end
 
-  def wait_for_lock_wait(pid)
-    100.times do
+  # Polls pg_stat_activity until the backend waits on a lock. The deadline is
+  # wall-clock time, not a count of polls, so a slow CI query doesn't shorten
+  # it.
+  def wait_for_lock_wait(pid, within: 30)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + within
+    loop do
       blocked = ActiveRecord::Base.connection.select_value(
         ActiveRecord::Base.sanitize_sql_array([
           "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = ?", pid
         ])
       )
       return true if blocked
+      return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
       sleep 0.02
     end
-    false
   end
 
   def run_parallel(&block)
@@ -151,18 +164,18 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do
           barrier << index
-          Timeout.timeout(10) { go.pop }
+          Timeout.timeout(safety_timeout) { go.pop }
           TenantScope.with_company(company.id) { block.call(index) }
         end
       end
     end
 
-    2.times { Timeout.timeout(10) { barrier.pop } }
+    2.times { Timeout.timeout(safety_timeout) { barrier.pop } }
     2.times { go << true }
-    Timeout.timeout(15) { threads.map(&:value) }
+    Timeout.timeout(safety_timeout) { threads.map(&:value) }
   ensure
     2.times { go << true }
-    threads&.each { |thread| Timeout.timeout(15) { thread.join } }
+    threads&.each { |thread| Timeout.timeout(safety_timeout) { thread.join } }
   end
 
   it "deduplicates parallel clock-in requests sharing one action_key even on first-ever subject creation" do
@@ -254,7 +267,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     allow(EmployeeLinks::Close).to receive(:revoke!).and_wrap_original do |original, *args, **kwargs|
       result = original.call(*args, **kwargs)
       revoke_holding << true
-      Timeout.timeout(10) { revoke_release.pop }
+      Timeout.timeout(safety_timeout) { revoke_release.pop }
       result
     end
 
@@ -273,7 +286,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       raise
     end
 
-    signal = Timeout.timeout(10) { revoke_holding.pop }
+    signal = Timeout.timeout(safety_timeout) { revoke_holding.pop }
     raise signal if signal.is_a?(Exception)
 
     worker_thread = Thread.new do
@@ -285,7 +298,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       end
     end
 
-    worker_pid = Timeout.timeout(10) { worker_ready.pop }
+    worker_pid = Timeout.timeout(safety_timeout) { worker_ready.pop }
     expect(wait_for_lock_wait(worker_pid)).to be(true)
 
     revoke_release << true
@@ -316,7 +329,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
 
     allow_any_instance_of(Timekeeping::PhoneClock).to receive(:replay_or_conflict!).and_wrap_original do |original, *args|
       worker_holding << true
-      Timeout.timeout(10) { worker_release.pop }
+      Timeout.timeout(safety_timeout) { worker_release.pop }
       original.call(*args)
     end
 
@@ -331,7 +344,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       raise
     end
 
-    signal = Timeout.timeout(10) { worker_holding.pop }
+    signal = Timeout.timeout(safety_timeout) { worker_holding.pop }
     raise signal if signal.is_a?(Exception)
 
     revoker_thread = Thread.new do
@@ -347,7 +360,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       end
     end
 
-    revoker_pid = Timeout.timeout(10) { revoker_ready.pop }
+    revoker_pid = Timeout.timeout(safety_timeout) { revoker_ready.pop }
     expect(wait_for_lock_wait(revoker_pid)).to be(true)
 
     worker_release << true
@@ -375,7 +388,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     allow(TimekeepingShift).to receive(:create!).and_wrap_original do |original, *args, **kwargs|
       record = original.call(*args, **kwargs)
       worker_holding << true
-      Timeout.timeout(10) { worker_release.pop }
+      Timeout.timeout(safety_timeout) { worker_release.pop }
       record
     end
 
@@ -390,7 +403,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       raise
     end
 
-    signal = Timeout.timeout(10) { worker_holding.pop }
+    signal = Timeout.timeout(safety_timeout) { worker_holding.pop }
     raise signal if signal.is_a?(Exception)
 
     stopper_thread = Thread.new do
@@ -406,7 +419,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       end
     end
 
-    stop_pid = Timeout.timeout(10) { stop_ready.pop }
+    stop_pid = Timeout.timeout(safety_timeout) { stop_ready.pop }
     # DemoStop waits on the Organization lock already held by PhoneClock.
     expect(wait_for_lock_wait(stop_pid)).to be(true)
 
@@ -472,7 +485,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     allow(EmployeeAppSwitch::ProfileWriter).to receive(:apply!).and_wrap_original do |original, *args, **kwargs|
       result = original.call(*args, **kwargs)
       switch_holding << true
-      Timeout.timeout(10) { switch_release.pop }
+      Timeout.timeout(safety_timeout) { switch_release.pop }
       result
     end
 
@@ -493,7 +506,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       raise
     end
 
-    signal = Timeout.timeout(10) { switch_holding.pop }
+    signal = Timeout.timeout(safety_timeout) { switch_holding.pop }
     raise signal if signal.is_a?(Exception)
 
     # Start worker with primed SQL query cache and CompanyFeatures cache (simulating earlier controller reads).
@@ -517,7 +530,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       end
     end
 
-    worker_pid = Timeout.timeout(10) { worker_ready.pop }
+    worker_pid = Timeout.timeout(safety_timeout) { worker_ready.pop }
     expect(wait_for_lock_wait(worker_pid)).to be(true)
 
     switch_release << true
@@ -614,21 +627,25 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       clock_holding = Queue.new
       clock_release = Queue.new
       update_ready = Queue.new
+      start_update = Queue.new
 
+      update = clock_thread_in_company(update_ready, go: start_update) { public_send(parent).reload.update!(fields) }
+      update_pid = Timeout.timeout(safety_timeout) { update_ready.pop }
       clock = clock_thread_in_company do
         TimekeepingShift.transaction do
           result = service_for_worker.clock_in!(action_key: "parent-gate")
           clock_holding << result.status_code
-          Timeout.timeout(10) { clock_release.pop }
+          Timeout.timeout(safety_timeout) { clock_release.pop }
         end
       end
-      expect(Timeout.timeout(10) { clock_holding.pop }).to eq(201)
+      expect(Timeout.timeout(safety_timeout) { clock_holding.pop }).to eq(201)
 
-      update = clock_thread_in_company(update_ready) { public_send(parent).reload.update!(fields) }
-      expect(wait_for_lock_wait(Timeout.timeout(10) { update_ready.pop })).to be(true)
+      start_update << true
+      expect(wait_for_lock_wait(update_pid)).to be(true)
       clock_release << true
-      expect(Timeout.timeout(10) { update.value }).to be(true)
+      expect(Timeout.timeout(safety_timeout) { update.value }).to be(true)
     ensure
+      start_update << true
       clock_release << true
       join_fixture_threads(clock, update)
     end
@@ -641,29 +658,34 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       status_holding = Queue.new
       status_release = Queue.new
       clocks_ready = Queue.new
-      update = clock_thread_in_company do
-        public_send(parent).class.transaction do
-          public_send(parent).reload.update!(fields)
-          status_holding << true
-          Timeout.timeout(10) { status_release.pop }
-        end
-      end
-      Timeout.timeout(10) { status_holding.pop }
-
+      start_clocks = Queue.new
       clocks = %w[parent-new parent-replay].map do |key|
-        clock_thread_in_company(clocks_ready) do
+        clock_thread_in_company(clocks_ready, go: start_clocks) do
           service_for_worker.clock_in!(action_key: key)
         rescue Timekeeping::PhoneClock::AuthorizationError => error
           error.code
         end
       end
-      2.times { expect(wait_for_lock_wait(Timeout.timeout(10) { clocks_ready.pop })).to be(true) }
+      clock_pids = 2.times.map { Timeout.timeout(safety_timeout) { clocks_ready.pop } }
+
+      update = clock_thread_in_company do
+        public_send(parent).class.transaction do
+          public_send(parent).reload.update!(fields)
+          status_holding << true
+          Timeout.timeout(safety_timeout) { status_release.pop }
+        end
+      end
+      Timeout.timeout(safety_timeout) { status_holding.pop }
+
+      2.times { start_clocks << true }
+      clock_pids.each { |pid| expect(wait_for_lock_wait(pid)).to be(true) }
       status_release << true
-      expect(Timeout.timeout(10) { clocks.map(&:value) }).to eq(%w[clock_unavailable clock_unavailable])
+      expect(Timeout.timeout(safety_timeout) { clocks.map(&:value) }).to eq(%w[clock_unavailable clock_unavailable])
       TenantScope.with_company(company.id) do
         expect(TimekeepingClockAction.where(company_id: company.id).order(:id).pluck(:action_key)).to eq(%w[parent-replay parent-out])
       end
     ensure
+      2.times { start_clocks << true } if start_clocks
       status_release << true if status_release
       join_fixture_threads(update, *clocks)
     end
@@ -683,26 +705,30 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     holding = Queue.new
     release = Queue.new
     ready = Queue.new
-    locker = clock_thread_in_company do
-      TimekeepingClockSubject.transaction do
-        TimekeepingClockSubject.where(company_id: company.id, employee_id: employee.id).lock.sole
-        holding << true
-        Timeout.timeout(10) { release.pop }
-      end
-    end
-    Timeout.timeout(10) { holding.pop }
-
+    start_clocks = Queue.new
     clocks = %w[at-termination before-termination].map do |key|
-      clock_thread_in_company(ready) do
+      clock_thread_in_company(ready, go: start_clocks) do
         service_for_worker.clock_in!(action_key: key)
       rescue Timekeeping::PhoneClock::AuthorizationError => error
         error.code
       end
     end
-    2.times { expect(wait_for_lock_wait(Timeout.timeout(10) { ready.pop })).to be(true) }
+    clock_pids = 2.times.map { Timeout.timeout(safety_timeout) { ready.pop } }
+
+    locker = clock_thread_in_company do
+      TimekeepingClockSubject.transaction do
+        TimekeepingClockSubject.where(company_id: company.id, employee_id: employee.id).lock.sole
+        holding << true
+        Timeout.timeout(safety_timeout) { release.pop }
+      end
+    end
+    Timeout.timeout(safety_timeout) { holding.pop }
+
+    2.times { start_clocks << true }
+    clock_pids.each { |pid| expect(wait_for_lock_wait(pid)).to be(true) }
     travel_to(midnight)
     release << true
-    expect(Timeout.timeout(10) { clocks.map(&:value) }).to eq(%w[clock_unavailable clock_unavailable])
+    expect(Timeout.timeout(safety_timeout) { clocks.map(&:value) }).to eq(%w[clock_unavailable clock_unavailable])
 
     TenantScope.with_company(company.id) do
       expect(TimekeepingPunch.where(company_id: company.id).count).to eq(2)
@@ -710,6 +736,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
         .to eq(%w[before-termination out-before-termination])
     end
   ensure
+    2.times { start_clocks << true } if start_clocks
     release << true if release
     join_fixture_threads(locker, *clocks)
     travel_back
@@ -726,24 +753,28 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
     holding = Queue.new
     release = Queue.new
     ready = Queue.new
-    locker = clock_thread_in_company do
-      TimekeepingShift.transaction do
-        TimekeepingShift.where(company_id: company.id).lock.sole
-        holding << true
-        Timeout.timeout(10) { release.pop }
-      end
-    end
-    Timeout.timeout(10) { holding.pop }
-
-    clock = clock_thread_in_company(ready) do
+    start_clock = Queue.new
+    clock = clock_thread_in_company(ready, go: start_clock) do
       service_for_worker.clock_out!(action_key: "out-after-termination")
     rescue Timekeeping::PhoneClock::AuthorizationError => error
       error.code
     end
-    expect(wait_for_lock_wait(Timeout.timeout(10) { ready.pop })).to be(true)
+    clock_pid = Timeout.timeout(safety_timeout) { ready.pop }
+
+    locker = clock_thread_in_company do
+      TimekeepingShift.transaction do
+        TimekeepingShift.where(company_id: company.id).lock.sole
+        holding << true
+        Timeout.timeout(safety_timeout) { release.pop }
+      end
+    end
+    Timeout.timeout(safety_timeout) { holding.pop }
+
+    start_clock << true
+    expect(wait_for_lock_wait(clock_pid)).to be(true)
     travel_to(midnight)
     release << true
-    expect(Timeout.timeout(10) { clock.value }).to eq("clock_unavailable")
+    expect(Timeout.timeout(safety_timeout) { clock.value }).to eq("clock_unavailable")
 
     TenantScope.with_company(company.id) do
       expect(TimekeepingShift.where(company_id: company.id).sole).to be_working
@@ -751,6 +782,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       expect(TimekeepingClockAction.where(company_id: company.id).sole.action_key).to eq("in-before-termination")
     end
   ensure
+    start_clock << true if start_clock
     release << true if release
     join_fixture_threads(locker, clock)
     travel_back
@@ -769,18 +801,18 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
         if Thread.current == reader_thread && !paused && payload[:sql].include?('FROM "timekeeping_shifts"')
           paused = true
           read_started << true
-          Timeout.timeout(10) { read_release.pop }
+          Timeout.timeout(safety_timeout) { read_release.pop }
         end
       end
       ActiveSupport::Notifications.subscribed(listener, "sql.active_record") { service_for_worker.status_payload }
     end
-    Timeout.timeout(10) { read_started.pop }
+    Timeout.timeout(safety_timeout) { read_started.pop }
     TenantScope.with_company(company.id) do
       expect(service_for_worker.clock_out!(action_key: "out-during-read").status_code).to eq(200)
     end
     read_release << true
 
-    before = Timeout.timeout(10) { reader.value }
+    before = Timeout.timeout(safety_timeout) { reader.value }
     expect(before.fetch("status")).to eq("working")
     expect(before.fetch("recent_shifts")).to eq([ before.fetch("active_shift") ])
     expect(before.dig("active_shift", "punches").pluck("punch_type")).to eq([ "clock_in" ])
@@ -922,9 +954,13 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       }
     end
 
-    def redeem_handoff(headers, ready: nil)
+    # With go:, the redemption holds its own connection and reports its backend
+    # pid before it starts, so connection checkout never counts against a
+    # window in which another thread holds a lock.
+    def redeem_handoff(headers, ready: nil, go: nil)
       runtime_request do |http, db|
         ready << db.select_value("SELECT pg_backend_pid()") if ready
+        Timeout.timeout(safety_timeout) { go.pop } if go
         http.post "/api/v1/assisted_w4/sessions/redeem", headers: headers, as: :json
       end
     end
@@ -963,7 +999,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
         resume_clerk = Queue.new
         allow(clerk).to receive(:revoke_and_confirm_session).with(sid, expected_user_id: worker.clerk_id) do
           clerk_called << ActiveRecord::Base.connection.open_transactions
-          Timeout.timeout(10) { resume_clerk.pop }
+          Timeout.timeout(safety_timeout) { resume_clerk.pop }
           { confirmed: true, status: "revoked" }
         end
 
@@ -973,14 +1009,14 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
             if !paused && TenantScope.current&.mode == "system" && sql.include?('FROM "employee_w4_assisted_sessions"')
               paused = true
               auth_passed << true
-              Timeout.timeout(10) { resume_clock.pop }
+              Timeout.timeout(safety_timeout) { resume_clock.pop }
             end
           end
         end
-        Timeout.timeout(10) { auth_passed.pop }
+        Timeout.timeout(safety_timeout) { auth_passed.pop }
 
         redemption = Thread.new { redeem_handoff(grant) }
-        expect(Timeout.timeout(10) { clerk_called.pop }).to eq(0)
+        expect(Timeout.timeout(safety_timeout) { clerk_called.pop }).to eq(0)
         TenantScope.with_company(other_company.id) do
           expect(EmployeeW4AssistedSession.where(company_id: other_company.id).sole.redemption_attempted_at).to be_present
         end
@@ -992,7 +1028,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
         end
         expect(redeem_handoff(grant)).to have_http_status(:gone)
         resume_clock << true
-        response = Timeout.timeout(10) { clock.value }
+        response = Timeout.timeout(safety_timeout) { clock.value }
         expect(response).to have_http_status(:unauthorized), response.body
         expect(response.parsed_body).to eq(EmployeeLinks::SessionFence::SIGN_IN_AGAIN.stringify_keys)
         expect(response.headers["X-Idempotent-Replay"]).to be_nil
@@ -1007,7 +1043,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
         end
 
         resume_clerk << true
-        expect(Timeout.timeout(10) { redemption.value }).to have_http_status(:ok)
+        expect(Timeout.timeout(safety_timeout) { redemption.value }).to have_http_status(:ok)
         expect(redeem_handoff(grant)).to have_http_status(:gone)
         expect(clerk).to have_received(:revoke_and_confirm_session).once
       ensure
@@ -1022,28 +1058,35 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       clock_holding = Queue.new
       release_clock = Queue.new
       redeem_ready = Queue.new
+      start_redemption = Queue.new
       allow(clerk).to receive(:revoke_and_confirm_session).with(sid, expected_user_id: worker.clerk_id)
         .and_return(confirmed: true, status: "revoked")
 
+      # The redemption checks out its connection before the clock takes the
+      # User lock. A slow checkout (a busy CI pool, a reaper pass, a new
+      # backend) then can't eat into the clock's hold.
+      redemption = Thread.new { redeem_handoff(grant, ready: redeem_ready, go: start_redemption) }
+      redemption_pid = Timeout.timeout(safety_timeout) { redeem_ready.pop }
       clock = Thread.new do
         phone_request("committed-first") do |sql|
           if sql.include?('FROM "timekeeping_clock_actions"')
             clock_holding << true
-            Timeout.timeout(10) { release_clock.pop }
+            Timeout.timeout(safety_timeout) { release_clock.pop }
           end
         end
       end
-      Timeout.timeout(10) { clock_holding.pop }
-      redemption = Thread.new { redeem_handoff(grant, ready: redeem_ready) }
-      expect(wait_for_lock_wait(Timeout.timeout(10) { redeem_ready.pop })).to be(true)
+      Timeout.timeout(safety_timeout) { clock_holding.pop }
+      start_redemption << true
+      expect(wait_for_lock_wait(redemption_pid)).to be(true)
       expect(clerk).not_to have_received(:revoke_and_confirm_session)
       release_clock << true
 
-      expect(Timeout.timeout(10) { clock.value }).to have_http_status(:created)
-      expect(Timeout.timeout(10) { redemption.value }).to have_http_status(:ok)
+      expect(Timeout.timeout(safety_timeout) { clock.value }).to have_http_status(:created)
+      expect(Timeout.timeout(safety_timeout) { redemption.value }).to have_http_status(:ok)
       expect(phone_request("committed-first")).to have_http_status(:unauthorized)
       expect(phone_request("committed-first", session_id: "fresh-replay").headers["X-Idempotent-Replay"]).to eq("true")
     ensure
+      start_redemption << true if start_redemption
       release_clock << true if release_clock
       join_fixture_threads(clock, redemption)
     end

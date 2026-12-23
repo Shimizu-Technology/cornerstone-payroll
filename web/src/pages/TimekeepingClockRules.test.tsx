@@ -71,11 +71,50 @@ describe('TimekeepingClockRules', () => {
       weekly_alert_minutes: 2250,
       auto_approve_ordinary_shifts: true,
       auto_approve_max_minutes: 480,
+      auto_approve_clock_out_grace_minutes: null,
       expected_lock_version: 0,
     });
     expect(await screen.findByText('Clock rules saved.')).toBeTruthy();
     expect(screen.getByText('Last saved by Rosa Admin')).toBeTruthy();
     expect((screen.getByLabelText('Weekly alert (hours)') as HTMLInputElement).value).toBe('37.5');
+  });
+
+  it('saves a clock-out grace from 0 to 30 minutes and refuses anything else', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue({ ...unsaved, limits: { ...limits, max_clock_out_grace_minutes: 30 } });
+    const update = vi.spyOn(timekeepingClockRulesApi, 'update').mockResolvedValue({ ...unsaved, auto_approve_clock_out_grace_minutes: 5, lock_version: 1, saved: true });
+    render(<TimekeepingClockRules />);
+
+    const grace = await screen.findByLabelText('Clock-out grace for auto-approval (minutes)') as HTMLInputElement;
+    expect(grace.value).toBe('');
+    await user.type(grace, '31');
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+    expect(await screen.findByText('Enter a clock-out grace from 0 to 30 minutes, or leave it blank.')).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
+
+    await user.clear(grace);
+    await user.type(grace, '5');
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0][0]).toMatchObject({ auto_approve_clock_out_grace_minutes: 5 });
+  });
+
+  it('says hours alerts hold a shift only for auto-approval, without contradicting the always-review list', async () => {
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(unsaved);
+    render(<TimekeepingClockRules />);
+    expect(await screen.findByText(/doesn't change pay or overtime, though shifts with an alert wait for a person when auto-approval is on/)).toBeTruthy();
+    expect(screen.queryByText(/doesn't change pay, overtime or approvals/)).toBeNull();
+  });
+
+  it('lists what always waits for a person, whatever auto-approval says', async () => {
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(unsaved);
+    render(<TimekeepingClockRules />);
+    const list = await screen.findByTestId('clock-rules-always-review');
+    expect(list.textContent).toContain('Overtime, daily or weekly.');
+    expect(list.textContent).toContain('Hours entered by hand: Log completed work and Record work.');
+    expect(list.textContent).toMatch(/A worker.s own change to their hours/);
+    expect(list.textContent).toContain('A shift that runs into another pay period, or overlaps another shift.');
+    expect(list.textContent).toMatch(/An approver.s own time/);
   });
 
   it('requires a valid maximum shift length when ordinary-shift auto-approval is turned on', async () => {

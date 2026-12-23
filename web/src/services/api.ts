@@ -687,6 +687,8 @@ class ApiClient {
     const response = await fetchWithFeedback(this.buildUrl(endpoint, params), {
       method: 'GET',
       headers,
+      // Downloads (packets, exports, templates) can carry taxpayer or payroll data; never keep a copy in the HTTP cache.
+      cache: 'no-store',
     });
 
     if (!response.ok) throw await readApiError(response, { readOnly: true, notifyMaintenance: options.notifyMaintenance });
@@ -2127,6 +2129,11 @@ export const payPeriodsApi = {
   changeAireCutoff: (id: number, body: { lock_action: 'lock_now' | 'change' | 'reset'; reason: string; cutoff_at?: string; request_id: string }) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; idempotent: boolean }>(
       `/admin/pay_periods/${id}/aire_payroll_calendar/change_cutoff`,
+      body
+    ),
+  reopenAireLock: (id: number, body: { cutoff_at: string; reason: string; request_id: string; expected_payroll_batch_id: string | null }) =>
+    api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; idempotent: boolean }>(
+      `/admin/pay_periods/${id}/aire_payroll_calendar/reopen_lock`,
       body
     ),
   retryAireCalendarDelivery: (id: number) =>
@@ -5494,6 +5501,8 @@ interface AuthApiUser {
   employee_app_urls?: { company_id: number; company_name: string; url: string }[];
   tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
+  website_company_ids?: number[];
+  website_companies?: Array<{ id: number; name: string }>;
   assigned_company_ids: number[];
   capabilities: string[];
   company_capabilities?: Record<string, string[]>;

@@ -20,11 +20,20 @@ class ApplicationController < ActionController::API
   include PdfGenerationFailureHandling
 
   around_action :reset_current_context, prepend: true
+  before_action :restrict_website_editor
   before_action :require_explicit_company_access, if: -> { is_a?(ExplicitCompanyAccess) }
   before_action :set_current_context
   before_action :track_authenticated_user_activity
 
   private
+
+  def restrict_website_editor
+    return unless current_user&.role.to_s == "website_editor"
+    return if controller_path == "api/v1/auth" && action_name == "me"
+    return if controller_path == "api/v1/activity_heartbeats" && action_name == "create"
+
+    head :forbidden
+  end
 
   def render_write_maintenance(message = nil)
     response.headers["Retry-After"] = WriteMaintenance::RETRY_AFTER.to_s
@@ -260,7 +269,7 @@ class ApplicationController < ActionController::API
     return current_user&.company_id unless current_user
 
     return if current_user.employee? || current_user.portal_employee? || current_user.tax_only? ||
-      current_user.tax_client? || current_user.time_supervisor?
+      current_user.tax_client? || current_user.time_supervisor? || current_user.website_editor?
 
     requested_company = request.headers["X-Company-Id"]
     return authorized_explicit_company_id(requested_company) unless requested_company.nil?

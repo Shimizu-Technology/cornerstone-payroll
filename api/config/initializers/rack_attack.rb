@@ -312,6 +312,38 @@ class Rack::Attack
     end
   end
 
+  # The emailed W-4 link (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md §6):
+  # the W-9 link's numbers. The per-link code limits live on the link row.
+  W4_LINK_PATH = %r{\A/api/v1/public/w4_invites/(exchange|send_otp|verify_otp|not_meant_for_me)/?\z}
+  W4_FORM_PATH = %r{\A/api/v1/public/w4_invites/(draft|save_step|confirm|sign)/?\z}
+
+  { "exchange" => 60, "send_otp" => 25, "verify_otp" => 40, "not_meant_for_me" => 40 }.each do |action, limit|
+    throttle("w4link/#{action}_ip", limit: limit, period: 15.minutes) do |request|
+      throttle_ip(request) if request.post? && throttle_path(request)[W4_LINK_PATH, 1] == action
+    end
+  end
+
+  { "send_otp" => 5, "verify_otp" => 10 }.each do |action, limit|
+    throttle("w4link/#{action}_session", limit: limit, period: 15.minutes) do |request|
+      if request.post? && throttle_path(request)[W4_LINK_PATH, 1] == action
+        token = request.get_header("HTTP_X_W4_LINK_SESSION").to_s[W9_CREDENTIAL]
+        Digest::SHA256.hexdigest(token) if token
+      end
+    end
+  end
+
+  throttle("w4link/form_ip", limit: 60, period: 1.minute) do |request|
+    throttle_ip(request) if request.post? && W4_FORM_PATH.match?(throttle_path(request))
+  end
+
+  throttle("w4link/form_session", limit: 30, period: 1.minute) do |request|
+    if request.post? && W4_FORM_PATH.match?(throttle_path(request))
+      # Hashed before it becomes a bucket key; the controller checks it belongs to the link.
+      token = request.get_header("HTTP_X_W4_SESSION_TOKEN").to_s[W9_CREDENTIAL]
+      Digest::SHA256.hexdigest(token) if token
+    end
+  end
+
   # A shift signing up together on one Wi-Fi stays under this; each invite's
   # own token or code, and each signed-in session, keep the strict limits.
   throttle("employee/activation_ip", limit: 150, period: 15.minutes) do |request|
@@ -391,8 +423,30 @@ class Rack::Attack
     request.post? && WebsiteHostRegistry::TAX_INTAKE_PATH.match?(throttle_path(request))
   end
 
+  def self.tax_intake_submission?(request)
+    tax_intake_post?(request) && !throttle_path(request).include?("/documents")
+  end
+
+  # A front-desk tablet code (TaxIntakeOfficeToken, made by a Tax admin)
+  # moves the submission from the anonymous per-IP bucket to the
+  # organization's front-desk bucket. This is identity, not IP: on Render
+  # every request resolves to a Cloudflare hop, so the office's IP can't be
+  # recognized. A missing, invalid or expired code, or any error while
+  # checking it, keeps the ordinary per-IP limit.
+  def self.tax_intake_office_key(request)
+    request.env.fetch("payroll.tax_intake_office_key") do
+      request.env["payroll.tax_intake_office_key"] = TaxIntakeOfficeToken.throttle_key(request)
+    end
+  rescue StandardError
+    nil
+  end
+
   throttle("tax_intake/submissions_ip", limit: ENV.fetch("TAX_INTAKE_SUBMISSION_THROTTLE_LIMIT", 30).to_i, period: 1.hour) do |request|
-    throttle_ip(request) if tax_intake_post?(request) && !throttle_path(request).include?("/documents")
+    throttle_ip(request) if tax_intake_submission?(request) && tax_intake_office_key(request).nil?
+  end
+
+  throttle("tax_intake/submissions_office", limit: ENV.fetch("TAX_INTAKE_OFFICE_SUBMISSION_THROTTLE_LIMIT", 300).to_i, period: 1.hour) do |request|
+    tax_intake_office_key(request) if tax_intake_submission?(request)
   end
 
   throttle("tax_intake/uploads_ip", limit: ENV.fetch("TAX_INTAKE_UPLOAD_THROTTLE_LIMIT", 120).to_i, period: 15.minutes) do |request|

@@ -133,6 +133,19 @@ describe('kiosk cutoff notice (#879)', () => {
     expect(document.querySelector('[data-kiosk-cutoff]')).toBeNull();
   });
 
+  it.each([1, 3, 0, undefined])('shows only positive approval counts without a cutoff (%s)', async (count) => {
+    const res = session(null);
+    if (count !== undefined) res.waiting_for_approval = { ...NOTICE, count, cutoff_passed: false };
+    await bootAndSignIn(res);
+    const line = screen.queryByText(/waiting for approval/);
+    if (!count) {
+      expect(line).toBeNull();
+      return;
+    }
+    expect(line?.textContent).toBe(count === 1 ? '1 shift waiting for approval.' : '3 shifts waiting for approval.');
+    expect(document.querySelector('[data-band="A"]')!.compareDocumentPosition(line!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   // jsdom has no matchMedia, so these layouts are portrait tablets: the notice may not displace band A.
   it('on a portrait tablet sits below Clock in, never in the information column above it (UI-07)', async () => {
     await bootAndSignIn(session());
@@ -147,7 +160,9 @@ describe('kiosk cutoff notice (#879)', () => {
     window.matchMedia = ((query: string) => ({
       matches: query.includes('orientation: landscape'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined,
     })) as unknown as typeof window.matchMedia;
-    await bootAndSignIn(session());
+    await bootAndSignIn({ ...session(), waiting_for_approval: { ...NOTICE, count: 2, cutoff_passed: false } });
+    expect(screen.getByText('2 shifts waiting for approval.').closest('[data-kiosk-zone="info"]')).toBeTruthy();
+    expect(document.querySelectorAll('[data-kiosk-cutoff]')).toHaveLength(1);
     expect(document.querySelector('[data-kiosk-zone="info"] [data-kiosk-cutoff="24h"]')).toBeTruthy();
     expect(document.querySelector('[data-kiosk-zone="action"] [data-kiosk-cutoff]')).toBeNull();
   });

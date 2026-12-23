@@ -88,7 +88,7 @@ module EmployeeDocuments
     end
 
     def documented_employee_ids
-      EmployeeDocument.where(company_id: @company.id, tax_year: @year).order(:employee_id).distinct.pluck(:employee_id).to_set
+      EmployeeDocument.w2gu_forms.where(company_id: @company.id, tax_year: @year).order(:employee_id).distinct.pluck(:employee_id).to_set
     end
 
     def pending_employee_ids(report)
@@ -98,23 +98,30 @@ module EmployeeDocuments
 
     # Uploads each copy before the locks, then removes every upload that
     # didn't end up in a committed row (a change, a rerun that raced this
-    # one, or an error).
+    # one, or an error). An upload counts as kept once its row commits, so
+    # an error raised after the commit can't strand a committed row
+    # without its file.
     def with_staged_uploads(pdfs)
       employees = Employee.where(company_id: @company.id, id: pdfs.keys).index_by(&:id)
       staged = {}
       kept = []
+      @committed_keys = Set.new
       begin
         pdfs.each do |employee_id, bytes|
           employee = employees[employee_id]
           next unless employee
 
-          staged[employee_id] = FreezePdf.stage(bytes: bytes, source: employee, revision: 1, tax_year: @year)
+          staged[employee_id] = FreezePdf.stage(bytes: bytes, source: employee, revision: 1, tax_year: @year, tax_form: EmployeeDocument::W2GU)
         end
         outcome = yield staged
         kept = outcome.map(&:storage_key) if outcome.is_a?(Array)
         outcome
       ensure
-        staged.each_value { |upload| FreezePdf.remove_uncommitted_object(upload.key) unless kept.include?(upload.key) }
+        staged.each_value do |upload|
+          next if kept.include?(upload.key) || @committed_keys.include?(upload.key)
+
+          FreezePdf.remove_uncommitted_object(upload.key)
+        end
       end
     end
 
@@ -122,10 +129,14 @@ module EmployeeDocuments
       @company.with_lock do
         # Payroll lock order: company, then the year's annual rules.
         AnnualTaxConfig.where(tax_year: @year).order(:id).lock("FOR SHARE").load
-        recheck = ActiveRecord::Base.uncached { W2GuOfficialCopies.snapshot(@company, @year) }
+        # The switch, the year or the inputs could have changed while the
+        # PDFs were drawn. Read all of them fresh: the request's query cache
+        # and the per-request feature cache would replay the earlier reads.
+        recheck, blocked = ActiveRecord::Base.uncached do
+          CompanyFeatures.without_cache { [ W2GuOfficialCopies.snapshot(@company, @year), blocker ] }
+        end
+        next :changed if blocked
         next :changed if W2GuOfficialCopies.snapshot_signature(recheck) != W2GuOfficialCopies.snapshot_signature(snapshot)
-        # Feature or year could have changed while the PDFs were drawn.
-        next :changed if blocker
 
         done = documented_employee_ids
         employees = Employee.where(company_id: @company.id, id: staged.keys).order(:id).index_by(&:id)
@@ -137,7 +148,7 @@ module EmployeeDocuments
           # The W-2 inputs the copy was drawn from, so staff can see when
           # the figures change after posting (a copy is never reposted).
           facts = { payroll_facts_sha256: snapshot[:fingerprint], payroll_facts_checked_at: posted_at }
-          document = FreezePdf.record_staged!(upload, source: employee, tax_year: @year, posted_at: posted_at, revision: 1,
+          document = FreezePdf.record_staged!(upload, source: employee, tax_year: @year, tax_form: EmployeeDocument::W2GU, posted_at: posted_at, revision: 1,
             payroll_facts: facts)
           TaxFormRetention.extend_former_access!(employee: employee, tax_year: @year, actor: @actor, user: @user)
           document
@@ -145,11 +156,22 @@ module EmployeeDocuments
         # An outer transaction that rolls back takes the rows with it.
         keys = documents.map(&:storage_key)
         EmployeeDocument.current_transaction.after_rollback { keys.each { |key| FreezePdf.remove_uncommitted_object(key) } }
+        EmployeeDocument.current_transaction.after_commit { @committed_keys.merge(keys) }
         audit!(documents, snapshot) if documents.any?
         unsent = TaxFormNotice.ensure_pending!(company: @company, tax_year: @year)
-        EmployeeDocument.current_transaction.after_commit { DispatchEmployeeTaxFormNoticesJob.perform_later(@company.id) } if unsent.positive?
+        EmployeeDocument.current_transaction.after_commit { enqueue_notices! } if unsent.positive?
         documents
       end
+    end
+
+    # The rows are committed by now. A failed enqueue is reported, not
+    # raised: the notices stay pending and the recurring sweep
+    # (DispatchEmployeeTaxFormNoticesJob, config/recurring.yml) sends them.
+    def enqueue_notices!
+      DispatchEmployeeTaxFormNoticesJob.perform_later(@company.id)
+    rescue StandardError => e
+      Rails.logger.error("[#{self.class.name}] Notice dispatch enqueue failed for company #{@company.id}: #{e.class}")
+      Rails.error.report(e, handled: true, context: { company_id: @company.id, tax_year: @year, tax_form: EmployeeDocument::W2GU })
     end
 
     def audit!(documents, snapshot)

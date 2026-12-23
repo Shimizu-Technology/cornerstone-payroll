@@ -62,6 +62,15 @@ RSpec.describe "Api::V1::TaxPractice::Context", type: :request do
     TenantScope.as_system(reason: "Read spec Payroll audit entries") { AuditLog.pluck(:action) }
   end
 
+  it "refuses a Website editor even with an existing active Tax staff grant" do
+    editor = create(:user, company: company, organization: organization, role: :website_editor, clerk_id: "user_editor_stale")
+    grant!(editor, tax_role: "admin")
+    workspace_on!
+    get context_path, headers: sign_in(editor)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body.fetch("code")).to eq("role_not_eligible")
+  end
+
   it "serves a granted, MFA-verified employee inside the Tax staff scope and audits the read in tax_audit_logs only" do
     grant!(tax_only)
     workspace_on!

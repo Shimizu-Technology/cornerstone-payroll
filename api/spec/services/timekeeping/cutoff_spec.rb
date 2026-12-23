@@ -33,7 +33,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
   around do |example|
     saved = ENV.to_h.slice(DemoOutbound::ENV_KEY, "RESEND_API_KEY", "RESEND_FROM_EMAIL", "FRONTEND_URL")
-    ENV[DemoOutbound::ENV_KEY] = "sup@cutoff-demo.example,owner@cutoff-demo.example"
+    ENV[DemoOutbound::ENV_KEY] = "sup@cutoff-demo.example,owner@cutoff-demo.example,teamlead@cutoff-demo.example"
     ENV["RESEND_API_KEY"] = "re_test_key"
     ENV["RESEND_FROM_EMAIL"] = "payroll@demo-mail.example"
     ENV["FRONTEND_URL"] = "https://payroll.example.test"
@@ -60,12 +60,13 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
   def scoped(&) = TenantScope.with_company(company.id, &)
 
-  def control!(action, at: nil, reason: "Holiday schedule", request_id: SecureRandom.uuid, version: nil, actor: org_admin, now: Time.current)
+  def control!(action, at: nil, reason: "Holiday schedule", request_id: SecureRandom.uuid, version: nil, actor: org_admin, now: Time.current,
+               audience: :staff)
     scoped do
       version ||= TimekeepingCutoff.find_by(pay_period_id: pay_period.id)&.notice_version || 0
       Timekeeping::CutoffControl.new(
         company: company, actor: actor, pay_period_id: pay_period.id, action: action, cutoff_at: at&.iso8601,
-        reason: reason, request_id: request_id, expected_notice_version: version, now: now
+        reason: reason, request_id: request_id, expected_notice_version: version, now: now, audience: audience
       ).call
     end
   end
@@ -234,6 +235,44 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(result.event).to have_attributes(action: "change", previous_cutoff_at: guam.local(2026, 12, 17, 17, 0), actor_user_id: org_admin.id)
       audit = scoped { AuditLog.where(action: "timekeeping_cutoff#change").sole }
       expect(audit.metadata).to include("reason" => "Holiday schedule", "notice_version" => 1)
+    end
+
+    it "shows client managers who and why only for their own team's cutoff changes, and Cornerstone for the firm's" do
+      org_admin.update!(name: "Rina Firmstaff")
+      team = create(:user, role: :client, client_access_level: "manager", organization: organization, company: company,
+        name: "Tomas Teamlead", email: "teamlead@cutoff-demo.example")
+      scoped do
+        CompanyAssignment.create!(user: team, company: company, granted_by: org_admin)
+        create(:timekeeping_lock_grant, company: company, user: team, granted_by_user: org_admin)
+      end
+      firm = control!("change", at: guam.local(2026, 12, 18, 12, 0), reason: "Firm holiday schedule").event
+      own = control!("change", at: guam.local(2026, 12, 18, 9, 0), reason: "Our team asked for more time", actor: team, audience: :client).event
+      history = lambda do |audience|
+        scoped do
+          resolved = Timekeeping::Cutoff.active(company)
+          Timekeeping::CutoffManagerView.history_json(resolved, resolved.time_zone, audience: audience)
+        end
+      end
+
+      client = history.call(:client)
+      expect(client.map { |row| row[:actor_kind] }).to eq(%w[your_team cornerstone])
+      expect(client[0]).to include(actor_name: "Tomas Teamlead", reason: "Our team asked for more time")
+      expect(client[1]).not_to include(:actor_name, :reason, :id)
+      expect(client.to_s).not_to include("Rina Firmstaff", "Firm holiday schedule")
+      # Any audience other than staff gets the same, never more.
+      expect(history.call(:supervisor)).to eq(client)
+
+      expect([ firm.actor_kind, own.actor_kind ]).to eq(%w[cornerstone your_team])
+
+      # Recorded when made: later role or assignment changes move neither label.
+      scoped { CompanyAssignment.where(user: team, company: company).delete_all }
+      team.update_columns(company_id: live_company.id)
+      org_admin.update_columns(role: User.roles[:client], client_access_level: "manager")
+      expect(history.call(:client)).to eq(client)
+
+      staff = history.call(:staff)
+      expect(staff.map { |row| row[:actor_name] }).to eq([ "Tomas Teamlead", "Rina Firmstaff" ])
+      expect(staff.map { |row| row[:id] }).to eq([ own.id, firm.id ])
     end
 
     it "refuses times outside the approved window" do

@@ -144,7 +144,7 @@ module TaxMigration
       TaxClientAccountLink.transaction(requires_new: true) do
         client = TaxClient.for_organization(@organization).find(staged.tax_client_id)
         invitation = TaxPortal::StaffPortalAccessService.new(organization: @organization, tax_client: client, actor: @actor)
-          .invite(relationship: "self", invited_email: staged.invited_email, expires_in_days: @expires_in_days)
+          .invite({ relationship: "self", invited_email: staged.invited_email, expires_in_days: @expires_in_days })
         if invitation.is_a?(TaxPortal::StaffPortalAccessService::Refusal)
           result = [ "invite_refused", staged, nil ]
           raise ActiveRecord::Rollback

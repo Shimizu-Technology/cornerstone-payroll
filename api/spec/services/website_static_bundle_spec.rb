@@ -33,7 +33,7 @@ RSpec.describe WebsiteStaticBundle do
   end
   let(:snapshot) do
     {
-      "format" => 1,
+      "format" => described_class::FORMAT,
       "generated_at" => "2026-12-01T10:00:00Z",
       "site" => {
         "id" => 1, "site_host_label" => "harbor-tax", "template_key" => "accounting_tax_firm",
@@ -50,6 +50,148 @@ RSpec.describe WebsiteStaticBundle do
   end
 
   subject(:bundle) { described_class.build(snapshot) }
+
+  it "rejects private image fallbacks even if an upload takes precedence" do
+    [ "/api/v1/media/1", "https://example.com/a?X-Amz-Signature=sample", "https://sample.r2.dev/logo" ].each do |url|
+      pages.first["sections"].first["image_url"] = url
+      expect { described_class.build(snapshot) }.to raise_error(described_class::Invalid, /public image/)
+    end
+  end
+
+  it "defaults the employer schema and compact card and supports an external icon" do
+    snapshot["site"]["template_key"] = "employer_business"
+    snapshot["site"]["seo_metadata"] = { "favicon_url" => "https://example.com/icon.png" }
+    doc = Nokogiri::HTML(bundle.files.fetch("/index.html"))
+    expect(doc.at_css('link[rel="icon"]')["href"]).to eq("https://example.com/icon.png")
+    expect(doc.at_css('meta[name="twitter:card"]')["content"]).to eq("summary")
+    expect(JSON.parse(doc.at_css('script[type="application/ld+json"]').text)["@type"]).to eq("LocalBusiness")
+  end
+
+  it "keeps JSON-LD parseable and inert even for hostile snapshot text" do
+    value = "</script><script>alert(1)</script><!--\u2028\u2029"
+    pages.first["seo_description"] = value
+    html = bundle.files.fetch("/index.html")
+    expect(html).not_to include("</script><script>alert")
+    data = JSON.parse(Nokogiri::HTML(html).at_css('script[type="application/ld+json"]').text)
+    expect(data).to include("description" => value, "@type" => "AccountingService")
+    expect(bundle.files).not_to have_key("/assets/analytics.js")
+    expect(bundle.files.fetch("/_headers")).to eq(described_class.build(snapshot.merge("format" => 4)).files.fetch("/_headers"))
+  end
+
+  [
+    [ "plausible", "example.com", "plausible.io", "plausible.io", 'data-domain="example.com"' ],
+    [ "cloudflare_web_analytics", "a" * 32, "static.cloudflareinsights.com", "cloudflareinsights.com", %("token":"#{"a" * 32}") ],
+    [ "ga4", "G-ABC123", "www.googletagmanager.com", "www.google-analytics.com https://region1.google-analytics.com", 'data-ga-id="G-ABC123"' ]
+  ].each do |provider, id, script, connect, attribute|
+    it "limits #{provider} to its own script and collection hosts" do
+      snapshot["site"]["seo_metadata"].merge!("analytics_provider" => provider, "analytics_id" => id)
+      headers = bundle.files.fetch("/_headers")
+      expect(headers).to include("script-src 'self' https://#{script};", "connect-src #{api_origin} https://#{connect};")
+      expect(headers).not_to include("unsafe-inline")
+      expect(bundle.files.fetch("/index.html")).to include(attribute, "https://#{script}/")
+      expect(bundle.files.key?("/assets/analytics.js")).to eq(provider == "ga4")
+    end
+  end
+
+  # Fingerprints generated with the pre-custom-page renderer at 051b2c90d.
+  # Tied positions, an empty footer and padded text exercise byte-level differences.
+  let(:historical) do
+    {
+      "format" => 1, "generated_at" => "2026-12-01T10:00:00Z",
+      "site" => { "site_host_label" => "harbor-finch", "template_key" => "employer_business", "branding" => {}, "seo_metadata" => {} },
+      "hosts" => { "canonical" => "harbor-finch.example.test" }, "api_origin" => "https://forms.example.test",
+      "pages" => [
+        { "page_key" => "home", "title" => "Home", "slug" => "/", "position" => 0,
+          "sections" => [ { "type" => "service_cards", "items" => [ { "title" => "Training", "description" => "  Workshops  " } ] } ] },
+        { "page_key" => "contact", "title" => "Contact", "slug" => "contact", "position" => 0,
+          "sections" => [ { "type" => "form_embed", "form_kind" => "contact" } ] }
+      ]
+    }
+  end
+
+  it "rebuilds the exact format 1 employer and tax artifacts for rollback" do
+    legacy = described_class.build(historical)
+    expect(legacy.sha256).to eq("0c674907a099cdefad91c38bff25bf5d1f36a2fa51fff230224cd5cdba3f1e7a")
+    expect(legacy.files.fetch("/contact/index.html")).to include("Social Security")
+    expect(legacy.files.fetch("/assets/site.css")).not_to include(".nav-wide ul{flex-wrap:nowrap")
+    historical["site"]["template_key"] = "accounting_tax_firm"
+    expect(described_class.build(historical).sha256).to eq("b49e2c082adfa2a9403f04a3ee35ad24cbe48ae9585543d30875bfd943c95dc1")
+  end
+
+  it "renders the directory, social profiles and topic choices in format 4" do
+    snapshot["format"] = 4
+    snapshot["site"]["branding"]["social_links"] = [ { "platform" => "instagram", "url" => "https://instagram.com/studio" } ]
+    pages.first["sections"].last["phones"] = [ { "number" => "+1 (671) 555-0100", "whatsapp" => true, "label" => "Studio" } ]
+    pages.last["sections"].first["topics"] = [ "Classes & events" ]
+    expect(described_class.build(snapshot).sha256).to eq("02f32b5fcbcfd018b4186584cede113565a1b56fce4e1e69c10db1da919a57af")
+    files = described_class.build(snapshot).files
+    expect(files.fetch("/index.html")).to include("https://wa.me/16715550100", "tel:+16715550100")
+    expect(files.fetch("/index.html").scan('href="https://instagram.com/studio"').size).to eq(2)
+    contact = Nokogiri::HTML(files.fetch("/contact/index.html"))
+    topic = contact.at_css(".field > select[name='topic']")
+    expect(topic.parent.at_css("label[for='#{topic['id']}']").text).to eq("Topic (optional)")
+    expect(topic.css("option").map(&:text)).to eq([ "Choose a topic", "Classes & events" ])
+    expect(topic.parent.at_css(".field-error[data-error-for='topic']")["id"]).to eq(topic["aria-describedby"])
+  end
+
+  it "publishes format 2 with responsive menus and tax-only reminders, and rejects unknown formats" do
+    expect(described_class::FORMAT).to eq(5)
+    expect(described_class.build(historical.merge("format" => 3)).sha256).to eq("f747ef4de54d12cd695652a667156c90d573ac789382391cce443c3b6b35ffcd")
+    current = described_class.build(historical.merge("format" => 2))
+    # Captured from the format 2 renderer at 8e8b40004.
+    expect(current.sha256).to eq("78ea695f339ab4a49b3bb1db5cd5660204b27d31e978ecdbc2e9a99e457fa4b7")
+    expect(current.files.fetch("/assets/site.css")).to include(".nav-wide ul{flex-wrap:nowrap")
+    expect(current.files.fetch("/contact/index.html")).not_to include("Social Security")
+    expect { described_class.build(historical.merge("format" => 99)) }.to raise_error(WebsiteStaticBundle::Invalid, /Unsupported/)
+  end
+
+  it "publishes custom routes, menu links, service details and jobs without tax prompts" do
+    snapshot["site"]["template_key"] = "employer_business"
+    pages << { "page_key" => "custom-1", "title" => "Opportunities", "slug" => "join-us", "position" => 2,
+      "sections" => [
+        { "type" => "service_cards", "items" => [ { "title" => "Training", "price" => "$195", "duration" => "2 days" } ] },
+        { "type" => "jobs_list", "items" => [ { "title" => "Instructor", "summary" => "Teach classes", "apply_url" => "/contact" } ] },
+        { "type" => "form_embed", "form_kind" => "interest" }
+      ] }
+    pages.last["show_in_nav"] = true
+    pages[1]["show_in_nav"] = false
+    html = bundle.files.fetch("/join-us/index.html")
+    expect(html).to include("$195 · 2 days", "<h3>Instructor</h3>", "Teach classes", ">Apply</a>")
+    expect(html).not_to include("Social Security", "-reminder")
+    expect(bundle.files.fetch("/contact/index.html")).not_to include("Social Security")
+    expect(bundle.files.fetch("/sitemap.xml")).to include("/join-us/")
+    expect(html.scan(%r{<nav.*?</nav>}m)).to all(include('href="/join-us/"'))
+    expect(html.scan(%r{<nav.*?</nav>}m).join).not_to include('href="/contact/"')
+  end
+
+  it "omits empty footer lines when the template has no custom menu or contact facts" do
+    snapshot["site"]["branding"] = {}
+    footer = bundle.files.fetch("/index.html")[%r{<footer.*?</footer>}m]
+    expect(footer).not_to include("\n\n", 'aria-label="Footer"')
+  end
+
+  it "places custom navigation after contact facts and renders a checked job mailbox" do
+    pages << { "page_key" => "jobs", "slug" => "jobs", "title" => "Jobs", "sections" => [
+      { "type" => "jobs_list", "items" => [ { "title" => "Instructor", "summary" => "Teach classes",
+        "apply_label" => "  ", "apply_url" => "mailto:jobs@example.test" } ] }
+    ] }
+    html = bundle.files.fetch("/jobs/index.html")
+    expect(html).to include('href="mailto:jobs@example.test">Apply</a>')
+    expect(html).to match(/<footer.*footer-name.*class="facts".*aria-label="Footer"/m)
+  end
+
+  it "rejects custom route collisions and raw markup even in a damaged snapshot" do
+    custom = { "page_key" => "custom-1", "title" => "Jobs", "slug" => "admin", "sections" => [] }
+    pages << custom
+    expect { described_class.build(snapshot) }.to raise_error(WebsiteStaticBundle::Invalid, /address/)
+    custom["slug"] = "jobs"
+    custom["sections"] = [ { "type" => "rich_text", "body" => "<script>bad()</script>" } ]
+    expect { described_class.build(snapshot) }.to raise_error(WebsiteStaticBundle::Invalid, /content/)
+  end
+
+  it "retains the reminder on accounting sites" do
+    expect(bundle.files.fetch("/contact/index.html")).to include("Social Security")
+  end
 
   it "builds every page, SEO file, asset, and host file" do
     expect(bundle.files.keys).to contain_exactly(
@@ -73,7 +215,7 @@ RSpec.describe WebsiteStaticBundle do
     expect(html).to include(%(href="tel:+16715550100"))
     expect(html).not_to include("mailto:not")
     # The only script is the bundle's own; the site data is inert JSON.
-    expect(page.scan(/<script\b[^>]*>/)).to eq([ %(<script src="/assets/site.js" defer>), %(<script type="application/json" id="tenant-site-data">) ])
+    expect(page.scan(/<script\b[^>]*>/)).to eq([ %(<script src="/assets/site.js" defer>), %(<script type="application/ld+json">), %(<script type="application/json" id="tenant-site-data">) ])
     data = page[%r{<script type="application/json" id="tenant-site-data">(.*?)</script>}m, 1]
     expect(data).not_to include("<")
     expect(JSON.parse(data).dig("site", "site_host_label")).to eq("harbor-tax")
@@ -272,5 +414,69 @@ RSpec.describe WebsiteStaticBundle do
       expect { described_class.build(snapshot.merge("platform_redirects" => [ { "from" => "/assets/*", "to" => "/x", "status" => 302 } ])) }
         .to raise_error(described_class::Invalid, /cannot change/)
     end
+  end
+
+  it "renders legacy HTTPS images, card thumbnails and a reduced-motion video poster only in format 3" do
+    bytes = "movie".b
+    sha = Digest::SHA256.hexdigest(bytes)
+    path = "/assets/media/#{sha}.mp4"
+    snapshot["media"] = [ { "id" => 5, "bundle_path" => path, "sha256" => sha, "alt_text" => "Sample" } ]
+    pages.first["sections"] = [ { "type" => "hero", "heading" => "Sample", "image_url" => "https://example.test/sample.jpg",
+      "image_alt" => "Harbor", "video_media_asset_id" => 5 } ]
+    [ 1, 2 ].each do |format|
+      snapshot["format"] = format
+      historical = described_class.build(snapshot)
+      expect(historical.files["/index.html"]).not_to include("<video", 'alt="Harbor"')
+      expect(historical.files["/_headers"]).not_to match(/frame-src|media-src/)
+      expect(historical.files["/assets/site.css"]).not_to include(".visual video")
+      expect(historical.files).not_to have_key(path)
+    end
+    snapshot["format"] = 3
+    result = described_class.build(snapshot, media_loader: ->(_entry) { bytes })
+    expect(result.files["/index.html"]).to include('alt="Harbor"', 'poster="https://example.test/sample.jpg"',
+      "muted autoplay loop playsinline", path, "(prefers-reduced-motion: no-preference)")
+    expect(result.files["/assets/site.css"]).to include("prefers-reduced-motion:reduce")
+  end
+
+  it "counts a shared media path once and places office facts with hero copy" do
+    bytes = "sample".b
+    sha = Digest::SHA256.hexdigest(bytes)
+    snapshot["media"] = [ 1, 2 ].map do |id|
+      { "id" => id, "bundle_path" => "/assets/media/#{sha}.webp", "sha256" => sha, "byte_size" => bytes.bytesize }
+    end
+    pages.first["sections"].first["media_asset_id"] = 1
+    snapshot["site"]["branding"]["logo_media_asset_id"] = 2
+    summary = described_class.build_manifest(snapshot)
+    result = described_class.build(snapshot, media_loader: ->(_entry) { bytes })
+    expect(summary).to have_attributes(manifest: result.manifest, sha256: result.sha256, bytes: result.bytes)
+    hero = Nokogiri::HTML(result.files.fetch("/index.html")).at_css(".hero-grid")
+    expect(hero.element_children.size).to eq(2)
+    expect(hero.element_children.first.at_css(".office-facts")).to be_present
+    expect(hero.element_children.last.at_css("img")).to be_present
+  end
+
+  it "ships immutable binary media, scoped frames and no private URLs" do
+    bytes = "\xff\x00\x80".b
+    sha = Digest::SHA256.hexdigest(bytes)
+    path = "/assets/media/#{sha}.webp"
+    snapshot["format"] = 3
+    snapshot["media"] = [ { "id" => 2, "bundle_path" => path, "sha256" => sha, "storage_key" => "private/sample", "alt_text" => "Sample" } ]
+    snapshot["site"]["seo_metadata"]["og_image_media_asset_id"] = 2
+    pages.first["sections"] = [
+      { "type" => "hero", "heading" => "Sample", "media_asset_id" => 2 },
+      { "type" => "service_cards", "items" => [ { "title" => "Sample", "image_alt" => "Card", "media_asset_id" => 2 } ] },
+      { "type" => "photo_gallery", "items" => [ { "alt" => "Gallery", "media_asset_id" => 2 } ] }
+    ]
+    build = -> { described_class.build(snapshot, media_loader: ->(_entry) { bytes }) }
+    expect(build.call.files["/_headers"]).not_to include("frame-src")
+    pages.first["sections"] << { "type" => "video_embed", "video_url" => "https://vimeo.com/123", "title" => "Sample" }
+    result = build.call
+    expect(result.files[path]).to eq(bytes)
+    expect(result.sha256).to eq(build.call.sha256)
+    expect(result.files["/_headers"]).to include("media-src 'self'", "frame-src https://www.youtube-nocookie.com https://player.vimeo.com")
+    expect(result.files["/index.html"]).to include('alt="Card" loading="lazy"', 'alt="Gallery" loading="lazy"', %(src="#{path}"), "https://www.harbor-tax.example.test#{path}", "video/123?dnt=1")
+    expect(result.files["/index.html"]).not_to match(%r{/api/v1/|private/sample|r2\.cloudflare|X-Amz-}i)
+    bytes = "changed"
+    expect { build.call }.to raise_error(described_class::Invalid, /checksum/)
   end
 end

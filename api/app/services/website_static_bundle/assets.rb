@@ -9,7 +9,53 @@ class WebsiteStaticBundle
   module Assets
     module_function
 
-    def stylesheet(colors)
+    GA4 = <<~JS.freeze
+      (function () {
+        var script = document.currentScript;
+        var id = script && script.dataset.gaId;
+        if (!id || !/^G-[A-Z0-9]{6,14}$/.test(id)) return;
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { window.dataLayer.push(arguments); }
+        gtag('js', new Date());
+        gtag('config', id, {
+          allow_google_signals: false, allow_ad_personalization_signals: false,
+          page_location: location.origin + location.pathname
+        });
+      }());
+    JS
+
+    TOURS = <<~CSS.freeze
+      .hero{position:relative;isolation:isolate;color:white;padding:clamp(5rem,10vw,9rem) 0}
+      .hero-grid{display:block}
+      .hero-grid>div:first-child{max-width:42rem}
+      .hero .visual,.hero:before{position:absolute;inset:0;z-index:-2}
+      .hero .visual>*{height:100%;border-radius:0}
+      .hero:before{content:"";z-index:-1;background:linear-gradient(100deg,rgba(4,21,38,.85),rgba(4,21,38,.62))}
+      .hero h1,.hero h2{font-size:clamp(2.6rem,5.6vw,4.75rem);letter-spacing:-.045em;line-height:1.03;color:white}
+      .hero .button-light{background:white;color:var(--ink)}
+      .hero .button-outline{color:white;border-color:white}
+      .hero .eyebrow{letter-spacing:.14em;text-transform:uppercase;font-size:.8rem}
+      .cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:1.5rem;margin-top:2rem}
+      .card,.team article,.gallery figure{overflow:hidden;border-radius:1rem;box-shadow:0 10px 30px #0f294215}
+      .card{padding:1.5rem;border-top:0}
+      .card .photo{max-width:none;width:calc(100% + 3rem);margin:-1.5rem -1.5rem 1.25rem;border-radius:0}
+      .card strong{display:inline-block;padding:.25rem .75rem;border-radius:2rem;background:#f1f5f9;color:var(--text)}
+      .card h3{font-size:1.35rem}
+      .team{grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))}
+      .team article{border-top:4px solid var(--accent)}
+      .monogram{display:grid;place-items:center;background:var(--primary);color:var(--on-primary);width:4rem;height:4rem;border-radius:50%;font-size:1.75rem;font-weight:700;margin:1.25rem 0 0 1.25rem}
+      .gallery .photo{border-radius:0}
+      .gallery figcaption{padding:.8rem 1rem}
+    CSS
+
+    CUSTOM_NAVIGATION_CSS = <<~CSS.freeze
+        .nav-wide{max-width:100%;min-width:0;overflow-x:auto}
+        .nav-wide ul{flex-wrap:nowrap;white-space:nowrap}
+        .site-footer nav{margin-top:1rem}
+        @media (max-width:39.99rem){.site-footer nav ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem 1rem}}
+    CSS
+
+    def stylesheet(colors, format: FORMAT)
       <<~CSS
         :root{--primary:#{colors.primary};--on-primary:#{colors.on_primary};--ink:#{colors.ink};--accent:#{colors.accent};--text:#0f172a;--muted:#475569;--line:#e2e8f0;--bg:#ffffff;--soft:#f8fafc}
         *,*::before,*::after{box-sizing:border-box}
@@ -22,7 +68,7 @@ class WebsiteStaticBundle
         .skip-link{position:absolute;left:-999px;top:0;background:var(--bg);color:var(--ink);padding:.5rem 1rem;z-index:10}
         .skip-link:focus{left:1rem}
         .site-header{border-bottom:1px solid var(--line);background:var(--bg)}
-        .header-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:4rem}
+        .header-row{display:flex;#{'flex-wrap:wrap;' unless format == 1}align-items:center;justify-content:space-between;gap:1rem;min-height:4rem}
         .brand{display:flex;align-items:center;gap:.75rem;text-decoration:none;color:var(--text);min-width:0}
         .brand-name{display:block;font-weight:700;font-size:1.125rem}
         .tagline{display:block;font-size:.875rem;color:var(--muted)}
@@ -30,7 +76,7 @@ class WebsiteStaticBundle
         nav ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.25rem 1rem}
         nav a{display:inline-flex;min-height:2.75rem;align-items:center;text-decoration:none;font-weight:600;color:var(--text)}
         nav a[aria-current="page"]{color:var(--ink);text-decoration:underline;text-underline-offset:.3em}
-        .nav-toggle{display:none}
+        #{CUSTOM_NAVIGATION_CSS unless format == 1}.nav-toggle{display:none}
         .nav-toggle summary{min-height:2.75rem;display:flex;align-items:center;cursor:pointer;font-weight:600;list-style:none;padding:0 .75rem;border:1px solid var(--line);border-radius:.5rem}
         .nav-toggle summary::-webkit-details-marker{display:none}
         .nav-toggle[open] nav{position:absolute;left:0;right:0;background:var(--bg);border-bottom:1px solid var(--line);padding:.5rem 1rem;z-index:5}
@@ -96,6 +142,39 @@ class WebsiteStaticBundle
         @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important;scroll-behavior:auto !important}}
       CSS
     end
+
+    MEDIA = <<~CSS.freeze
+      .hero-grid>*{min-width:0}
+      .hero-grid>div>.office-facts{margin-top:2rem}
+      @media(max-width:39.99rem){.hero .actions{flex-direction:column}}
+      .visual,.gallery figure{margin:0;min-width:0}
+      .visual{position:relative}
+      .photo,.visual video{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:1rem}
+      .visual video{position:absolute;inset:0;height:100%}
+      @media (prefers-reduced-motion:reduce){.visual video{display:none}}
+      .gallery{display:grid;gap:1.25rem;margin-top:2rem}
+      @media (min-width:40rem){.gallery{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media (min-width:64rem){.gallery{grid-template-columns:repeat(3,minmax(0,1fr))}}
+      .card .photo{margin-bottom:1rem}
+      .embed{display:block;width:100%;border:0;aspect-ratio:16/9;margin:2rem 0 1rem;border-radius:1rem}
+    CSS
+
+    DIRECTORY = <<~CSS.freeze
+      .team{display:grid;margin-top:1.5rem;gap:1.5rem;grid-template-columns:minmax(0,1fr)}
+      @media(min-width:640px){.team{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(min-width:1024px){.team{grid-template-columns:repeat(3,minmax(0,1fr))}}
+      .team article{border:1px solid #cbd5e1;border-radius:1rem;overflow:hidden;overflow-wrap:anywhere;background:white;color:#0f172a}
+      .team .featured{box-shadow:0 0 0 2px var(--primary)}
+      .team article .photo{width:100%;height:auto;aspect-ratio:4/3;object-fit:cover;object-position:top;border-radius:0}
+      .team article div{padding:1.25rem}
+      .team h3,.team p{margin:0}
+      .team h3{font-size:1.25rem;line-height:1.4}
+      .team article div>*+*{margin-top:.25rem}
+      .team small{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em}
+      .social{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}
+      .social a{display:inline-flex;align-items:center;gap:.4rem;overflow-wrap:anywhere}
+      .site-form select{display:block;width:100%;padding:.75rem;border:1px solid #64748b;border-radius:.5rem;background:white;color:#0f172a}
+    CSS
 
     SCRIPT = <<~JS.freeze
       (function () {

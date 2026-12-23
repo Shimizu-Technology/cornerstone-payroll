@@ -2,10 +2,14 @@ import { apiClient } from '@/services/api';
 
 export type W2Delivery = 'mailed' | 'handed_out';
 
+/** The W-2GU employee copies, or contractors' 1099-NEC Copy B. */
+export type EmployeeTaxFormKind = 'w2gu' | 'form_1099_nec';
+
 export interface EmployeeTaxFormCopy {
   id: number;
   employee_id: number;
   employee_name: string | null;
+  tax_form?: EmployeeTaxFormKind;
   status: 'posted' | 'withdrawn';
   revision: number;
   posted_at: string;
@@ -29,7 +33,8 @@ export interface EmployeeTaxFormCopy {
 
 export interface EmployeeTaxForms {
   can_post: boolean;
-  blocker?: 'feature_off' | 'unsupported_year' | 'not_filed' | 'not_final' | null;
+  tax_form?: EmployeeTaxFormKind;
+  blocker?: 'feature_off' | 'unsupported_year' | 'not_filed' | 'not_final' | 'no_payees' | null;
   blocker_message: string | null;
   w2_delivery: W2Delivery | null;
   documents: EmployeeTaxFormCopy[];
@@ -37,11 +42,13 @@ export interface EmployeeTaxForms {
 
 const path = '/admin/employee_tax_forms';
 
-export function employeeTaxFormsApi(companyId: number, year: number) {
+export function employeeTaxFormsApi(companyId: number, year: number, form: EmployeeTaxFormKind = 'w2gu') {
   const options = { companyId };
+  // The API defaults to W-2GU, so W-2 requests stay exactly as they were.
+  const params = form === 'w2gu' ? { year } : { year, form };
   return {
-    list: (signal: AbortSignal) => apiClient.get<EmployeeTaxForms>(path, { year }, { ...options, signal }),
-    postCopies: () => apiClient.post(`${path}/post_copies`, { year }, options),
+    list: (signal: AbortSignal) => apiClient.get<EmployeeTaxForms>(path, params, { ...options, signal }),
+    postCopies: () => apiClient.post(`${path}/post_copies`, params, options),
     markPaperMailed: (id: number) =>
       apiClient.post<{ document: EmployeeTaxFormCopy }>(`${path}/${id}/mark_paper_mailed`, {}, options),
     withdraw: (id: number, reason: string) =>

@@ -55,7 +55,9 @@ module AirePayrollCalendar
     private
 
     def finalized_cutoffs
-      @source.aire_payroll_calendar_periods.joins(:payroll_events, :publications)
+      # A reopened period is scheduled again until its next batch arrives.
+      locked = @source.aire_payroll_calendar_periods.joins(:payroll_events).distinct.select { |period| period.latest_live_event }
+      AirePayrollCalendarPublication.where(aire_payroll_calendar_period_id: locked.map(&:id))
         .where("aire_payroll_calendar_publications.payload ->> 'lock_mode' IS DISTINCT FROM 'manual'")
         .pluck(Arel.sql("aire_payroll_calendar_publications.payload ->> 'cutoff_at'")).compact
     end

@@ -37,6 +37,8 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
   end
 
   before do
+    # Written for the opt-in mode: rest and lunch offered, relief asked (W-B1).
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
     allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
       .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
     EmployeeAppSwitch::Enforcement.reset_cache!
@@ -366,6 +368,20 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
   end
 
   describe "on a break" do
+    it "saves an unanswered lunch unpaid by company policy when the company doesn't ask (W-B1)" do
+      BreakPolicyHelpers.policy_settings!(company, meal_relief_question: false)
+      shift_id = clock_in_at("2026-12-07 08:00")
+      break_id = start_break_at("2026-12-07 12:00", "unpaid_meal")
+      at("2026-12-07 17:00") do
+        stopped_earlier(shift_id, { action_key: "se-policy", clocked_out_at: iso("2026-12-07 16:00"), break_id: break_id,
+                                    break_ended_at: iso("2026-12-07 12:40") })
+        expect(response).to have_http_status(:ok), response.body
+      end
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingBreak.find(break_id)).to have_attributes(paid: false, fully_relieved: true, meal_relief_source: "company_policy")
+      end
+    end
+
     it "ends a lunch at its stated end, asks the meal question first, and closes the shift at the stated stop" do
       shift_id = clock_in_at("2026-12-07 08:00")
       break_id = start_break_at("2026-12-07 12:00", "unpaid_meal")

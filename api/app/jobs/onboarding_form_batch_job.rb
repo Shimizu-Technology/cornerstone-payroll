@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-# Sends one bulk W-4 invite batch (OnboardingForms::Batch). A run that finds
+# Sends one bulk W-4 invite batch (OnboardingForms::Batch); W-9 batches use
+# its subclass OnboardingFormW9BatchJob. A run that finds
 # another run of the same batch already working leaves it to that one; every
 # send is worked through once, because each holds its own status.
 class OnboardingFormBatchJob < ApplicationJob

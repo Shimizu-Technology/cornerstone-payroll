@@ -5,7 +5,8 @@ module Timekeeping
   # cutoff (p3.06, #879): the cutoff, the notice to acknowledge, how many
   # shifts in their scope (never their own) still need approval and, for
   # operators, the lock controls and recent changes. Client managers see what
-  # changed and when, never who changed it, why, or any record ids.
+  # changed and when; who and why only for their own team's changes
+  # (ActorVisibility), and never record ids.
   module CutoffManagerView
     HISTORY_LIMIT = 5
 
@@ -56,17 +57,21 @@ module Timekeeping
     def history_json(resolved, zone, audience: :staff)
       return [] unless resolved.row
 
-      events = resolved.row.events.newest_first.limit(HISTORY_LIMIT)
-      events = events.includes(:actor_user, :external_carry_record) if audience == :staff
+      events = resolved.row.events.newest_first.limit(HISTORY_LIMIT).includes(:actor_user)
+      events = events.includes(:external_carry_record) if ActorVisibility.full_detail?(audience)
       events.map do |event|
         json = {
           action: event.action,
           cutoff_at: Cutoff.format_time(event.cutoff_at, zone),
           previous_cutoff_at: Cutoff.format_time(event.previous_cutoff_at, zone),
-          created_at: Cutoff.format_time(event.created_at, zone)
+          created_at: Cutoff.format_time(event.created_at, zone),
+          actor_kind: ActorVisibility.stored(event.actor_kind)
         }
-        # Anyone outside the firm gets only what changed and when.
-        next json unless audience == :staff
+        unless ActorVisibility.full_detail?(audience)
+          # Outside the firm: the firm's changes show only what changed and when; their own team's show who and why.
+          json.merge!(reason: event.reason, actor_name: event.actor_name) if json[:actor_kind] == ActorVisibility::OWN_TEAM
+          next json
+        end
 
         json.merge!(id: event.id, reason: event.reason, actor_name: event.actor_name)
         # A change carried from the external workforce app says where it came from.

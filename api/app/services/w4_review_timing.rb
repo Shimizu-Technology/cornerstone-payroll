@@ -77,6 +77,7 @@ class W4ReviewTiming
       record_type: "EmployeeW4Election", record_id: election.id, subject_name: employee.full_name,
       event_category: "compliance", metadata: {
         employee_id: employee.id, change_request_id: request&.id, due_on: due_on.iso8601, effective_on: effective_on.iso8601,
+        pay_date: target.pay_date&.iso8601,
         pay_period_ids: target.runs.filter_map { |run| run.pay_period&.id }, late_application: late_application?(effective_on)
       }.compact)
     election

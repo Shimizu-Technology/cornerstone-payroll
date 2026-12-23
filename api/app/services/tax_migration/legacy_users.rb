@@ -22,6 +22,7 @@ module TaxMigration
   # A legacy portal client (role client) becomes an invited, self
   # TaxClientAccountLink on its migrated client: no user, no invite token
   # (staff send a fresh invite), never linked to a Payroll login by email.
+  # legacy_portal_login marks it, so its invite says the portal has moved.
   # A client keeps one self link, found again on a rerun, so a changed email
   # updates it instead of adding another; a link staff already activated or
   # sent an invite for is left alone.
@@ -92,7 +93,7 @@ module TaxMigration
         next count(TABLE, "unchanged") unless link.new_record? || (link.invited? && link.invite_token_digest.nil?)
 
         assign(TABLE, row, link, tax_client_id: tax_client_id, relationship: "self", status: "invited", user_id: nil,
-          authorization_basis: "self", invited_email: self.class.invited_email(row["email"]))
+          authorization_basis: "self", invited_email: self.class.invited_email(row["email"]), legacy_portal_login: true)
         link.assign_attributes(created_at: row["created_at"], updated_at: row["updated_at"]) if link.new_record?
         write(TABLE, link)
       end

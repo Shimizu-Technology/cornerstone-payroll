@@ -160,7 +160,7 @@ describe('#1 an approved change shows its times and hours in Recent shifts', () 
     }));
     render(<EmployeeApp />);
     const list = await screen.findByRole('list', { name: 'Recent shifts' });
-    expect(within(list).getByTestId('shift-break-totals').textContent).toBe('Unpaid meal 30m');
+    expect(within(list).getByTestId('shift-break-totals').textContent).toBe('Unpaid lunch 30m');
     expect(within(list).getByTestId('shift-times').textContent).toMatch(/1h 10m$/);
   });
 
@@ -368,7 +368,7 @@ describe('#5 Request change keeps a 31m 40s unpaid break exact', () => {
     render(<EmployeeApp />);
     const user = userEvent.setup();
     const list = await screen.findByRole('list', { name: 'Recent shifts' });
-    expect(within(list).getByTestId('shift-break-totals').textContent).toBe('Unpaid meal 31m');
+    expect(within(list).getByTestId('shift-break-totals').textContent).toBe('Unpaid lunch 31m');
     const row = await screen.findByTestId('entry-changes-801');
     await user.click(within(row).getByRole('button', { name: 'Request change' }));
     return { user, form: within(row).getByRole('form', { name: 'Request a change' }) };
@@ -383,7 +383,7 @@ describe('#5 Request change keeps a 31m 40s unpaid break exact', () => {
     await user.clear(start);
     await user.type(start, '14:05');
     await user.type(within(form).getByLabelText('Reason'), 'Started at 2:05');
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ clocked_in_at: '2026-12-05T14:05:00+10:00', unpaid_break_minutes: null });
   });
@@ -395,7 +395,7 @@ describe('#5 Request change keeps a 31m 40s unpaid break exact', () => {
     await user.clear(breakField);
     await user.type(breakField, '30');
     await user.type(within(form).getByLabelText('Reason'), 'Lunch was 30 minutes');
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ unpaid_break_minutes: 30 });
   });

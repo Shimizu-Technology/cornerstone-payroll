@@ -59,6 +59,8 @@ function session(worker: Partial<KioskWorker> = {}, extra: Partial<KioskSessionR
       assignment_version: 3,
       allowed_work_categories: CATS,
       break_types: ['paid_rest', 'unpaid_meal'],
+      // These journeys were written with the after-lunch question on (W-B1 makes it opt-in).
+      meal_relief_question: true,
       ...worker,
     },
     session_max_expires_at: '2026-12-07T09:15:00+10:00',
@@ -192,8 +194,8 @@ describe('worker screen (4.5 to 4.7)', () => {
     expect(screen.getByText("You're clocked in")).toBeTruthy();
     expect(screen.getByText('since Sunday 10:00 PM · 11:00:00')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Rest break, 15 min · Paid' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Meal break, Unpaid if 30+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Short break, 15 min · Paid' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Lunch, Unpaid if 30+ min off duty · Shorter counts as paid' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/yesterday/i);
   });
 
@@ -228,7 +230,7 @@ describe('worker screen (4.5 to 4.7)', () => {
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, breakId: '88', shiftId: '201' });
     expect(heading("You're clocked out")).toBeTruthy();
     expect(screen.getByText('Luis R. · Paid time this shift: 4 h 0 min')).toBeTruthy();
-    expect(screen.getByText('Rest break: 10 min · paid')).toBeTruthy();
+    expect(screen.getByText('Short break: 10 min · paid')).toBeTruthy();
   });
 
   it('one allowed break type renders that break button and saves immediately on tap (11.2 #6)', async () => {
@@ -238,7 +240,7 @@ describe('worker screen (4.5 to 4.7)', () => {
       break: { id: '90', break_type: 'paid_rest', started_at: '2026-12-07T09:00:07+10:00' }, shift: shift('2026-12-07T05:00:00+10:00'),
     });
     await signIn(session({ ...working(), break_types: ['paid_rest'] }));
-    await tap('Rest break, 15 min · Paid');
+    await tap('Short break, 15 min · Paid');
     expect(api.startBreak.mock.calls[0][2]).toMatchObject({ breakType: 'paid_rest', shiftId: '201' });
     expect(heading('Your break started')).toBeTruthy();
   });
@@ -334,7 +336,7 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
   const intentTaps: { name: string; kind: string; worker: Partial<KioskWorker>; prep?: () => void; taps: (string | RegExp)[]; sent: () => MockInstance }[] = [
     { name: 'clock in', kind: 'clock_in', worker: {}, taps: ['Line cook, Clock in'], sent: () => api.clockIn },
     { name: 'clock out', kind: 'clock_out', worker: working(), taps: ['Clock out'], sent: () => api.clockOut },
-    { name: 'start a rest break', kind: 'break_start', worker: working(), taps: [/^Rest break/], sent: () => api.startBreak },
+    { name: 'start a rest break', kind: 'break_start', worker: working(), taps: [/^Short break/], sent: () => api.startBreak },
     {
       name: 'back to work', kind: 'break_end',
       worker: { ...working(), status: 'on_break', active_break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', open_check: { state: 'ok' } } },
@@ -805,8 +807,8 @@ describe('tap safety matrix (4.22, 11.2 #20)', () => {
         ...working(), status: 'on_break',
         active_break: { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-07T08:26:00+10:00', open_check: { state: 'ok' } },
       })),
-      trigger: () => screen.getByRole('button', { name: 'Back to work, End my break' }),
-      expectAfter: () => expect(heading('Were you completely off duty for your entire meal break?')).toBeTruthy(),
+      trigger: () => screen.getByRole('button', { name: 'Back to work, End my lunch' }),
+      expectAfter: () => expect(heading('Were you fully off duty for your whole lunch?')).toBeTruthy(),
     },
     {
       name: '"Yes, still working" → actions',

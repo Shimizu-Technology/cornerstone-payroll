@@ -14,7 +14,11 @@ module CertifiedPayroll
   # skipped, so ordinary payroll is unchanged.
   #
   # Order per employee, so each gets the most useful message first:
-  # E -> G4 -> F4 -> F5 -> F2 -> F1 -> F6 -> F3.
+  # E -> G4 -> F4 -> F5 -> F2 -> F1 -> F6 -> Copeland (CP-1.4b) -> F3.
+  #
+  # SPEC §5.3's "paid below a regime's floor" needs no check of its own: the
+  # resolver pays max(employee base, every floor), and F1 refuses any saved
+  # line that differs from a fresh resolution.
   class FinalGate
     KEY = ModuleSwitch::CERTIFIED_PAYROLL_KEY
     ZERO = BigDecimal("0")
@@ -88,11 +92,11 @@ module CertifiedPayroll
       raise @error_class, messages.uniq.join(" ") if messages.any?
     end
 
-    # F5 and F6 on one corrected paycheck (correction issue).
+    # F5, F6 and the Copeland check on one corrected paycheck (correction issue).
     def check_corrected_paycheck!(item)
       return unless self.class.company_has_certified_data?(@run.company_id)
 
-      message = lineage_message(item.employee_id) || minimum_wage_message(item.employee_id)
+      message = lineage_message(item.employee_id) || minimum_wage_message(item.employee_id) || copeland_message(item.employee_id)
       raise @error_class, message if message
     end
 
@@ -188,7 +192,19 @@ module CertifiedPayroll
 
     def employee_message(employee_id)
       pay_basis_message(employee_id) || native_message(employee_id) || lineage_message(employee_id) ||
-        period_message(employee_id) || freshness_message(employee_id) || minimum_wage_message(employee_id)
+        period_message(employee_id) || freshness_message(employee_id) || minimum_wage_message(employee_id) ||
+        copeland_message(employee_id)
+    end
+
+    # CP-1.4b: Copeland Act deductions on a paycheck with covered hours
+    # (29 CFR Part 3; SPEC §5.3). The corrected paycheck is the original plus
+    # its active supplementals, as for F5.
+    def copeland_message(employee_id)
+      item = item_for(employee_id)
+      return unless item
+
+      CopelandCheck.new(item: item, chain: [ item ] + active_supplementals(item), lines: lines_for(item),
+        pay_date: @run.pay_date, name: name(employee_id)).problem
     end
 
     # G4: certified hours pay hourly workers only (§5.2).
@@ -265,6 +281,8 @@ module CertifiedPayroll
           return "#{name(employee_id)} has certified hours on this payroll but no paycheck. Add #{name(employee_id)} to the payroll and calculate it."
         end
 
+        problem = rate_problem(item)
+        return problem if problem
         return "#{name(employee_id)}: #{STALE}" unless fresh?(item)
       elsif !switch_on?
         if item && (item.certified_calculated_at.present? || lines_for(item).any?)
@@ -278,12 +296,32 @@ module CertifiedPayroll
       nil
     end
 
+    # CP-1.4 (SPEC §5.3): a worked covered classification with no usable
+    # wage determination rate (missing, ambiguous, SF-1444 denied, or no rule
+    # set in effect) gets its own message naming the worker, the date, the
+    # trade and the fix, instead of the generic recalculate message.
+    def rate_problem(item)
+      rebuilt_lines(item)
+      nil
+    rescue RateResolver::MissingRate, RateResolver::AmbiguousRate => e
+      "#{e.message}. Fix the rate on the project's wage determination, then recalculate this payroll."
+    rescue RateResolver::MissingRule => e
+      "#{e.message}. The certified payroll rule library has no version for that date; contact Cornerstone support."
+    rescue RateResolver::Error, CalculationError, ArgumentError
+      nil
+    end
+
+    def rebuilt_lines(item)
+      @rebuilt ||= {}
+      @rebuilt[item.id] ||= WeeklyCalculation.new(company: @company, employee: item.employee, payroll_item: item, activation: activation).call.lines
+    end
+
     # F1(a): rebuilt lines equal the saved ones, the certified earning rows
     # equal what they produce both ways, and gross and net tie to the rows.
     def fresh?(item)
       return false unless item.certified_calculated_at.present?
 
-      rebuilt = WeeklyCalculation.new(company: @company, employee: item.employee, payroll_item: item, activation: activation).call.lines
+      rebuilt = rebuilt_lines(item)
       saved = lines_for(item).map { |row| Line.from_record(row) }
       return false unless rebuilt.map(&:canonical) == saved.map(&:canonical)
 

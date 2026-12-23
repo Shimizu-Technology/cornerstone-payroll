@@ -29,10 +29,10 @@ module EmployeeLinks
       new(...).call
     end
 
-    def initialize(token:, code:, date_of_birth:, ssn_last4:, phone:, password:, request: nil, terms_version: nil,
+    def initialize(token:, code:, date_of_birth:, ssn_last4:, ein: nil, phone:, password:, request: nil, terms_version: nil,
       invitations: PayrollInvitation.new)
       @password = password.is_a?(String) ? password : nil
-      @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4 }
+      @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4, ein: ein }
       @phone = User.normalize_sign_in_phone(phone)
       @request = request
       @terms_version = terms_version

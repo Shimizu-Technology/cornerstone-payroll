@@ -66,6 +66,31 @@ describe('HrTaskCardSlot', () => {
     expect(screen.queryByText('Done', { selector: 'span' })).toBeNull();
   });
 
+  it('says how a done W-4 was signed, with no paper label and no past due date', async () => {
+    vi.mocked(api.get).mockResolvedValue({ turned_off_at: null, tasks: [{
+      ...task, id: 3, task_key: 'complete_your_w4', label: 'Complete your W-4', owner_party: 'employee', status: 'done',
+      completed_on: '2026-12-23', writable: false, due_on: '2026-01-20', due_basis: 'Before first payday',
+      completed_via: 'Signed online through an emailed link', completed_signed_on: '2026-12-23',
+    }] });
+    render(<HrTaskCardSlot companyId={7} employeeId={9} audience="staff" />);
+
+    expect(await screen.findByText('Signed online through an emailed link · Signed Dec 23, 2026')).toBeTruthy();
+    expect(screen.getByText('Employee ·')).toBeTruthy();
+    expect(screen.queryByText(/on paper/)).toBeNull();
+    expect(screen.queryByText(/^Due /)).toBeNull();
+    expect(screen.queryByText('Before first payday')).toBeNull();
+  });
+
+  it('keeps the due date on an open W-4 task', async () => {
+    vi.mocked(api.get).mockResolvedValue({ turned_off_at: null, tasks: [{
+      ...task, id: 3, task_key: 'complete_your_w4', label: 'Complete your W-4', owner_party: 'employee', writable: false,
+      due_on: '2027-01-20', due_basis: 'Before first payday',
+    }] });
+    render(<HrTaskCardSlot companyId={7} employeeId={9} audience="staff" />);
+    expect(await screen.findByText('Due Jan 20, 2027')).toBeTruthy();
+    expect(screen.queryByText(/on paper/)).toBeNull();
+  });
+
   it('hides an empty closed checklist', async () => {
     vi.mocked(api.get).mockResolvedValue({ turned_off_at: '2026-11-29T18:00:00Z', tasks: [] });
     const { container } = render(<HrTaskCardSlot companyId={7} employeeId={9} audience="staff" />);

@@ -41,10 +41,19 @@ module Timekeeping
     # The company budget's 2nd trip within 24 hours needs a manager.
     COMPANY_AUTOMATIC_PAUSES_PER_DAY = 1
 
+    # Tighter budgets whenever a PIN-only PIN can be shorter than 6 digits
+    # (KioskPinLength#strict): a 4-digit PIN has only 10,000
+    # choices, so a guesser gets far fewer tries, and every pause emails the
+    # kiosk admins.
+    STRICT_DEVICE_HOURLY_FAILURES = 10
+    STRICT_DEVICE_DAILY_FAILURES = 30
+    STRICT_COMPANY_HOURLY_FAILURES = 20
+    STRICT_COMPANY_DAILY_FAILURES = 30
+
     # A manager-only pause has no end; the paused screen polls status.
     MANAGER_HOLD_RETRY_SECONDS = 10
 
-    attr_reader :company, :device, :identification_mode, :now
+    attr_reader :company, :device, :identification_mode, :now, :strict
     # The pause alert record_failure! leaves for the caller to send after its
     # transaction commits: at most one per failure.
     attr_reader :pending_alert
@@ -117,14 +126,20 @@ module Timekeeping
       device.update!(consecutive_pin_failures: 0, pin_retry_not_before: nil, pin_locked_until: nil, pause_requires_manager: false)
     end
 
-    def initialize(company:, device:, identification_mode: DEFAULT_MODE, now: Time.current)
+    def initialize(company:, device:, identification_mode: DEFAULT_MODE, now: Time.current, strict: false)
       raise ArgumentError, "Unknown kiosk identification mode: #{identification_mode}" unless MODES.include?(identification_mode)
 
       @company = company
       @device = device
       @identification_mode = identification_mode
       @now = now
+      @strict = strict ? true : false
     end
+
+    def device_hourly_limit = strict ? STRICT_DEVICE_HOURLY_FAILURES : DEVICE_HOURLY_FAILURES
+    def device_daily_limit = strict ? STRICT_DEVICE_DAILY_FAILURES : DEVICE_DAILY_FAILURES
+    def company_hourly_limit = strict ? STRICT_COMPANY_HOURLY_FAILURES : COMPANY_HOURLY_FAILURES
+    def company_daily_limit = strict ? STRICT_COMPANY_DAILY_FAILURES : COMPANY_DAILY_FAILURES
 
     def acquire!
       self.class.acquire!(company.id)
@@ -313,7 +328,7 @@ module Timekeeping
 
     def apply_company_budget!
       day_count = company_failures_since(now - DAY)
-      if day_count >= COMPANY_DAILY_FAILURES
+      if day_count >= company_daily_limit
         return write_pause!(kind: "company_pause", trigger: "daily_company", requires_manager: true, failures: day_count, window: DAY)
       end
 
@@ -321,7 +336,7 @@ module Timekeeping
       # failure after the first pause has ended.
       hour_floor = [ company_unlock_id, automatic_company_pauses.maximum(:id) || 0 ].max
       hour_count = company_failures_since(now - HOUR, floor_id: hour_floor)
-      return if hour_count < COMPANY_HOURLY_FAILURES
+      return if hour_count < company_hourly_limit
 
       if automatic_company_pauses.where("occurred_at > ?", now - DAY).count >= COMPANY_AUTOMATIC_PAUSES_PER_DAY
         write_pause!(kind: "company_pause", trigger: "repeat_pause", requires_manager: true, failures: hour_count, window: HOUR)
@@ -333,14 +348,14 @@ module Timekeeping
 
     def apply_device_budget!
       day_count = device_failures_since(now - DAY)
-      if day_count >= DEVICE_DAILY_FAILURES
+      if day_count >= device_daily_limit
         return write_pause!(kind: "device_pause", trigger: "daily_device", requires_manager: true, failures: day_count, window: DAY)
       end
 
       # While the rolling hour still holds 20 or more, each further failure
       # pauses the device again.
       hour_count = device_failures_since(now - HOUR)
-      return if hour_count < DEVICE_HOURLY_FAILURES
+      return if hour_count < device_hourly_limit
 
       if device_pauses.where("occurred_at > ?", now - DAY).count >= DEVICE_AUTOMATIC_PAUSES_PER_DAY
         write_pause!(kind: "device_pause", trigger: "repeat_pause", requires_manager: true, failures: hour_count, window: HOUR)
@@ -392,7 +407,8 @@ module Timekeeping
       # Each company trip and any manager-only pause emails the kiosk admins.
       # The company budget runs first, so when one failure trips both, the
       # company alert stands for both and the email keeps its specific copy.
-      if !device_scope || requires_manager
+      # With strict budgets every pause emails them.
+      if !device_scope || requires_manager || strict
         @pending_alert ||= {
           company: company, lock_event: pause, site_name: site&.name, failures: failures, window_minutes: (window / 60).to_i
         }

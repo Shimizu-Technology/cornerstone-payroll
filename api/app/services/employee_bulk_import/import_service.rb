@@ -124,6 +124,9 @@ module EmployeeBulkImport
           employee.initial_compensation_source = "bulk_import"
           employee.initial_compensation_actor = actor || Current.user || Current.actor || AuditActor.operator("Employee bulk import")
           EmployeeIntakePolicy.prepare!(employee, actor: actor)
+          # Refuses a contractor TIN already on file, including an earlier row
+          # of this file (saved above in this transaction); the batch rolls back.
+          employee.check_duplicate_contractor_tin = true
           if employee.save
             EmployeeContactValidator.record_same_person_confirmation_audit!(
               employee: employee,

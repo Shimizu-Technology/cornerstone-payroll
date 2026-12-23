@@ -6,15 +6,16 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
 import { ApiError } from '@/services/api';
-import type { TaxReturnDetail as TaxReturnRecord, TaxWorkflowStage } from '@/services/tax-practice';
+import type { TaxClientEmailState, TaxReturnDetail as TaxReturnRecord, TaxWorkflowStage } from '@/services/tax-practice';
 import { TaxReturnDetail } from './TaxReturnDetail';
 
 const mocks = vi.hoisted(() => ({
   api: {
     getReturn: vi.fn(), updateReturn: vi.fn(), transitionReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
     listReturns: vi.fn(),
-    createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(),
+    createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(), uploadDocument: vi.fn(), deleteDocument: vi.fn(), downloadPreparerPacket: vi.fn(),
     listConsents: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(),
+    listClientEmails: vi.fn(), previewClientEmail: vi.fn(), skipClientEmail: vi.fn(), setClientEmailsOff: vi.fn(),
   },
   user: { id: 3, role: 'org_admin', organization_modules: [] as string[], capabilities: [] as string[] },
 }));
@@ -51,6 +52,10 @@ function record(overrides: Partial<TaxReturnRecord> = {}): TaxReturnRecord {
   };
 }
 
+function emailState(overrides: Partial<TaxClientEmailState> = {}): TaxClientEmailState {
+  return { client_emails: [], client_emails_off: false, client_wants_email: true, client_has_email: true, ...overrides };
+}
+
 function GoTo({ path }: { path: string }) {
   const navigate = useNavigate();
   return <button type="button" onClick={() => navigate(path)}>Go {path}</button>;
@@ -74,6 +79,7 @@ beforeEach(() => {
   mocks.user.capabilities = [];
   mocks.api.getReturn.mockResolvedValue(record());
   mocks.api.listWorkflowStages.mockResolvedValue(STAGES);
+  mocks.api.listClientEmails.mockResolvedValue(emailState());
   mocks.api.listReturns.mockResolvedValue({
     items: [
       { id: 99, tax_client_id: 5, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam', due_on: null, stage: null, filed_at: null, assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 9, name: 'Sample Checker' } },
@@ -380,3 +386,172 @@ describe('Return page top strip', () => {
   });
 });
 
+
+describe('Client status emails', () => {
+  const readyToSign = stage({ id: 4, name: 'Ready to Sign', slug: 'ready_to_sign', position: 8, notify_client: true, platform_default_key: 'ready_to_sign' });
+
+  it('shows what a move will email, and skips that one email when staff untick it', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue([...STAGES, readyToSign]);
+    mocks.api.previewClientEmail.mockResolvedValue({
+      will_email: true, subject: 'Your tax return is ready for your review and signature', skip_reason: null, skip_label: null, hold_minutes: 5,
+    });
+    mocks.api.transitionReturn.mockResolvedValue(record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }));
+    renderDetail();
+    const select = await screen.findByLabelText('Move to');
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'Ready to Sign' })).toBeTruthy());
+    await userEvent.selectOptions(select, '4');
+    expect(await screen.findByText(/‘Your tax return is ready for your review and signature’/)).toBeTruthy();
+    expect(mocks.api.previewClientEmail).toHaveBeenCalledWith(71, 4, expect.anything());
+    const box = screen.getByRole('checkbox', { name: /Email the client/ });
+    expect((box as HTMLInputElement).checked).toBe(true);
+    // The notice comes before the button, so it is read before the move is made.
+    const notice = screen.getByTestId('client-email-notice');
+    const moveButton = screen.getByRole('button', { name: /Move return/ });
+    expect(notice.compareDocumentPosition(moveButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(notice).getByRole('status').textContent).toMatch(/The client will be emailed/);
+    await userEvent.click(box);
+    expect(within(notice).getByRole('status').textContent).toMatch(/The client won’t be emailed about this move\./);
+    await userEvent.click(moveButton);
+    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4, { skipClientEmail: true });
+    expect(await screen.findByText('Moved to Ready to Sign. The client wasn’t emailed.')).toBeTruthy();
+  });
+
+  it('says why the client won’t be emailed, and moves without asking', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue([...STAGES, readyToSign]);
+    mocks.api.previewClientEmail.mockResolvedValue({
+      will_email: false, subject: 'Your tax return is ready for your review and signature', skip_reason: 'client_emails_off',
+      skip_label: 'The client is set to no email', hold_minutes: 5,
+    });
+    mocks.api.transitionReturn.mockResolvedValue(record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }));
+    renderDetail();
+    const select = await screen.findByLabelText('Move to');
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'Ready to Sign' })).toBeTruthy());
+    await userEvent.selectOptions(select, '4');
+    expect(await screen.findByText(/The client won’t be emailed: The client is set to no email/)).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: /Email the client/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
+    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4);
+  });
+
+  it('still lets staff move the return when the email data is missing or malformed', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue([...STAGES, readyToSign]);
+    // An older API or an outage: a bare list envelope, and no preview.
+    mocks.api.listClientEmails.mockResolvedValue({ data: [], meta: {} } as never);
+    mocks.api.previewClientEmail.mockResolvedValue(null as never);
+    mocks.api.transitionReturn.mockResolvedValue(record({ stage: { id: 4, name: 'Ready to Sign', color: null, is_terminal: false } }));
+    renderDetail();
+    const select = await screen.findByLabelText('Move to');
+    expect(await screen.findByText('No client emails yet.')).toBeTruthy();
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'Ready to Sign' })).toBeTruthy());
+    await userEvent.selectOptions(select, '4');
+    // No usable preview: assume the stage emails, so the skip box is still there.
+    expect(await screen.findByRole('checkbox', { name: /Email the client/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
+    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 4);
+  });
+
+  it('shows an email with a status this page doesn’t know yet', async () => {
+    mocks.api.listClientEmails.mockResolvedValue(emailState({ client_emails: [{
+      id: 5, status: 'bounced' as never, subject: 'We received your documents', skip_reason: null, skip_label: null, failure_reason: null,
+      attempts: 0, stage_id: 2, sent_to_portal: null, created_by_id: 3, deliver_after: null, sent_at: null, skipped_at: null,
+      created_at: '2026-12-22T01:00:00Z',
+    }] }));
+    renderDetail();
+    const list = await screen.findByRole('list', { name: 'Client emails' });
+    expect(within(list).getByText('Unknown')).toBeTruthy();
+    expect(await screen.findByLabelText('Move to')).toBeTruthy();
+  });
+
+  it('never asks about email for a stage that doesn’t email the client', async () => {
+    renderDetail();
+    const select = await screen.findByLabelText('Move to');
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'In Review' })).toBeTruthy());
+    await userEvent.selectOptions(select, '3');
+    expect(screen.queryByTestId('client-email-notice')).toBeNull();
+    expect(mocks.api.previewClientEmail).not.toHaveBeenCalled();
+  });
+
+  it('lists the return’s client emails, stops one still waiting and turns email off for the return', async () => {
+    const waiting = {
+      id: 9, status: 'pending' as const, subject: 'We need more information for your tax return', skip_reason: null, skip_label: null,
+      failure_reason: null, attempts: 0, stage_id: 2, sent_to_portal: null, created_by_id: 3, deliver_after: '2026-12-22T01:05:00Z',
+      sent_at: null, skipped_at: null, created_at: '2026-12-22T01:00:00Z',
+    };
+    const sent = { ...waiting, id: 8, status: 'sent' as const, subject: 'We received your documents', sent_at: '2026-12-21T01:05:00Z', sent_to_portal: true };
+    mocks.api.listClientEmails.mockResolvedValue(emailState({ client_emails: [waiting, sent] }));
+    mocks.api.skipClientEmail.mockResolvedValue({ ...waiting, status: 'skipped', skip_reason: 'staff_skipped', skip_label: 'Staff chose not to email the client' });
+    mocks.api.setClientEmailsOff.mockResolvedValue(emailState({ client_emails_off: true }));
+    renderDetail();
+    const list = await screen.findByRole('list', { name: 'Client emails' });
+    expect(within(list).getByText('We received your documents')).toBeTruthy();
+    expect(within(list).getByText(/with a portal link/)).toBeTruthy();
+    await userEvent.click(within(list).getByRole('button', { name: 'Don’t send' }));
+    expect(mocks.api.skipClientEmail).toHaveBeenCalledWith(71, 9);
+    expect(await within(list).findByText('Staff chose not to email the client')).toBeTruthy();
+    expect(within(list).queryByRole('button', { name: 'Don’t send' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('checkbox', { name: /Don’t email this client about this return/ }));
+    expect(mocks.api.setClientEmailsOff).toHaveBeenCalledWith(71, true);
+    await waitFor(() => expect((screen.getByRole('checkbox', { name: /Don’t email this client about this return/ }) as HTMLInputElement).checked).toBe(true));
+  });
+});
+
+describe('Preparer packet button', () => {
+  const packetButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /download preparer packet/i });
+
+  it('follows uploads and deletes on the Documents tab without a reload', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    mocks.api.listDocuments.mockResolvedValue({ documents: [], nextAfterId: null });
+    mocks.api.uploadDocument.mockResolvedValue({
+      id: 92, tax_return_id: 71, tax_client_id: 5, category: 'w2', filename: 'sample-w2.pdf', content_type: 'application/pdf',
+      byte_size: 2048, checksum_sha256: 'a'.repeat(64), description: null, client_visible: false, scan_status: 'clean',
+      scanned_at: '2026-12-02T00:00:00Z', downloadable: true, upload_source: 'staff', uploaded_by: { id: 3, name: 'Example Preparer' },
+      created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+    });
+    mocks.api.deleteDocument.mockResolvedValue(undefined);
+    renderDetail('/tax/returns/71/documents');
+
+    await screen.findByRole('heading', { name: 'Documents' });
+    expect(packetButton().disabled).toBe(true);
+
+    const file = new File(['%PDF'], 'sample-w2.pdf', { type: 'application/pdf' });
+    await userEvent.upload(screen.getByLabelText('Choose files'), file);
+    await userEvent.selectOptions(screen.getByLabelText('What is sample-w2.pdf?'), 'w2');
+    await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
+    await waitFor(() => expect(packetButton().disabled).toBe(false));
+    expect(mocks.api.getReturn).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete file' }));
+    await waitFor(() => expect(packetButton().disabled).toBe(true));
+  });
+
+  it('keeps the count from an upload when an Edit details save answers with an older one', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    mocks.api.listDocuments.mockResolvedValue({ documents: [], nextAfterId: null });
+    mocks.api.uploadDocument.mockResolvedValue({
+      id: 92, tax_return_id: 71, tax_client_id: 5, category: 'w2', filename: 'sample-w2.pdf', content_type: 'application/pdf',
+      byte_size: 2048, checksum_sha256: 'a'.repeat(64), description: null, client_visible: false, scan_status: 'clean',
+      scanned_at: '2026-12-02T00:00:00Z', downloadable: true, upload_source: 'staff', uploaded_by: { id: 3, name: 'Example Preparer' },
+      created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+    });
+    // The save's answer was read before the upload landed, so it still says no documents.
+    mocks.api.updateReturn.mockResolvedValue(record({ document_count: 0, priority: 'high' }));
+    renderDetail('/tax/returns/71/documents');
+
+    await screen.findByRole('heading', { name: 'Documents' });
+    await userEvent.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'sample-w2.pdf', { type: 'application/pdf' }));
+    await userEvent.selectOptions(screen.getByLabelText('What is sample-w2.pdf?'), 'w2');
+    await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
+    await waitFor(() => expect(packetButton().disabled).toBe(false));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalled());
+    expect(await screen.findByText('Changes saved.')).toBeTruthy();
+    expect(screen.getByText('High priority')).toBeTruthy();
+    expect(packetButton().disabled).toBe(false);
+  });
+
+});

@@ -60,10 +60,10 @@ module Api
           # active assignment. The web form always sends an explicit selection.
           # A time supervisor (#874) works only in the companies it is given;
           # it never falls back to the inviter's company.
-          if requested_role == "time_supervisor" && normalize_company_ids(company_ids).empty?
+          if %w[website_editor time_supervisor].include?(requested_role) && normalize_company_ids(company_ids).empty?
             return render json: {
-              error: "Choose at least one company for a time supervisor.",
-              code: "time_supervisor_company_required"
+              error: "Choose at least one company for this login.",
+              code: "#{requested_role}_company_required"
             }, status: :unprocessable_entity
           end
           if requested_role == "client" && normalize_company_ids(company_ids).empty?
@@ -91,12 +91,12 @@ module Api
           user.name = user.email.to_s.split("@").first.to_s.titleize.presence if user.name.blank?
 
           demo_targets = []
-          if user.time_supervisor?
+          if user.time_supervisor? || user.website_editor?
             normalized_ids = normalize_company_ids(company_ids)
             selected = Company.where(id: normalized_ids).to_a
             unless selected.size == normalized_ids.size && (normalized_ids - assignable_company_ids).empty? &&
                 selected.map(&:demo?).uniq.size == 1
-              user.errors.add(:base, "Choose companies you can assign, all live or all demo, for one time supervisor login")
+              user.errors.add(:base, "Choose companies you can assign, all live or all demo, for one login")
               raise ActiveRecord::RecordInvalid, user
             end
             user.company = selected.min_by(&:id)
@@ -241,6 +241,9 @@ module Api
             role_changing = requested_role != @user.role
             if role_changing && !role_manageable?(requested_role, from: @user.role)
               return render json: { error: "Cannot assign that role" }, status: :forbidden
+            end
+            if role_changing && (requested_role == "website_editor" || @user.website_editor?)
+              return render json: { error: "Create a separate Website editor login.", code: "website_editor_role_fixed" }, status: :unprocessable_entity
             end
             # A supervisor login's Clerk identity stays a supervisor (#874).
             if role_changing && (requested_role == "time_supervisor" || @user.time_supervisor?)
@@ -1048,6 +1051,11 @@ module Api
             raise ActiveRecord::RecordInvalid, user
           end
 
+          if user.website_editor? && Company.where(id: normalized_company_ids).any? { |company| company.practice_copy? || company.demo? != user.demo_website_editor? }
+            user.errors.add(:base, "Choose live companies or demo companies for a separate Website login.")
+            raise ActiveRecord::RecordInvalid, user
+          end
+
           unauthorized_ids = normalized_company_ids - assignable_company_ids
           if unauthorized_ids.any?
             user.errors.add(:base, "One or more companies are not accessible")
@@ -1073,7 +1081,7 @@ module Api
             raise ActiveRecord::RecordInvalid, assignment unless assignment.valid?
           end
           (existing_assignments - retained_assignments).each(&:destroy!)
-          authorize_demo_access!(user, Company.where(id: new_company_ids).to_a) if (user.client? || user.time_supervisor?) && user.company&.demo?
+          authorize_demo_access!(user, Company.where(id: new_company_ids).to_a) if (user.client? || user.time_supervisor? || user.website_editor?) && user.company&.demo?
           new_company_ids.each do |company_id|
             company = Company.find(company_id)
             user.company_assignments.create!(
@@ -1138,7 +1146,7 @@ module Api
           if user.organization&.demo? && (user.staff_member? || user.tax_only?) && DemoAccess.organization_approver?(current_user, user.organization)
             authorize_demo_organization_access!(user)
           end
-          return unless (user.client? || user.time_supervisor?) && user.company&.demo?
+          return unless (user.client? || user.time_supervisor? || user.website_editor?) && user.company&.demo?
 
           demo_ids = ([ user.company_id ] + current_assignment_ids_for(user)).compact.uniq
           demos = Company.demo.where(id: demo_ids).select { |company| DemoAccess.approver?(current_user, company) }
@@ -1205,12 +1213,12 @@ module Api
         end
 
         def role_manageable?(role, from: nil)
-          %w[super_admin org_admin admin manager accountant client tax_only time_supervisor].include?(role) &&
+          %w[super_admin org_admin admin manager accountant client tax_only time_supervisor website_editor].include?(role) &&
             StaffRolePolicy.privileged_role_write_allowed?(current_user, role, from)
         end
 
         def role_requires_client_assignment?(role)
-          role == "manager" || role == "accountant" || role == "client" || role == "time_supervisor"
+          role == "manager" || role == "accountant" || role == "client" || role == "time_supervisor" || role == "website_editor"
         end
 
         def create_clerk_invitation(user, ignore_existing: false)

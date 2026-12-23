@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Sends pending W-2GU and pay-stub correction notices, retries failed
+# Sends pending W-2GU, 1099-NEC and pay-stub correction notices, retries failed
 # sends, and reconciles stored provider delivery events.
 # Posting enqueues it for one company after its rows commit; the recurring
 # sweep (config/recurring.yml) runs it for every company, so a notice whose
@@ -31,14 +31,14 @@ class DispatchEmployeeTaxFormNoticesJob < ApplicationJob
 
   def dispatch(company_id)
     notice = EmployeeDocuments::TaxFormNotice
-    notices = notice.unsent.or(notice.unsent(kind: notice::PAY_STUB_CORRECTED))
+    notices = notice.unsent.or(notice.unsent(kind: notice::FORM_1099_NEC_KIND)).or(notice.unsent(kind: notice::PAY_STUB_CORRECTED))
     notices = notices.where(company_id: company_id) if company_id
     # A failed send just now is left for a later sweep, not retried in a loop.
     notices = notices.where(status: "pending").or(notices.where(updated_at: ..RETRY_AFTER.ago))
     sent = 0
     notices.order(:id).limit(BATCH).each do |row|
-      if row.kind == notice::KIND
-        notice.deliver(row.employee_document)
+      if notice.tax_form_kind?(row.kind)
+        notice.deliver(row.employee_document, kind: row.kind)
       else
         notice.deliver_notice(row)
       end

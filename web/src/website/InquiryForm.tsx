@@ -9,9 +9,10 @@ const TOO_LONG = 'Your message is too long to send. Shorten it and try again.';
 
 type Status = 'idle' | 'sending' | 'received' | 'unavailable';
 
-const FIELD_ORDER = ['name', 'email', 'phone', 'business_name', 'entity_type', 'services', 'tax_year', 'subject', 'message', 'preferred_contact'];
+const FIELD_ORDER = ['name', 'email', 'phone', 'business_name', 'entity_type', 'services', 'tax_year', 'topic', 'subject', 'message', 'preferred_contact'];
 
 interface InquiryFormProps {
+  topics?: string[];
   formKind: WebsiteFormKind;
   heading?: string;
   intro?: string;
@@ -23,11 +24,12 @@ interface InquiryFormProps {
   template: WebsiteTemplateKey;
 }
 
-export function InquiryForm({ formKind, heading, intro, submitLabel, branding, siteName, colors, sourcePath, template }: InquiryFormProps): ReactElement {
+export function InquiryForm({ topics, formKind, heading, intro, submitLabel, branding, siteName, colors, sourcePath, template }: InquiryFormProps): ReactElement {
   const formId = useId();
   const [values, setValues] = useState<InquiryValues>(EMPTY_VALUES);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<Status>('idle');
+  const taxWarning = template === 'accounting_tax_firm' || formKind === 'business_tax_inquiry';
   const [sensitiveRemoved, setSensitiveRemoved] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -86,7 +88,7 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
             <p className="mt-1 text-emerald-900">{sentenceStart(siteName)} will reply within one business day using the contact details you gave.</p>
             {sensitiveRemoved && (
               <p className="mt-3 text-sm text-emerald-900">
-                For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message.
+                {taxWarning ? 'For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message.' : 'We removed sensitive numbers before saving your message.'}
               </p>
             )}
           </div>
@@ -136,7 +138,7 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
     </div>
   );
 
-  const reminderId = fieldId('reminder');
+  const reminderId = taxWarning ? fieldId('reminder') : undefined;
   const businessNameLabel = formKind === 'business_tax_inquiry' ? 'Business name'
     : template === 'employer_business' ? 'Business or event name' : 'Business or organization name';
   const messageLabel = formKind === 'contact' ? 'How can we help?' : formKind === 'interest' ? 'What are you interested in?' : 'Anything else we should know?';
@@ -146,13 +148,13 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
       {heading && <h3 id={fieldId('heading')} className="text-xl font-semibold text-slate-900">{heading}</h3>}
       {intro && <p className="mt-1 text-slate-700">{intro}</p>}
 
-      <div id={reminderId} className="mt-5 flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+      {taxWarning && <div id={reminderId} className="mt-5 flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
         <ShieldAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
         <p>
           <strong className="font-semibold">Please don't include Social Security numbers, EINs, or bank account numbers.</strong>{' '}
           This form isn't the place for them. If we need them, we'll ask you to share them securely later.
         </p>
-      </div>
+      </div>}
 
       {status === 'unavailable' && (
         <div ref={resultRef} tabIndex={-1} role="alert" className="mt-5 rounded-xl border border-slate-300 bg-slate-50 p-4 text-slate-900 outline-none focus-visible:ring-2 focus-visible:ring-slate-600">
@@ -166,6 +168,25 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
         {textField('email', 'Email', 'email', 'email')}
         {textField('phone', 'Phone', 'tel', 'tel')}
         {formKind !== 'contact' && textField('business_name', businessNameLabel, 'text', 'organization')}
+        {formKind !== 'business_tax_inquiry' && !!topics?.length && (
+          <div className="min-w-0">
+            {label('topic', 'Topic')}
+            <select
+              id={fieldId('topic')}
+              data-field="topic"
+              name="topic"
+              value={values.topic}
+              onChange={(event) => update('topic', event.target.value)}
+              aria-invalid={errors.topic ? true : undefined}
+              aria-describedby={describedBy('topic')}
+              className={input}
+            >
+              <option value="">Choose a topic</option>
+              {topics.map((topic, i) => <option key={i}>{topic}</option>)}
+            </select>
+            {errorText('topic')}
+          </div>
+        )}
         {formKind === 'contact' && textField('subject', 'Subject')}
         {formKind === 'business_tax_inquiry' && (
           <div className="min-w-0">

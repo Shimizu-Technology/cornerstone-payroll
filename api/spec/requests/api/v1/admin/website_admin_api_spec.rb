@@ -95,6 +95,147 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
   describe "Organization Website Admin API" do
     let(:base_path) { "/api/v1/admin/organizations/#{org_a.id}/website" }
 
+    it "returns 204 and logs a failed object delete after removing the database record" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-library" } }
+      site_id = response.parsed_body.dig("site", "id")
+      asset = TenantScope.with_website_org(org_a.id) do
+        TenantSite.find(site_id).media_assets.create!(organization_id: org_a.id, kind: "photo", alt_text: "Sample",
+          storage_key: "website-media/sample", content_type: "image/webp", byte_size: 5, sha256: "a" * 64)
+      end
+      storage = instance_double(R2StorageService)
+      allow(R2StorageService).to receive(:new).and_return(storage)
+      allow(storage).to receive(:delete).and_raise(R2StorageService::UploadError)
+      allow(PayrollTelemetry).to receive(:log)
+      # Exercise the callback despite the transactional test wrapper.
+      allow(ActiveRecord).to receive(:after_all_transactions_commit).and_yield
+      delete "#{base_path}/media/#{asset.id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+      TenantScope.with_website_org(org_a.id) { expect(TenantSiteMediaAsset.exists?(asset.id)).to be(false) }
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, "website_media_storage_delete_failed",
+        hash_including(tenant_site_id: site_id, storage_key: asset.storage_key))
+    end
+
+    it "trims a favicon URL and removes a whitespace-only value without losing other SEO settings" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: {
+        template_key: "employer_business", site_host_label: "seabird",
+        seo_metadata: { favicon_url: " https://example.com/icon.png ", robots_index: false }
+      } }
+      expect(response).to have_http_status(:created), response.body
+      get base_path, headers: headers
+      expect(response.parsed_body.dig("site", "seo_metadata")).to eq("favicon_url" => "https://example.com/icon.png", "robots_index" => false)
+
+      put base_path, headers: headers, as: :json, params: { site: { seo_metadata: { favicon_url: "   ", robots_index: false } } }
+      expect(response).to have_http_status(:ok), response.body
+      get base_path, headers: headers
+      expect(response.parsed_body.dig("site", "seo_metadata")).to eq("robots_index" => false)
+    end
+
+    it "creates the employer training preset and checks template changes and SEO settings" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "seabird",
+        branding: { layout_style: "training_and_tours" } } }
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["pages"].pluck("title")).to contain_exactly("Home", "Team", "Programs", "Contact")
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "accounting_tax_firm" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      domain = ("a" * 63 + ".") * 3 + "b" * 61
+      put base_path, headers: headers, as: :json, params: { site: { seo_metadata: { analytics_provider: "plausible", analytics_id: domain } } }
+      expect(response).to have_http_status(:ok)
+      [ { analytics_provider: "plausible", analytics_id: domain + "b" }, { analytics_id: "example.com" }, { analytics_provider: "ga4" }, { analytics_provider: "custom", analytics_id: "example.com" },
+        { analytics_provider: "ga4", analytics_id: "G-abc123" }, { analytics_provider: "plausible", analytics_id: "Example.com" },
+        { analytics_provider: "cloudflare_web_analytics", analytics_id: "A" * 32 }, { schema_type: "Other" },
+        { twitter_card: "custom" }, { favicon_media_asset_id: "1" }, { favicon_url: "http://example.com/icon" } ].each do |seo|
+        put base_path, headers: headers, as: :json, params: { site: { seo_metadata: seo } }
+        expect(response).to have_http_status(:unprocessable_content), seo.inspect
+      end
+    end
+
+    it "protects media during a build but releases it when publishing fails before going live" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-release" } }
+      site_id = response.parsed_body.dig("site", "id")
+      asset, release = TenantScope.with_website_org(org_a.id) do
+        site = TenantSite.find(site_id)
+        photo = site.media_assets.create!(organization_id: org_a.id, kind: "photo", alt_text: "Sample",
+          storage_key: "website-media/sample", content_type: "image/webp", byte_size: 5, sha256: "a" * 64)
+        [ photo, site.releases.create!(version_number: 1, status: "building", snapshot: { "media" => [ photo.manifest ] }) ]
+      end
+      path = "#{base_path}/media/#{asset.id}"
+      delete path, headers: headers
+      expect(response).to have_http_status(:conflict)
+      TenantScope.with_website_org(org_a.id) { release.update!(status: "failed") }
+      delete path, headers: headers
+      expect(response).to have_http_status(:no_content)
+    end
+
+    it "uploads, previews, edits and protects referenced photos" do
+      require "vips"
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "sample-library" } }
+      path = "#{base_path}/media"
+      file = Rack::Test::UploadedFile.new(StringIO.new(Vips::Image.black(20, 20).pngsave_buffer), "image/png", true, original_filename: "sample.png")
+      post path, headers: headers, params: { file: file, kind: "photo", alt_text: "Sample" }
+      expect(response).to have_http_status(:created), response.body
+      id = response.parsed_body.dig("media", "id")
+      get "#{path}/#{id}/content", headers: headers
+      expect(response.media_type).to eq("image/webp")
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.headers["X-Content-Type-Options"]).to eq("nosniff")
+      put base_path, headers: headers, as: :json, params: { site: { seo_metadata: { favicon_media_asset_id: id } } }
+      expect(response).to have_http_status(:ok)
+      delete "#{path}/#{id}", headers: headers
+      expect(response).to have_http_status(:conflict)
+      put base_path, headers: headers, as: :json, params: { site: { seo_metadata: {} } }
+      patch "#{path}/#{id}", headers: headers, as: :json, params: { alt_text: "<script>" }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{path}/#{id}", headers: headers, as: :json, params: { caption: "Sample caption" }
+      expect(response).to have_http_status(:ok)
+      patch "#{base_path}/pages/home", headers: headers, as: :json, params: {
+        page: { sections: [ { type: "hero", heading: "Welcome", media_asset_id: id } ] }
+      }
+      expect(response).to have_http_status(:ok), response.body
+      get path, headers: headers
+      expect(response.parsed_body.fetch("media").first).to include("usage_count" => 1, "caption" => "Sample caption")
+      delete "#{path}/#{id}", headers: headers
+      expect(response).to have_http_status(:conflict)
+      patch "#{base_path}/pages/home", headers: headers, as: :json, params: { page: { sections: [] } }
+      delete "#{path}/#{id}", headers: headers
+      expect(response).to have_http_status(:no_content)
+    end
+
+    it "adds, renames, reorders and deletes only custom pages, counting hidden pages too" do
+      headers = sign_in(org_admin_a)
+      put base_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "harbor-finch" } }
+      expect(response).to have_http_status(:created)
+      %i[show_in_nav visible].each do |field|
+        patch "#{base_path}/pages/home", headers: headers, as: :json, params: { page: { field => nil } }
+        expect(response).to have_http_status(:unprocessable_content), response.body
+      end
+      7.times do |i|
+        put "#{base_path}/pages/custom-#{i}", headers: headers, as: :json, params: {
+          page: { title: "Course #{i}", slug: "course-#{i}", visible: false, position: i + 5 }
+        }
+        expect(response).to have_http_status(:created), response.body
+      end
+      put "#{base_path}/pages/extra", headers: headers, as: :json, params: { page: { title: "Extra", slug: "extra" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{base_path}/pages/custom-0", headers: headers, as: :json, params: {
+        page: { title: "Jobs", slug: "jobs", position: 1, show_in_nav: false, visible: true }
+      }
+      expect(response.parsed_body.fetch("page")).to include("slug" => "jobs", "position" => 1, "show_in_nav" => false)
+      patch "#{base_path}/pages/home", headers: headers, as: :json, params: { delete_page: true }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{base_path}/pages/custom-0", headers: headers, as: :json, params: { delete_page: true }
+      expect(response).to have_http_status(:no_content)
+      get base_path, headers: headers
+      expect(response.parsed_body["pages"].size).to eq(11)
+      TenantScope.with_website_org(org_a.id) do
+        expect(WebsiteAuditLog.where(action: "tenant_site_page#delete")).to exist
+      end
+    end
+
     it "returns the configured platform domain so the site address can be previewed before the site exists" do
       headers = sign_in(org_admin_a)
       previous = ENV.fetch("TENANT_SITES_BASE_DOMAIN", nil)
@@ -249,6 +390,18 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
       expect(response).to have_http_status(:created), response.body
       expect(response.parsed_body.dig("site", "company_id")).to eq(company_a1.id)
 
+      path = "#{company_a1_path}/pages/openings"
+      put path, headers: headers, as: :json, params: { page: { title: "Jobs", slug: "api" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      put path, headers: headers, as: :json, params: { page: { title: "Jobs", slug: "join-us" } }
+      expect(response).to have_http_status(:created)
+      patch path, headers: headers, as: :json, params: {
+        page: { sections: [ { type: "jobs_list", items: [ { title: "Trainer", summary: "<script>bad()</script>" } ] } ] }
+      }
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{company_a2_path}/pages/openings", headers: headers, as: :json, params: { delete_page: true }
+      expect(response).to have_http_status(:forbidden)
+
       post "#{company_a1_path}/domains", headers: headers, as: :json, params: { hostname: "client-one-biz.example.test" }
       expect(response).to have_http_status(:created)
 
@@ -267,6 +420,9 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
       viewer_headers = sign_in(client_viewer_a1)
       get company_a1_path, headers: viewer_headers
       expect(response).to have_http_status(:ok)
+      patch path, headers: viewer_headers, as: :json, params: { delete_page: true }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("client_view_only")
       patch company_a1_path, headers: viewer_headers, as: :json, params: { site: { branding: { display_name: "Blocked" } } }
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body.fetch("code")).to eq("client_view_only")

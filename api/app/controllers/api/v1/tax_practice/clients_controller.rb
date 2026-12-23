@@ -30,17 +30,27 @@ module Api
           unless ARCHIVE_FILTERS.include?(archived) && (client_type.nil? || TaxClient::CLIENT_TYPES.include?(client_type))
             return render json: { error: "Unknown archived or client_type filter" }, status: :unprocessable_content
           end
+          # Portal status filter (portal invites at scale): its own param.
+          portal_status = params[:portal_status].presence
+          unless portal_status.nil? || ::TaxPortal::ClientPortalStatus.valid?(portal_status)
+            return render json: { error: "Unknown portal_status filter" }, status: :unprocessable_content
+          end
 
           scope = TaxClient.for_organization(tax_organization).search(params[:q])
           scope = scope.active if archived == "active"
           scope = scope.archived if archived == "archived"
           scope = scope.where(client_type: client_type) if client_type
+          scope = ::TaxPortal::ClientPortalStatus.filter(scope, portal_status)
           total = scope.count
           clients = scope.ordered.offset((page - 1) * per_page).limit(per_page).to_a
+          portal = ::TaxPortal::ClientPortalStatus.for_clients(tax_organization, clients.map(&:id))
           # The search text may hold a name, so only whether one was sent is logged.
           tax_audit("read", metadata: { result_count: clients.size, total: total, archived: archived,
-            client_type: client_type, searched: params[:q].present? })
-          render json: { clients: clients.map { |client| TaxClientPayload.summary(client) },
+            client_type: client_type, searched: params[:q].present?, **{ portal_status: portal_status }.compact })
+          latest = latest_returns_for(clients)
+          render json: { clients: clients.map { |client|
+                           TaxClientPayload.summary(client).merge(latest_return: latest[client.id], portal: portal[client.id])
+                         },
             meta: { page: page, per_page: per_page, total: total } }
         end
 
@@ -144,6 +154,26 @@ module Api
         end
 
         private
+
+        # Each listed client's newest return (highest tax year, then newest),
+        # in one DISTINCT ON query for the page, so the list never needs every
+        # return to show where each client stands.
+        def latest_returns_for(clients)
+          return {} if clients.empty?
+
+          today = TaxReturnListQuery.guam_today
+          TaxReturn.for_organization(tax_organization).where(tax_client_id: clients.map(&:id))
+            .select("DISTINCT ON (tax_returns.tax_client_id) tax_returns.*")
+            .order(Arel.sql("tax_returns.tax_client_id, tax_returns.tax_year DESC, tax_returns.id DESC"))
+            .includes(:stage).to_a
+            .to_h do |tax_return|
+              late = tax_return.due_on.present? && !tax_return.stage&.is_terminal && tax_return.due_on < today
+              [ tax_return.tax_client_id, {
+                id: tax_return.id, tax_year: tax_return.tax_year, return_type: tax_return.return_type,
+                due_on: tax_return.due_on&.iso8601, late: late, stage: TaxReturnPayload.stage_reference(tax_return.stage)
+              } ]
+            end
+        end
 
         def set_client
           @client = find_tax_record!(TaxClient, params[:id])

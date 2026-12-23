@@ -43,6 +43,10 @@ module PortalNotifications
         "A W-9 link reached the wrong person",
         "The person who opened a Form W-9 link said it wasn't meant for them, so the link was stopped. Check the contractor's email before sending a new one."
       ],
+      "w4_link_reported" => [
+        "A W-4 link reached the wrong person",
+        "The person who opened a Form W-4 link said it wasn't meant for them, so the link was stopped. Check the employee's email before sending a new one."
+      ],
       "w9_applied" => [ "Form W-9 on file", "Your Form W-9 was reviewed and placed on file." ],
       "w9_invalid" => [ "Form W-9 could not be used", "Please submit a new Form W-9 or give the requester a signed paper Form W-9." ],
       "payroll_committed" => [ "Payroll committed", "Payroll is final. Pay statements post on pay date." ],
@@ -80,6 +84,17 @@ module PortalNotifications
       "timekeeping_kiosk_paused" => [
         "Possible PIN guessing",
         "A site kiosk was paused after many wrong PINs. Sign in to Site kiosks to review and unlock it."
+      ],
+      "timekeeping_kiosk_pin_conflict" => [
+        "Two workers share a time clock PIN",
+        "A worker typed a PIN that is also an AIRE PIN that hasn't moved yet, so the time clock refused it. " \
+          "Both workers now know that PIN. Sign in to Site kiosks, Workers, and choose Give PINs: it gives both workers " \
+          "a new PIN. Until then the time clock refuses that PIN."
+      ],
+      "timekeeping_kiosk_pin_probe" => [
+        "Many time clock PINs were tried",
+        "Someone typed many PINs into Site kiosks or PIN help, which can be a way to look for workers' PINs. " \
+          "Check the security log in Payroll, and if it wasn't expected, review who can manage time clocks."
       ],
       "timekeeping_kiosk_renewal_due" => [
         "Time clock setup ends soon",
@@ -226,12 +241,14 @@ module PortalNotifications
       return [ :w9_reviews, event.company_id ] if event.event_type == "w9_submitted"
       return [ :w9_status, event.company_id ] if event.event_type == "w9_status_changed"
       return [ :w9_link_reported, event.metadata["employee_id"] ] if event.event_type == "w9_link_reported"
+      return [ :w4_link_reported, event.metadata["employee_id"] ] if event.event_type == "w4_link_reported"
       return :file_requests if FILE_REQUEST_EVENTS.include?(event.event_type)
       return [ :contact_confirmation, event.company_id ] if event.event_type == "employee_contact_confirmation_requested"
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
         return [ :credentials, event.company_id ]
       end
-      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_renewal_due])
+      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_pin_conflict timekeeping_kiosk_pin_probe
+                                   timekeeping_kiosk_renewal_due])
         return [ :timekeeping_kiosks, event.company_id ]
       end
 
@@ -295,6 +312,23 @@ module PortalNotifications
           "Possible PIN guessing across your time clocks: #{count} wrong PINs in #{window}."
         else
           "Possible PIN guessing at #{safe_display_text(event.metadata['site_name']) || 'a site kiosk'}: #{count} wrong PINs in #{window}."
+        end
+        details = [ line, details.last ].compact
+      elsif events.one? && event.event_type == "timekeeping_kiosk_pin_conflict"
+        site = safe_display_text(event.metadata["site_name"])
+        line = site ? "A shared PIN was refused at #{site}." : "A shared PIN was refused at a site kiosk."
+        details = [ line, details.last ].compact
+      elsif events.one? && event.event_type == "timekeeping_kiosk_pin_probe"
+        line = case event.metadata["kind"]
+        when "in_use" then "One person got many \"PIN already in use\" answers in an hour."
+        when "in_use_day" then "One person got several \"PIN already in use\" answers today."
+        when "near_cap" then "One person or company used most of today's limit for typed PINs."
+        when "generate_day" then "One person or company used up the daily limit for new PINs."
+        when "generate_hour" then "One person or company used up the hourly limit for new PINs."
+        when "bulk_hour", "bulk_rotate_hour" then "One person or company ran Give PINs too many times this hour."
+        when "bulk_day", "bulk_rotate_day" then "One person or company ran Give PINs too many times today."
+        when "day" then "One person or company used up the daily limit for typed PINs."
+        else "One person or company used up the hourly limit for typed PINs."
         end
         details = [ line, details.last ].compact
       elsif events.one? && event.event_type == "timekeeping_kiosk_renewal_due"
@@ -370,7 +404,7 @@ module PortalNotifications
       if group.is_a?(Array)
         return "#{base}/year-end?year=#{group.last}" if group.first.in?(%i[tax_form_paper w2_posting])
         return "#{base}/contact-changes-to-confirm" if group.first == :contact_confirmation
-        return "#{base}/employees/#{group.last}" if group.first == :w9_link_reported
+        return "#{base}/employees/#{group.last}" if group.first.in?(%i[w9_link_reported w4_link_reported])
 
         group = group.first
       end

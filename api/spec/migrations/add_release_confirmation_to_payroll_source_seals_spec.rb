@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261221200000_add_release_confirmation_to_payroll_source_seals")
+require Rails.root.join("db/migrate/20261224120000_add_release_confirmation_to_payroll_source_seals")
 
 RSpec.describe AddReleaseConfirmationToPayrollSourceSeals do
   include PayrollSourceFreshnessFixture

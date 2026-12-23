@@ -1,6 +1,6 @@
 // Time clock polish (walkthrough #17, PR-G), on a phone (390 px) and a tablet (1280 px):
 // the header names a company once when its site shares the name, the manager's device
-// control sits quietly in the header, out of the PIN column, the meal break says "Meal break" everywhere, clock-out buttons point
+// control sits quietly in the header, out of the PIN column, the meal break is called "Lunch" on its button (W-B2), clock-out buttons point
 // out (only Go back points left), and a success with Undo stays up 10 seconds. Every step
 // checks no sideways scroll and 44 px or larger controls.
 //
@@ -75,13 +75,13 @@ for (const size of SIZES) {
       expect(errors).toEqual([]);
     });
 
-    test('Meal break naming, clock-out icons, and a 10 second Undo', async ({ page }) => {
+    test('Lunch naming, clock-out icons, and a 10 second Undo', async ({ page }) => {
       const errors = collectErrors(page);
       await openKiosk(page, { worker: 'short' });
       await signIn(page);
       await screenIs(page, 'worker');
-      await expect(page.locator('[data-kiosk-action="startMealBreak"]')).toContainText('Meal break');
-      await expect(page.locator('main')).not.toContainText(/lunch/i);
+      await expect(page.locator('[data-kiosk-action="startMealBreak"]')).toContainText('Lunch');
+      await expect(page.locator('main')).not.toContainText(/meal break/i);
       await expect(icon(page, '[data-kiosk-action="clockOut"]')).toHaveAttribute('data-icon', 'out');
       await shot(page, size.name, '02-worker-actions');
 
@@ -113,7 +113,7 @@ for (const size of SIZES) {
       await shot(page, size.name, '05-on-meal-break');
 
       await step(page, '[data-kiosk-action="endBreakOut"]', 'mealQuestion');
-      await expect(page.locator('main[data-kiosk-screen] h1').first()).toHaveText('Were you completely off duty for your entire meal break?');
+      await expect(page.locator('main[data-kiosk-screen] h1').first()).toHaveText('Were you fully off duty for your whole lunch?');
       await shot(page, size.name, '06-meal-question');
       expect(errors).toEqual([]);
     });

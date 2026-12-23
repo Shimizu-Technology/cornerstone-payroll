@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useBrand } from './contexts';
 import { takeHeadingFocusRequest } from './focus';
+import { keepFormNames } from './formNames';
 import { useDocumentTitle } from './hooks';
 import type { LoadErrorKind } from './useEmployeeData';
 
@@ -39,8 +40,8 @@ interface EmpButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>, EmpBut
   ref?: Ref<HTMLButtonElement>;
 }
 
-export function EmpButton({ variant, size, detail, block, className, type = 'button', ...props }: EmpButtonProps): ReactElement {
-  return <button type={type} className={empButtonClass({ variant, size, detail, block }, className)} {...props} />;
+export function EmpButton({ variant, size, detail, block, className, type = 'button', children, ...props }: EmpButtonProps): ReactElement {
+  return <button type={type} className={empButtonClass({ variant, size, detail, block }, className)} {...props}>{keepFormNames(children)}</button>;
 }
 
 interface EmpButtonLinkProps extends EmpButtonShape {
@@ -52,7 +53,7 @@ interface EmpButtonLinkProps extends EmpButtonShape {
 }
 
 export function EmpButtonLink({ to, variant, size, detail, block, className, state, onClick, children }: EmpButtonLinkProps): ReactElement {
-  return <Link to={to} state={state} onClick={onClick} className={empButtonClass({ variant, size, detail, block }, className)}>{children}</Link>;
+  return <Link to={to} state={state} onClick={onClick} className={empButtonClass({ variant, size, detail, block }, className)}>{keepFormNames(children)}</Link>;
 }
 
 /** The client's logo, or a monogram in the brand color when there's no logo or it fails to load. */
@@ -95,7 +96,7 @@ export function Page({ title, actions, before, children }: { title: string; acti
     <div className="emp-page">
       {before}
       <div className="emp-page-head">
-        <h1 ref={heading} tabIndex={-1} className="emp-h1">{title}</h1>
+        <h1 ref={heading} tabIndex={-1} className="emp-h1">{keepFormNames(title)}</h1>
         {actions}
       </div>
       {children}
@@ -136,7 +137,7 @@ export function Card({
     <section className={cn('emp-card', className)} aria-label={title} {...props}>
       {(title || action) && (
         <div className="emp-card-head">
-          {title && <h2 className="emp-h2">{title}</h2>}
+          {title && <h2 className="emp-h2">{keepFormNames(title)}</h2>}
           {action}
         </div>
       )}
@@ -234,7 +235,7 @@ export function DemoPill(): ReactElement {
 export function FormMessage({ tone, children }: { tone: 'bad' | 'good' | 'info'; children: ReactNode }): ReactElement {
   return (
     <div className={cn('emp-message', `emp-message-${tone}`)} role={tone === 'bad' ? 'alert' : 'status'}>
-      {children}
+      {keepFormNames(children)}
     </div>
   );
 }

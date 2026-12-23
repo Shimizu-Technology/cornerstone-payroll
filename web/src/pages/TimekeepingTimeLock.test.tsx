@@ -51,7 +51,7 @@ describe('Time lock page (W-D)', () => {
   it('lets an accountant given the right lock dates, and says nothing about a cutoff that is off', async () => {
     vi.mocked(timekeepingPeriodLocksApi.lock).mockResolvedValue({ lock: {
       id: '31', starts_on: '2026-12-01', ends_on: '2026-12-15', status: 'locked', lock_reason: 'Checked', locked_at: '2026-12-16T10:00:00+10:00',
-      locked_by: 'Demo Accountant', unlock_reason: null, unlocked_at: null, unlocked_by: null,
+      locked_by: 'Demo Accountant', locked_by_kind: 'cornerstone', unlock_reason: null, unlocked_at: null, unlocked_by: null, unlocked_by_kind: null,
     } });
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Lock dates' }));

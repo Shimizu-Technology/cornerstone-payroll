@@ -45,7 +45,7 @@ async function expectTouchTarget(locator: ReturnType<Page['locator']>): Promise<
 // ── Public intake API ──────────────────────────────────────────────────────
 
 async function mockIntakeApi(page: Page, options: { down?: boolean } = {}) {
-  const state = { submissions: [] as Json[], uploads: [] as Array<{ token?: string; name: string; category: string }>, forms: [] as Json[], other: [] as string[] };
+  const state = { submissions: [] as Json[], officeCodes: [] as Array<string | null>, uploads: [] as Array<{ token?: string; name: string; category: string }>, forms: [] as Json[], other: [] as string[] };
   let remaining = { files: 15, bytes: 100 * MB };
   await page.route('**/api/v1/**', async (route: Route) => {
     const request = route.request();
@@ -55,6 +55,7 @@ async function mockIntakeApi(page: Page, options: { down?: boolean } = {}) {
       if (options.down) return route.abort('connectionrefused');
       expect(request.headers()['authorization']).toBeUndefined();
       state.submissions.push((request.postDataJSON() as { submission: Json }).submission);
+      state.officeCodes.push(request.headers()['x-tax-intake-office-token'] ?? null);
       return json({ submission: { id: SUBMISSION_ID, status: 'received', upload_token: TOKEN, upload_token_expires_at: '2026-12-13T00:00:00Z', upload_limits: LIMITS } }, 201);
     }
     if (path === `/public/tax_intake/submissions/${SUBMISSION_ID}/documents` && request.method() === 'POST') {
@@ -258,6 +259,36 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.getByRole('button', { name: 'Start next person' }).click();
       await expect(page.getByLabel(/^First name/)).toHaveValue('');
       await expect.poll(() => state.submissions.length).toBe(2);
+    });
+
+    test('office staff set up the front-desk tablet once, and its submissions carry the code (#1531)', async ({ page }) => {
+      const state = await mockIntakeApi(page);
+      await page.goto('/intake?mode=kiosk');
+      const setup = page.locator('details', { hasText: 'Office staff: set up this tablet' });
+      await expect(setup).toBeVisible();
+      await expectTouchTarget(setup.locator('summary'));
+      await setup.locator('summary').click();
+      await expect(setup.getByText(/public limit of 30 forms an hour/)).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await expectAccessibleMain(page);
+      await setup.scrollIntoViewIfNeeded();
+      if (process.env.E2E_EVIDENCE_DIR) await setup.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/front-desk-kiosk-setup-${viewport.width}.png`, animations: 'disabled' });
+
+      await setup.getByLabel('Tablet code').fill(' synthetic-tablet-code--sig ');
+      await setup.getByRole('button', { name: 'Save tablet code' }).click();
+      await expect(setup.getByRole('status')).toContainText('set up for front-desk intake');
+      await expectTouchTarget(setup.getByRole('button', { name: 'Remove tablet code' }));
+      await expectAccessibleMain(page);
+      if (process.env.E2E_EVIDENCE_DIR) await setup.screenshot({ path: `${process.env.E2E_EVIDENCE_DIR}/front-desk-kiosk-saved-${viewport.width}.png`, animations: 'disabled' });
+
+      await fillIntake(page);
+      await page.getByRole('button', { name: 'Send my answers' }).click();
+      await expect(page.getByRole('heading', { name: 'Thanks, we got your answers' })).toBeVisible();
+      await expect.poll(() => state.officeCodes).toEqual(['synthetic-tablet-code--sig']);
+      // Device setup outlives the intake: the next person's form still sends it.
+      await page.getByRole('button', { name: 'Start next person' }).click();
+      expect(await page.evaluate(() => localStorage.getItem('public-tax-intake:front-desk-code'))).toBe('synthetic-tablet-code--sig');
+      expect(state.other).toEqual([]);
     });
 
     test('an unreachable API keeps the answers and shows the office’s phone and email', async ({ page }) => {

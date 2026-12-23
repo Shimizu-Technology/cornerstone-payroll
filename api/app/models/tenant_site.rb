@@ -4,14 +4,36 @@ class TenantSite < ApplicationRecord
   TEMPLATES = WebsitePageSchema::TEMPLATES
   STATUSES = %w[draft published unpublished].freeze
   BRANDING_KEYS = %w[
-    display_name tagline logo_url primary_color accent_color contact_email contact_phone address business_hours
+    layout_style social_links display_name tagline logo_media_asset_id logo_url primary_color accent_color contact_email contact_phone address business_hours
   ].freeze
-  SEO_KEYS = %w[title_template default_description og_image_url robots_index].freeze
+  SCHEMA_TYPES = %w[LocalBusiness Organization EducationalOrganization SportsActivityLocation TouristAttraction AccountingService].freeze
+  CARDS = %w[summary summary_large_image].freeze
+  ANALYTICS = {
+    "plausible" => WebsiteHostRegistry::BASE_DOMAIN_PATTERN,
+    "cloudflare_web_analytics" => /\A[0-9a-f]{32}\z/,
+    "ga4" => /\AG-[A-Z0-9]{6,14}\z/
+  }.freeze
+
+  def self.analytics_valid?(provider, id)
+    return true if [ provider, id ].all? { |item| item.nil? || (item.is_a?(String) && item.blank?) }
+
+    return false unless id.is_a?(String)
+    return false if provider == "plausible" && id.length > WebsiteHostRegistry::MAX_HOSTNAME_LENGTH
+
+    ANALYTICS[provider]&.match?(id)
+  end
+
+  def self.favicon_url?(url)
+    WebsitePageSchema.valid_https_url?(url) && !url.match?(%r{r2\.cloudflarestorage\.com|\.r2\.dev|/api/v1/}i)
+  end
+
+  SEO_KEYS = %w[favicon_media_asset_id favicon_url schema_type twitter_card analytics_provider analytics_id title_template default_description og_image_media_asset_id og_image_url robots_index].freeze
 
   belongs_to :organization
   belongs_to :company, optional: true
   belongs_to :published_release, class_name: "TenantSiteRelease", optional: true
 
+  has_many :media_assets, class_name: "TenantSiteMediaAsset", dependent: :restrict_with_error
   has_many :pages, class_name: "TenantSitePage", dependent: :restrict_with_error
   has_many :releases, class_name: "TenantSiteRelease", dependent: :restrict_with_error
   has_many :domains, class_name: "TenantDomain", dependent: :restrict_with_error
@@ -30,7 +52,11 @@ class TenantSite < ApplicationRecord
   validate :scope_immutable, on: :update
   validate :company_scope_consistent
   validate :published_requires_first_published_at
+  validate do
+    errors.add(:base, "Choose photos from this site") unless TenantSiteMediaAsset.resolve(self, [ branding, seo_metadata ])
+  end
   validate :branding_valid
+  validate :notification_settings_valid
   validate :seo_metadata_valid
 
   scope :for_organization, ->(org) { where(organization_id: org.is_a?(Organization) ? org.id : org) }
@@ -59,6 +85,10 @@ class TenantSite < ApplicationRecord
     self.site_host_label = WebsiteHostRegistry.normalize_label(site_host_label) if site_host_label.is_a?(String)
     self.branding = {} if branding.nil?
     self.seo_metadata = {} if seo_metadata.nil?
+    return unless seo_metadata.is_a?(Hash) && seo_metadata["favicon_url"].is_a?(String)
+
+    seo_metadata["favicon_url"] = seo_metadata["favicon_url"].strip
+    seo_metadata.delete("favicon_url") if seo_metadata["favicon_url"].empty?
   end
 
   def site_host_label_valid
@@ -124,6 +154,24 @@ class TenantSite < ApplicationRecord
     end
   end
 
+  def notification_settings_valid
+    settings = notification_settings
+    unless settings.is_a?(Hash) && (settings.keys - %w[alert_emails include_details_in_email]).empty?
+      return errors.add(:notification_settings, "contains unsupported settings")
+    end
+
+    emails = settings.fetch("alert_emails", [])
+    unless emails.is_a?(Array) && emails.size <= 5 &&
+        emails.all? { |e| e.is_a?(String) && WebsitePageSchema.valid_application_url?("mailto:#{e.strip}") } &&
+        emails.map { |e| e.strip.downcase }.uniq.size == emails.size
+      errors.add(:notification_settings, "choose up to five distinct email addresses")
+    end
+    details = settings.fetch("include_details_in_email", false)
+    unless details == false || (details == true && template_key == "employer_business")
+      errors.add(:notification_settings, "message details are available only for business websites")
+    end
+  end
+
   def branding_valid
     unless branding.is_a?(Hash)
       errors.add(:branding, "must be an object")
@@ -131,6 +179,14 @@ class TenantSite < ApplicationRecord
     end
 
     raw = branding.stringify_keys
+    links = raw.fetch("social_links", [])
+    unless links.is_a?(Array) && links.size <= 8 && links.all? { |link| WebsitePageSchema.social_link?(link) }
+      errors.add(:branding, "choose up to eight valid social links")
+    end
+    style = raw["layout_style"]
+    unless style.nil? || style == "standard" || (style == "training_and_tours" && template_key == "employer_business")
+      errors.add(:branding, "choose a layout available for this template")
+    end
     unknown = raw.keys - BRANDING_KEYS
     errors.add(:branding, "contains unsupported keys: #{unknown.sort.join(', ')}") if unknown.any?
 
@@ -162,6 +218,15 @@ class TenantSite < ApplicationRecord
     end
 
     raw = seo_metadata.stringify_keys
+    unless self.class.analytics_valid?(raw["analytics_provider"], raw["analytics_id"])
+      errors.add(:seo_metadata, "choose a supported analytics provider and matching ID")
+    end
+    if !raw["favicon_url"].nil? && raw["favicon_url"] != "" && !self.class.favicon_url?(raw["favicon_url"])
+      errors.add(:seo_metadata, "choose a public HTTPS favicon URL")
+    end
+    { "schema_type" => SCHEMA_TYPES, "twitter_card" => CARDS }.each do |key, choices|
+      errors.add(:seo_metadata, "unsupported #{key}") unless raw[key].nil? || choices.include?(raw[key])
+    end
     unknown = raw.keys - SEO_KEYS
     errors.add(:seo_metadata, "contains unsupported keys: #{unknown.sort.join(', ')}") if unknown.any?
 

@@ -34,6 +34,8 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
   end
 
   before do
+    # Written for the opt-in mode: rest and lunch offered, relief asked (W-B1).
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
     allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
       .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
     EmployeeAppSwitch::Enforcement.reset_cache!
@@ -148,13 +150,14 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
 
   describe "start and end" do
     it "uses the recorded minimum after a policy edit and guards the snapshot and pay against direct writes" do
-      in_company { TimekeepingPolicySetting.create!(company: company, minimum_unpaid_meal_minutes: 45, rest_break_minutes: 20) }
+      in_company { BreakPolicyHelpers.policy_settings!(company, minimum_unpaid_meal_minutes: 45, rest_break_minutes: 20) }
       clock_in_at("2026-12-08 07:00")
       id = start_break_at("2026-12-08 08:00")
       expect(@session.fetch("worker")).to include("rest_break_minutes" => 20, "minimum_unpaid_meal_minutes" => 45)
       expect(response.parsed_body.dig("break", "minimum_unpaid_meal_seconds")).to eq(2700)
       in_company do
-        TimekeepingPolicySetting.find_by!(company: company).update!(minimum_unpaid_meal_minutes: 30, version: 2)
+        setting = TimekeepingPolicySetting.find_by!(company: company)
+        setting.update!(minimum_unpaid_meal_minutes: 30, version: setting.version + 1)
         row = TimekeepingBreak.find(id)
         expect { row.update!(minimum_unpaid_meal_seconds: 1800) }.to raise_error(ActiveRecord::ReadonlyAttributeError)
         expect(row.update(paid: false)).to be(false)
@@ -566,7 +569,7 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
       end
 
       it "uses the company's meal limit on the phone too" do
-        in_company { TimekeepingPolicySetting.create!(company: company, long_meal_threshold_minutes: 180) }
+        in_company { BreakPolicyHelpers.policy_settings!(company, long_meal_threshold_minutes: 180) }
         at("2026-12-08 07:00") { phone_post("in", { action_key: "c-in" }) }
         at("2026-12-08 11:00") { phone_post("breaks/start", { action_key: "c-meal", break_type: "unpaid_meal" }) }
         break_id = response.parsed_body.dig("break", "id")
@@ -627,7 +630,7 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
   # threshold it used, so a later change never rewrites history.
   describe "the company's long-break limits" do
     def set_policy!(**attributes)
-      in_company { TimekeepingPolicySetting.create!(company: company, **attributes) }
+      in_company { BreakPolicyHelpers.policy_settings!(company, **attributes) }
     end
 
     it "uses a 60-minute meal and 20-minute rest limit, records them, and keeps the break paid until reviewed" do
@@ -1063,6 +1066,68 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
           Timekeeping::PhoneClock.allocate.send(:normalize_exception_type!, type)
         end.to raise_error(Timekeeping::PhoneClock::ValidationError) { |err| expect(err.code).to eq("invalid_exception_type") }
       end
+    end
+  end
+  describe "the no-question lunch default and the worked-lunch report (W-B1)" do
+    before { BreakPolicyHelpers.policy_settings!(company, meal_relief_question: false) }
+
+    def report_at(local, break_id, key: "kr-#{SecureRandom.hex(4)}")
+      at(local) { kiosk_post("breaks/worked_lunch_reports", { action_key: key, break_id: break_id }) }
+    end
+
+    it "saves an unanswered lunch unpaid by company policy, keeps a short one paid, and offers the report" do
+      shift_id = clock_in_at("2026-12-08 07:00")
+      lunch = start_break_at("2026-12-08 11:00")
+      expect(end_break_at("2026-12-08 11:40")).to have_http_status(:ok), response.body
+      expect(response.parsed_body["break"]).to include("paid" => false, "meal_relief_source" => "company_policy")
+      short = start_break_at("2026-12-08 13:00")
+      expect(end_break_at("2026-12-08 13:20")).to have_http_status(:ok)
+      expect(response.parsed_body["break"]).to include("paid" => true, "meal_relief_source" => nil)
+
+      at("2026-12-08 13:30") { sign_in! }
+      worker = @session.fetch("worker")
+      expect(worker).to include("meal_relief_question" => false)
+      expect(worker["break_options"].map { |option| option["kind"] }).to eq(%w[paid_rest unpaid_meal])
+      expect(worker["reportable_lunches"].map { |row| row["break_id"] }).to eq([ lunch.to_s ])
+      expect(short).to be_present
+      expect(shift_id).to be_present
+    end
+
+    it "files an append-only report right after lunch or at the next PIN entry, and refuses an old lunch" do
+      shift_id = clock_in_at("2026-12-08 07:00")
+      lunch = start_break_at("2026-12-08 11:00")
+      end_break_at("2026-12-08 11:40")
+      before_break = in_company { TimekeepingBreak.find(lunch).attributes }
+
+      expect(report_at("2026-12-08 11:41", lunch, key: "kiosk-worked")).to have_http_status(:created), response.body
+      expect(response.parsed_body["lunch_report"]).to include("break_id" => lunch.to_s, "capture_channel" => "kiosk")
+      expect(report_at("2026-12-08 11:42", lunch, key: "kiosk-worked")).to have_http_status(:ok)
+      in_company do
+        expect(TimekeepingBreak.find(lunch).attributes).to eq(before_break)
+        expect(TimekeepingShiftReviewDecision.where(shift_id: shift_id)).to be_empty
+        report = TimekeepingShiftException.find_by!(exception_type: "meal_interruption_report")
+        expect(report).to have_attributes(capture_channel: "kiosk", authority_kind: "worker_report", actor_user_id: nil)
+        expect(AuditLog.where(company_id: company.id, action: "timekeeping_shift#worked_during_lunch_reported").sole.user_id).to be_nil
+      end
+
+      at("2026-12-09 07:00") { expect(kiosk_post("clock/out", { action_key: "out-late" })).to have_http_status(:ok) }
+      day_two = clock_in_at("2026-12-10 07:00")
+      old_lunch = start_break_at("2026-12-10 11:00")
+      end_break_at("2026-12-10 11:45")
+      expect(report_at("2026-12-11 23:46", old_lunch).parsed_body["code"]).to eq("break_not_reportable_here")
+      expect(response.parsed_body["error"] || response.parsed_body["message"]).to include("Ask your manager")
+      expect(day_two).to be_present
+    end
+
+    it "refuses with 'ask your manager' once the lunch is in a locked period, and writes nothing" do
+      clock_in_at("2026-12-08 07:00")
+      lunch = start_break_at("2026-12-08 11:00")
+      end_break_at("2026-12-08 11:40")
+      allow(Timekeeping::PeriodLocks).to receive(:covering_lock).and_return(Object.new)
+      expect(report_at("2026-12-08 11:41", lunch)).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("period_locked")
+      expect(response.parsed_body["error"] || response.parsed_body["message"]).to include("Ask your manager")
+      in_company { expect(TimekeepingShiftException.where(exception_type: "meal_interruption_report")).to be_empty }
     end
   end
 end

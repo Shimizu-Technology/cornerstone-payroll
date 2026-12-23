@@ -33,6 +33,7 @@ RSpec.describe Timekeeping::StaffAssistedEntry do
       TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: catalog[:hangar], is_primary: true)
       TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: catalog[:flight])
     end
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def record(**overrides)

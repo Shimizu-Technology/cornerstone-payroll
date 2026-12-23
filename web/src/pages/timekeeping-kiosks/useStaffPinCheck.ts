@@ -12,9 +12,20 @@ export type StaffPinCheck =
 const IDLE: StaffPinCheck = { state: 'idle' };
 const CHECKING: StaffPinCheck = { state: 'checking' };
 
-function pinKey(employeeId: string | null, pin: string, digits: number): string | null {
-  return employeeId && pin.length === digits ? `${employeeId}:${pin}` : null;
+/** A fixed length, or the company's PIN-only range (shortest allowed to 8). */
+export type StaffPinLength = number | { min: number; max: number };
+
+function inRange(pin: string, digits: StaffPinLength): boolean {
+  return typeof digits === 'number' ? pin.length === digits : pin.length >= digits.min && pin.length <= digits.max;
 }
+
+function pinKey(employeeId: string | null, pin: string, digits: StaffPinLength): string | null {
+  return employeeId && inRange(pin, digits) ? `${employeeId}:${pin}` : null;
+}
+
+// With a range, every keystroke past the minimum is a whole PIN, so the check
+// waits for a pause in typing instead of firing per digit.
+const RANGE_CHECK_DELAY_MS = 400;
 
 /**
  * Checks a staff-typed PIN once it has every digit, so the dialog can say why
@@ -25,7 +36,7 @@ function pinKey(employeeId: string | null, pin: string, digits: number): string 
 export function useStaffPinCheck(
   employeeId: string | null,
   pin: string,
-  digits: number,
+  digits: StaffPinLength,
   /** Defaults to the page audience's check (`useKiosksApi()`), so client managers hit the client endpoint. */
   checkWorkerPin?: ReturnType<typeof useKiosksApi>['checkWorkerPin'],
 ): {
@@ -49,7 +60,7 @@ export function useStaffPinCheck(
   useEffect(() => {
     if (!key || !employeeId) return undefined;
     let live = true;
-    runCheck(employeeId, pin).then((response) => {
+    const run = () => { void runCheck(employeeId, pin).then((response) => {
       if (!live) return;
       setResult({
         key,
@@ -58,8 +69,10 @@ export function useStaffPinCheck(
     }).catch((error: unknown) => {
       if (!live) return;
       setResult({ key, check: error instanceof ApiError && error.status === 429 ? { state: 'problem', message: error.message } : { state: 'ok' } });
-    });
-    return () => { live = false; };
+    }); };
+    // A fixed length checks at once; a range waits for a pause in typing.
+    const timer = typeof digits === 'number' ? (run(), undefined) : setTimeout(run, RANGE_CHECK_DELAY_MS);
+    return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
     // The key already holds the employee and PIN.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, runCheck]);

@@ -6,9 +6,9 @@ Your company uses one or both of these: the **phone clock** in the employee app,
 
 **Clock in.** If you work at more than one site or job, pick a **Site** and a **Work category** (both optional, but choose both or neither). With six or fewer categories you tap one; with more you pick from a list. Returning workers start with their last job picked ("Your last job is picked. Tap another to change it."). On your first shift, your primary (or only) site is picked for you (plus your work category if you only have one), and your primary site is marked **(Primary)**.
 
-**While you work.** The timer shows **time worked** on this shift, less any unpaid lunch. To change jobs, choose a category under **Switch work category** and tap **Switch work**. You can switch once you've worked at least a minute on the current job. At companies with clock rules on, **Recent shifts** shows the full switched-work trail (for example, `Prep line → Dish station` and the time you changed work).
+**While you work.** The timer shows **time worked** on this shift, less any unpaid lunch. To change jobs without clocking out: with one other job, tap **Switch to {job}** and confirm; with two or more, choose the job under **Switch work category** and tap **Switch work**. You stay clocked in. You can switch once you've worked at least a minute on the current job. At companies with clock rules on, **Recent shifts** shows the full switched-work trail (for example, `Prep line → Dish station` and the time you changed work).
 
-**Breaks.** Tap **Rest break** (paid), **Lunch break** (unpaid if you take the full off-duty time, paid if shorter) or **On-duty meal** (paid, you stay on duty). On a lunch break, tick the box only if you were completely off duty. When you're done, tap **End break**. At the end of the day, **End break & clock out** does both together.
+**Breaks.** Your company chooses which breaks you see. By default there is one: **Lunch**. A lunch is unpaid if it lasts at least the company's minimum (usually 30 minutes) and paid if it's shorter. When you're back, tap **Clock back in**. If your company also offers **Short break** (always paid) or **On-duty meal** (paid, you stay on duty), end those with **End break**. You aren't asked whether you were off duty unless your company turns that question on. Worked during a lunch? Tap **I worked during lunch** on that shift under **Recent shifts**; your manager checks it and pays the lunch. At the end of the day, **End break & clock out** does both together.
 
 **Clock out.** Every phone clock-out (including **End break & clock out**) opens a quick confirmation before ending your shift—with an extra amber warning if your shift is under an hour or open more than 12 hours:
 - **Clock out now** (or **End break & clock out now**) if the time is right.
@@ -27,9 +27,11 @@ Your company uses one or both of these: the **phone clock** in the employee app,
 
 **Sign in.** Enter your PIN (or your worker number and then your PIN, depending on how your company set it up) and tap **Continue**. Forgot your PIN? Ask your manager for a new one. Tap **This isn't me** if the wrong name shows.
 
-**Clock in, breaks and going home.** Tap **Rest break**, **Meal break** or **On-duty meal** to start a break; **Back to work** to end it; **Go home** to end your break and clock out. Each tap waits 5 seconds first (tap **Cancel** to stop). Afterwards the screen shows **Undo** for about 10 seconds in case you tapped the wrong thing.
+**Clock in.** With one job, tap **Clock in**. With two or more, tap your job's tile to clock in.
 
-**Switch work.** Tap **Switch work**, then the job you're on now. You need at least one minute on the current job first.
+**Breaks and going home.** Tap **Lunch** (or another break your company offers) to start a break, **Back to work** to end it, or **Go home** to end your break and clock out. You aren't asked whether you were off duty unless your company turns that question on. Worked during lunch? Tap **Worked during lunch? Tell your manager**. Each tap saves right away. Afterwards the screen shows **Undo** for a few seconds (up to 12 seconds after your tap) in case you tapped the wrong thing.
+
+**Switch work.** You stay clocked in. You need at least one minute on the current job first; until then the time clock shows a short countdown. With one other job, tap **Switch to** that job, then **Switch**. With two or more, tap **Switch work**, then tap the new job; that saves right away.
 
 **I stopped earlier.** If you're still clocked in but stopped working earlier, tap **I stopped earlier**. If you were on a break, set when the break ended first. Then set when you stopped with the −/+ buttons and tap **Save stop time**. Your manager will check it.
 

@@ -1,3 +1,4 @@
+import type { WebsiteMedia } from '@/website/media';
 import api from '@/services/api';
 import type {
   WebsiteBranding, WebsiteFormKind, WebsitePageKey, WebsiteSection, WebsiteSeoMetadata, WebsiteTemplateKey,
@@ -17,7 +18,9 @@ export type WebsiteDnsStatus = 'pending' | 'verified' | 'failed' | 'expired' | '
 export type WebsiteSslStatus = 'pending' | 'active' | 'failed' | 'removed';
 export type WebsiteSubmissionStatus = 'new' | 'in_progress' | 'resolved' | 'spam';
 
+export interface NotificationSettings { alert_emails?: string[]; include_details_in_email?: boolean }
 export interface WebsiteAdminSite {
+  notification_settings?: NotificationSettings;
   id: number;
   organization_id: number;
   company_id: number | null;
@@ -45,6 +48,7 @@ export interface WebsiteAdminPage {
   sections: WebsiteSection[];
   position: number;
   visible: boolean;
+  show_in_nav?: boolean;
   updated_at: string | null;
 }
 
@@ -151,6 +155,7 @@ export interface WebsiteSubmission {
   submitter_phone: string | null;
   payload: {
     business_name?: string;
+    topic?: string;
     subject?: string;
     message?: string;
     entity_type?: string;
@@ -168,13 +173,14 @@ export interface WebsiteSubmission {
 }
 
 export interface WebsiteSiteInput {
+  notification_settings?: NotificationSettings;
   template_key?: WebsiteTemplateKey;
   site_host_label?: string;
   branding?: WebsiteBranding;
   seo_metadata?: WebsiteSeoMetadata;
 }
 
-export type WebsitePageInput = Partial<Pick<WebsiteAdminPage, 'title' | 'slug' | 'seo_title' | 'seo_description' | 'sections' | 'position' | 'visible'>>;
+export type WebsitePageInput = Partial<Pick<WebsiteAdminPage, 'title' | 'slug' | 'seo_title' | 'seo_description' | 'sections' | 'position' | 'visible' | 'show_in_nav'>>;
 
 export function websiteScopePath(scope: WebsiteScope): string {
   return scope.kind === 'organization'
@@ -197,10 +203,17 @@ function companyOption(scope: WebsiteScope): { companyId: number | null } {
 }
 
 export const websiteAdminApi = {
+  media: (scope: WebsiteScope) => api.get<{ media: WebsiteMedia[] }>(`${websiteScopePath(scope)}/media`, undefined, companyOption(scope)),
+  content: (scope: WebsiteScope, id: number) => api.getBlobWithParams(`${websiteScopePath(scope)}/media/${id}/content`, undefined, companyOption(scope)),
+  uploadMedia: (scope: WebsiteScope, data: FormData) => api.postForm(`${websiteScopePath(scope)}/media`, data, companyOption(scope)),
+  updateMedia: (scope: WebsiteScope, id: number, data: Partial<WebsiteMedia>) => api.patch(`${websiteScopePath(scope)}/media/${id}`, data, companyOption(scope)),
+  deleteMedia: (scope: WebsiteScope, id: number) => api.delete(`${websiteScopePath(scope)}/media/${id}`, companyOption(scope)),
   overview: (scope: WebsiteScope, signal?: AbortSignal) =>
     api.get<WebsiteOverview>(websiteScopePath(scope), undefined, { ...companyOption(scope), signal }),
   saveSite: (scope: WebsiteScope, site: WebsiteSiteInput) =>
     api.put<{ site: WebsiteAdminSite; pages: WebsiteAdminPage[] }>(websiteScopePath(scope), { site }, companyOption(scope)),
+  deletePage: (scope: WebsiteScope, pageKey: WebsitePageKey) =>
+    api.patch<void>(`${websiteScopePath(scope)}/pages/${encodeURIComponent(pageKey)}`, { delete_page: true }, companyOption(scope)),
   savePage: (scope: WebsiteScope, pageKey: WebsitePageKey, page: WebsitePageInput) =>
     api.put<{ page: WebsiteAdminPage }>(`${websiteScopePath(scope)}/pages/${pageKey}`, { page }, companyOption(scope)),
   publishing: (scope: WebsiteScope, signal?: AbortSignal) =>

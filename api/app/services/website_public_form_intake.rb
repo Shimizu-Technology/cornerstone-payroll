@@ -21,7 +21,7 @@ class WebsitePublicFormIntake
 
   FORM_KINDS = WebsiteFormSubmission::FORM_KINDS
   TEXT_LIMITS = {
-    "name" => 200, "business_name" => 200, "subject" => 200, "tax_year" => 20, "message" => 5_000
+    "name" => 200, "business_name" => 200, "topic" => 120, "subject" => 200, "tax_year" => 20, "message" => 5_000
   }.freeze
   REQUIRED_FIELDS = {
     "contact" => %w[name email message],
@@ -123,7 +123,7 @@ class WebsitePublicFormIntake
 
   def redact!(fields)
     redacted = []
-    %w[name business_name subject tax_year message].each do |key|
+    %w[name business_name topic subject tax_year message].each do |key|
       fields[key], changed = WebsiteSensitivePatternRedactor.redact(fields[key])
       redacted << key if changed
     end
@@ -138,12 +138,12 @@ class WebsitePublicFormIntake
   end
 
   def spam?(fields)
-    fields.values_at("name", "business_name", "subject", "message").compact.sum { |text| text.scan(LINK_PATTERN).size } >= SPAM_LINK_THRESHOLD
+    fields.values_at("name", "business_name", "topic", "subject", "message").compact.sum { |text| text.scan(LINK_PATTERN).size } >= SPAM_LINK_THRESHOLD
   end
 
   def persist!(fields, reference_uuid:, status:, redacted_fields:)
     now = Time.current
-    payload = fields.slice("business_name", "subject", "message", "entity_type", "tax_year", "preferred_contact", "source_path")
+    payload = fields.slice("business_name", "topic", "subject", "message", "entity_type", "tax_year", "preferred_contact", "source_path")
       .compact
     payload["services"] = fields["services"] if fields["services"].any?
     payload["redacted_fields"] = redacted_fields if redacted_fields.any?

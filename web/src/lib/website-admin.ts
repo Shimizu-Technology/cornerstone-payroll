@@ -7,15 +7,17 @@ import { ApiError } from '@/services/api';
 import type {
   WebsiteAdminPage, WebsiteAdminSite, WebsiteDnsStatus, WebsiteRelease, WebsiteSslStatus, WebsiteSubmissionStatus,
 } from '@/services/website-admin';
-import { contrastRatio, siteColors } from '@/website/site-data';
+import { CORE_PAGE_KEYS } from '@/website/types';
+import { contrastRatio, siteColors, websitePalette } from '@/website/site-data';
 import type {
   WebsiteBranding, WebsiteFormKind, WebsitePageKey, WebsiteSeoMetadata, WebsiteSiteData, WebsiteTemplateKey,
 } from '@/website/types';
 
-export const WEBSITE_TABS = ['address', 'content', 'publish', 'domains', 'leads'] as const;
+export const WEBSITE_TABS = ['address', 'content', 'media', 'publish', 'domains', 'leads'] as const;
 export type WebsiteTab = (typeof WEBSITE_TABS)[number];
 export const WEBSITE_TAB_LABELS: Record<WebsiteTab, string> = {
   address: 'Address & publishing',
+  media: 'Media library',
   content: 'Pages & look',
   publish: 'Publish & history',
   domains: 'Your own domain',
@@ -31,7 +33,38 @@ export const TEMPLATE_LABELS: Record<WebsiteTemplateKey, string> = {
   employer_business: 'Small business employer',
 };
 
-export const PAGE_KEYS: readonly WebsitePageKey[] = ['home', 'about', 'services', 'resource', 'contact'];
+export const PRESETS = { ...TEMPLATE_LABELS, training_and_tours: 'Training & tours (image-led)' };
+
+export const ANALYTICS_ID_LIMIT = { plausible: 253, ga4: 16, cloudflare_web_analytics: 32 };
+
+export function analyticsProblem({ analytics_provider: provider, analytics_id: id }: WebsiteSeoMetadata) {
+  if (!provider?.trim() && !id?.trim()) return;
+  switch (provider) {
+    case 'plausible':
+      if (id && id.length > ANALYTICS_ID_LIMIT.plausible) return 'Enter a domain of 253 characters or fewer.';
+      if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id ?? '')) return 'Enter a lowercase domain such as example.com.';
+      break;
+    case 'ga4':
+      if (!/^G-[A-Z0-9]{6,14}$/.test(id ?? '')) return 'Enter G- followed by 6 to 14 uppercase letters or digits.';
+      break;
+    case 'cloudflare_web_analytics':
+      if (!/^[0-9a-f]{32}$/.test(id ?? '')) return 'Enter the 32-character token using digits and lowercase a–f.';
+      break;
+    default: return 'Choose an analytics provider.';
+  }
+}
+
+export const MAX_PAGES_PER_SITE = 12;
+// Mirror WebsitePageSchema::RESERVED and the migration. The core Resources page also owns /resources.
+const reserved = new Set('api admin app payroll tax clock kiosk supervisor employee assets static public auth login logout index 404 sitemap robots portal intake sign-in sign-out signup dashboard webhooks preview resources'.split(' '));
+
+export function slugProblem(slug: string, pages: WebsiteEditorPage[], key: string): string | undefined {
+  if (slug.length < 2 || slug.length > 60 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return 'Use 2–60 lowercase letters or numbers, separated by single hyphens.';
+  if (reserved.has(slug) || PAGE_KEYS.includes(slug)) return 'This address is reserved.';
+  if (pages.some((item) => item.page_key !== key && item.slug === slug)) return 'Another page already uses this address.';
+}
+
+export const PAGE_KEYS = CORE_PAGE_KEYS;
 export const PAGE_LABELS: Record<WebsitePageKey, string> = {
   home: 'Home',
   about: 'About',
@@ -179,10 +212,12 @@ export interface WebsiteEditorPage {
   sections: WebsiteAdminPage['sections'];
   position: number;
   visible: boolean;
+  show_in_nav?: boolean;
 }
 
 export interface WebsiteEditorState {
   template_key: WebsiteTemplateKey;
+  notification_settings?: import('@/services/website-admin').NotificationSettings;
   branding: WebsiteBranding;
   seo_metadata: WebsiteSeoMetadata;
   pages: WebsiteEditorPage[];
@@ -207,7 +242,7 @@ export function usableDraft(value: unknown): WebsiteDraft | null {
   if (typeof draft.base_stamp !== 'string' || !state || typeof state !== 'object') return null;
   if (!Array.isArray(state.pages) || !(typeof state.template_key === 'string' && state.template_key in TEMPLATE_LABELS)) return null;
   if (!state.branding || typeof state.branding !== 'object' || !state.seo_metadata || typeof state.seo_metadata !== 'object') return null;
-  const pagesOk = state.pages.every((page) => page && typeof page === 'object' && PAGE_KEYS.includes(page.page_key) && typeof page.title === 'string' && Array.isArray(page.sections));
+  const pagesOk = state.pages.every((page) => page && typeof page === 'object' && typeof page.page_key === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(page.page_key) && typeof page.slug === 'string' && typeof page.title === 'string' && Array.isArray(page.sections));
   return pagesOk ? draft as WebsiteDraft : null;
 }
 
@@ -218,6 +253,7 @@ export function websiteDraftKey(scopeKey: string): string {
 export function editorStateFrom(site: WebsiteAdminSite, pages: WebsiteAdminPage[]): WebsiteEditorState {
   return {
     template_key: site.template_key,
+    notification_settings: site.notification_settings,
     branding: { ...site.branding },
     seo_metadata: { ...site.seo_metadata },
     pages: [...pages].sort((a, b) => a.position - b.position).map((page) => ({
@@ -229,6 +265,7 @@ export function editorStateFrom(site: WebsiteAdminSite, pages: WebsiteAdminPage[
       sections: page.sections,
       position: page.position,
       visible: page.visible,
+      show_in_nav: page.show_in_nav ?? true,
     })),
   };
 }
@@ -249,16 +286,11 @@ export function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Each template's own colors (PublicWebsite's defaults), shown as the color fields' examples. */
-export const TEMPLATE_COLOR_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
-  accounting_tax_firm: { primary: '#1d3a5f', accent: '#a16207' },
-  employer_business: { primary: '#7c2d12', accent: '#0f766e' },
-};
-
 /** How readable the brand color is on buttons, and what the site does about it. */
-export function primaryColorFeedback(color: string, template: WebsiteTemplateKey): { tone: 'ok' | 'warn'; text: string } {
-  if (!isHexColor(color)) return { tone: 'warn', text: `Enter a color like ${TEMPLATE_COLOR_DEFAULTS[template].primary}. Until then the template’s own color is used.` };
-  const colors = siteColors(color, undefined, TEMPLATE_COLOR_DEFAULTS[template]);
+export function primaryColorFeedback(color: string, template: WebsiteTemplateKey, layout?: WebsiteBranding['layout_style']): { tone: 'ok' | 'warn'; text: string } {
+  const defaults = websitePalette(template, layout);
+  if (!isHexColor(color)) return { tone: 'warn', text: `Enter a color like ${defaults.primary}. Until then the template’s own color is used.` };
+  const colors = siteColors(color, undefined, defaults);
   const white = contrastRatio(color, '#ffffff');
   if (colors.primary !== color.toLowerCase()) {
     return { tone: 'warn', text: `Text can’t be read clearly on this color (${white.toFixed(1)}:1), so the site uses the template’s color instead. Choose a darker or lighter color.` };

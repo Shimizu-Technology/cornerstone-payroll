@@ -1,12 +1,11 @@
 # frozen_string_literal: true
 
-# One bulk W-4 invite (onboarding spec v6 §4): at most 50 people, on-file
+# One bulk W-4 or W-9 invite (onboarding spec v6 §4): at most 50 people, on-file
 # addresses only, one running batch per company. OnboardingForms::Batch writes
 # it; OnboardingFormBatchJob works through its sends.
 class OnboardingFormBatch < ApplicationRecord
   MAX_SIZE = 50
   STATUSES = %w[running finished cancelled].freeze
-  # MVP-1 sends W-4 batches only; 'w9' is allowed now so MVP-2 needs no migration.
   FORM_KINDS = %w[w4 w9].freeze
 
   belongs_to :company

@@ -37,6 +37,8 @@ export interface ActionBody {
   shiftId?: string | null;
   breakId?: string | null;
   breakType?: KioskBreakType;
+  /** A company-defined break (W-B1); absent for a built-in, which is started by kind. */
+  companyBreakTypeId?: string | null;
   fullyRelieved?: boolean;
   breakCheck?: 'still_on_break' | 'forgot_break_end';
   shiftCheck?: 'still_working' | 'forgot_clock_out';
@@ -114,6 +116,7 @@ export function sendAction(
       return kioskApi.startBreak(deviceToken, sessionToken, {
         ...common,
         breakType: b.breakType ?? 'paid_rest',
+        ...(b.companyBreakTypeId ? { companyBreakTypeId: b.companyBreakTypeId } : {}),
         shiftId: b.shiftId ?? null,
         shiftCheck: b.shiftCheck === 'still_working' ? 'still_working' : undefined,
       });

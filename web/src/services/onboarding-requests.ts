@@ -3,7 +3,8 @@ import api from '@/services/api';
 /**
  * Onboarding slice 2 (spec v5 §3.1, §8.2–§8.4): pre-engagement contractors,
  * W-9 requests and Engage. Every route answers 404 while the company's
- * hr.form_requests gate is off; callers treat that as "not available".
+ * hr.form_requests gate is off, except permissions, which answers
+ * available: false; callers treat either as "not available".
  */
 export type OnboardingAudience = 'staff' | 'client';
 
@@ -92,7 +93,7 @@ function root(audience: OnboardingAudience): string {
 
 export const onboardingApi = {
   permissions: (companyId: number, audience: OnboardingAudience, signal?: AbortSignal) =>
-    api.get<{ data: OnboardingPermissions }>(`${root(audience)}/onboarding_permissions`, undefined, { companyId, signal }),
+    api.get<{ data: OnboardingPermissions; available?: boolean }>(`${root(audience)}/onboarding_permissions`, undefined, { companyId, signal }),
   addContractor: (companyId: number, audience: OnboardingAudience, input: NewContractorInput) =>
     api.post<{ data: W9IntakeContractor }>(`${root(audience)}/w9_intake_contractors`, input, { companyId }),
   state: (companyId: number, audience: OnboardingAudience, employeeId: number, signal?: AbortSignal) =>
@@ -118,14 +119,15 @@ export const onboardingApi = {
     api.post<{ data: OnboardingFormRequestRow }>(`${root(audience)}/onboarding_form_requests/${requestId}/cancel`, {}, { companyId }),
 };
 
-/** Permissions, or null when the gate is off (404) or the call fails. */
+/** Permissions, or null when the gate is off (available: false) or the call fails. */
 export async function loadOnboardingPermissions(
   companyId: number,
   audience: OnboardingAudience,
   signal?: AbortSignal,
 ): Promise<OnboardingPermissions | null> {
   try {
-    const { data } = await onboardingApi.permissions(companyId, audience, signal);
+    const { data, available } = await onboardingApi.permissions(companyId, audience, signal);
+    if (available === false) return null;
     return { ...NO_ONBOARDING_PERMISSIONS, ...data };
   } catch {
     return null;

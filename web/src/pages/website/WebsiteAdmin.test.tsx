@@ -14,7 +14,8 @@ import { WebsiteAdmin } from './WebsiteAdmin';
 
 const mocks = vi.hoisted(() => ({
   website: {
-    overview: vi.fn(), saveSite: vi.fn(), savePage: vi.fn(), publishing: vi.fn(), releases: vi.fn(), publish: vi.fn(), rollback: vi.fn(),
+    uploadMedia: vi.fn(), content: vi.fn(), updateMedia: vi.fn(), deleteMedia: vi.fn(),
+    media: vi.fn(), overview: vi.fn(), saveSite: vi.fn(), savePage: vi.fn(), deletePage: vi.fn(), publishing: vi.fn(), releases: vi.fn(), publish: vi.fn(), rollback: vi.fn(),
     domains: vi.fn(), addDomain: vi.fn(), verifyDomain: vi.fn(), removeDomain: vi.fn(),
     submissions: vi.fn(), updateSubmission: vi.fn(), purgeSubmission: vi.fn(),
   },
@@ -161,6 +162,7 @@ function renderAt(path: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.website.media.mockResolvedValue({ media: [] });
   window.sessionStorage.clear();
   mocks.auth.role = 'org_admin';
   mocks.auth.clientViewer = false;
@@ -299,6 +301,168 @@ describe('WebsiteAdmin address and publishing', () => {
 });
 
 describe('WebsiteAdmin pages, brand and preview', () => {
+  it('waits for library results and reports a failed fetch without blaming the selected photo', async () => {
+    let reject!: (reason: Error) => void;
+    mocks.website.media.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    mocks.website.overview.mockResolvedValue(overview({ site: site({ branding: { logo_media_asset_id: 4 } }) }));
+    renderAt('/settings/website?tab=content');
+    // The picker can mount before the provider's effect starts the request.
+    await waitFor(() => expect(mocks.website.media).toHaveBeenCalledTimes(1));
+    const picker = await screen.findByLabelText('Logo from library');
+    expect(picker.getAttribute('aria-invalid')).toBe('false');
+    await act(async () => reject(new Error('Unavailable')));
+    expect((await screen.findByRole('alert')).textContent).toContain('The library could not be loaded');
+    expect(screen.queryByText('Choose an available file.')).toBeNull();
+  });
+
+  it('marks a missing selection only after a successful library fetch', async () => {
+    mocks.website.overview.mockResolvedValue(overview({ site: site({ branding: { logo_media_asset_id: 4 } }) }));
+    renderAt('/settings/website?tab=content');
+    expect(await screen.findByText('Choose an available file.')).toBeTruthy();
+    expect(screen.getByLabelText('Logo from library').getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('shows photo errors on blur and on clearing an existing description, then confirms deletion', async () => {
+    const user = userEvent.setup();
+    const photo = { id: 4, kind: 'photo', alt_text: 'Sample bay', original_filename: 'sample.webp', refs: [] };
+    mocks.website.media.mockResolvedValueOnce({ media: [photo] });
+    mocks.website.content.mockReturnValue(new Promise(() => {}));
+    renderAt('/settings/website?tab=media');
+    const existing = await screen.findByDisplayValue('Sample bay');
+    await user.clear(existing);
+    expect(existing.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('Describe this photo.')).toBeTruthy();
+    const uploadAlt = screen.getAllByLabelText('Alt text')[0];
+    fireEvent.blur(uploadAlt);
+    expect(uploadAlt.getAttribute('aria-invalid')).toBe('true');
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this file?' });
+    expect(mocks.website.deleteMedia).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm deletion' }));
+    expect(await screen.findByText('File removed.')).toBeTruthy();
+    expect(mocks.website.deleteMedia).toHaveBeenCalledWith({ kind: 'organization', organizationId: 1 }, 4);
+    expect(screen.queryByText('Details saved.')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('sample.webp')).toBeNull());
+  });
+
+  it('clears the library error after a successful refresh', async () => {
+    mocks.website.media.mockRejectedValueOnce(new Error('Unavailable'));
+    renderAt('/settings/website?tab=media');
+    expect((await screen.findByRole('alert')).textContent).toContain('The library could not be loaded');
+    fireEvent.change(screen.getByLabelText('Alt text'), { target: { value: 'Sample' } });
+    fireEvent.submit(screen.getByRole('button', { name: 'Upload file' }).closest('form')!);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(screen.getByText('File uploaded.')).toBeTruthy();
+  });
+
+  it('requires alt text for a multipart photo and refreshes the library', async () => {
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=media');
+    const upload = await screen.findByRole('button', { name: 'Upload file' });
+    expect(upload.hasAttribute('disabled')).toBe(true);
+    const file = new File(['sample'], 'sample.png', { type: 'image/png' });
+    await user.upload(screen.getByLabelText(/JPEG, PNG or WebP/), file);
+    await user.type(screen.getByLabelText('Alt text'), 'Sample shoreline');
+    expect(upload.hasAttribute('disabled')).toBe(false);
+    fireEvent.submit(upload.closest('form')!);
+    expect(await screen.findByText('File uploaded.')).toBeTruthy();
+    const [scope, data] = mocks.website.uploadMedia.mock.calls[0];
+    expect(scope).toEqual({ kind: 'organization', organizationId: 1 });
+    expect(data.get('kind')).toBe('photo');
+    expect(data.get('alt_text')).toBe('Sample shoreline');
+    expect(mocks.website.media).toHaveBeenCalledTimes(2);
+  });
+
+  it('adds, checks, moves and removes custom pages without removing template pages', async () => {
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=content');
+    await user.click(await screen.findByRole('button', { name: 'Add page' }));
+    const address = screen.getByLabelText(/Page address/);
+    await user.clear(address);
+    await user.type(address, 'admin');
+    expect(screen.getByText('This address is reserved.')).toBeTruthy();
+    expect(address.getAttribute('aria-invalid')).toBe('true');
+    await user.clear(address);
+    await user.type(address, 'courses');
+    await user.click(screen.getByLabelText('Show in navigation'));
+    await user.click(screen.getByRole('button', { name: 'Move earlier' }));
+    expect(screen.getByText('/courses/')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Delete page' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm deletion' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete page' })).toBeNull());
+    expect(mocks.website.deletePage).not.toHaveBeenCalled();
+  });
+
+  it('pins Home, disables hidden menu controls, and catches swapped addresses before any writes', async () => {
+    const user = userEvent.setup();
+    const custom = ['courses', 'workshops'].map((slug, index) => ({
+      ...pages()[1], id: 30 + index, page_key: `page-${index}`, title: slug, slug, position: 1 + index,
+    }));
+    mocks.website.overview.mockResolvedValue(overview({ pages: [pages()[0], ...custom] }));
+    renderAt('/settings/website?tab=content&page=page-0');
+    expect((await screen.findByRole('button', { name: 'Move earlier' })).hasAttribute('disabled')).toBe(true);
+    await user.click(screen.getByLabelText('Show this page on the site'));
+    expect(screen.getByLabelText('Show in navigation').hasAttribute('disabled')).toBe(true);
+    const address = screen.getByLabelText('Page address');
+    await user.clear(address);
+    await user.type(address, 'workshops');
+    await user.selectOptions(screen.getByLabelText('Page to edit'), 'page-1');
+    const next = screen.getByLabelText('Page address');
+    await user.clear(next);
+    await user.type(next, 'courses');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/courses: .*temporary address/)).toBeTruthy();
+    expect(mocks.website.savePage).not.toHaveBeenCalled();
+  });
+
+  it.each([204, 404])('deletes a page after a lost save response (delete returns %i)', async (status) => {
+    const user = userEvent.setup();
+    mocks.website.savePage.mockRejectedValueOnce(new Error('Connection lost'));
+    if (status === 404) mocks.website.deletePage.mockRejectedValueOnce(new ApiError('Not found', 404));
+    else mocks.website.deletePage.mockResolvedValueOnce(undefined);
+    renderAt('/settings/website?tab=content');
+    await user.click(await screen.findByRole('button', { name: 'Add page' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/Your other changes are still here/)).toBeTruthy();
+    const key = mocks.website.savePage.mock.calls[0][1];
+    await user.click(screen.getByRole('button', { name: 'Delete page' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm deletion' }));
+    expect(await screen.findByText('Everything is saved.')).toBeTruthy();
+    expect(mocks.website.deletePage).toHaveBeenCalledWith(expect.anything(), key);
+    expect(screen.queryByText(/Your other changes are still here/)).toBeNull();
+  });
+
+  it('keeps equal-position pages in order when an existing page is saved', async () => {
+    const user = userEvent.setup();
+    const about = pages()[1];
+    const custom = { ...about, id: 30, page_key: 'courses', title: 'Courses', slug: 'courses' };
+    mocks.website.overview.mockResolvedValue(overview({ pages: [pages()[0], about, custom] }));
+    mocks.website.savePage.mockImplementation(async (_scope, _key, input) => ({ page: { ...about, ...input } }));
+    renderAt('/settings/website?tab=content&page=about');
+    await user.type(await screen.findByLabelText('Page name in the menu'), ' us');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Everything is saved.')).toBeTruthy();
+    expect(mocks.website.savePage.mock.calls[0][1]).toBe('about');
+    expect([...((screen.getByLabelText('Page to edit') as HTMLSelectElement).options)].map((option) => option.value))
+      .toEqual(['home', 'about', 'courses']);
+  });
+
+  it('counts hidden pages at the limit and frees a slot after confirmed deletion', async () => {
+    const user = userEvent.setup();
+    const custom = Array.from({ length: 7 }, (_, index) => ({
+      ...pages()[1], id: 30 + index, page_key: `page-${index}`, title: `Class ${index}`, slug: `class-${index}`, position: 5 + index, visible: false,
+    }));
+    mocks.website.overview.mockResolvedValue(overview({ pages: [...pages(), ...custom] }));
+    renderAt('/settings/website?tab=content&page=page-6');
+    expect(await screen.findByText(/12 of 12 pages/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add page' }).hasAttribute('disabled')).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Delete page' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm deletion' }));
+    expect(await screen.findByText(/11 of 12 pages/)).toBeTruthy();
+    expect(mocks.website.deletePage).toHaveBeenCalledWith(expect.anything(), 'page-6');
+    expect(screen.getByRole('button', { name: 'Add page' }).hasAttribute('disabled')).toBe(false);
+  });
+
   it('previews unsaved edits, keeps them across a reload, and saves only what changed', async () => {
     mocks.website.savePage.mockImplementation(async (_scope, pageKey, input) => ({ page: { ...pages().find((item) => item.page_key === pageKey)!, ...input } }));
     const user = userEvent.setup();
@@ -339,6 +503,27 @@ describe('WebsiteAdmin pages, brand and preview', () => {
     expect(screen.getByText(/Home, section 1 \(Large banner\): fill in heading\./)).toBeTruthy();
     expect(screen.getByText(/button link must start with https:\/\/ or \//)).toBeTruthy();
     expect(mocks.website.savePage).not.toHaveBeenCalled();
+  });
+
+  it('trims the favicon URL only on save and omits it when cleared with spaces', async () => {
+    mocks.website.saveSite.mockImplementation(async (_scope, input) => ({ site: site(input), pages: pages() }));
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=content');
+    const favicon = await screen.findByLabelText<HTMLInputElement>('Favicon URL (optional)');
+    const url = 'https://example.com/icon.png';
+    await user.click(favicon);
+    await user.paste(' ' + url + ' ');
+    expect(favicon.value).toBe(' ' + url + ' ');
+    await user.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(favicon.value).toBe(url));
+    expect(mocks.website.saveSite.mock.calls[0][1].seo_metadata).toEqual({ favicon_url: url });
+
+    await user.clear(favicon);
+    await user.paste('   ');
+    await user.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(mocks.website.saveSite).toHaveBeenCalledTimes(2));
+    expect(mocks.website.saveSite.mock.calls[1][1].seo_metadata).not.toHaveProperty('favicon_url');
+    await waitFor(() => expect(favicon.value).toBe(''));
   });
 
   it('gives brand color contrast feedback and saves brand changes to the site', async () => {

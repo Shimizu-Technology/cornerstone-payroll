@@ -271,7 +271,10 @@ module EmployeeAppRolloutActions
       code: result.code,
       url: EmployeeLinks::AppUrl.entry_url(current_company, path: result.path, origin: @link_origin),
       expires_at: result.link.invite_expires_at,
-      phone_sign_in: EmployeeLinks.phone_sign_in_allowed?(current_company)
+      phone_sign_in: EmployeeLinks.phone_sign_in_allowed?(current_company),
+      # What the sheet tells them to have ready: a business signs up with its
+      # EIN, everyone else with date of birth and SSN last 4 (Verify).
+      identity_check: result.link.employee.business_contractor? ? "ein" : "dob_ssn"
     } }
   end
 
