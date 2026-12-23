@@ -7,9 +7,11 @@ interface HelpTipProps {
   label: string;
   children: ReactNode;
   className?: string;
+  /** Size classes for the trigger button, replacing the default h-6 w-6 (e.g. a 44px phone tap target). */
+  buttonClassName?: string;
 }
 
-export function HelpTip({ label, children, className }: HelpTipProps): ReactElement {
+export function HelpTip({ label, children, className, buttonClassName }: HelpTipProps): ReactElement {
   const tooltipId = useId();
   const rootRef = useRef<HTMLSpanElement>(null);
   const [hovered, setHovered] = useState(false);
@@ -75,7 +77,7 @@ export function HelpTip({ label, children, className }: HelpTipProps): ReactElem
             setFocused(false);
           }
         }}
-        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
+        className={cn('inline-flex items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2', buttonClassName ?? 'h-6 w-6')}
       >
         <CircleHelp aria-hidden="true" className="h-4 w-4" />
       </button>

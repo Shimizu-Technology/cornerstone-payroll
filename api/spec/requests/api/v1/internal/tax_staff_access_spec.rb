@@ -291,7 +291,7 @@ RSpec.describe "Api::V1::Internal::TaxStaffAccess", type: :request do
   it "refuses an ineligible role even with a stale active grant, without a Clerk session lookup" do
     expect(clerk_service).not_to receive(:fetch_session)
 
-    %i[time_supervisor portal_employee].each do |role|
+    %i[time_supervisor portal_employee website_editor].each do |role|
       login = create(:user, organization: organization, company: company, role: role,
         clerk_id: "user_stale_grant_#{role}", deactivated_at: 2.days.ago)
       TenantScope.as_system(reason: "Seed stale grant for #{role}") do

@@ -578,6 +578,18 @@ describe('AirePayrollCockpit', () => {
     expect(within(batchSection!).getAllByText(/^(imported|committed)$/)[0].textContent).toBe('imported');
   });
 
+  it('says a period is waiting for an earlier reopened period to lock again', async () => {
+    const data = fixtures();
+    data.overview.payroll_period = { ...period, waiting_on_reopen: {
+      external_pay_period_id: 'earlier', start_date: '2026-09-16', end_date: '2026-09-30',
+      message: 'Waiting for the reopened period 2026-09-16 to 2026-09-30 to lock again',
+    } };
+    apiMocks.overview.mockResolvedValue({ aire_payroll_cockpit: data.overview });
+
+    render(<AirePayrollCockpit payPeriodId={17} calendar={calendar} onRefresh={vi.fn()} />);
+    expect(await screen.findByText(/whose lock was reopened\. Finish locking that period first\./)).toBeTruthy();
+  });
+
   it('explains when no payment history exists yet', async () => {
     const user = userEvent.setup();
     const data = fixtures();

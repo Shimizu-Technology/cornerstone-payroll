@@ -24,6 +24,15 @@ describe('submitTaxIntake (#991)', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ submission: { first_name: 'Dana' } });
   });
 
+  it('sends the front-desk tablet code only when one is given (#1531)', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}, { status: 503 }));
+
+    await submitTaxIntake({}, undefined, API, 'tablet-code--sig');
+    await submitTaxIntake({}, undefined, API);
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Tax-Intake-Office-Token')).toBe('tablet-code--sig');
+    expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Tax-Intake-Office-Token')).toBeNull();
+  });
+
   it('returns the invalid field names from a 422', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ code: 'tax_intake_invalid', fields: ['email', 7] }, { status: 422 }));
     await expect(submitTaxIntake({}, undefined, API)).resolves.toEqual({ kind: 'invalid', fields: ['email'] });

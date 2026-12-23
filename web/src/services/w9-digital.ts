@@ -100,7 +100,8 @@ export interface W9InviteSummary {
   delivery_status_at?: string | null;
   bounce_type?: string | null;
   blocks_current_email?: boolean;
-  invite_url?: string;
+  /** Set on a demo company's send. The one-time link is only in the email. */
+  demo?: boolean;
 }
 
 export interface W9SubmissionSummary {

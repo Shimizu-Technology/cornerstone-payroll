@@ -57,8 +57,9 @@ RSpec.describe "Website publishing admin API", type: :request do
 
   after { RlsDatabase.reset_isolated_runtime_cache! }
 
-  def sign_in(user)
+  def sign_in(user, impersonated: false)
     payload = { "sub" => user.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+    payload["act"] = { "sub" => "user_support" } if impersonated
     allow(ClerkTokenVerifier).to receive(:new).and_return(instance_double(ClerkTokenVerifier, verify: payload))
     { "Authorization" => "Bearer test-token" }
   end
@@ -424,6 +425,105 @@ RSpec.describe "Website publishing admin API", type: :request do
     post "#{org_path}/publish", headers: headers, as: :json
     expect(response).to have_http_status(:service_unavailable)
     expect(response.parsed_body.fetch("code")).to eq("write_maintenance")
+  end
+
+  describe "website_editor isolation" do
+    let(:editor) { create(:user, organization: org_a, company: company_a1, role: :website_editor, clerk_id: "user_editor_#{SecureRandom.hex(4)}") }
+    let(:headers) { sign_in(editor) }
+
+    before do
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+      CompanyAssignment.create!(user: editor, company: company_a1)
+    end
+
+    it "requires a separate assigned login and refuses promotion" do
+      admin_headers = sign_in(org_admin_a)
+      allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:create_clerk_invitation).and_return(success: true)
+      input = { role: "website_editor", email: "studio@example.test", name: "Studio Editor" }
+      post "/api/v1/admin/users", headers: admin_headers, as: :json, params: { user: input }
+      expect(response).to have_http_status(:unprocessable_content)
+      post "/api/v1/admin/users", headers: admin_headers, as: :json, params: { user: input.merge(company_ids: [ company_a1.id ]) }
+      expect(response).to have_http_status(:created), response.body
+      login = User.find(response.parsed_body.dig("data", "id"))
+      expect(login.website_company_ids).to eq([ company_a1.id ])
+      patch "/api/v1/admin/users/#{login.id}", headers: admin_headers, as: :json, params: { user: { role: "manager" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(login.reload).to be_website_editor
+    end
+
+    it "refuses employee links, workspace discovery and invite claims" do
+      %w[links workspaces].each do |path|
+        get "/api/v1/employee/#{path}", headers: headers
+        expect(response).to have_http_status(:forbidden), path
+      end
+      expect_any_instance_of(EmployeeLinks::Claim).not_to receive(:clerk_identity)
+      expect(EmployeeLinks::Claim.call(user: editor, token: nil, code: nil, date_of_birth: nil, ssn_last4: nil)).to be_nil
+    end
+
+    it "hides Website assignments during Clerk impersonation" do
+      get "/api/v1/auth/me", headers: sign_in(editor, impersonated: true)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("roles")).not_to have_key("website_editor")
+      expect(response.parsed_body.fetch("user").keys & %w[website_company_ids website_companies]).to be_empty
+    end
+
+    it "exposes only assigned website access, never payroll company context" do
+      TenantScope.with_company(company_a2.id) do
+        CompanyEntitlement.create!(company: company_a2, organization: org_a, effective_on: Date.current, version: 1, plan_key: "base",
+          addon_module_keys: [], payer_type: "client", enforcement_mode: "enforced", reason: "No Website module")
+      end
+      CompanyAssignment.create!(user: editor, company: company_a2)
+      get "/api/v1/auth/me", headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("roles")).to include("website_editor" => true, "staff" => false, "client" => false)
+      expect(response.parsed_body.dig("user", "website_companies")).to eq([ { "id" => company_a1.id, "name" => company_a1.name } ])
+      expect(response.parsed_body.fetch("user")).to include("website_company_ids" => [ company_a1.id ], "company_id" => nil,
+        "capabilities" => [], "assigned_company_ids" => [])
+      expect(response.parsed_body.fetch("features")).to be_nil
+      get "/api/v1/admin/companies/#{company_a2.id}/website", headers: headers
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "denies other sites, employees, payroll, client, time, tax and user management" do
+      paths = %w[admin/employees admin/pay_periods admin/payroll_history client/pay_periods supervisor/today tax_practice/clients admin/users]
+      [ org_path, "/api/v1/admin/companies/#{company_a2.id}/website", *paths.map { |path| "/api/v1/#{path}" } ].each do |path|
+        get path, headers: headers.merge("X-Company-Id" => company_a1.id.to_s)
+        expect(response).to have_http_status(:forbidden), "#{path}: #{response.status}"
+      end
+    end
+
+    it "manages a standalone roster and publishes its protected headshot" do
+      require "vips"
+      TenantScope.with_company(company_a1.id) do
+        CompanyModuleSwitch.create!(company: company_a1, key: ModuleSwitch::WEBSITE_PUBLISHING_KEY, turned_on_at: Time.current, turned_on_by: org_admin_a)
+      end
+      put company_path, headers: headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "studio-team",
+        notification_settings: { include_details_in_email: true } } }
+      expect(response).to have_http_status(:created), response.body
+      get company_path, headers: headers
+      expect(response.parsed_body.dig("site", "notification_settings", "include_details_in_email")).to be(true)
+      put company_path, headers: headers, as: :json, params: { site: { template_key: "accounting_tax_firm" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      get "#{company_path}/submissions", headers: headers
+      expect(response).to have_http_status(:ok)
+      file = Rack::Test::UploadedFile.new(StringIO.new(Vips::Image.black(20, 20).pngsave_buffer), "image/png", true, original_filename: "sample.png")
+      post "#{company_path}/media", headers: headers, params: { file: file, kind: "photo", alt_text: "Sample" }
+      expect(response).to have_http_status(:created), response.body
+      id = response.parsed_body.dig("media", "id")
+      put company_path, headers: headers, as: :json, params: { site: { seo_metadata: { favicon_media_asset_id: id } } }
+      expect(response).to have_http_status(:ok), response.body
+      member = { name: "Sample Member", role: "Director", media_asset_id: id, image_alt: "Studio director", featured: true }
+      patch "#{company_path}/pages/home", headers: headers, as: :json, params: { page: { sections: [ { type: "team_roster", items: [ member ] } ] } }
+      expect(response).to have_http_status(:ok), response.body
+      delete "#{company_path}/media/#{id}", headers: headers
+      expect(response).to have_http_status(:conflict)
+      allow(WebsiteMediaStorage).to receive(:load).and_call_original
+      post "#{company_path}/publish", headers: headers, as: :json
+      expect(response).to have_http_status(:accepted), response.body
+      expect(WebsiteMediaStorage).not_to have_received(:load)
+      perform_enqueued_jobs(only: WebsitePublishJob)
+      expect(memory.live_files("studio-team").fetch("/index.html")).to include("Sample Member", '<link rel="icon" href="/assets/media/', 'alt="Studio director"')
+    end
   end
 
   it "keeps company and organization publishing scoped to their own admins" do

@@ -187,6 +187,9 @@ describe('"Go paperless?" step', () => {
 
     expect(await homeHeading()).toBeTruthy();
     expect(screen.getByText("You're set to go paperless. Paper pay stubs still come for now.").closest('[role="status"]')).not.toBeNull();
+    // It sits at the top of Home, right under the greeting, where the redirect lands.
+    const notice = screen.getByText("You're set to go paperless. Paper pay stubs still come for now.").closest('.emp-message')!;
+    expect(notice.parentElement?.firstElementChild?.nextElementSibling).toBe(notice);
     expect(payCard()).toBeNull();
     expect(posts(fetchMock).filter((call) => call.path === '/employee/delivery_consents').at(-1)?.body).toEqual({
       kind: 'pay_statements',

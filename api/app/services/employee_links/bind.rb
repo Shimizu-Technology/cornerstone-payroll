@@ -75,6 +75,9 @@ module EmployeeLinks
       link.update!(status: "active", activated_at: now, invite_token_digest: nil, invite_code_digest: nil,
         failed_activation_attempts: 0, activation_locked_at: nil, activation_locked_until: nil)
       ActivationNoticeEmail.schedule!(link: link, email_on_file: email_on_file)
+      # The app now takes this worker's W-4s, so open emailed W-4 links close
+      # (lock_link already holds the company and employee).
+      W4Routes.close_for_app_login!(link.employee, actor: user)
       # A phone login has no email to save to the record.
       save_contact_email(link, user, verified: email_proven?(link, user, identity), now: now) unless user.phone_sign_in?
       EmployeeLinks.audit!(link, "activated", user: user, request: request,

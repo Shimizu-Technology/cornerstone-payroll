@@ -8,7 +8,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { formatDate } from '@/lib/display-date';
 import { useGuamToday } from '@/lib/useGuamToday';
-import { payFrequencyLabels } from '@/lib/utils';
+import { formatGuamDate, payFrequencyLabels } from '@/lib/utils';
 import {
   onboardingApi,
   type ContractorOnboardingState,
@@ -88,7 +88,7 @@ export function W9IntakePanel({ companyId, employeeId, audience, onboarding, rea
 
       {quarantinedAt && (
         <Alert tone="warning" data-testid="w9-quarantined-notice">
-          <span className="font-medium">Reached the wrong person</span> · {formatDate(quarantinedAt)}. The signed form is closed.
+          <span className="font-medium">Reached the wrong person</span> · {formatGuamDate(quarantinedAt)}. The signed form is closed.
           Fix the address in the contractor&apos;s profile{canSendW9 ? ', then resend the W-9 below' : ''}.
         </Alert>
       )}
@@ -96,7 +96,7 @@ export function W9IntakePanel({ companyId, employeeId, audience, onboarding, rea
       {openRequest && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <p className="text-neutral-700">
-            Requested {formatDate(openRequest.requested_at)}
+            Requested {formatGuamDate(openRequest.requested_at)}
             {openRequest.due_on ? ` · due ${formatDate(openRequest.due_on)}` : ''}
           </p>
           {canCancel && (

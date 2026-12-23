@@ -2,7 +2,7 @@ import type { CompanyListItem } from '@/services/api';
 import type { UserRole } from '@/types';
 
 export const needsClientAssignment = (role: UserRole): boolean =>
-  role === 'manager' || role === 'accountant' || role === 'client' || role === 'time_supervisor';
+  role === 'manager' || role === 'accountant' || role === 'client' || role === 'time_supervisor' || role === 'website_editor';
 
 export const isTestWorkspaceCompany = (company: CompanyListItem): boolean =>
   company.test_workspace ?? company.payroll_environment === 'migration_rehearsal';
@@ -34,7 +34,7 @@ export function assignmentCompanyIdsForRole(
   companies: CompanyListItem[]
 ): number[] {
   if (!needsClientAssignment(role)) return [];
-  if (role !== 'client' && role !== 'time_supervisor') return selectedIds;
+  if (role !== 'client' && role !== 'time_supervisor' && role !== 'website_editor') return selectedIds;
 
   if (role === 'client' && selectedIds.length === 1 && companies.some(company => company.id === selectedIds[0] && isOpenPracticeCopy(company))) {
     return selectedIds;
@@ -76,7 +76,7 @@ export function groupAssignmentCompanies(
       continue;
     }
 
-    if (role === 'time_supervisor') continue;
+    if (role === 'time_supervisor' || role === 'website_editor') continue;
 
     const selected = selectedIds.includes(company.id);
     const closed = closedWorkspaceLabel(company);

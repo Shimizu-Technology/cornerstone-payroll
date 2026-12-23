@@ -78,7 +78,8 @@ function oneOf<T extends string>(value: unknown, options: readonly T[]): T | nul
 
 // ---------- GET /employee/context ----------
 // Served (ContextController, M4-4c):
-// { first_name, status: "active" | "former", former_access_until: "2028-03-01" | null
+// { first_name, status: "active" | "former", worker_type: "w2" | "1099",
+//   former_access_until: "2028-03-01" | null
 //   (the last Guam day of access), next_payday: "2026-12-04" | null,
 //   next_payday_expected: boolean,
 //   w2_delivery: "mailed" | "handed_out" | null (the company's setting, M4-5),
@@ -93,12 +94,16 @@ export type W2Delivery = 'mailed' | 'handed_out';
 export interface EmployeeContextInfo {
   firstName: string | null;
   status: 'active' | 'former';
+  /** "1099" for a contractor: no taxes withheld, no W-2GU or W-4. parseContext always sets it; missing means W-2. */
+  workerType?: 'w2' | '1099';
   formerAccessUntil: string | null;
   /** Shown only when the API knows it from a real upcoming pay period or a confirmed schedule (§8a). */
   nextPayday: string | null;
   /** True while nextPayday comes from the pay schedule and no pay period exists yet. parseContext always sets it; missing means a real date. */
   nextPaydayExpected?: boolean;
   w4Task?: { state: 'open' | 'submitted'; dueOn: string | null };
+  /** A W-4 request the employer emailed from the forms tracker, while it is open. */
+  w4Request?: { state: 'open' | 'submitted'; wording: W4RequestWording };
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;
   /** True only for a demo company (D-3). */
@@ -128,19 +133,27 @@ export interface EmployeeContextInfo {
   terms?: EmployeeTerms & { accepted: boolean; changedDocuments?: ('terms' | 'privacy')[] };
 }
 
+export type W4RequestWording = 'please_complete' | 'optional_update' | 'redo_requested' | 'exempt_renewal';
+
 export function parseContext(data: unknown): EmployeeContextInfo {
   const body = record(data) ?? {};
   const features = record(body.features) ?? {};
   const w4Task = record(body.w4_task);
   const w4State = oneOf(w4Task?.state, ['open', 'submitted'] as const);
+  const w4Request = record(body.w4_request);
+  const w4RequestState = oneOf(w4Request?.state, ['open', 'submitted'] as const);
+  const w4RequestWording = oneOf(w4Request?.wording, ['please_complete', 'optional_update', 'redo_requested', 'exempt_renewal'] as const)
+    ?? 'optional_update';
   const supervisorWorkspaceUrl = httpsOrLocalUrl(body.supervisor_workspace_url);
   return {
     firstName: text(body.first_name),
     status: body.status === 'former' ? 'former' : 'active',
+    workerType: body.worker_type === '1099' ? '1099' : 'w2',
     formerAccessUntil: accessDay(body.former_access_until),
     nextPayday: isoDate(body.next_payday),
     nextPaydayExpected: bool(body.next_payday_expected),
     ...(w4State ? { w4Task: { state: w4State, dueOn: isoDate(w4Task?.due_on) } } : {}),
+    ...(w4RequestState ? { w4Request: { state: w4RequestState, wording: w4RequestWording } } : {}),
     w2Delivery: oneOf(body.w2_delivery, ['mailed', 'handed_out'] as const),
     demo: bool(body.demo),
     features: {
@@ -496,15 +509,19 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
 }
 
 // ---------- GET /employee/tax_forms ----------
-// Served (TaxFormsController, M4-5): { tax_forms: [{ id, tax_year, kind: "w2gu",
-//   status: "posted" | "withdrawn", corrected, posted_at, pdf_available, available_through }] },
-// newest year first. "posted" can be downloaded; "withdrawn" means staff pulled
-// it and a corrected form is being prepared (no W-2c yet). PDF (frozen,
-// no-store): /employee/tax_forms/:id/pdf.
+// Served (TaxFormsController, M4-5): { tax_forms: [{ id, tax_year,
+//   kind: "w2gu" | "form_1099_nec", status: "posted" | "withdrawn", corrected,
+//   posted_at, pdf_available, available_through }] }, newest year first. A
+// contractor's 1099-NEC Copy B is "form_1099_nec". "posted" can be downloaded;
+// "withdrawn" means staff pulled it and a corrected form is being prepared.
+// PDF (frozen, no-store): /employee/tax_forms/:id/pdf.
+
+export type TaxFormKind = 'w2gu' | 'form_1099_nec';
 
 export interface TaxForm {
   id: string;
   taxYear: number;
+  kind: TaxFormKind;
   status: 'posted' | 'withdrawn';
   corrected: boolean;
 }
@@ -515,8 +532,8 @@ export function parseTaxForms(data: unknown): TaxForm[] {
     const formId = id(form?.id);
     const year = form?.tax_year;
     if (!form || !formId || !Number.isInteger(year)) return [];
-    if (form.kind !== 'w2gu' || (form.status !== 'posted' && form.status !== 'withdrawn')) return [];
-    return [{ id: formId, taxYear: year as number, status: form.status, corrected: bool(form.corrected) }];
+    if ((form.kind !== 'w2gu' && form.kind !== 'form_1099_nec') || (form.status !== 'posted' && form.status !== 'withdrawn')) return [];
+    return [{ id: formId, taxYear: year as number, kind: form.kind, status: form.status, corrected: bool(form.corrected) }];
   });
 }
 
@@ -803,19 +820,22 @@ export function verificationIdFrom(data: unknown): string | null {
 // POST /employee/links/reactivate (ReactivationsController), signed in, behind step-up:
 //   { token | code, date_of_birth, ssn_last4 } -> 201 { link: { id, company_name, ... } }
 //   -> 404 { code: "claim_failed" } for every failed check, including a locked invite
+// A business contractor sends { token | code, ein } (the business's 9-digit EIN) in place of
+// date_of_birth and ssn_last4; the API matches it only on a business contractor's invite.
 // 5 failed checks lock the invite for 24 hours, but the answer stays the same
 // 422 or 404 (no 423), so a lock never says the details were close.
 // The API requires the current server-published terms version for acceptance.
 
-export interface IdentityCheck {
-  token?: string;
-  code?: string;
-  dateOfBirth: string;
-  ssnLast4: string;
-}
+export type IdentityCheck = { token?: string; code?: string } & (
+  | { dateOfBirth: string; ssnLast4: string; ein?: undefined }
+  | { ein: string; dateOfBirth?: undefined; ssnLast4?: undefined }
+);
 
+/** A business sends only its EIN; a person only date of birth and SSN last 4. */
 export function identityBody(check: IdentityCheck): Record<string, string> {
-  const body: Record<string, string> = { date_of_birth: check.dateOfBirth, ssn_last4: check.ssnLast4 };
+  const body: Record<string, string> = check.ein !== undefined
+    ? { ein: check.ein }
+    : { date_of_birth: check.dateOfBirth, ssn_last4: check.ssnLast4 };
   if (check.token) body.token = check.token;
   else if (check.code) body.code = check.code;
   return body;
@@ -1087,6 +1107,12 @@ export interface ClockBreak {
   paid: boolean;
   qualifyingUnpaidMeal: boolean;
   notes: string | null;
+  /** The company's name for this break (W-B1), e.g. "Lunch" or a custom type's name. */
+  breakTypeLabel?: string | null;
+  /** The company break type it was started as (W-B1); null for a built-in. */
+  companyBreakTypeId?: string | null;
+  /** "company_policy" when a lunch counted as unpaid with no question asked (W-B1). */
+  mealReliefSource?: string | null;
 }
 
 export interface ClockBreakTotals {
@@ -1331,10 +1357,128 @@ export interface ClockShiftCorrection {
   unpaidBreakSeconds: number;
 }
 
+/**
+ * One break the worker can start (W-B): a built-in or a company-defined type.
+ * companyBreakTypeId is null for a built-in, which is then started by kind.
+ */
+export interface ClockBreakOption {
+  id: string;
+  companyBreakTypeId: string | null;
+  builtInKey: ClockBreakType | null;
+  name: string;
+  kind: ClockBreakType;
+  paid: boolean;
+  expectedMinutes: number | null;
+  minimumUnpaidMinutes: number | null;
+}
+
+/** A finished unpaid lunch the worker can still say they worked through (W-B). */
+export interface ClockReportableLunch {
+  breakId: string;
+  shiftId: string;
+  label: string;
+  startedAt: string;
+  endedAt: string;
+  durationSeconds: number | null;
+}
+
+/** The worker's "I worked during lunch" report, waiting for a manager. */
+export interface ClockLunchReport {
+  id: string;
+  shiftId: string;
+  breakId: string | null;
+  recordedAt: string;
+}
+
+export const BUILT_IN_BREAK_NAMES: Record<ClockBreakType, string> = {
+  unpaid_meal: 'Lunch',
+  paid_rest: 'Short break',
+  on_duty_meal: 'On-duty meal',
+};
+
+const BREAK_KINDS = ['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const;
+
+/** The built-in options for a list of kinds, in the server's order, when no break_options came. */
+export function builtInBreakOptions(
+  kinds: readonly ClockBreakType[],
+  lengths: { restBreakMinutes?: number; minimumUnpaidMealMinutes?: number } = {},
+): ClockBreakOption[] {
+  return BREAK_KINDS.filter((kind) => kinds.includes(kind)).map((kind) => ({
+    id: `built_in:${kind}`,
+    companyBreakTypeId: null,
+    builtInKey: kind,
+    name: BUILT_IN_BREAK_NAMES[kind],
+    kind,
+    paid: kind !== 'unpaid_meal',
+    expectedMinutes: kind === 'paid_rest' ? (lengths.restBreakMinutes ?? 15) : (lengths.minimumUnpaidMealMinutes ?? 30),
+    minimumUnpaidMinutes: kind === 'unpaid_meal' ? (lengths.minimumUnpaidMealMinutes ?? 30) : null,
+  }));
+}
+
+/**
+ * break_options as the server sends them (W-B1), or the built-ins for
+ * break_types when an older server sends none. Rows with an unknown kind or
+ * no name are dropped; an explicit empty list stays empty.
+ */
+export function parseClockBreakOptions(
+  value: unknown,
+  fallbackKinds: readonly ClockBreakType[],
+  lengths: { restBreakMinutes?: number; minimumUnpaidMealMinutes?: number } = {},
+): ClockBreakOption[] {
+  if (!Array.isArray(value)) return builtInBreakOptions(fallbackKinds, lengths);
+  return value.flatMap((item): ClockBreakOption[] => {
+    const row = record(item);
+    const kind = oneOf(row?.kind, BREAK_KINDS);
+    if (!row || !kind) return [];
+    const companyBreakTypeId = id(row.company_break_type_id);
+    const builtInKey = oneOf(row.built_in_key, BREAK_KINDS);
+    const name = text(row.name) ?? (builtInKey ? BUILT_IN_BREAK_NAMES[builtInKey] : BUILT_IN_BREAK_NAMES[kind]);
+    const optionId = id(row.id) ?? (companyBreakTypeId ?? `built_in:${kind}`);
+    return [{
+      id: optionId,
+      companyBreakTypeId,
+      builtInKey,
+      name,
+      kind,
+      paid: kind === 'unpaid_meal' ? row.paid === true : row.paid !== false,
+      expectedMinutes: nonNegativeInt(row.expected_minutes),
+      minimumUnpaidMinutes: nonNegativeInt(row.minimum_unpaid_minutes),
+    }];
+  });
+}
+
+export function parseReportableLunches(value: unknown): ClockReportableLunch[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item): ClockReportableLunch[] => {
+    const row = record(item);
+    const breakId = id(row?.break_id);
+    const shiftId = id(row?.shift_id);
+    const startedAt = isoInstant(row?.started_at);
+    const endedAt = isoInstant(row?.ended_at);
+    if (!row || !breakId || !shiftId || !startedAt || !endedAt) return [];
+    return [{ breakId, shiftId, label: text(row.label) ?? 'Lunch', startedAt, endedAt, durationSeconds: nonNegativeInt(row.duration_seconds) }];
+  });
+}
+
+export function parseLunchReport(data: unknown): ClockLunchReport | null {
+  const row = record(record(data)?.lunch_report);
+  const reportId = id(row?.id);
+  const shiftId = id(row?.shift_id);
+  const recordedAt = isoInstant(row?.recorded_at);
+  if (!row || !reportId || !shiftId || !recordedAt) return null;
+  return { id: reportId, shiftId, breakId: id(row.break_id), recordedAt };
+}
+
 export interface PhoneClockState {
   restBreakMinutes?: number;
   minimumUnpaidMealMinutes?: number;
   breakTypes?: ClockBreakType[];
+  /** The breaks the worker can start, built-in or company-defined (W-B). */
+  breakOptions?: ClockBreakOption[];
+  /** The after-lunch "did you do any work?" question is asked (W-B; off by default). */
+  mealReliefQuestion?: boolean;
+  /** Finished unpaid lunches the worker can still report working through (W-B). */
+  reportableLunches?: ClockReportableLunch[];
   status: ClockStatusKind;
   canClock: boolean;
   /** True only while this company's time cutoff is on (its mode is not off); false/omitted skips GET /employee/clock/cutoff_notice. */
@@ -1477,6 +1621,9 @@ export function parseClockBreak(value: unknown): ClockBreak | null {
     paid: row.paid !== false,
     qualifyingUnpaidMeal: bool(row.qualifying_unpaid_meal),
     notes: text(row.notes),
+    breakTypeLabel: text(row.break_type_label),
+    companyBreakTypeId: id(row.company_break_type_id),
+    mealReliefSource: text(row.meal_relief_source),
   };
 }
 
@@ -1891,15 +2038,21 @@ export function parseClockState(data: unknown): PhoneClockState | null {
   const serverNow = isoInstant(body.server_now);
   const localDate = isoDate(body.local_date);
   if (!status || !serverNow || !localDate) return null;
+  const restBreakMinutes = nonNegativeInt(body.rest_break_minutes) || 15;
+  const minimumUnpaidMealMinutes = Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30);
+  const breakTypes: ClockBreakType[] = Array.isArray(body.break_types)
+    ? BREAK_KINDS.filter((type) => list(body.break_types, 'break_types').includes(type))
+    : ['unpaid_meal'];
   return {
     status,
     canClock: bool(body.can_clock),
     cutoffControlsEnabled: bool(body.cutoff_controls_enabled),
-    restBreakMinutes: nonNegativeInt(body.rest_break_minutes) || 15,
-    minimumUnpaidMealMinutes: Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30),
-    breakTypes: Array.isArray(body.break_types)
-      ? (['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const).filter((type) => list(body.break_types, 'break_types').includes(type))
-      : ['paid_rest', 'unpaid_meal'],
+    restBreakMinutes,
+    minimumUnpaidMealMinutes,
+    breakTypes,
+    breakOptions: parseClockBreakOptions(body.break_options, breakTypes, { restBreakMinutes, minimumUnpaidMealMinutes }),
+    mealReliefQuestion: body.meal_relief_question === true,
+    reportableLunches: parseReportableLunches(body.reportable_lunches),
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
     observedAtMs: Date.now(),

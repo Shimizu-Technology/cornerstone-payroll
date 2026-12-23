@@ -513,7 +513,9 @@ function DeliveryConsentCards({ kinds }: { kinds: readonly DeliveryConsentKind[]
         <ConsentCard
           key={item.kind}
           item={item}
-          canConsent={canConsent}
+          // A contractor's leftover W-2GU consent can be seen and withdrawn,
+          // never given again (the API refuses it).
+          canConsent={canConsent && !(session.info.workerType === '1099' && item.kind === 'w2gu')}
           canWithdraw={canWithdraw}
           isPrintTarget={printingKind === item.kind}
           onPrint={() => setPrintingKind(item.kind)}

@@ -233,7 +233,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
       <div className="flex flex-wrap gap-2">
         <EmpButton type="submit" disabled={submitting}>
           <PencilLine aria-hidden="true" className="size-4" />
-          {submitting ? 'Sending…' : 'Send request'}
+          {submitting ? 'Sending…' : 'Send for approval'}
         </EmpButton>
         <EmpButton variant="quiet" onClick={onCancel} disabled={submitting}>Cancel</EmpButton>
       </div>

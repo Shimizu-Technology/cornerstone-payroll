@@ -3,10 +3,6 @@
 require "cgi"
 
 module WebsiteNotifications
-  # Tells a site's office that a public Website form arrived (#988). The email
-  # names the site and the kind of form only: never the visitor's name,
-  # contact details, or message, which stay in the Leads inbox behind sign-in.
-  # It goes to the site's own branding contact email.
   module SubmissionAlert
     CHANNEL = "website_form_alert"
     FORM_LABELS = {
@@ -29,14 +25,25 @@ module WebsiteNotifications
         [ Organization.find_by(id: organization_id), company_id && Company.find_by(id: company_id) ]
       end
       return :skipped unless organization
-      return :skipped unless DemoOutbound.permit?(company: company, organization: organization, email: details[:to], channel: CHANNEL)
+      first_error = nil
+      outcomes = details[:recipients].map do |recipient|
+        next :skipped unless DemoOutbound.permit?(company: company, organization: organization, email: recipient, channel: CHANNEL)
 
-      response = DemoOutbound.scoped(company, channel: CHANNEL, organization: organization) do
-        PortalNotifications::Transport.deliver(payload(details), idempotency_key: "website-form-alert-#{reference_uuid}")
+        key = "website-form-alert-#{reference_uuid}-#{Digest::SHA256.hexdigest(recipient.downcase)[0, 12]}"
+        response = DemoOutbound.scoped(company, channel: CHANNEL, organization: organization) do
+          PortalNotifications::Transport.deliver(payload(details.merge(to: recipient)), idempotency_key: key)
+        end
+        next :skipped if response["suppressed"]
+
+        response["captured"] || response["staging_captured"] || response["local_captured"] ? :captured : :sent
+      rescue StandardError => error
+        first_error ||= error
+        PayrollTelemetry.log(:warn, "website_form_alert_delivery_failed", error_class: error.class.name)
+        :failed
       end
-      return :skipped if response["suppressed"]
+      raise first_error if first_error
 
-      response["captured"] || response["staging_captured"] || response["local_captured"] ? :captured : :sent
+      outcomes.include?(:sent) ? :sent : outcomes.find { |result| result == :captured } || :skipped
     end
 
     # Reads the stored submission through the audited Website system scope,
@@ -58,11 +65,28 @@ module WebsiteNotifications
         submission = site&.form_submissions&.find_by(reference_uuid: reference_uuid)
         next nil unless submission && submission.status == "new" && submission.purged_at.nil?
 
-        to = site.branding.to_h["contact_email"].to_s.strip
-        next nil unless to.match?(WebsitePublicFormIntake::EMAIL_PATTERN)
+        settings = site.notification_settings
+        recipients = if settings["alert_emails"].present?
+          settings["alert_emails"].map { |address| address.to_s.strip.downcase }
+            .select { |address| WebsitePageSchema.valid_application_url?("mailto:#{address}") }.uniq.first(5)
+        else
+          [ site.branding["contact_email"].to_s.strip ].grep(WebsitePublicFormIntake::EMAIL_PATTERN)
+        end
+        next nil if recipients.empty?
+
+        if settings["include_details_in_email"] == true && site.template_key == "employer_business" &&
+            %w[contact interest].include?(submission.form_kind)
+          fields = submission.payload.slice("topic", "subject", "message").merge(
+            "name" => submission.submitter_name, "email" => submission.submitter_email, "phone" => submission.submitter_phone
+          ).compact_blank
+          if submission.form_kind == "interest" && submission.payload["business_name"].present?
+            fields["business_name"] = submission.payload["business_name"]
+          end
+        end
 
         {
-          to: to,
+          recipients: recipients,
+          fields: fields,
           site_name: site.branding.to_h["display_name"].to_s.strip.presence || site.site_host_label,
           form_label: FORM_LABELS.fetch(submission.form_kind, "website message"),
           redacted: submission.redacted_sensitive_patterns
@@ -78,7 +102,14 @@ module WebsiteNotifications
       if details[:redacted]
         lines << "We removed what looked like a Social Security, tax ID, or bank number from it before saving."
       end
-      lines << "For privacy, this email doesn't include the visitor's name, contact details, or message."
+      if details[:fields]
+        details[:fields].each do |key, value|
+          cleaned = key == "phone" ? WebsiteSensitivePatternRedactor.redact_phone(value) : WebsiteSensitivePatternRedactor.redact(value)
+          lines << "#{key.humanize}: #{cleaned.first}"
+        end
+      else
+        lines << "For privacy, this email doesn't include the visitor's name, contact details, or message."
+      end
       url = PortalNotifications::Email.frontend_url
       {
         from: PortalNotifications::Transport.from_email,

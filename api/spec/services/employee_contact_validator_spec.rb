@@ -100,6 +100,28 @@ RSpec.describe EmployeeContactValidator do
       expect(result.warnings.first).to include(code: "shared_company_email", field: "email", matching_employee_count: 5)
     end
 
+    it "says worker, not employee, when a 1099 contractor is on either side of a shared address" do
+      employee_only = "Another employee at this company already uses this email address. " \
+        "Family members may share one, but email invites require a unique address."
+      neutral = employee_only.sub("Another employee", "Another worker")
+      create(:employee, company: company, first_name: "Ana", last_name: "Family", email: "family@example.com")
+
+      expect(described_class.call(employee: employee, company: company, email: "family@example.com").warnings.first[:message])
+        .to eq(employee_only)
+
+      contractor = create(:employee, :contractor, company: company, first_name: "Sample", last_name: "Contractor", email: nil)
+      expect(described_class.call(employee: contractor, company: company, email: "family@example.com").warnings.first[:message])
+        .to eq(neutral)
+
+      create(:employee, :contractor, company: company, first_name: "Other", last_name: "Contractor", email: "shared@example.com")
+      expect(described_class.call(employee: employee, company: company, email: "shared@example.com").warnings.first)
+        .to include(code: "shared_company_email", message: neutral, matching_employee_count: 1)
+
+      employee.update!(email: "shared@example.com")
+      expect(described_class.validate_for_invite(employee).errors[:email])
+        .to include("is used by another worker at this company and cannot be used for an email invite")
+    end
+
     it "counts a coworker whose stored email has a trailing tab or newline, as normalize_email does" do
       coworker = create(:employee, company: company, first_name: "Ana", last_name: "Family", email: "x@example.com")
       coworker.update_column(:email, " Family@Example.com\t\n")

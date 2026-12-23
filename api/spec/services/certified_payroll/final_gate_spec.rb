@@ -60,8 +60,10 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       expect { certified_approve!(run, admin) }.to raise_error(gate_error, stale)
       certified_calculate!(run, worker)
 
+      # A layer added with no wage determination is a missing rate (CP-1.4).
       certified_layer!(j2.fetch(:project), admin, regime_key: "govguam_ch55", effective_on: Date.new(2026, 6, 1))
-      expect { certified_approve!(run, admin) }.to raise_error(gate_error, stale)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error,
+        /\AJoaquin Cruz, June 8, 2026, Carpenter \(Form Work Only\): Missing WD for govguam_ch55 layer \d+ on 2026-06-08\. Fix the rate on the project's wage determination, then recalculate this payroll\.\z/)
     end
 
     it "C1 blocks a pay-basis change with the pay-type message" do

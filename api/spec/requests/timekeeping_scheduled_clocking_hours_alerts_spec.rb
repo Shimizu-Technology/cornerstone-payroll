@@ -80,6 +80,7 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
     end
     CompanyAssignment.create!(user: supervisor, company: company, granted_by: org_admin)
     CompanyAssignment.create!(user: reviewer, company: company, granted_by: org_admin)
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def headers_for(user, target_company: company, extra: {})

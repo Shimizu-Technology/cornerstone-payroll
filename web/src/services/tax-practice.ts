@@ -1,4 +1,5 @@
 import api from '@/services/api';
+import type { TaxClientPortalSummary, TaxPortalStatus } from '@/services/tax-portal-invites';
 
 // Tax Practice staff APIs (/api/v1/tax_practice). Every request is checked on
 // the server for an active Tax staff grant, a verified second factor and the
@@ -42,6 +43,19 @@ export interface TaxClientSummary {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  /** The client's newest return (list only), worked out on the server. */
+  latest_return?: TaxClientLatestReturn | null;
+  /** Portal status (portal invites at scale); absent on older responses. */
+  portal?: TaxClientPortalSummary | null;
+}
+
+export interface TaxClientLatestReturn {
+  id: number;
+  tax_year: number;
+  return_type: string;
+  due_on: string | null;
+  late: boolean;
+  stage: { id: number; name: string; slug: string; color: string | null; is_terminal: boolean; portal_action_kind: string | null } | null;
 }
 
 export interface TaxClientContact {
@@ -333,6 +347,42 @@ export interface TaxIncomeSource {
   updated_at: string;
 }
 
+export type TaxClientEmailStatus = 'pending' | 'sent' | 'failed' | 'skipped';
+
+/** One automatic client status email for a return. Never carries the client's address. */
+export interface TaxClientEmail {
+  id: number;
+  status: TaxClientEmailStatus;
+  subject: string;
+  skip_reason: string | null;
+  skip_label: string | null;
+  failure_reason: string | null;
+  attempts: number;
+  stage_id: number | null;
+  sent_to_portal: boolean | null;
+  created_by_id: number | null;
+  deliver_after: string | null;
+  sent_at: string | null;
+  skipped_at: string | null;
+  created_at: string;
+}
+
+export interface TaxClientEmailState {
+  client_emails: TaxClientEmail[];
+  client_emails_off: boolean;
+  client_wants_email: boolean;
+  client_has_email: boolean;
+}
+
+/** What moving a return to a stage would email the client. */
+export interface TaxClientEmailPreview {
+  will_email: boolean;
+  subject: string | null;
+  skip_reason: string | null;
+  skip_label: string | null;
+  hold_minutes: number | null;
+}
+
 export interface TaxWorkflowEvent {
   id: number;
   event_type: string;
@@ -371,6 +421,8 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   related_tax_return_id: number | null;
   income_sources: TaxIncomeSource[];
   events: TaxWorkflowEvent[];
+  /** Live (not deleted) documents on the return, in any scan state. */
+  document_count?: number | null;
 }
 
 /** Editable return fields. The stage changes only through transitionReturn. */
@@ -414,18 +466,79 @@ export interface TaxReturnCreateInput extends TaxReturnInput {
   tax_workflow_stage_id?: number | null;
 }
 
+export type TaxReturnState = 'open' | 'finished' | 'all';
+
+/** Every filter runs on the server, so totals stay right at any size. */
 export interface TaxReturnFilters {
   q?: string;
   tax_year?: number;
   return_type?: string;
   jurisdiction?: string;
+  priority?: string;
   tax_workflow_stage_id?: number;
-  assigned_to_id?: number;
+  /** A person's ID, or 'none' for nobody yet. */
+  assigned_to_id?: number | 'none';
+  /** A person's ID, or 'none' for nobody yet. */
+  reviewed_by_id?: number | 'none';
   payment_status?: string;
   tax_client_id?: number;
+  state?: TaxReturnState;
+  due?: 'late' | 'week';
+  balance?: 'unpaid';
+  quick?: 'in_review' | 'ready_for_pickup';
+  review?: 'me';
   page?: number;
   per_page?: number;
 }
+
+export interface TaxReturnsSummaryCounts {
+  total: number;
+  open: number;
+  finished: number;
+  late: number;
+  due_soon: number;
+  in_review: number;
+  ready_for_pickup: number;
+  unpaid: number;
+  mine: number;
+  waiting_for_my_review: number;
+}
+
+export interface TaxReturnsSummary {
+  counts: TaxReturnsSummaryCounts;
+  by_stage: { stage_id: number | null; count: number }[];
+  today: string;
+  late_returns: TaxReturnSummary[];
+  waiting_for_my_review: TaxReturnSummary[];
+}
+
+export type TaxBulkAction = 'assign_preparer' | 'assign_reviewer' | 'move_stage' | 'set_due_date' | 'set_priority' | 'request_signature';
+
+export interface TaxBulkResult {
+  id: number;
+  outcome: 'changed' | 'unchanged' | 'failed';
+  code?: string;
+  message?: string;
+}
+
+export interface TaxBulkRun {
+  token?: string;
+  status: 'queued' | 'running' | 'done' | 'failed';
+  bulk_action: TaxBulkAction;
+  total: number;
+  processed: number;
+  changed: number;
+  unchanged: number;
+  failed: number;
+  results: TaxBulkResult[];
+  /** Once a run ends: the selected returns that didn't change or weren't reached. */
+  remaining_ids?: number[];
+  error?: string;
+}
+
+export type TaxBulkSelection =
+  | { ids: number[] }
+  | { filters: Omit<TaxReturnFilters, 'page' | 'per_page'>; expected_total: number };
 
 export interface TaxWorkflowStage {
   id: number;
@@ -518,11 +631,11 @@ export const taxPracticeApi = {
     (await api.get<{ staff_members: TaxStaffMember[] }>(`${base}/staff_members`, undefined, { signal })).staff_members,
 
   listClients: async (
-    params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number },
+    params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number; portal_status?: TaxPortalStatus },
     signal?: AbortSignal,
   ): Promise<Paged<TaxClientSummary>> => {
     const response = await api.get<{ clients: TaxClientSummary[]; meta: { page: number; per_page: number; total: number } }>(
-      `${base}/clients`, { q: params.q || undefined, client_type: params.client_type, archived: params.archived, page: params.page, per_page: params.per_page },
+      `${base}/clients`, { q: params.q || undefined, client_type: params.client_type, archived: params.archived, page: params.page, per_page: params.per_page, portal_status: params.portal_status },
       { signal });
     return { items: response.clients, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total };
   },
@@ -607,6 +720,16 @@ export const taxPracticeApi = {
       `${base}/returns`, { ...filters, q: filters.q || undefined }, { signal });
     return { items: response.returns, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total };
   },
+  /** Tax Home's counts for the whole practice, with the first late returns and the first waiting for my review. */
+  getReturnsSummary: (signal?: AbortSignal) =>
+    api.get<TaxReturnsSummary>(`${base}/returns/summary`, undefined, { signal }),
+  /** One change to many returns. Up to 100 finish now; more come back queued with a token to check. */
+  bulkUpdateReturns: (action: TaxBulkAction, value: string | number | null, selection: TaxBulkSelection) =>
+    api.post<{ run: TaxBulkRun }>(`${base}/returns/bulk`, { bulk_action: action, value, ...selection })
+      .then((response) => response.run),
+  getBulkRun: (token: string, signal?: AbortSignal) =>
+    api.get<{ run: TaxBulkRun }>(`${base}/returns/bulk/${encodeURIComponent(token)}`, undefined, { signal })
+      .then((response) => response.run),
   getReturn: (id: number, signal?: AbortSignal) =>
     api.get<{ return: TaxReturnDetail }>(returnPath(id), undefined, { signal }).then((response) => response.return),
   createReturn: (input: TaxReturnCreateInput) =>
@@ -614,9 +737,23 @@ export const taxPracticeApi = {
   updateReturn: (id: number, input: TaxReturnInput) =>
     api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input }).then((response) => response.return),
   /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
-  transitionReturn: (id: number, stageId: number) =>
-    api.post<{ return: TaxReturnDetail; previous_stage_id: number | null }>(`${returnPath(id)}/transition`, { tax_workflow_stage_id: stageId })
-      .then((response) => response.return),
+  transitionReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean } = {}) =>
+    taxPracticeApi.moveReturn(id, stageId, options).then((response) => response.return),
+  /** Moves a return and says what client email the move queued, if any. */
+  moveReturn: (id: number, stageId: number, options: { skipClientEmail?: boolean } = {}) =>
+    api.post<{ return: TaxReturnDetail; previous_stage_id: number | null; client_email?: TaxClientEmail | null }>(
+      `${returnPath(id)}/transition`,
+      { tax_workflow_stage_id: stageId, ...(options.skipClientEmail ? { skip_client_email: true } : {}) },
+    ),
+  listClientEmails: (returnId: number, signal?: AbortSignal) =>
+    api.get<TaxClientEmailState>(`${returnPath(returnId)}/client_emails`, undefined, { signal }),
+  previewClientEmail: (returnId: number, stageId: number, signal?: AbortSignal) =>
+    api.get<{ preview: TaxClientEmailPreview }>(`${returnPath(returnId)}/client_emails/preview`, { tax_workflow_stage_id: stageId }, { signal })
+      .then((response) => response?.preview ?? null),
+  skipClientEmail: (returnId: number, emailId: number) =>
+    api.post<{ email: TaxClientEmail }>(`${returnPath(returnId)}/client_emails/${emailId}/skip`, {}).then((response) => response.email),
+  setClientEmailsOff: (returnId: number, off: boolean) =>
+    api.patch<TaxClientEmailState>(`${returnPath(returnId)}/client_emails/settings`, { client_emails_off: off }),
   listReturnEvents: (id: number, signal?: AbortSignal) =>
     api.get<{ events: TaxWorkflowEvent[] }>(`${returnPath(id)}/events`, undefined, { signal }).then((response) => response.events),
 
@@ -671,6 +808,12 @@ export const taxPracticeApi = {
   documentDownloadUrl: (returnId: number, id: number, disposition: 'attachment' | 'inline' = 'attachment') =>
     api.post<{ url: string; disposition: string; expires_in: number; expires_at: string }>(
       `${returnPath(returnId)}/documents/${id}/download_url`, { disposition }),
+  /**
+   * The return's Preparer packet: one PDF (cover page, then its clean documents in a standard order) for the
+   * preparer's tax software. Refused (422 tax_preparer_packet_empty or tax_preparer_packet_too_large) with a message to show.
+   */
+  downloadPreparerPacket: (returnId: number) =>
+    api.getBlobWithParams(`${returnPath(returnId)}/documents/preparer_packet`),
   /** Re-queues a document whose malware scan ended in error (never infected/clean, never marks clean). */
   rescanDocument: (returnId: number, id: number) =>
     api.post<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}/rescan`).then((response) => response.document),

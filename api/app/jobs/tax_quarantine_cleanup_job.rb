@@ -25,7 +25,7 @@
 # id-keyset batches up to MAX_BATCHES per run, so rows it skips never starve
 # the rest.
 class TaxQuarantineCleanupJob < ApplicationJob
-  queue_as :default
+  queue_as :tax_documents
 
   BATCH_SIZE = 500
   MAX_BATCHES = 20

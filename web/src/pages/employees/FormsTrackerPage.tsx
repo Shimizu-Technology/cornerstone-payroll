@@ -13,8 +13,9 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { formatDate } from '@/lib/display-date';
-import { employeePath } from '@/lib/routes';
+import { employeePath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
+import { formatGuamDate } from '@/lib/utils';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
@@ -28,11 +29,14 @@ import {
   type FormsTracker,
   type FormsTrackerRow,
 } from '@/services/onboarding-forms-api';
+import { SendFormsDialog } from './SendFormsDialog';
+import { W4_ROUTE_RECHECK, w4RouteLabel, w4RouteSentence } from './w4-route';
+import { W9BulkReviewDialog } from './W9BulkReviewDialog';
 
 // The forms tracker (onboarding spec v6 §3, §4). Staff and client managers
 // run it; client viewers read it. Withholding never changes from here.
 
-type Filter = 'all' | 'w4' | 'w9' | 'missing' | 'elsewhere' | 'never' | 'redo' | 'no_email' | 'open' | 'done';
+type Filter = 'all' | 'w4' | 'w9' | 'missing' | 'elsewhere' | 'never' | 'redo' | 'no_email' | 'open' | 'review' | 'done';
 
 const DONE = new Set(['signed_in_app', 'paper_on_file', 'signed_electronically', 'paper_w9_on_file']);
 const MISSING = new Set(['missing', 'missing_no_paper_found', 'missing_exempt_expired', 'missing_tin_on_file', 'missing_no_tin', 'out_of_date']);
@@ -52,10 +56,34 @@ const WORDING_NOTE: Record<string, string> = {
   redo_requested: ' The email says their current withholding stays the same if they don\'t complete a new one.',
   exempt_renewal: ' The email gives the renewal deadline and says that after it, withholding is as if single with no adjustments unless they renew.',
 };
+// OnboardingForms::Tracker::PENDING_REVIEW
+const PENDING_REVIEW = 'Signed, ready to review';
+const WAITING_FOR_REVIEW = 'Signed, waiting for review';
 // OnboardingForms::BlankFormsPdf::MAX_PEOPLE: the most one packet holds.
 const BLANK_FORMS_MAX = 100;
 const POLL_MS = 15_000;
 const POLL_RUNNING_MS = 3_000;
+
+// "No paper was found" only for people someone searched paper for. The rest,
+// usually new hires, just haven't turned in a W-4 yet.
+function neverReceivedDetail(counts: FormsTracker['counts']): string {
+  const total = counts.never_received;
+  const searched = Math.min(counts.never_received_searched ?? 0, total);
+  const closing = 'Nothing changes automatically.';
+  if (searched === total) {
+    return `These employees have no W-4 on record, and no paper was found. Cornerstone staff decide their withholding case by case. ${closing}`;
+  }
+  if (searched === 0) {
+    return `These employees have no W-4 on record yet, for example new hires who haven't turned one in. Send a W-4 invite or record their paper W-4. ${closing}`;
+  }
+  const searchedLine = searched === 1
+    ? 'For 1 of them, a search found no paper W-4, and Cornerstone staff decide that withholding case by case.'
+    : `For ${searched} of them, a search found no paper W-4, and Cornerstone staff decide their withholding case by case.`;
+  const restLine = total - searched === 1
+    ? "The other employee hasn't turned one in yet."
+    : "The others haven't turned one in yet.";
+  return `These employees have no W-4 on record. ${searchedLine} ${restLine} ${closing}`;
+}
 
 function statusVariant(row: FormsTrackerRow): 'success' | 'warning' | 'danger' | 'info' | 'default' {
   if (DONE.has(row.status)) return 'success';
@@ -65,9 +93,28 @@ function statusVariant(row: FormsTrackerRow): 'success' | 'warning' | 'danger' |
   return 'default';
 }
 
+/**
+ * A current form is on file, no newer request is still waiting on the worker,
+ * and no newer signed form is waiting for staff review (a W-4 keeps the status
+ * of the election in effect until its review is applied).
+ */
+function isDone(row: FormsTrackerRow): boolean {
+  return DONE.has(row.status) && !row.awaiting_worker && !awaitingReview(row);
+}
+
+/** A signed W-4 or W-9 is waiting for review: open it, there's no paper to find. */
+function awaitingReview(row: FormsTrackerRow): boolean {
+  return Boolean(row.review_id);
+}
+
 /** A W-4 row that can go in a bulk invite now (the checkbox and the selected count agree). */
 function isSelectable(row: FormsTrackerRow): boolean {
   return row.form === 'w4' && !row.send_block;
+}
+
+/** A contractor's W-9 row that can go in a bulk W-9 invite now: nothing blocks it and no W-9 link is already out or going out. */
+function isSelectableW9(row: FormsTrackerRow): boolean {
+  return row.form === 'w9' && !row.send_block && !row.open_request_on;
 }
 
 function matches(row: FormsTrackerRow, filter: Filter): boolean {
@@ -75,12 +122,17 @@ function matches(row: FormsTrackerRow, filter: Filter): boolean {
     case 'w4': return row.form === 'w4';
     case 'w9': return row.form === 'w9';
     case 'missing': return MISSING.has(row.status);
-    case 'elsewhere': return row.status === 'on_file_elsewhere' || row.status === 'keyed_scan_missing' || row.status === 'marked_on_file';
+    case 'elsewhere': return !awaitingReview(row)
+      && (row.status === 'on_file_elsewhere' || row.status === 'keyed_scan_missing' || row.status === 'marked_on_file');
     case 'never': return Boolean(row.never_received);
     case 'redo': return Boolean(row.redo_needed);
     case 'no_email': return Boolean(row.no_email);
-    case 'open': return Boolean(row.request_line || row.open_request_on);
-    case 'done': return DONE.has(row.status);
+    // Only requests still waiting on the worker: the request line also keeps
+    // finished ones (Paper received, Signed, ready to review, Request cancelled).
+    // An open optional or redo request outranks an earlier form on file.
+    case 'open': return Boolean(row.awaiting_worker);
+    case 'review': return awaitingReview(row);
+    case 'done': return isDone(row);
     default: return true;
   }
 }
@@ -105,7 +157,8 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
-  const [dialog, setDialog] = useState<null | { kind: 'send'; row: FormsTrackerRow } | { kind: 'search'; row: FormsTrackerRow } | { kind: 'preview' }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'send'; row: FormsTrackerRow } | { kind: 'search'; row: FormsTrackerRow } | { kind: 'preview' }
+    | { kind: 'w9preview' } | { kind: 'mixed' }>(null);
   const seeded = useRef(false);
   // Only the newest load may update the page: a poll that started before a
   // setting change (or another load) can finish after it.
@@ -125,6 +178,17 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
     }
   }, [api]);
 
+  /**
+   * Reload after an action (a send, a setting change, a dialog's refresh). A failed reload keeps the rows on screen and
+   * says so with a Try again, instead of rejecting with nobody to hear it.
+   */
+  const reload = useCallback(() => {
+    load().catch((error: unknown) => {
+      const why = error instanceof Error ? error.message : 'Something went wrong.';
+      setLoadError(`Could not reload the forms tracker: ${why}`);
+    });
+  }, [load]);
+
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal).catch((error: unknown) => {
@@ -140,6 +204,10 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   // A client viewer, or a session that can't write (Sign in as, View As): no write controls at all.
   const viewOnly = viewOnlyHint || Boolean(permissions?.view_only);
   const canSend = Boolean(permissions?.can_send) && !viewOnly;
+  const canSendW9 = canSend && Boolean(permissions?.can_send_w9);
+  // The server mirrors the review screens' own checks (module switch, client
+  // gate and manager setting, staff payroll operations), so Review never 403s.
+  const canReview = { w4: Boolean(permissions?.can_review_w4) && !viewOnly, w9: Boolean(permissions?.can_review_w9) && !viewOnly };
   const rows = useMemo(() => tracker?.rows ?? [], [tracker]);
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -150,6 +218,21 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   // since (a W-4 arrived for review) is unchecked and no longer counted.
   const selectedW4 = useMemo(() => rows.filter((row) => isSelectable(row) && selected.has(row.employee_id)), [rows, selected]);
   const maxBatch = tracker?.max_batch_size ?? 50;
+  const w9Rows = useMemo(() => rows.filter((row) => row.form === 'w9'), [rows]);
+  const selectedW9 = useMemo(() => (canSendW9 ? w9Rows.filter((row) => isSelectableW9(row) && selected.has(row.employee_id)) : []),
+    [canSendW9, w9Rows, selected]);
+  // Selected rows the current filter or search hides. The selection is kept (sending uses it), so the bar says how
+  // many of the people it counts aren't on screen.
+  const hiddenSelected = useMemo(() => {
+    const visible = new Set(shown.map((row) => `${row.form}:${row.employee_id}`));
+    return [...selectedW4, ...selectedW9].filter((row) => !visible.has(`${row.form}:${row.employee_id}`)).length;
+  }, [shown, selectedW4, selectedW9]);
+  // The suggested W-9 selection: contractors still missing one who can get an invite now.
+  const suggestedW9 = useMemo(() => w9Rows.filter((row) => isSelectableW9(row) && row.default_selected).slice(0, maxBatch),
+    [w9Rows, maxBatch]);
+  const w4Sendable = Boolean(tracker && (tracker.app_enabled || tracker.w4_link_enabled));
+  // Both kinds picked: one review sends the W-4s, then the W-9s.
+  const mixed = selectedW4.length > 0 && selectedW9.length > 0 && w4Sendable && !tracker?.w9_unavailable;
 
   function toggle(row: FormsTrackerRow) {
     setSelected((current) => {
@@ -186,7 +269,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
     { value: 'redo', label: 'Needs new form', count: tracker.counts.redo_needed, hide: !tracker.setting.redo_all || viewOnly },
     { value: 'no_email', label: 'No email', count: tracker.counts.no_email, hide: viewOnly },
     { value: 'open', label: 'Open request', count: rows.filter((row) => matches(row, 'open')).length, hide: viewOnly },
-    { value: 'done', label: 'Done', count: rows.filter((row) => DONE.has(row.status)).length },
+    // Viewers get no review ids, so this stays hidden and their Done count is unchanged.
+    { value: 'review', label: 'Ready to review', count: rows.filter(awaitingReview).length, hide: viewOnly },
+    { value: 'done', label: 'Done', count: rows.filter(isDone).length },
   ] : [];
 
   return (
@@ -196,7 +281,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
         description={`Who has a current W-4 or W-9 at ${companyName}, and who still needs one.`}
       />
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-        {loadError && <Alert tone="error">{loadError}</Alert>}
+        {loadError && (
+          <Alert tone="error" className="flex items-start justify-between gap-3">
+            <span>{loadError}</span>
+            <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={reload}>Try again</button>
+          </Alert>
+        )}
         {!tracker && !loadError && <p className="text-sm text-neutral-600" role="status">Loading forms…</p>}
 
         {tracker && (
@@ -213,8 +303,17 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                 can give you a paper W-4 until signing opens.
               </Alert>
             )}
-            {!viewOnly && !tracker.app_enabled && (
+            {!viewOnly && !tracker.app_enabled && (tracker.w4_link_enabled ? (
+              <Alert tone="info">
+                The employee app isn't turned on for this company, so W-4 invites go out as an emailed link. Workers open it,
+                confirm a code sent to their email, and sign without an app login.
+              </Alert>
+            ) : (
               <Alert tone="warning">The employee app isn't turned on for this company, so W-4 invites can't go out. Use paper for now.</Alert>
+            ))}
+
+            {canSendW9 && tracker.w9_unavailable && tracker.counts.w9 > 0 && (
+              <Alert tone="info">W-9 invites can't go out from here yet. {tracker.w9_unavailable}</Alert>
             )}
 
             {!viewOnly && (
@@ -223,22 +322,23 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                   setNotice({ tone: 'success', text });
                   // The suggested selection follows the setting: pick it again from the fresh rows.
                   seeded.current = false;
-                  void load();
+                  reload();
                 }}
                 onError={(text) => setNotice({ tone: 'error', text })} />
             )}
 
-            {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch} canCancel={canSend} api={api}
-              onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+            {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch}
+              canCancel={tracker.batch.form_kind === 'w9' ? canSendW9 : canSend} api={api}
+              onChanged={() => { reload(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+            {/* The other form's last batch: a mixed send's W-4 results stay here after its W-9 batch starts. */}
+            {!viewOnly && tracker.other_batch && <BatchCard batch={tracker.other_batch} canCancel={false} api={api}
+              onChanged={() => { reload(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
 
             {!viewOnly && tracker.counts.never_received > 0 && (
               <Card>
                 <CardContent className="space-y-1 py-4">
                   <p className="font-semibold text-neutral-900">No W-4 ever received: {tracker.counts.never_received}</p>
-                  <p className="text-sm text-neutral-700">
-                    These employees have no W-4 on record, and no paper was found. Cornerstone staff decide their withholding
-                    case by case. Nothing changes automatically.
-                  </p>
+                  <p className="text-sm text-neutral-700">{neverReceivedDetail(tracker.counts)}</p>
                 </CardContent>
               </Card>
             )}
@@ -298,8 +398,9 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                   <ul className="divide-y divide-neutral-200" aria-label="Workers and their forms">
                     {shown.map((row) => (
                       <TrackerRow key={`${row.form}:${row.employee_id}`} row={row} companyId={companyId}
-                        viewOnly={viewOnly || !permissions?.can_send} canSend={canSend}
+                        viewOnly={viewOnly} canSend={canSend} canSendW9={canSendW9} w9Unavailable={tracker.w9_unavailable ?? null}
                         canSearch={Boolean(permissions?.can_record_search) && !viewOnly}
+                        canReview={canReview[row.form]}
                         canPrintCodes={Boolean(permissions?.can_print_codes)}
                         selected={selected.has(row.employee_id)} onToggle={() => toggle(row)}
                         onSend={() => setDialog({ kind: 'send', row })} onSearch={() => setDialog({ kind: 'search', row })} />
@@ -313,13 +414,48 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
               <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white/95 p-3 shadow-sm backdrop-blur">
                 <p className="text-sm text-neutral-700" aria-live="polite">
                   {selectedW4.length} selected for a W-4 invite{selectedW4.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
+                  {canSendW9 && w9Rows.length > 0 && (
+                    <span data-testid="w9-selected-count">
+                      {' · '}{selectedW9.length} for a W-9 invite{selectedW9.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
+                    </span>
+                  )}
+                  {hiddenSelected > 0 && (
+                    <span className="block font-medium text-neutral-900" data-testid="hidden-selected-count">
+                      {hiddenSelected === selectedW4.length + selectedW9.length
+                        ? `${hiddenSelected === 1 ? 'It isn’t' : `None of them are`} shown in this view.`
+                        : `${hiddenSelected} of them ${hiddenSelected === 1 ? 'isn’t' : 'aren’t'} shown in this view.`}{' '}
+                      <button type="button" className="font-semibold text-primary-700 underline-offset-2 hover:underline"
+                        onClick={() => { setFilter('all'); setQuery(''); }}>Show all</button>
+                    </span>
+                  )}
                 </p>
+                {running && <p className="w-full text-sm text-neutral-600 sm:order-last">You can send more once these invites finish.</p>}
                 <div className="flex flex-wrap gap-2">
                   {selected.size > 0 && <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear</Button>}
-                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !tracker.app_enabled}
+                  {mixed ? (
+                    <Button size="sm" disabled={selectedW4.length > maxBatch || selectedW9.length > maxBatch || running}
+                      onClick={() => setDialog({ kind: 'mixed' })}>
+                      <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send {selectedW4.length + selectedW9.length} invites
+                    </Button>
+                  ) : (
+                  <Button size="sm" disabled={selectedW4.length === 0 || selectedW4.length > maxBatch || running || !w4Sendable}
                     onClick={() => setDialog({ kind: 'preview' })}>
                     <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-4 invites
                   </Button>
+                  )}
+                  {canSendW9 && w9Rows.length > 0 && selectedW9.length === 0 && suggestedW9.length > 0 && (
+                    <Button variant="outline" size="sm" onClick={() => setSelected((current) => {
+                      const next = new Set(current);
+                      suggestedW9.forEach((row) => next.add(row.employee_id));
+                      return next;
+                    })}>{tracker.setting.redo_all ? 'Select W-9s to send' : 'Select missing W-9s'} ({suggestedW9.length})</Button>
+                  )}
+                  {canSendW9 && w9Rows.length > 0 && !mixed && (
+                    <Button size="sm" disabled={selectedW9.length === 0 || selectedW9.length > maxBatch || running || Boolean(tracker.w9_unavailable)}
+                      onClick={() => setDialog({ kind: 'w9preview' })}>
+                      <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />Review and send W-9 invites
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
@@ -328,42 +464,78 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
 
         {dialog?.kind === 'send' && (
           <SendOneDialog row={dialog.row} api={api} onClose={() => setDialog(null)}
-            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); void load(); }} />
+            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); reload(); }} />
         )}
         {dialog?.kind === 'search' && (
           <SearchDialog row={dialog.row} api={api} onClose={() => setDialog(null)}
-            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); void load(); }} />
+            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); reload(); }} />
+        )}
+        {dialog?.kind === 'w9preview' && (
+          <W9BulkReviewDialog ids={selectedW9.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
+            onClose={() => setDialog(null)}
+            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); reload(); }} />
+        )}
+        {dialog?.kind === 'mixed' && tracker && (
+          <SendFormsDialog w4Ids={selectedW4.map((row) => row.employee_id)} w9Ids={selectedW9.map((row) => row.employee_id)}
+            api={api} companyId={companyId} audience={audience} formYear={tracker.w4_form_year}
+            onClose={() => { setDialog(null); reload(); }} onRefresh={() => { reload(); }}
+            onFinished={(next) => { setDialog(null); setSelected(new Set()); setNotice(next); reload(); }} />
         )}
         {dialog?.kind === 'preview' && tracker && (
           <PreviewDialog ids={selectedW4.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
             formYear={tracker.w4_form_year} onClose={() => setDialog(null)}
-            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); void load(); }} />
+            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); reload(); }} />
         )}
       </div>
     </div>
   );
 }
 
-function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canPrintCodes, selected, onToggle, onSend, onSearch }: {
-  row: FormsTrackerRow; companyId: number; viewOnly: boolean; canSend: boolean; canSearch: boolean; canPrintCodes: boolean;
+function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailable, canSearch, canReview, canPrintCodes, selected, onToggle, onSend, onSearch }: {
+  row: FormsTrackerRow; companyId: number; viewOnly: boolean; canSend: boolean; canSendW9: boolean; w9Unavailable: string | null;
+  canSearch: boolean; canReview: boolean; canPrintCodes: boolean;
   selected: boolean; onToggle: () => void; onSend: () => void; onSearch: () => void;
 }): ReactElement {
   const selectable = canSend && isSelectable(row);
   const due = row.due_on ? ` ${formatDate(row.due_on)}` : '';
   const formLabel = row.form === 'w4' ? 'W-4' : 'W-9';
+  const reviewing = awaitingReview(row);
+  // A W-4 awaiting review reads as that, not as the paper prompt of the election in effect.
+  // Someone who can't open the review screen reads that staff have it, not that it's ready for them.
+  const reviewLabel = canReview ? PENDING_REVIEW : WAITING_FOR_REVIEW;
+  const statusLabel = reviewing && row.form === 'w4' ? reviewLabel : row.status_label;
+  // Someone who can't open the review screen isn't told to review.
+  const nextAction = reviewing && !canReview ? 'Waiting for staff review' : row.next_action;
+  const reviewHref = row.review_id
+    ? (row.form === 'w4' ? w4ReviewsPath(companyId, row.review_id) : w9ReviewsPath(companyId, row.review_id))
+    : null;
   return (
     <li className="flex gap-3 px-4 py-3.5" data-testid="forms-row">
+      {/* A W-9 row has a checkbox only for someone who may send W-9 invites. */}
       {canSend && (
-        <div className="pt-0.5">
-          <input
-            type="checkbox"
-            className="h-5 w-5 rounded border-neutral-300"
-            aria-label={`Select ${row.name} for a W-4 invite`}
-            checked={selected && selectable}
-            disabled={!selectable}
-            title={row.form === 'w4' ? row.send_block ?? undefined : 'W-9 requests are sent from the employee page'}
-            onChange={onToggle}
-          />
+        <div className="w-5 shrink-0 pt-0.5">
+          {row.form === 'w4' && (
+            <input
+              type="checkbox"
+              className="h-5 w-5 rounded border-neutral-300"
+              aria-label={`Select ${row.name} for a W-4 invite`}
+              checked={selected && selectable}
+              disabled={!selectable}
+              title={row.send_block ?? undefined}
+              onChange={onToggle}
+            />
+          )}
+          {row.form === 'w9' && canSendW9 && (
+            <input
+              type="checkbox"
+              className="h-5 w-5 rounded border-neutral-300"
+              aria-label={`Select ${row.name} for a W-9 invite`}
+              checked={selected && isSelectableW9(row)}
+              disabled={!isSelectableW9(row)}
+              title={row.send_block ?? (row.open_request_on ? 'W-9 link already open' : undefined)}
+              onChange={onToggle}
+            />
+          )}
         </div>
       )}
       <div className="min-w-0 flex-1 space-y-1.5">
@@ -372,34 +544,41 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSearch, canPrintCode
             <Link className="font-semibold text-neutral-900 underline-offset-2 hover:underline" to={employeePath(companyId, row.employee_id)}>{row.name}</Link>
           )}
           <span className="text-xs font-medium uppercase tracking-wide text-neutral-500">{formLabel}</span>
-          <Badge variant={statusVariant(row)} wrap>{row.status_label}{due}</Badge>
+          <Badge variant={reviewing ? 'info' : statusVariant(row)} wrap>{statusLabel}{due}</Badge>
           {row.never_received && <Badge variant="danger" wrap>No W-4 ever received</Badge>}
           {row.redo_needed && !DONE.has(row.status) && <Badge variant="outline" wrap>Needs new form</Badge>}
           {row.redo_needed && DONE.has(row.status) && <Badge variant="outline" wrap>New form requested</Badge>}
         </div>
         {!viewOnly && (
           <div className="space-y-0.5 text-sm text-neutral-700">
-            {row.request_line && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
-            {row.search && <p className="text-neutral-600">Searched, not found {formatDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
-            {row.next_action && <p className="text-neutral-600">{row.next_action}</p>}
+            {row.request_line && row.request_line !== statusLabel && !(reviewing && row.form === 'w4' && row.request_line === PENDING_REVIEW) && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
+            {row.search && <p className="text-neutral-600">Searched, not found {formatGuamDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
+            {nextAction && <p className="text-neutral-600">{nextAction}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}
             {/* "Signed, ready to review" is both the request line and the send block: say it once. */}
             {row.form === 'w4' && row.send_block && row.send_block !== row.request_line && <p className="text-amber-800">{row.send_block}</p>}
+            {/* A W-9 row's reason it can't get an invite, unless it's done or the whole company's reason (shown once above). */}
+            {row.form === 'w9' && canSendW9 && row.send_block && !isDone(row) && row.send_block !== row.request_line
+              && row.send_block !== w9Unavailable && <p className="text-amber-800">{row.send_block}</p>}
           </div>
         )}
         {!viewOnly && (
           <div className="flex flex-wrap gap-2 pt-1">
-            {canSend && row.form === 'w4' && !row.send_block && (!DONE.has(row.status) || row.redo_needed) && (
+            {canSend && row.form === 'w4' && !row.send_block && (!isDone(row) || row.redo_needed) && (
               <Button size="sm" variant="secondary" onClick={onSend}>{row.open_request_on ? 'Send again' : 'Send W-4 invite'}</Button>
             )}
-            {canSearch && SEARCHABLE[row.form].has(row.status) && (
+            {canReview && reviewHref && (
+              <Link className="inline-flex min-h-9 items-center rounded-full bg-primary-700 px-3.5 text-xs font-semibold text-white hover:bg-primary-800"
+                to={reviewHref}>Review {formLabel}</Link>
+            )}
+            {canSearch && !reviewing && SEARCHABLE[row.form].has(row.status) && (
               <Button size="sm" variant="outline" onClick={onSearch}>Searched, not found</Button>
             )}
-            {!DONE.has(row.status) && row.status !== 'ready_to_review' && (
+            {canSend && !DONE.has(row.status) && row.status !== 'ready_to_review' && !reviewing && (
               <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
                 to={employeePath(companyId, row.employee_id, 'documents')}>Upload paper</Link>
             )}
-            {row.no_email && row.form === 'w4' && (
+            {canSend && row.no_email && row.form === 'w4' && (
               <Link className="inline-flex min-h-9 items-center rounded-full border border-neutral-300 px-3.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-50"
                 to={employeePath(companyId, row.employee_id)}>{canPrintCodes ? 'Sign in person or print a code' : 'Sign in person or add email'}</Link>
             )}
@@ -433,7 +612,7 @@ function RedoSetting({ tracker, canChange, api, onChanged, onError }: {
         <div className="space-y-1">
           <p className="font-semibold text-neutral-900">Ask everyone for a new form {on ? <Badge variant="info">On</Badge> : <Badge>Off</Badge>}</p>
           <p className="text-sm text-neutral-700">
-            Selects every worker who hasn't completed a form{on && tracker.setting.redo_all_since ? ` since ${formatDate(tracker.setting.redo_all_since)}` : ''}.
+            Selects every worker who hasn't completed a form{on && tracker.setting.redo_all_since ? ` since ${formatGuamDate(tracker.setting.redo_all_since)}` : ''}.
             Employees are asked for a new {tracker.w4_form_year ? `${tracker.w4_form_year} ` : ''}Form W-4. If they don't complete one,
             their current withholding stays the same. Contractors must give you a W-9.
           </p>
@@ -467,7 +646,8 @@ function BatchCard({ batch, canCancel, api, onChanged, onError }: {
       setCancelling(false);
     }
   }
-  const title = batch.status === 'running' ? 'Sending W-4 invites' : batch.status === 'cancelled' ? 'W-4 invites cancelled' : 'W-4 invites sent';
+  const formLabel = batch.form_kind === 'w9' ? 'W-9' : 'W-4';
+  const title = batch.status === 'running' ? `Sending ${formLabel} invites` : batch.status === 'cancelled' ? `${formLabel} invites cancelled` : `${formLabel} invites sent`;
   return (
     <Card>
       <CardContent className="space-y-2 py-4" aria-live="polite">
@@ -491,8 +671,10 @@ function BatchCard({ batch, canCancel, api, onChanged, onError }: {
         {stillOpen.length > 0 && (
           <Alert tone="warning">
             {stillOpen.length === 1 ? '1 invite' : `${stillOpen.length} invites`} couldn't be revoked after the cancel and may
-            still be open: {stillOpen.map((row) => row.name).join(', ')}. Revoke {stillOpen.length === 1 ? 'it' : 'them'} from
-            the employee page.
+            still be open: {stillOpen.map((row) => row.name).join(', ')}.{' '}
+            {batch.form_kind === 'w9'
+              ? `Send a new one from the employee page to replace ${stillOpen.length === 1 ? 'it' : 'them'}.`
+              : `Revoke ${stillOpen.length === 1 ? 'it' : 'them'} from the employee page.`}
           </Alert>
         )}
         {(problems.length > 0 || batch.excluded.length > 0) && (
@@ -535,7 +717,10 @@ function SendOneDialog({ row, api, onClose, onDone }: {
         <DialogHeader>
           <DialogTitle>Send W-4 invite to {row.name}?</DialogTitle>
           <DialogDescription>
-            It goes to the email on file, {row.masked_email}. After they sign up, the app opens their W-4.
+            It goes to the email on file, {row.masked_email}.{' '}
+            {row.w4_route === 'link'
+              ? 'It is a one-time link to their W-4. They confirm a code sent to that email and sign, no login needed.'
+              : row.w4_route === 'app' ? 'It opens their W-4 in the employee app.' : 'It asks them to complete their W-4.'}
             {row.open_request_on ? ' Their earlier link stops working.' : ''}
           </DialogDescription>
         </DialogHeader>
@@ -622,6 +807,8 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
     return () => { current = false; };
   }, [api, ids]);
 
+  const routeSentence = preview ? w4RouteSentence(preview.recipients.map((row) => row.route)) : null;
+
   async function send() {
     if (!preview) return;
     setSending(true);
@@ -648,8 +835,9 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
         <DialogHeader>
           <DialogTitle>Review W-4 invites</DialogTitle>
           <DialogDescription>
-            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4 after sign-up.
-            You'll confirm it's you before they go out.
+            Each invite goes to the email on file and opens the {formYear ? `${formYear} ` : ''}W-4.
+            {routeSentence ? ` ${routeSentence} ${W4_ROUTE_RECHECK}` : ''}
+            {' '}You'll confirm it's you before they go out.
           </DialogDescription>
         </DialogHeader>
         {!preview && !error && <p className="text-sm text-neutral-600" role="status">Checking who can get an invite…</p>}
@@ -662,7 +850,9 @@ function PreviewDialog({ ids, api, companyId, audience, formYear, onClose, onSta
                   {preview.recipients.map((row) => (
                     <li key={row.employee_id} className="flex flex-wrap justify-between gap-2 py-1.5">
                       <span className="font-medium">{row.name}</span>
-                      <span className="text-neutral-600">{row.masked_email} · {WORDING[row.wording ?? 'optional_update']}</span>
+                      <span className="text-neutral-600">
+                        {row.masked_email} · {WORDING[row.wording ?? 'optional_update']}{w4RouteLabel(row.route) ? ` · ${w4RouteLabel(row.route)}` : ''}
+                      </span>
                     </li>
                   ))}
                 </ul>

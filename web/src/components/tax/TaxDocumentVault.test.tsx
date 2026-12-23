@@ -52,6 +52,24 @@ describe('Tax Documents Vault', () => {
     expect(screen.getByText('Checking for viruses')).toBeTruthy();
   });
 
+  it('tells the return page how many documents an upload added and a delete removed', async () => {
+    mocks.api.uploadDocument.mockResolvedValue(document({ id: 92, filename: 'sample-1099.pdf', category: '1099', scan_status: 'pending', downloadable: false }));
+    mocks.api.deleteDocument.mockResolvedValue(undefined);
+    const changed = vi.fn();
+    render(<TaxDocumentVault returnId={71} onDocumentsChanged={changed} />);
+    await screen.findByText('sample-w2.pdf');
+
+    await userEvent.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'sample-1099.pdf', { type: 'application/pdf' }));
+    await userEvent.selectOptions(screen.getByLabelText('What is sample-1099.pdf?'), '1099');
+    await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
+    await waitFor(() => expect(changed).toHaveBeenCalledWith(1));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete sample-w2.pdf' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' })).getByRole('button', { name: 'Delete file' }));
+    await waitFor(() => expect(changed).toHaveBeenLastCalledWith(-1));
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it('explains a refused upload in plain English', async () => {
     mocks.api.uploadDocument.mockRejectedValue(new ApiError('Unavailable', 503, undefined, { code: 'tax_document_uploads_unavailable' }));
     render(<TaxDocumentVault returnId={71} />);
@@ -107,6 +125,29 @@ describe('Tax Documents Vault', () => {
     await waitFor(() => expect(click).toHaveBeenCalled());
     expect(mocks.api.documentDownloadUrl).toHaveBeenCalledWith(71, 91);
     click.mockRestore();
+  });
+
+  it('closes the dialog after a delete finds the file already gone, and counts that file as removed only once', async () => {
+    const stale = [document(), document({ id: 93, filename: 'sample-id.pdf', category: 'id', scan_status: 'pending', downloadable: false })];
+    mocks.api.listDocuments.mockResolvedValue({ documents: stale, nextAfterId: null });
+    mocks.api.deleteDocument.mockRejectedValue(new ApiError('Not found', 404));
+    const changed = vi.fn();
+    render(<TaxDocumentVault returnId={71} onDocumentsChanged={changed} />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' })).getByRole('button', { name: 'Delete file' }));
+    expect(await screen.findByText('sample-w2.pdf was already deleted.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete sample-w2.pdf?' })).toBeNull());
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledWith(-1);
+
+    // A reload that still lists it (a stale read), then a second delete: the count isn't taken down again.
+    await userEvent.click(screen.getByRole('button', { name: /Check again/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' })).getByRole('button', { name: 'Delete file' }));
+    await waitFor(() => expect(mocks.api.deleteDocument).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete sample-w2.pdf?' })).toBeNull());
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a §7216 consent’s signed copy and says why', async () => {

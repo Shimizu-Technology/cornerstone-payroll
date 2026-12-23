@@ -129,11 +129,19 @@ describe('committed run with a linked record and no schedule', () => {
     expect(screen.queryByText('Cutoff reached')).toBeNull();
   });
   it('keeps the real state and alert when a publication failed', (): void => {
-    render(<MemoryRouter><AirePayrollCalendarCard payPeriodId={1} calendar={{ ...unpublished, cutoff_state: 'publication_failed', publication: { id: 1, schedule_version: 1, publication_id: 'synthetic', delivery_status: 'failed', delivery_attempts: 2, last_error: 'Connection unavailable' } }} payPeriodStatus="committed" linkedRecord={linkedRecord} onRefresh={vi.fn()} /></MemoryRouter>);
+    render(<MemoryRouter><AirePayrollCalendarCard payPeriodId={1} calendar={{ ...unpublished, can_retry: true, cutoff_state: 'publication_failed', publication: { id: 1, schedule_version: 1, publication_id: 'synthetic', delivery_status: 'failed', delivery_attempts: 2, last_error: 'Connection unavailable' } }} payPeriodStatus="committed" linkedRecord={linkedRecord} onRefresh={vi.fn()} /></MemoryRouter>);
     expect(screen.getByText('Sync needs attention')).toBeTruthy();
     expect(screen.getByText('Retry required')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('Connection unavailable');
     expect(screen.queryByText('Recorded with payroll')).toBeNull();
+  });
+  it('says a stopped reopen is stopped, not waiting or needing a retry', (): void => {
+    const reason = "Late hours from this period are already being paid, so this reopen won't be sent.";
+    render(<MemoryRouter><AirePayrollCalendarCard payPeriodId={1} calendar={{ ...unpublished, can_retry: false, cutoff_state: 'publication_failed', publication: { id: 1, schedule_version: 2, publication_id: 'synthetic', delivery_status: 'failed', delivery_attempts: 1, last_error: reason } }} payPeriodStatus="committed" linkedRecord={linkedRecord} onRefresh={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByText('Sync needs attention')).toBeTruthy();
+    expect(screen.getByText('Stopped')).toBeTruthy();
+    expect(screen.queryByText(/Retry required|Waiting for delivery|Publishing/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
   });
   it('keeps the batch state while a batch is being verified', (): void => {
     const finalized_batch = { event_id: 'event', verification_status: 'pending', verification_attempts: 1, occurred_at: '2026-10-22T07:00:00Z', payroll_batch_id: 'batch', payroll_batch_checksum: 'checksum' } as NonNullable<AirePayrollCalendarState['finalized_batch']>;

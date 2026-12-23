@@ -1,0 +1,179 @@
+# frozen_string_literal: true
+
+module TaxReturns
+  # Sends one waiting client status email (TaxReturns::StageNotice), for
+  # TaxStageNoticeDeliveryJob. Everything is read again from fresh records
+  # first: a notice goes only if the return is still in the stage it entered
+  # (and hasn't left and come back), the stage still emails the client, and
+  # neither the client nor the return has been set to no email since.
+  #
+  # The Tax email hold (TaxPortal::EmailHold) and DemoOutbound apply as they
+  # do to portal invites. No database lock is held across the call to Resend;
+  # Resend's idempotency key makes a retry after an unknown outcome safe. A
+  # failed send is retried with backoff (StageNotice::RETRY_BACKOFF), then
+  # recorded as failed. Audit entries and logs carry IDs and reason codes,
+  # never an address or the email's words.
+  class StageNoticeDelivery
+    Prepared = Data.define(:notice_id, :organization_id, :tax_client_id, :email, :payload, :portal_link)
+
+    # :sent, :skipped, :failed, :retry, :waiting or :gone.
+    def self.run!(organization_id:, notice_id:, now: Time.current)
+      new(organization_id, notice_id, now).run!
+    end
+
+    def initialize(organization_id, notice_id, now)
+      @organization_id = Integer(organization_id)
+      @notice_id = Integer(notice_id)
+      @now = now
+    end
+
+    def run!
+      organization = Organization.find_by(id: @organization_id)
+      return :gone unless organization
+
+      prepared = scoped("tax_stage_notice_prepare") { prepare(organization) }
+      return prepared if prepared.is_a?(Symbol)
+
+      deliver(organization, prepared)
+    end
+
+    private
+
+    def prepare(organization)
+      notice = TaxPracticeNotification.for_organization(@organization_id).lock.find_by(id: @notice_id)
+      return :gone unless notice && notice.status == "pending" && StageNotice.stage_notice?(notice)
+      return :waiting if notice.deliver_after&.>(@now) || notice.next_attempt_at&.>(@now)
+
+      tax_return = notice.tax_return
+      stage = tax_return&.stage
+      reason = currency_skip_reason(notice, tax_return, stage) ||
+        StageNotice.recipient_skip_reason(tax_return, tax_return.tax_client) ||
+        delivery_skip_reason(organization, notice)
+      if reason
+        notice.update!(status: "skipped", skip_reason: reason)
+        return :skipped
+      end
+
+      client = tax_return.tax_client
+      portal_url = portal_url_for(organization, client, tax_return)
+      office = office_for(organization).with(portal_url: portal_url)
+      content = StageNoticeEmail.content(StageNoticeEmail.template_for(stage), tax_return: tax_return,
+        stage_name: stage.name, office: office)
+      message = StageNoticeEmail.message(content, office: office)
+      # A pending notice follows the client's current address.
+      notice.update!(recipient_email: client.email, subject: content.subject,
+        body_preview: content.paragraphs.join("\n").first(2_000))
+      Prepared.new(notice_id: notice.id, organization_id: @organization_id, tax_client_id: client.id, email: notice.recipient_email,
+        payload: message.payload(to: notice.recipient_email), portal_link: portal_url.present?)
+    end
+
+    def deliver(organization, prepared)
+      response = DemoOutbound.scoped(nil, channel: StageNotice::CHANNEL, organization: organization) do
+        PortalNotifications::Transport.deliver(prepared.payload, idempotency_key: "tax-stage-notice-#{prepared.notice_id}")
+      end
+      if response["suppressed"]
+        return record(prepared, "tax_stage_notice_skipped") do |notice|
+          notice.update!(status: "skipped", skip_reason: "not_delivered_here")
+          :skipped
+        end
+      end
+
+      captured = response["captured"] || response["staging_captured"] ? true : nil
+      record(prepared, "tax_stage_notice_sent") do |notice|
+        notice.update!(status: "sent", failure_reason: nil, next_attempt_at: nil,
+          metadata: notice.metadata.merge("portal_link" => prepared.portal_link, "captured" => captured).compact)
+        :sent
+      end
+    rescue StandardError => error
+      PayrollTelemetry.log(:warn, "tax_stage_notice_delivery_failed", organization_id: @organization_id,
+        tax_practice_notification_id: @notice_id, error_class: error.class.name)
+      retry_or_fail(prepared, error)
+    end
+
+    def retry_or_fail(prepared, error)
+      record(prepared, "tax_stage_notice_attempt_failed") do |notice|
+        attempts = notice.attempts + 1
+        reason = "Delivery failed (#{error.class.name.first(120)})"
+        if attempts >= StageNotice::MAX_ATTEMPTS
+          notice.update!(status: "failed", attempts: attempts, failure_reason: reason, next_attempt_at: nil)
+          :failed
+        else
+          notice.update!(attempts: attempts, failure_reason: reason, next_attempt_at: @now + StageNotice::RETRY_BACKOFF[attempts - 1])
+          :retry
+        end
+      end
+    end
+
+    # Writes the outcome to the notice, if it is still pending, under a fresh
+    # lock. Returns the block's outcome, or :gone.
+    def record(prepared, action)
+      scoped(action) do
+        notice = TaxPracticeNotification.for_organization(@organization_id).lock.find_by(id: prepared.notice_id)
+        next :gone unless notice&.status == "pending"
+
+        yield notice
+      end
+    end
+
+    def currency_skip_reason(notice, tax_return, stage)
+      return "stage_changed_again" if tax_return.nil? || stage.nil?
+      return "stage_changed_again" if tax_return.tax_workflow_stage_id != notice.metadata&.dig("to_stage_id").to_i
+
+      latest = StageNotice.entry_event(tax_return, stage)
+      return "stage_changed_again" unless latest&.id == notice.metadata&.dig("workflow_event_id").to_i
+      return "stage_emails_off" unless stage.notify_client && stage.is_active
+
+      nil
+    end
+
+    def delivery_skip_reason(organization, notice)
+      if TaxPortal::EmailHold.held?(organization)
+        TaxPortal::EmailHold.audit_held!(organization: organization, action: "tax_stage_notice#held",
+          resource_type: "TaxPracticeNotification", resource_id: notice.id.to_s, tax_client_id: notice.tax_client_id,
+          channel: StageNotice::CHANNEL)
+        return "email_on_hold"
+      end
+      return "email_not_set_up" unless PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
+      unless DemoOutbound.organization_permit?(organization: organization, email: notice.tax_client&.email, channel: StageNotice::CHANNEL)
+        return "demo_address_refused"
+      end
+
+      nil
+    end
+
+    # The portal button goes in only when the practice's client portal is
+    # on, staff have shown this return in the portal, and the address the
+    # email goes to has its own active portal login (the client's own, or an
+    # entity officer's for a business). Otherwise: office phone and hours.
+    def portal_url_for(organization, client, tax_return)
+      return nil unless tax_return.portal_visible && client_portal_on?
+
+      own_login = StageNotice.own_portal_logins(@organization_id, client.id).exists?
+      own_login ? TaxPortalOriginRegistry.portal_origin(organization.portal_host_label) : nil
+    end
+
+    def client_portal_on?
+      sql = ActiveRecord::Base.sanitize_sql_array([
+        "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
+        OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY, @organization_id
+      ])
+      ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
+    end
+
+    def office_for(organization)
+      settings = TaxPracticeSetting.current_for(organization)
+      name = EmployeeEmails::Message.header_text(settings.firm_name.presence || organization.name, max: 80) || "Your tax office"
+      # A demo organization's reply-to could reach a real address, so it has none.
+      email = DemoOutbound.demo_organization?(organization) ? nil : settings.firm_email.presence
+      StageNoticeEmail::Office.new(name: name, phone: settings.firm_phone.presence, hours: settings.firm_hours.presence,
+        email: email, portal_url: nil)
+    end
+
+    def scoped(action, &)
+      TenantScope.as_tax_system(reason: "Send a client status email", actor: "TaxStageNoticeDeliveryJob",
+        organization_id: @organization_id, action: action, metadata: { tax_practice_notification_id: @notice_id }) do
+        TaxPracticeNotification.transaction(&)
+      end
+    end
+  end
+end

@@ -203,6 +203,8 @@ test('TimekeepingTeam supervisor live break controls have 44px+ targets, lunch r
     contentType: 'application/json',
     body: JSON.stringify({
       break_types: ['paid_rest', 'unpaid_meal'],
+      // W-B1: the after-lunch question is opt-in; this test checks its prompt.
+      meal_relief_question: true,
       rest_break_minutes: 10,
       minimum_unpaid_meal_minutes: 30,
       company_id: 1,
@@ -226,6 +228,8 @@ test('TimekeepingTeam supervisor live break controls have 44px+ targets, lunch r
     contentType: 'application/json',
     body: JSON.stringify({
       break_types: ['paid_rest', 'unpaid_meal'],
+      // W-B1: the after-lunch question is opt-in; this test checks its prompt.
+      meal_relief_question: true,
       rest_break_minutes: 10,
       minimum_unpaid_meal_minutes: 30,
       company_id: 1,
@@ -314,7 +318,7 @@ test('TimekeepingTeam supervisor live break controls have 44px+ targets, lunch r
   await page.screenshot({ path: testInfo.outputPath('team-end-lunch-modal-390.png'), fullPage: true });
 
   await dialog.getByRole('button', { name: 'End break' }).click();
-  await expect(page.getByText(/Ended lunch break for Cora Lim/)).toBeVisible();
+  await expect(page.getByText(/Ended lunch for Cora Lim/)).toBeVisible();
   expect(endPayload).toMatchObject({
     employee_id: 77,
     shift_id: '502',

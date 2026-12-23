@@ -73,7 +73,8 @@ RSpec.describe ProductionReadiness do
       end
     end.new
   end
-  let(:queue_relation) { instance_double(ActiveRecord::Relation, exists?: true) }
+  let(:worker_metadata) { [ { "queues" => "default,solid_queue_recurring,employee" }, { "queues" => "tax_documents" } ] }
+  let(:queue_relation) { instance_double(ActiveRecord::Relation, exists?: true, pluck: worker_metadata) }
   let(:queue_process) { class_double(SolidQueue::Process, where: queue_relation) }
   let(:encryption_credentials) { ActiveSupport::InheritableOptions.new }
   let(:encrypted_data_probe) { -> { true } }
@@ -303,12 +304,12 @@ RSpec.describe ProductionReadiness do
     report = with_sample_token { readiness.run(live: true) }
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(40)
+    expect(report.checks.length).to eq(44)
     expect(cache.values).to be_empty
     expect(cache.deleted.length).to eq(1)
     expect(storage.objects).to be_empty
     expect(storage.deleted.length).to eq(1)
-    expect(queue_process).to have_received(:where).with(kind: "Worker", last_heartbeat_at: instance_of(Range))
+    expect(queue_process).to have_received(:where).with(kind: "Worker", last_heartbeat_at: instance_of(Range)).twice
   end
 
   describe "the Clerk session claim probe" do
@@ -476,7 +477,20 @@ RSpec.describe ProductionReadiness do
     report = readiness.run(live: false)
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(27)
+    expect(report.checks.length).to eq(30)
+  end
+
+  it "checks payroll_web mounts the emailed W-4 link routes on fixed paths, as it does the W-9 ones" do
+    name = "payroll_web: employee W-4 link routes are mounted on fixed paths"
+    env["APP_PROCESS_ROLE"] = "payroll_web"
+    env["RACK_ATTACK_REDIS_URL"] = "rediss://cache.example:6379"
+    allow(readiness).to receive(:process_role).and_return(-> { ProcessRole::PAYROLL_WEB })
+    paths = ProcessRole::PUBLIC_W9_ROUTES + ProcessRole::PUBLIC_W4_ROUTES
+    allow(readiness).to receive(:route_paths).and_return(-> { paths })
+    expect(readiness.run(live: false).failures.map(&:name)).not_to include(name)
+
+    paths = ProcessRole::PUBLIC_W9_ROUTES + ProcessRole::PUBLIC_W4_ROUTES - [ "/api/v1/public/w4_invites/sign" ]
+    expect(readiness.run(live: false).failures.map(&:name)).to include(name)
   end
 
   it "warns when a process runs the RLS guard in raise mode on the default process role" do
@@ -492,6 +506,76 @@ RSpec.describe ProductionReadiness do
 
     env["APP_PROCESS_ROLE"] = "payroll_web"
     expect(readiness.run(live: false).warnings.map(&:name)).not_to include(name)
+  end
+
+  describe "Sentry error tracking" do
+    let(:name) { "Sentry error tracking is configured" }
+    let(:synthetic_dsn) { "https://publickey@o0.ingest.example.invalid/1" }
+
+    it "warns, without failing, when SENTRY_DSN is missing in production" do
+      [ nil, "", "   " ].each do |value|
+        env["SENTRY_DSN"] = value
+        report = readiness.run(live: false)
+
+        expect(report).to be_passed
+        expect(report.warnings.map(&:name)).to include(name)
+        expect(report.as_json[:checks]).to include(a_hash_including(name: name, status: "WARN", detail: a_string_including("Set SENTRY_DSN")))
+      end
+    end
+
+    it "passes when SENTRY_DSN is set and never reports the DSN" do
+      env["SENTRY_DSN"] = synthetic_dsn
+      report = readiness.run(live: false)
+
+      expect(report.as_json[:checks]).to include(a_hash_including(name: name, passed: true, status: "PASS", detail: "configured"))
+      expect(report.as_json.to_json).not_to include(synthetic_dsn)
+    end
+
+    it "warns for a local production copy, where Sentry stays off even with a DSN" do
+      env["SENTRY_DSN"] = synthetic_dsn
+      env["DEPLOYMENT_ENV"] = "local"
+
+      expect(readiness.run(live: false).warnings.map(&:name)).to include(name)
+    end
+  end
+
+  describe "the tax_documents queue" do
+    let(:name) { "a Solid Queue worker polls the tax_documents queue" }
+
+    def run_with(live_tax_active:)
+      described_class.new(
+        env: env, environment: environment, config: config, primary_record: record_class, cache: cache,
+        cache_record: record_class, queue_record: record_class, queue_process: queue_process, cable_record: record_class,
+        job_adapter: FakeSolidQueueAdapter.new, cable_adapter: "solid_cable", storage_factory: -> { storage },
+        time_sources: -> { [] }, encryption_credentials: encryption_credentials, encrypted_data_probe: encrypted_data_probe,
+        tax_configuration_valid: tax_configuration_valid, tax_year_readiness: -> { { warnings: [] } },
+        live_tax_practice_active: live_tax_active, http_get: http_get
+      ).run(live: true).checks.find { |check| check.name == name }
+    end
+
+    it "passes when a live worker polls tax_documents, directly or by wildcard" do
+      expect(run_with(live_tax_active: -> { false }).status).to eq("PASS")
+
+      worker_metadata.replace([ { "queues" => "default,tax_*" } ])
+      expect(run_with(live_tax_active: -> { true }).status).to eq("PASS")
+      worker_metadata.replace([ { "queues" => "*" } ])
+      expect(run_with(live_tax_active: -> { true }).status).to eq("PASS")
+    end
+
+    it "fails, whatever the Tax state, when reading the workers raises" do
+      allow(queue_relation).to receive(:pluck).and_raise(ActiveRecord::ConnectionNotEstablished)
+
+      check = run_with(live_tax_active: -> { false })
+      expect([ check.status, check.detail ]).to eq([ "FAIL", "ActiveRecord::ConnectionNotEstablished while verifying" ])
+    end
+
+    it "warns while no live organization has Tax Practice on, and fails once one does" do
+      worker_metadata.replace([ { "queues" => "default,solid_queue_recurring,employee" }, { "queues" => "ocr" }, {} ])
+
+      expect(run_with(live_tax_active: -> { false }).status).to eq("WARN")
+      expect(run_with(live_tax_active: -> { true }).status).to eq("FAIL")
+      expect(run_with(live_tax_active: -> { raise "switch lookup failed" }).status).to eq("FAIL")
+    end
   end
 
   it "warns when the Resend webhook secret is blank or malformed and reports only its format" do
@@ -722,6 +806,40 @@ RSpec.describe ProductionReadiness do
     end
   end
 
+  it "still rejects Cloudflare's published ranges as trusted proxies" do
+    config.action_dispatch.trusted_proxies = [ IPAddr.new("10.0.0.0/8"), *CloudflareIpRanges::NETWORKS ]
+
+    report = readiness.run(live: false)
+
+    expect(report.failures.map(&:name)).to include("effective trusted proxies reject arbitrary public clients")
+  end
+
+  it "accepts the vendored Cloudflare edge ranges" do
+    expect(readiness.run(live: false).failures.map(&:name))
+      .not_to include("vendored Cloudflare edge ranges are bounded public networks")
+  end
+
+  # Wider than published, inside a private block, or (the last three)
+  # containing a private block while both endpoints are public.
+  [ "0.0.0.0/0", "10.0.0.0/8", "::/0", "fc00::/32", "192.160.0.0/12", "169.240.0.0/12", "::/28" ].each do |network|
+    it "rejects a vendored Cloudflare range of #{network}" do
+      stub_const("CloudflareIpRanges::NETWORKS", [ *CloudflareIpRanges::NETWORKS, IPAddr.new(network) ])
+
+      expect(readiness.run(live: false).failures.map(&:name))
+        .to include("vendored Cloudflare edge ranges are bounded public networks")
+    end
+  end
+
+  it "warns, without failing, when the Cloudflare ranges have not been reviewed in six months" do
+    allow(CloudflareIpRanges).to receive(:stale?).and_return(true)
+
+    report = readiness.run(live: false)
+    check = report.checks.find { |item| item.name == "vendored Cloudflare edge ranges were reviewed recently" }
+
+    expect(check).to have_attributes(passed: false, advisory: true)
+    expect(report.failures.map(&:name)).not_to include(check.name)
+  end
+
   it "rejects production origins with paths or non-standard ports" do
     [ "https://payroll.example.com/admin", "https://payroll.example.com:8443" ].each do |origin|
       env["CORS_ORIGINS"] = origin
@@ -846,8 +964,19 @@ RSpec.describe ProductionReadiness do
       report = employee_report
 
       expect(report).to be_passed
-      expect(report.checks.length).to eq(26)
+      expect(report.checks.length).to eq(29)
       expect(report.checks.map(&:name).grep(/\Aemployee_web:/).length).to eq(4)
+    end
+
+    it "skips the Tax document and Tax queue checks, which belong to Payroll web and the worker" do
+      polled = class_double(SolidQueue::Process)
+      allow(polled).to receive(:where).and_raise("the employee service never asks")
+      names = employee_report(live: true, **live_probes, queue_process: polled,
+        live_tax_practice_active: -> { raise "the employee service never asks" }).checks.map(&:name)
+
+      expect(names).not_to include("a Solid Queue worker polls the tax_documents queue", "Tax document storage is configured",
+        "Tax document malware scanner is configured")
+      expect(names).to include("Sentry error tracking is configured")
     end
 
     it "does not apply to payroll_web or all processes" do

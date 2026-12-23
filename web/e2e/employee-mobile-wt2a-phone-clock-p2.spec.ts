@@ -95,7 +95,7 @@ async function mockClock(page: Page, now: string, mock: ClockMock): Promise<Arra
     if (path === '/employee/clock') {
       return json(route, {
         can_clock: true, timezone: 'Pacific/Guam', server_now: now, local_date: '2026-12-07',
-        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, meal_relief_question: true,
         work_choices: workChoices, recent_shifts: [], status: 'clocked_out', active_shift: null, ...state,
       });
     }
@@ -209,7 +209,7 @@ for (const width of [390, 1280]) {
       await mockClock(page, '2026-12-07T09:00:00+10:00', { state: { recent_shifts: [withMeal] }, entries: [mealEntry] });
       await page.goto(`/clock?${tenantQuery}`);
       const row = page.getByTestId('entry-changes-802');
-      await expect(page.getByRole('list', { name: 'Recent shifts' }).getByTestId('shift-break-totals')).toHaveText('Unpaid meal 31m');
+      await expect(page.getByRole('list', { name: 'Recent shifts' }).getByTestId('shift-break-totals')).toHaveText('Unpaid lunch 31m');
       await row.getByRole('button', { name: 'Request change' }).click();
       const form = row.getByRole('form', { name: 'Request a change' });
       await expect(form.getByLabel('Unpaid break (minutes)')).toHaveValue('31');

@@ -173,6 +173,7 @@ class PayPeriod < ApplicationRecord
             if: :supplemental?
   validate :portal_source_review_complete
   validate :late_hours_import_complete
+  validate :aire_lock_reopen_settled_before_commit
   validate :verified_tax_year_for_finalization
 
   def portal_source_review_complete
@@ -188,6 +189,26 @@ class PayPeriod < ApplicationRecord
     return unless run && run.applied_at.blank?
 
     errors.add(:base, "Finish importing the reserved late hours before calculating or finalizing this adjustment")
+  end
+
+  # A reopen of the AIRE lock replaces the batch these hours came from. Until
+  # AIRE confirms or refuses it, the hours may still change, so the pay run
+  # can't be committed. A reopen that couldn't finish (blocked) holds it too,
+  # until it is reconciled with AIRE. Commit holds this row's lock, as does
+  # AirePayrollCalendar::LockReopen, so the two never interleave.
+  def aire_lock_reopen_settled_before_commit
+    return unless persisted? && will_save_change_to_status? && status == "committed"
+
+    # Loaded fresh so its pay period is the saved row, not this unsaved one.
+    calendar_period = AirePayrollCalendarPeriod.find_by(pay_period_id: id)
+    return unless calendar_period
+
+    states = calendar_period.lock_reopens.map(&:reopen_state)
+    if states.include?("pending")
+      errors.add(:base, "A reopen of this period's time tracking lock is still on its way. Commit once time tracking confirms or refuses it.")
+    elsif states.include?("blocked")
+      errors.add(:base, "The last reopen of this period's time tracking lock couldn't finish. Ask Cornerstone to check it with time tracking before committing.")
+    end
   end
 
   def verified_tax_year_for_finalization

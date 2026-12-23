@@ -84,8 +84,8 @@ for (const viewport of MOBILE_VIEWPORTS) {
           bodyClientWidth: bodyEl.clientWidth,
           clockIn: findInput('Clock in'),
           clockOut: findInput('Clock out'),
-          unpaidMeal: findInput('Unpaid meal (minutes)'),
-          paidBreak: findInput('Paid break (minutes)'),
+          unpaidMeal: findInput('Lunch, unpaid (minutes)'),
+          paidBreak: findInput('Paid breaks (minutes)'),
         };
       });
 

@@ -7,8 +7,10 @@ class W4ReviewSubmission
 
   # W4-4 supplies the signing ceremony and writes the signature in this block
   # after the company, employee, and previous pending request are locked.
-  def self.signed!(employee:, actor:, link:, &create_signature)
-    new(employee: employee, actor: actor).signed!(link, &create_signature)
+  # keep_invite: the emailed W-4 link that is signing; every other open link
+  # for the worker closes (W4Routes), whichever route signed.
+  def self.signed!(employee:, actor:, link:, keep_invite: nil, &create_signature)
+    new(employee: employee, actor: actor).signed!(link, keep_invite: keep_invite, &create_signature)
   end
 
   def self.invalid_paper!(employee:, actor:, values:, reason:)
@@ -58,6 +60,7 @@ class W4ReviewSubmission
       rescue W4LockInGuard::Decrease => error
         next record_invalid_paper!(values, reason: error.reason)
       end
+      W4Routes.close_others!(employee: employee, reason: "paper_received", actor: current_actor)
       if CompanyFeatures.for(company).client_managed_employee_lifecycle? &&
           !EmployeeProfileIdentity.own_record_for_client_managed?(employee, current_actor)
         apply_client_managed!(values, attributes.to_h.symbolize_keys[:w4_effective_on])
@@ -67,10 +70,15 @@ class W4ReviewSubmission
     end
   end
 
-  def signed!(link)
+  def signed!(link, keep_invite: nil)
     with_submission_lock do
       previous = supersede_pending!
       signature = yield employee
+      # A W-4 signed on an emailed link was the employee's own act: the
+      # manager who sent the link stays requested_by, but the closes, the
+      # audit and the alerts name the employee.
+      closer = signature.emailed_link? ? AuditActor.employee(employee) : actor
+      W4Routes.close_others!(employee: employee, reason: "signed_elsewhere", keep: keep_invite, actor: closer)
       submit!(signature.election_attributes, previous: previous, signature: signature, link: link)
     end
   end
@@ -122,8 +130,12 @@ class W4ReviewSubmission
       "exempt_renewal_deadline" => timing.renewal_deadline&.iso8601
     )
     request.save!
-    PortalNotifications.w4_submitted!(request, actor: actor)
-    AuditLog.record!(user: actor, company_id: employee.company_id, action: "employee_w4#submitted",
+    # An emailed-link signature has no signed-in submitter. Naming the sender
+    # as its actor would keep them out of their own "waiting for review" alert.
+    emailed = signature&.emailed_link?
+    PortalNotifications.w4_submitted!(request, actor: emailed ? nil : actor)
+    submitter = emailed ? { user: nil, actor: AuditActor.employee(employee) } : { user: actor }
+    AuditLog.record!(**submitter, company_id: employee.company_id, action: "employee_w4#submitted",
       record_type: "EmployeeChangeRequest", record_id: request.id, subject_name: employee.full_name,
       event_category: "compliance", metadata: { employee_id: employee.id, superseded_request_id: previous&.id }.compact)
     request

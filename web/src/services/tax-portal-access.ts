@@ -58,6 +58,11 @@ export interface StaffPortalInvitation {
   /** Null when the firm's portal address isn't set up. */
   invite_url: string | null;
   email_hold: TaxPortalEmailHold;
+  /**
+   * Whether the portal is emailing the invitation (in the background, like
+   * bulk invites), or why not. Absent on older responses.
+   */
+  email?: { status: 'queued'; batch_id: number } | { status: 'not_sent'; code: string };
 }
 
 const accessPath = (clientId: number) => `/tax_practice/clients/${clientId}/portal_access`;

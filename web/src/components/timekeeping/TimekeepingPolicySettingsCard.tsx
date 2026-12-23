@@ -265,12 +265,22 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
                   rest_break_minutes: data.settings.rest_break_minutes,
                   minimum_unpaid_meal_minutes: data.settings.minimum_unpaid_meal_minutes,
                   break_types: data.break_types,
+                  break_options: data.break_options,
+                  custom_break_types: data.custom_break_types,
                   version: data.version,
                 }}
                 save={async (updates, version) => {
                   setBusy('saveBreaks');
                   try {
                     setData(await timekeepingPolicySettingsApi.update(updates, version, companyId));
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+                saveBreakTypes={async (breakTypes, version) => {
+                  setBusy('saveBreaks');
+                  try {
+                    setData(await timekeepingPolicySettingsApi.updateBreakTypes(breakTypes, version, companyId));
                   } finally {
                     setBusy(null);
                   }

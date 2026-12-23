@@ -14,12 +14,14 @@ module TimeTracking
       validate_source!
       payload = client.payroll_cockpit_late_hours(external_pay_period_id: external_id)
       unresolved = runs.where(applied_at: nil).where.not(state: %w[rejected cancelled]).to_a
+      blocked = reopen_block_reason
       payload.merge("cases" => Array(payload["cases"]).map { |row| block_conflicting_case(payroll_case(row), unresolved) },
         "runs" => runs.order(:id).map { |run| present(run) },
-        "can_pay" => allowed?)
+        "can_pay" => allowed?, "blocked_reason" => blocked)
     rescue Client::Error => e
+      blocked = reopen_block_reason
       { "cases" => [], "period_version" => nil, "runs" => runs.order(:id).map { |run| present(run) },
-        "can_pay" => allowed?, "source_error" => e.message }
+        "can_pay" => allowed?, "blocked_reason" => blocked, "source_error" => e.message }
     end
 
     def create!(command_id:, cases:, pay_date:, expected_version:)
@@ -37,6 +39,10 @@ module TimeTracking
           raise Error, "This request ID already names a different late-hours selection" unless existing.origin_pay_period_id == origin.id && existing.request_payload == request
           next existing
         end
+        # Under the source lock a lock reopen also takes, so neither can start
+        # while the other is deciding.
+        blocked = reopen_block_reason
+        raise Error, blocked if blocked
         create_intent!(command_id, request)
       end
       resume!(run)
@@ -126,6 +132,25 @@ module TimeTracking
 
     def external_id
       origin.aire_payroll_calendar_period.external_pay_period_id
+    end
+
+    # A reopen still waiting on time tracking (or one that couldn't finish) may
+    # have replaced the locked hours there. Paying late hours now could pay them
+    # twice, and would stop the reopen from ever being sent.
+    def reopen_block_reason
+      calendar_period = origin.aire_payroll_calendar_period
+      states = calendar_period.lock_reopens.map(&:reopen_state)
+      if states.include?("pending")
+        return "A reopen of this period's lock is still on its way to time tracking. Pay late hours once it's confirmed or refused."
+      end
+      return "The last reopen of this lock couldn't finish. Ask Cornerstone to check it with time tracking." if states.include?("blocked")
+      # A reopen replaced the batch and the new lock hasn't arrived. (Periods
+      # never reopened keep working whatever events Payroll has for them.)
+      if states.include?("applied") && calendar_period.latest_live_event.nil?
+        return "Time tracking is locking this period again after a reopen. Pay late hours after the new lock arrives."
+      end
+
+      nil
     end
 
     def client

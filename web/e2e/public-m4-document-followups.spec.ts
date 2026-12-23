@@ -45,6 +45,10 @@ for (const width of [390, 1280]) {
       const url = new URL(request.url());
       if (url.pathname === copiesPath) {
         expect(url.searchParams.get('year')).toBe('2026');
+        // The contractors' 1099-NEC card asks with form=form_1099_nec; this client has none.
+        if (url.searchParams.get('form') === 'form_1099_nec') {
+          return json(route, { can_post: false, blocker: 'not_filed', blocker_message: null, w2_delivery: null, documents: [] });
+        }
         return json(route, listing);
       }
       if (url.pathname.endsWith('/post_copies')) {

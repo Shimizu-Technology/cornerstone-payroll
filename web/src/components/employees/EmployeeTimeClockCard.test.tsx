@@ -83,7 +83,7 @@ describe('EmployeeTimeClockCard', () => {
     expect(screen.getByLabelText('Let them set it in the app')).toBeTruthy();
     expect(screen.getByLabelText("I'll type one")).toBeTruthy();
     await userEvent.click(screen.getByLabelText("I'll type one"));
-    await userEvent.type(screen.getByLabelText('6-digit PIN'), '482910');
+    await userEvent.type(screen.getByLabelText('PIN (6–8 digits)'), '482910');
     await waitFor(() => expect((screen.getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement).disabled).toBe(false));
     await userEvent.click(screen.getByRole('button', { name: 'Save PIN' }));
     await waitFor(() => expect(timekeepingKiosksApi.assignWorkerPin).toHaveBeenCalledWith('21', { mode: 'custom', pin: '482910' }));
@@ -99,7 +99,7 @@ describe('EmployeeTimeClockCard', () => {
     vi.mocked(timekeepingKiosksApi.assignWorkerPin).mockRejectedValue(new ApiError(IN_USE, 422, undefined, { code: 'pin_in_use', error: IN_USE }));
     renderCard();
     await userEvent.click(await screen.findByLabelText("I'll type one"));
-    const input = screen.getByLabelText('6-digit PIN');
+    const input = screen.getByLabelText('PIN (6–8 digits)');
     const save = screen.getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
 
     await userEvent.type(input, '482910');
@@ -123,7 +123,7 @@ describe('EmployeeTimeClockCard', () => {
     vi.mocked(timekeepingKiosksApi.assignWorkerPin).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     renderCard();
     await userEvent.click(await screen.findByLabelText("I'll type one"));
-    const input = screen.getByLabelText('6-digit PIN') as HTMLInputElement;
+    const input = screen.getByLabelText('PIN (6–8 digits)') as HTMLInputElement;
     expect(input.getAttribute('autocomplete')).toBe('off');
     await userEvent.type(input, '739184');
     const save = screen.getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
@@ -222,6 +222,20 @@ describe('EmployeeTimeClockCard', () => {
       expect((screen.getByLabelText("I'll type one") as HTMLInputElement).checked).toBe(true);
       expect(line).toContain('Not available for a self-set PIN');
       expect(line).not.toContain('My info → Time clock PIN');
+    });
+
+    it('shows a contractor the real app status and the same PIN choices as an employee', async () => {
+      const contractor = { ...employee, employment_type: 'contractor' } as Employee;
+      hubWorkspace('not_invited');
+      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={contractor} enabled canEdit /></MemoryRouter></FeedbackProvider>);
+      expect((await screen.findByTestId('time-clock-app-readiness')).textContent).toContain('Not invited. Kiosk only for now');
+      cleanup();
+      hubWorkspace('active');
+      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={contractor} enabled canEdit /></MemoryRouter></FeedbackProvider>);
+      expect((await screen.findByTestId('time-clock-app-readiness')).textContent).toContain('My info → Time clock PIN');
+      expect((screen.getByLabelText('Let them set it in the app') as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByLabelText("I'll type one")).toBeTruthy();
+      expect(screen.getByLabelText('Generate one')).toBeTruthy();
     });
 
     it('shows no app readiness line when the server sends no status, and makes no extra app request', async () => {

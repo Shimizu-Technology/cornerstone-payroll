@@ -37,7 +37,7 @@ export const DEFAULT_SUBMIT_LABELS: Record<WebsiteFormKind, string> = {
 export type InquiryValues = Omit<WebsiteFormValues, 'form_kind' | 'services'> & { services: string[] };
 
 export const EMPTY_VALUES: InquiryValues = {
-  name: '', email: '', phone: '', business_name: '', subject: '', message: '', entity_type: '', tax_year: '',
+  name: '', email: '', phone: '', business_name: '', topic: '', subject: '', message: '', entity_type: '', tax_year: '',
   preferred_contact: '', services: [], website_url: '',
 };
 

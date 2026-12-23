@@ -202,6 +202,70 @@ RSpec.describe "Employee emails" do
     end
   end
 
+  describe "form names" do
+    let(:brand) { EmployeeEmails::Brand.for(company) }
+    let(:nowrap) { %(<span style="white-space:nowrap;">W-4</span>) }
+
+    it "keeps W-4 on one line in the W-4 request heading and paragraphs, and leaves the text part alone" do
+      request = OnboardingForms::W4Request.new(wording: "please_complete", form_year: 2027, online_open: true)
+      message = OnboardingForms::W4RequestEmail.message(brand, request, "https://employees.example.test/taxes/withholding/form")
+      html = message.html
+
+      expect(heading_of(html)).to eq("Please complete your Form #{nowrap}")
+      expect(html).not_to match(%r{>[^<]*\bW-4\b[^<]*</h1>})
+      expect(html.scan(nowrap).size).to be >= 2
+      expect(message.text.lines.first.chomp).to eq("Please complete your Form W-4")
+      expect(message.text).not_to include("nowrap")
+      expect(message.payload(to: "kai@example.net")[:subject]).to eq("Please complete your Form W-4")
+    end
+
+    it "wraps only W-4 and W-9, after escaping, and not other form names" do
+      html = EmployeeEmails::Message.new(brand: brand, subject: "s", heading: "Complete your Form W-9 <b>now</b>",
+        paragraphs: [ "Your W-2GU and 1099-NEC are ready. W-40 isn't a form." ]).html
+
+      expect(heading_of(html)).to eq(%(Complete your Form <span style="white-space:nowrap;">W-9</span> &lt;b&gt;now&lt;/b&gt;))
+      expect(html).to include("Your W-2GU and 1099-NEC are ready. W-40 isn&#39;t a form.")
+    end
+  end
+
+  describe W9Notifications::InviteEmail do
+    let(:sent) { [] }
+    let(:w9_invite) do
+      Struct.new(:id, :company, :recipient_email, :expires_at, :token_digest, :otp_sent_at, :otp_digest, keyword_init: true) do
+        def persisted? = false
+      end.new(id: 7, company: company, recipient_email: "contractor@example.net", expires_at: Time.utc(2026, 12, 9, 20, 0),
+        token_digest: "d" * 64, otp_sent_at: Time.utc(2026, 12, 2, 20, 0), otp_digest: "e" * 64)
+    end
+
+    before do
+      allow(described_class).to receive(:delivery_ready?).and_return(true)
+      allow(described_class).to receive(:invite_delivery_blocked?).and_return(false)
+      allow(PortalNotifications::Transport).to receive(:deliver) { |payload, **| sent << payload; {} }
+    end
+
+    def subtitle_of(html)
+      html[%r{font-weight:700;color:#0f172a;">Harbor Finch Kitchen</div>\s*<div[^>]*>(.*?)</div>}m, 1]
+    end
+
+    it "labels W-9 mail (contractor mail and the quarantine notice) Form W-9, not Employee app, and leaves employee mail as it was" do
+      described_class.deliver_invite(invite: w9_invite, token: "synthetic-token")
+      described_class.deliver_otp(invite: w9_invite, code: "123456")
+      described_class.deliver_receipt(company: company, email: "contractor@example.net", received_on: Date.new(2026, 12, 2), submission_id: 9)
+      W9Notifications::TinReplacedEmail.deliver(company: company, to: "contractor@example.net", review: Struct.new(:id).new(11))
+      # The quarantine notice goes to the company's admins; it is W-9 mail too.
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
+      allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
+      W9Notifications::QuarantinedEmail.deliver(company: company, to: "admin@example.net", idempotency_key: "w9-quarantined-synthetic")
+
+      expect(sent.size).to eq(5)
+      sent.each do |payload|
+        expect(subtitle_of(payload[:html])).to eq("Form W-9")
+        expect(payload[:html]).not_to include("Employee app")
+      end
+      expect(subtitle_of(invite[:html])).to eq("Employee app")
+    end
+  end
+
   describe EmployeeEmails::Brand do
     it "uses the employee app's display name, app name and color" do
       company.update!(branding: { "display_name" => "Harbor Finch", "app_name" => "Finch Crew", "primary_color" => "#0F766E" })

@@ -15,7 +15,9 @@ export interface KioskDeviceInfo {
 // they're optional here so the tablet keeps working against a server that
 // hasn't shipped them yet (then it falls back to worker number + PIN).
 export type KioskIdentification =
-  | { mode: 'pin_only'; pin_length: number }
+  // pin_min and pin_max come only while AIRE PINs (4 to 8 digits) can sign in;
+  // then the PIN length varies and the worker taps Continue.
+  | { mode: 'pin_only'; pin_length: number; pin_min?: number; pin_max?: number }
   | {
     mode: 'worker_code_and_pin';
     pin_min: number;
@@ -42,6 +44,46 @@ export type KioskLock =
 export interface KioskBreakLengths {
   rest_break_minutes?: number;
   minimum_unpaid_meal_minutes?: number;
+}
+
+/** One break the worker can start (W-B1): a built-in, or a company type named by company_break_type_id. */
+export interface KioskBreakOption {
+  id: string;
+  company_break_type_id: string | null;
+  built_in_key?: KioskBreakType | null;
+  name: string;
+  kind: KioskBreakType;
+  paid: boolean;
+  expected_minutes?: number | null;
+  minimum_unpaid_minutes?: number | null;
+}
+
+/** A finished unpaid lunch from the last 36 hours the worker can still report working through (W-B1). */
+export interface KioskReportableLunch {
+  break_id: string;
+  shift_id: string;
+  label: string;
+  started_at: string;
+  ended_at: string;
+  duration_seconds?: number | null;
+}
+
+/** Break settings every worker payload carries (W-B1). */
+export interface KioskBreakPolicy {
+  break_options?: KioskBreakOption[];
+  /** The after-lunch "did you do any work?" question is asked; off by default. */
+  meal_relief_question?: boolean;
+}
+
+export interface KioskLunchReportResponse {
+  lunch_report: {
+    id: string;
+    shift_id: string;
+    break_id: string | null;
+    recorded_at: string;
+    capture_channel: string;
+    status: 'waiting_for_manager';
+  };
 }
 
 export interface KioskDeviceFields extends KioskBreakLengths {
@@ -107,6 +149,8 @@ export type KioskBreakOpenCheck =
 export interface KioskActiveBreak {
   id: string;
   break_type: KioskBreakType;
+  /** The company's name for this break (W-B1), e.g. "Lunch" or a custom type's name. */
+  break_type_label?: string | null;
   minimum_unpaid_meal_seconds?: number;
   started_at: string;
   open_check?: KioskBreakOpenCheck;
@@ -131,7 +175,7 @@ export interface KioskWorkerHoursSummary {
   week_completed_seconds: number;
 }
 
-export interface KioskWorker extends KioskBreakLengths {
+export interface KioskWorker extends KioskBreakLengths, KioskBreakPolicy {
   /** Opaque worker id, when the server sends one. Two workers can share a display name; never match on it. */
   id?: string;
   display_name: string;
@@ -145,6 +189,8 @@ export interface KioskWorker extends KioskBreakLengths {
   hours_summary?: KioskWorkerHoursSummary | null;
   /** "Send me my pay stub" is on for this company (#880). */
   pay_stub_requests?: boolean;
+  /** Finished unpaid lunches the worker can say they worked through, offered at sign-in (W-B). */
+  reportable_lunches?: KioskReportableLunch[];
   /** Switch work mid-shift (AP-2): only while working with two or more categories and clock rules on. */
   work_switch?: KioskWorkSwitch | null;
   /** "I stopped earlier" (AP-2b): the earliest times the server takes, while a shift is open. */
@@ -209,7 +255,7 @@ export interface KioskUndoActionResponse {
   undone_action: KioskActionKind;
   original_action_key: string;
   server_now: string;
-  worker: KioskBreakLengths & {
+  worker: KioskBreakLengths & KioskBreakPolicy & {
     status: KioskWorkerStatus;
     active_shift: KioskShiftSummary | null;
     active_break?: KioskActiveBreak | null;
@@ -312,6 +358,10 @@ export interface KioskClockActionResponse {
 export interface KioskBreakSummary {
   id: string;
   break_type: KioskBreakType;
+  break_type_label?: string | null;
+  company_break_type_id?: string | null;
+  /** "company_policy" when the lunch counted as unpaid with no question asked (W-B1). */
+  meal_relief_source?: string | null;
   minimum_unpaid_meal_seconds?: number;
   started_at: string;
   ended_at?: string | null;
@@ -520,7 +570,8 @@ export type KioskActionKeyPrefix =
   | 'kiosk-break-end-out'
   | 'kiosk-leaving'
   | 'kiosk-switch'
-  | 'kiosk-stopped-earlier';
+  | 'kiosk-stopped-earlier'
+  | 'kiosk-worked-lunch';
 
 export function generateKioskActionKey(prefix: KioskActionKeyPrefix): string {
   const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -693,6 +744,8 @@ export const kioskApi = {
     params: {
       actionKey: string;
       breakType: KioskBreakType;
+      /** A company-defined break (W-B1); the kind stays as the fallback for a built-in. */
+      companyBreakTypeId?: string | null;
       shiftId?: string | null;
       shiftCheck?: 'still_working';
       queuedMs?: number;
@@ -709,10 +762,30 @@ export const kioskApi = {
       body: {
         action_key: params.actionKey,
         break_type: params.breakType,
+        ...(params.companyBreakTypeId ? { company_break_type_id: params.companyBreakTypeId } : {}),
         ...(params.shiftId ? { shift_id: params.shiftId } : {}),
         ...(params.shiftCheck ? { shift_check: params.shiftCheck } : {}),
         ...(params.queuedMs !== undefined ? { queued_ms: params.queuedMs } : {}),
       },
+      baseUrl,
+    }),
+
+  /**
+   * "Worked during lunch? Tell your manager" (W-B1): an append-only report on one of the session
+   * worker's recent unpaid lunches. The same key replays the first report.
+   */
+  reportWorkedLunch: (
+    deviceToken: string,
+    sessionToken: string,
+    params: { actionKey: string; breakId: string },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<KioskLunchReportResponse>('/breaks/worked_lunch_reports', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      idempotencyKey: params.actionKey,
+      body: { action_key: params.actionKey, break_id: params.breakId },
       baseUrl,
     }),
 

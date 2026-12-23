@@ -6,11 +6,11 @@ module Api
       module Companies
         # Company-scoped Website Admin API (#986).
         # Accessible to authorized company admins (super_admin, org_admin, admin,
-        # or non-viewer client admin with active access to THIS company) for an
+        # client admins or viewers) and assigned Website editors for an
         # active non-practice-copy company permitted company.website. Runs inside
         # TenantScope.with_website_company without ever entering CompanyRlsScoped.
         class WebsiteController < Api::V1::Admin::Website::BaseController
-          ALLOWED_ROLES = %w[super_admin org_admin admin client].freeze
+          ALLOWED_ROLES = %w[super_admin org_admin admin client website_editor].freeze
 
           before_action :load_and_authorize_company!
           around_action :with_website_scope, except: %i[create_domain rollback_release verify_domain]
@@ -34,7 +34,7 @@ module Api
               return render json: { error: "You do not have access to this company" }, status: :forbidden
             end
 
-            unless current_user.can_access_company?(comp_id)
+            unless current_user.can_access_company?(comp_id, website: true)
               return render json: { error: "You do not have access to this company" }, status: :forbidden
             end
 

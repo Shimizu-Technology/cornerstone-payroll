@@ -301,7 +301,7 @@ const TAX_PRACTICE_MODULE = 'org.tax_practice';
 /** Mirrors the Website admin controllers: org.website for organization and platform admins, company.website for company admins. */
 const WEBSITE_COMPANY_STAFF_ROLES = new Set(['super_admin', 'org_admin', 'admin']);
 /** Mirrors TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES on the backend. */
-const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', 'time_supervisor']);
+const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', 'time_supervisor', 'website_editor']);
 
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
@@ -1746,7 +1746,7 @@ export function getVisibleNavigationGroups(
   return NAVIGATION_GROUPS.flatMap((group) => {
     if (group.placement === 'account_menu' && !options.includeAccountMenu) return [];
     let entries = NAVIGATION_ENTRIES.filter(
-      (entry) => entry.group === group.id && (options.includeSearchOnly || !entry.searchOnly) && entry.visible(ctx),
+      (entry) => entry.group === group.id && (options.includeSearchOnly || !entry.searchOnly) && (ctx.user?.role === 'website_editor' ? entry.id === 'company-website' : entry.visible(ctx)),
     );
     if (entries.length === 0) return [];
     if (ctx.isClient && group.id === 'time') {

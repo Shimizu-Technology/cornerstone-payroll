@@ -3,6 +3,17 @@
 require "rails_helper"
 
 RSpec.describe CompanyAssignment, type: :model do
+  it "keeps Website assignments on the same side of the demo boundary" do
+    org = create(:organization)
+    live = create(:company, organization: org)
+    demo = create(:company, organization: org, demo: true)
+    editor = create(:user, organization: org, company: live, role: :website_editor)
+    expect(described_class.new(user: editor, company: live)).to be_valid
+    expect(described_class.new(user: editor, company: demo)).not_to be_valid
+    editor.company = demo
+    expect(described_class.new(user: editor, company: live)).not_to be_valid
+  end
+
   describe "organization consistency" do
     it "allows assigning a user to a client in the same organization" do
       organization = create(:organization)

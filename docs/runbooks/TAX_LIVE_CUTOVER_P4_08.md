@@ -121,6 +121,13 @@ immediately.
   quarantine and vault prefixes, a separate `TAX_BACKUP_S3_BUCKET` and a
   dedicated `UPLOAD_SCAN_BUCKET` with GuardDuty result tagging. Set
   `UPLOAD_SCANNER=guardduty`. Verify the scan worker and backup path.
+  Live `production:readiness` must show a worker polling the
+  `tax_documents` queue, where scans, Tax backups and quarantine cleanup run,
+  and `/health/dependencies` must return `200`.
+- If the office uses a front-desk tablet for walk-in intake, a Tax admin makes
+  a tablet code in Tax Practice settings and pastes it on the tablet's
+  front-desk intake page, so it gets 300 intake submissions an hour instead of
+  30 ([readiness checklist](../PRODUCTION_READINESS_CHECKLIST.md#tax-intake-front-desk-tablet-limit)).
 - Configure and verify the sender, but **do not flip
   `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` to `false`** for dark pre-staging on a
   multi-firm production deployment. The flag is deployment-wide: setting it to

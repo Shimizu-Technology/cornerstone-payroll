@@ -284,6 +284,98 @@ describe('TimekeepingLocationRules', () => {
     expect(timekeepingLocationRulesApi.updatePolicy).toHaveBeenLastCalledWith({ enforcement: 'require', unavailable_action: 'flag' });
   });
 
+  it('sets the GPS accuracy allowance from 0 to 250 m, starting at the saved 100 m', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
+      accuracy_allowance_bounds: { min_meters: 0, max_meters: 250, default_meters: 100 },
+      policy: { enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Require.', updated_at: null, updated_by_name: null },
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: pinned }],
+    }));
+    vi.mocked(timekeepingLocationRulesApi.updatePolicy).mockResolvedValue({
+      policy: { enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 250, description: 'Require.', updated_at: '2026-12-22T07:00:00Z', updated_by_name: 'Rosa Admin' },
+    });
+    renderPage();
+
+    const field = await screen.findByLabelText('GPS accuracy allowance (meters)') as HTMLInputElement;
+    expect(field.value).toBe('100');
+    expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(field, { target: { value: '251' } });
+    expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(field, { target: { value: '250' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+    expect(await screen.findByText('Policy saved.')).toBeTruthy();
+    expect(timekeepingLocationRulesApi.updatePolicy).toHaveBeenLastCalledWith({ enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 250 });
+  });
+
+  it('keeps Save off and says nothing was saved while the allowance is invalid, even after changing the check', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
+      accuracy_allowance_bounds: { min_meters: 0, max_meters: 250, default_meters: 100 },
+      policy: { enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Require.', updated_at: null, updated_by_name: null },
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: pinned }],
+    }));
+    vi.mocked(timekeepingLocationRulesApi.updatePolicy).mockResolvedValue({
+      policy: { enforcement: 'require', unavailable_action: 'flag', accuracy_allowance_meters: 100, description: 'Require.', updated_at: null, updated_by_name: null },
+    });
+    renderPage();
+
+    const field = await screen.findByLabelText('GPS accuracy allowance (meters)') as HTMLInputElement;
+    const saveButton = () => screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement;
+    // A real change, then an invalid allowance: Save stays off.
+    fireEvent.click(screen.getByRole('radio', { name: /Save it and flag it for review/ }));
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.change(field, { target: { value: '400' } });
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.getByText('Use a whole number from 0 to 250.')).toBeTruthy();
+
+    // Saved, then made invalid: the saved notice goes away.
+    fireEvent.change(field, { target: { value: '100' } });
+    fireEvent.click(saveButton());
+    expect(await screen.findByText('Policy saved.')).toBeTruthy();
+    fireEvent.change(field, { target: { value: 'abc' } });
+    expect(screen.queryByText('Policy saved.')).toBeNull();
+  });
+
+  it('hides the GPS accuracy allowance while location checks are off', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
+    renderPage();
+    expect(await screen.findByRole('radio', { name: /Require on site/ })).toBeTruthy();
+    expect(screen.queryByLabelText('GPS accuracy allowance (meters)')).toBeNull();
+  });
+
+  it('does not count an allowance edit left in the hidden field once the check is back off', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
+      accuracy_allowance_bounds: { min_meters: 0, max_meters: 250, default_meters: 100 },
+      policy: { enforcement: 'off', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Off.', updated_at: null, updated_by_name: null },
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: pinned }],
+    }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('radio', { name: /Flag for review/ }));
+    fireEvent.change(screen.getByLabelText('GPS accuracy allowance (meters)'), { target: { value: '200' } });
+    fireEvent.click(screen.getByRole('radio', { name: /^Off/ }));
+    expect(screen.queryByLabelText('GPS accuracy allowance (meters)')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('turns the check off without sending a hidden allowance edit, and says it saved', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
+      accuracy_allowance_bounds: { min_meters: 0, max_meters: 250, default_meters: 100 },
+      policy: { enforcement: 'require', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Require.', updated_at: null, updated_by_name: null },
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: pinned }],
+    }));
+    vi.mocked(timekeepingLocationRulesApi.updatePolicy).mockResolvedValue({
+      policy: { enforcement: 'off', unavailable_action: 'block', accuracy_allowance_meters: 100, description: 'Off.', updated_at: null, updated_by_name: null },
+    });
+    renderPage();
+
+    fireEvent.change(await screen.findByLabelText('GPS accuracy allowance (meters)'), { target: { value: '200' } });
+    fireEvent.click(screen.getByRole('radio', { name: /^Off/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+    expect(await screen.findByText('Policy saved.')).toBeTruthy();
+    expect(timekeepingLocationRulesApi.updatePolicy).toHaveBeenCalledWith({ enforcement: 'off', unavailable_action: 'block' });
+  });
+
   it('is read only for a Sign in as session and never offers changes', async () => {
     vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({
       can_manage: false,
@@ -293,6 +385,7 @@ describe('TimekeepingLocationRules', () => {
     renderPage();
 
     expect(await screen.findByText('You can view these rules. Exit Sign in as to change them.')).toBeTruthy();
+    expect(screen.queryByTestId('location-accuracy-allowance-summary')).toBeNull();
     const pins = screen.getByText('Site pins').closest('div')!.parentElement!;
     expect(within(pins).getByText(/radius 150 m \(492 ft\)/)).toBeTruthy();
     expect(within(pins).getByRole('img', { name: 'Map preview for Harbor Yard' })).toBeTruthy();
@@ -477,5 +570,20 @@ describe('TimekeepingLocationRules', () => {
     await act(async () => { finishSaveHarbor({ site: harbor }); });
     expect(await within(harborRow).findByText('Pinned')).toBeTruthy();
     expect(within(annexRow).getByRole('button', { name: 'Save pin' })).toBeTruthy();
+  });
+});
+
+describe('LocationRulesSummary', () => {
+  it('shows the GPS accuracy allowance while a location check is on', async () => {
+    const { LocationRulesSummary } = await import('@/components/timekeeping/LocationRulesSummary');
+    const view = render(<LocationRulesSummary rules={rules({
+      can_manage: false,
+      policy: { enforcement: 'flag', unavailable_action: 'block', accuracy_allowance_meters: 250, description: 'Flag.', updated_at: null, updated_by_name: null },
+    })} />);
+    expect(screen.getByTestId('location-accuracy-allowance-summary').textContent).toContain('up to 250 m');
+    view.unmount();
+
+    render(<LocationRulesSummary rules={rules({ can_manage: false })} />);
+    expect(screen.queryByTestId('location-accuracy-allowance-summary')).toBeNull();
   });
 });

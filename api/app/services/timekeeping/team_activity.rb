@@ -90,7 +90,7 @@ module Timekeeping
           serialize_active_shift(shift, now, categories_by_subject, policy: policy, switches_open: switches_open)
         end
         {
-          **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
+          **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company), company: company),
           "company_id" => company.id,
           "timezone" => PayrollBusinessClock::TIME_ZONE,
           "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
@@ -189,7 +189,7 @@ module Timekeeping
       refusals, refusals_truncated = visible_refusals(company, assigned_group_ids, first_day, last_day)
 
       {
-        **Timekeeping::PolicySettings.for(company).break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
+        **Timekeeping::PolicySettings.for(company).break_configuration(Timekeeping::PolicySettings.break_types_for(company), company: company),
         "company_id" => company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
         "week_start" => first_day.iso8601,
@@ -543,6 +543,8 @@ module Timekeeping
         "on_break_since" => active_break&.started_at&.in_time_zone(shift.timezone)&.iso8601,
         "break_elapsed_seconds" => break_elapsed_seconds,
         "break_type" => active_break&.break_type,
+        # The company's name for the break (W-B1), so Today says what the worker's phone says.
+        "break_type_label" => active_break&.break_type_label.presence,
         **work_category_fields(shift, categories_by_subject, switches_open),
         "site_name" => shift.work_choice_record&.site_name_snapshot,
         "stale" => stale_flag,

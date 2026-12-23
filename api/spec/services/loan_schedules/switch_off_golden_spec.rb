@@ -78,7 +78,10 @@ RSpec.describe "Loan schedules switch-off golden output" do
 
     @employees = {}
     employee = ->(key, first, hours) do
-      @employees[key] = [ create(:employee, company: @company, first_name: first, last_name: "Golden", pay_rate: 25), hours ]
+      # The goldens were recorded with no date of birth; it is part of the
+      # hashed setup (PayrollCalculationContext::SCALAR_ATTRIBUTES), so it
+      # stays blank here whatever the factory default is.
+      @employees[key] = [ create(:employee, company: @company, first_name: first, last_name: "Golden", pay_rate: 25, date_of_birth: nil), hours ]
       @employees[key].first
     end
 

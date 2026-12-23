@@ -187,6 +187,10 @@ module Api
         end
 
         def require_tax_staff_grant!
+          if TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES.include?(current_user.role)
+            return render_tax_denied(:forbidden, reason: "Account type is ineligible for Tax staff access", code: "role_not_eligible")
+          end
+
           @current_tax_grant = TaxStaffAccessGrant.lookup_active(user_id: current_user.id, organization_id: tax_organization.id)
           return if @current_tax_grant
 

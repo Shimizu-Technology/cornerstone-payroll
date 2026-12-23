@@ -22,7 +22,7 @@ module RlsTables
     employee_change_requests employee_compensation_changes employee_configuration_review_resolutions employee_contact_changes_to_confirm employee_credentials employee_deductions
     employee_document_notices employee_document_requirement_events employee_document_requirements employee_documents employee_email_change_notices employee_emergency_contacts employee_hr_task_events employee_hr_tasks employee_i9_records employee_loan_schedule_entries employee_loans employee_notes
     employee_payroll_fields employee_readiness_overrides employee_retirement_elections employee_retirement_year_inputs
-    employee_form_searches employee_signed_form_upload_scans employee_signed_form_uploads employee_status_events employee_tax_id_history employee_tin_match_results employee_tipped_occupations employee_verification_items employee_w4_assisted_sessions employee_w4_drafts employee_w4_elections employee_w4_signatures employee_w9_invites employee_w9_review_requests employee_w9_submissions employee_wage_rate_versions
+    employee_form_searches employee_signed_form_upload_scans employee_signed_form_uploads employee_status_events employee_tax_id_history employee_tin_match_results employee_tipped_occupations employee_verification_items employee_w4_assisted_sessions employee_w4_drafts employee_w4_elections employee_w4_invites employee_w4_signatures employee_w9_invites employee_w9_review_requests employee_w9_submissions employee_wage_rate_versions
     employee_wage_rates employee_withholding_letters employee_work_profiles employee_year_fica_source_reviews employee_ytd_totals
     employees external_workforce_conversion_items external_workforce_conversion_links external_workforce_conversion_runs
     external_workforce_cutoff_carry_records external_workforce_cutoff_carry_runs external_workforce_evidence_holds
@@ -61,14 +61,15 @@ module RlsTables
     time_tracking_employee_mappings time_tracking_entry_allocations
     time_tracking_financial_correction_links time_tracking_imports time_tracking_late_hours_runs
     time_tracking_legacy_identity_bindings time_tracking_manual_allocations time_tracking_sources
-    timecards timekeeping_breaks timekeeping_clock_actions timekeeping_clock_rules timekeeping_clock_subjects
+    timecards timekeeping_break_types timekeeping_breaks timekeeping_clock_actions timekeeping_clock_rules timekeeping_clock_subjects
     timekeeping_cutoff_acknowledgements timekeeping_cutoff_events timekeeping_cutoff_reminder_deliveries timekeeping_cutoffs
     timekeeping_final_pay_rehearsal_events timekeeping_final_pay_rehearsals
     timekeeping_handoff_rehearsal_items timekeeping_handoff_rehearsals
     timekeeping_history_entry_revisions timekeeping_history_exports timekeeping_history_imports
     timekeeping_history_practice_references timekeeping_history_reconciliation_items
     timekeeping_hours_report_exports timekeeping_kiosk_action_intent_reviews timekeeping_kiosk_action_intents timekeeping_kiosk_devices
-    timekeeping_kiosk_leaving_reports timekeeping_kiosk_lock_events timekeeping_kiosk_sessions timekeeping_kiosk_settings
+    timekeeping_kiosk_leaving_reports timekeeping_kiosk_legacy_pins timekeeping_kiosk_lock_events timekeeping_kiosk_sessions
+    timekeeping_kiosk_settings
     timekeeping_kiosk_worker_credentials timekeeping_leave_request_events timekeeping_leave_requests
     timekeeping_location_policies timekeeping_lock_grants timekeeping_period_locks
     timekeeping_period_ownership_fence_events timekeeping_period_ownership_fences timekeeping_policy_settings
@@ -146,12 +147,13 @@ module RlsTables
     legacy_tax_id_mappings practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
     practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
     tax_audit_logs tax_client_account_links tax_client_contacts tax_client_service_types tax_clients
-    tax_compliance_templates tax_dependents tax_intake_submissions tax_practice_notifications tax_practice_settings tax_return_consents
+    tax_compliance_templates tax_dependents tax_intake_submissions tax_portal_invite_batches tax_practice_notifications tax_practice_settings tax_return_bulk_runs
+    tax_return_consents
     tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns tax_transmittals
     tax_workflow_stages
   ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = %w[
-    tenant_domains tenant_site_pages tenant_site_releases tenant_sites website_audit_logs website_form_submissions
+    tenant_domains tenant_site_media_assets tenant_site_pages tenant_site_releases tenant_sites website_audit_logs website_form_submissions
   ].freeze
 
   # The return a tax_return_documents row belongs to, for its portal policies.
@@ -252,6 +254,9 @@ module RlsTables
   # without an entry fails verify_isolated_runtime!.
   RLS_WEBSITE_POLICY_SIGNATURES = {
     "tenant_domains" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "tenant_site_media_assets" => %w[
       website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
     ].freeze,
     "tenant_site_pages" => %w[

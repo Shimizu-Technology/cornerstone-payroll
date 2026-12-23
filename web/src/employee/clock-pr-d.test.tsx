@@ -218,11 +218,11 @@ describe('phone clock fixes (PR-D)', () => {
     }));
     render(<EmployeeApp />);
     const user = userEvent.setup();
-    const button = await screen.findByRole('button', { name: 'Add a skipped-meal or long-day note' });
+    const button = await screen.findByRole('button', { name: 'Add a skipped-lunch or long-day note' });
     expect(screen.queryByText(/Document waiver|split-shift exception|attestation/i)).toBeNull();
     await user.click(button);
-    const form = screen.getByRole('form', { name: 'Skipped meal or long-day note' });
-    expect(within(form).getByRole('checkbox', { name: 'I agree to skip my 30-minute meal break for this workday' })).toBeTruthy();
+    const form = screen.getByRole('form', { name: 'Skipped lunch or long-day note' });
+    expect(within(form).getByRole('checkbox', { name: 'I agree to skip my 30-minute lunch for this workday' })).toBeTruthy();
     expect(within(form).getByText('Your manager also has to agree before this counts.')).toBeTruthy();
     expect(within(form).getByLabelText('What happened')).toBeTruthy();
     expect(within(form).getByRole('button', { name: 'Save note' })).toBeTruthy();
@@ -269,12 +269,12 @@ describe('phone clock fixes (PR-D)', () => {
 
   // The statuses the API sends: 409 for a shift that can't take the note, 422 for a missing check box.
   it.each([
-    ['meal_waiver_ineligible_duration', 409, 'You can only note a skipped meal break on a workday of 6 hours or less.'],
-    ['work_date_required', 409, 'Choose which workday (ChST) this skipped meal break is for.'],
+    ['meal_waiver_ineligible_duration', 409, 'You can only note a skipped lunch on a workday of 6 hours or less.'],
+    ['work_date_required', 409, 'Choose which workday (ChST) this skipped lunch is for.'],
     ['split_shift_required', 409, 'A long-day note needs another shift within 24 hours.'],
     ['split_shift_not_completed', 409, 'Finish both shifts before saving a long-day note.'],
     ['ambiguous_split_shift_pair', 409, 'More than one shift fits this 24-hour span. Pick which shift it goes with.'],
-    ['mutual_consent_required', 422, 'Check the box to confirm you agreed to skip your meal break.'],
+    ['mutual_consent_required', 422, 'Check the box to confirm you agreed to skip your lunch.'],
     ['extraordinary_emergency_required', 422, 'Check the box to confirm an emergency required working past 14 hours.'],
   ])('explains the %s refusal (%i) in plain words (row 69)', async (code, status, message) => {
     const done = shift({ id: '792', status: 'completed', clocked_out_at: '2026-12-06T10:00:00+10:00', clock_out_work_date: '2026-12-06', worked_seconds: 7200 });
@@ -285,8 +285,8 @@ describe('phone clock fixes (PR-D)', () => {
     }));
     render(<EmployeeApp />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Add a skipped-meal or long-day note' }));
-    const form = screen.getByRole('form', { name: 'Skipped meal or long-day note' });
+    await user.click(await screen.findByRole('button', { name: 'Add a skipped-lunch or long-day note' }));
+    const form = screen.getByRole('form', { name: 'Skipped lunch or long-day note' });
     await user.type(within(form).getByLabelText('What happened'), 'Short day');
     await user.type(within(form).getByLabelText('Who agreed, or a reference'), 'Rosa');
     await user.click(within(form).getByRole('button', { name: 'Save note' }));

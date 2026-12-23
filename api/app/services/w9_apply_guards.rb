@@ -29,7 +29,7 @@ module W9ApplyGuards
 
     if (other = duplicate_worker(employee, digits))
       raise W9ReviewDecision::Invalid,
-        "#{other.full_name} already has this taxpayer ID at this company. Fix the other record, or mark this W-9 invalid."
+        "#{worker_label(other)} already has this taxpayer ID at this company. Fix the other record, or mark this W-9 invalid."
     end
 
     previous = employee.form_1099_tin&.dig(:digits)
@@ -44,7 +44,7 @@ module W9ApplyGuards
     return unless digits && (other = duplicate_worker(employee, digits))
 
     raise W9ReviewDecision::Invalid,
-      "#{other.full_name} already has this taxpayer ID at this company. Fix the other record before applying this W-9."
+      "#{worker_label(other)} already has this taxpayer ID at this company. Fix the other record before applying this W-9."
   end
 
   # An opaque version of the employee's TIN on file, shown with a replacement
@@ -64,10 +64,20 @@ module W9ApplyGuards
     ].join(":"))
   end
 
+  # The other record in a duplicate-TIN message: its name, and its status and
+  # record number, so two records with one name can be told apart
+  # ("Sample Contractor (inactive, record #18)").
+  def worker_label(other)
+    details = [ (other.status unless other.active?), "record ##{other.id}" ].compact
+    "#{other.display_name} (#{details.join(', ')})"
+  end
+
   # Another contractor at this company whose 1099 TIN has these digits.
   def duplicate_worker(employee, digits)
     Rails.logger.silence do
-      Employee.where(company_id: employee.company_id, employment_type: "contractor").where.not(id: employee.id)
+      # An unsaved copy (a client-managed edit's candidate) is its original record, never a duplicate of it.
+      own_id = employee.id || employee.intake_original_employee&.id
+      Employee.where(company_id: employee.company_id, employment_type: "contractor").where.not(id: own_id)
         .where("ssn_encrypted IS NOT NULL OR contractor_ein IS NOT NULL")
         .find_each.find { |other| other.form_1099_tin&.dig(:digits) == digits }
     end

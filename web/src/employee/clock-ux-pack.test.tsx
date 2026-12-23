@@ -59,6 +59,8 @@ function clockState(overrides: Record<string, unknown> = {}): Record<string, unk
   return {
     status: 'working',
     can_clock: true,
+    // These cases cover the after-lunch answer, which is asked only where the company turns it on (W-B1).
+    meal_relief_question: true,
     timezone: 'Pacific/Guam',
     server_now: '2026-12-06T10:14:00+10:00',
     local_date: '2026-12-06',
@@ -101,7 +103,7 @@ describe('phone clock UX pack (AP-3)', () => {
     expect(timer.textContent).toContain('1h 44m worked');
   });
 
-  it('switches the timer to break time while on break', async () => {
+  it('switches the timer to lunch time while on lunch', async () => {
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,
       'GET /employee/clock': () => Response.json(clockState({
@@ -112,8 +114,30 @@ describe('phone clock UX pack (AP-3)', () => {
     }));
     render(<EmployeeApp />);
     const timer = await screen.findByTestId('clock-worked-timer');
-    expect(timer.textContent).toContain('20m on break');
-    expect(timer.textContent).toContain('4h 0m worked before this break');
+    expect(timer.textContent).toContain('20m on lunch');
+    expect(timer.textContent).toContain('4h 0m worked before this lunch');
+    // Lunch says Lunch everywhere on the card (Dec 23 walkthrough), never "On break".
+    expect(screen.getByTestId('clock-status-chip').textContent).toBe('On lunch');
+    expect(screen.getByRole('button', { name: 'End lunch & clock out' })).toBeTruthy();
+    expect(screen.queryByText(/on break/i)).toBeNull();
+  });
+
+  it('keeps break wording for a short break', async () => {
+    const rest = { ...lunch, id: '62', break_type: 'paid_rest', minimum_unpaid_meal_seconds: null };
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({
+        status: 'on_break',
+        server_now: '2026-12-06T12:10:00+10:00',
+        active_shift: shift({ status: 'on_break', active_break: rest, breaks: [rest] }),
+      })),
+    }));
+    render(<EmployeeApp />);
+    const timer = await screen.findByTestId('clock-worked-timer');
+    expect(timer.textContent).toContain('10m on break');
+    expect(screen.getByTestId('clock-status-chip').textContent).toBe('On break');
+    expect(screen.getByRole('button', { name: 'End break' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'End break & clock out' })).toBeTruthy();
   });
 
   it('asks before clocking out a shift under an hour, and Keep working sends nothing', async () => {
@@ -184,16 +208,16 @@ describe('phone clock UX pack (AP-3)', () => {
     }));
     render(<EmployeeApp />);
     const user = userEvent.setup();
-    expect(await screen.findByRole('button', { name: 'End break' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'End lunch' })).toBeTruthy();
     await user.click(screen.getByRole('checkbox', { name: /completely off duty/ }));
-    await user.click(screen.getByRole('button', { name: 'End break & clock out' }));
+    await user.click(screen.getByRole('button', { name: 'End lunch & clock out' }));
     const confirm = screen.getByRole('alertdialog');
-    expect(confirm.textContent).toContain('End your break and clock out now?');
+    expect(confirm.textContent).toContain('End your lunch and clock out now?');
     expect(posts).toHaveLength(0);
-    await user.click(within(confirm).getByRole('button', { name: 'End break & clock out now' }));
+    await user.click(within(confirm).getByRole('button', { name: 'End lunch & clock out now' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ shift_id: '801', end_active_break: true, break_id: '61', fully_relieved: true });
-    expect(await screen.findByText(/Meal break ended and clocked out — saved at/)).toBeTruthy();
+    expect(await screen.findByText(/Lunch ended and clocked out — saved at/)).toBeTruthy();
   });
 
   it('starts on the last used job and offers work chips, falling back to a list over six', async () => {
@@ -310,7 +334,7 @@ describe('phone clock UX pack (AP-3)', () => {
     expect(posts).toHaveLength(0);
   });
 
-  describe('the lunch answer is read when End break & clock out is sent', () => {
+  describe('the lunch answer is read when End lunch & clock out is sent', () => {
     // Clocked in 08:00, lunch from 08:10, now 08:40: 10m worked, so the check opens.
     const earlyLunch = { ...lunch, started_at: '2026-12-06T08:10:00+10:00' };
     for (const [first, last] of [[true, false], [false, true]] as const) {
@@ -332,11 +356,11 @@ describe('phone clock UX pack (AP-3)', () => {
         const user = userEvent.setup();
         const relief = await screen.findByRole('checkbox', { name: /completely off duty/ });
         if (first) await user.click(relief);
-        await user.click(screen.getByRole('button', { name: 'End break & clock out' }));
+        await user.click(screen.getByRole('button', { name: 'End lunch & clock out' }));
         const check = screen.getByRole('alertdialog');
         if (last !== first) await user.click(relief);
         expect((relief as HTMLInputElement).checked).toBe(last);
-        await user.click(within(check).getByRole('button', { name: 'End break & clock out now' }));
+        await user.click(within(check).getByRole('button', { name: 'End lunch & clock out now' }));
         await waitFor(() => expect(posts).toHaveLength(1));
         expect(posts[0]).toMatchObject({ end_active_break: true, break_id: '61', fully_relieved: last });
       });

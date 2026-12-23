@@ -32,7 +32,11 @@ export function PrintedInvites({ invites, companyName, onClose }: {
               <h3 className="text-lg font-semibold [overflow-wrap:anywhere]">{invite.name}</h3>
               <p className="text-sm">Open <strong className="[overflow-wrap:anywhere]">{invite.url}</strong> and enter this one-time code with or without the hyphen.</p>
               <p className="font-mono text-xl font-bold tracking-wider">{invite.code.slice(0, 5)}-{invite.code.slice(5)}</p>
-              <p className="text-sm">Have your date of birth and the last four digits of your Social Security number ready.</p>
+              {invite.identity_check === 'ein' ? (
+                <p className="text-sm">Have your business's 9-digit EIN ready, and choose <strong>Signing up for a business? Use its EIN instead</strong>.</p>
+              ) : (
+                <p className="text-sm">Have your date of birth and the last four digits of your Social Security number ready.</p>
+              )}
               {invite.phone_sign_in === true && (
                 <p className="text-sm">No email? Choose <strong>Use my phone number instead</strong> and sign up with your own mobile number.</p>
               )}

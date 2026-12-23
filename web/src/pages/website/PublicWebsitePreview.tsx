@@ -1,6 +1,7 @@
 import { useEffect, type ReactElement } from 'react';
 import { Link, useParams } from 'react-router';
 import { DEMO_SITES } from '@/website/demo-sites';
+import { MediaContext } from '@/website/media';
 import { PublicWebsite } from '@/website/PublicWebsite';
 import { isTemplateKey, readEmbeddedSiteData } from '@/website/site-data';
 
@@ -18,7 +19,7 @@ export function PublicWebsitePreview(): ReactElement {
   const data = embedded?.site.template_key === templateKey ? embedded : isTemplateKey(templateKey) ? DEMO_SITES[templateKey] : null;
 
   if (!data) return <UnknownTemplate />;
-  return <PublicWebsite data={data} basePath={basePath} />;
+  return <MediaContext.Provider value={data.media ?? []}><PublicWebsite data={data} basePath={basePath} /></MediaContext.Provider>;
 }
 
 const TEMPLATE_CHOICES: Array<[string, string]> = [

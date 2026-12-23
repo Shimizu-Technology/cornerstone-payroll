@@ -161,7 +161,7 @@ function sessionFor(worker: Partial<KioskWorker>, grantSeconds = 1_200): KioskSe
     site: { id: '5', name: 'Kitchen Main', timezone: TZ },
     worker: {
       display_name: 'Luis R.', status: 'clocked_out', active_shift: null, active_break: null, last_action_problem: null,
-      assignment_version: 3, allowed_work_categories: CATS, break_types: ['paid_rest', 'unpaid_meal'], ...worker,
+      assignment_version: 3, allowed_work_categories: CATS, break_types: ['paid_rest', 'unpaid_meal'], meal_relief_question: true, ...worker,
     },
     session_max_expires_at: '2026-12-07T09:15:00+10:00',
     commit_grant: { token: 'g', expires_at: new Date(Date.parse(NOW) + grantSeconds * 1000).toISOString() },

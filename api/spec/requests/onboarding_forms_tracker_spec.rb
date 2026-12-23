@@ -4,6 +4,8 @@ require "rails_helper"
 
 RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
   include EmployeeLinkHelpers
+  include W9SpecHelpers
+  include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company, name: "Example Bakery") }
@@ -49,10 +51,163 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
     post "#{base(actor)}/batches", headers: headers(actor), params: { employee_ids: ids, request_key: key }, as: :json
   end
 
+  # 10:00 Guam on today's Guam date, which is midnight UTC: a few minutes
+  # earlier is still the same Guam day but the previous UTC day, so a cap
+  # counted by UTC day would come out wrong. Frozen around the whole example,
+  # setup included, so the app's profile (effective today) and every record
+  # share one clock wherever the wall clock is.
+  around(:each, :guam_morning) do |example|
+    morning = PayrollBusinessClock.today.in_time_zone(PayrollBusinessClock.zone).change(hour: 10)
+    travel_to(morning) { example.run }
+  end
+
   before do
     enable_employee_app!(company)
     allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
     allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
+  end
+
+  describe "open requests" do
+    it "counts only requests still waiting on the worker, never a paper received or a W-4 awaiting review" do
+      waiting, papered, reviewing = workers(3, prefix: "open")
+      [ waiting, papered, reviewing ].each do |employee|
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      end
+      EmployeeW4Election.create!(
+        EmployeeW4Election::DEFAULT_PROFILE_ATTRIBUTES.except(:w4_effective_on).merge(
+          company: company, employee: papered, effective_on: Date.current, w4_signed_on: Date.current,
+          received_on: Date.current, source: "paper", reason: "Synthetic tracker fixture"
+        )
+      )
+      review = create(:employee_change_request, company: company, employee: reviewing, requested_by: staff)
+      review.update_columns(request_kind: "w4")
+
+      get base(staff), headers: headers(staff)
+      expect(response).to have_http_status(:ok)
+      rows = data["rows"].index_by { |row| row["employee_id"] }
+      expect(rows[waiting.id]).to include("awaiting_worker" => true, "review_id" => nil)
+      expect(rows[papered.id]).to include("request_line" => "Paper received", "status" => "paper_on_file", "awaiting_worker" => false)
+      expect(rows[reviewing.id]).to include("request_line" => "Signed, ready to review", "awaiting_worker" => false,
+        "review_id" => review.id)
+      expect(data.dig("counts", "open_request")).to eq(1)
+    end
+  end
+
+  describe "review permissions and W-9 open requests" do
+    let(:accountant) do
+      create(:user, role: :accountant, company: company, organization: company.organization, clerk_id: "user_forms_accountant")
+    end
+    let(:contractor) do
+      create(:employee, :contractor, company: company, email: "tracker.w9@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+    end
+
+    before do
+      stub_w9_fingerprint_key!
+      allow(Rails.application.credentials).to receive(:[]).with(:W4_SSN_FINGERPRINT_KEY_V1).and_return("synthetic-w4-spec-key")
+    end
+
+    # enable_employee_app! already gave the company a profile: turn its client portal on.
+    def client_portal!(manager_actions: {})
+      TenantScope.with_company(company.id) do
+        profile = ClientOperatingProfile.where(company_id: company.id).order(:version).last
+        portal = (profile.options["client_portal"] || {}).merge("manager_actions" => manager_actions.transform_keys(&:to_s))
+        profile.update_columns(client_portal_enabled: true, options: profile.options.merge("client_portal" => portal))
+      end
+    end
+
+    def form_modules_on!
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, staff)
+        enable_signed_form_uploads!(company, staff)
+        enable_w4_review!(company, staff)
+      end
+    end
+
+    def form_requests_on!
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on!(company, "hr.checklists", actor: staff, expected_id: nil)
+        ModuleSwitch.turn_on!(company, ModuleSwitch::FORM_REQUESTS_KEY, actor: staff, expected_id: nil,
+          checks: { "manager_two_step" => "Synthetic managers set up", "manager_walkthrough" => "Synthetic walkthrough passed" },
+          session_claims: second_factor_claims(staff))
+      end
+    end
+
+    def permissions_for(actor)
+      get base(actor), headers: headers(actor)
+      expect(response).to have_http_status(:ok), response.body
+      data["permissions"].slice("can_send", "can_review_w4", "can_review_w9")
+    end
+
+    it "offers Review only where the review screens open" do
+      # Nothing is on yet: no one can review.
+      expect(permissions_for(staff)).to include("can_review_w4" => false, "can_review_w9" => false)
+      form_modules_on!
+      expect(permissions_for(staff)).to eq("can_send" => true, "can_review_w4" => true, "can_review_w9" => true)
+
+      # A staff accountant can't send invites but can review: the flags are separate.
+      expect(permissions_for(accountant)).to eq("can_send" => false, "can_review_w4" => true, "can_review_w9" => true)
+
+      # Client manager: the forms are on, but the client gate (portal, form requests) is off.
+      expect(permissions_for(manager)).to include("can_send" => true, "can_review_w4" => false, "can_review_w9" => false)
+      client_portal!(manager_actions: { review_w9: false })
+      expect(permissions_for(manager)).to include("can_review_w4" => false, "can_review_w9" => false)
+      form_requests_on!
+      # The gate is open; the client turned W-9 review off for managers.
+      expect(permissions_for(manager)).to include("can_review_w4" => true, "can_review_w9" => false)
+      get "/api/v1/client/w9_reviews", headers: headers(manager)
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/client/w4_reviews", headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+
+      # Viewers never review, and their rows carry no request or review details.
+      get base(viewer), headers: headers(viewer)
+      expect(data["permissions"]).to include("can_review_w4" => false, "can_review_w9" => false)
+    end
+
+    it "never offers Review under Sign in as" do
+      form_modules_on!
+      get base(staff), headers: bearer(staff.clerk_id, act: { "sub" => "user_support_agent" }).merge("X-Company-Id" => company.id.to_s)
+      expect(response).to have_http_status(:ok)
+      expect(data["permissions"]).to include("view_only" => true, "can_review_w4" => false, "can_review_w9" => false)
+    end
+
+    it "counts W-9 links and W-4 requests waiting on the worker, and points signed W-9s at their review" do
+      form_modules_on!
+      waiting = contractor
+      signed = create(:employee, :contractor, company: company, email: "tracker.signed@example.test",
+        ssn_encrypted: "900-43-2020")
+      failed = create(:employee, :contractor, company: company, email: "tracker.failed@example.test",
+        ssn_encrypted: "900-43-3030")
+      employee = create(:employee, company: company, email: "tracker.w4@example.test")
+      TenantScope.with_company(company.id) do
+        [ [ waiting, "delivered" ], [ signed, "sent" ], [ failed, "failed" ] ].each do |person, delivery|
+          EmployeeW9Invite.create!(company: company, employee: person, invited_by: staff, recipient_email: person.email,
+            email_binding_confirmed_at: Time.current, email_binding_confirmed_by: staff, token_digest: SecureRandom.hex(32),
+            status: "pending", expires_at: 7.days.from_now).update_columns(delivery_status: delivery)
+        end
+        OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
+      end
+      review = TenantScope.with_company(company.id) do
+        W9PaperUploadService.new(company: company, employee: signed, actor: staff, file: synthetic_pdf_upload,
+          received_on: Date.current, legibility_confirmed: true).call!.review_request
+      end
+
+      get base(staff), headers: headers(staff)
+      expect(response).to have_http_status(:ok)
+      rows = data["rows"].to_h { |row| [ [ row["employee_id"], row["form"] ], row ] }
+      expect(rows[[ waiting.id, "w9" ]]).to include("awaiting_worker" => true, "review_id" => nil, "request_line" => start_with("W-9 link sent"))
+      expect(rows[[ signed.id, "w9" ]]).to include("status" => "ready_to_review", "awaiting_worker" => false, "review_id" => review.id)
+      expect(rows[[ failed.id, "w9" ]]).to include("awaiting_worker" => false, "request_line" => "W-9 link email failed")
+      expect(rows[[ employee.id, "w4" ]]).to include("awaiting_worker" => true)
+      expect(data.dig("counts", "open_request")).to eq(2)
+
+      # A client viewer sees statuses only: no request line, open request or review.
+      get base(viewer), headers: headers(viewer)
+      expect(data["rows"]).to all(satisfy { |row| (row.keys & %w[awaiting_worker review_id request_line open_request_on]).empty? })
+      expect(data.dig("counts", "open_request")).to eq(0)
+    end
   end
 
   describe "Sign in as" do
@@ -166,6 +321,7 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       get base(viewer), headers: headers(viewer)
       expect(response).to have_http_status(:ok)
       expect(data["batch"]).to be_nil
+      expect(data["other_batch"]).to be_nil
       expect(data["counts"]).to include("no_email" => 0, "never_received" => 0, "open_request" => 0)
       expect(response.body).not_to include("Excluded Synthetic")
 
@@ -174,6 +330,46 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       get "#{base(viewer)}/blank_forms", headers: headers(viewer), params: { form: "w4", employee_ids: employee.id.to_s }
       expect(response).to have_http_status(:forbidden)
       expect(batch.reload).to be_running
+    end
+
+    it "keeps the W-4 batch's card when a W-9 batch starts after it, so its left-out rows stay visible" do
+      finished = ->(kind, started_at, exclusions) do
+        OnboardingFormBatch.create!(company: company, form_kind: kind, request_key: SecureRandom.uuid, status: "finished",
+          started_by: manager, started_by_staff: false, selected_count: 1, excluded_count: exclusions.size, started_at: started_at,
+          finished_at: started_at + 1.minute, exclusions: exclusions)
+      end
+      finished.call("w4", 3.days.ago, [])
+      w4 = finished.call("w4", 2.hours.ago, [ { employee_id: 998, name: "Left Out Synthetic", reason: "Add email first" } ])
+      w9 = finished.call("w9", 1.hour.ago, [])
+
+      get base(manager), headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(data["batch"]).to include("id" => w9.id, "form_kind" => "w9")
+      expect(data["other_batch"]).to include("id" => w4.id, "form_kind" => "w4")
+      expect(data["other_batch"]["excluded"]).to contain_exactly(include("name" => "Left Out Synthetic", "reason" => "Add email first"))
+
+      # Older than a day: no card, as for the latest batch.
+      w4.update!(started_at: 2.days.ago)
+      get base(manager), headers: headers(manager)
+      expect(data["other_batch"]).to be_nil
+    end
+
+    it "never shows another company's batch as the second card" do
+      other_company = create(:company, name: "Harbor Synthetic Co")
+      batch_for = ->(owner, kind, started_at) do
+        OnboardingFormBatch.create!(company: owner, form_kind: kind, request_key: SecureRandom.uuid, status: "finished",
+          started_by: manager, started_by_staff: false, selected_count: 1, excluded_count: 0, started_at: started_at,
+          finished_at: started_at + 1.minute, exclusions: [])
+      end
+      w9 = batch_for.call(company, "w9", 1.hour.ago)
+      # Newer than this company's W-9 batch and of the other kind: exactly what the second card would pick, but not ours.
+      batch_for.call(other_company, "w4", 30.minutes.ago)
+      batch_for.call(other_company, "w9", 10.minutes.ago)
+
+      get base(manager), headers: headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(data["batch"]).to include("id" => w9.id)
+      expect(data["other_batch"]).to be_nil
     end
 
     it "lets a client manager see the full tracker with counts for their company" do
@@ -191,6 +387,23 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(by_id[no_email.id]).to include("no_email" => true, "send_block" => "Add email first")
       expect(data["counts"]).to include("no_email" => 1, "never_received" => 2)
       expect(data["permissions"]).to include("can_send" => true, "can_print_codes" => false, "staff" => false)
+    end
+
+    it "counts the never-received W-4s someone searched paper for apart from new hires nobody looked for" do
+      new_hire = create(:employee, company: company, email: "new.hire@example.test")
+      searched = create(:employee, company: company, email: "searched@example.test")
+      elect!(searched, source: "legacy_profile")
+      EmployeeFormSearch.create!(company: company, employee: searched, recorded_by: staff, form_kind: "w4",
+        outcome: "not_found", reason: "Checked the paper files", recorded_at: Time.current)
+
+      get base(manager), headers: headers(manager)
+      by_id = data["rows"].index_by { |row| row["employee_id"] }
+      expect(by_id[new_hire.id]).to include("status" => "missing", "never_received" => true, "search" => nil)
+      expect(by_id[searched.id]).to include("status" => "missing_no_paper_found", "never_received" => true)
+      expect(data["counts"]).to include("never_received" => 2, "never_received_searched" => 1)
+
+      get base(viewer), headers: headers(viewer)
+      expect(data["counts"]).to include("never_received" => 0, "never_received_searched" => 0)
     end
   end
 
@@ -223,27 +436,25 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(OnboardingFormSend.where(employee: employee).count).to eq(2)
     end
 
-    it "counts single invites toward the company's 200 a day" do
+    it "counts single invites toward the company's 200 a day", :guam_morning do
       employee = create(:employee, company: company, email: "capped@example.test")
-      travel_to Time.zone.parse("2026-12-21 10:00:00 +10:00") do
-        3.times do
-          OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
-            selected_count: 50, started_at: Time.current, finished_at: Time.current)
-        end
-        others = workers(49, prefix: "single")
-        others.each do |other|
-          OnboardingFormSend.create!(company_id: company.id, employee: other, form_kind: "w4", channel: "invite",
-            wording: "please_complete", status: "sent", sent_at: Time.current, sent_by: manager)
-        end
-        get base(manager), headers: headers(manager)
-        expect(data["daily_remaining"]).to eq(1)
-
-        post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
-        expect(response).to have_http_status(:ok)
-        post "#{base(manager)}/employees/#{others.first.id}/w4_invite", headers: headers(manager), as: :json
-        expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body["error"]).to include("200 W-4 invites today")
+      3.times do
+        OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
+          selected_count: 50, started_at: Time.current, finished_at: Time.current)
       end
+      others = workers(49, prefix: "single")
+      others.each do |other|
+        OnboardingFormSend.create!(company_id: company.id, employee: other, form_kind: "w4", channel: "invite",
+          wording: "please_complete", status: "sent", sent_at: Time.current, sent_by: manager)
+      end
+      get base(manager), headers: headers(manager)
+      expect(data["daily_remaining"]).to eq(1)
+
+      post "#{base(manager)}/employees/#{employee.id}/w4_invite", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok)
+      post "#{base(manager)}/employees/#{others.first.id}/w4_invite", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include("200 W-4 invites today")
     end
 
     it "throttles tracker sends per session" do
@@ -371,16 +582,14 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       expect(response.parsed_body["error"]).to eq(OnboardingForms::Batch::ALREADY_RUNNING)
     end
 
-    it "caps a company at 200 people a day" do
-      travel_to Time.zone.parse("2026-12-21 10:00:00 +10:00") do
-        4.times do |index|
-          OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
-            selected_count: 50, started_at: Time.current - index.minutes, finished_at: Time.current)
-        end
-        start_batch(manager, workers(1).map(&:id))
-        expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body["error"]).to include("0 more W-4 invites today")
+    it "caps a company at 200 people a day", :guam_morning do
+      4.times do |index|
+        OnboardingFormBatch.create!(company: company, request_key: SecureRandom.uuid, status: "finished", started_by: staff,
+          selected_count: 50, started_at: Time.current - index.minutes, finished_at: Time.current)
       end
+      start_batch(manager, workers(1).map(&:id))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include("0 more W-4 invites today")
     end
 
     it "cancels unsent rows and revokes the invites already sent" do
@@ -481,6 +690,42 @@ RSpec.describe "Forms tracker (onboarding MVP-1)", type: :request do
       start_batch(staff, workers(1).map(&:id))
       get base(manager), headers: headers(manager)
       expect(data["batch"]).to include("started_by" => "Cornerstone")
+    end
+  end
+
+  describe "how a W-4 invite reaches each person" do
+    let(:org_admin) { create(:user, company: company, organization: company.organization, role: :org_admin, clerk_id: "user_forms_route_admin") }
+
+    def open_w4_link!
+      W4CeremonyVersion.create!(company: company, version: "synthetic-approved", text: W4EmployeeSigning::DRAFT_TEXT,
+        status: "approved", approved_at: 1.day.ago, approval_reference: "Synthetic test approval")
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(W4GoLiveGates::DRT_REFERENCE_ENV).and_return("synthetic DRT answer")
+      enable_w4_review!(company, org_admin)
+    end
+
+    it "says the app until the emailed link is open, then the link, in the rows and the bulk review" do
+      worker = workers(1).first
+
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["rows"].find { |row| row["employee_id"] == worker.id }["w4_route"]).to eq("app")
+
+      open_w4_link!
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["w4_link_enabled"]).to be(true)
+      expect(data["rows"].find { |row| row["employee_id"] == worker.id }["w4_route"]).to eq("link")
+
+      post "#{base(manager)}/preview", headers: headers(manager), params: { employee_ids: [ worker.id ] }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(data["recipients"].map { |row| row.slice("employee_id", "route") }).to eq([ { "employee_id" => worker.id, "route" => "link" } ])
+    end
+
+    it "keeps the route off W-9 rows" do
+      contractor = create(:employee, :contractor, company: company, email: "tracker.route@example.test",
+        ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+
+      get base(manager), headers: headers(manager), as: :json
+      expect(data["rows"].find { |row| row["employee_id"] == contractor.id }["w4_route"]).to be_nil
     end
   end
 

@@ -49,7 +49,7 @@ class User < ApplicationRecord
   has_many :created_invoice_chat_sessions, class_name: "InvoiceChatSession", foreign_key: :created_by_id, dependent: :nullify
   has_many :updated_invoice_chat_sessions, class_name: "InvoiceChatSession", foreign_key: :updated_by_id, dependent: :nullify
 
-  enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8, time_supervisor: 9, tax_client: 10 }
+  enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8, time_supervisor: 9, tax_client: 10, website_editor: 11 }
 
   # E.164, as the users table's check constraint also holds. Which regions a
   # new sign-up may use is PhoneSignInRegions' call (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
@@ -251,7 +251,7 @@ class User < ApplicationRecord
       end
     end
     active? && (super_admin? || organization&.active?) && (!demo_client? || demo_client_access_open?) &&
-      (!demo_employee? || DemoOutbound.listed?(company, email)) && (!demo_time_supervisor? || DemoOutbound.listed?(company, email))
+      (!demo_employee? || DemoOutbound.listed?(company, email)) && (!demo_website_editor? || DemoOutbound.listed?(company, email)) && (!demo_time_supervisor? || DemoOutbound.listed?(company, email))
   end
 
   # A company-scoped time supervisor login (#874) whose home company is a
@@ -310,7 +310,7 @@ class User < ApplicationRecord
   #   access (supervisors reach their companies only through supervisor_company_ids)
   def accessible_company_ids
     @accessible_company_ids ||= begin
-      if employee? || portal_employee? || tax_only? || tax_client? || time_supervisor?
+      if employee? || portal_employee? || tax_only? || tax_client? || time_supervisor? || website_editor?
         []
       elsif practice_company_id?
         practice_portal_open? ? [ practice_company_id ] : []
@@ -348,6 +348,28 @@ class User < ApplicationRecord
     client_company_boundary(assigned_ids)
   end
 
+  def demo_website_editor?
+    website_editor? && company&.demo? == true
+  end
+
+  def website_company_ids
+    website_companies.map(&:id)
+  end
+
+  def website_companies
+    assigned_website_companies.select { |target| WebsiteDomainService.company_runtime_state(target).fetch(:permitted) }
+  end
+
+  def assigned_website_companies
+    return [] unless website_editor? && organization_id && payroll_access_allowed?
+
+    Company.operating.where(id: company_assignments.active_access.select(:company_id),
+      organization_id: organization_id, active: true, test_workspace_archived_at: nil, demo: demo_website_editor?)
+      .order(:id).select do |target|
+        !target.practice_copy? && (!target.demo? || DemoOutbound.listed?(target, email))
+      end
+  end
+
   # The companies a time supervisor may review time for (#874): explicit,
   # unexpired assignments to live companies (or, for a demo supervisor, demo
   # companies only) in their own organization, never a home-company fallback.
@@ -374,7 +396,8 @@ class User < ApplicationRecord
     super
   end
 
-  def can_access_company?(cid)
+  def can_access_company?(cid, website: false)
+    return website && assigned_website_companies.any? { |target| target.id == cid } if website_editor?
     return true if super_admin?
 
     accessible_company_ids.include?(cid)
@@ -527,7 +550,7 @@ class User < ApplicationRecord
     # A demo company's client and employee-app logins are its own: only
     # addresses listed for that demo (DemoAccess), never a practice login.
     # A demo time supervisor (#874) follows the same rule.
-    demo_login = (client? || portal_employee? || time_supervisor?) && company.demo? && practice_company_id.nil?
+    demo_login = (client? || portal_employee? || time_supervisor? || website_editor?) && company.demo? && practice_company_id.nil?
     return if demo_login && (closing_demo_login? || DemoOutbound.listed?(company, email))
 
     if demo_login
@@ -550,7 +573,7 @@ class User < ApplicationRecord
   # role edit can't turn its Clerk identity into firm staff (or a client into
   # an employee login), and its home can't move to a live client.
   def demo_identity_is_fixed
-    return unless %w[client portal_employee time_supervisor].include?(role_in_database) && practice_company_id_in_database.nil? &&
+    return unless %w[client portal_employee time_supervisor website_editor].include?(role_in_database) && practice_company_id_in_database.nil? &&
       Company.find_by(id: company_id_in_database)&.demo?
 
     errors.add(:role, "can't be changed for this login. Create a separate login for staff access.") if will_save_change_to_role?
