@@ -21,6 +21,7 @@ const BOUNDARY_SLACK_MS = 50;
 /** How long until `seconds` next crosses a whole second or minute, so the display never lags. */
 export function msUntilNextBoundary(seconds: number, resolution: LiveResolution): number {
   const stepMs = resolution === 'second' ? 1_000 : 60_000;
+  if (!Number.isFinite(seconds)) return stepMs;
   const elapsedMs = Math.max(0, seconds * 1000);
   const intoStep = elapsedMs % stepMs;
   return stepMs - intoStep + BOUNDARY_SLACK_MS;
@@ -59,8 +60,11 @@ export function useLiveSeconds(read: () => number | null, resolution: LiveResolu
   return value;
 }
 
-/** How far back a fresh server reading may pull a shown duration before we treat it as a real correction. */
-export const LIVE_REBASE_TOLERANCE_SECONDS = 90;
+/**
+ * How far behind what is shown a fresh server reading may be and still count as request latency.
+ * Anything further back is a real correction and shows at once.
+ */
+export const LIVE_REBASE_TOLERANCE_SECONDS = 15;
 
 interface LiveElapsedOptions {
   /** Seconds the server reported at the moment its answer arrived, or null when nothing is running. */
@@ -69,7 +73,10 @@ interface LiveElapsedOptions {
   baseAtMs: number;
   /** False holds the duration at `baseSeconds` (for example worked time during an unpaid lunch). Default true. */
   running?: boolean;
-  /** Changing it (another shift, break or lunch) starts the duration afresh. */
+  /**
+   * What this duration counts from: the shift and its clock-in time, or the break and its start.
+   * A change (another shift, a new break, or a manager moving the start) starts it afresh.
+   */
   identity: string;
   resolution?: LiveResolution;
 }
@@ -78,7 +85,7 @@ interface LiveElapsedOptions {
  * A server elapsed time that keeps counting between polls. A new poll rebases it; when the new
  * reading is a few seconds behind what is already shown (request latency), the shown value holds
  * until the clock catches up, so the number never steps backwards. A larger drop is a real
- * correction (a manager fixed the shift) and shows at once.
+ * correction (a manager fixed the shift) and shows at once, as does any reading while held still.
  */
 export function useLiveElapsedSeconds({ baseSeconds, baseAtMs, running = true, identity, resolution = 'minute' }: LiveElapsedOptions): number | null {
   const shownRef = useRef<{ identity: string; seconds: number } | null>(null);
@@ -88,15 +95,16 @@ export function useLiveElapsedSeconds({ baseSeconds, baseAtMs, running = true, i
     return Math.max(0, baseSeconds + drift);
   }, resolution, running);
 
-  if (value === null) {
-    shownRef.current = null;
-    return null;
-  }
   const last = shownRef.current;
   let shown = value;
-  if (last && last.identity === identity && value < last.seconds && last.seconds - value <= LIVE_REBASE_TOLERANCE_SECONDS) {
+  if (
+    value !== null && running && last && last.identity === identity
+    && value < last.seconds && last.seconds - value <= LIVE_REBASE_TOLERANCE_SECONDS
+  ) {
     shown = last.seconds;
   }
-  shownRef.current = { identity, seconds: shown };
+  useEffect(() => {
+    shownRef.current = shown === null ? null : { identity, seconds: shown };
+  });
   return shown;
 }

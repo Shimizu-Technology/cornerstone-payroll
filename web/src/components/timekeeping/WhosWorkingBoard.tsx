@@ -8,6 +8,7 @@ import { monotonicNowMs } from '@/lib/live-elapsed';
 import { cn } from '@/lib/utils';
 import { formatGuamTime, formatShiftRange } from '@/services/timekeeping-schedule';
 import {
+  breakSecondsAsOf,
   formatBreakLabel,
   formatStaleReason,
   notInYetCount,
@@ -68,8 +69,8 @@ function BoardGroup({ label, emptyText, rows }: BoardGroupProps) {
   );
 }
 
-/** One row; `receivedAtMs` is when the answer with its elapsed times arrived, so the times count on from there. */
-function ClockedInRow({ row, receivedAtMs }: { row: WhosWorkingShiftRow; receivedAtMs: number }) {
+/** One row; `receivedAtMs` is when the answer (made at `asOf`) arrived, so its times count on from there. */
+function ClockedInRow({ row, asOf, receivedAtMs }: { row: WhosWorkingShiftRow; asOf: string; receivedAtMs: number }) {
   const place = [row.site_name, row.work_category_name].filter(Boolean).join(' · ');
   const onBreak = row.status === 'on_break';
   return (
@@ -79,9 +80,9 @@ function ClockedInRow({ row, receivedAtMs }: { row: WhosWorkingShiftRow; receive
         <span className="shrink-0 font-medium tabular-nums text-neutral-800">
           <span className="sr-only">{onBreak ? 'Break so far ' : 'In for '}</span>
           <LiveDuration
-            seconds={onBreak ? (row.break_elapsed_seconds ?? 0) : row.elapsed_seconds}
+            seconds={onBreak ? breakSecondsAsOf(row, asOf) : row.elapsed_seconds}
             baseAtMs={receivedAtMs}
-            identity={`${row.shift_id}:${onBreak ? `break:${row.on_break_since ?? ''}` : 'in'}`}
+            identity={onBreak ? `${row.shift_id}:break:${row.on_break_since ?? ''}` : `${row.shift_id}:in:${row.clocked_in_at}`}
             testId="board-live-duration"
           />
         </span>
@@ -173,12 +174,12 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
               <BoardGroup
                 label="Working now"
                 emptyText="Nobody is working right now."
-                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} receivedAtMs={receivedAtMs} />)}
+                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} />)}
               />
               <BoardGroup
                 label="On break"
                 emptyText="Nobody is on break."
-                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} receivedAtMs={receivedAtMs} />)}
+                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} asOf={data.as_of} receivedAtMs={receivedAtMs} />)}
               />
               <BoardGroup
                 label="Late or not in"

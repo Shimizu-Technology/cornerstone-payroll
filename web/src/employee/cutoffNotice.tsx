@@ -11,7 +11,7 @@ import { EmpButton } from './ui';
  */
 export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
   available?: boolean;
-  /** The clock data as last read: every refresh after a saved punch, logged work or withdrawal is a new object, and recounts in place. */
+  /** Changes when the clock's shifts or breaks change (a saved punch, logged work, a withdrawal or a manager's fix), and recounts in place. */
   refreshKey?: unknown;
 }): ReactElement | null {
   const { api, state: session, isViewOnly } = useReadySession();
@@ -29,7 +29,8 @@ export function PhoneCutoffNoticeBlock({ available = false, refreshKey }: {
     const controller = new AbortController();
     api.cutoffNotice(linkId, controller.signal)
       .then((next) => { if (!controller.signal.aborted) setCutoff(next); })
-      .catch(() => { if (!controller.signal.aborted) setCutoff(null); });
+      // A failed recount keeps the notice already shown; switching links clears it above.
+      .catch(() => undefined);
     return () => controller.abort();
   }, [api, linkId, enabled, refreshKey, recount]);
 

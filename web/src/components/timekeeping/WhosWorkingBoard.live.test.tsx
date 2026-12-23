@@ -57,6 +57,19 @@ describe("Who's working board: live durations", () => {
     expect(durationOf('Ben Santos')).toBe('12m');
   });
 
+  it('works a break out from its start when the answer has no break count', () => {
+    // as_of 10:00, lunch since 9:50: 10 minutes, not 0.
+    render(<WhosWorkingBoard data={board([{ ...onLunch('2', 'Ben Santos', 0), break_elapsed_seconds: null }])} />);
+    expect(durationOf('Ben Santos')).toBe('10m');
+  });
+
+  it('shows a manager moving the clock-in a minute on the next poll', () => {
+    const { rerender } = render(<WhosWorkingBoard data={board([row('1', 'Ana Cruz', { elapsed_seconds: 11_530 })])} />);
+    expect(durationOf('Ana Cruz')).toBe('3h 12m');
+    rerender(<WhosWorkingBoard data={board([row('1', 'Ana Cruz', { elapsed_seconds: 11_470, clocked_in_at: '2026-12-17T06:49:00+10:00' })])} />);
+    expect(durationOf('Ana Cruz')).toBe('3h 11m');
+  });
+
   it('keeps a stable spoken label beside the number', () => {
     render(<WhosWorkingBoard data={board([row('1', 'Ana Cruz'), onLunch('2', 'Ben Santos', 590)])} />);
     expect(screen.getByText('Ana Cruz').closest('li')!.querySelector('.sr-only')?.textContent).toBe('In for ');

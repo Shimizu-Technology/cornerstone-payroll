@@ -675,6 +675,58 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
       end
     end
   end
+  describe "Who's Working worked time during a break" do
+    it "holds worked time at the start of an open unpaid lunch, and keeps counting through a paid break or no break" do
+      ana_user, ana_link = make_worker(ana, "user_live_ana")
+      cora_user, cora_link = make_worker(cora, "user_live_cora")
+      dev_user, dev_link = make_worker(dev, "user_live_dev")
+      set_up_groups!
+
+      at(7, 8, 56) { clock_in(ana_user, ana_link, "live-ana") }
+      at(7, 9, 0) { clock_in(dev_user, dev_link, "live-dev") }
+      at(7, 9, 30) { clock_in(cora_user, cora_link, "live-cora") }
+      # Cora: a finished paid rest (still worked time), then an open unpaid lunch.
+      at(7, 9, 40) do
+        json_post("/api/v1/employee/clock/breaks/start", { action_key: "live-cora-rest", break_type: "paid_rest" }, worker_headers(cora_user, cora_link))
+        expect(response).to have_http_status(:created), response.body
+      end
+      at(7, 9, 50) do
+        json_post("/api/v1/employee/clock/breaks/end", { action_key: "live-cora-rest-end" }, worker_headers(cora_user, cora_link))
+        expect(response).to have_http_status(:ok).or have_http_status(:created)
+      end
+      at(7, 10, 0) do
+        json_post("/api/v1/employee/clock/breaks/start", { action_key: "live-cora-lunch", break_type: "unpaid_meal" }, worker_headers(cora_user, cora_link))
+        expect(response).to have_http_status(:created), response.body
+        json_post("/api/v1/employee/clock/breaks/start", { action_key: "live-dev-rest", break_type: "paid_rest" }, worker_headers(dev_user, dev_link))
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      rows_at = lambda do |minute|
+        at(7, 10, minute) do
+          get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(reviewer)
+          expect(response).to have_http_status(:ok), response.body
+          return_rows = response.parsed_body["working"].index_by { |row| row["employee_id"] }
+          next return_rows
+        end
+      end
+
+      first = rows_at.call(5)
+      later = rows_at.call(20)
+
+      # No break: worked time runs, and there is no held value.
+      expect(first[ana.id]).to include("worked_seconds_so_far" => 69 * 60, "worked_seconds_before_break" => nil)
+      expect(later[ana.id]).to include("worked_seconds_so_far" => 84 * 60, "worked_seconds_before_break" => nil)
+      # Open paid rest: worked time keeps counting, as pay counts it.
+      expect(first[dev.id]).to include("break_type" => "paid_rest", "worked_seconds_so_far" => 65 * 60, "worked_seconds_before_break" => nil)
+      expect(later[dev.id]).to include("worked_seconds_so_far" => 80 * 60, "worked_seconds_before_break" => nil)
+      # Open unpaid lunch: 30 minutes worked before it (the paid rest included), and it stays 30
+      # however long the lunch runs. worked_seconds_so_far keeps its existing meaning.
+      expect(first[cora.id]).to include("break_type" => "unpaid_meal", "worked_seconds_before_break" => 30 * 60, "break_elapsed_seconds" => 5 * 60)
+      expect(later[cora.id]).to include("worked_seconds_before_break" => 30 * 60, "break_elapsed_seconds" => 20 * 60)
+      expect(later[cora.id]["worked_seconds_so_far"]).to eq(first[cora.id]["worked_seconds_so_far"] + 15 * 60)
+    end
+  end
+
   describe "p2.08 review rework" do
     let!(:back_reviewer) do
       create(:user, role: :manager, organization: organization, company: demo_company, clerk_id: "user_p208_back_reviewer", email: "back@p208-demo.example")

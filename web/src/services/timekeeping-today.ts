@@ -32,6 +32,8 @@ export interface WhosWorkingShiftRow {
   clocked_in_at: string;
   elapsed_seconds: number;
   worked_seconds_so_far: number;
+  /** During an open unpaid lunch: worked time as of the lunch's start (display only). Null otherwise. */
+  worked_seconds_before_break?: number | null;
   on_break_since: string | null;
   break_elapsed_seconds: number | null;
   break_type: string | null;
@@ -113,6 +115,20 @@ export const getClientWhosWorking = (): Promise<WhosWorkingBoardData> =>
 /** Scheduled people who should be in by now, so "upcoming" later-today shifts don't count. */
 export function notInYetCount(data: WhosWorkingBoardData): number {
   return data.scheduled_not_clocked_in.filter((row) => row.state !== 'upcoming').length;
+}
+
+/**
+ * How long an open break had run when the answer was made: the server's count, or worked out from
+ * the break's start and the answer's time when the count is missing. Null when there is no open break.
+ */
+export function breakSecondsAsOf(
+  row: { break_elapsed_seconds?: number | null; on_break_since: string | null },
+  asOf: string,
+): number | null {
+  if (row.break_elapsed_seconds != null && Number.isFinite(row.break_elapsed_seconds)) return row.break_elapsed_seconds;
+  if (!row.on_break_since) return null;
+  const seconds = (Date.parse(asOf) - Date.parse(row.on_break_since)) / 1000;
+  return Number.isFinite(seconds) ? Math.max(0, seconds) : null;
 }
 
 export function formatElapsedDuration(seconds: number | null | undefined): string {

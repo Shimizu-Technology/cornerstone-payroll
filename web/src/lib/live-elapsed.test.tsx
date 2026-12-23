@@ -28,6 +28,11 @@ describe('msUntilNextBoundary', () => {
     expect(msUntilNextBoundary(120, 'minute')).toBe(60_050);
     expect(msUntilNextBoundary(1.25, 'second')).toBe(800);
   });
+
+  it('never returns NaN for a reading that is not a number', () => {
+    expect(msUntilNextBoundary(Number.NaN, 'minute')).toBe(60_000);
+    expect(msUntilNextBoundary(Number.POSITIVE_INFINITY, 'second')).toBe(1_000);
+  });
 });
 
 describe('LiveDuration', () => {
@@ -58,6 +63,30 @@ describe('LiveDuration', () => {
     // A manager moved the clock-in later: an hour less shows straight away.
     rerender(<LiveDuration seconds={7_980} baseAtMs={monotonicNowMs()} identity="a" testId="live" />);
     expect(text()).toBe('2h 13m');
+  });
+
+  it('shows a one-minute correction on the next poll', () => {
+    const { rerender } = render(<LiveDuration seconds={11_530} baseAtMs={monotonicNowMs()} identity="a" testId="live" />);
+    expect(text()).toBe('3h 12m');
+    // A manager moved the clock-in a minute later: 60 seconds less, beyond request latency.
+    rerender(<LiveDuration seconds={11_470} baseAtMs={monotonicNowMs()} identity="a" testId="live" />);
+    expect(text()).toBe('3h 11m');
+  });
+
+  it('shows a correction at once while held still (worked time during a lunch)', () => {
+    const { rerender } = render(<LiveDuration seconds={7_230} baseAtMs={monotonicNowMs()} identity="a" running={false} testId="live" />);
+    expect(text()).toBe('2h');
+    rerender(<LiveDuration seconds={7_195} baseAtMs={monotonicNowMs()} identity="a" running={false} testId="live" />);
+    expect(text()).toBe('1h 59m');
+  });
+
+  it('starts afresh when the start time behind it changes', () => {
+    const { rerender } = render(<LiveDuration seconds={11_530} baseAtMs={monotonicNowMs()} identity="501:in:06:48" testId="live" />);
+    rerender(<LiveDuration seconds={11_525} baseAtMs={monotonicNowMs()} identity="501:in:06:49" testId="live" />);
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(text()).toBe('3h 12m');
+    rerender(<LiveDuration seconds={11_515} baseAtMs={monotonicNowMs()} identity="501:in:06:49:10" testId="live" />);
+    expect(text()).toBe('3h 11m');
   });
 
   it('moves the next turnover when a poll says the shift is further along', () => {

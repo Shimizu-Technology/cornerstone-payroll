@@ -13,7 +13,7 @@ import { monotonicNowMs } from '@/lib/live-elapsed';
 import { notifyTimekeepingLiveChange, subscribeTimekeepingLiveChange } from '@/lib/timekeeping-live-refresh';
 import { resolveWorkChoicesAt, singleChoiceDefaults, type WorkChoiceCatalog } from '@/lib/timekeeping-work-choices';
 import { ApiError } from '@/services/api';
-import { formatBreakLabel } from '@/services/timekeeping-today';
+import { breakSecondsAsOf, formatBreakLabel } from '@/services/timekeeping-today';
 import {
   formatBoardDay,
   formatGuamTime,
@@ -165,14 +165,6 @@ interface BreakTarget {
   activeBreakType?: StaffAssistedBreakType | null;
 }
 
-/** How long the open break has run as of the answer: the server's count, or worked out from its start. */
-function breakSecondsAsOf(row: WhosWorking['working'][number], asOf: string): number | null {
-  if (row.break_elapsed_seconds != null) return row.break_elapsed_seconds;
-  if (!row.on_break_since) return null;
-  const seconds = (Date.parse(asOf) - Date.parse(row.on_break_since)) / 1000;
-  return Number.isFinite(seconds) ? Math.max(0, seconds) : null;
-}
-
 function breakTypeLabel(breakType: StaffAssistedBreakType | string | null | undefined): string {
   switch (breakType) {
     case 'unpaid_meal':
@@ -252,8 +244,9 @@ function punchErrorMessage(err: unknown): string {
 export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'staff' | 'client' }): ReactElement {
   const workspaceApi = audience === 'client' ? clientTimekeepingScheduleApi : timekeepingScheduleApi;
   const [working, setWorking] = useState<WhosWorking | null>(null);
-  // Each answer's elapsed times are as of its arrival; the live durations count on from here.
-  const workingReceivedAtMs = useMemo(() => (working ? monotonicNowMs() : 0), [working]);
+  // When the Who's working answer arrived (not the slower weekly activity beside it): its times are
+  // as of then, and the live durations count on from there.
+  const [workingReceivedAtMs, setWorkingReceivedAtMs] = useState(0);
   const [activity, setActivity] = useState<TeamActivity | null>(null);
   // The after-lunch "I did no work" question is opt-in per company (W-B).
   // Off: no relief checkbox, and the server's company policy decides.
@@ -311,11 +304,12 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     if (!quiet) setLoading(true);
     try {
       const [who, week] = await Promise.all([
-        workspaceApi.getWhosWorking(),
+        workspaceApi.getWhosWorking().then((answer) => ({ answer, receivedAtMs: monotonicNowMs() })),
         workspaceApi.getActivity(targetWeek),
       ]);
       if (seq !== seqRef.current) return;
-      setWorking(who);
+      setWorking(who.answer);
+      setWorkingReceivedAtMs(who.receivedAtMs);
       setActivity(week);
       setSwitchedOff(false);
       setError('');
@@ -848,17 +842,19 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                     <span className="text-neutral-600">
                       since {formatGuamTime(row.clocked_in_at)} ·{' '}
                       <LiveDuration
-                        seconds={row.worked_seconds_so_far}
+                        // During an unpaid lunch the server sends the worked time as of the lunch's
+                        // start, and it holds there; a paid break is worked time and keeps counting.
+                        seconds={row.worked_seconds_before_break ?? row.worked_seconds_so_far}
                         baseAtMs={workingReceivedAtMs}
-                        identity={`${row.shift_id}:worked`}
-                        // An unpaid lunch stops the worked time; a paid break keeps it going.
-                        running={row.status !== 'on_break' || (row.break_type !== null && row.break_type !== 'unpaid_meal')}
+                        identity={`${row.shift_id}:worked:${row.clocked_in_at}`}
+                        running={!(row.status === 'on_break' && row.break_type === 'unpaid_meal')}
+                        className="tabular-nums"
                         testId="team-live-worked"
                       />{' '}worked
                       {row.status === 'on_break' && (
                         <>
                           {' · '}
-                          <span className="font-medium text-neutral-800">
+                          <span className="whitespace-nowrap font-medium text-neutral-800">
                             On {formatBreakLabel(row.break_type, row.break_type_label).toLowerCase()}
                             {breakSecondsAsOf(row, working.as_of) !== null && (
                               <>
@@ -867,12 +863,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                                   seconds={breakSecondsAsOf(row, working.as_of)}
                                   baseAtMs={workingReceivedAtMs}
                                   identity={`${row.shift_id}:break:${row.on_break_since ?? ''}`}
+                                  className="tabular-nums"
                                   testId="team-live-break"
                                 />
                               </>
                             )}
                           </span>
-                          {row.on_break_since && ` (since ${formatGuamTime(row.on_break_since)})`}
+                          {row.on_break_since && <span className="whitespace-nowrap">{` (since ${formatGuamTime(row.on_break_since)})`}</span>}
                         </>
                       )}
                       {row.work_category_name && ` · ${row.work_category_name}`}

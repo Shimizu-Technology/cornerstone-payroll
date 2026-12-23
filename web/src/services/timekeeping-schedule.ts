@@ -108,6 +108,8 @@ export interface WorkingRow {
   clocked_in_at: string;
   elapsed_seconds?: number;
   worked_seconds_so_far: number;
+  /** During an open unpaid lunch: worked time as of the lunch's start (display only). Null otherwise. */
+  worked_seconds_before_break?: number | null;
   on_break_since: string | null;
   break_elapsed_seconds?: number | null;
   break_type: string | null;

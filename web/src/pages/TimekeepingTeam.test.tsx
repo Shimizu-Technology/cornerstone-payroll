@@ -73,20 +73,31 @@ const activity: TeamActivity = {
 };
 
 describe("TimekeepingTeam Who's Working and Team Activity", () => {
-  it('counts worked time and a lunch up live between its 30 second polls', async () => {
+  it('counts worked time up live, holds it during an unpaid lunch, and keeps it going through a paid break', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
-    const lunchRow = {
-      ...whosWorking.working[1], break_type: 'unpaid_meal', break_elapsed_seconds: 720, on_break_since: '2026-12-07T09:53:00+10:00',
-    };
     const startedAt = Date.now();
-    // Like the server: each answer is as of the moment it is asked for.
+    let clockInShift = 0;
+    // Like the server: each answer is as of the moment it is asked for. worked_seconds_so_far keeps
+    // rising through an open unpaid lunch (only finished breaks come off it), so the page must use
+    // worked_seconds_before_break there.
     const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockImplementation(async () => {
       const since = Math.floor((Date.now() - startedAt) / 1000);
       return {
         ...whosWorking,
         working: [
-          { ...whosWorking.working[0], worked_seconds_so_far: 4_140 + since },
-          { ...lunchRow, break_elapsed_seconds: 720 + since },
+          {
+            ...whosWorking.working[0], worked_seconds_so_far: 4_140 + since - clockInShift,
+            clocked_in_at: clockInShift ? '2026-12-07T08:57:00+10:00' : whosWorking.working[0].clocked_in_at,
+          },
+          {
+            ...whosWorking.working[1], break_type: 'unpaid_meal', on_break_since: '2026-12-07T09:53:00+10:00',
+            worked_seconds_so_far: 2_520 + since, worked_seconds_before_break: 1_380, break_elapsed_seconds: 720 + since,
+          },
+          {
+            ...whosWorking.working[1], employee_id: 99, full_name: 'Elena Gomez', shift_id: '503', break_type: 'paid_rest',
+            on_break_since: '2026-12-07T10:01:00+10:00', worked_seconds_so_far: 3_000 + since, worked_seconds_before_break: null,
+            break_elapsed_seconds: 240 + since,
+          },
         ],
       };
     });
@@ -94,17 +105,26 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
 
     render(<TimekeepingTeam />);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    const anaRow = () => screen.getAllByText('Ana Cruz', { selector: '.font-medium' })[0].closest('li')!;
-    const coraRow = () => screen.getAllByText('Cora Lim', { selector: '.font-medium' })[0].closest('li')!;
-    expect(anaRow().textContent).toContain('since 8:56 AM · 1h 9m worked');
-    expect(coraRow().textContent).toContain('30m worked · On lunch · 12m (since 9:53 AM)');
+    const rowOf = (name: string) => screen.getAllByText(name, { selector: '.font-medium' })[0].closest('li')!;
+    expect(rowOf('Ana Cruz').textContent).toContain('since 8:56 AM · 1h 9m worked');
+    expect(rowOf('Cora Lim').textContent).toContain('23m worked · On lunch · 12m (since 9:53 AM)');
+    expect(rowOf('Elena Gomez').textContent).toContain('50m worked · On short break · 4m (since 10:01 AM)');
 
+    // Two 30 second polls in a minute: the times count on and the polls agree.
     await act(async () => { await vi.advanceTimersByTimeAsync(60_100); });
-    expect(anaRow().textContent).toContain('1h 10m worked');
-    // An unpaid lunch stops the worked time; the lunch keeps counting.
-    expect(coraRow().textContent).toContain('30m worked · On lunch · 13m');
-    // The page polled in between (with the same answer) and nothing stepped back.
-    expect(getWhosWorking.mock.calls.length).toBeGreaterThan(1);
+    expect(getWhosWorking.mock.calls.length).toBeGreaterThan(2);
+    expect(rowOf('Ana Cruz').textContent).toContain('1h 10m worked');
+    // The unpaid lunch holds worked time at 23m however long it runs; the lunch counts on.
+    expect(rowOf('Cora Lim').textContent).toContain('23m worked · On lunch · 13m');
+    // A paid break is worked time: both keep counting.
+    expect(rowOf('Elena Gomez').textContent).toContain('51m worked · On short break · 5m');
+
+    // A manager moves Ana's clock-in a minute later: the next poll shows it (1h 10m back to 1h 9m).
+    clockInShift = 60;
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(rowOf('Ana Cruz').textContent).toContain('since 8:57 AM · 1h 9m worked');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(rowOf('Cora Lim').textContent).toContain('23m worked · On lunch · 14m');
   });
 
   it('shows live shifts, breaks, attendance and scheduled workers who have not clocked in', async () => {
