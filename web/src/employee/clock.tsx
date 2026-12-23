@@ -407,7 +407,7 @@ function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }
       <p className="emp-hint">
         {onBreak
           ? `${formatTimer(times.workedSeconds)} worked before this break`
-          : 'This shift so far, less any unpaid meal break'}
+          : 'This shift so far, less any unpaid lunch'}
       </p>
     </div>
   );
@@ -501,7 +501,7 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'invalid_break_type':
       return 'Choose a valid break type offered by your employer.';
     case 'invalid_break_relief':
-      return 'Check the meal relief selection (an on-duty or interrupted meal stays paid).';
+      return 'Check the lunch answer (an on-duty or interrupted lunch stays paid).';
     case 'invalid_recovery_parameters':
       return 'Check the recovery fields and try again.';
     case 'shift_mismatch':
@@ -3487,7 +3487,7 @@ function ManualRecoveryCard({
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted meals stay paid.
+                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
                       </p>
                     </div>
                   )}

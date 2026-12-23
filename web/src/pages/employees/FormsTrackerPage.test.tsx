@@ -416,6 +416,11 @@ describe('FormsTrackerPage', () => {
     // Not told to review what they can't open.
     expect(screen.getAllByText('Waiting for staff review')).toHaveLength(2);
     expect(screen.queryByText('Review the signed W-4')).toBeNull();
+    // The W-4 badge says staff have it, once, and never "No W-4 ever received".
+    expect(screen.getAllByText('Signed, waiting for review')).toHaveLength(1);
+    const w4Row = screen.getAllByTestId('forms-row').find((item) => item.textContent?.includes('Avery Synthetic')) as HTMLElement;
+    expect(within(w4Row).queryByText(/Signed, ready to review/)).toBeNull();
+    expect(within(w4Row).queryByText('No W-4 ever received')).toBeNull();
     expect(screen.queryByText(/^Review$/)).toBeNull();
   });
 

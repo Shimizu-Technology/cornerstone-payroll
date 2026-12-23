@@ -312,13 +312,17 @@ RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam
     it "keeps a worker whose signed W-4 awaits review out of selection and bulk sends" do
       OnboardingFormSend.create!(company_id: company.id, employee: employee, form_kind: "w4", channel: "invite",
         wording: "please_complete", status: "sent", sent_at: 2.days.ago, sent_by: staff)
-      expect(row(employee)).to have_attributes(status: "missing", default_selected: false)
+      expect(row(employee)).to have_attributes(status: "missing", default_selected: false, never_received: true)
       expect(row(employee).open_request).to be_present
+      # The open request's next step is the Send again button, not a first invite.
+      expect(row(employee).next_action).to eq(described_class::W4_OPEN_ACTION)
 
       # Signed in the app, waiting for staff review: still answered, never re-emailed.
       allow_any_instance_of(described_class).to receive(:pending_w4_reviews).and_return({ employee.id => 4321 })
       expect(row(employee)).to have_attributes(send_block: "Signed, ready to review", default_selected: false,
         request_line: "Signed, ready to review", review_id: 4321, next_action: "Review the signed W-4")
+      # They signed one: not "No W-4 ever received", though it isn't done until staff approve it.
+      expect(row(employee).never_received).to be(false)
       # Waiting on staff review, not on the worker.
       expect(row(employee).awaiting_worker).to be(false)
       travel_to(8.days.from_now) do
@@ -524,6 +528,10 @@ RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam
         invite!(delivery_status: delivery)
         expect(row(contractor, form: "w9")).to have_attributes(awaiting_worker: true, review_id: nil,
           request_line: start_with("W-9 link sent"))
+        # With W-9 invites available, the next step is sending a new link, not a first invite.
+        enable_w9_digital!(company, staff)
+        create_approved_w9_ceremony!
+        expect(row(contractor, form: "w9")).to have_attributes(send_block: nil, next_action: described_class::W9_OPEN_ACTION)
       end
     end
 
@@ -534,6 +542,7 @@ RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam
       it "doesn't wait on the contractor when the W-9 email was #{delivery}" do
         invite!(delivery_status: delivery)
         expect(row(contractor, form: "w9")).to have_attributes(awaiting_worker: false, request_line: line)
+        expect(row(contractor, form: "w9").next_action).not_to eq(described_class::W9_OPEN_ACTION)
       end
     end
 
@@ -631,6 +640,8 @@ RSpec.describe OnboardingForms::Tracker, frozen_at: Time.find_zone("Pacific/Guam
       request.update_columns(status: EmployeeChangeRequest.statuses.fetch("rejected"), reviewed_at: Time.current,
         reviewed_by_id: staff.id)
       expect(row(employee)).to have_attributes(review_id: nil, awaiting_worker: false, request_line: "W-4 returned, send again")
+      # A returned W-4 was never accepted: the row counts as never received again.
+      expect(row(employee).never_received).to be(true)
     end
 
     # The same decision for the W-9 (Dec 21, AIRE redoes every W-9): a fresh,

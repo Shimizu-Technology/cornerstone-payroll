@@ -201,7 +201,7 @@ export function previewLongBreakCorrection({
       } else if (inMicros == null || outMicros == null || startMicros < inMicros || endMicros > outMicros) {
         problem = 'Keep the real break inside the corrected shift.';
       } else if (Math.floor((endMicros - startMicros) / 1_000_000) < minimum) {
-        problem = `A meal under ${minimum / 60} minutes stays paid, so it can’t be taken off.`;
+        problem = `A lunch under ${minimum / 60} minutes stays paid, so it can’t be taken off.`;
       } else if (row.reliefBasis === 'worker_answer_at_kiosk' && !source.worker_said_relieved) {
         problem = 'The worker didn’t say they did no work. Confirm it with them.';
       } else if (accepted.some((other) => startMicros < other.endMicros && other.startMicros < endMicros)) {
