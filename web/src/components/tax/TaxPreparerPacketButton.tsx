@@ -52,7 +52,7 @@ export function TaxPreparerPacketButton({ returnId, documentCount }: { returnId:
         >
           <FileStack aria-hidden="true" className="mr-2 h-4 w-4" />Download preparer packet
         </Button>
-        <HelpTip label="the preparer packet">{PREPARER_PACKET_TIP}</HelpTip>
+        <HelpTip label="the preparer packet" buttonClassName="h-11 w-11 shrink-0 sm:h-6 sm:w-6">{PREPARER_PACKET_TIP}</HelpTip>
       </div>
       {message && (
         <p id={reasonId} role={empty ? undefined : 'alert'} className={`max-w-xs text-xs ${empty ? 'text-neutral-600' : 'text-danger-700'} sm:text-right`}>
