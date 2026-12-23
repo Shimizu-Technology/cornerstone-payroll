@@ -185,6 +185,50 @@ RSpec.describe Timekeeping::GoLiveGuard, "with the W-F hold rule" do
         expect(described_class.blocker(company)).to include("regular payroll paid Nov 13, 2026 (committed, voided)")
       end
     end
+
+    it "treats shadow like off" do
+      approve_wording!
+      committed = run!
+      approved = run!(status: "approved", purpose: "bonus", pay_date: Date.new(2026, 12, 4))
+
+      with_rule("shadow") do
+        expect(described_class.unsealed_runs(company)).to contain_exactly(committed, approved)
+        expect(described_class.blocker(company)).to include("It has 2 pay runs approved or committed")
+          .and include("until the fix for earlier payroll ships")
+      end
+    end
+
+    it "leaves out, with the setting on, a bonus run that pays no hours though native time is on its dates" do
+      approve_wording!
+      activation = with_rule("on") { turn_on }
+      native_time!(activation, Date.new(2026, 11, 2))
+      turn_off(activation)
+      bonus = run!(purpose: "bonus")
+      regular = run!(pay_date: Date.new(2026, 11, 14))
+
+      with_rule("on") do
+        expect(PayrollSourceFreshness.new(bonus, hold_rule: "on").pays_no_hours?).to be(true)
+        expect(described_class.unsealed_runs(company)).to eq([ regular ])
+      end
+    end
+
+    it "labels a committed run paid from native time with no saved time record" do
+      approve_wording!
+      activation = with_rule("on") { turn_on }
+      employee = native_time!(activation, Date.new(2026, 11, 2))
+      turn_off(activation)
+      period = run!
+      TenantScope.with_company(company.id) do
+        create(:payroll_item, pay_period: period, employee: employee)
+          .update_columns(timekeeping_source: Timekeeping::NativePayApply::TIMEKEEPING_SOURCE)
+      end
+
+      with_rule("on") do
+        label = "regular payroll paid Nov 13, 2026 (committed, saved time record missing)"
+        expect(described_class.blocker(company)).to include(label)
+        expect(described_class.blocking_details(company)).to include(runs: [ { id: period.id, label: label } ])
+      end
+    end
   end
 
   describe "a new clock subject" do

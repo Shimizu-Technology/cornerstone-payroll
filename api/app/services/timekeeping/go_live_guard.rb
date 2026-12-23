@@ -81,9 +81,18 @@ module Timekeeping
     # confirmed, and approved runs that couldn't commit under it. Never a
     # voided run.
     def unsealed_runs(company)
+      unsealed_entries(company).map { |entry| entry[:run] }
+    end
+
+    # The same runs, each with the label the message and the switch screen
+    # show for it: [{ run:, label: }], oldest pay date first. Every read,
+    # labels included, happens once and uncached, so the message and the
+    # linked runs can't disagree.
+    def unsealed_entries(company)
       ActiveRecord::Base.uncached do
-        runs = hold_rule_on? ? held_runs(company) : legacy_unsealed_runs(company)
-        runs.sort_by { |run| [ run.pay_date || Date.new(1, 1, 1), run.id ] }
+        pairs = hold_rule_on? ? held_runs_with_codes(company) : legacy_unsealed_runs(company).map { |run| [ run, nil ] }
+        pairs.sort_by { |run, _code| [ run.pay_date || Date.new(1, 1, 1), run.id ] }
+          .map { |run, code| { run: run, label: describe(run, hold_code: code) } }
       end
     end
 
@@ -99,11 +108,17 @@ module Timekeeping
     # already had a clock subject: a committed run's hold code ignores
     # whether anyone in its scope has one yet.
     def held_runs(company)
+      held_runs_with_codes(company).map(&:first)
+    end
+
+    # [[run, hold_code]]: a committed run carries the hold code the rule
+    # decided it with, an approved run nil. Each run's code is computed once.
+    def held_runs_with_codes(company)
       released = PayrollSourceSeal.where(company_id: company.id,
         stage: [ "commit", PayrollSourceFreshness::CONFIRMATION_STAGE ]).select(:pay_period_id)
       not_voided = PayPeriod.where(company_id: company.id).where("pay_periods.correction_status IS DISTINCT FROM ?", "voided")
       committed = not_voided.where(status: "committed").where.not(id: released).to_a
-        .select { |run| freshness(run).missing_seal_hold_code }
+        .filter_map { |run| (code = freshness(run).missing_seal_hold_code) && [ run, code ] }
       approved = not_voided.where(status: "approved").to_a.select do |run|
         rule = freshness(run)
         next false if rule.reference_seal
@@ -111,7 +126,7 @@ module Timekeeping
         rule.paid_from_native_time? ||
           (!rule.pays_no_hours? && rule.native_time_in_window?(PayrollSourceFreshness.subjects_scope(run)))
       end
-      committed + approved
+      committed + approved.map { |run| [ run, nil ] }
     end
 
     def freshness(run)
@@ -139,13 +154,14 @@ module Timekeeping
     def held_runs_blocker(company)
       return unless applies_to?(company)
 
-      held_runs_message_for(unsealed_runs(company))
+      held_runs_message_for(unsealed_entries(company))
     end
 
-    def held_runs_message_for(runs)
-      return if runs.empty?
+    # entries: #unsealed_entries.
+    def held_runs_message_for(entries)
+      return if entries.empty?
 
-      hold_rule_on? ? held_runs_message(runs) : legacy_message(runs)
+      hold_rule_on? ? held_runs_message(entries) : legacy_message(entries)
     end
 
     # #blocking for the switch screen, with the runs it names so the screen
@@ -156,11 +172,12 @@ module Timekeeping
       aire = aire_history_blocker(company)
       return { code: AIRE_CODE, message: aire, runs: [] } if aire
 
-      runs = unsealed_runs(company)
-      message = held_runs_message_for(runs)
+      entries = unsealed_entries(company)
+      message = held_runs_message_for(entries)
       return unless message
 
-      { code: CODE, message: message, runs: runs.first(LISTED_RUNS).map { |run| { id: run.id, label: describe(run) } } }
+      { code: CODE, message: message,
+        runs: entries.first(LISTED_RUNS).map { |entry| { id: entry[:run].id, label: entry[:label] } } }
     end
 
     # The AIRE part of #blocker on its own (design 5.4). Applies with the
@@ -217,7 +234,7 @@ module Timekeeping
     end
 
     def clock_on?(company)
-      ModuleSwitch.on?(company, ModuleSwitch::PHONE_CLOCK_KEY)
+      ActiveRecord::Base.uncached { ModuleSwitch.on?(company, ModuleSwitch::PHONE_CLOCK_KEY) }
     end
 
     # The switch-screen warning: a committed or approved run that covers
@@ -232,39 +249,41 @@ module Timekeeping
       COVERED_DATES_WARNING if covered
     end
 
-    def legacy_message(runs)
-      total = runs.size
+    def legacy_message(entries)
+      total = entries.size
       "Time tracking can't start for this company yet. It has #{total} pay #{total == 1 ? 'run' : 'runs'} " \
-        "approved or committed before time tracking existed: #{listed(runs)}. Starting time tracking now would " \
+        "approved or committed before time tracking existed: #{listed(entries)}. Starting time tracking now would " \
         "put #{total == 1 ? 'that run' : 'those runs'} on a payment hold: checks couldn't be printed, reprinted or " \
         "recorded as issued, and direct deposits couldn't be confirmed. This stays blocked until the fix for earlier " \
         "payroll ships (planned after the January payroll cutover)."
     end
 
-    def held_runs_message(runs)
-      total = runs.size
+    def held_runs_message(entries)
+      total = entries.size
       "Time tracking can't start for this company yet. It has #{total} pay #{total == 1 ? 'run' : 'runs'} " \
-        "to review first: #{listed(runs)}. Clock time on #{total == 1 ? 'its' : 'their'} dates is already recorded, " \
+        "to review first: #{listed(entries)}. Clock time on #{total == 1 ? 'its' : 'their'} dates is already recorded, " \
         "so a committed run's checks are paused until an admin reviews the time, and an approved run must be " \
         "unapproved, recalculated and approved again before it can be committed."
     end
 
-    def listed(runs)
-      total = runs.size
-      names = runs.first(LISTED_RUNS).map { |run| describe(run) }
+    def listed(entries)
+      total = entries.size
+      names = entries.first(LISTED_RUNS).map { |entry| entry[:label] }
       names << "and #{total - LISTED_RUNS} more" if total > LISTED_RUNS
       names.join("; ")
     end
 
-    def describe(run)
+    # hold_code: the committed run's code from #held_runs_with_codes. Without
+    # it (setting off) a committed run reads "committed".
+    def describe(run, hold_code: nil)
       purpose = PURPOSE_LABELS.fetch(run.run_purpose, "payroll")
-      "#{purpose} paid #{run.pay_date&.strftime('%b %-d, %Y') || 'with no pay date'} (#{state(run)})"
+      "#{purpose} paid #{run.pay_date&.strftime('%b %-d, %Y') || 'with no pay date'} (#{state(run, hold_code: hold_code)})"
     end
 
-    def state(run)
+    def state(run, hold_code: nil)
       if run.status != "committed" then hold_rule_on? ? "approved, can't be committed" : "approved, not committed"
       elsif run.voided? then "committed, voided"
-      elsif hold_rule_on? then HOLD_STATES.fetch(freshness(run).missing_seal_hold_code.to_s, "committed")
+      elsif hold_rule_on? then HOLD_STATES.fetch(hold_code.to_s, "committed")
       else "committed"
       end
     end
