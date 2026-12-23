@@ -3506,7 +3506,7 @@ function ManualRecoveryCard({
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted meals stay paid.
+                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
                       </p>
                     </div>
                   )}
@@ -3743,7 +3743,7 @@ function ManualRecoveryCard({
                       setActiveBreakFullyRelieved(e.target.checked);
                     }}
                   />
-                  <span>Fully relieved of all duty for the entire meal period (uninterrupted)</span>
+                  <span>Fully off duty for the whole lunch, with no interruptions</span>
                 </label>
               )}
             </div>

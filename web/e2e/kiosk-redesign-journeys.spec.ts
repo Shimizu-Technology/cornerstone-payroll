@@ -146,7 +146,7 @@ for (const vp of VIEWPORTS) {
       // End the meal: the question is in band Q, says the break hasn't ended, and "No" is fully relieved.
       await nextWorker(page, state, 'meal');
       await step(page, act('endBreak'), 'mealQuestion');
-      await expect(page.locator('main')).toContainText('Your break has NOT ended yet');
+      await expect(page.locator('main')).toContainText('Your lunch has NOT ended yet');
       await step(page, answer('no-work'), 'success');
       const end = punches(state).at(-1);
       expect([end?.path, end?.body?.fully_relieved, end?.body?.clock_out]).toEqual(['/breaks/end', true, undefined]);

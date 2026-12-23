@@ -1873,7 +1873,7 @@ describe('employee phone clock UI', () => {
     const breakEndTimeInputs = screen.getAllByLabelText(/Active break end time/i);
     expect(breakEndTimeInputs).toHaveLength(1);
     await userEvent.type(breakEndTimeInputs[0], '12:30');
-    await userEvent.click(screen.getByRole('checkbox', { name: /Fully relieved of all duty for the entire meal/ }));
+    await userEvent.click(screen.getByRole('checkbox', { name: /Fully off duty for the whole lunch/ }));
     await userEvent.type(screen.getByLabelText(/What happened/i), 'Missed clock out on meal');
     await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
 
@@ -1885,7 +1885,7 @@ describe('employee phone clock UI', () => {
     expect(screen.queryByLabelText(/Active break end time/i)).toBeNull();
     expect((screen.getByRole('button', { name: /Save missed time/i }) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'Use current shift' }));
-    expect((screen.getByRole('checkbox', { name: /Fully relieved of all duty for the entire meal/ }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: /Fully off duty for the whole lunch/ }) as HTMLInputElement).checked).toBe(false);
     const refreshedBreakEnd = screen.getByLabelText(/Active break end time/i) as HTMLInputElement;
     expect(refreshedBreakEnd.value).toBe('');
     fireEvent.change(screen.getByLabelText(/Active break end date/i), { target: { value: '2026-12-06' } });
