@@ -73,6 +73,40 @@ const activity: TeamActivity = {
 };
 
 describe("TimekeepingTeam Who's Working and Team Activity", () => {
+  it('counts worked time and a lunch up live between its 30 second polls', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    const lunchRow = {
+      ...whosWorking.working[1], break_type: 'unpaid_meal', break_elapsed_seconds: 720, on_break_since: '2026-12-07T09:53:00+10:00',
+    };
+    const startedAt = Date.now();
+    // Like the server: each answer is as of the moment it is asked for.
+    const getWhosWorking = vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockImplementation(async () => {
+      const since = Math.floor((Date.now() - startedAt) / 1000);
+      return {
+        ...whosWorking,
+        working: [
+          { ...whosWorking.working[0], worked_seconds_so_far: 4_140 + since },
+          { ...lunchRow, break_elapsed_seconds: 720 + since },
+        ],
+      };
+    });
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+
+    render(<TimekeepingTeam />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const anaRow = () => screen.getAllByText('Ana Cruz', { selector: '.font-medium' })[0].closest('li')!;
+    const coraRow = () => screen.getAllByText('Cora Lim', { selector: '.font-medium' })[0].closest('li')!;
+    expect(anaRow().textContent).toContain('since 8:56 AM · 1h 9m worked');
+    expect(coraRow().textContent).toContain('30m worked · On lunch · 12m (since 9:53 AM)');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_100); });
+    expect(anaRow().textContent).toContain('1h 10m worked');
+    // An unpaid lunch stops the worked time; the lunch keeps counting.
+    expect(coraRow().textContent).toContain('30m worked · On lunch · 13m');
+    // The page polled in between (with the same answer) and nothing stepped back.
+    expect(getWhosWorking.mock.calls.length).toBeGreaterThan(1);
+  });
+
   it('shows live shifts, breaks, attendance and scheduled workers who have not clocked in', async () => {
     vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
     vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
@@ -85,7 +119,8 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(screen.getByText('Early')).toBeTruthy();
     expect(screen.getByText('Unscheduled – needs review')).toBeTruthy();
     expect(screen.getAllByText('On break')).toHaveLength(2);
-    expect(screen.getByText(/on break since 10:00 AM/)).toBeTruthy();
+    const coraRow = screen.getAllByText('Cora Lim', { selector: '.font-medium' })[0].closest('li');
+    expect(coraRow?.textContent).toMatch(/since 9:30 AM · 30m worked · On short break · 5m \(since 10:00 AM\)/);
     expect(screen.getByText('Late, not clocked in')).toBeTruthy();
     const table = screen.getByRole('table', { name: 'Hours and attendance by worker for the week' });
     expect(within(table).getByRole('row', { name: /Cora Lim/ }).textContent).toContain('(1 for review)');

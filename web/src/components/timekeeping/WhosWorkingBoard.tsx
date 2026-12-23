@@ -1,13 +1,14 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { LiveDuration } from '@/components/timekeeping/LiveDuration';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { monotonicNowMs } from '@/lib/live-elapsed';
 import { cn } from '@/lib/utils';
 import { formatGuamTime, formatShiftRange } from '@/services/timekeeping-schedule';
 import {
   formatBreakLabel,
-  formatElapsedDuration,
   formatStaleReason,
   notInYetCount,
   type WhosWorkingBoardData,
@@ -67,7 +68,8 @@ function BoardGroup({ label, emptyText, rows }: BoardGroupProps) {
   );
 }
 
-function ClockedInRow({ row }: { row: WhosWorkingShiftRow }) {
+/** One row; `receivedAtMs` is when the answer with its elapsed times arrived, so the times count on from there. */
+function ClockedInRow({ row, receivedAtMs }: { row: WhosWorkingShiftRow; receivedAtMs: number }) {
   const place = [row.site_name, row.work_category_name].filter(Boolean).join(' · ');
   const onBreak = row.status === 'on_break';
   return (
@@ -76,7 +78,12 @@ function ClockedInRow({ row }: { row: WhosWorkingShiftRow }) {
         <span className="min-w-0 break-words font-semibold text-neutral-900">{row.full_name}</span>
         <span className="shrink-0 font-medium tabular-nums text-neutral-800">
           <span className="sr-only">{onBreak ? 'Break so far ' : 'In for '}</span>
-          <span>{formatElapsedDuration(onBreak ? row.break_elapsed_seconds : row.elapsed_seconds)}</span>
+          <LiveDuration
+            seconds={onBreak ? (row.break_elapsed_seconds ?? 0) : row.elapsed_seconds}
+            baseAtMs={receivedAtMs}
+            identity={`${row.shift_id}:${onBreak ? `break:${row.on_break_since ?? ''}` : 'in'}`}
+            testId="board-live-duration"
+          />
         </span>
       </div>
       {onBreak && row.on_break_since && (
@@ -125,6 +132,9 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
   const notInYet = data.scheduled_not_clocked_in.filter((row) => row.state !== 'upcoming');
   const later = data.scheduled_not_clocked_in.filter((row) => row.state === 'upcoming');
   const notIn = notInYetCount(data);
+  // Each poll is a new answer: its elapsed times are as of now, and the rows count on from here.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new `data` is the new reading
+  const receivedAtMs = useMemo(() => monotonicNowMs(), [data]);
 
   const counts = [
     { label: 'Working now', value: working.length, tone: working.length > 0 ? GROUP_TONES.working : GROUP_TONES.quiet },
@@ -163,12 +173,12 @@ export function WhosWorkingBoard({ data, title = "Who's working", staleNote, id 
               <BoardGroup
                 label="Working now"
                 emptyText="Nobody is working right now."
-                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} />)}
+                rows={working.map((row) => <ClockedInRow key={row.shift_id} row={row} receivedAtMs={receivedAtMs} />)}
               />
               <BoardGroup
                 label="On break"
                 emptyText="Nobody is on break."
-                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} />)}
+                rows={onBreak.map((row) => <ClockedInRow key={row.shift_id} row={row} receivedAtMs={receivedAtMs} />)}
               />
               <BoardGroup
                 label="Late or not in"

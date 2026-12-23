@@ -57,6 +57,7 @@ import { useEntryChanges } from './entry-changes-hooks';
 import type { ShiftEntryChanges } from './entry-changes-contracts';
 import { WORK_SUMMARY_PATH } from './work-summary';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
+import { useLiveSeconds } from '@/lib/live-elapsed';
 import { resolveWorkChoicesAt, singleChoiceDefaults } from '@/lib/timekeeping-work-choices';
 
 interface PendingClockAttempt {
@@ -394,8 +395,14 @@ function shiftTimesAt(shift: ClockShift, nowMs: number): { workedSeconds: number
 
 /** The prominent running total on the active clock card. */
 function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }): ReactElement {
-  const nowMs = useServerNowMs(clock);
-  const times = shiftTimesAt(shift, nowMs);
+  const { serverNow, observedAtMs, observedAtMonotonicMs } = clock;
+  const nowMs = () => serverNowMs({ serverNow, observedAtMs, observedAtMonotonicMs });
+  // Re-render right as the running number (the break's, or the worked time's) reaches its next minute.
+  useLiveSeconds(() => {
+    const live = shiftTimesAt(shift, nowMs());
+    return live.breakSeconds ?? live.workedSeconds;
+  }, 'minute');
+  const times = shiftTimesAt(shift, nowMs());
   const onBreak = times.breakSeconds !== null;
   const breakWord = shift.activeBreak?.breakType === 'unpaid_meal' ? 'lunch' : 'break';
   return (
@@ -723,6 +730,11 @@ function undoOfferFor(result: PhoneClockActionResult): UndoOffer | null {
   }
   return null;
 }
+
+/** How often an open clock reads its state again in the background, while visible. */
+export const CLOCK_BACKGROUND_REFRESH_MS = 60_000;
+/** Coming back to the app reads again only if the last read is at least this old. */
+const CLOCK_REFOCUS_MIN_GAP_MS = 5_000;
 
 function usePhoneClock(refreshOnEntry = false) {
   const { api, state: session, reportError, isViewOnly } = useReadySession();
@@ -1231,6 +1243,57 @@ function usePhoneClock(refreshOnEntry = false) {
     const result = await submitRecord(pendingRecord);
     if (activeLinkRef.current === linkId && !result.ok) setRecordRetryError(result.error ?? null);
   };
+
+  // A quiet read now and then, so a manager's fix or a kiosk punch shows without reopening.
+  const busy = submitting || recordSubmitting || locating || pending !== null || state.status !== 'ready';
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let lastReadAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const typing = () => {
+      const active = document.activeElement;
+      return active instanceof HTMLElement && (active.matches('input, textarea, select') || active.isContentEditable);
+    };
+    const quietRead = () => {
+      // Never under a punch on its way, a form being filled in, or a screen still loading.
+      if (busyRef.current || typing() || document.visibilityState !== 'visible') return;
+      lastReadAt = Date.now();
+      const refreshSeq = ++refreshSeqRef.current;
+      api.clockStatus(linkId).then((fresh) => {
+        if (activeLinkRef.current === linkId && refreshSeqRef.current === refreshSeq && !busyRef.current) update(fresh);
+      }, (readError: unknown) => {
+        // What's shown stays; the next read tries again. Only a signed-out session is passed on.
+        if (activeLinkRef.current === linkId && refreshSeqRef.current === refreshSeq && isSessionError(readError)) reportError(readError);
+      });
+    };
+    const schedule = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (document.visibilityState !== 'visible') return;
+      timer = setTimeout(() => {
+        quietRead();
+        schedule();
+      }, CLOCK_BACKGROUND_REFRESH_MS);
+    };
+    const onReturn = () => {
+      if (document.visibilityState !== 'visible') {
+        schedule();
+        return;
+      }
+      if (Date.now() - lastReadAt >= CLOCK_REFOCUS_MIN_GAP_MS) quietRead();
+      schedule();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+    };
+  }, [api, enabled, linkId, reportError, update]);
 
   return {
     enabled,
