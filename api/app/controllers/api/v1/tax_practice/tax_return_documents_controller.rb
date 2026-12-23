@@ -162,6 +162,35 @@ module Api
           render json: { url: url, disposition: disposition, expires_in: ttl, expires_at: ttl.seconds.from_now.iso8601 }
         end
 
+        # GET /api/v1/tax_practice/returns/:tax_return_id/documents/preparer_packet
+        # The return's Preparer packet (TaxReturns::PreparerPacket): a cover
+        # page, then its clean documents in a standard order, as one PDF.
+        # Anything that can't be added is listed on the cover, never a
+        # failure. Over the size or page cap it's a logged 422
+        # (tax_preparer_packet_too_large) telling staff to download files one
+        # by one. Every download writes an export entry with counts only.
+        def preparer_packet
+          scope = documents.includes(:uploaded_by).ordered.to_a
+          return refuse_packet("tax_preparer_packet_empty", "This return has no documents yet.", 0) if scope.empty?
+
+          result = begin
+            TaxReturns::PreparerPacket.new(tax_return: @tax_return, documents: scope, generated_by: current_user,
+              firm_name: TaxPracticeSetting.current_for(tax_organization).firm_display_name).build
+          rescue TaxReturns::PreparerPacket::TooLarge => error
+            return refuse_packet("tax_preparer_packet_too_large",
+              "#{error.message}. Download the documents one at a time from the Documents tab.", scope.size)
+          rescue TaxDocumentStorage::ConfigurationError => error
+            return render_tax_unavailable(code: "tax_document_storage_unavailable", category: "export",
+              error: "Tax document storage is unavailable. Try again shortly.", detail: error.class.name)
+          end
+
+          record_tax_audit!("export", resource: @tax_return, metadata: { tax_return_id: @tax_return.id, packet: "preparer",
+            document_count: scope.size, included_count: result.included_count, skipped_count: result.skipped_count,
+            excluded_count: result.excluded_count, missing_count: result.missing_count, page_count: result.page_count })
+          send_data result.pdf, filename: result.filename, type: "application/pdf", disposition: "attachment"
+          response.headers["Cache-Control"] = "private, no-store"
+        end
+
         # POST /api/v1/tax_practice/returns/:tax_return_id/documents/:id/rescan
         # Re-queues a document whose malware scan ended in error (never infected
         # or clean, and never provides a "mark clean" override).
@@ -399,6 +428,14 @@ module Api
           base = File.basename(name.to_s.tr("\\", "/")).gsub(/[[:cntrl:]]/, "").squish
           base = "upload" if base.blank? || base.match?(/\A\.+\z/)
           base.last(255)
+        end
+
+        # A packet that can't be built (no documents, or over the cap): a
+        # logged, denied export and a 422 naming what to do instead.
+        def refuse_packet(code, message, document_count)
+          record_tax_audit!("export", outcome: "denied", http_status: 422, resource: @tax_return, reason: message,
+            metadata: { tax_return_id: @tax_return.id, packet: "preparer", code: code, document_count: document_count })
+          render json: { error: message, code: code }, status: :unprocessable_content
         end
 
         def refuse_filter(key)

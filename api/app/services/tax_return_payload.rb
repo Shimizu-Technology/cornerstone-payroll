@@ -34,8 +34,9 @@ module TaxReturnPayload
     }.merge(notice_routing(tax_return))
   end
 
-  def detail(tax_return, income_sources:, events:)
+  def detail(tax_return, income_sources:, events:, document_count: nil)
     summary(tax_return).merge(
+      document_count: document_count,
       drt_confirmation: tax_return.drt_confirmation, irs_confirmation: tax_return.irs_confirmation,
       signature_requested_at: tax_return.signature_requested_at&.iso8601, signed_at: tax_return.signed_at&.iso8601,
       tax_outcome_notes: tax_return.tax_outcome_notes, base_fee_cents: tax_return.base_fee_cents,

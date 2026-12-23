@@ -12,6 +12,7 @@ import { TaxDocumentVault } from '@/components/tax/TaxDocumentVault';
 import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
+import { TaxPreparerPacketButton } from '@/components/tax/TaxPreparerPacketButton';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnClientEmails } from '@/components/tax/TaxReturnClientEmails';
 import { TaxReturnFees } from '@/components/tax/TaxReturnFees';
@@ -137,7 +138,8 @@ export function TaxReturnDetail(): ReactElement {
           </div>
           <p className="mt-2 text-sm text-neutral-700">Due {guamDueLabel(taxReturn.due_on)} · All dates and times are Guam time.</p>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+          <TaxPreparerPacketButton returnId={taxReturn.id} documentCount={taxReturn.document_count} />
           <HandOverDocumentsLink clientId={taxReturn.tax_client_id} returnId={taxReturn.id} />
           <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>
             <Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details
