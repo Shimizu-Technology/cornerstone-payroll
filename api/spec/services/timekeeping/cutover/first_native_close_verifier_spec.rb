@@ -444,11 +444,15 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
         ben.last_name,
         ben.email,
         "ACH-SECRET-BANK-REF-9988",
-        "PRIVATE-RECEIPT-SECRET-123",
-        "9001"
+        "PRIVATE-RECEIPT-SECRET-123"
       ].each do |forbidden|
         expect(serialized).not_to include(forbidden)
       end
+      # The check number must not appear as a value. Matched with hex
+      # boundaries so the report's own SHA-256 digests (deterministic for a
+      # given as_of date) can't collide with it, as "...a90010..." did on
+      # 2026-12-24.
+      expect(serialized).not_to match(/(?<![0-9a-f])9001(?![0-9a-f])/i)
     end
 
     it "uses REPEATABLE READ + SET TRANSACTION READ ONLY when called outside an open transaction" do
