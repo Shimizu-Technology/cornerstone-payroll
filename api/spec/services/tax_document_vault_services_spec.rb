@@ -88,7 +88,7 @@ RSpec.describe "Tax Documents Vault services" do
       storage = described_class.new(env: s3_env, client: client)
       slow = client.method(:get_object)
       allow(client).to receive(:get_object) do |*args, **kwargs, &block|
-        sleep 2
+        sleep 5
         slow.call(*args, **kwargs, &block)
       end
 
@@ -96,7 +96,8 @@ RSpec.describe "Tax Documents Vault services" do
       expect do
         storage.with_tempfile(vault_key, prefix: described_class::VAULT_PREFIX, read_timeout: 0.2) { raise "yielded a partial object" }
       end.to raise_error(described_class::ReadTimedOut)
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 1.5
+      # Well under the 5 s stub, with room for a loaded CI runner.
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 3
       expect { storage.with_tempfile(vault_key, prefix: described_class::VAULT_PREFIX, read_timeout: 0) { raise "yielded" } }
         .to raise_error(described_class::ReadTimedOut)
 

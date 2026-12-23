@@ -128,8 +128,8 @@ RSpec.describe "A W-4 signed online, after staff apply it", type: :request do
       expect(AuditLog.where(company_id: company.id, action: "employee_w9#signed",
         record_type: "EmployeeW9Submission", record_id: review.employee_w9_submission_id)).to exist
 
-      # The exclusion covers W-9 events only: a W-4 event whose metadata happens to
-      # reuse the quarantined review's and submission's ids stays listed.
+      # The exclusion covers W-9 events only: a W-4 event that points at the
+      # quarantined submission, by record and by metadata ids, stays listed.
       w4_log = TenantScope.with_company(company.id) do
         create(:audit_log, company: company, action: "employee_w4#signed", record_type: "EmployeeW9Submission",
           record_id: review.employee_w9_submission_id,
