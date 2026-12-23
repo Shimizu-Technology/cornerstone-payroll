@@ -129,20 +129,46 @@ class TaxClientAccountLink < ApplicationRecord
     row && InviteLookup.new(**row.symbolize_keys.slice(*InviteLookup.members))
   end
 
-  # Whether this raw token's link was replaced by a newer invitation: a
-  # narrow read in the audited Tax system scope, run only once the live
-  # lookup found nothing. Optionally limited to the portal host's
-  # organization. Answers true or false, never the link.
-  def self.replaced_invite?(token_digest, organization_id: nil)
+  # The organization of the link this raw token belonged to, when that
+  # link was replaced by a newer invitation that can still be used right
+  # now: a waiting, unexpired, unrevoked self invitation for the same
+  # client, which is neither archived nor the firm's internal client.
+  # Otherwise nil, so the caller gives the same denial as any dead link.
+  # A narrow read in the audited Tax system scope, run only once the live
+  # lookup or the locked check has refused the token; optionally limited to
+  # the portal host's organization. Never returns the link or its client.
+  def self.replaced_invite_organization_id(token_digest, organization_id: nil)
     digest = token_digest.to_s.strip.downcase
-    return false unless digest.match?(SHA256)
+    return nil unless digest.match?(SHA256)
 
     TenantScope.as_tax_system(reason: "Check a replaced Tax Client Portal invitation", actor: "tax_portal_invite_redemption",
       organization_id: organization_id, action: "tax_portal_invitations#replaced_lookup") do
-      scope = uncached { where(replaced_invite_token_digest: digest) }
-      scope = scope.where(organization_id: organization_id) if organization_id
-      uncached { scope.exists? }
+      uncached do
+        predecessors = where(replaced_invite_token_digest: digest, relationship: "self")
+        predecessors = predecessors.where(organization_id: organization_id) if organization_id
+        predecessor = predecessors.order(:id).first
+        predecessor && live_successor?(predecessor) ? predecessor.organization_id : nil
+      end
     end
+  end
+
+  def self.live_successor?(predecessor)
+    eligible_client = TaxClient.where(id: predecessor.tax_client_id, organization_id: predecessor.organization_id,
+      archived_at: nil, system_kind: nil).exists?
+    eligible_client && invited.where(organization_id: predecessor.organization_id, tax_client_id: predecessor.tax_client_id,
+      relationship: "self", user_id: nil, revoked_at: nil)
+      .where.not(invite_token_digest: nil).where(arel_table[:invite_expires_at].gt(Time.current)).exists?
+  end
+  private_class_method :live_successor?
+
+  # On acceptance of a client's self invitation, its predecessors (the
+  # client's self links that a newer invitation replaced) read as used, not
+  # replaced. Other clients' and non-self links are left alone.
+  def self.clear_replaced_markers!(link)
+    return unless link.self_relationship?
+
+    where(organization_id: link.organization_id, tax_client_id: link.tax_client_id, relationship: "self")
+      .where.not(replaced_invite_token_digest: nil).update_all(replaced_invite_token_digest: nil, updated_at: Time.current)
   end
 
   def invited?
@@ -163,9 +189,11 @@ class TaxClientAccountLink < ApplicationRecord
 
   # A link revoked because a newer invitation replaced it (replaced: true)
   # keeps its old token digest as replaced_invite_token_digest, so that old
-  # link can say so.
+  # link can say so; any other revocation clears it.
   def revoke!(actor:, reason: nil, replaced: false)
-    self.replaced_invite_token_digest = invite_token_digest if replaced && invite_token_digest.present?
+    # An ordinary cancellation leaves no "replaced" hint behind (a link
+    # reissued in place carries its predecessor's digest until then).
+    self.replaced_invite_token_digest = replaced ? invite_token_digest.presence : nil
     update!(
       status: "revoked",
       revoked_at: Time.current,

@@ -35,11 +35,7 @@ module TaxPortal
       return not_found("Invite token is missing or malformed") if digest.nil?
 
       invite = TaxClientAccountLink.lookup_invite_by_digest(digest)
-      unless invite
-        return replaced if TaxClientAccountLink.replaced_invite?(digest, organization_id: @portal_origin_organization_id)
-
-        return not_found("Invite token invalid, expired, or already used")
-      end
+      return replaced_or(not_found("Invite token invalid, expired, or already used"), digest) unless invite
 
       if @portal_origin_organization_id && invite.organization_id != @portal_origin_organization_id
         return not_found(
@@ -76,6 +72,7 @@ module TaxPortal
     def redeem_atomically!(invite, digest)
       actor = @current_user || "tax_portal_invite_redemption"
       outcome = nil
+      locked_refusal = false
 
       begin
         TenantScope.as_tax_system(
@@ -87,6 +84,8 @@ module TaxPortal
           ActiveRecord::Base.transaction do
             link = TaxClientAccountLink.lock("FOR UPDATE").find_by(id: invite.id, organization_id: invite.organization_id)
             unless valid_locked_invite?(link, digest)
+              # A resend may have committed since the lookup; checked after this scope ends.
+              locked_refusal = true
               outcome = not_found(
                 "Invite token invalid, expired, or already used",
                 organization_id: invite.organization_id,
@@ -141,6 +140,7 @@ module TaxPortal
               # Accepted: an older link of this one now reads as used, not replaced.
               replaced_invite_token_digest: nil
             )
+            TaxClientAccountLink.clear_replaced_markers!(link)
 
             append_redemption_audit!(link: link, user: user, created_user: created_user)
 
@@ -169,7 +169,7 @@ module TaxPortal
         raise
       end
 
-      outcome
+      locked_refusal ? replaced_or(outcome, digest) : outcome
     rescue ActiveRecord::RecordInvalid => error
       if error.record.is_a?(TaxClientAccountLink) && error.record.errors[:tax_return_consent].any?
         return refused(
@@ -460,16 +460,26 @@ module TaxPortal
       }
     end
 
-    # The token's invitation was replaced by a newer one (a 404 like any
-    # other dead link, with a code so the page can point to the newest email).
-    def replaced
+    # The token's invitation was replaced by a newer one that can be used
+    # right now, in a firm whose portal is on: a 404 like any other dead
+    # link, with a code so the page can point to the newest email. Anything
+    # else keeps the generic denial.
+    def replaced_or(denial, digest)
+      organization_id = TaxClientAccountLink.replaced_invite_organization_id(digest, organization_id: @portal_origin_organization_id)
+      return denial unless organization_id && Organization.find_by(id: organization_id)&.active? &&
+        client_portal_switch_active?(organization_id)
+
+      replaced(organization_id)
+    end
+
+    def replaced(organization_id)
       Result.new(
         ok: false,
         status: :not_found,
         payload: { error: "This invitation was replaced by a newer one", code: "portal_invite_replaced" },
         error_code: "portal_invite_replaced",
         audit_reason: "Invite token was replaced by a newer invitation",
-        organization_id: @portal_origin_organization_id,
+        organization_id: organization_id,
         tax_client_id: nil
       )
     end
