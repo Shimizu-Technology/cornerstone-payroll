@@ -38,7 +38,7 @@ module Timekeeping
     # Errors from a work choice the tablet chose from an old list (spec 8.4).
     STALE_CATEGORY_CODES = %w[assignment_changed work_category_archived work_category_not_assigned].freeze
     UNSAVED_PAGE_SIZE = 50
-    # Durable tap-time punch undo window: UI shows a 5-second Undo button; the
+    # Durable tap-time punch undo window: the tablet offers Undo until 12 s after the tap; the
     # server accepts an immediate undo up to 15 seconds after the punch so slow
     # networks on the tap still succeed, while triggers cap reopen/undo at 30s.
     UNDO_WINDOW_SECONDS = 15

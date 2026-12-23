@@ -1217,7 +1217,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response).to have_http_status(:ok)
     detail = response.parsed_body["shift"]
     # True internal workday is 4h (North) + 3h (South) + 1h (North split B) = 8h > 6h -> meal_waiver_eligible MUST be false!
-    expect(detail.dig("policy_summary", "meal_required")).to be(true)
+    # No stretch runs past 5 hours: the 1-hour off-clock gap between 12:00 and 13:00 is the lunch.
+    expect(detail.dig("policy_summary", "meal_required")).to be(false)
     expect(detail.dig("policy_summary", "meal_waiver_eligible")).to be(false)
     expect(detail.dig("policy_summary", "visibility_scope")).to eq("review_group_scoped")
     expect(detail.dig("policy_summary", "includes_out_of_scope_shifts")).to be(true)
@@ -3465,6 +3466,34 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       b1_approve!(monday)
       expect_approved(monday)
       expect(saturday).to be_present
+    end
+
+    # Dec 23 walkthrough: a normal phone shift approved with a lunch tapped by
+    # mistake (Undo saved it as a paid break of a few seconds) went back to
+    # "Needs re-approval" once the worker logged work the day before, because
+    # the two separate workdays paired into one "split shift over 14 hours".
+    it "keeps a shift with a sub-minute lunch approved when work is logged on the day before" do
+      wednesday = b1_shift!("2026-12-16 08:00", "2026-12-16 16:30")
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(wednesday)
+        TimekeepingBreak.create!(
+          company: company, clock_subject: shift.clock_subject, employee: employee_a, shift: shift,
+          module_switch: shift.module_switch, actor_user: worker_a, employee_account_link: link_a,
+          break_type: "unpaid_meal", capture_channel: "phone", status: "completed",
+          started_at: guam_zone.parse("2026-12-16 12:00:00").utc, ended_at: guam_zone.parse("2026-12-16 12:00:20").utc,
+          start_work_date: Date.new(2026, 12, 16), end_work_date: Date.new(2026, 12, 16),
+          workweek_started_on: Date.new(2026, 12, 13), timezone: "Pacific/Guam",
+          duration_seconds: 20, fully_relieved: nil, qualifying_unpaid_meal: false, paid: true,
+          start_action_key: "tk-qa-lunch-s", end_action_key: "tk-qa-lunch-e"
+        )
+      end
+      b1_approve!(wednesday)
+      expect_approved(wednesday)
+
+      # Logged afterwards: Tuesday 9:00 to 11:30, starting 23 hours before Wednesday's shift.
+      b1_shift!("2026-12-15 09:00", "2026-12-15 11:30")
+      expect_approved(wednesday)
+      expect(b1_state(wednesday).dig("policy_summary", "split_shift_exceeds_14_hours")).to be(false)
     end
 
     def b1_correct!(shift_id, from, to)

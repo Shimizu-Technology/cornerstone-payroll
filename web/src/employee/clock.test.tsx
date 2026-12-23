@@ -1873,7 +1873,7 @@ describe('employee phone clock UI', () => {
     const breakEndTimeInputs = screen.getAllByLabelText(/Active break end time/i);
     expect(breakEndTimeInputs).toHaveLength(1);
     await userEvent.type(breakEndTimeInputs[0], '12:30');
-    await userEvent.click(screen.getByRole('checkbox', { name: /Fully relieved of all duty for the entire meal/ }));
+    await userEvent.click(screen.getByRole('checkbox', { name: /Fully off duty for the whole lunch/ }));
     await userEvent.type(screen.getByLabelText(/What happened/i), 'Missed clock out on meal');
     await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
 
@@ -1885,7 +1885,7 @@ describe('employee phone clock UI', () => {
     expect(screen.queryByLabelText(/Active break end time/i)).toBeNull();
     expect((screen.getByRole('button', { name: /Save missed time/i }) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'Use current shift' }));
-    expect((screen.getByRole('checkbox', { name: /Fully relieved of all duty for the entire meal/ }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: /Fully off duty for the whole lunch/ }) as HTMLInputElement).checked).toBe(false);
     const refreshedBreakEnd = screen.getByLabelText(/Active break end time/i) as HTMLInputElement;
     expect(refreshedBreakEnd.value).toBe('');
     fireEvent.change(screen.getByLabelText(/Active break end date/i), { target: { value: '2026-12-06' } });
@@ -2001,12 +2001,12 @@ describe('employee phone clock UI', () => {
     const app = render(<EmployeeApp />);
     const user = userEvent.setup();
     expect(screen.queryByText(/Document waiver|split-shift exception/)).toBeNull();
-    const waiverButton = await screen.findByRole('button', { name: 'Add a skipped-meal or long-day note' });
+    const waiverButton = await screen.findByRole('button', { name: 'Add a skipped-lunch or long-day note' });
     expect(waiverButton.className).toContain('min-h-[44px]'); // phone touch target (audit SF-4)
     await user.click(waiverButton);
     await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
-    const noteForm = screen.getByRole('form', { name: 'Skipped meal or long-day note' });
-    await user.click(within(noteForm).getByRole('checkbox', { name: /I agree to skip my 30-minute meal break/ }));
+    const noteForm = screen.getByRole('form', { name: 'Skipped lunch or long-day note' });
+    await user.click(within(noteForm).getByRole('checkbox', { name: /I agree to skip my 30-minute lunch/ }));
     await user.type(within(noteForm).getByLabelText('What happened'), 'Mutual waiver');
     await user.type(within(noteForm).getByLabelText('Who agreed, or a reference'), 'Signed evidence');
     await user.click(within(noteForm).getByRole('button', { name: 'Save note' }));

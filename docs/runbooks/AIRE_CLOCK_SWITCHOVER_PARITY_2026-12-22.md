@@ -21,8 +21,8 @@ Written Dec 22, 2026. Goal: when AIRE moves from its own time clock (the AIRE Se
 | Breaks and lunch | Different: AIRE deducts every break; Payroll has Lunch and pays any lunch under 30 minutes | **Medium**, and a **compliance issue** in AIRE today | **Lunch only** (AIRE doesn't track short breaks); brief workers and supervisors that a lunch under 30 minutes is paid | Yes (lunch-only is the default) |
 | Location check (phone) | On at AIRE today, phone clock-ins only; the kiosk is exempt on both | Low | Office pin from AIRE's settings ("AIRE Services Guam"), **75 m** radius, GPS slack up to **250 m** (2.2) | Pin, radius and mode: yes. The 250 m GPS slack setting is being built (Payroll allows 100 m today) |
 | Auto-approve ordinary shifts | **Change**: AIRE auto-approves nothing today. Payroll will approve non-overtime kiosk and app clock-ins on its own; overtime, hand-entered hours and worker edits wait | **Medium** (worker edits now wait) | Turn it on; weekly alert 40 so only overtime trips it; brief workers that edits need approval (2.7) | Yes (**Ordinary-shift auto-approval** in clock rules) |
-| Kiosk 5-second wait and Undo | New in Payroll | **Medium** | Brief workers: "wait for the count, or tap **Clock in now** / **Clock out now**" | Fixed behavior, no setting |
-| Kiosk clock-out confirm | AIRE asks "Clock out at 3:05 PM?"; Payroll counts down 5 seconds | Low | Brief only | n/a |
+| Kiosk Undo | New in Payroll: every tap saves at once, then **Undo** shows for a few seconds | Low | Brief workers: "Tapped the wrong thing? Tap **Undo** right away." | Fixed behavior, no setting |
+| Kiosk clock-out confirm | AIRE asks "Clock out at 3:05 PM?"; Payroll saves at once and offers **Undo** | Low | Brief only | n/a |
 | One minute before switching work | Same on both | Low | None | Same rule |
 | Switching work | Same idea: switch in place, stay clocked in. Payroll's phone confirms only when there's one other job | Low | Brief only | Yes |
 | CFI after-the-fact entry | Same idea: "Log time" becomes "Log completed work" | Medium | Wording in the guide; walk CFIs through once | Yes |
@@ -59,7 +59,7 @@ To import, Payroll would need either the plain PINs (never stored, and they must
 | Step | AIRE today | Payroll |
 |---|---|---|
 | Kiosk: pick work | "Pick what you're working on", then a work type, then **Clock in** | One assigned job: a single **Clock in** button. Two or more: "Tap your job to clock in", and tapping a job tile starts the clock-in |
-| Kiosk: save | Saves at once; success screen clears after 8 seconds | **5-second countdown** ("Saves in 5 seconds"), with **Cancel** and a "… now" button for the action (**Clock in now**, **Clock out now**). Then a success screen with **Undo** for about 10 seconds |
+| Kiosk: save | Saves at once; success screen clears after 8 seconds | Saves at once. The success screen offers **Undo** until 12 seconds after the tap (fewer on a slow save) and stays 10 to 15 seconds |
 | Phone: pick work | "Work Category" drop-down, "Select a category", then **Clock In** | Site and Work category tiles (or a list past six); last job picked. Tap **Clock in** |
 | Phone: location | If AIRE turns the check on: share location, within the radius of the pin plus the phone's accuracy (up to 250 m extra). Kiosk not checked | Per-site pin and radius. Off, flag, or require. Accuracy adds up to 100 m (250 m for AIRE once that setting ships); a reading worse than 500 m counts as unavailable. Kiosk not checked. If blocked, **Record the time I worked** sends the time for review |
 | Too early for a schedule | Only if schedules are required (off by default) | A worker scheduled that day can clock in up to the early clock-in window before their start: **5 minutes** for AIRE. **Require a scheduled shift** (off by default) only blocks workers with no schedule that day |
@@ -68,9 +68,9 @@ To import, Payroll would need either the plain PINs (never stored, and they must
 
 **Kiosk jobs.** Tablet users usually pick one category. If a worker is assigned only that one, the kiosk shows a single **Clock in** button. A worker assigned two or more sees job tiles, and tapping a tile clocks them in (there's no separate Clock in button and no pre-picked job). Brief: "Tap Clock in, or tap your job." Assigning each kiosk worker only the categories they really use keeps it to one tap.
 
-**5-second wait (new).** AIRE's kiosk hasn't been used since July, so few workers have a kiosk habit to unlearn. Every kiosk tap in Payroll waits 5 seconds before saving, so a wrong tap can be cancelled. Walking away during the count still saves. AIRE has no countdown, but it does ask "Clock out at 3:05 PM?" before clocking out. Risk: workers think the tap didn't work and tap again, or walk off early. The second tap is safe (nothing is saved twice), and walking away saves. **Fix:** brief only: "After you tap, the screen counts to 5, then saves. Tap Cancel if you tapped the wrong thing. You can walk away; it still saves."
+**Saves at once (same as AIRE).** AIRE's kiosk hasn't been used since July, so few workers have a kiosk habit to unlearn. Like AIRE, every kiosk tap in Payroll saves at once; there is no countdown and no Cancel. AIRE asks "Clock out at 3:05 PM?" before clocking out; Payroll doesn't ask, and offers **Undo** instead. A second tap is safe (nothing is saved twice), and walking away after the tap keeps the save. **Fix:** brief only: "Your tap saves right away. Tapped the wrong thing? Tap Undo."
 
-**Undo (new).** After saving, the kiosk offers **Undo** for about 10 seconds (the server accepts it for 15). The phone offers Undo only for a break started by mistake or a very short lunch; every phone clock-out asks first ("Clock out now?"). **Fix:** brief only.
+**Undo (new).** After saving, the kiosk offers **Undo** until 12 seconds after the tap (the server accepts it for 15), so on a slow save it can show for only a few seconds. The phone offers Undo only for a break started by mistake or a very short lunch; every phone clock-out asks first ("Clock out now?"). **Fix:** brief only.
 
 **Location (Dec 22).** The check is **on for phone clock-ins only**; the kiosk is exempt, as it is in AIRE today. One site at the office pin from AIRE's settings ("AIRE Services Guam"), with a **75 m** radius and GPS slack up to **250 m** for the phone's reported accuracy, matching AIRE. Payroll allows 100 m of slack today; the 250 m setting is being built. Payroll's **Record the time I worked** gives a blocked worker a way to send their time for review. Payroll has the pin, radius and mode settings: client managers use **Time › Location rules**; time supervisors use the supervisor workspace › **Location rules**.
 
@@ -109,7 +109,7 @@ Workers won't mind; supervisors may notice slightly higher hours. **Fix:** keep 
 
 | Step | AIRE today | Payroll |
 |---|---|---|
-| Kiosk | **Clock out**, then "Clock out at 3:05 PM?" with **Clock out** or **Keep working**. "Stopped earlier" lets the worker pick the time and sends a fix | **Clock out**, 5-second count, Undo. **I stopped earlier** lets the worker set the time; the supervisor checks it |
+| Kiosk | **Clock out**, then "Clock out at 3:05 PM?" with **Clock out** or **Keep working**. "Stopped earlier" lets the worker pick the time and sends a fix | **Clock out** saves at once, then Undo. **I stopped earlier** lets the worker set the time; the supervisor checks it |
 | Phone | **Clock Out** opens a sheet with an optional note | "Clock out now?" with **Clock out now**, **I stopped earlier** or **Keep working**. Extra warning under 1 hour or over 12 hours |
 
 **Risk: low.** **Fix:** brief only.

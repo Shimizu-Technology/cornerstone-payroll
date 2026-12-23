@@ -113,7 +113,7 @@ for (const size of SIZES) {
       await shot(page, size.name, '05-on-meal-break');
 
       await step(page, '[data-kiosk-action="endBreakOut"]', 'mealQuestion');
-      await expect(page.locator('main[data-kiosk-screen] h1').first()).toHaveText('Were you completely off duty for your entire meal break?');
+      await expect(page.locator('main[data-kiosk-screen] h1').first()).toHaveText('Were you fully off duty for your whole lunch?');
       await shot(page, size.name, '06-meal-question');
       expect(errors).toEqual([]);
     });

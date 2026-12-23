@@ -29,7 +29,7 @@ Your company uses one or both of these: the **phone clock** in the employee app,
 
 **Clock in.** With one job, tap **Clock in**. With two or more, tap your job's tile to clock in.
 
-**Breaks and going home.** Tap **Lunch** (or another break your company offers) to start a break, **Back to work** to end it, or **Go home** to end your break and clock out. You aren't asked whether you were off duty unless your company turns that question on. Worked during lunch? Tap **Worked during lunch? Tell your manager**. Each tap waits 5 seconds first (tap **Cancel** to stop); if you walk away, it still saves. Afterwards the screen shows **Undo** for about 10 seconds in case you tapped the wrong thing.
+**Breaks and going home.** Tap **Lunch** (or another break your company offers) to start a break, **Back to work** to end it, or **Go home** to end your break and clock out. You aren't asked whether you were off duty unless your company turns that question on. Worked during lunch? Tap **Worked during lunch? Tell your manager**. Each tap saves right away. Afterwards the screen shows **Undo** for a few seconds (up to 12 seconds after your tap) in case you tapped the wrong thing.
 
 **Switch work.** You stay clocked in. You need at least one minute on the current job first; until then the time clock shows a short countdown. With one other job, tap **Switch to** that job, then **Switch**. With two or more, tap **Switch work**, then tap the new job; that saves right away.
 
