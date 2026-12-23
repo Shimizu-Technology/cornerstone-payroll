@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { MediaContext } from '@/website/media';
 import { PublicWebsite } from '@/website/PublicWebsite';
 import { readEmbeddedSiteData } from '@/website/site-data';
 import type { WebsiteSiteData } from '@/website/types';
@@ -23,5 +24,10 @@ const STANDALONE_SITE: WebsiteSiteData = {
  */
 export function PublicTaxIntake(): ReactElement {
   const embedded = readEmbeddedSiteData();
-  return embedded ? <PublicWebsite data={embedded} basePath="" /> : <PublicWebsite data={STANDALONE_SITE} basePath="" officeName="the tax office" />;
+  const data = embedded ?? STANDALONE_SITE;
+  return (
+    <MediaContext.Provider value={data.media ?? []}>
+      <PublicWebsite data={data} basePath="" officeName={embedded ? undefined : 'the tax office'} />
+    </MediaContext.Provider>
+  );
 }

@@ -9,7 +9,7 @@ class WebsiteStaticBundle
   # React templates from #988 (web/src/website). Each tenant value goes
   # through #h, and each link through #safe_link, #safe_email_href, or
   # #safe_phone_href, so authored content can never become markup, a script,
-  # or a link out of the site other than an https:// URL.
+  # or an unchecked destination.
   class PageRenderer
     TEMPLATE_DEFAULTS = {
       "accounting_tax_firm" => { primary: "#1d3a5f", accent: "#a16207" },
@@ -18,7 +18,6 @@ class WebsiteStaticBundle
     WHITE = "#ffffff"
     NEAR_BLACK = "#111827"
     RELATIVE_URL = %r{\A/(?!/)[A-Za-z0-9\-._~/?#=&%]*\z}
-    EMAIL_ADDRESS = %r{\A[^@\s<>?&#:/\\]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,63}\z}i
     SENSITIVE_REMINDER = "Please don't include Social Security numbers, EINs, or bank account numbers."
     ENTITY_TYPES = [
       [ "sole_proprietor", "Sole proprietor" ], [ "llc", "LLC" ], [ "s_corp", "S corporation" ], [ "c_corp", "C corporation" ],
@@ -35,9 +34,16 @@ class WebsiteStaticBundle
 
     attr_reader :colors
 
-    def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:)
+    def initialize(site:, pages:, canonical_origin:, form_endpoint:, generated_at:, format: FORMAT, media: nil)
+      @modern = format >= 5
+      @directory = format >= 4
+      @media_enabled = format >= 3
+      @media = Array(media).index_by { |asset| asset["id"] }
       @site = site
-      @pages = pages.sort_by { |page| [ page["position"].to_i, page["page_key"].to_s ] }
+      @legacy = format == 1
+      @pages = pages.each_with_index.sort_by do |page, index|
+        [ page["position"].to_i, @legacy ? page["page_key"].to_s : index ]
+      end.map(&:first)
       @branding = site.fetch("branding", {}).to_h
       @seo = site.fetch("seo_metadata", {}).to_h
       @template = site.fetch("template_key")
@@ -45,8 +51,13 @@ class WebsiteStaticBundle
       @form_endpoint = form_endpoint
       @year = generated_at.to_s[0, 4].presence
       @site_name = text(@branding["display_name"]).presence || site.fetch("site_host_label")
-      @colors = self.class.site_colors(@branding["primary_color"], @branding["accent_color"], TEMPLATE_DEFAULTS.fetch(@template))
+      fallback = tours? ? { primary: "#0f2942", accent: "#c2410c" } : TEMPLATE_DEFAULTS.fetch(@template)
+      @colors = self.class.site_colors(@branding["primary_color"], @branding["accent_color"], fallback)
       @form_counter = 0
+    end
+
+    def tours?
+      @modern && @template == "employer_business" && @branding["layout_style"] == "training_and_tours"
     end
 
     def business_inquiry?
@@ -154,9 +165,56 @@ class WebsiteStaticBundle
       title == @site_name ? @site_name : "#{title} | #{@site_name}"
     end
 
+    def analytics_tags
+      provider, id = @seo.values_at("analytics_provider", "analytics_id")
+      return unless TenantSite.analytics_valid?(provider, id)
+
+      case provider
+      when "plausible"
+        %(<script defer data-domain="#{id}" src="https://plausible.io/js/script.js"></script>)
+      when "cloudflare_web_analytics"
+        %(<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"#{id}"}'></script>)
+      when "ga4"
+        %(<script async src="https://www.googletagmanager.com/gtag/js?id=#{id}"></script>\n<script defer src="/assets/analytics.js" data-ga-id="#{id}"></script>)
+      end
+    end
+
+    def sharing_tags(title, description, image)
+      icon = @media.dig(@seo["favicon_media_asset_id"], "bundle_path")
+      icon ||= @seo["favicon_url"] if TenantSite.favicon_url?(@seo["favicon_url"])
+      card = @seo["twitter_card"].presence_in(TenantSite::CARDS) || (image ? "summary_large_image" : "summary")
+      [
+        icon && %(<link rel="icon" href="#{h(icon)}">),
+        %(<meta property="og:site_name" content="#{h(@site_name)}">),
+        %(<meta name="twitter:card" content="#{card}">),
+        %(<meta name="twitter:title" content="#{h(title)}">),
+        description && %(<meta name="twitter:description" content="#{h(description)}">),
+        image && %(<meta name="twitter:image" content="#{h(image)}">),
+        %(<script type="application/ld+json">#{structured_data(description, image)}</script>),
+        analytics_tags
+      ].compact
+    end
+
+    def structured_data(description, image)
+      type = @seo["schema_type"].presence_in(TenantSite::SCHEMA_TYPES) || (business_inquiry? ? "AccountingService" : "LocalBusiness")
+      logo = @media.dig(@branding["logo_media_asset_id"], "bundle_path")
+      logo_url = logo ? "#{@canonical_origin}#{logo}" : @branding["logo_url"]
+      profiles = Array(@branding["social_links"]).filter_map { |link| link["url"] if WebsitePageSchema.social_link?(link) }
+      data = {
+        "@context" => "https://schema.org", "@type" => type, name: @site_name, url: "#{@canonical_origin}/",
+        description: description, image: image, logo: (logo_url if WebsitePageSchema.valid_https_url?(logo_url)),
+        telephone: @branding["contact_phone"], email: @branding["contact_email"], address: @branding["address"],
+        openingHours: @branding["business_hours"], sameAs: profiles
+      }
+      ERB::Util.json_escape(JSON.generate(data.compact_blank))
+    end
+
     def document(title:, description:, path:, current_path:, main:, robots: nil)
       robots ||= "noindex, nofollow" if @seo["robots_index"] == false
       og_image = WebsitePageSchema.valid_https_url?(@seo["og_image_url"]) ? @seo["og_image_url"] : nil
+      path_for_share = @media.dig(@seo["og_image_media_asset_id"], "bundle_path")
+      og_image = "#{@canonical_origin}#{path_for_share}" if path_for_share
+      description = description.presence || @branding["tagline"].presence || @site_name if @modern && path
       head = [
         %(<meta charset="utf-8">),
         %(<meta name="viewport" content="width=device-width, initial-scale=1">),
@@ -169,10 +227,11 @@ class WebsiteStaticBundle
         description.present? ? %(<meta property="og:description" content="#{h(description)}">) : nil,
         path ? %(<meta property="og:url" content="#{h("#{@canonical_origin}#{path}")}">) : nil,
         og_image ? %(<meta property="og:image" content="#{h(og_image)}">) : nil,
-        @form_endpoint ? %(<meta name="website-form-endpoint" content="#{h(@form_endpoint)}">) : nil,
+        @form_endpoint && (!@media_enabled || main.include?("<form ")) ? %(<meta name="website-form-endpoint" content="#{h(@form_endpoint)}">) : nil,
         %(<link rel="stylesheet" href="/assets/site.css">),
         %(<script src="/assets/site.js" defer></script>)
       ].compact
+      head.concat(sharing_tags(title, description, og_image)) if @modern
       <<~HTML
         <!doctype html>
         <html lang="en" class="no-js">
@@ -195,21 +254,26 @@ class WebsiteStaticBundle
     # The #988 site data contract, for a future client-side template. JSON
     # escaping keeps "</script>" and HTML-significant characters inert.
     def embedded_site_data
+      fields = %w[page_key title slug seo_title seo_description sections position]
+      fields << "show_in_nav" unless @legacy
       data = {
         site: @site.slice("site_host_label", "template_key", "branding", "seo_metadata"),
-        pages: @pages.map { |page| page.slice("page_key", "title", "slug", "seo_title", "seo_description", "sections", "position").merge("visible" => true) }
+        pages: @pages.map { |page| page.slice(*fields).merge("visible" => true) }
       }
+      data[:canonical_origin] = @canonical_origin if @modern
+      if @media_enabled
+        data[:media] = @media.values.map do |item|
+          { id: item["id"], kind: item["kind"], alt_text: item["alt_text"], src: item["bundle_path"] }
+        end
+      end
       ERB::Util.json_escape(JSON.generate(data))
     end
 
     def header_html(current_path)
       logo_url = WebsitePageSchema.valid_https_url?(@branding["logo_url"]) ? @branding["logo_url"] : nil
+      logo_url = @media.dig(@branding["logo_media_asset_id"], "bundle_path") || logo_url
       brand = logo_url ? %(<img src="#{h(logo_url)}" alt="" class="logo" width="40" height="40">) : ""
-      links = @pages.map do |page|
-        path = page_path(page)
-        current = path == current_path ? %( aria-current="page") : ""
-        %(<li><a href="#{h(path)}"#{current}>#{h(page['title'])}</a></li>)
-      end
+      links = navigation_links(current_path)
       tagline = text(@branding["tagline"]).presence
       <<~HTML.chomp
         <header class="site-header">
@@ -222,15 +286,32 @@ class WebsiteStaticBundle
       HTML
     end
 
+    def navigation_links(current_path)
+      @pages.filter_map do |page|
+        next if !@legacy && page["show_in_nav"] == false
+
+        path = page_path(page)
+        current = path == current_path ? %( aria-current="page") : ""
+        %(<li><a href="#{h(path)}"#{current}>#{h(page['title'])}</a></li>)
+      end
+    end
+
     def footer_html
       facts = contact_facts(@branding)
+      details = []
+      details << %(<ul class="facts">#{facts.join}</ul>) if facts.any?
+      details << social_links if @directory && @branding["social_links"].present?
+      details << "" if @legacy && facts.empty?
+      if !@legacy && @pages.any? { |page| page["show_in_nav"] != false && WebsitePageSchema.custom_key?(page["page_key"]) }
+        details << %(<nav aria-label="Footer"><ul>#{navigation_links(nil).join}</ul></nav>)
+      end
       year = @year ? "&copy; #{h(@year)} " : ""
+      details << %(<p class="small">#{year}#{h(@site_name)}</p>)
       <<~HTML.chomp
         <footer class="site-footer">
         <div class="wrap">
         <p class="footer-name">#{h(@site_name)}</p>
-        #{facts.empty? ? '' : %(<ul class="facts">#{facts.join}</ul>)}
-        <p class="small">#{year}#{h(@site_name)}</p>
+        #{details.join("\n")}
         </div>
         </footer>
       HTML
@@ -257,9 +338,13 @@ class WebsiteStaticBundle
 
     def section_html(section, primary_heading:)
       case section["type"]
+      when "team_roster" then @directory ? roster(section) : ""
+      when "photo_gallery" then @media_enabled ? gallery(section) : ""
+      when "video_embed" then @media_enabled ? embed(section) : ""
       when "hero" then hero(section, primary_heading)
       when "rich_text" then rich_text(section)
       when "feature_list", "service_cards", "resource_links" then card_list(section)
+      when "jobs_list" then @legacy ? "" : card_list(section)
       when "faq_list" then faq_list(section)
       when "contact_details" then contact_details(section)
       when "cta_banner" then cta_banner(section)
@@ -290,12 +375,81 @@ class WebsiteStaticBundle
         link_html(section["secondary_cta_url"], section["secondary_cta_label"], "button button-outline")
       ].compact
       out << %(<div class="actions">#{ctas.join}</div>) if ctas.any?
-      out << "</div>"
+      photo = @media_enabled ? visual(section) : ""
+      out << "</div>" if photo.empty?
       facts = [ @branding["business_hours"], @branding["contact_phone"], @branding["address"] ].map { |fact| text(fact) }.reject(&:empty?)
       if @template == "accounting_tax_firm" && facts.any?
         out << %(<ul class="office-facts">#{facts.map { |fact| "<li>#{h(fact)}</li>" }.join}</ul>)
       end
+      out << "</div>" << photo unless photo.empty?
       out << "</div></section>"
+    end
+
+    def visual(item, lazy: false)
+      asset = @media[item["media_asset_id"]]
+      src = asset&.fetch("bundle_path") || safe_link(item["image_url"])&.first
+      return "" unless src
+
+      alt = item["alt"].presence || item["image_alt"].presence || asset&.fetch("alt_text", nil)
+      loading = lazy ? ' loading="lazy"' : ""
+      image = %(<img class="photo" src="#{h(src)}" alt="#{h(alt)}"#{loading}>)
+      return image if lazy
+
+      video = @media[item["video_media_asset_id"]]
+      loop_html = if video
+        %(<video muted autoplay loop playsinline poster="#{h(src)}" aria-label="#{h(video['alt_text'])}"><source src="#{h(video['bundle_path'])}" media="(prefers-reduced-motion: no-preference)"></video>)
+      end
+      %(<div class="visual">#{image}#{loop_html}</div>)
+    end
+
+    def roster(section)
+      members = section.fetch("items").map do |item|
+        group = %(<small>#{h(item["group"])}</small>) if item["group"].present?
+        details = %w[role credentials bio].filter_map { |key| %(<p>#{h(item[key])}</p>) if item[key].present? }.join
+        portrait = visual(item, lazy: true)
+        if tours? && portrait.empty?
+          portrait = %(<span class="monogram" aria-hidden="true">#{h(text(item["name"]).first)}</span>)
+        end
+        %(<article class="#{'featured' if item['featured']}">#{portrait}<div>#{group}<h3>#{h(item["name"])}</h3>#{details}</div></article>)
+      end
+      %(<section class="section"><div class="wrap">#{section_heading(section)}<div class="team">#{members.join}</div></div></section>)
+    end
+
+    SOCIAL_NAMES = {
+      "facebook" => "Facebook", "instagram" => "Instagram", "youtube" => "YouTube", "linkedin" => "LinkedIn",
+      "x" => "X", "tiktok" => "TikTok", "whatsapp" => "WhatsApp", "google_maps" => "Google Maps"
+    }.freeze
+
+    def social_links
+      links = Array(@branding["social_links"]).filter_map do |link|
+        next unless WebsitePageSchema.social_link?(link)
+
+        label = link["label"].presence || SOCIAL_NAMES.fetch(link["platform"])
+        %(<a href="#{h(link["url"])}" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M7 3H2v11h11V9M5 11l9-9M8 2h6v6"/></svg>#{h(label)}</a>)
+      end
+      links.empty? ? "" : %(<div class="social">#{links.join}</div>)
+    end
+
+    def gallery(section)
+      photos = section.fetch("items").map do |item|
+        caption = %(<figcaption>#{h(item['caption'])}</figcaption>) if item["caption"].present?
+        %(<figure>#{visual(item, lazy: true)}#{caption}</figure>)
+      end
+      %(<section class="section"><div class="wrap">#{section_heading(section)}<div class="gallery">#{photos.join}</div></div></section>)
+    end
+
+    def embed(section)
+      src = WebsitePageSchema.embed_url(section["video_url"])
+      raise Invalid, "Use a direct YouTube or Vimeo link" unless src
+
+      <<~HTML
+        <section class="section"><div class="wrap">#{section_heading(section)}
+        <iframe class="embed" src="#{h(src)}" title="#{h(section['title'])}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
+          allow="accelerometer; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+        <a href="#{h(section['video_url'])}">Watch #{h(section['title'])}</a>
+        #{section["caption"].present? ? "<p>#{h(section['caption'])}</p>" : ""}
+        </div></section>
+      HTML
     end
 
     def rich_text(section)
@@ -308,15 +462,25 @@ class WebsiteStaticBundle
       items = Array(section["items"]).select { |item| item.is_a?(Hash) }
       cards = items.map do |item|
         card = +%(<li class="card">)
-        card << %(<span class="badge">#{h(item['badge'])}</span>) if text(item["badge"]).present?
+        card << visual(item, lazy: true) if @media_enabled && section["type"] == "service_cards"
+        job = section["type"] == "jobs_list"
+        badge = job ? %w[department location employment_type].filter_map { |key| text(item[key]).presence }.join(" · ") : item["badge"]
+        card << %(<span class="badge">#{h(badge)}</span>) if text(badge).present?
         title = text(item["title"])
         resource = section["type"] == "resource_links" ? link_html(item["url"], title, "card-title-link") : nil
         card << (resource ? %(<h3>#{resource}</h3>) : %(<h3>#{h(title)}</h3>))
-        card << "<p>#{h(item['description'])}</p>" if text(item["description"]).present?
+        details = %w[price duration].filter_map { |key| text(item[key]).presence }.join(" · ")
+        card << "<p><strong>#{h(details)}</strong></p>" if !@legacy && details.present?
+        description = item[job ? "summary" : "description"]
+        card << "<p>#{h(@legacy ? description : text(description))}</p>" if text(description).present?
         if (label = text(item["label"])).present? && section["type"] == "resource_links"
           card << %(<p class="small">#{h(label)}</p>)
         end
-        cta = link_html(item["cta_url"], item["cta_label"], "text-link")
+        cta = if job
+          link_html(item["apply_url"], text(item["apply_label"]).presence || "Apply", "text-link", application: true)
+        else
+          link_html(item["cta_url"], item["cta_label"], "text-link")
+        end
         card << "<p>#{cta}</p>" if cta
         card << "</li>"
       end
@@ -339,9 +503,19 @@ class WebsiteStaticBundle
         "business_hours" => text(section["hours"]).presence || @branding["business_hours"]
       }
       facts = contact_facts(source)
+      if @directory
+        Array(section["phones"]).each do |entry|
+          next unless WebsitePageSchema.directory_phone?(entry)
+
+          number = entry["number"]
+          digits = number.gsub(/\D/, "")
+          chat = %( <a href="https://wa.me/#{digits}" target="_blank" rel="noopener noreferrer">WhatsApp</a>) if entry["whatsapp"]
+          facts << %(<li>#{h(entry["label"])} <a href="tel:#{number.start_with?('+') ? '+' : ''}#{digits}">#{h(number)}</a>#{chat}</li>)
+        end
+      end
       note = text(section["note"]).present? ? %(<p class="small">#{h(section['note'])}</p>) : ""
       list = facts.empty? ? "" : %(<ul class="facts">#{facts.join}</ul>)
-      %(<section class="section"><div class="wrap">#{section_heading(section)}#{list}#{note}</div></section>)
+      %(<section class="section"><div class="wrap">#{section_heading(section)}#{list}#{social_links if @directory}#{note}</div></section>)
     end
 
     def cta_banner(section)
@@ -351,6 +525,10 @@ class WebsiteStaticBundle
       cta = link_html(section["cta_url"], section["cta_label"], "button button-light")
       out << %(<div class="actions">#{cta}</div>) if cta
       out << "</div></div></section>"
+    end
+
+    def sensitive_reminder?
+      @legacy || business_inquiry?
     end
 
     def form_section(section)
@@ -370,20 +548,20 @@ class WebsiteStaticBundle
         #{heading_html}#{intro}
         <div class="form-nojs">#{fallback_html('To send us a message, call or email the office:')}</div>
         <form class="site-form" data-form-kind="#{h(kind)}"#{labelled_by} novalidate>
-        <p class="notice" id="#{id.call('reminder')}" role="note"><strong>#{h(SENSITIVE_REMINDER)}</strong> We'll ask for those securely if we need them.</p>
+        #{%(<p class="notice" id="#{id.call('reminder')}" role="note"><strong>#{h(SENSITIVE_REMINDER)}</strong> We'll ask for those securely if we need them.</p>) if sensitive_reminder?}
         <div class="form-error" data-state="unavailable" tabindex="-1" role="alert" hidden>
         <p><strong>We couldn't send your message right now.</strong></p>
         #{fallback_html('Your answers are still here, so you can try again in a few minutes, or reach us directly:')}
         </div>
         <div class="grid">
-        #{fields_html(kind, id)}
+        #{fields_html(kind, id, section)}
         </div>
         <div class="hp" aria-hidden="true"><label for="#{id.call('website_url')}">Leave this field empty</label><input id="#{id.call('website_url')}" name="website_url" type="text" tabindex="-1" autocomplete="off"></div>
         <p><button class="button button-primary" type="submit">#{h(submit)}</button></p>
         </form>
         <div class="form-success" data-state="received" tabindex="-1" role="status" hidden>
         <p><strong>Thanks! Your message was sent.</strong> We'll be in touch soon.</p>
-        <p class="small" data-sensitive-note hidden>For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message.</p>
+        <p class="small" data-sensitive-note hidden>#{sensitive_reminder? ? "For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message." : "We removed sensitive numbers before saving your message."}</p>
         </div>
         </div></section>
       HTML
@@ -395,7 +573,7 @@ class WebsiteStaticBundle
       "<p>#{h(lead)}</p>#{body}"
     end
 
-    def fields_html(kind, id)
+    def fields_html(kind, id, section)
       required = { "contact" => %w[name email message], "business_tax_inquiry" => %w[name email business_name] }
         .fetch(kind, %w[name email])
       field = lambda do |name, label, type: "text", autocomplete: nil, wide: false|
@@ -419,6 +597,14 @@ class WebsiteStaticBundle
         field.call("phone", "Phone", type: "tel", autocomplete: "tel")
       ]
       parts << field.call("business_name", business_label, autocomplete: "organization") unless kind == "contact"
+      if @directory && kind != "business_tax_inquiry" && section["topics"].present?
+        options = section["topics"].map { |topic| %(<option>#{h(topic)}</option>) }.join
+        parts << <<~HTML.chomp
+          <div class="field"><label for="#{id.call('topic')}">Topic <span class="optional">(optional)</span></label>
+          <select id="#{id.call('topic')}" name="topic" aria-describedby="#{id.call('topic')}-error"><option value="">Choose a topic</option>#{options}</select>
+          <p class="field-error" id="#{id.call('topic')}-error" data-error-for="topic"></p></div>
+        HTML
+      end
       parts << field.call("subject", "Subject") if kind == "contact"
       if kind == "business_tax_inquiry"
         options = ENTITY_TYPES.map { |value, label| %(<option value="#{value}">#{h(label)}</option>) }.join
@@ -436,7 +622,7 @@ class WebsiteStaticBundle
       req = required.include?("message")
       parts << <<~HTML.chomp
         <div class="field wide"><label for="#{id.call('message')}">#{h(message_label)}#{req ? '' : ' <span class="optional">(optional)</span>'}</label>
-        <textarea id="#{id.call('message')}" name="message" rows="5" maxlength="5000"#{req ? ' required aria-required="true"' : ''} aria-describedby="#{id.call('reminder')} #{id.call('message')}-error"></textarea>
+        <textarea id="#{id.call('message')}" name="message" rows="5" maxlength="5000"#{req ? ' required aria-required="true"' : ''} aria-describedby="#{sensitive_reminder? ? "#{id.call('reminder')} " : ''}#{id.call('message')}-error"></textarea>
         <p class="field-error" id="#{id.call('message')}-error" data-error-for="message"></p></div>
       HTML
       if kind == "business_tax_inquiry"
@@ -451,11 +637,13 @@ class WebsiteStaticBundle
     end
 
     # An anchor for a checked link with a label, or nil (render nothing).
-    def link_html(url, label, css_class)
+    def link_html(url, label, css_class, application: false)
       label = text(label)
       return nil if label.empty?
 
-      href, external = safe_link(url)
+      return nil if application && !WebsitePageSchema.valid_application_url?(url)
+
+      href, external = application && url.start_with?("mailto:") ? [ url, false ] : safe_link(url)
       return nil unless href
 
       rel = external ? %( target="_blank" rel="noopener noreferrer") : ""
@@ -507,7 +695,7 @@ class WebsiteStaticBundle
 
     def safe_email_href(email)
       value = text(email)
-      EMAIL_ADDRESS.match?(value) ? "mailto:#{value}" : nil
+      WebsitePageSchema::EMAIL_ADDRESS.match?(value) ? "mailto:#{value}" : nil
     end
 
     def safe_phone_href(phone)

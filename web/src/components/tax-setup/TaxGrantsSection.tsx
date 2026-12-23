@@ -17,7 +17,7 @@ import { taxPracticeAdminApi } from '@/services/tax-practice-admin';
 import type { TaxStaffAccessGrantRecord, TaxStaffRole, User } from '@/types';
 import { readStepUpResponse, stepUpThrownMessage } from './stepUp';
 
-const INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee']);
+const INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', 'time_supervisor', 'website_editor', 'tax_client']);
 const TAX_ROLE_LABELS: Record<TaxStaffRole, string> = { employee: 'Tax staff', admin: 'Tax admin' };
 const TAX_ROLE_HINTS: Record<TaxStaffRole, string> = {
   employee: 'Works with clients, returns and documents.',

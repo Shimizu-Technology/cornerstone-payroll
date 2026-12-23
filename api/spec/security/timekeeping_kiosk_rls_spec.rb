@@ -46,6 +46,7 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
       timekeeping_kiosk_action_intents
       timekeeping_kiosk_action_intent_reviews
       timekeeping_kiosk_leaving_reports
+      timekeeping_kiosk_legacy_pins
     ].each do |table|
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table)
@@ -167,6 +168,34 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
     end
 
     expect { TimekeepingKioskLockEvent.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_lock_events/)
+  end
+
+  it "isolates carried-over AIRE PIN rows by company for reads, deletes and inserts under RLS" do
+    # Synthetic values only: a bcrypt-shaped string and a random hex lookup.
+    row_attributes = lambda do |company, employee|
+      { company_id: company.id, employee_id: employee.id, source: "aire_services", source_user_id: SecureRandom.random_number(10**6).to_s,
+        pin_digest: "$2a$04$#{'a' * 53}", lookup_hash: SecureRandom.hex(32), expires_at: 30.days.from_now, imported_by_user_id: admin_a.id }
+    end
+    row_id = TenantScope.with_company(company_a.id) do
+      TimekeepingKioskLegacyPin.create!(row_attributes.call(company_a, employee_a)).id
+    end
+
+    TenantScope.with_company(company_b.id) do
+      expect(TimekeepingKioskLegacyPin.where(id: row_id)).to be_empty
+      expect(TimekeepingKioskLegacyPin.count).to eq(0)
+      expect(TimekeepingKioskLegacyPin.where(id: row_id).delete_all).to eq(0)
+      expect(TimekeepingKioskLegacyPin.where(id: row_id).update_all(expires_at: 1.day.ago)).to eq(0)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          TimekeepingKioskLegacyPin.insert_all!([ row_attributes.call(company_a, employee_a).merge(created_at: Time.current, updated_at: Time.current) ])
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+    end
+    TenantScope.with_company(company_a.id) do
+      expect(TimekeepingKioskLegacyPin.where(id: row_id).count).to eq(1)
+    end
+
+    expect { TimekeepingKioskLegacyPin.limit(1).load }.to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_legacy_pins/)
   end
 
   it "isolates kiosk settings by company, keeps their company and refuses deletes under RLS" do

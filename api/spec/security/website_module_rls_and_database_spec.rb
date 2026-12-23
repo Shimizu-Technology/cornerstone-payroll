@@ -111,10 +111,29 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
     { org_a: org_a_site, org_b: org_b_site, company_a1: company_a1_site, company_a2: company_a2_site }
   end
 
-  it "registers 6 isolated Website tables outside Payroll sets and passes integrity and runtime checks under payroll_app" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(328)
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)
-    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
+  it "isolates custom pages and enforces slot and slug constraints under the runtime role" do
+    sites = seed_sites!
+    enforce_as_runtime_role!
+    page = TenantScope.with_website_company(org_a.id, company_a1.id) do
+      custom = sites[:company_a1].pages.create!(page_key: "courses", title: "Courses", slug: "courses")
+      %w[admin payroll tax].each do |reserved|
+        refused(/tenant_site_pages_page_key_check/) { custom.update_columns(slug: reserved) }
+        refused(/tenant_site_pages_page_key_check/) { custom.update_columns(page_key: reserved) }
+      end
+      refused(/tenant_site_pages_page_key_check/) { custom.update_columns(page_slot: 13) }
+      refused(/idx_tenant_site_pages_slot/) { custom.update_columns(page_slot: 1) }
+      custom
+    end
+    TenantScope.with_website_company(org_a.id, company_a2.id) do
+      expect(TenantSitePage.where(id: page.id).delete_all).to eq(0)
+    end
+    TenantScope.with_website_org(org_a.id) { expect(TenantSitePage.exists?(page.id)).to be(false) }
+  end
+
+  it "registers 7 isolated Website tables outside Payroll sets and passes integrity and runtime checks under payroll_app" do
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(331)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(28)
+    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(7)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
     expect(RlsTables::PROTECTED_TABLES & RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
     expect(RlsEnforcement.ordered_tables & RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
@@ -127,7 +146,7 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
     website_rows = RlsDatabase.isolated_table_status(connection).select do |row|
       RlsTables::RLS_WEBSITE_PROTECTED_TABLES.include?(row["table"])
     end
-    expect(website_rows.size).to eq(6)
+    expect(website_rows.size).to eq(7)
     expect(website_rows).to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true))
   end
 
@@ -574,5 +593,21 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
   it "keeps TaxClientMasterGuards.schema_sql backward-compatible for earlier migrations (defaults include_website: false)" do
     expect(TaxClientMasterGuards.schema_sql("public")).not_to include("tenant_sites")
     expect(TaxClientMasterGuards.schema_sql("public", include_website: true)).to include("tenant_sites")
+  end
+
+  it "isolates a company library from sibling companies, organization sites and Payroll" do
+    enforce_as_runtime_role!
+    sites = seed_sites!
+    asset = TenantScope.with_website_company(org_a.id, company_a1.id) do
+      sites[:company_a1].media_assets.create!(organization_id: org_a.id, company_id: company_a1.id,
+        storage_key: "sample", sha256: "0" * 64, kind: "photo", alt_text: "Sample", byte_size: 42, content_type: "image/webp")
+    end
+    TenantScope.with_website_company(org_a.id, company_a2.id) do
+      expect(TenantSiteMediaAsset.where(id: asset.id).delete_all).to eq(0)
+      expect(TenantSiteMediaAsset.resolve(sites[:company_a2], { "media_asset_id" => asset.id })).to be_nil
+    end
+    TenantScope.with_website_org(org_a.id) { expect(TenantSiteMediaAsset.exists?(asset.id)).to be(false) }
+    TenantScope.with_website_org(org_b.id) { expect(TenantSiteMediaAsset.exists?(asset.id)).to be(false) }
+    TenantScope.as_system(reason: "Check media isolation") { expect(TenantSiteMediaAsset.exists?(asset.id)).to be(false) }
   end
 end

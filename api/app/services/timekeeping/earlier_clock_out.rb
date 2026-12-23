@@ -20,7 +20,7 @@ module Timekeeping
     # marks a malformed request the caller raises instead of storing.
     Rejection = Struct.new(:code, :message, :detail, :conflicting_shift, :invalid_request, keyword_init: true)
     Plan = Struct.new(
-      :shift, :clocked_out_at, :active_break, :active_break_ended_at, :break_rule, :break_comp,
+      :shift, :clocked_out_at, :active_break, :active_break_ended_at, :break_rule, :break_relief, :break_comp,
       :completed_breaks, :simulated_breaks, :out_calendar, :computed,
       keyword_init: true
     )
@@ -42,6 +42,7 @@ module Timekeeping
       active_break = shift.breaks.where(company_id: company_id).active.lock("FOR UPDATE").first
       completed_breaks = shift.breaks.where(company_id: company_id).completed.chronological.to_a
       break_rule = nil
+      break_relief = nil
       break_comp = nil
 
       if shift.on_break? || active_break
@@ -71,22 +72,18 @@ module Timekeeping
           return reject("overlapping_break", "Recovered break interval overlaps an existing break on this shift.")
         end
 
-        # Measured to the worker's stated end (kiosk spec 8.11).
-        break_rule = LongBreakRule.apply(
+        # Measured to the worker's stated end (kiosk spec 8.11). The worker's
+        # real answer goes to the long-break rule; the company's no-question
+        # default applies after it (MealReliefPolicy).
+        break_rule, break_relief, break_comp = MealReliefPolicy.evaluate(
+          policy: policy,
           break_type: active_break.break_type,
           started_at: active_break.started_at,
           ended_at: active_break_ended_at,
           requested_relief: active_break_fully_relieved,
           worker_answer: nil,
-          policy: policy,
-          break_id: active_break.id
-        )
-        break_comp = TimekeepingBreak.evaluate_compensation(
-          break_type: active_break.break_type,
           minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
-          started_at: active_break.started_at,
-          ended_at: active_break_ended_at,
-          fully_relieved: break_rule[:fully_relieved]
+          break_id: active_break.id
         )
       elsif active_break_id.present? || active_break_ended_at.present? || !active_break_fully_relieved.nil?
         return reject("no_active_break", "No active break is open on this shift; omit active break end details.", :active_shift)
@@ -129,6 +126,7 @@ module Timekeeping
         active_break: active_break,
         active_break_ended_at: active_break_ended_at,
         break_rule: break_rule,
+        break_relief: break_relief,
         break_comp: break_comp,
         completed_breaks: completed_breaks,
         simulated_breaks: simulated_breaks,
@@ -173,7 +171,8 @@ module Timekeeping
           paid: comp[:paid],
           qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
           end_action_key: break_end_key,
-          end_capture_channel: capture_channel
+          end_capture_channel: capture_channel,
+          **(plan.break_relief&.attributes || {})
         )
         if plan.break_rule&.dig(:long)
           reviews << LongBreakRule.record_review!(

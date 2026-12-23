@@ -70,6 +70,8 @@ module Api
 
         def require_leave_access!
           return head :not_found if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+          # Time off is for employees: a 1099 contractor has no leave to request.
+          return head :not_found if @employee_link.employee&.contractor?
           return module_switched_off unless Timekeeping::LeaveRequests.available?(@employee_link.company)
           return if Timekeeping::PhoneClock.can_view?(link: @employee_link, user: current_user, impersonated: impersonated_session?)
 

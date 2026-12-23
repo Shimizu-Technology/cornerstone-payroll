@@ -571,6 +571,12 @@ class W4PaperEntryService
       force_append: true,
       corrects_election_id: prepared.original&.id
     ).call!
+    # A paper W-4 is in, so an emailed W-4 link still open can't sign another.
+    # Every caller (the staff paper entry and W4IntakeCoordinator's employee
+    # saves) holds the company and then the employee lock here.
+    if EmployeeW4Invite.where(company_id: employee.company_id, employee_id: employee.id, status: "pending").exists?
+      W4Routes.close_others!(employee: employee, reason: "paper_received", actor: actor)
+    end
 
     AuditLog.record!(
       user: actor,

@@ -15,6 +15,14 @@ module Timekeeping
     MEAL_WAIVER_MAX_WORKDAY_SECONDS = 6 * 3600
     SPLIT_SHIFT_MAX_SPAN_SECONDS = 14 * 3600
     SPLIT_SHIFT_WINDOW_SECONDS = 24 * 3600
+    # An off-clock gap this long between shifts on different dates is a
+    # night's rest: the next shift starts a new workday (split_workday_groups).
+    SPLIT_SHIFT_REST_GAP_SECONDS = 8 * 3600
+    # 19 GCA § 11106(d): a minor (under 18 on the work date) may not work more
+    # than 4 continuous hours without an interval of at least 30 minutes.
+    MINOR_AGE_YEARS = 18
+    MINOR_BREAK_REQUIRED_THRESHOLD_SECONDS = 4 * 3600
+    MINOR_BREAK_MIN_INTERVAL_SECONDS = 30 * 60
     CompensableTime = Data.define(:exact_seconds, :reported_seconds)
     NO_COMPENSABLE_TIME = CompensableTime.new(0r, 0r)
 
@@ -325,6 +333,7 @@ module Timekeeping
       shift_end = shift.clocked_out_at || now
       pairs = []
       best = nil
+      workday_of = split_workday_groups([ shift ] + candidates, now: now)
 
       candidates.each do |other|
         other_end = other.clocked_out_at || now
@@ -337,6 +346,10 @@ module Timekeeping
         next unless first.clocked_out_at.present?
         next unless second.clocked_in_at > first_end
         next unless (second.clocked_in_at.to_r - first.clocked_in_at.to_r) < SPLIT_SHIFT_WINDOW_SECONDS
+        # § 3107(b) limits the spread of one workday's split shifts, so only
+        # shifts in one workday pair (see split_workday_groups): Monday 9-5
+        # then Tuesday 8-4 is two workdays, not a 31-hour split shift.
+        next unless workday_of[shift_identity_key(first)] == workday_of[shift_identity_key(second)]
 
         span_rational = second_end.to_r - first.clocked_in_at.to_r
         span_seconds = span_rational.round
@@ -392,6 +405,34 @@ module Timekeeping
           exceeding_pairs: [],
           exceeding_completed_pairs: []
         }
+      end
+    end
+
+    # Numbers the worker's workdays across their shifts in start order. A
+    # shift stays in the current workday when it starts on the Guam date the
+    # workday started on, or when it starts less than
+    # SPLIT_SHIFT_REST_GAP_SECONDS after the workday's latest clock-out (an
+    # evening shift and the after-midnight shift that continues it). A
+    # night's rest starts a new workday, so two ordinary days, or two nights,
+    # never pair into one split shift. The workday keeps its starting date, so
+    # an after-midnight continuation does not pull that next evening in too.
+    # Only clock-outs extend the workday: an open shift has no end yet (a
+    # forgotten clock-out would otherwise swallow every later day), and a
+    # shift that is still running is the latest one, so nothing follows it.
+    def split_workday_groups(shifts, now:)
+      group = -1
+      latest_end = nil
+      group_date = nil
+      unique_shifts(shifts).sort_by { |row| [ row.clocked_in_at, (row.clocked_out_at || now) ] }.each_with_object({}) do |row, groups|
+        joins = group_date && (row.clock_in_work_date == group_date ||
+          (latest_end && (row.clocked_in_at.to_r - latest_end.to_r) < SPLIT_SHIFT_REST_GAP_SECONDS))
+        unless joins
+          group += 1
+          group_date = row.clock_in_work_date
+          latest_end = nil
+        end
+        latest_end = [ latest_end, row.clocked_out_at ].compact.max if row.clocked_out_at
+        groups[shift_identity_key(row)] = group
       end
     end
 
@@ -486,7 +527,227 @@ module Timekeeping
       end.sort_by { |row| [ row.recorded_at || Time.at(0), row.id.to_i ] }
     end
 
-    def shift_policy_summary(shift:, breaks:, exceptions:, related_shifts:, now:, extra_exceptions: nil)
+    # Under 18 on the Guam work date. The 18th birthday itself is an adult day;
+    # a Feb 29 birthday turns 18 on Feb 28 of a common year (Date#years_since).
+    def minor_on?(date_of_birth, work_date)
+      date_of_birth.present? && work_date.present? && work_date < date_of_birth.years_since(MINOR_AGE_YEARS)
+    end
+
+    # Continuous work around one shift for the minors rule, from exact unrounded
+    # instants. Off time is every break (any type, completed or still running)
+    # plus the off-clock gaps between the worker's shifts; touching or
+    # overlapping off time merges. Only a merged interval of 30+ minutes (or a
+    # break still running) resets the clock, so a short break or a short gap
+    # between shifts stays inside the continuous span. Breaks a correction
+    # replaced never count; its recorded meal intervals do.
+    def minor_continuous_work_analysis(shift:, breaks:, related_shifts:, now:)
+      rows = unique_shifts([ shift ] + Array(related_shifts)).filter_map do |row|
+        start_r = row.clocked_in_at.to_r
+        end_r = (row.clocked_out_at || now).to_r
+        next if end_r <= start_r
+
+        row_breaks = same_shift?(row, shift) ? breaks : loaded_or_fetched_breaks(row)
+        { start: start_r, end: end_r, target: same_shift?(row, shift), rests: minor_rest_intervals(row, row_breaks, start_r, end_r, now) }
+      end.sort_by { |row| [ row[:start], row[:end] ] }
+      target = rows.find { |row| row[:target] }
+      return { spans: [], blocks: [] } unless target
+
+      on_clock = merge_intervals(rows.map { |row| [ row[:start], row[:end], false ] })
+      gaps = on_clock.each_cons(2).map { |a, b| [ a[1], b[0], false ] }
+      off_time = merge_intervals(gaps + rows.flat_map { |row| row[:rests] })
+      resets = off_time.select { |s, e, ongoing| ongoing || (e - s) >= MINOR_BREAK_MIN_INTERVAL_SECONDS }
+      long_gaps = gaps.select { |s, e, _| (e - s) >= MINOR_BREAK_MIN_INTERVAL_SECONDS }
+
+      overlapping = lambda do |intervals|
+        intervals.select { |s, e| s < target[:end] && e > target[:start] }
+      end
+      {
+        spans: overlapping.call(split_timeline(on_clock.first[0], on_clock.last[1], resets)),
+        blocks: overlapping.call(split_timeline(on_clock.first[0], on_clock.last[1], long_gaps))
+      }
+    end
+
+    # The longest run of work around this shift with no meal, from exact
+    # instants: the worker's entries merged on one timeline, cut by every
+    # off-clock gap of 30+ minutes and every qualifying unpaid meal (or an
+    # unpaid meal still running). Short gaps between entries stay inside the
+    # run but are not counted as worked time.
+    def meal_continuous_work_rational(shift:, breaks:, related_shifts:, now:)
+      rows = unique_shifts([ shift ] + Array(related_shifts)).filter_map do |row|
+        start_r = row.clocked_in_at.to_r
+        end_r = (row.clocked_out_at || now).to_r
+        next if end_r <= start_r
+
+        row_breaks = same_shift?(row, shift) ? breaks : loaded_or_fetched_breaks(row)
+        { start: start_r, end: end_r, target: same_shift?(row, shift), meals: meal_reset_intervals(row, row_breaks, start_r, end_r, now) }
+      end
+      target = rows.find { |row| row[:target] }
+      return 0r unless target
+
+      on_clock = merge_intervals(rows.map { |row| [ row[:start], row[:end], false ] })
+      long_gaps = on_clock.each_cons(2).map { |a, b| [ a[1], b[0], false ] }
+        .select { |s, e, _| (e - s) >= MINOR_BREAK_MIN_INTERVAL_SECONDS }
+      cuts = merge_intervals(long_gaps + rows.flat_map { |row| row[:meals] })
+      segments = split_timeline(on_clock.first[0], on_clock.last[1], cuts)
+      segments.select { |s, e| s < target[:end] && e > target[:start] }.map do |s, e|
+        on_clock.sum(0r) { |os, oe, _| [ [ oe, e ].min - [ os, s ].max, 0r ].max }
+      end.max || 0r
+    end
+
+    def meal_reset_intervals(row, row_breaks, start_r, end_r, now)
+      row_end = row.clocked_out_at || now
+      meals = if row.respond_to?(:corrected?) && row.corrected?
+        corrected_meal_resets(row, matching_corrected_unpaid_breaks(row, shift_end: row_end, breaks: row_breaks))
+      else
+        row_breaks.select do |brk|
+          next false if brk.respond_to?(:undone?) && brk.undone?
+          next false unless brk.started_at
+
+          (brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.ended_at) ||
+            (brk.respond_to?(:unpaid_meal?) && brk.unpaid_meal? && !brk.completed? && brk.ended_at.nil? && row.clocked_out_at.nil?)
+        end
+      end
+      meals.filter_map do |brk|
+        b_start = [ brk.started_at.to_r, start_r ].max
+        b_end = [ (brk.ended_at || now).to_r, end_r ].min
+        [ b_start, b_end, false ] if b_end > b_start
+      end
+    end
+
+    # On a corrected shift a meal resets the clock only while the correction's
+    # unpaid seconds still cover it, taken in time order (as
+    # minor_rest_breaks does), so two 30-minute lunches on a shift corrected
+    # down to 30 unpaid minutes in all count as one lunch, not two.
+    def corrected_meal_resets(row, meals)
+      unpaid_left = row.unpaid_break_seconds.to_i
+      meals.sort_by(&:started_at).select do |brk|
+        seconds = brk.duration_seconds.to_i
+        next false if seconds > unpaid_left
+
+        unpaid_left -= seconds
+        true
+      end
+    end
+
+    def minor_rest_intervals(row, row_breaks, start_r, end_r, now)
+      minor_rest_breaks(row, row_breaks, start_r, end_r).filter_map do |brk|
+        next unless brk.started_at
+        next if brk.respond_to?(:undone?) && brk.undone?
+
+        ongoing = !brk.completed? && brk.ended_at.nil? && row.clocked_out_at.nil?
+        next unless brk.completed? || ongoing
+
+        b_start = [ brk.started_at.to_r, start_r ].max
+        b_end = [ (brk.ended_at || now).to_r, end_r ].min
+        [ b_start, b_end, ongoing ] if b_end > b_start
+      end
+    end
+
+    # Breaks that relieved the worker. An on-duty meal, a meal the worker said
+    # they worked through, or a finished meal with no relief answer is work
+    # time, never rest; paid rest and a meal still running count. On a
+    # corrected shift only the break time the correction kept counts: a
+    # correction with no break time drops every recorded break; otherwise the
+    # recorded breaks inside the corrected shift count in time order while the
+    # corrected paid (rest) or unpaid (meal) seconds cover them, after paid
+    # time spent on breaks that were work. So a lunch a manager marked paid or
+    # shortened, or paid rest the correction dropped, stops resetting the
+    # clock. The correction's own meal intervals always count.
+    def minor_rest_breaks(row, row_breaks, start_r, end_r)
+      return row_breaks.reject { |brk| minor_non_relieving_break?(brk) } unless row.respond_to?(:corrected?) && row.corrected?
+
+      paid_left = row.paid_break_seconds.to_i
+      unpaid_left = row.unpaid_break_seconds.to_i
+      return [] if paid_left.zero? && unpaid_left.zero?
+
+      intervals = corrected_meal_interval_breaks(row)
+      unpaid_left -= intervals.sum { |brk| brk.duration_seconds.to_i }
+      replaced = replaced_break_ids(row)
+      recorded = row_breaks.select do |brk|
+        !(brk.id.present? && replaced.include?(brk.id)) && brk.completed? && brk.started_at && brk.ended_at &&
+          brk.started_at.to_r >= start_r && brk.ended_at.to_r <= end_r
+      end
+      working, relieving = recorded.partition { |brk| minor_non_relieving_break?(brk) }
+      paid_left = [ paid_left - working.select(&:paid?).sum { |brk| brk.duration_seconds.to_i }, 0 ].max
+
+      kept = relieving.sort_by(&:started_at).select do |brk|
+        seconds = brk.duration_seconds.to_i
+        if brk.paid?
+          next false if seconds > paid_left
+
+          paid_left -= seconds
+        else
+          next false if seconds > unpaid_left
+
+          unpaid_left -= seconds
+        end
+        true
+      end
+      kept + intervals
+    end
+
+    def minor_non_relieving_break?(brk)
+      (brk.respond_to?(:on_duty_meal?) && brk.on_duty_meal?) ||
+        (brk.respond_to?(:fully_relieved) && brk.fully_relieved == false) ||
+        (brk.respond_to?(:unpaid_meal?) && brk.unpaid_meal? && brk.completed? && brk.fully_relieved != true)
+    end
+
+    def merge_intervals(intervals)
+      intervals.sort_by { |s, e, _| [ s, e ] }.each_with_object([]) do |(s, e, flag), merged|
+        last = merged.last
+        if last && s <= last[1]
+          last[1] = [ last[1], e ].max
+          last[2] ||= flag
+        else
+          merged << [ s, e, flag ]
+        end
+      end
+    end
+
+    def split_timeline(start_r, end_r, cuts)
+      spans = []
+      cursor = start_r
+      cuts.each do |s, e, _|
+        spans << [ cursor, s ] if s > cursor
+        cursor = [ cursor, e ].max
+      end
+      spans << [ cursor, end_r ] if end_r > cursor
+      spans
+    end
+
+    # A shift is a minor's when the worker is under 18 on the Guam date where a
+    # continuous span starts or ends (or, with no spans, on any of its dates).
+    def minor_break_summary(shift:, breaks:, related_shifts:, now:, date_of_birth:, dates:)
+      not_minor = { "minor_rule_applies" => false, "minor_break_required" => false, "minor_break_missing" => false, "minor_longest_continuous_work_seconds" => nil }
+      return not_minor if date_of_birth.blank?
+      return not_minor unless ((dates.min - 1)..(dates.max + 1)).any? { |date| minor_on?(date_of_birth, date) }
+
+      analysis = minor_continuous_work_analysis(shift: shift, breaks: breaks, related_shifts: related_shifts, now: now)
+      minor_interval = lambda do |s, e|
+        minor_on?(date_of_birth, PayrollBusinessClock.date_for(Time.at(s))) || minor_on?(date_of_birth, PayrollBusinessClock.date_for(Time.at(e)))
+      end
+      spans = analysis[:spans].select { |s, e| minor_interval.call(s, e) }
+      blocks = analysis[:blocks].select { |s, e| minor_interval.call(s, e) }
+      applies = analysis[:spans].empty? ? dates.any? { |date| minor_on?(date_of_birth, date) } : spans.any?
+      return not_minor unless applies
+
+      longest = spans.map { |s, e| e - s }.max || 0r
+      {
+        "minor_rule_applies" => true,
+        "minor_break_required" => blocks.any? { |s, e| (e - s) > MINOR_BREAK_REQUIRED_THRESHOLD_SECONDS },
+        "minor_break_missing" => longest > MINOR_BREAK_REQUIRED_THRESHOLD_SECONDS,
+        "minor_longest_continuous_work_seconds" => longest.floor
+      }
+    end
+
+    # date_of_birth and exempt default to the adult nonexempt rules, so callers
+    # that pass neither (payroll projection and preview) keep their results.
+    # exempt is the canonical confirmed-exempt flag (ShiftReview's work profile);
+    # it lifts only the adult 5-hour meal flag (22 GCA § 3107(c) covers
+    # nonexempt staff), never a minor's. The per-day workday_meal_waivers keep
+    # the raw statutory day facts unchanged because payroll day fingerprints
+    # hash them; the top-level meal_required carries the exemption.
+    def shift_policy_summary(shift:, breaks:, exceptions:, related_shifts:, now:, extra_exceptions: nil, date_of_birth: nil, exempt: false)
       totals = break_totals(breaks)
       end_instant = shift.clocked_out_at || now
       elapsed_seconds = end_instant >= shift.clocked_in_at ? TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, end_instant) : 0
@@ -548,7 +809,25 @@ module Timekeeping
       end
 
       day_states = workday_meal_waivers.values
-      meal_required = day_states.any? { |s| s["meal_required"] }
+      exempt_dates = workday_eval[:dates].select { |date| exempt == true && !minor_on?(date_of_birth, date) }
+      # Every date must be exempt: an overnight shift into an exempt minor's
+      # 18th birthday keeps its minor-day meal flag and never reads as exempt.
+      meal_rule_exempt = workday_eval[:dates].any? && exempt_dates.size == workday_eval[:dates].size
+      # The day's total opens the 5-hour meal rule; a missed meal also needs a
+      # stretch of more than 5 hours worked in a row (this shift and the
+      # worker's other entries) with no 30-minute meal and no 30-minute
+      # off-clock gap between entries. A short entry next to a long one that
+      # had its lunch is not a missed meal. The per-day facts above stay raw.
+      meal_required = workday_eval[:dates].any? do |date|
+        workday_meal_waivers.dig(date.iso8601, "meal_required") && !exempt_dates.include?(date)
+      end
+      meal_required &&= meal_continuous_work_rational(
+        shift: shift, breaks: breaks, related_shifts: related_shifts, now: now
+      ) > MEAL_REQUIRED_THRESHOLD_SECONDS
+      minor_summary = minor_break_summary(
+        shift: shift, breaks: breaks, related_shifts: related_shifts, now: now,
+        date_of_birth: date_of_birth, dates: workday_eval[:dates]
+      )
       meal_waiver_eligible = day_states.any? { |s| s["meal_waiver_eligible"] }
       worker_meal_waiver_recorded = day_states.any? { |s| s["worker_reported"] }
       employer_meal_waiver_attested = day_states.any? { |s| s["employer_attested"] }
@@ -581,6 +860,8 @@ module Timekeeping
         "qualifying_unpaid_meal_taken" => qualifying_unpaid_meal_taken,
         "on_duty_meal_taken" => on_duty_meal_taken,
         "meal_required" => meal_required,
+        "meal_rule_exempt" => meal_rule_exempt,
+        **minor_summary,
         "meal_waiver_eligible" => meal_waiver_eligible,
         "meal_waiver_recorded" => meal_waiver_recorded,
         "meal_waiver_employer_attested" => employer_meal_waiver_attested,

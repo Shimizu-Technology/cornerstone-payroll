@@ -207,6 +207,22 @@ describe('TimekeepingToday', () => {
     expect(within(breakList).getByText('Ben Santos')).toBeTruthy();
     expect(within(breakList).getByText('12h+ · auto-clock-out overdue')).toBeTruthy();
     expect(within(breakList).getByText('15m')).toBeTruthy();
+    // The worker's Phone and Kiosk say Lunch, so Today does too (WG-Fix-2).
+    expect(within(breakList).getByText(/^Lunch since /)).toBeTruthy();
+    expect(within(breakList).queryByText(/Meal break/)).toBeNull();
+  });
+
+  it("names a break the company configured by its own name on Who's working (WG-Fix-2)", async () => {
+    const payload = makePayload({ scope: 'supervisor' });
+    payload.whos_working.working[1] = { ...payload.whos_working.working[1], break_type_label: 'Dinner' };
+    const apiMock: TimekeepingTodayApi = { getToday: vi.fn().mockResolvedValue(payload), getWhosWorking: vi.fn() };
+    render(
+      <MemoryRouter>
+        <TimekeepingToday audience="supervisor" todayApi={apiMock} />
+      </MemoryRouter>,
+    );
+    const breakList = await screen.findByRole('list', { name: 'On break' });
+    expect(within(breakList).getByText(/^Dinner since /)).toBeTruthy();
   });
 
   it('puts who’s working first, then needs your attention, then the checked areas', async () => {
@@ -325,6 +341,7 @@ describe('TimekeepingToday', () => {
     await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(1));
     expect(getToday).toHaveBeenCalledTimes(1);
     expect(await within(await screen.findByRole('list', { name: 'On break' })).findByText('7m')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'On break' })).getByText(/^Short break since /)).toBeTruthy();
     expect(screen.queryByText('Ben Santos')).toBeNull();
 
     // The one Refresh button reloads the whole page

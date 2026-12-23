@@ -9,6 +9,7 @@ const ROLE_LABELS: Record<string, string> = {
   client: 'Client Portal User',
   employee: 'Employee',
   tax_only: 'Tax-Only Staff',
+  website_editor: 'Website Editor',
   time_supervisor: 'Time Supervisor',
 };
 

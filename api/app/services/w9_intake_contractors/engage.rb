@@ -186,7 +186,7 @@ module W9IntakeContractors
       other = W9ApplyGuards.duplicate_worker(employee, digits)
       return unless other
 
-      raise Error.new("#{other.full_name} already has this taxpayer ID at this company. Fix the other record first.",
+      raise Error.new("#{W9ApplyGuards.worker_label(other)} already has this taxpayer ID at this company. Fix the other record first.",
         field: :tin, code: "duplicate_tin")
     end
 

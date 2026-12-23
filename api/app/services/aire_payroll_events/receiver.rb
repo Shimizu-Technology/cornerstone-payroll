@@ -107,6 +107,11 @@ module AirePayrollEvents
     end
 
     def find_publication!(calendar_period)
+      # A replay keeps its stored answer even after a newer publication (such
+      # as a lock reopen) was delivered; persist! checks the contents match.
+      existing = AirePayrollEvent.find_by(event_id: @idempotency_key, aire_payroll_calendar_period_id: calendar_period.id)
+      return existing.aire_payroll_calendar_publication if existing
+
       source_period = @payload.fetch("payroll_period")
       publication = calendar_period.publications.find_by(
         schedule_version: source_period["schedule_version"],
@@ -137,6 +142,12 @@ module AirePayrollEvents
       end
       raise Error, "AIRE event must report a finalized period" unless source_period["status"] == "finalized"
       raise Error, "AIRE event payroll batch ID is required" if source_batch["id"].blank?
+      # A reopened lock's batch never comes back: a replay of its own event is
+      # answered from the retained row in persist!, anything else is refused.
+      if calendar_period.superseded_batch_ids.include?(source_batch["id"].to_s) &&
+         !AirePayrollEvent.exists?(event_id: @idempotency_key)
+        raise ConflictError, "This AIRE payroll batch was replaced when its lock was reopened"
+      end
       raise Error, "AIRE event payroll batch schema version must be 2.0" unless source_batch["schema_version"] == "2.0"
       raise Error, "AIRE event payroll batch checksum is invalid" unless source_batch["checksum"].to_s.match?(/\A[0-9a-f]{64}\z/)
       snapshot_at = expected["lock_mode"] == "manual" ? source_period["locked_at"] : expected["cutoff_at"]

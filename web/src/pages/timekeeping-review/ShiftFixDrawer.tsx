@@ -1,4 +1,4 @@
-import { useId, type FormEvent, type RefObject } from 'react';
+import { useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { ChevronDown, Clock, ShieldAlert, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
@@ -12,7 +12,8 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
-import { EXPORT_CONFIRM_LABEL } from '@/lib/work-line-corrections';
+import { EXPORT_CONFIRM_LABEL, isExportAcknowledgementRequired, isPeriodLocked } from '@/lib/work-line-corrections';
+import { ApiError } from '@/services/api';
 import {
   formatDurationWords,
   type LongBreakPreview,
@@ -20,6 +21,12 @@ import {
 } from '@/lib/long-break-correction';
 import {
   formatSecondsAsHours,
+  generateReviewActionKey,
+  isStaleReviewConflict,
+  markShiftLunchPaid,
+  timekeepingReviewsBaseFor,
+  type MarkLunchPaidPayload,
+  type MarkLunchPaidResponse,
   type MealReliefBasis,
   type OvertimeAuthorizationStatus,
   type ShiftDecisionStatus,
@@ -45,6 +52,7 @@ import {
   needsReapproval,
   reviewStatusLabel,
   punchSourceLabel,
+  shiftExceptionBadgeLabels,
   shiftSourceLabel,
   shiftStatusBadge,
   shiftStatusLabel,
@@ -82,6 +90,8 @@ interface ShiftFixDrawerProps {
   open: boolean;
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
+  /** Runs once the drawer has closed and handed focus back. */
+  onAfterClose?: () => void;
   audience: 'staff' | 'supervisor' | 'client';
   canAttest: boolean;
   shift: TimekeepingShiftReviewItem | null;
@@ -156,6 +166,216 @@ interface ShiftFixDrawerProps {
   lockBlocked?: boolean;
 
   isMutationBlocked: boolean;
+
+  /**
+   * "Mark lunch paid (worked)" (W-B1). Defaults to this audience's lunch_paid route; a page or
+   * test may pass its own. After a save the page takes the saved shift in place (onLunchPaid);
+   * on a stale shift or a new lock it reloads the shift without clearing the drawer
+   * (onRefreshShiftInPlace). Without them the drawer falls back to onRetryRefresh.
+   */
+  markLunchPaid?: (shiftId: string, payload: MarkLunchPaidPayload) => Promise<MarkLunchPaidResponse>;
+  onLunchPaid?: (shift: TimekeepingShiftReviewItem) => void;
+  onRefreshShiftInPlace?: (options: { hydrate: boolean }) => void;
+}
+
+/** One finished unpaid lunch the reviewer can mark paid, with any worker report on it. */
+interface LunchRow {
+  breakId: string;
+  label: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationSeconds: number | null;
+  markedPaid: boolean;
+  /** The worker said they worked during this lunch and no one has marked it paid yet. */
+  reportWaiting: boolean;
+}
+
+/**
+ * The lunches a reviewer can mark paid: W-B1's per-break `lunch_paid_sources` (with each worker
+ * report), else the shift's breaks for an older payload, where a report can't be tied to a break.
+ */
+function lunchRows(shift: TimekeepingShiftReviewItem): LunchRow[] {
+  if (shift.lunch_paid_sources) {
+    return shift.lunch_paid_sources.map((source) => ({
+      breakId: source.break_id,
+      label: source.label,
+      startedAt: source.started_at,
+      endedAt: source.ended_at,
+      durationSeconds: source.duration_seconds,
+      markedPaid: source.marked_paid,
+      reportWaiting: !source.marked_paid && source.worker_report?.status === 'waiting',
+    }));
+  }
+  const worked = new Set(shift.effective.worked_meal_break_ids ?? []);
+  const reported = shift.exceptions.some((exc) => exc.exception_type === 'meal_interruption_report');
+  return shift.breaks
+    .filter((brk) => brk.break_type === 'unpaid_meal' && brk.status === 'completed' && (!brk.paid || worked.has(brk.id)))
+    .map((brk) => ({
+      breakId: brk.id,
+      label: brk.break_type_label || 'Lunch',
+      startedAt: brk.started_at,
+      endedAt: brk.ended_at,
+      durationSeconds: brk.duration_seconds,
+      markedPaid: worked.has(brk.id),
+      reportWaiting: reported && !worked.has(brk.id),
+    }));
+}
+
+/**
+ * "Mark lunch paid (worked)" (W-B1, plan v2/v3): one tap per finished unpaid lunch, through the
+ * normal correction path (lunch_paid), with an idempotent action key. Only a lunch the worker
+ * reported (and no one has marked paid) is highlighted. Refusals (locked period, saved export, a
+ * cross-midnight total the server can't split) say what to do; a stale shift or a new lock is
+ * reloaded in place, so the message stays on screen.
+ */
+function LunchPaidActions({
+  shift,
+  blocked,
+  canCorrectLocked,
+  lockAcknowledged,
+  markLunchPaid,
+  onSaved,
+  onRefresh,
+}: {
+  shift: TimekeepingShiftReviewItem;
+  blocked: boolean;
+  canCorrectLocked: boolean;
+  lockAcknowledged: boolean;
+  markLunchPaid: (shiftId: string, payload: MarkLunchPaidPayload) => Promise<MarkLunchPaidResponse>;
+  onSaved: (shift: TimekeepingShiftReviewItem) => void;
+  /** Reload the shift without clearing the drawer; `hydrate` also resets its forms (a stale shift). */
+  onRefresh: (options: { hydrate: boolean }) => void;
+}) {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
+  const [exportNeeded, setExportNeeded] = useState(false);
+  const [exportConfirmed, setExportConfirmed] = useState(false);
+  const keysRef = useRef<Record<string, string>>({});
+  const exportCheckId = useId();
+  const lunches = lunchRows(shift);
+  if (lunches.length === 0) return null;
+
+  const waiting = lunches.some((row) => row.reportWaiting);
+  const allPaid = lunches.every((row) => row.markedPaid);
+  // An older payload has no per-break report: show the report's own words.
+  const legacyReports = shift.lunch_paid_sources
+    ? []
+    : shift.exceptions.filter((exc) => exc.exception_type === 'meal_interruption_report' && waiting);
+  const lockedNeedsAck = Boolean(shift.period_lock) && (!canCorrectLocked || !lockAcknowledged);
+  const lockedHint = shift.period_lock
+    ? canCorrectLocked
+      ? 'This pay period is locked. Confirm the locked-time change above first.'
+      : 'This pay period is locked. Ask someone who can edit locked time to mark the lunch paid.'
+    : null;
+
+  const mark = async (breakId: string): Promise<void> => {
+    if (busyId) return;
+    // One key per lunch and shift version: a retry after a lost answer replays, never saves twice.
+    const keyId = `${breakId}:${shift.source_revision.revision_token}`;
+    const actionKey = keysRef.current[keyId] ?? generateReviewActionKey(`lunch-paid-${shift.id}`);
+    keysRef.current[keyId] = actionKey;
+    setBusyId(breakId);
+    setStatus(null);
+    try {
+      const res = await markLunchPaid(shift.id, {
+        action_key: actionKey,
+        break_id: breakId,
+        expected_correction_revision: shift.source_revision.correction_revision,
+        expected_decision_number: shift.source_revision.decision_number,
+        expected_revision_token: shift.source_revision.revision_token,
+        ...(exportNeeded && exportConfirmed ? { export_acknowledged: true } : {}),
+        ...(shift.period_lock && canCorrectLocked && lockAcknowledged ? { locked_period_override: true } : {}),
+      });
+      setStatus({ tone: 'good', text: 'Lunch marked paid. Original punches stay in history.' });
+      setExportNeeded(false);
+      onSaved(res.shift);
+    } catch (err) {
+      if (isExportAcknowledgementRequired(err)) {
+        delete keysRef.current[keyId];
+        setExportNeeded(true);
+        setStatus({ tone: 'bad', text: 'This time is in a saved hours export. Confirm below, then mark the lunch paid again.' });
+      } else if (isPeriodLocked(err)) {
+        delete keysRef.current[keyId];
+        setStatus({ tone: 'bad', text: (err as ApiError).message || 'This pay period was just locked.' });
+        onRefresh({ hydrate: false });
+      } else if (isStaleReviewConflict(err)) {
+        delete keysRef.current[keyId];
+        setStatus({ tone: 'bad', text: 'This shift changed since you opened it. It has been reloaded; check it and try again.' });
+        onRefresh({ hydrate: true });
+      } else if (err instanceof ApiError) {
+        delete keysRef.current[keyId];
+        setStatus({ tone: 'bad', text: err.message || "Couldn't mark the lunch paid." });
+      } else {
+        setStatus({ tone: 'bad', text: "We don't know if that saved. Try again: it won't be saved twice." });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const tone = waiting
+    ? 'border-warning-200 bg-warning-50'
+    : allPaid
+      ? 'border-success-200 bg-success-50/60'
+      : 'border-neutral-200 bg-neutral-50/60';
+  return (
+    <div
+      data-testid="lunch-paid-panel"
+      data-reported={waiting ? 'true' : undefined}
+      data-state={waiting ? 'waiting' : allPaid ? 'paid' : 'open'}
+      className={`min-w-0 space-y-2 rounded-xl border p-3 ${tone}`}
+    >
+      <p className="text-sm font-semibold text-neutral-900">
+        {waiting ? 'The worker says they worked during lunch' : allPaid ? 'Lunch marked paid' : 'Unpaid lunch'}
+      </p>
+      {legacyReports.map((exc) => (
+        <p key={exc.id} className="break-words text-xs text-neutral-700">{exc.evidence_summary}</p>
+      ))}
+      <ul className="space-y-2">
+        {lunches.map((row) => (
+          <li key={row.breakId} data-lunch-break={row.breakId} className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 text-sm text-neutral-800">
+              {row.label}{' '}
+              {formatGuamTime(row.startedAt)}
+              {row.endedAt ? ` – ${formatGuamTime(row.endedAt)}` : ''}
+              {row.durationSeconds != null ? ` · ${formatDurationWords(row.durationSeconds)}` : ''}
+              {row.reportWaiting && shift.lunch_paid_sources ? (
+                <span className="block text-xs font-medium text-warning-800">Worker reported working through this lunch</span>
+              ) : null}
+            </span>
+            {row.markedPaid ? (
+              <Badge variant="success">Marked paid</Badge>
+            ) : (
+              <Button
+                type="button"
+                variant={row.reportWaiting ? 'primary' : 'outline'}
+                disabled={blocked || busyId !== null || lockedNeedsAck || (exportNeeded && !exportConfirmed)}
+                aria-busy={busyId === row.breakId}
+                onClick={() => void mark(row.breakId)}
+              >
+                {busyId === row.breakId ? 'Saving…' : 'Mark lunch paid (worked)'}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {lockedHint && !allPaid && <p className="text-xs text-neutral-600">{lockedHint}</p>}
+      {exportNeeded && (
+        <label htmlFor={exportCheckId} className="flex items-start gap-2 text-xs text-neutral-800">
+          <input id={exportCheckId} type="checkbox" className="mt-0.5" checked={exportConfirmed} onChange={(e) => setExportConfirmed(e.target.checked)} />
+          <span>{EXPORT_CONFIRM_LABEL}</span>
+        </label>
+      )}
+      <p
+        role="status"
+        aria-live="polite"
+        data-testid="lunch-paid-status"
+        className={`min-h-4 text-xs ${status?.tone === 'bad' ? 'text-danger-700' : 'text-success-700'}`}
+      >
+        {status?.text ?? ''}
+      </p>
+    </div>
+  );
 }
 
 /**
@@ -175,6 +395,7 @@ export function ShiftFixDrawer({
   open,
   onClose,
   returnFocusRef,
+  onAfterClose,
   audience,
   canAttest,
   shift,
@@ -237,6 +458,9 @@ export function ShiftFixDrawer({
   onLockAcknowledgedChange,
   lockBlocked = false,
   isMutationBlocked,
+  markLunchPaid,
+  onLunchPaid,
+  onRefreshShiftInPlace,
 }: ShiftFixDrawerProps) {
   const noteId = useId();
   const timeEditsHintId = useId();
@@ -306,6 +530,7 @@ export function ShiftFixDrawer({
       open={open}
       dismissOnEscape={!saving}
       returnFocusRef={returnFocusRef}
+      onAfterClose={onAfterClose}
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !saving) onClose();
       }}
@@ -386,7 +611,7 @@ export function ShiftFixDrawer({
             <>
               {/* Status & flag strip */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2" data-testid="shift-flag-badges">
                   <Badge variant={shiftStatusBadge(shift)}>
                     {shiftStatusLabel(shift)}
                   </Badge>
@@ -407,9 +632,9 @@ export function ShiftFixDrawer({
                       {OT_STATUS_LABEL[shift.compensable_time.overtime_authorization_status]}
                     </Badge>
                   )}
-                  {shift.exceptions.map((exc) => (
-                    <Badge key={exc.id} variant="warning">
-                      {exceptionTypeLabel(exc.exception_type)}
+                  {shiftExceptionBadgeLabels(shift).map((label) => (
+                    <Badge key={label} variant="warning">
+                      {label}
                     </Badge>
                   ))}
                 </div>
@@ -585,7 +810,7 @@ export function ShiftFixDrawer({
                       {staleCorrectionDraft.clockInEdited ? ` · Clock in: ${staleCorrectionDraft.clockIn}` : ''}
                       {staleCorrectionDraft.clockOutEdited ? ` · Clock out: ${staleCorrectionDraft.clockOut}` : ''}
                       {staleCorrectionDraft.paidBreakEdited ? ` · Paid break: ${staleCorrectionDraft.paidBreakMins}m` : ''}
-                      {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid meal: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
+                      {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid lunch: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
                       {realBreaksStaleEdited ? ' · Real break time edited' : ''}
                     </p>
                     <div className="flex flex-wrap gap-2">
@@ -618,7 +843,7 @@ export function ShiftFixDrawer({
                   </p>
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[11px] font-medium text-neutral-500">Unpaid meal</p>
+                  <p className="text-[11px] font-medium text-neutral-500">Unpaid lunch</p>
                   <p className="mt-0.5 text-base font-bold tabular-nums text-neutral-900">
                     {wholeBreakMinutes(displayedUnpaidSeconds)} min
                   </p>
@@ -655,6 +880,23 @@ export function ShiftFixDrawer({
                       <h3 className="text-sm font-semibold text-neutral-900">Shift times &amp; breaks</h3>
                       <span className="text-xs text-neutral-500">Guam time (ChST)</span>
                     </div>
+
+                    <LunchPaidActions
+                      key={shift.id}
+                      shift={shift}
+                      blocked={isMutationBlocked || saving}
+                      canCorrectLocked={canCorrectLocked}
+                      lockAcknowledged={lockAcknowledged}
+                      markLunchPaid={markLunchPaid ?? ((shiftId, payload) => markShiftLunchPaid(timekeepingReviewsBaseFor(audience), shiftId, payload))}
+                      onSaved={(saved) => {
+                        if (onLunchPaid) onLunchPaid(saved);
+                        else onRetryRefresh();
+                      }}
+                      onRefresh={(options) => {
+                        if (onRefreshShiftInPlace) onRefreshShiftInPlace(options);
+                        else onRetryRefresh();
+                      }}
+                    />
 
                     {/* Stacked on phone (<640px) so datetime-local never overflows at 320px/390px; 2-up on sm+ */}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -693,8 +935,8 @@ export function ShiftFixDrawer({
                           type="number"
                           min={0}
                           step={1}
-                          label="Unpaid meal (minutes)"
-                          aria-label="Unpaid meal (minutes)"
+                          label="Lunch, unpaid (minutes)"
+                          aria-label="Lunch, unpaid (minutes)"
                           error={unpaidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={
@@ -713,8 +955,8 @@ export function ShiftFixDrawer({
                           type="number"
                           min={0}
                           step={1}
-                          label="Paid break (minutes)"
-                          aria-label="Paid break (minutes)"
+                          label="Paid breaks (minutes)"
+                          aria-label="Paid breaks (minutes)"
                           error={paidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={
@@ -735,7 +977,7 @@ export function ShiftFixDrawer({
                       <fieldset className="min-w-0 space-y-3 rounded-xl border border-neutral-200 bg-neutral-50/70 p-3" aria-describedby="real-break-help">
                         <legend className="px-1 text-sm font-semibold text-neutral-900">Real break time</legend>
                         <p id="real-break-help" className="text-xs text-neutral-600">
-                          This break ran past its limit, so it was saved as paid. If the worker really took an unpaid meal,
+                          This break ran past its limit, so it was saved as paid. If the worker really took an unpaid lunch,
                           enter when it started and ended. The rest of the break counts as work.
                         </p>
                         {longBreakSources.map((source, index) => {
@@ -764,7 +1006,7 @@ export function ShiftFixDrawer({
                                   onChange={(e) => onUpdateRealBreak(source.source_break_id, { enabled: e.target.checked })}
                                 />
                                 <span id={titleId} className="min-w-0 break-words">
-                                  Take the real meal off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
+                                  Take the real lunch off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
                                   {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
                                 </span>
                               </label>
@@ -826,7 +1068,7 @@ export function ShiftFixDrawer({
                             <dd className="font-semibold tabular-nums">{formatDurationWords(correctionPreview.paidSeconds)}</dd>
                           </div>
                           <div className="min-w-0">
-                            <dt className="text-xs text-neutral-500">Unpaid meals</dt>
+                            <dt className="text-xs text-neutral-500">Unpaid lunches</dt>
                             <dd className="font-semibold tabular-nums">{formatDurationWords(correctionPreview.unpaidSeconds)}</dd>
                           </div>
                           <div className="min-w-0">

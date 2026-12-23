@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { WebsiteRelease } from '@/services/website-admin';
-import { choiceLabel, primaryColorFeedback, releaseDisplay, siteHostFor, sitesBaseDomain, usableDraft, websiteDraftStamp, websiteErrorMessage } from './website-admin';
+import { analyticsProblem, choiceLabel, primaryColorFeedback, releaseDisplay, siteHostFor, sitesBaseDomain, slugProblem, usableDraft, websiteDraftStamp, websiteErrorMessage } from './website-admin';
 import { cleanSections, fieldMax, httpsUrlProblem, linkProblem, SECTION_SPECS, sectionProblems } from './website-sections';
 
 const release = (overrides: Partial<WebsiteRelease>): WebsiteRelease => ({
@@ -11,6 +11,60 @@ const release = (overrides: Partial<WebsiteRelease>): WebsiteRelease => ({
 });
 
 describe('website admin helpers', () => {
+  it('requires a matching public analytics identifier and provider', () => {
+    const domain = ('a'.repeat(63) + '.').repeat(3) + 'b'.repeat(61);
+    expect(analyticsProblem({ analytics_provider: 'plausible', analytics_id: domain })).toBeUndefined();
+    expect(analyticsProblem({ analytics_provider: 'plausible', analytics_id: domain + 'b' })).toBeTruthy();
+    expect(analyticsProblem({})).toBeUndefined();
+    expect(analyticsProblem({ analytics_id: 'example.com' })).toBeTruthy();
+    for (const [provider, valid, invalid] of [
+      ['ga4', 'G-123456', 'G-12345'], ['ga4', 'G-ABCDEF01234567', 'G-ABCDEF012345678'],
+      ['plausible', 'a-b.example.com', 'Example.com'], ['plausible', 'example.com', 'example.com/path'],
+      ['cloudflare_web_analytics', '01af'.repeat(8), '01AF'.repeat(8)],
+    ] as const) {
+      expect(analyticsProblem({ analytics_provider: provider })).toBeTruthy();
+      expect(analyticsProblem({ analytics_provider: provider, analytics_id: valid })).toBeUndefined();
+      expect(analyticsProblem({ analytics_provider: provider, analytics_id: invalid })).toBeTruthy();
+    }
+  });
+
+  it('suggests a brand color for the selected layout', () => {
+    expect(primaryColorFeedback('invalid', 'employer_business', 'training_and_tours').text).toContain('#0f2942');
+    expect(primaryColorFeedback('invalid', 'accounting_tax_firm', 'training_and_tours').text).toContain('#1d3a5f');
+  });
+
+  it('ignores blank topic lines before validating and saving', () => {
+    const section = { type: 'form_embed', form_kind: 'contact', topics: [' Classes ', '', 'Events', '  '] } as const;
+    const draft = { ...section, topics: [...section.topics] };
+    expect(sectionProblems([draft], 'Contact')).toEqual([]);
+    expect(cleanSections([draft])).toEqual([{ ...draft, topics: ['Classes', 'Events'] }]);
+  });
+
+  it('identifies the phone line that needs a label or valid number', () => {
+    const phone = { label: 'Studio', number: '+1 (671) 555-0100', whatsapp: true };
+    const section = { type: 'contact_details' as const, phones: [phone] };
+    expect(sectionProblems([section], 'Contact')).toEqual([]);
+    section.phones.push({ ...phone, label: '', number: '1234567x' });
+    const problems = sectionProblems([section], 'Contact');
+    expect(problems[0]).toContain('phone line 2: enter a label');
+    expect(problems[1]).toContain('phone line 2: enter 7–15 digits');
+  });
+
+  it('checks custom addresses and job application links', () => {
+    expect(slugProblem('summer-classes', [], 'custom')).toBeUndefined();
+    for (const slug of ['admin', 'payroll', 'tax', 'contact', 'a', 'A-Z', 'a--b', 'x'.repeat(61)]) expect(slugProblem(slug, [], 'custom')).toBeTruthy();
+    expect(sectionProblems([{ type: 'jobs_list', items: [{ title: 'Trainer', summary: 'Teach', apply_url: 'javascript:bad' }] }], 'Jobs')).toHaveLength(1);
+  });
+
+  it('allows a single mailbox only on job applications', () => {
+    const valid = 'mailto:jobs+training@example.test';
+    expect(linkProblem(valid, 'apply_url')).toBeNull();
+    expect(linkProblem(valid)).toBeTruthy();
+    for (const bad of ['mailto:user@example.com?subject=x', 'mailto: jobs@example.test', 'mailto:jobs%0a@example.test',
+      'mailto:jobs@example.test\r\n', 'mailto:a,b@example.test', 'http://example.test', '//example.test', '/a/../b',
+      '/%2e%2e/x', 'javascript:x', 'data:x', 'vbscript:x']) expect(linkProblem(bad, 'apply_url')).toBeTruthy();
+  });
+
   it('builds the platform address only from a valid label and the configured domain', () => {
     expect(siteHostFor('harbor-tax', 'sites-platform.example.test')).toBe('harbor-tax.sites.sites-platform.example.test');
     expect(siteHostFor('sites', 'sites-platform.example.test')).toBeNull();
@@ -71,7 +125,7 @@ describe('website admin helpers', () => {
   });
 
   it('only restores a draft that has the editor’s shape', () => {
-    const state = { template_key: 'employer_business', branding: {}, seo_metadata: {}, pages: [{ page_key: 'home', title: 'Home', sections: [] }] };
+    const state = { template_key: 'employer_business', branding: {}, seo_metadata: {}, pages: [{ page_key: 'home', title: 'Home', slug: '/', sections: [] }] };
     expect(usableDraft({ base_stamp: 's', state })).not.toBeNull();
     expect(usableDraft({ base_stamp: 's', state: { ...state, pages: 'oops' } })).toBeNull();
     expect(usableDraft({ base_stamp: 's', state: { ...state, template_key: 'other' } })).toBeNull();
@@ -93,4 +147,27 @@ describe('website admin helpers', () => {
     expect(choiceLabel('email')).toBe('Email');
     expect(choiceLabel('Payroll for 12 people')).toBe('Payroll for 12 people');
   });
+});
+
+it('checks incomplete video drafts and trims only ordinary links', () => {
+  expect(sectionProblems([{ type: 'hero', heading: 'Sample', cta_url: ' /team ' }], 'Home')).toEqual([]);
+  const missing = JSON.parse('[{"type":"video_embed","video_url":"https://vimeo.com/123"}]');
+  expect(sectionProblems(missing, 'Home').join(' ')).toContain('video title');
+  expect(sectionProblems([{ type: 'video_embed', title: 'Sample', video_url: ' https://vimeo.com/123 ' }], 'Home')).not.toEqual([]);
+});
+
+it('trims ordinary section and item links without repairing strict video or application URLs', () => {
+  const video = ' https://vimeo.com/123 ';
+  const apply = ' https://example.com/jobs ';
+  expect(cleanSections([
+    { type: 'hero', heading: 'Sample', image_url: ' /photo.webp ', cta_url: '  ' },
+    { type: 'photo_gallery', items: [{ alt: 'Sample', image_url: ' https://example.com/a ' }] },
+    { type: 'video_embed', title: 'Sample', video_url: video },
+    { type: 'jobs_list', items: [{ title: 'Trainer', summary: 'Teach', apply_url: apply }] },
+  ])).toEqual([
+    { type: 'hero', heading: 'Sample', image_url: '/photo.webp' },
+    { type: 'photo_gallery', items: [{ alt: 'Sample', image_url: 'https://example.com/a' }] },
+    { type: 'video_embed', title: 'Sample', video_url: video },
+    { type: 'jobs_list', items: [{ title: 'Trainer', summary: 'Teach', apply_url: apply }] },
+  ]);
 });

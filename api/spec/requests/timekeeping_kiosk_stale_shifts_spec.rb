@@ -56,6 +56,7 @@ RSpec.describe "Kiosk stale shifts", type: :request do
     assign!(schedule: nil)
     @device = pair_kiosk!("Counter Tablet")
     @pin = assign_pin!(employee)
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def in_company(&block)
@@ -331,7 +332,7 @@ RSpec.describe "Kiosk stale shifts", type: :request do
   # review keeps the threshold that fired plus the three settings.
   describe "the company's stale-shift thresholds" do
     def set_policy!(**attributes)
-      in_company { TimekeepingPolicySetting.create!(company: company, **attributes) }
+      BreakPolicyHelpers.policy_settings!(company, **attributes)
     end
 
     it "records the default thresholds on a review" do

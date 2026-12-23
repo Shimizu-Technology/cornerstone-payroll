@@ -71,12 +71,13 @@ describe('prefetchEmployeeOverview with the real cache', () => {
     expect(fetchMock.mock.calls.length).toBe(before + 2);
   });
 
-  it('drops tipped occupations for a contractor and the client-wide module switches for an inactive employee', async () => {
+  it('keeps the app read but drops tipped occupations for a contractor, and the client-wide module switches for an inactive employee', async () => {
     prefetchEmployeeOverview(7, 42, true);
     await settle();
     settleEmployeeOverviewPrefetch(7, 42, { ...employee, employment_type: 'contractor', status: 'terminated' });
-    await panelReads.app();
     await panelReads.notes();
+    // Contractors get the employee app too, so their Employee app card uses the prefetched read.
+    await panelReads.app();
     expect(fetchMock).toHaveBeenCalledTimes(4);
     await panelReads.tipped();
     await panelReads.timeClock();

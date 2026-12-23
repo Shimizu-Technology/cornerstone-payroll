@@ -5,6 +5,10 @@
 class W4GoLiveGates
   SELF_SERVICE = :self_service
   ASSISTED = :assisted_in_person
+  # The emailed W-4 link: the self-service signing text and checks, without
+  # the app's two-step sign-in, which a link doesn't use (its emailed code
+  # and SSN match stand in; docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md).
+  EMAIL_LINK = :email_link
   # A reference to an answer Guam DRT actually gave. Never put an in-house
   # position here: it goes in AGENCY_POSITION_REFERENCE_ENV.
   DRT_REFERENCE_ENV = "W4_DRT_ANSWER_REFERENCE"
@@ -46,6 +50,7 @@ class W4GoLiveGates
   def checks_for(mode)
     case mode
     when SELF_SERVICE then common_checks + [ ceremony_check(mode), mfa_check ]
+    when EMAIL_LINK then common_checks + [ ceremony_check(SELF_SERVICE) ]
     when ASSISTED then common_checks + [ ceremony_check(mode), lock_in_check, proxy_check ]
     else raise ArgumentError, "Unknown W-4 signing mode"
     end
@@ -83,7 +88,7 @@ class W4GoLiveGates
 
   def ceremony_kind_for(mode)
     case mode
-    when SELF_SERVICE then "self_service"
+    when SELF_SERVICE, EMAIL_LINK then "self_service"
     when ASSISTED then "assisted_in_person"
     else raise ArgumentError, "Unknown W-4 signing mode"
     end

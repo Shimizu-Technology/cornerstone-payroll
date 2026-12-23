@@ -187,6 +187,10 @@ module TimeTracking
     def validated_context!(remote_proof:)
       validate_actor!
       raise ArgumentError, "Only an editable previewed finalized import can resolve a correction" unless @import.finalized_batch? && @import.status == "previewed" && @import.pay_period.can_edit?
+      # In confirm! this runs under the pay period and source locks a lock reopen takes too.
+      if AirePayrollCalendarPeriod.superseded_batch?(source: @source, batch_id: @import.external_batch_id)
+        raise ArgumentError, "This time tracking batch was replaced when its lock was reopened. Wait for the new lock."
+      end
       raise ArgumentError, "Source ownership or availability changed" unless @source.active? && @source.company_id == @import.pay_period.company_id && @actor&.active?
       @source.connector.require!(:finalized_batch_v2)
       @source.connector.require!(:exact_line_receipts_v2)

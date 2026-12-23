@@ -184,7 +184,8 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       time_supervisor = create(:user, organization: organization, company: company, role: :time_supervisor)
       portal_employee = create(:user, organization: organization, company: company, role: :portal_employee)
 
-      [ client_user, reserved_employee, time_supervisor, portal_employee ].each do |ineligible_user|
+      editor = create(:user, organization: organization, company: company, role: :website_editor)
+      [ client_user, reserved_employee, time_supervisor, portal_employee, editor ].each do |ineligible_user|
         post "/api/v1/admin/tax_staff_access_grants", params: {
           user_id: ineligible_user.id,
           tax_role: "employee"

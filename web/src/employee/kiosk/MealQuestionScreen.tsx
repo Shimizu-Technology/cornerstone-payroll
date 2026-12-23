@@ -3,7 +3,7 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, ExitButton, QuestionFrame } from './parts';
 import type { WorkerState } from './state';
-import { mealLength, useHeadingFocus } from './view';
+import { breakName, mealLength, useHeadingFocus } from './view';
 
 /**
  * The meal question (4.9), for an unpaid meal of 29:00 or more after Back to work or Go home.
@@ -32,6 +32,7 @@ export function MealQuestionScreen({
   onExit: () => void;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
+  const activeBreak = state.session.data.worker.active_break;
   return (
     <QuestionFrame
       screen="mealQuestion"
@@ -40,7 +41,7 @@ export function MealQuestionScreen({
           <p className="k-not-ended" role="status" data-kiosk-not-ended="">{t('meal.notEnded')}</p>
           {state.over30
             ? <p className="k-eyebrow k-eyebrow-alert" role="alert" data-kiosk-eyebrow="over30">{t('meal.over30')}</p>
-            : <p className="k-eyebrow" data-kiosk-eyebrow="length">{t('meal.eyebrow', { dur: mealLength(state, serverNow) })}</p>}
+            : <p className="k-eyebrow" data-kiosk-eyebrow="length">{t('meal.eyebrow', { name: activeBreak ? breakName(activeBreak) : t('break.meal'), dur: mealLength(state, serverNow) })}</p>}
           <h1 ref={headingRef} tabIndex={-1} className="k-q-title">{t('meal.question')}</h1>
           <p className="k-pay-line">{t('meal.payLine')}</p>
           <p className="k-q-help">{t('meal.help')}</p>

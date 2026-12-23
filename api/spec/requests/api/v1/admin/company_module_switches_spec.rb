@@ -453,7 +453,7 @@ RSpec.describe "Staff module switches", type: :request do
       get path, headers: token_headers
       expect(module_status).to include("activation_blocker" => nil)
 
-      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-7")
+      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-8")
       get path, headers: token_headers
       expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
       expect { toggle_module(request_headers: token_headers(fva: [ 0, 0 ], two_factor_enabled: true), on: true, expected_id: nil, checks: checks) }

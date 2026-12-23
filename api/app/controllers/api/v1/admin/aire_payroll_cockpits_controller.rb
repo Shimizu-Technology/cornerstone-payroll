@@ -5,6 +5,7 @@ module Api
     module Admin
       class AirePayrollCockpitsController < BaseController
         include PeriodOwnershipFenceRefusals
+        include LockContentionResponses
         include ConnectedPayrollControl
         before_action :require_connected_payroll!
         before_action :set_pay_period_and_source
@@ -718,7 +719,8 @@ module Api
               # AIRE knows the period once any version is delivered; a newer
               # change still on its way doesn't remove it as a destination.
               next unless calendar_period.publications.any?(&:delivered?)
-              next if calendar_period.payroll_events.any?(&:verified?)
+              # A batch replaced by a lock reopen doesn't make the period locked.
+              next if calendar_period.live_payroll_events.any?(&:verified?)
 
               pay_period = calendar_period.pay_period
               next if !include_fenced && Timekeeping::PeriodOwnershipFence.external_block(pay_period: pay_period)

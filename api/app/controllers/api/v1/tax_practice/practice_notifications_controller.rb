@@ -81,8 +81,14 @@ module Api
 
         private
 
+        # Automatic client status emails (dedupe_key set) belong to their
+        # return's Client emails panel and are never listed or changed here.
+        def staff_notifications
+          TaxPracticeNotification.where(dedupe_key: nil)
+        end
+
         def set_notification
-          @notification = find_tax_record!(TaxPracticeNotification, params[:id])
+          @notification = find_tax_record!(staff_notifications, params[:id])
           @tax_audit_tax_client_id = @notification&.tax_client_id
         end
 
@@ -151,7 +157,7 @@ module Api
         end
 
         def filtered_scope
-          scope = TaxPracticeNotification.for_organization(tax_organization)
+          scope = staff_notifications.for_organization(tax_organization)
           FILTERS.each do |key, allowed|
             value = params[key].presence
             next unless value

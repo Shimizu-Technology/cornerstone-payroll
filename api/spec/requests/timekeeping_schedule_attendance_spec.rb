@@ -125,6 +125,7 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
     CompanyAssignment.create!(user: reviewer, company: demo_company)
     CompanyAssignment.create!(user: ungrouped_manager, company: demo_company)
     CompanyAssignment.create!(user: accountant, company: demo_company)
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(demo_company)
   end
 
   # Two review groups: Front (Ana, Cora, Dev) reviewed by `reviewer`, Back

@@ -29,9 +29,9 @@ RSpec.describe CreateCheckPayeesAndPaymentTemplates do
     end
   end
 
-  it "registers both tables as direct company-protected (EXPECT_RLS 328)" do
+  it "registers both tables as direct company-protected (EXPECT_RLS 331)" do
     expect(RlsTables::RLS_PROTECTED_TABLES).to include(*tables)
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(328)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(331)
   end
 
   describe "what the database refuses" do

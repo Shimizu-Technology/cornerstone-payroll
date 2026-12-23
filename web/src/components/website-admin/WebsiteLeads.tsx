@@ -206,7 +206,7 @@ export function WebsiteLeads({ scope, readOnly, siteExists, template }: WebsiteL
                     )}
                   </TableCell>
                   <TableCell className={CELL}>
-                    <span className="line-clamp-2 text-neutral-800 [overflow-wrap:anywhere]">{row.purged_at ? 'Personal details erased.' : row.payload.subject || row.payload.message || '—'}</span>
+                    <span className="line-clamp-2 text-neutral-800 [overflow-wrap:anywhere]">{row.purged_at ? 'Personal details erased.' : row.payload.topic || row.payload.subject || row.payload.message || '—'}</span>
                     <span className="mt-1 block"><RedactionBadge submission={row} /></span>
                   </TableCell>
                   <TableCell className={CELL}>
@@ -270,6 +270,7 @@ function SubmissionDetail({ submission }: { submission: WebsiteSubmission }): Re
     ['Tax year', payload.tax_year],
     ['Preferred contact', payload.preferred_contact && choiceLabel(payload.preferred_contact)],
     ['Services', payload.services?.map(choiceLabel).join(', ')],
+    ['Topic', payload.topic],
     ['Subject', payload.subject],
     ['Sent from', [submission.source_hostname, payload.source_path].filter(Boolean).join('')],
   ];

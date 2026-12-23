@@ -44,7 +44,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ code: 'overlapping_shift', error: OVERLAP }) }));
 
     await page.goto('/companies/1/timekeeping-review');
-    const summary = page.getByText('31m unpaid meal').filter({ visible: true }).first();
+    const summary = page.getByText('31m unpaid lunch').filter({ visible: true }).first();
     await expect(summary).toBeVisible();
     await summary.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await capture(page, '03-review-card-31m', viewport.width);
@@ -52,7 +52,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await page.getByRole('button', { name: /^(Review|Fix) .*shift/ }).filter({ visible: true }).first().click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText('31 min', { exact: true })).toBeVisible();
-    await expect(dialog.getByLabel('Unpaid meal (minutes)')).toHaveValue('31');
+    await expect(dialog.getByLabel('Lunch, unpaid (minutes)')).toHaveValue('31');
     await dialog.getByLabel('Clock out').fill('2026-12-05T19:20');
     await dialog.getByLabel('Note for employee (required)').fill('Stayed to hand over the kitchen');
     await dialog.getByRole('button', { name: 'Save time edits only' }).click();

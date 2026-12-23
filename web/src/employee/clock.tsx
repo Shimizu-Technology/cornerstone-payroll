@@ -16,15 +16,18 @@ import {
   Repeat,
   ShieldAlert,
   Trash2,
+  Undo2,
   Utensils,
   Wrench,
 } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
-import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, type EmployeeApi } from './api';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, WORKED_LUNCH_CODES, type EmployeeApi } from './api';
 import { notifyTimekeepingLiveChange } from '../lib/timekeeping-live-refresh';
 import type {
   ClockBreak,
+  ClockBreakOption,
   ClockBreakType,
+  ClockReportableLunch,
   ClockExceptionType,
   ClockPracticeChoice,
   ClockLocationCheck,
@@ -39,12 +42,13 @@ import type {
   PhoneClockActionResult,
   PhoneClockState,
 } from './contracts';
-import { isClockReviewException, serverNowMs } from './contracts';
+import { builtInBreakOptions, isClockReviewException, serverNowMs } from './contracts';
 import { useReadySession } from './contexts';
 import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { ScheduleWindowNote } from './schedule-shifts';
+import { contractorWording } from './contractor-wording';
 import { hoursLabel, type ClockHoursAlerts, type ClockWorkCategory, type HoursAlertThreshold } from './clock-rules-contracts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { WORK_LINES_PATH } from './work-lines';
@@ -61,7 +65,11 @@ interface PendingClockAttempt {
   shiftId?: string | null;
   breakId?: string | null;
   breakType?: ClockBreakType;
+  /** A company-defined break (W-B1); absent for a built-in, which is started by kind. */
+  companyBreakTypeId?: string | null;
   fullyRelieved?: boolean | null;
+  /** Sent by Undo: its own result never offers another Undo. In memory only. */
+  fromUndo?: boolean;
   /** A clock-out that also ends the open break ("End break & clock out"). */
   endActiveBreak?: boolean;
   siteId?: string | null;
@@ -163,6 +171,7 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         shiftId: parsed.shiftId ?? null,
         breakId: parsed.breakId ?? null,
         breakType: parsed.breakType,
+        ...(typeof parsed.companyBreakTypeId === 'string' && parsed.companyBreakTypeId !== '' ? { companyBreakTypeId: parsed.companyBreakTypeId } : {}),
         ...(typeof parsed.fullyRelieved === 'boolean' ? { fullyRelieved: parsed.fullyRelieved } : {}),
         ...(action === 'clock_out' && parsed.endActiveBreak === true ? { endActiveBreak: true } : {}),
         siteId: typeof parsed.siteId === 'string' && parsed.siteId.trim() !== '' ? parsed.siteId : null,
@@ -197,6 +206,7 @@ function writePendingAttempt(linkId: string, attempt: PendingClockAttempt | null
         shiftId: attempt.shiftId,
         breakId: attempt.breakId,
         breakType: attempt.breakType,
+        ...(attempt.companyBreakTypeId ? { companyBreakTypeId: attempt.companyBreakTypeId } : {}),
         ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
         ...(attempt.endActiveBreak ? { endActiveBreak: true } : {}),
         siteId: attempt.siteId,
@@ -387,18 +397,19 @@ function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }
   const nowMs = useServerNowMs(clock);
   const times = shiftTimesAt(shift, nowMs);
   const onBreak = times.breakSeconds !== null;
+  const breakWord = shift.activeBreak?.breakType === 'unpaid_meal' ? 'lunch' : 'break';
   return (
     <div
       className={`rounded-lg border px-3 py-2.5 ${onBreak ? 'border-amber-200 bg-amber-50/70' : 'border-emerald-200 bg-emerald-50/70'}`}
       data-testid="clock-worked-timer"
     >
       <p className="text-2xl font-semibold tabular-nums text-neutral-900">
-        {onBreak ? `${formatTimer(times.breakSeconds ?? 0)} on break` : `${formatTimer(times.workedSeconds)} worked`}
+        {onBreak ? `${formatTimer(times.breakSeconds ?? 0)} on ${breakWord}` : `${formatTimer(times.workedSeconds)} worked`}
       </p>
       <p className="emp-hint">
         {onBreak
-          ? `${formatTimer(times.workedSeconds)} worked before this break`
-          : 'This shift so far, less any unpaid meal break'}
+          ? `${formatTimer(times.workedSeconds)} worked before this ${breakWord}`
+          : 'This shift so far, less any unpaid lunch'}
       </p>
     </div>
   );
@@ -406,10 +417,15 @@ function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }
 
 function breakTypeLabel(breakType: ClockBreakType): string {
   switch (breakType) {
-    case 'paid_rest': return 'Paid rest';
-    case 'unpaid_meal': return 'Meal break';
+    case 'paid_rest': return 'Short break';
+    case 'unpaid_meal': return 'Lunch';
     case 'on_duty_meal': return 'On-duty meal';
   }
+}
+
+/** A saved break's name: the company's label when the server sent one (W-B1). */
+function breakName(brk: Pick<ClockBreak, 'breakType' | 'breakTypeLabel'>): string {
+  return brk.breakTypeLabel?.trim() || breakTypeLabel(brk.breakType);
 }
 
 function recoverySourceLabel(source: ClockRecoverySource): string {
@@ -444,7 +460,7 @@ function statusChip(status: PhoneClockState['status'], active: ClockShift | null
   switch (status) {
     // The punch time sits in the badge, so the live time beside it can't be read as it.
     case 'working': return { label: active ? `Clocked in at ${clockTimeOnly(active.clockedInAt, active.timezone)}` : 'Clocked in', tone: 'good' };
-    case 'on_break': return { label: 'On break', tone: 'warn' };
+    case 'on_break': return { label: active?.activeBreak?.breakType === 'unpaid_meal' ? 'On lunch' : 'On break', tone: 'warn' };
     default: return { label: 'Clocked out', tone: 'neutral' };
   }
 }
@@ -487,7 +503,7 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'invalid_break_type':
       return 'Choose a valid break type offered by your employer.';
     case 'invalid_break_relief':
-      return 'Check the meal relief selection (an on-duty or interrupted meal stays paid).';
+      return 'Check the lunch answer (a lunch you worked through or that was interrupted stays paid).';
     case 'invalid_recovery_parameters':
       return 'Check the recovery fields and try again.';
     case 'shift_mismatch':
@@ -517,9 +533,9 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'exception_already_recorded':
       return 'You already saved that note for this shift.';
     case 'meal_waiver_ineligible_duration':
-      return 'You can only note a skipped meal break on a workday of 6 hours or less.';
+      return 'You can only note a skipped lunch on a workday of 6 hours or less.';
     case 'work_date_required':
-      return 'Choose which workday (ChST) this skipped meal break is for.';
+      return 'Choose which workday (ChST) this skipped lunch is for.';
     case 'work_date_not_covered_by_shift':
       return 'That workday (Guam time) has no worked time on this shift.';
     case 'invalid_work_date':
@@ -531,7 +547,7 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'ambiguous_split_shift_pair':
       return 'More than one shift fits this 24-hour span. Pick which shift it goes with.';
     case 'mutual_consent_required':
-      return 'Check the box to confirm you agreed to skip your meal break.';
+      return 'Check the box to confirm you agreed to skip your lunch.';
     case 'extraordinary_emergency_required':
       return 'Check the box to confirm an emergency required working past 14 hours.';
     case 'future_recovery_time':
@@ -609,20 +625,20 @@ function confirmationText(result: PhoneClockActionResult): string {
     const duration = formatDuration(result.shift.workedSeconds);
     const overnight = result.shift.crossesMidnight ? ' (overnight shift)' : '';
     const durPart = duration ? ` · ${duration}` : '';
-    const breakPart = result.breakEntry ? `${breakTypeLabel(result.breakEntry.breakType)} ended and clocked out` : 'Clocked out';
+    const breakPart = result.breakEntry ? `${breakName(result.breakEntry)} ended and clocked out` : 'Clocked out';
     return result.replayed
       ? `Clock-out already saved at ${when}${durPart}${overnight}. No duplicate punch was created.`
       : `${breakPart} — saved at ${when}${durPart}${overnight}.`;
   }
   if (result.action === 'break_start' && result.breakEntry) {
-    const label = breakTypeLabel(result.breakEntry.breakType);
+    const label = breakName(result.breakEntry);
     const when = formatClockDateTime(result.breakEntry.startedAt, result.timezone);
     return result.replayed
       ? `${label} start already saved at ${when}. No duplicate break was created.`
       : `${label} started at ${when}.`;
   }
   if (result.action === 'break_end' && result.breakEntry) {
-    const label = breakTypeLabel(result.breakEntry.breakType);
+    const label = breakName(result.breakEntry);
     const dur = formatDuration(result.breakEntry.durationSeconds);
     const durPart = dur ? ` (${dur})` : '';
     const sentToManager = result.reviewExceptions.some((ref) => ref.exceptionType === 'long_break_review');
@@ -635,7 +651,7 @@ function confirmationText(result: PhoneClockActionResult): string {
   }
   if (result.action === 'record_exception' && result.exception) {
     const label = result.exception.exceptionType === 'meal_waiver'
-      ? 'Skipped-meal note'
+      ? 'Skipped-lunch note'
       : 'Emergency long-day note';
     return result.replayed
       ? `${label} already saved.`
@@ -650,7 +666,7 @@ function confirmationText(result: PhoneClockActionResult): string {
   if (result.action === 'manual_recovery' && result.recovery) {
     return result.replayed
       ? 'This time is already saved. No duplicate shift was created.'
-      : `Missed time saved (${recoverySourceLabel(result.recovery.recoverySource)}).`;
+      : `Missed time saved (${recoverySourceLabel(result.recovery.recoverySource)}) and sent to your manager for approval.`;
   }
   return 'Clock action saved.';
 }
@@ -677,6 +693,35 @@ function pendingRecoveryMessage(attempt: PendingClockAttempt): string {
 function guamLocalToIso(dateStr: string, timeStr: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !/^\d{2}:\d{2}$/.test(timeStr)) return null;
   return `${dateStr}T${timeStr}:00+10:00`;
+}
+
+/** A lunch ended this soon after it started was most likely a mis-tap (W-B v3 mistake check). */
+const SHORT_LUNCH_SECONDS = 120;
+/** How long Undo stays on screen after the tap. */
+const UNDO_OFFER_MS = 60_000;
+
+type UndoOffer =
+  | { kind: 'end_break'; shiftId: string; breakId: string; label: string; expiresAt: number }
+  | { kind: 'restart_lunch'; shiftId: string; choice: ClockBreakType | ClockBreakOption; label: string; durationSeconds: number; expiresAt: number };
+
+/** What Undo would take back after this saved punch, if anything. */
+function undoOfferFor(result: PhoneClockActionResult): UndoOffer | null {
+  const brk = result.breakEntry;
+  if (!brk) return null;
+  const expiresAt = Date.now() + UNDO_OFFER_MS;
+  if (result.action === 'break_start' && brk.status === 'active') {
+    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt };
+  }
+  if (result.action === 'break_end' && brk.breakType === 'unpaid_meal' && brk.durationSeconds !== null && brk.durationSeconds <= SHORT_LUNCH_SECONDS) {
+    const choice: ClockBreakType | ClockBreakOption = brk.companyBreakTypeId
+      ? {
+        id: brk.companyBreakTypeId, companyBreakTypeId: brk.companyBreakTypeId, builtInKey: null, name: breakName(brk),
+        kind: brk.breakType, paid: false, expectedMinutes: null, minimumUnpaidMinutes: null,
+      }
+      : brk.breakType;
+    return { kind: 'restart_lunch', shiftId: result.shift.id, choice, label: breakName(brk), durationSeconds: brk.durationSeconds, expiresAt };
+  }
+  return null;
 }
 
 function usePhoneClock(refreshOnEntry = false) {
@@ -706,6 +751,11 @@ function usePhoneClock(refreshOnEntry = false) {
   const clearSavedRecordKind = useCallback(() => setSavedRecordKind(null), []);
   const [locating, setLocating] = useState(false);
   const [locationBlock, setLocationBlock] = useState<LocationBlockKind | null>(null);
+  /** The mistake check (W-B v3): Undo right after a break start, or a lunch ended within two minutes. */
+  const [undoOffer, setUndoOffer] = useState<UndoOffer | null>(null);
+  /** Lunches reported as worked in this visit, so the row confirms in place until the next read. */
+  const [lunchReports, setLunchReports] = useState<Record<string, 'sent'>>({});
+  const lunchReportKeysRef = useRef<Record<string, string>>({});
   const activeLinkRef = useRef<string | null>(linkId);
   const recordSubmissionRef = useRef<PendingRecordAttempt | null>(null);
   const submissionRef = useRef<{ actionKey: string } | null>(null);
@@ -728,6 +778,9 @@ function usePhoneClock(refreshOnEntry = false) {
     setLocating(false);
     locatingRef.current = false;
     setLocationBlock(null);
+    setUndoOffer(null);
+    setLunchReports({});
+    lunchReportKeysRef.current = {};
     activeLinkRef.current = enabled ? linkId : null;
     return () => {
       refreshSeqRef.current += 1;
@@ -736,6 +789,13 @@ function usePhoneClock(refreshOnEntry = false) {
       recordSubmissionRef.current = null;
     };
   }, [linkId, enabled]);
+
+  // Undo is offered right after the tap, then steps aside (never a required step).
+  useEffect(() => {
+    if (!undoOffer) return undefined;
+    const timer = window.setTimeout(() => setUndoOffer(null), Math.max(0, undoOffer.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [undoOffer]);
 
   // Only a newer status read supersedes reconciliation. A POST that fails
   // without writing must not discard the read for an earlier saved action.
@@ -828,6 +888,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setSubmitting(true);
     setErrorNotice(null);
     setSavedNotice(null);
+    setUndoOffer(null);
     // A punch's confirmation belongs to the clock, never to a record's form.
     setSavedRecordKind(null);
     setLocationBlock(null);
@@ -858,6 +919,7 @@ function usePhoneClock(refreshOnEntry = false) {
       } else if (attempt.action === 'break_start') {
         result = await api.startBreak(linkId, attempt.actionKey, {
           breakType: attempt.breakType ?? 'paid_rest',
+          ...(attempt.companyBreakTypeId ? { companyBreakTypeId: attempt.companyBreakTypeId } : {}),
           shiftId: attempt.shiftId,
         });
       } else {
@@ -871,6 +933,7 @@ function usePhoneClock(refreshOnEntry = false) {
       if (!completionIsCurrent()) return;
       clearPending();
       notifyTimekeepingLiveChange(attempt.action);
+      setUndoOffer(attempt.fromUndo || result.replayed ? null : undoOfferFor(result));
       await applyOrRefresh(result, () => activeLinkRef.current === linkId);
     } catch (error: unknown) {
       if (!completionIsCurrent()) return;
@@ -1014,16 +1077,27 @@ function usePhoneClock(refreshOnEntry = false) {
     void submitAttempt(attempt);
   }, [pending, submitAttempt]);
 
-  const startBreak = useCallback((breakType: ClockBreakType, shiftId?: string | null) => {
+  /** A built-in kind, or one of the company's break options (W-B1), which also sends its id. */
+  const startBreak = useCallback((choice: ClockBreakType | ClockBreakOption, shiftId?: string | null, fromUndo = false) => {
+    const breakType = typeof choice === 'string' ? choice : choice.kind;
+    const companyBreakTypeId = typeof choice === 'string' ? null : choice.companyBreakTypeId;
     const attempt: PendingClockAttempt = pending?.action === 'break_start'
       && pending.breakType === breakType
+      && (pending.companyBreakTypeId ?? null) === (companyBreakTypeId ?? null)
       && (pending.shiftId ?? null) === (shiftId ?? null)
       ? pending
-      : { action: 'break_start', actionKey: createActionKey(), breakType, shiftId: shiftId ?? null };
+      : {
+        action: 'break_start',
+        actionKey: createActionKey(),
+        breakType,
+        ...(companyBreakTypeId ? { companyBreakTypeId } : {}),
+        shiftId: shiftId ?? null,
+        ...(fromUndo ? { fromUndo: true } : {}),
+      };
     void submitAttempt(attempt);
   }, [pending, submitAttempt]);
 
-  const endBreak = useCallback((shiftId?: string | null, breakId?: string | null, fullyRelieved?: boolean | null) => {
+  const endBreak = useCallback((shiftId?: string | null, breakId?: string | null, fullyRelieved?: boolean | null, fromUndo = false) => {
     const attempt: PendingClockAttempt = pending?.action === 'break_end'
       && (pending.shiftId ?? null) === (shiftId ?? null)
       && (pending.breakId ?? null) === (breakId ?? null)
@@ -1035,9 +1109,53 @@ function usePhoneClock(refreshOnEntry = false) {
         shiftId: shiftId ?? null,
         breakId: breakId ?? null,
         ...(typeof fullyRelieved === 'boolean' ? { fullyRelieved } : {}),
+        ...(fromUndo ? { fromUndo: true } : {}),
       };
     void submitAttempt(attempt);
   }, [pending, submitAttempt]);
+
+  /**
+   * Undo (W-B v3 mistake check). The phone has no server-side undo, so it saves the opposite
+   * punch at once: a break started by mistake ends now (a break of a few seconds is paid), and a
+   * lunch ended by mistake starts again as the same break. Nothing is ever removed.
+   */
+  const undo = useCallback(() => {
+    const offer = undoOffer;
+    if (!offer || submitting) return;
+    setUndoOffer(null);
+    // A phone browser can throttle the expiry timer: an Undo tapped after its window does nothing.
+    if (Date.now() > offer.expiresAt) return;
+    if (offer.kind === 'end_break') endBreak(offer.shiftId, offer.breakId, undefined, true);
+    else startBreak(offer.choice, offer.shiftId, true);
+  }, [endBreak, startBreak, submitting, undoOffer]);
+
+  /** "I worked during lunch" (W-B): one key per lunch, so a retry files nothing twice. */
+  const reportWorkedLunch = useCallback(async (breakId: string): Promise<{ ok: boolean; error?: string }> => {
+    const key = lunchReportKeysRef.current[breakId] ?? createActionKey();
+    lunchReportKeysRef.current[breakId] = key;
+    const isCurrent = () => activeLinkRef.current === linkId;
+    try {
+      await api.reportWorkedLunch(linkId, key, { breakId });
+      if (!isCurrent()) return { ok: true };
+      setLunchReports((current) => ({ ...current, [breakId]: 'sent' }));
+      notifyTimekeepingLiveChange('break_end');
+      await refreshClock(isCurrent);
+      return { ok: true };
+    } catch (error: unknown) {
+      if (isSessionError(error)) {
+        if (isCurrent()) reportError(error);
+        return { ok: false, error: 'Your session expired. Sign in again.' };
+      }
+      if (error instanceof EmployeeApiError && WORKED_LUNCH_CODES.has(error.kind)) {
+        const sentence = typeof error.details?.error === 'string' && error.details.error ? error.details.error : null;
+        return { ok: false, error: sentence ?? 'Ask your manager to mark this lunch paid.' };
+      }
+      if (isRetryableClockError(error)) {
+        return { ok: false, error: "We don't know if that was sent. Tap it again: it won't be sent twice." };
+      }
+      return { ok: false, error: 'That was not sent. Ask your manager to mark this lunch paid.' };
+    }
+  }, [api, linkId, refreshClock, reportError]);
 
   const retryPending = useCallback(() => {
     if (!pending || locatingRef.current) return;
@@ -1137,6 +1255,10 @@ function usePhoneClock(refreshOnEntry = false) {
     endBreakAndClockOut,
     startBreak,
     endBreak,
+    undoOffer,
+    undo,
+    lunchReports,
+    reportWorkedLunch,
     retryPending,
     pendingRecord,
     recordSubmitting,
@@ -1168,31 +1290,32 @@ function PracticeChoiceLine({ choice }: { choice: ClockPracticeChoice }): ReactE
 
 function BreakTotalsLine({ shift }: { shift: ClockShift }): ReactElement | null {
   const breakParts: string[] = [];
-  const correction = shift.correction;
-  if (correction) {
-    // A reviewer's correction sets the totals. The recorded paid breaks keep
-    // their kinds only while the corrected paid total still matches them.
-    const recordedPaid = shift.breakTotals.paidRestSeconds + shift.breakTotals.onDutyMealSeconds;
-    if (correction.paidBreakSeconds !== recordedPaid) {
-      const paid = formatDuration(correction.paidBreakSeconds);
-      if (correction.paidBreakSeconds > 0 && paid) breakParts.push(`Paid breaks ${paid}`);
-    } else {
-      const paidRest = formatDuration(shift.breakTotals.paidRestSeconds);
-      if (shift.breakTotals.paidRestSeconds > 0 && paidRest) breakParts.push(`Paid rest ${paidRest}`);
-      const onDuty = formatDuration(shift.breakTotals.onDutyMealSeconds);
-      if (shift.breakTotals.onDutyMealSeconds > 0 && onDuty) breakParts.push(`On-duty meal ${onDuty} (paid)`);
-    }
-    const unpaid = formatDuration(correction.unpaidBreakSeconds);
-    if (correction.unpaidBreakSeconds > 0 && unpaid) breakParts.push(`Unpaid meal ${unpaid}`);
-    if (breakParts.length === 0) return null;
-    return <p className="mt-1 text-sm font-medium text-neutral-800" data-testid="shift-break-totals">{breakParts.join(' · ')}</p>;
+  const { correction, breakTotals } = shift;
+  const { paidRestSeconds, onDutyMealSeconds } = breakTotals;
+  // A total can cover several company breaks. Only name it when they agree.
+  function summaryName(kind: ClockBreakType): string {
+    const names = new Set(shift.breaks
+      .filter((brk) => brk.status === 'completed' && brk.breakType === kind
+        && (kind !== 'unpaid_meal' || brk.qualifyingUnpaidMeal))
+      .map(breakName));
+    if (names.size > 1) return 'Breaks';
+    const [name] = names;
+    return name ?? breakTypeLabel(kind);
   }
-  const paidRest = formatDuration(shift.breakTotals.paidRestSeconds);
-  if (shift.breakTotals.paidRestSeconds > 0 && paidRest) breakParts.push(`Paid rest ${paidRest}`);
-  const onDuty = formatDuration(shift.breakTotals.onDutyMealSeconds);
-  if (shift.breakTotals.onDutyMealSeconds > 0 && onDuty) breakParts.push(`On-duty meal ${onDuty} (paid)`);
-  const unpaidMeal = formatDuration(shift.breakTotals.unpaidBreakSeconds);
-  if (shift.breakTotals.unpaidBreakSeconds > 0 && unpaidMeal) breakParts.push(`Unpaid meal ${unpaidMeal}`);
+
+  // A changed paid total no longer has a reliable breakdown by kind.
+  if (correction && correction.paidBreakSeconds !== paidRestSeconds + onDutyMealSeconds) {
+    if (correction.paidBreakSeconds > 0) breakParts.push(`Paid breaks ${formatDuration(correction.paidBreakSeconds)}`);
+  } else {
+    if (paidRestSeconds > 0) breakParts.push(`${summaryName('paid_rest')} ${formatDuration(paidRestSeconds)} (paid)`);
+    if (onDutyMealSeconds > 0) breakParts.push(`${summaryName('on_duty_meal')} ${formatDuration(onDutyMealSeconds)} (paid)`);
+  }
+  const unpaid = correction?.unpaidBreakSeconds ?? breakTotals.unpaidBreakSeconds;
+  if (unpaid > 0) {
+    const name = summaryName('unpaid_meal');
+    const label = name === 'Lunch' ? 'Unpaid lunch' : `${name} (unpaid)`;
+    breakParts.push(`${label} ${formatDuration(unpaid)}`);
+  }
   if (breakParts.length === 0) return null;
   return <p className="mt-1 text-sm font-medium text-neutral-800" data-testid="shift-break-totals">{breakParts.join(' · ')}</p>;
 }
@@ -1267,7 +1390,7 @@ function StopCheckPanel({
     ? `This shift has been open ${formatTimer(check.elapsedSeconds)}.`
     : short
       ? `You've worked ${formatTimer(check.workedSeconds)} on this shift.`
-      : check.endBreak ? 'End your break and clock out now?' : 'Clock out now?';
+      : check.endBreak ? `End your ${check.lunch ? 'lunch' : 'break'} and clock out now?` : 'Clock out now?';
   const detail = long
     ? 'If you stopped earlier, record the time you actually stopped.'
     : short
@@ -1306,7 +1429,7 @@ function StopCheckPanel({
       <p id="clock-stop-check-detail" className="text-sm text-neutral-800">{detail}</p>
       <EmpButton block onClick={onConfirm}>
         <LogOut aria-hidden="true" className="size-5" />
-        {check.endBreak ? 'End break & clock out now' : 'Clock out now'}
+        {check.endBreak ? `End ${check.lunch ? 'lunch' : 'break'} & clock out now` : 'Clock out now'}
       </EmpButton>
       {onStoppedEarlier ? (
         <EmpButton variant="secondary" block onClick={onStoppedEarlier}>
@@ -1320,7 +1443,7 @@ function StopCheckPanel({
         </Link>
       )}
       <EmpButton variant="secondary" block onClick={onCancel}>
-        {check.endBreak ? 'Stay on break' : 'Keep working'}
+        {check.endBreak ? `Stay on ${check.lunch ? 'lunch' : 'break'}` : 'Keep working'}
       </EmpButton>
     </div>
     </div>
@@ -1332,8 +1455,36 @@ const MAX_WORK_CHIPS = 6;
 
 interface StopCheck {
   endBreak: boolean;
+  /** The break the clock-out also ends is a lunch, so the check says Lunch. */
+  lunch?: boolean;
   workedSeconds: number;
   elapsedSeconds: number;
+}
+
+/** "Lunch · unpaid", "Short break · paid", or a company break's own name with its pay (W-B v3). */
+function breakButtonLabel(option: ClockBreakOption): string {
+  const pay = option.kind === 'unpaid_meal' ? 'unpaid' : 'paid';
+  return `${option.name} · ${pay}`;
+}
+
+/** The one hint line under the break buttons: lengths and what counts as paid. */
+function breakOptionsHint(options: ClockBreakOption[], asksMealRelief: boolean, lunchMinutes: number): string {
+  return options.map((option) => {
+    if (option.kind === 'unpaid_meal') {
+      const minutes = option.minimumUnpaidMinutes ?? lunchMinutes;
+      return asksMealRelief
+        ? `${option.name}: unpaid if you're off duty ${minutes}+ min; shorter counts as paid.`
+        : `${option.name}: ${minutes}+ min; shorter counts as paid.`;
+    }
+    if (option.kind === 'on_duty_meal') return `${option.name}: paid, you stay on duty.`;
+    return option.expectedMinutes ? `${option.name}: ${option.expectedMinutes} min.` : `${option.name}: paid.`;
+  }).join(' ');
+}
+
+/** "45 seconds" or "2 min", for the short-lunch Undo line. */
+function formatShortSeconds(seconds: number): string {
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))} seconds`;
+  return `${Math.round(seconds / 60)} min`;
 }
 
 function ClockActionControls({
@@ -1351,8 +1502,9 @@ function ClockActionControls({
 }): ReactElement {
   const {
     state, reload, reloadChoices, choicesNotice, reloadingChoices, isViewOnly, pending, submitting: saving, locating, locationBlock, locationRules, savedNotice, errorNotice,
-    clockIn, clockOut, endBreakAndClockOut, startBreak, endBreak, retryPending,
+    clockIn, clockOut, endBreakAndClockOut, startBreak, endBreak, retryPending, undoOffer, undo,
   } = clock;
+  const contractor = useContractor();
   const submitting = saving || locating;
   const [mealFullyRelieved, setMealFullyRelieved] = useState(false);
   const [stopCheck, setStopCheck] = useState<StopCheck | null>(null);
@@ -1464,6 +1616,10 @@ function ClockActionControls({
   const active = data.activeShift;
   const chip = statusChip(data.status, active);
   const activeBreak = active?.activeBreak ?? null;
+  // W-B1: the company's breaks (lunch only by default) and whether the after-lunch question is asked.
+  const breakOptions = data.breakOptions ?? builtInBreakOptions(data.breakTypes ?? ['unpaid_meal'], data);
+  const asksMealRelief = data.mealReliefQuestion === true;
+  const lunchMinutes = data.minimumUnpaidMealMinutes ?? 30;
   const canSubmit = data.canClock && !isViewOnly;
   const allowedSites = data.workChoices?.allowedSites ?? [];
   const allowedCategories = data.workChoices?.allowedWorkCategories ?? [];
@@ -1494,7 +1650,10 @@ function ClockActionControls({
   const requestClockOut = (endBreakToo: boolean): void => {
     if (!active) return;
     const times = shiftTimesAt(active, serverNowMs(data));
-    setStopCheck({ endBreak: endBreakToo, workedSeconds: times.workedSeconds, elapsedSeconds: times.elapsedSeconds });
+    setStopCheck({
+      endBreak: endBreakToo, lunch: endBreakToo && activeBreak?.breakType === 'unpaid_meal',
+      workedSeconds: times.workedSeconds, elapsedSeconds: times.elapsedSeconds,
+    });
   };
   // The meal relief answer is read when the clock-out is sent, never from
   // when the check opened: the checkbox stays editable above the check.
@@ -1502,7 +1661,8 @@ function ClockActionControls({
     if (!active) return;
     setStopCheck(null);
     if (check.endBreak) {
-      const fullyRelieved = activeBreak?.breakType === 'unpaid_meal' ? mealFullyRelieved : undefined;
+      // With the question off no answer is sent, so the company's lunch policy applies (W-B1).
+      const fullyRelieved = activeBreak?.breakType === 'unpaid_meal' && asksMealRelief ? mealFullyRelieved : undefined;
       endBreakAndClockOut(active.id, activeBreak?.id, fullyRelieved);
     } else {
       clockOut(active.id);
@@ -1523,7 +1683,7 @@ function ClockActionControls({
         <LiveClockTime timezone={data.timezone} serverNow={data.serverNow} observedAtMs={data.observedAtMs} />
       </div>
 
-      {data.hoursAlerts && <HoursAlertLine alerts={data.hoursAlerts} />}
+      {data.hoursAlerts && <HoursAlertLine alerts={data.hoursAlerts} contractor={contractor} />}
 
       {active ? (
         <div className="space-y-1">
@@ -1545,9 +1705,13 @@ function ClockActionControls({
           )}
           {active.practiceChoice && <PracticeChoiceLine choice={active.practiceChoice} />}
           {activeBreak && (
-            <p className="text-sm font-medium text-amber-800">
-              {breakTypeLabel(activeBreak.breakType)} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}
-              {activeBreak.breakType === 'unpaid_meal' ? ` · Unpaid only if you do no work for the entire break and it lasts at least ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60} min.` : ' (paid)'}
+            <p className="text-sm font-medium text-amber-800" data-testid="clock-active-break">
+              {breakName(activeBreak)} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}
+              {activeBreak.breakType !== 'unpaid_meal'
+                ? ' (paid)'
+                : asksMealRelief
+                  ? ` · Unpaid only if you do no work for the entire break and it lasts at least ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60} min.`
+                  : ` · Unpaid · ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60}+ min. A shorter lunch counts as paid.`}
             </p>
           )}
           <BreakTotalsLine shift={active} />
@@ -1558,7 +1722,9 @@ function ClockActionControls({
         </p>
       )}
 
-      {data.status === 'clocked_out' && data.scheduleWindow && <ScheduleWindowNote window={data.scheduleWindow} />}
+      {data.status === 'clocked_out' && data.scheduleWindow && (
+        <ScheduleWindowNote window={contractor ? { ...data.scheduleWindow, message: contractorWording(data.scheduleWindow.message) } : data.scheduleWindow} />
+      )}
       {canSubmit && data.status === 'clocked_out' && hasChoices && (
         <div className="space-y-2">
           <label className="block text-sm">
@@ -1685,7 +1851,7 @@ function ClockActionControls({
             </label>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <EmpButton variant="secondary" className="emp-btn-small min-h-11" disabled={submitting || reloadingChoices} onClick={() => { void reloadChoices(); }}>
+            <EmpButton variant="secondary" size="sm" disabled={submitting || reloadingChoices} onClick={() => { void reloadChoices(); }}>
               <RefreshCw aria-hidden="true" className={`size-4${reloadingChoices ? ' animate-spin' : ''}`} />
               Reload list
             </EmpButton>
@@ -1725,26 +1891,30 @@ function ClockActionControls({
           {data.status === 'clocked_out' && locationRules && (
             <p className="emp-hint flex items-start gap-1.5" data-testid="clock-location-notice">
               <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-              <span>{locationRules.notice}</span>
+              <span>{contractor ? contractorWording(locationRules.notice) : locationRules.notice}</span>
             </p>
           )}
           {data.status === 'working' && active && (
             <>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {(data.breakTypes ?? ['paid_rest', 'unpaid_meal'] as const).map((type) => (
-                  <EmpButton key={type} variant="secondary" disabled={submitting} onClick={() => startBreak(type, active.id)}>
-                    {type === 'paid_rest' ? <Coffee aria-hidden="true" className="size-4 shrink-0" /> : <Utensils aria-hidden="true" className="size-4 shrink-0" />}
-                    <span className="min-w-0 whitespace-normal text-left">
-                      {type === 'paid_rest' ? 'Rest break' : type === 'unpaid_meal' ? 'Meal break' : 'On-duty meal'}{' '}
-                      <span className="block text-sm font-medium">
-                        {type === 'paid_rest' ? `${data.restBreakMinutes ?? 15} min · Paid`
-                          : type === 'unpaid_meal' ? `Unpaid if ${data.minimumUnpaidMealMinutes ?? 30}+ min off duty · Shorter counts as paid`
-                            : 'Paid · Staying on duty'}
-                      </span>
-                    </span>
-                  </EmpButton>
-                ))}
-              </div>
+              {breakOptions.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className={breakOptions.length > 1 ? 'grid gap-2 sm:grid-cols-2' : 'grid gap-2'} data-testid="clock-break-buttons">
+                    {breakOptions.map((option) => (
+                      <EmpButton
+                        key={option.id}
+                        variant="secondary"
+                        disabled={submitting}
+                        data-break-option={option.id}
+                        onClick={() => startBreak(option.companyBreakTypeId ? option : option.kind, active.id)}
+                      >
+                        {option.kind === 'paid_rest' ? <Coffee aria-hidden="true" className="size-5 shrink-0" /> : <Utensils aria-hidden="true" className="size-5 shrink-0" />}
+                        {breakButtonLabel(option)}
+                      </EmpButton>
+                    ))}
+                  </div>
+                  <p className="emp-hint" data-testid="clock-break-hint">{breakOptionsHint(breakOptions, asksMealRelief, lunchMinutes)}</p>
+                </div>
+              )}
               <WorkCategorySwitcher clock={clock} disabled={submitting} />
               {stopCheck ? (
                 <StopCheckPanel
@@ -1764,7 +1934,7 @@ function ClockActionControls({
           )}
           {data.status === 'on_break' && active && (
             <div className="space-y-2">
-              {activeBreak?.breakType === 'unpaid_meal' && (
+              {activeBreak?.breakType === 'unpaid_meal' && asksMealRelief && (
                 <label className="flex items-start gap-2 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-sm text-neutral-800">
                   <input
                     type="checkbox"
@@ -1772,7 +1942,7 @@ function ClockActionControls({
                     checked={mealFullyRelieved}
                     onChange={(e) => setMealFullyRelieved(e.target.checked)}
                   />
-                  <span>I was completely off duty and did no work for the entire meal break.</span>
+                  <span>I was completely off duty and did no work for the entire lunch.</span>
                 </label>
               )}
               <EmpButton
@@ -1781,11 +1951,11 @@ function ClockActionControls({
                 onClick={() => endBreak(
                   active.id,
                   activeBreak?.id,
-                  activeBreak?.breakType === 'unpaid_meal' ? mealFullyRelieved : undefined,
+                  activeBreak?.breakType === 'unpaid_meal' && asksMealRelief ? mealFullyRelieved : undefined,
                 )}
               >
                 <CheckCircle2 aria-hidden="true" className="size-5" />
-                End break
+                {activeBreak?.breakType === 'unpaid_meal' ? (asksMealRelief ? 'End lunch' : 'Clock back in') : 'End break'}
               </EmpButton>
               {stopCheck ? (
                 <StopCheckPanel
@@ -1798,7 +1968,7 @@ function ClockActionControls({
               ) : (
                 <EmpButton ref={clockOutButtonRef} variant="secondary" block disabled={submitting} onClick={() => requestClockOut(true)}>
                   <LogOut aria-hidden="true" className="size-5" />
-                  End break &amp; clock out
+                  {activeBreak?.breakType === 'unpaid_meal' ? 'End lunch & clock out' : 'End break & clock out'}
                 </EmpButton>
               )}
             </div>
@@ -1813,6 +1983,22 @@ function ClockActionControls({
             <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
             <span>{savedNotice}</span>
           </span>
+        </FormMessage>
+      )}
+
+      {undoOffer && !submitting && (
+        <FormMessage tone="info">
+          <div className="flex flex-wrap items-center justify-between gap-2" data-testid="clock-undo">
+            <span>
+              {undoOffer.kind === 'end_break'
+                ? `Started ${undoOffer.label.toLowerCase() === 'lunch' ? 'lunch' : 'a break'} by mistake? Undo ends it now. The few seconds count as paid time.`
+                : `That lunch was only ${formatShortSeconds(undoOffer.durationSeconds)}. Ended it by mistake? Undo puts you back on lunch.`}
+            </span>
+            <EmpButton variant="secondary" size="sm" onClick={undo}>
+              <Undo2 aria-hidden="true" className="size-4" />
+              Undo
+            </EmpButton>
+          </div>
         </FormMessage>
       )}
 
@@ -1858,6 +2044,11 @@ function ClockActionControls({
   );
 }
 
+/** A 1099 contractor (context worker_type): they log hours, but have no manager or employer of record. */
+function useContractor(): boolean {
+  return useReadySession().state.info.workerType === '1099';
+}
+
 function thresholdText(label: string, threshold: HoursAlertThreshold): string {
   return `${label} ${hoursLabel(threshold.workedSeconds)} of ${hoursLabel(threshold.thresholdMinutes * 60)}`;
 }
@@ -1867,25 +2058,29 @@ function thresholdText(label: string, threshold: HoursAlertThreshold): string {
  * the same two lines while an alert is set, so passing one changes the tone,
  * never the layout (UI-07). It's a heads-up only; pay doesn't change.
  */
-function HoursAlertLine({ alerts }: { alerts: ClockHoursAlerts }): ReactElement {
+function HoursAlertLine({ alerts, contractor = false }: { alerts: ClockHoursAlerts; contractor?: boolean }): ReactElement | null {
+  // A contractor has no 40-hour overtime week, so the weekly progress line is left out.
+  const weekly = contractor ? null : alerts.weekly;
   const parts = [
     alerts.daily && thresholdText('Today', alerts.daily),
-    alerts.weekly && thresholdText('This week', alerts.weekly),
+    weekly && thresholdText('This week', weekly),
   ].filter((part): part is string => Boolean(part));
+  if (parts.length === 0) return null;
   const passed = [
     alerts.daily?.exceeded && "today's",
-    alerts.weekly?.exceeded && "this week's",
+    weekly?.exceeded && "this week's",
   ].filter((part): part is string => Boolean(part));
+  const triggered = passed.length > 0;
   return (
     <div
-      className={`rounded-lg border p-2.5 text-sm ${alerts.triggered ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-neutral-200 bg-neutral-50 text-neutral-700'}`}
+      className={`rounded-lg border p-2.5 text-sm ${triggered ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-neutral-200 bg-neutral-50 text-neutral-700'}`}
       role="status"
       data-testid="hours-alert"
     >
       <p className="font-semibold">
-        {alerts.triggered ? `Hours alert: you passed ${passed.join(' and ')} hours alert` : 'Hours so far'}
+        {triggered ? `Hours alert: you passed ${passed.join(' and ')} hours alert` : 'Hours so far'}
       </p>
-      <p>{parts.join(' · ')}. Alerts are a heads-up for you and your manager; they don't change your pay.</p>
+      <p>{parts.join(' · ')}. Alerts are a heads-up for you and {contractor ? 'the company' : 'your manager'}; they don't change your pay.</p>
     </div>
   );
 }
@@ -1927,10 +2122,10 @@ function SwitchWorkConfirm({
         {currentName ? `${currentName} ends at ${time} and ${nextName} starts now.` : `${nextName} starts at ${time}.`}
       </p>
       <div className="grid grid-cols-2 gap-2">
-        <EmpButton className="min-h-[44px]" disabled={switchDisabled} aria-busy={saving} onClick={onSwitch}>
+        <EmpButton disabled={switchDisabled} aria-busy={saving} onClick={onSwitch}>
           {saving ? 'Switching…' : 'Switch'}
         </EmpButton>
-        <EmpButton variant="secondary" className="min-h-[44px]" disabled={saving} onClick={onCancel}>Cancel</EmpButton>
+        <EmpButton variant="secondary" disabled={saving} onClick={onCancel}>Cancel</EmpButton>
       </div>
     </div>
   );
@@ -2082,7 +2277,6 @@ function WorkCategorySwitcher({
           ref={openButtonRef}
           variant="secondary"
           block
-          className="min-h-[44px]"
           disabled={disabled || saving || waiting}
           onClick={() => { setNotice(null); setRefreshWarning(false); setConfirmingId(onlyOption.id); }}
         >
@@ -2174,9 +2368,12 @@ function OriginalPunches({ punches }: { punches: ClockPunch[] }): ReactElement |
 function breakPayTag(brk: ClockBreak): string {
   if (brk.status === 'active') return 'In progress';
   const minimumSeconds = brk.minimumUnpaidMealSeconds ?? 1800;
+  // Unpaid by company policy, with no question asked (W-B1): a plain "unpaid", no off-duty wording.
+  if (brk.qualifyingUnpaidMeal && brk.mealReliefSource === 'company_policy') return 'Unpaid';
   if (brk.qualifyingUnpaidMeal) return `Unpaid · ${minimumSeconds / 60}+ min off duty`;
   if (brk.breakType !== 'unpaid_meal') return 'Paid';
   if (brk.durationSeconds !== null && brk.durationSeconds < minimumSeconds) return `Paid · under ${minimumSeconds / 60} min`;
+  if (brk.mealReliefSource === 'company_policy') return 'Paid';
   return brk.fullyRelieved === false ? 'Paid · interrupted' : 'Paid · off duty not confirmed';
 }
 
@@ -2192,7 +2389,7 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
           return (
             <li key={brk.id} className="flex flex-wrap items-center justify-between gap-2">
               <span>
-                {breakTypeLabel(brk.breakType)}
+                {breakName(brk)}
                 {dur ? ` · ${dur}` : ''}
                 {` (${tag})`}
               </span>
@@ -2226,7 +2423,7 @@ function exceptionStatusChip(exc: ClockShiftException): { label: string; tone: '
 function exceptionLabel(exc: ClockShiftException): string {
   switch (exc.exceptionType) {
     case 'meal_waiver':
-      return `Skipped meal break (${shortDate(exc.workDate)})`;
+      return `Skipped lunch (${shortDate(exc.workDate)})`;
     case 'split_shift_emergency':
       return 'Emergency long day (over 14 hours)';
     case 'long_break_review':
@@ -2362,7 +2559,7 @@ function ShiftExceptionForm({
   return (
     <form onSubmit={handleSubmit} aria-labelledby={`shift-note-heading-${shift.id}`} className="mt-3 space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-semibold text-neutral-900" id={`shift-note-heading-${shift.id}`}>Skipped meal or long-day note</span>
+        <span className="text-sm font-semibold text-neutral-900" id={`shift-note-heading-${shift.id}`}>Skipped lunch or long-day note</span>
         <button type="button" className="text-xs font-medium text-neutral-600 underline" onClick={onCancel}>
           Cancel
         </button>
@@ -2375,7 +2572,7 @@ function ShiftExceptionForm({
           value={exceptionType}
           onChange={(e) => setExceptionType(e.target.value as ClockExceptionType)}
         >
-          <option value="meal_waiver">Skipped meal break (6-hour day or less)</option>
+          <option value="meal_waiver">Skipped lunch (6-hour day or less)</option>
           <option value="split_shift_emergency">Emergency long day (over 14 hours)</option>
         </select>
       </label>
@@ -2396,7 +2593,7 @@ function ShiftExceptionForm({
           )}
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={workerConsented} onChange={(e) => setWorkerConsented(e.target.checked)} />
-            <span>I agree to skip my 30-minute meal break for this workday</span>
+            <span>I agree to skip my 30-minute lunch for this workday</span>
           </label>
           <p className="text-xs text-neutral-600">
             Your manager also has to agree before this counts.
@@ -2476,19 +2673,68 @@ function ShiftWorkLine({ shift }: { shift: ClockShift }): ReactElement | null {
   );
 }
 
-/** The badge on a finished shift: the manager's answer, or that added time still needs one. */
+/** Keep the saved confirmation for older responses without a review status. */
 function finishedShiftChip(shift: ClockShift): { label: string; tone: 'good' | 'warn' | 'bad' } {
   switch (shift.reviewStatus) {
     case 'approved': return { label: 'Approved', tone: 'good' };
     case 'denied': return { label: 'Not approved', tone: 'bad' };
-    case 'needs_correction': return { label: 'Waiting for approval', tone: 'warn' };
-    case 'pending':
-      // An ordinary punch is saved the moment it is made; time added by hand is a request.
-      return shift.entrySource === 'manual_recovery'
-        ? { label: 'Waiting for approval', tone: 'warn' }
-        : { label: 'Saved', tone: 'good' };
+    case 'needs_correction': return { label: 'Needs correction', tone: 'warn' };
+    case 'pending': return { label: 'Waiting for approval', tone: 'warn' };
     default: return { label: 'Saved', tone: 'good' };
   }
+}
+
+/**
+ * "I worked during lunch" (W-B v2, v2.1, v3): the plain, optional way to say a lunch saved as
+ * unpaid wasn't a real break. One tap files the report and the shift goes back to the manager,
+ * who can mark the lunch paid. It never blocks clocking in. A refusal shows the server's own
+ * sentence ("Ask your manager to mark the lunch paid.").
+ */
+function WorkedLunchAction({
+  lunch,
+  showTime = false,
+  sent,
+  onReport,
+}: {
+  lunch: ClockReportableLunch;
+  showTime?: boolean;
+  sent: boolean;
+  onReport: (breakId: string) => Promise<{ ok: boolean; error?: string }>;
+}): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (sent) {
+    return (
+      <p className="emp-hint mt-2 flex items-start gap-1.5" role="status" data-testid="worked-lunch-sent">
+        <CheckCircle2 aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        <span>Sent to your manager. They&apos;ll check your {lunch.label.toLowerCase()} and can mark it paid.</span>
+      </p>
+    );
+  }
+  const report = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const result = await onReport(lunch.breakId);
+    setBusy(false);
+    if (!result.ok) setError(result.error ?? 'That was not sent. Ask your manager to mark this lunch paid.');
+  };
+  return (
+    <div className="mt-2 space-y-1.5" data-testid="worked-lunch">
+      <EmpButton variant="secondary" size="sm" disabled={busy} aria-busy={busy} onClick={() => void report()}>
+        <Utensils aria-hidden="true" className="size-4 shrink-0" />
+        {busy ? 'Sending…' : showTime ? `I worked during my ${lunchStartLabel(lunch.startedAt)} lunch` : 'I worked during lunch'}
+      </EmpButton>
+      {error && <FormMessage tone="bad">{error}</FormMessage>}
+    </div>
+  );
+}
+
+/** "12:00 PM": a lunch's start, Guam time, for telling two lunches apart. */
+function lunchStartLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit' }).format(date);
 }
 
 function ShiftHistoryRow({
@@ -2498,6 +2744,9 @@ function ShiftHistoryRow({
   recordPending,
   entryChanges,
   onEntryChanged,
+  reportableLunches = [],
+  lunchReports = {},
+  onReportWorkedLunch,
 }: {
   shift: ClockShift;
   canEdit: boolean;
@@ -2505,6 +2754,10 @@ function ShiftHistoryRow({
   onRecordException: ReturnType<typeof usePhoneClock>['recordException'];
   entryChanges?: ShiftEntryChanges;
   onEntryChanged: (shiftId: string, kind: 'withdraw' | 'change') => void;
+  /** This shift's finished unpaid lunches the worker can still report (W-B). */
+  reportableLunches?: ClockReportableLunch[];
+  lunchReports?: Record<string, 'sent'>;
+  onReportWorkedLunch?: (breakId: string) => Promise<{ ok: boolean; error?: string }>;
 }): ReactElement {
   const [showExceptionForm, setShowExceptionForm] = useState(false);
   const correction = shift.correction ?? null;
@@ -2566,6 +2819,17 @@ function ShiftHistoryRow({
 
       <ShiftEntryChangeControls info={entryChanges} canEdit={canEdit} onChanged={(kind) => onEntryChanged(shift.id, kind)} />
 
+      {canEdit && onReportWorkedLunch && shift.status === 'completed' && workedLunchRows(shift, reportableLunches, lunchReports).map((lunch, _index, rows) => (
+        <WorkedLunchAction
+          key={lunch.breakId}
+          lunch={lunch}
+          // Two lunches on one shift: each button names its start time.
+          showTime={rows.length > 1}
+          sent={lunchReports[lunch.breakId] === 'sent'}
+          onReport={onReportWorkedLunch}
+        />
+      ))}
+
       {canEdit && !showExceptionForm && (
         <div className="mt-2.5">
           <button
@@ -2574,7 +2838,7 @@ function ShiftHistoryRow({
             onClick={() => setShowExceptionForm(true)}
           >
             <ShieldAlert aria-hidden="true" className="size-3.5" />
-            Add a skipped-meal or long-day note
+            Add a skipped-lunch or long-day note
           </button>
         </div>
       )}
@@ -2589,6 +2853,19 @@ function ShiftHistoryRow({
       )}
     </li>
   );
+}
+
+/**
+ * The lunches a finished shift offers to report: the server's reportable ones, plus any reported
+ * in this visit (the server drops those from the list, and the row keeps its confirmation).
+ */
+function workedLunchRows(shift: ClockShift, reportable: ClockReportableLunch[], reports: Record<string, 'sent'>): ClockReportableLunch[] {
+  const rows = [...reportable];
+  for (const brk of shift.breaks) {
+    if (reports[brk.id] !== 'sent' || rows.some((row) => row.breakId === brk.id) || !brk.endedAt) continue;
+    rows.push({ breakId: brk.id, shiftId: shift.id, label: breakName(brk), startedAt: brk.startedAt, endedAt: brk.endedAt, durationSeconds: brk.durationSeconds });
+  }
+  return rows;
 }
 
 interface RecoveryBreakDraft {
@@ -2827,8 +3104,11 @@ function ManualRecoveryCard({
   const allowedCategories = resolvedChoices.status === 'matched' ? resolvedChoices.allowedWorkCategories : [];
   const offeredBreakTypes: readonly ClockBreakType[] = data.breakTypes && data.breakTypes.length > 0
     ? data.breakTypes
-    : ['paid_rest', 'unpaid_meal'];
+    : ['unpaid_meal'];
   const minUnpaidMealMinutes = data.minimumUnpaidMealMinutes ?? 30;
+  // The after-lunch relief question is the company's choice (W-B1, off by default): with it off the
+  // checkboxes are hidden and no answer is sent, so the company's lunch policy applies.
+  const asksMealRelief = data.mealReliefQuestion === true;
   const siteAutoOnly = !unconfirmedRefresh && allowedSites.length === 1 && selectedSiteId === allowedSites[0].id && selectedWorkCategoryId === '';
   const categoryAutoOnly = !unconfirmedRefresh && allowedCategories.length === 1 && selectedWorkCategoryId === allowedCategories[0].id && selectedSiteId === '';
   const partialChoice = !missedClockOut && hasChoices && ((selectedSiteId !== '') !== (selectedWorkCategoryId !== '')) && !siteAutoOnly && !categoryAutoOnly;
@@ -2979,7 +3259,7 @@ function ManualRecoveryCard({
           breakType: item.breakType,
           startedAt: bStart,
           endedAt: bEnd,
-          ...(item.breakType === 'unpaid_meal' ? { fullyRelieved: item.fullyRelieved } : {}),
+          ...(item.breakType === 'unpaid_meal' && asksMealRelief ? { fullyRelieved: item.fullyRelieved } : {}),
         });
       }
       validatedIntervals.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
@@ -3008,7 +3288,7 @@ function ManualRecoveryCard({
       ...(breakToClose ? {
         activeBreakId: target?.breakId,
         activeBreakEndedAt: activeBreakEndIso,
-        ...(breakToClose.breakType === 'unpaid_meal' ? { activeBreakFullyRelieved } : {}),
+        ...(breakToClose.breakType === 'unpaid_meal' && asksMealRelief ? { activeBreakFullyRelieved } : {}),
       } : {}),
       breaks: formattedBreaks,
     });
@@ -3025,7 +3305,7 @@ function ManualRecoveryCard({
               <EmpButton
                 type="button"
                 variant="secondary"
-                className="emp-btn-small min-h-[44px]"
+                size="sm"
                 onClick={() => {
                   setError(null);
                   setSelectedSiteId('');
@@ -3158,7 +3438,7 @@ function ManualRecoveryCard({
                     >
                       {offeredBreakTypes.map((type) => (
                         <option key={type} value={type}>
-                          {type === 'paid_rest' ? 'Paid rest' : type === 'unpaid_meal' ? 'Unpaid meal' : 'On-duty meal'}
+                          {breakTypeLabel(type)}
                         </option>
                       ))}
                     </select>
@@ -3207,7 +3487,12 @@ function ManualRecoveryCard({
                       </div>
                     ))}
                   </div>
-                  {item.breakType === 'unpaid_meal' && (
+                  {item.breakType === 'unpaid_meal' && !asksMealRelief && (
+                    <p className="text-xs text-neutral-600">
+                      Lunch is unpaid when it lasts at least {minUnpaidMealMinutes} min. A shorter lunch counts as paid.
+                    </p>
+                  )}
+                  {item.breakType === 'unpaid_meal' && asksMealRelief && (
                     <div className="space-y-1">
                       <label className="flex min-h-[44px] items-center gap-2 text-xs text-neutral-700">
                         <input
@@ -3221,7 +3506,7 @@ function ManualRecoveryCard({
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted meals stay paid.
+                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
                       </p>
                     </div>
                   )}
@@ -3255,7 +3540,7 @@ function ManualRecoveryCard({
               <p className="text-sm text-neutral-700">
                 Finished a shift or job without clocking in? Log it here. It goes to your manager for approval before it counts toward pay.
               </p>
-              <EmpButton variant="secondary" className="emp-btn-small min-h-[44px]" onClick={openForm}>
+              <EmpButton variant="secondary" size="sm" onClick={openForm}>
                 <ClipboardList aria-hidden="true" className="size-4" />
                 Log completed work
               </EmpButton>
@@ -3324,13 +3609,13 @@ function ManualRecoveryCard({
               <div className="flex flex-wrap gap-2">
                 <EmpButton
                   type="submit"
-                  className="emp-btn-small min-h-[44px]"
+                  size="sm"
                   disabled={submitting || clock.recordSubmitting || !!clock.pendingRecord}
                 >
                   <CheckCircle2 aria-hidden="true" className="size-4" />
                   {submitting ? 'Sending…' : 'Send for approval'}
                 </EmpButton>
-                <EmpButton variant="secondary" type="button" className="emp-btn-small min-h-[44px]" disabled={submitting} onClick={() => setOpen(false)}>
+                <EmpButton variant="secondary" type="button" size="sm" disabled={submitting} onClick={() => setOpen(false)}>
                   Cancel
                 </EmpButton>
               </div>
@@ -3349,7 +3634,7 @@ function ManualRecoveryCard({
           <p className="text-sm text-neutral-700">
             Forgot to clock in or out, or the time clock was down? Add the time you worked and what happened. Use Guam time (ChST).
           </p>
-          <EmpButton variant="secondary" className="emp-btn-small min-h-[44px]" onClick={openForm}>
+          <EmpButton variant="secondary" size="sm" onClick={openForm}>
             <Wrench aria-hidden="true" className="size-4" />
             Add missed time
           </EmpButton>
@@ -3404,7 +3689,7 @@ function ManualRecoveryCard({
                 {hasDifferentShift ? 'The active shift changed.' : 'The active break changed.'} Confirm the shift that started at{' '}
                 {formatClockDateTime(activeShift.clockedInAt, activeShift.timezone)} before saving.
               </FormMessage>
-              <EmpButton variant="secondary" type="button" className="emp-btn-small min-h-[44px]" onClick={bindCurrentTarget}>
+              <EmpButton variant="secondary" type="button" size="sm" onClick={bindCurrentTarget}>
                 Use current shift
               </EmpButton>
             </div>
@@ -3418,7 +3703,7 @@ function ManualRecoveryCard({
           {missedClockOut && activeBreak && !targetChanged && (
             <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
               <p className="text-xs font-medium text-amber-900">
-                Active {breakTypeLabel(activeBreak.breakType).toLowerCase()} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}. Enter when it actually ended:
+                Active {breakName(activeBreak)} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}. Enter when it actually ended:
               </p>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <label className="block text-xs font-medium text-neutral-700">
@@ -3448,7 +3733,7 @@ function ManualRecoveryCard({
                   />
                 </label>
               </div>
-              {activeBreak.breakType === 'unpaid_meal' && (
+              {activeBreak.breakType === 'unpaid_meal' && asksMealRelief && (
                 <label className="flex min-h-[44px] items-center gap-2 text-xs text-neutral-800">
                   <input
                     type="checkbox"
@@ -3458,7 +3743,7 @@ function ManualRecoveryCard({
                       setActiveBreakFullyRelieved(e.target.checked);
                     }}
                   />
-                  <span>Fully relieved of all duty for the entire meal period (uninterrupted)</span>
+                  <span>Fully off duty for the whole lunch, with no interruptions</span>
                 </label>
               )}
             </div>
@@ -3548,13 +3833,13 @@ function ManualRecoveryCard({
           <div className="flex flex-wrap gap-2">
             <EmpButton
               type="submit"
-              className="emp-btn-small min-h-[44px]"
+              size="sm"
               disabled={submitting || clock.recordSubmitting || !!clock.pendingRecord || (missedClockOut && (!activeShift || targetChanged))}
             >
               <Wrench aria-hidden="true" className="size-4" />
               {submitting ? 'Saving…' : 'Save missed time'}
             </EmpButton>
-            <EmpButton variant="secondary" type="button" className="emp-btn-small min-h-[44px]" disabled={submitting} onClick={() => setOpen(false)}>
+            <EmpButton variant="secondary" type="button" size="sm" disabled={submitting} onClick={() => setOpen(false)}>
               Cancel
             </EmpButton>
           </div>
@@ -3620,6 +3905,7 @@ export function ClockScreen(): ReactElement {
     place?.scrollIntoView?.({ block: 'nearest' });
   }, [clock.state, entryChanges.state]);
   const recentShifts = clock.state.status === 'ready' ? clock.state.data.recentShifts : [];
+  const reportableLunches = clock.state.status === 'ready' ? clock.state.data.reportableLunches ?? [] : [];
   const withdrawnAt = withdrawnSpot?.linkId === linkId && clock.state.status === 'ready' && !recentShifts.some((shift) => shift.id === withdrawnSpot.shiftId)
     ? Math.min(Math.max(withdrawnSpot.index, 0), recentShifts.length)
     : null;
@@ -3757,6 +4043,9 @@ export function ClockScreen(): ReactElement {
                   onRecordException={clock.recordException}
                   entryChanges={entryChangesByShift[shift.id]}
                   onEntryChanged={onEntryChanged}
+                  reportableLunches={reportableLunches.filter((lunch) => lunch.shiftId === shift.id)}
+                  lunchReports={clock.lunchReports}
+                  onReportWorkedLunch={clock.reportWorkedLunch}
                 />
               </Fragment>
             ))}

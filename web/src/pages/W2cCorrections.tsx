@@ -13,6 +13,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { W2cItemEditor } from '@/components/w2c/W2cItemEditor';
 import { useCompany } from '@/contexts/CompanyContext';
+import { formatGuamDate } from '@/lib/utils';
 import {
   AGENCY_LABELS,
   DRT_SIBLING_CHANNEL_LABELS,
@@ -67,11 +68,13 @@ function saveBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+// A calendar date (*_on, YYYY-MM-DD) shows as written; a timestamp (*_at) shows its Guam day.
 function formatDate(value: string | null | undefined): string {
   if (!value) return '—';
-  const date = new Date(value.length === 10 ? `${value}T00:00:00Z` : value);
+  if (value.length !== 10) return formatGuamDate(value) || value;
+  const date = new Date(`${value}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: value.length === 10 ? 'UTC' : 'Pacific/Guam' });
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 }
 
 function parsePositiveIntParam(raw: string | null): number | null {

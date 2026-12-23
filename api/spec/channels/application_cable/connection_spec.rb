@@ -15,6 +15,12 @@ RSpec.describe ApplicationCable::Connection, type: :channel do
     CableTicketService.issue!(user: user, company_id: company.id)
   end
 
+  it "rejects a Website editor even with a previously issued ticket" do
+    ticket = issue_ticket
+    user.update!(role: :website_editor)
+    expect { connect params: { ticket: ticket } }.to have_rejected_connection
+  end
+
   it "connects an active user in an active organization" do
     connect params: { ticket: issue_ticket }
 

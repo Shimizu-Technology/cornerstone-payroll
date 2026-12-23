@@ -163,8 +163,8 @@ for (const viewport of VIEWPORTS) {
 
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('heading', { name: 'Ben Santos' })).toBeVisible();
-      const unpaidInput = dialog.getByLabel('Unpaid meal (minutes)');
-      const paidInput = dialog.getByLabel('Paid break (minutes)');
+      const unpaidInput = dialog.getByLabel('Lunch, unpaid (minutes)');
+      const paidInput = dialog.getByLabel('Paid breaks (minutes)');
       await expect(unpaidInput).toHaveValue('35');
       await expect(paidInput).toHaveValue('0');
       await expectNoSidewaysScroll(page);

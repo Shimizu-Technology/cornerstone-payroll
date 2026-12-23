@@ -1095,7 +1095,7 @@ describe('PR 2 Undo & hours summary edge cases', () => {
     typeSpaced('246813');
     await tapForward('Continue');
     await tapForward('Yes, still working');
-    await tapForward(/^Rest break/);
+    await tapForward(/^Short break/);
     expect(startBreak.mock.calls[0][2].shiftCheck).toBe('still_working');
 
     const undoBtn = document.querySelector('[data-kiosk-undo]') as HTMLButtonElement;
@@ -1113,8 +1113,8 @@ describe('PR 2 Undo & hours summary edge cases', () => {
     await flush();
     expect(document.querySelector('main')?.getAttribute('data-kiosk-screen')).toBe('worker');
 
-    // Re-tapping Rest break after Undo still sends shiftCheck: 'still_working'.
-    await tapForward(/^Rest break/);
+    // Re-tapping Short break after Undo still sends shiftCheck: 'still_working'.
+    await tapForward(/^Short break/);
     expect(startBreak).toHaveBeenCalledTimes(2);
     expect(startBreak.mock.calls[1][2].shiftCheck).toBe('still_working');
 

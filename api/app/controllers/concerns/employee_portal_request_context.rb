@@ -42,6 +42,10 @@ module EmployeePortalRequestContext
     return unless subject.is_a?(String) && subject.present? && !subject.start_with?("pending_")
 
     user = User.find_by(clerk_id: subject)
+    if user&.website_editor?
+      @website_editor_forbidden = true
+      return
+    end
     if user&.tax_client?
       @tax_client_forbidden = true
       @tax_client_denied_user = user

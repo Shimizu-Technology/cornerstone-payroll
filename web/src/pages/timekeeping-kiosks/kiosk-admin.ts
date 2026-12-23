@@ -46,6 +46,7 @@ const STAFF_PIN_PROBLEMS: Record<string, string> = {
   pin_in_use: 'That PIN is already in use at this company. Pick a different one.',
   pin_matches_worker_number: "That PIN matches this worker's time clock number. Pick a different one.",
   pin_unavailable: PIN_UNAVAILABLE_TEXT,
+  pin_too_simple: 'That PIN is too easy to guess. Pick one that isn’t one digit repeated, a straight run, or a short pattern repeated.',
 };
 
 /** The reason for a refused staff-typed PIN, or null when the code isn't one. */
@@ -105,9 +106,25 @@ export function activeCredentialCount(workspace: TimekeepingKiosksWorkspace): nu
     ?? workspace.workers.filter((worker) => worker.credential?.status === 'active').length;
 }
 
+/** The shortest PIN-only PIN the company allows. */
 export function pinLength(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'>): number {
   return workspace.settings?.pin_length ?? DEFAULT_PIN_LENGTH;
 }
+
+export const PIN_MAX = 8;
+export const PIN_MINIMUM_OPTIONS = [4, 5, 6] as const;
+
+export function pinMax(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'>): number {
+  return workspace.settings?.pin_max ?? PIN_MAX;
+}
+
+/** "6 to 8 digits": the PIN-only range for copy and inputs. */
+export function pinRangeText(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'>): string {
+  return `${pinLength(workspace)} to ${pinMax(workspace)} digits`;
+}
+
+/** What the server refuses as too easy to guess (KioskPinPolicy.weak?), in plain words. */
+export const WEAK_PIN_RULE = 'Not allowed: one digit repeated (1111), a straight run (1234 or 4321), or a short pattern repeated (1212 or 123123).';
 
 export function pairingDurationDays(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'>): KioskPairingDurationDays {
   const value = workspace.settings?.pairing_duration_days;

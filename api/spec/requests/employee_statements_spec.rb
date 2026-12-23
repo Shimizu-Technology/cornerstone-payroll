@@ -287,7 +287,9 @@ RSpec.describe "Employee statements", type: :request do
     end
   end
 
-  describe "corrected revisions" do
+  # The examples post at hard-coded August 2026 instants, so the whole group,
+  # setup included, runs at noon Guam on Aug 29, after the last of them.
+  describe "corrected revisions", frozen_at: Time.utc(2026, 8, 29, 2) do
     let(:period) { period_on(Date.new(2026, 8, 20)) }
     let(:item) { item_for(period, payment_delivery_method: "paper_check", check_number: "4012") }
 
@@ -494,7 +496,9 @@ RSpec.describe "Employee statements", type: :request do
       expect(queries.size).to eq(1)
     end
 
-    it "keeps the pinned historical department label for old unitemized paychecks after a department rename, matching the posted PDF" do
+    # The whole example, setup included, runs at noon Guam on Oct 9, 2026, after the posting run below.
+    it "keeps the pinned historical department label for old unitemized paychecks after a department rename, matching the posted PDF",
+      frozen_at: Time.utc(2026, 10, 9, 2) do
       department = create(:department, company: company, name: "Kitchen")
       employee.update!(department: department, legacy_stub_regular_wage_label: "Kitchen")
       prior = period_on(Date.new(2026, 9, 24))

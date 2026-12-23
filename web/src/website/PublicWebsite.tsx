@@ -1,16 +1,17 @@
+import { validSocialLink } from './social';
+import { SocialLinks } from './SocialLinks';
+import { useWebsiteMedia } from './media';
 import { useEffect, useId, useState, type ReactElement } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { Menu, X } from 'lucide-react';
+import { CORE_PAGE_KEYS } from './types';
 import { FallbackContact } from './InquiryForm';
 import { PersonalTaxIntake } from './PersonalTaxIntake';
+import { FrontDeskTabletSetup } from './FrontDeskTabletSetup';
 import { FormSection, Section, type SectionContext } from './sections';
-import { BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, visiblePages } from './site-data';
-import type { WebsiteSiteData, WebsiteTemplateKey } from './types';
-
-const TEMPLATE_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
-  accounting_tax_firm: { primary: '#1d3a5f', accent: '#a16207' },
-  employer_business: { primary: '#7c2d12', accent: '#0f766e' },
-};
+import './training.css';
+import { isTrainingLayout, SCHEMA_TYPES, websitePalette, BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, navigationPages } from './site-data';
+import type { WebsiteSiteData } from './types';
 
 function useDocumentMeta(title: string, description: string | undefined, robotsIndex: boolean | undefined, enabled: boolean): void {
   useEffect(() => {
@@ -32,6 +33,66 @@ function useDocumentMeta(title: string, description: string | undefined, robotsI
     upsert('description', description);
     upsert('robots', robotsIndex === false ? 'noindex, nofollow' : undefined);
   }, [title, description, robotsIndex, enabled]);
+}
+
+// A standalone release preview can reproduce the canonical head without loading trackers.
+// The embedded editor must never change the surrounding application's metadata.
+function useSharingMeta(data: WebsiteSiteData, title: string, description: string | undefined, path: string, enabled: boolean) {
+  useEffect(() => {
+    const origin = data.canonical_origin;
+    if (!enabled || !origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) return;
+    const { branding, seo_metadata: seo, template_key, site_host_label } = data.site;
+    const name = branding.display_name?.trim() || site_host_label;
+    const summary = description?.trim() ? description : branding.tagline?.trim() ? branding.tagline : name;
+    const schemaType = seo.schema_type && Object.hasOwn(SCHEMA_TYPES, seo.schema_type)
+      ? seo.schema_type : template_key === 'accounting_tax_firm' ? 'AccountingService' : 'LocalBusiness';
+    const photo = (id?: number) => data.media?.find(item => item.id === id)?.src;
+    const absolute = (id?: number, fallback?: string) => {
+      const src = photo(id);
+      return src ? origin + src : safeHttpsUrl(fallback) ?? undefined;
+    };
+    const image = absolute(seo.og_image_media_asset_id, seo.og_image_url);
+    const icon = photo(seo.favicon_media_asset_id) || safeHttpsUrl(seo.favicon_url);
+    const nodes: HTMLElement[] = [];
+    if (icon) {
+      const link = document.createElement('link');
+      link.rel = 'icon';
+      link.href = icon;
+      nodes.push(link);
+    }
+    const fields = {
+      'og:title': title, 'og:description': summary, 'og:site_name': name, 'og:type': 'website',
+      'og:url': origin + (path ? '/' + path + '/' : '/'), 'og:image': image,
+      'twitter:card': seo.twitter_card || (image ? 'summary_large_image' : 'summary'),
+      'twitter:title': title, 'twitter:description': summary, 'twitter:image': image,
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      if (!value) continue;
+      const meta = document.createElement('meta');
+      meta.setAttribute(key.startsWith('og:') ? 'property' : 'name', key);
+      meta.content = value;
+      nodes.push(meta);
+    }
+    const sameAs = branding.social_links?.filter(validSocialLink).map(link => link.url);
+    const schema = document.createElement('script');
+    schema.type = 'application/ld+json';
+    schema.textContent = JSON.stringify({
+      '@context': 'https://schema.org', '@type': schemaType,
+      name, url: origin + '/', description: summary, image, logo: absolute(branding.logo_media_asset_id, branding.logo_url),
+      telephone: branding.contact_phone, email: branding.contact_email, address: branding.address,
+      openingHours: branding.business_hours, sameAs: sameAs?.length ? sameAs : undefined,
+    }, (_, value) => typeof value === 'string' && !value.trim() ? undefined : value);
+    nodes.push(schema);
+    const previous = Array.from(document.head.querySelectorAll(
+      'meta[property^="og:"],meta[property^="twitter:"],meta[name^="twitter:"],link[rel="icon"],script[type="application/ld+json"]',
+    ));
+    previous.forEach(node => node.remove());
+    document.head.append(...nodes);
+    return () => {
+      nodes.forEach(node => node.remove());
+      document.head.append(...previous);
+    };
+  }, [data, title, description, path, enabled]);
 }
 
 interface PublicWebsiteProps {
@@ -67,9 +128,11 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   // The editor's own address (?tab=...) is never the site's query string.
   const search = preview ? '' : location.search;
   const { site } = data;
+  const logo = useWebsiteMedia(site.branding.logo_media_asset_id)?.src;
   const branding = site.branding;
   const siteName = branding.display_name?.trim() || site.site_host_label;
-  const colors = siteColors(branding.primary_color, branding.accent_color, TEMPLATE_DEFAULTS[site.template_key]);
+  const tours = isTrainingLayout(site.template_key, branding.layout_style);
+  const colors = siteColors(branding.primary_color, branding.accent_color, websitePalette(site.template_key, branding.layout_style));
   const subPath = pathname.startsWith(basePath) ? pathname.slice(basePath.length) : pathname;
   const normalizedSubPath = subPath.replace(/^\/+|\/+$/g, '').toLowerCase();
   const taxFirm = site.template_key === 'accounting_tax_firm';
@@ -79,13 +142,14 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   const page = businessInquiry || personalIntake ? undefined : findPage(data, subPath);
   const pageTitle = businessInquiry ? 'Business tax inquiry' : personalIntake ? 'Personal tax intake' : page?.seo_title || page?.title || 'Page not found';
   const title = page?.page_key === 'home' && !page.seo_title ? siteName : formatTitle(site.seo_metadata.title_template, pageTitle, siteName);
+  useSharingMeta(data, title, page?.seo_description || site.seo_metadata.default_description, normalizedSubPath, !preview && !kiosk);
   useDocumentMeta(title, page?.seo_description || site.seo_metadata.default_description, site.seo_metadata.robots_index, !preview);
 
   // Forms name the office in sentences; the header and footer keep the site's own name.
   const sentenceName = officeName ?? siteName;
   const hasFooterContact = Boolean(branding.contact_phone || branding.contact_email || branding.address || branding.business_hours);
   const ctx: SectionContext = { basePath, branding, siteName: sentenceName, colors, template: site.template_key, pagePath: `/${normalizedSubPath}` };
-  const pages = visiblePages(data);
+  const pages = navigationPages(data);
   const homePath = basePath || '/';
 
   let content: ReactElement;
@@ -107,6 +171,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
               kiosk={kiosk}
               businessInquiryPath={`${basePath}/${BUSINESS_INQUIRY_PATH}`}
             />
+            {kiosk && <FrontDeskTabletSetup colors={colors} />}
           </div>
         </section>
       </>
@@ -139,20 +204,21 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
   }
 
   return (
-    <div className={`flex ${preview ? 'min-h-full' : 'min-h-screen'} flex-col overflow-x-clip bg-white text-slate-900 antialiased`}>
+    <div className={`flex ${tours ? 'tour-site' : ''} ${preview ? 'min-h-full' : 'min-h-screen'} @container flex-col overflow-x-clip bg-white text-slate-900 antialiased`}>
       {!preview && (
         <a href="#site-main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-slate-900 focus:shadow">
           Skip to main content
         </a>
       )}
       {kiosk
-        ? <KioskHeader siteName={siteName} logoUrl={branding.logo_url} colors={colors} />
-        : <SiteHeader siteName={siteName} logoUrl={branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} navLabel={preview ? 'Website preview menu' : 'Main'} />}
+        ? <KioskHeader siteName={siteName} logoUrl={logo ?? branding.logo_url} colors={colors} />
+        : <SiteHeader siteName={siteName} logoUrl={logo ?? branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} navLabel={preview ? 'Website preview menu' : 'Main'} />}
       {preview ? <div className="flex-1">{content}</div> : <main id="site-main" tabIndex={-1} className="flex-1 outline-none">{content}</main>}
-      {!kiosk && <footer className="border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
+      {!kiosk && <footer className="@container border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
         <div className="mx-auto grid max-w-6xl gap-8 sm:grid-cols-2">
           <div className="min-w-0">
             <p className="text-lg font-semibold">{siteName}</p>
+            <SocialLinks links={branding.social_links} />
             {branding.tagline && <p className="mt-1 text-slate-700">{branding.tagline}</p>}
           </div>
           {hasFooterContact && (
@@ -162,6 +228,11 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
             </div>
           )}
         </div>
+        {pages.some((item) => !CORE_PAGE_KEYS.includes(item.page_key)) && (
+          <nav aria-label="Footer" className="mx-auto mt-4 grid max-w-6xl grid-cols-2 gap-x-4 gap-y-2 @[40rem]:flex @[40rem]:flex-wrap @[40rem]:gap-x-5">
+            {pages.map((item) => <Link key={item.page_key} className="inline-flex min-h-11 items-center font-semibold underline" to={pagePath(basePath, item)}>{item.title}</Link>)}
+          </nav>
+        )}
         <p className="mx-auto mt-8 max-w-6xl text-sm text-slate-600">© {new Date().getFullYear()} {siteName}</p>
       </footer>}
     </div>
@@ -181,7 +252,7 @@ function PageIntro({ title, intro, colors }: { title: string; intro?: string; co
 
 /** The firm's name only, with nothing to tap away to: the front-desk kiosk, or a site with no pages. */
 function KioskHeader({ siteName, logoUrl, colors }: { siteName: string; logoUrl?: string; colors: ReturnType<typeof siteColors> }): ReactElement {
-  const safeLogo = safeHttpsUrl(logoUrl) ?? undefined;
+  const safeLogo = logoUrl?.startsWith('blob:') || logoUrl?.startsWith('/assets/media/') ? logoUrl : safeHttpsUrl(logoUrl) ?? undefined;
   return (
     <header className="border-b border-slate-200 bg-white">
       <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
@@ -198,7 +269,7 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive, na
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const menuId = useId();
-  const safeLogo = safeHttpsUrl(logoUrl) ?? undefined;
+  const safeLogo = logoUrl?.startsWith('blob:') || logoUrl?.startsWith('/assets/media/') ? logoUrl : safeHttpsUrl(logoUrl) ?? undefined;
   const linkClass = ({ isActive }: { isActive: boolean }): string =>
     `inline-flex min-h-11 items-center rounded-lg px-3 text-base font-medium ${isActive ? 'underline decoration-2 underline-offset-8' : 'hover:bg-slate-100'}`;
   const navLinks = pages.map((item) => (
@@ -213,19 +284,19 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive, na
   if (pages.length === 0) return <KioskHeader siteName={siteName} logoUrl={logoUrl} colors={colors} />;
 
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <header className="@container sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
       {/* The name keeps at least 12rem (or the full width); a menu that doesn't fit beside it moves to its own line. */}
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 sm:px-6">
         <Link to={homePath} className="flex min-h-11 min-w-[min(12rem,100%)] items-center gap-3 text-lg font-semibold" style={{ color: colors.ink }}>
           {safeLogo && <img src={safeLogo} alt="" className="h-9 w-9 shrink-0 rounded object-contain" />}
           <span className="truncate">{siteName}</span>
         </Link>
-        <nav aria-label={navLabel} className="hidden md:block">
-          <ul className="flex flex-wrap items-center gap-1">{navLinks}</ul>
+        <nav aria-label={navLabel} className="hidden min-w-0 max-w-full @[48rem]:block">
+          <ul data-scroll-row className="flex items-center gap-1 overflow-x-auto whitespace-nowrap">{navLinks}</ul>
         </nav>
         <button
           type="button"
-          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-300 md:hidden"
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-300 @[48rem]:hidden"
           aria-expanded={open}
           aria-controls={menuId}
           onClick={() => setOpen((value) => !value)}
@@ -234,7 +305,7 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive, na
           <span className="sr-only">{open ? 'Close menu' : 'Open menu'}</span>
         </button>
       </div>
-      <nav id={menuId} aria-label={navLabel} hidden={!open} className="border-t border-slate-200 px-4 py-2 md:hidden">
+      <nav id={menuId} aria-label={navLabel} hidden={!open} className="border-t border-slate-200 px-4 py-2 @[48rem]:hidden">
         <ul className="flex flex-col" onClick={() => setOpen(false)}>{navLinks}</ul>
       </nav>
     </header>

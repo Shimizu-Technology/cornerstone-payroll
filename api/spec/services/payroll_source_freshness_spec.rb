@@ -54,7 +54,7 @@ RSpec.describe PayrollSourceFreshness do
 
       expect(PayrollSourceSeal.where(pay_period_id: period.id)).to be_empty
       expect(status(period)).to eq("applies" => false, "state" => "not_applicable",
-        "accepted_corrections_awaiting_delivery" => [], "awaiting_delivery_count" => 0)
+        "accepted_corrections_awaiting_delivery" => [], "awaiting_delivery_count" => 0, "hold_rule" => "off")
       item = period.payroll_items.first.reload
       expect { item.ensure_financial_source_payment_ready! }.not_to raise_error
     end

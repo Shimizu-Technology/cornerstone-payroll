@@ -8,15 +8,20 @@ module Timekeeping
   # are evaluating and record the threshold they used, so a later change never
   # rewrites history (memo 3.4).
   module PolicySettings
-    # Revision 6 updates the kiosk lunch-relief question to complete relief from
-    # duty (29 CFR § 785.19). Prior revision-5 approvals require re-approval.
-    KIOSK_WORDING_REVISION = "revision-6"
+    # Revision 7 (W-B): lunch is the only break offered by default; the
+    # after-lunch "I did no work" question is off by default (opt-in per
+    # company), so a lunch that meets its minimum counts as unpaid by company
+    # policy; and the worker can report "I worked during lunch" (phone and
+    # kiosk) for a supervisor to mark the lunch paid (29 CFR 785.19). Revision
+    # 6 (complete relief from duty wording) and earlier approvals need
+    # re-approval.
+    KIOSK_WORDING_REVISION = "revision-7"
     # Real companies can't turn on the kiosk or phone clock until a staff
     # member records the client's wording confirmation (memo 5.2, 6).
     KIOSK_WORDING_APPROVAL_BLOCKER =
       "Record the client's approval of the time clock rules and worker wording in Timekeeping policy before turning on Phone clock."
 
-    BREAK_FIELDS = %w[rest_break_minutes minimum_unpaid_meal_minutes break_types].freeze
+    BREAK_FIELDS = %w[rest_break_minutes minimum_unpaid_meal_minutes break_types meal_relief_question].freeze
     UNITS = {
       "rest_break_minutes" => "minutes",
       "minimum_unpaid_meal_minutes" => "minutes",
@@ -28,6 +33,7 @@ module Timekeeping
       "late_delivery_review_seconds" => "seconds"
     }.freeze
     STRING_FIELDS = %w[long_break_pay_policy meal_pay_reporting_mode].freeze
+    BOOLEAN_FIELDS = %w[meal_relief_question].freeze
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -49,12 +55,19 @@ module Timekeeping
         minimum_unpaid_meal_minutes * 60
       end
 
-      def break_configuration(types)
-        {
+      # What every clock surface reads: the offered kinds, the resolved
+      # offerings (company types or built-ins) and whether the after-lunch
+      # question is asked. company is needed for the offerings.
+      def break_configuration(types, company: nil)
+        config = {
           "break_types" => types,
           "rest_break_minutes" => rest_break_minutes,
-          "minimum_unpaid_meal_minutes" => minimum_unpaid_meal_minutes
+          "minimum_unpaid_meal_minutes" => minimum_unpaid_meal_minutes,
+          "meal_relief_question" => meal_relief_question
         }
+        return config unless company
+
+        config.merge("break_options" => BreakTypes.options(company, policy: self).map(&:as_json))
       end
 
       # The long-break limit for a break type (memo 3.3). Meals share one.
@@ -100,11 +113,17 @@ module Timekeeping
     # only these fields, without returning staff notes or approval identities.
     def break_settings(company)
       policy = self.for(company)
-      policy.break_configuration(break_types_for(company)).merge(
+      policy.break_configuration(break_types_for(company), company: company).merge(
         "long_rest_threshold_minutes" => policy.long_rest_threshold_minutes,
         "long_meal_threshold_minutes" => policy.long_meal_threshold_minutes,
+        "custom_break_types" => BreakTypes.custom?(company),
         "version" => policy.version
       )
+    end
+
+    # Company-defined break types (W-B v3), for staff and client managers.
+    def update_break_types!(company:, break_types:, expected_version:, authorize:)
+      BreakTypes.save!(company: company, break_types: break_types, expected_version: expected_version, authorize: authorize)
     end
 
     def update_break_settings!(company:, attributes:, expected_version:, authorize:)
@@ -165,11 +184,13 @@ module Timekeeping
         next payload(row ? value_of(row) : default, company: locked_company) if changed.empty?
 
         row ||= TimekeepingPolicySetting.new(company: locked_company)
-        if changed.key?("break_types")
-          KioskSettings.lock!(locked_company).update!(break_types: types, updated_by_user: acting)
-        end
         row.assign_attributes(changed.except("break_types").merge("updated_by_user" => acting, "version" => expected + 1))
         save_row!(row)
+        if changed.key?("break_types")
+          KioskSettings.lock!(locked_company).update!(break_types: types, updated_by_user: acting)
+          # A newly offered break takes the values this request just saved.
+          BreakTypes.sync_kinds!(company: locked_company, kinds: types, actor: acting, policy: value_of(row))
+        end
 
         AuditLog.record!(
           user: acting,
@@ -377,10 +398,21 @@ module Timekeeping
 
           raise Error.new("invalid_break_types", "Choose each offered break type at most once.")
         end
-        valid_type = STRING_FIELDS.include?(field) ? value.is_a?(String) : value.is_a?(Integer)
+        valid_type = if BOOLEAN_FIELDS.include?(field)
+          value == true || value == false
+        elsif STRING_FIELDS.include?(field)
+          value.is_a?(String)
+        else
+          value.is_a?(Integer)
+        end
         next if valid_type
 
-        raise Error.new("invalid_policy_settings", "#{field.humanize} must be #{STRING_FIELDS.include?(field) ? 'text' : 'a whole number'}.",
+        expected = if BOOLEAN_FIELDS.include?(field)
+          "true or false"
+        else
+          STRING_FIELDS.include?(field) ? "text" : "a whole number"
+        end
+        raise Error.new("invalid_policy_settings", "#{field.humanize} must be #{expected}.",
           details: { "errors" => { field => [ "has the wrong type" ] } })
       end
       # Refused before any lock: the policy isn't offered yet (memo 2.3, 2.4).

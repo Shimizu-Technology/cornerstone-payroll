@@ -55,6 +55,9 @@ module TimeTracking
 
       import.with_lock(requires_new: true) do
         raise ArgumentError, "Only a previewed finalized time tracking batch can be reconciled" unless import.status == "previewed" && import.finalized_batch?
+        if AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: import.external_batch_id)
+          raise ArgumentError, "This time tracking batch was replaced when its lock was reopened. Wait for the new lock."
+        end
         validate_provenance!
 
         rows = Array(import.processed_payload.fetch("rows"))

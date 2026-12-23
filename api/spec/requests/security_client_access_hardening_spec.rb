@@ -706,7 +706,10 @@ RSpec.describe "Security client access & API hardening", type: :request do
       allow(PortalNotifications::Transport).to receive(:from_email).and_return("noreply@example.test")
     end
 
-    it "persists the pre-change email on activation, dispatches after commit, and retries with the same idempotency key" do
+    # The whole example, setup included, runs at 2026-11-26 20:00 UTC, which is
+    # 2026-11-27 06:00 Pacific/Guam (+10).
+    it "persists the pre-change email on activation, dispatches after commit, and retries with the same idempotency key",
+      frozen_at: Time.utc(2026, 11, 26, 20, 0, 0) do
       attempts = []
       allow(PortalNotifications::Transport).to receive(:deliver) do |payload, idempotency_key:|
         attempts << { payload: payload, idempotency_key: idempotency_key }
@@ -724,15 +727,12 @@ RSpec.describe "Security client access & API hardening", type: :request do
       )
       request_double = instance_double(ActionDispatch::Request, remote_ip: "127.0.0.1", user_agent: "RSpec", request_id: "req-1")
 
-      # 2026-11-26 20:00 UTC is 2026-11-27 06:00 Pacific/Guam (+10)
-      travel_to Time.utc(2026, 11, 26, 20, 0, 0) do
-        expect {
-          EmployeeLinks::Bind.activate!(
-            link, pending_user, request: request_double,
-            identity: { primary_email: "new.signup@example.test", primary_verified: true, verification_strategies: {} }
-          )
-        }.to have_enqueued_job(SendEmployeeActivationNoticeJob).with(link.id)
-      end
+      expect {
+        EmployeeLinks::Bind.activate!(
+          link, pending_user, request: request_double,
+          identity: { primary_email: "new.signup@example.test", primary_verified: true, verification_strategies: {} }
+        )
+      }.to have_enqueued_job(SendEmployeeActivationNoticeJob).with(link.id)
 
       expect(employee.reload.email).to eq("new.signup@example.test")
       expect(link.reload).to have_attributes(

@@ -316,6 +316,96 @@ RSpec.describe PayPeriodCorrectionService do
       end
     end
 
+    context "when the original payroll has corrective supplementals" do
+      before { setup_ytd_totals }
+
+      def supplemental_for(original, *traits, **attrs)
+        create(:pay_period, *traits, company: company, cycle: "supplemental", corrects_pay_period: original,
+          start_date: original.start_date, end_date: original.end_date, pay_date: Date.new(2024, 1, 26), **attrs)
+      end
+
+      def void(period)
+        PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+          pay_period: period, actor: actor, reason: "Undo this payroll", acknowledge_later_runs: true)
+      end
+
+      it "refuses to void the original while a committed supplemental still pays it" do
+        supplemental_for(committed_period, :committed)
+
+        expect { void(committed_period) }.to raise_error(PayPeriodCorrectionService::InvalidStateError,
+          /Void those supplemental paychecks first, then void this payroll/)
+        expect(committed_period.reload).not_to be_voided
+        expect(PayPeriodCorrectionEvent.where(pay_period_id: committed_period.id)).to be_empty
+      end
+
+      it "still voids the original once its only supplementals are voided" do
+        supplemental_for(committed_period, :voided)
+
+        expect { void(committed_period) }.not_to raise_error
+        expect(committed_period.reload).to be_voided
+      end
+
+      it "does not count a supplemental that was never committed" do
+        supplemental_for(committed_period, status: "draft")
+        supplemental_for(committed_period, :calculated)
+
+        expect { void(committed_period) }.not_to raise_error
+        expect(committed_period.reload).to be_voided
+      end
+
+      it "still voids a supplemental itself, which then lets the original be voided" do
+        supplemental = supplemental_for(committed_period, :committed)
+        create(:payroll_item, pay_period: supplemental, employee: employee, gross_pay: 100, net_pay: 80,
+          withholding_tax: 10, social_security_tax: 6.20, medicare_tax: 1.45, employer_social_security_tax: 6.20,
+          employer_medicare_tax: 1.45, retirement_payment: 0, roth_retirement_payment: 0, insurance_payment: 0,
+          loan_payment: 0, reported_tips: 0, bonus: 0, overtime_hours: 0, voided: false)
+
+        expect { void(supplemental) }.not_to raise_error
+        expect(supplemental.reload).to be_voided
+        expect { void(committed_period) }.not_to raise_error
+        expect(committed_period.reload).to be_voided
+      end
+
+      it "does not hold a single-paycheck reversal for another worker's supplemental" do
+        other = create(:employee, company: company, department: department, employment_type: "hourly", pay_rate: 20.00)
+        other_item = create(:payroll_item, pay_period: committed_period, employee: other, gross_pay: 0, net_pay: 0,
+          withholding_tax: 0, social_security_tax: 0, medicare_tax: 0, employer_social_security_tax: 0,
+          employer_medicare_tax: 0, voided: false)
+        EmployeeYtdTotal.find_or_create_by!(employee_id: other.id, year: 2024)
+        supplemental = supplemental_for(committed_period, :committed)
+        original_item = committed_period.payroll_items.find_by!(employee: employee)
+        create(:payroll_item, pay_period: supplemental, employee: employee, correction_for_payroll_item: original_item,
+          gross_pay: 100, net_pay: 80, withholding_tax: 10, social_security_tax: 6.20, medicare_tax: 1.45,
+          employer_social_security_tax: 6.20, employer_medicare_tax: 1.45, voided: false)
+
+        blockers = PayrollRevisionPaymentPreflight.new(pay_period: committed_period, payroll_item: other_item).call[:blockers]
+        expect(blockers).not_to include(PayrollRevisionPaymentPreflight::SUPPLEMENTAL_VOID_BLOCKER)
+        expect {
+          ReversePaycheckService.call(payroll_item: other_item, actor: actor, reason: "Reverse the other worker's paycheck")
+        }.not_to raise_error
+        expect(other_item.reload).not_to be_payroll_included
+      end
+
+      it "ignores a supplemental row from another company" do
+        other_company = create(:company)
+        stray = create(:pay_period, :committed, company: other_company, start_date: committed_period.start_date,
+          end_date: committed_period.end_date, pay_date: Date.new(2024, 1, 26))
+        stray.update_columns(cycle: "supplemental", corrects_pay_period_id: committed_period.id)
+        expect(committed_period.supplemental_pay_periods.reportable_committed).to include(stray)
+
+        blockers = PayrollRevisionPaymentPreflight.new(pay_period: committed_period).call[:blockers]
+        expect(blockers).not_to include(PayrollRevisionPaymentPreflight::SUPPLEMENTAL_VOID_BLOCKER)
+      end
+
+      it "leaves the reopen check as it was" do
+        supplemental_for(committed_period, :committed)
+
+        blockers = PayrollRevisionPaymentPreflight.new(pay_period: committed_period).call(reopen: true)[:blockers]
+        expect(blockers).to include("This payroll has supplemental paycheck corrections; use the reviewed correction workflow")
+        expect(blockers).not_to include(PayrollRevisionPaymentPreflight::SUPPLEMENTAL_VOID_BLOCKER)
+      end
+    end
+
     context "atomicity" do
       before { setup_ytd_totals }
 

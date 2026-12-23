@@ -164,6 +164,24 @@ RSpec.describe "Employee tax forms", type: :request do
       expect(stored).to be_empty
     end
 
+    it "commits nothing when the app's tax forms are turned off while the copies are drawn" do
+      final!
+      allow_any_instance_of(W2GuOfficialCopies).to receive(:generate).and_wrap_original do |original, *args|
+        bytes = original.call(*args)
+        enable_tax_forms!(company, tax_forms: false)
+        bytes
+      end
+
+      # As in a request: features and queries read once are cached.
+      result = ActiveRecord::Base.cache do
+        CompanyFeatures.with_cache { EmployeeDocuments::PostW2GuCopies.new(company: company, year: 2026, user: staff).call }
+      end
+
+      expect(result.status).to eq(:changed)
+      expect(EmployeeDocument.count).to eq(0)
+      expect(stored).to be_empty
+    end
+
     it "freezes one final Copy B and C per employee with a fingerprint, and a rerun posts nothing new" do
       final!
       post_copies!
@@ -264,6 +282,27 @@ RSpec.describe "Employee tax forms", type: :request do
         [ copy_of(employee).id, "skipped", "email_delivery_disabled" ], [ copy_of(coworker).id, "skipped", "no_app_access" ]
       )
       expect { poster.call }.not_to have_enqueued_job(DispatchEmployeeTaxFormNoticesJob)
+    end
+
+    it "keeps committed copies' files when the notice job can't be queued, and the sweep sends the notices" do
+      final!
+      allow(DispatchEmployeeTaxFormNoticesJob).to receive(:perform_later).and_raise(RuntimeError, "queue unavailable")
+      allow(Rails.error).to receive(:report).and_call_original
+
+      result = EmployeeDocuments::PostW2GuCopies.new(company: company, year: 2026, user: staff).call
+
+      expect(result.status).to eq(:posted)
+      expect(Rails.error).to have_received(:report).with(an_instance_of(RuntimeError), hash_including(handled: true))
+      documents = EmployeeDocument.w2gu_forms.where(company_id: company.id)
+      expect(documents.map(&:employee_id)).to contain_exactly(employee.id, coworker.id)
+      documents.each { |document| expect(Digest::SHA256.hexdigest(stored.fetch(document.storage_key))).to eq(document.sha256) }
+      expect(stored.keys).to match_array(documents.map(&:storage_key))
+      notices = EmployeeDocumentNotice.where(company_id: company.id)
+      expect(notices.pluck(:status)).to eq(%w[pending pending])
+
+      allow(DispatchEmployeeTaxFormNoticesJob).to receive(:perform_later).and_call_original
+      DispatchEmployeeTaxFormNoticesJob.perform_now
+      expect(notices.reload.pluck(:status)).to all(eq("skipped"))
     end
 
     it "is refused while the tax forms switch is off" do

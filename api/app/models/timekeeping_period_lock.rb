@@ -20,6 +20,7 @@ class TimekeepingPeriodLock < ApplicationRecord
   validates :lock_reason, :unlock_reason, length: { maximum: 1000 }
   validates :action_key, :unlock_action_key, length: { maximum: 128 }
   validates :request_fingerprint, format: { with: DIGEST_PATTERN }
+  validates :locked_by_kind, :unlocked_by_kind, inclusion: { in: Timekeeping::ActorVisibility::KINDS }, allow_nil: true
   validate :range_valid
   validate :lifecycle_fields_consistent
 

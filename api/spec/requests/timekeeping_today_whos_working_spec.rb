@@ -190,6 +190,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
         confirmed_by: org_admin, confirmed_at: Time.current, notes: "Other workweek"
       )
     end
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def staff_headers(user, target: company, act: nil)
@@ -638,6 +639,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(row).to include(
         "status" => "on_break",
         "break_type" => "paid_rest",
+        "break_type_label" => nil,
         "break_elapsed_seconds" => 360
       )
       expect(row["on_break_since"]).to be_present
@@ -652,7 +654,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       get "/api/v1/supervisor/whos_working", headers: staff_headers(supervisor)
       expect(response).to have_http_status(:ok)
       row = response.parsed_body["working"].sole
-      expect(row).to include("status" => "working", "on_break_since" => nil, "break_elapsed_seconds" => nil)
+      expect(row).to include("status" => "working", "on_break_since" => nil, "break_elapsed_seconds" => nil, "break_type_label" => nil)
 
       # 4. Ana clocks out -> immediately gone from Who's Working
       travel 10.minutes
