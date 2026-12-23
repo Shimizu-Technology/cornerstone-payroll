@@ -421,6 +421,8 @@ export interface TaxReturnDetail extends TaxReturnSummary {
   related_tax_return_id: number | null;
   income_sources: TaxIncomeSource[];
   events: TaxWorkflowEvent[];
+  /** Live (not deleted) documents on the return, in any scan state. */
+  document_count?: number | null;
 }
 
 /** Editable return fields. The stage changes only through transitionReturn. */
@@ -806,6 +808,12 @@ export const taxPracticeApi = {
   documentDownloadUrl: (returnId: number, id: number, disposition: 'attachment' | 'inline' = 'attachment') =>
     api.post<{ url: string; disposition: string; expires_in: number; expires_at: string }>(
       `${returnPath(returnId)}/documents/${id}/download_url`, { disposition }),
+  /**
+   * The return's Preparer packet: one PDF (cover page, then its clean documents in a standard order) for the
+   * preparer's tax software. Refused (422 tax_preparer_packet_empty or tax_preparer_packet_too_large) with a message to show.
+   */
+  downloadPreparerPacket: (returnId: number) =>
+    api.getBlobWithParams(`${returnPath(returnId)}/documents/preparer_packet`),
   /** Re-queues a document whose malware scan ended in error (never infected/clean, never marks clean). */
   rescanDocument: (returnId: number, id: number) =>
     api.post<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}/rescan`).then((response) => response.document),

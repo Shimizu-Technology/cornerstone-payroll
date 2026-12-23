@@ -82,6 +82,28 @@ RSpec.describe "Tax Documents Vault services" do
       expect(storage.read(vault_key, prefix: described_class::VAULT_PREFIX, max_bytes: 64.kilobytes).bytesize).to eq(64.kilobytes)
     end
 
+    it "stops a remote download at read_timeout without yielding, and leaves callers without one untimed" do
+      client = Aws::S3::Client.new(stub_responses: true, region: "us-west-2", access_key_id: "k", secret_access_key: "s")
+      client.stub_responses(:get_object, { body: "x" * 10 })
+      storage = described_class.new(env: s3_env, client: client)
+      slow = client.method(:get_object)
+      allow(client).to receive(:get_object) do |*args, **kwargs, &block|
+        sleep 2
+        slow.call(*args, **kwargs, &block)
+      end
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      expect do
+        storage.with_tempfile(vault_key, prefix: described_class::VAULT_PREFIX, read_timeout: 0.2) { raise "yielded a partial object" }
+      end.to raise_error(described_class::ReadTimedOut)
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 1.5
+      expect { storage.with_tempfile(vault_key, prefix: described_class::VAULT_PREFIX, read_timeout: 0) { raise "yielded" } }
+        .to raise_error(described_class::ReadTimedOut)
+
+      expect(Timeout).not_to receive(:timeout)
+      expect(storage.with_tempfile(vault_key, prefix: described_class::VAULT_PREFIX, &:read)).to eq("x" * 10)
+    end
+
     it "writes uploads to quarantine without overwriting, and promotes only an unchanged file" do
       storage = described_class.new
       quarantine_key = vault_key.sub("tax_vault/", "tax_quarantine/")

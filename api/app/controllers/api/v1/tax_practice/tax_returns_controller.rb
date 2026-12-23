@@ -345,7 +345,8 @@ module Api
 
         def detail(tax_return)
           TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
-            events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a)
+            events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a,
+            document_count: tax_return.documents.for_organization(tax_organization).live.count)
         end
 
         def list_query
