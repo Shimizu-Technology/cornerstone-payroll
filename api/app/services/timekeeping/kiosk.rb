@@ -5600,8 +5600,9 @@ module Timekeeping
     # generated PIN. Runs inside assign_all_worker_pins!'s company and settings
     # locks. In PIN only the active count may not pass the limit, so workers
     # past it are counted and left for the manager to handle. A worker with no
-    # clock subject yet is skipped and counted while earlier payroll has no
-    # time seal (Timekeeping::GoLiveGuard), so the rest of the batch still
+    # clock subject yet is skipped and counted while refuse_new_subject!
+    # would refuse them (Timekeeping::GoLiveGuard.new_subject_blocker: AIRE
+    # history, or earlier payroll on hold), so the rest of the batch still
     # commits.
     def issue_pins_for_workers_without_credentials!(locked_company, plan, actor:, now:)
       room = plan[:room]
@@ -5621,7 +5622,7 @@ module Timekeeping
 
         subject = lock_clock_subject!(locked_company, employee, create_if_missing: false)
         unless subject
-          blocked = Timekeeping::GoLiveGuard.blocker(locked_company).present? if blocked.nil?
+          blocked = Timekeeping::GoLiveGuard.new_subject_blocker(locked_company).present? if blocked.nil?
           if blocked
             skipped_unsealed += 1
             next

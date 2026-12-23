@@ -315,6 +315,22 @@ describe('CompanyModules', () => {
     expect(screen.queryByRole('button', { name: 'Turn on Credentials' })).toBeNull();
   });
 
+  it('links each pay run the Phone clock go-live blocker names, and shows nothing extra for another blocker', async () => {
+    const blocked: CompanyModule = {
+      ...off, key: 'timekeeping.phone_clock', label: 'Phone clock', parent_label: null, parent_on: true,
+      activation_blocker: "Time tracking can't start for this company yet. It has 1 pay run to review first.",
+      activation_blocker_runs: [{ id: 42, label: 'regular payroll paid Nov 13, 2026 (committed, time needs an admin’s review)' }],
+    };
+    const other: CompanyModule = { ...off, key: 'hr.credentials', label: 'Credentials', activation_blocker: 'Add a type.', activation_blocker_runs: [] };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [blocked, other] });
+    render(<CompanyModules companyId={7} canManage />);
+
+    const link = await screen.findByRole('link', { name: 'Review regular payroll paid Nov 13, 2026 (committed, time needs an admin’s review)' });
+    expect(link.getAttribute('href')).toBe('/companies/7/pay-runs/42/overview');
+    expect(screen.getAllByRole('list', { name: 'Pay runs to review' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Turn on Phone clock' })).toBeNull();
+  });
+
   it('turns on credentials without a typed attestation once an active credential type exists', async () => {
     const credsReady: CompanyModule = {
       ...off, key: 'hr.credentials', label: 'Credentials', parent_label: 'Staff checklists', parent_on: true,

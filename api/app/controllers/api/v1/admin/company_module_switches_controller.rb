@@ -137,6 +137,7 @@ module Api
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
                 activation_blocker: blocker,
                 activation_warnings: activation_warnings_for(key, practice: practice),
+                activation_blocker_runs: activation_blocker_runs_for(key, practice: practice, blocker: blocker),
                 **entitlements.switch_status(key, on: on, readiness_pending: practice || !parent_on || blocker.present?),
                 note: ModuleSwitch::NOTES[key],
                 second_factor_required: ModuleSwitch::SECOND_FACTOR_KEYS.include?(key),
@@ -182,11 +183,30 @@ module Api
         end
 
         # Warnings shown at switch-on that don't block it: certified payroll's
-        # pay schedule alignment (docs/certified-payroll/CALCULATION_DESIGN.md §5.2).
+        # pay schedule alignment (docs/certified-payroll/CALCULATION_DESIGN.md §5.2),
+        # and Phone clock starting inside a committed or approved run's dates
+        # (W-F design 5.4).
         def activation_warnings_for(key, practice:)
-          return [] if practice || key != ModuleSwitch::CERTIFIED_PAYROLL_KEY
+          return [] if practice
+          return [ Timekeeping::GoLiveGuard.covered_dates_warning(@module_company) ].compact if key == ModuleSwitch::PHONE_CLOCK_KEY
+          return [] if key != ModuleSwitch::CERTIFIED_PAYROLL_KEY
 
           [ ::CertifiedPayroll::ScheduleAlignment.warning(@module_company) ].compact
+        end
+
+        # The pay runs a Phone clock go-live blocker names, so the screen can
+        # link to each one to review. Empty when another blocker is shown.
+        def activation_blocker_runs_for(key, practice:, blocker:)
+          return [] if practice || blocker.blank? || key != ModuleSwitch::PHONE_CLOCK_KEY
+          return [] unless (guard = phone_clock_guard) && guard[:message] == blocker
+
+          guard[:runs]
+        end
+
+        def phone_clock_guard
+          return @phone_clock_guard if defined?(@phone_clock_guard)
+
+          @phone_clock_guard = Timekeeping::GoLiveGuard.blocking_details(@module_company)
         end
 
         def activation_blocker_for(key, practice:, w4_readiness:)
@@ -199,7 +219,7 @@ module Api
             end
 
             blocker = ModuleSwitch.phone_clock_single_clock_blocker(@module_company) ||
-              Timekeeping::GoLiveGuard.blocker(@module_company)
+              phone_clock_guard&.fetch(:message)
             return blocker if blocker
           end
           if key == ModuleSwitch::CUTOFF_CONTROLS_KEY && (blocker = ModuleSwitch.cutoff_controls_activation_blocker(@module_company))

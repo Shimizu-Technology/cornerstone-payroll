@@ -21,8 +21,10 @@ export interface CompanyModule {
   parent_on: boolean;
   required_checks: Record<string, string>;
   activation_blocker: string | null;
-  /** Shown in the switch-on form without blocking it (certified payroll's pay schedule alignment). */
+  /** Shown in the switch-on form without blocking it (certified payroll's pay schedule alignment, Phone clock's covered dates). */
   activation_warnings?: string[];
+  /** Pay runs the Phone clock go-live blocker names, each linked for review. */
+  activation_blocker_runs?: { id: number; label: string }[];
   /** Shown for a key whose behaviour arrives in a later update. */
   note?: string | null;
   /** Turning it on needs the admin's fresh second factor (useStepUpRequest). */

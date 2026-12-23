@@ -461,7 +461,7 @@ RSpec.describe "Staff module switches", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
-    it "blocks status and PATCH with the single-clock blocker while an external time source is active, and clears it once that source is off" do
+    it "blocks status and PATCH with the single-clock blocker while an external time source is active, then the AIRE blocker once it is off" do
       approve!
       source = create(:time_tracking_source, company: company, source_type: "aire_services")
 
@@ -472,9 +472,11 @@ RSpec.describe "Staff module switches", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
 
+      # W-F PR 4: a deactivated AIRE source still blocks until converted
+      # history is kept apart from clock time (W-F PR 5).
       source.update!(active: false)
       get path, headers: token_headers
-      expect(module_status).to include("activation_blocker" => nil)
+      expect(module_status).to include("activation_blocker" => Timekeeping::GoLiveGuard::AIRE_MESSAGE, "activation_blocker_runs" => [])
     end
 
     it "shows and enforces the earlier-payroll blocker while a committed run has no time seal, and clears it once sealed" do
@@ -490,12 +492,30 @@ RSpec.describe "Staff module switches", type: :request do
         .not_to change(CompanyModuleSwitch, :count)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("error")).to eq(blocker)
+      get path, headers: token_headers
+      expect(module_status["activation_blocker_runs"]).to eq([ { "id" => period.id, "label" => "regular payroll paid Nov 13, 2026 (committed)" } ])
 
       PayrollSourceSeal.create!(company_id: company.id, pay_period_id: period.id, stage: "commit", payable_revision_digest: "a" * 64,
         source_digest: "a" * 64, spanning_started_on: period.start_date, spanning_ended_on: period.end_date,
         material_ended_on: period.end_date, sealed_at: Time.current, evidence: {})
       get path, headers: token_headers
-      expect(module_status).to include("activation_blocker" => nil)
+      expect(module_status).to include("activation_blocker" => nil, "activation_blocker_runs" => [])
+    end
+
+    it "warns, without blocking, when a committed or approved run covers today or later" do
+      approve!
+      get path, headers: token_headers
+      expect(module_status).to include("activation_blocker" => nil, "activation_warnings" => [])
+
+      today = PayrollBusinessClock.today
+      period = create(:pay_period, company: company, status: "committed", committed_at: Time.current,
+        start_date: today - 3, end_date: today + 10, pay_date: today + 13)
+      PayrollSourceSeal.create!(company_id: company.id, pay_period_id: period.id, stage: "commit", payable_revision_digest: "a" * 64,
+        source_digest: "a" * 64, spanning_started_on: period.start_date, spanning_ended_on: period.end_date,
+        material_ended_on: period.end_date, sealed_at: Time.current, evidence: {})
+      get path, headers: token_headers
+      expect(module_status).to include("activation_blocker" => nil,
+        "activation_warnings" => [ Timekeeping::GoLiveGuard::COVERED_DATES_WARNING ])
     end
 
     it "asks for the readiness results, then a fresh second factor, and records the checks when it turns on" do

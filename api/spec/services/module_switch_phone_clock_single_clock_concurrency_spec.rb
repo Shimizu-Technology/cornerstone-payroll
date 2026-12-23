@@ -32,6 +32,8 @@ RSpec.describe "Phone clock single-clock lock ordering", :postgres_concurrency, 
     end
     # Policy settings are retained rows that can't be cleaned up here; the wording gate has its own specs.
     allow(Timekeeping::PolicySettings).to receive(:kiosk_wording_approved_for_switch_on?).and_return(true)
+    # The AIRE history blocker (W-F PR 4) has its own specs; these race the single-clock lock as if PR 5 had shipped.
+    allow(Timekeeping::GoLiveGuard).to receive(:converted_history_excluded?).and_return(true)
   end
 
   after do
