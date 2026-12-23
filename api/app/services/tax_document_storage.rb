@@ -196,7 +196,7 @@ class TaxDocumentStorage
   # read_timeout (seconds, default none) caps the whole bucket download, not
   # each read as the SDK's http_read_timeout does; past it, ReadTimedOut.
   # The half-written tempfile is discarded and never yielded, and the SDK
-  # closes an interrupted connection instead of returning it to its pool.
+  # drops an interrupted connection from its pool rather than reusing it.
   # Only the download is timed, never the caller's block.
   def with_tempfile(key, prefix:, max_bytes: TaxReturnDocument::MAX_BYTES, read_timeout: nil)
     check_key!(key, prefix)

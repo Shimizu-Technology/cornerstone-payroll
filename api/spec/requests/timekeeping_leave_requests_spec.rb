@@ -243,6 +243,8 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(status_of.call(cancelled_id)).to eq("cancelled")
       expect(status_of.call(existing_id)).to eq("pending")
       expect(count.call).to eq(2)
+      # Restore the controller check, so the coworker below goes through it.
+      allow_any_instance_of(Api::V1::EmployeePortal::LeaveRequestsController).to receive(:require_leave_access!).and_call_original
 
       # A W-2 coworker is unaffected, and staff can still clear the old request.
       request_leave(worker_b, link_b, { leave_type: "sick", start_date: "2026-12-29" })

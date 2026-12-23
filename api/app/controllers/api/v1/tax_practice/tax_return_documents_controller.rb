@@ -184,6 +184,9 @@ module Api
           packet = nil
           document_count = 0
           acquired = false
+          # One reference for both the acquire and the release, so they always
+          # act on the same semaphore.
+          slots = TaxReturns::PreparerPacket::BUILD_SLOTS
           TenantScope.with_tax_staff(tax_organization.id) do
             set_tax_return
             next if performed?
@@ -192,7 +195,7 @@ module Api
             document_count = scope.size
             next refuse_packet("tax_preparer_packet_empty", "This return has no documents yet.", 0) if scope.empty?
 
-            acquired = TaxReturns::PreparerPacket::BUILD_SLOTS.try_acquire
+            acquired = slots.try_acquire
             next refuse_packet_busy(document_count) unless acquired
 
             packet = TaxReturns::PreparerPacket.new(tax_return: @tax_return, documents: scope, generated_by: current_user,
@@ -228,7 +231,7 @@ module Api
           send_data result.pdf, filename: result.filename, type: "application/pdf", disposition: "attachment"
           response.headers["Cache-Control"] = "private, no-store"
         ensure
-          TaxReturns::PreparerPacket::BUILD_SLOTS.release if acquired
+          slots.release if acquired
         end
 
         # POST /api/v1/tax_practice/returns/:tax_return_id/documents/:id/rescan
