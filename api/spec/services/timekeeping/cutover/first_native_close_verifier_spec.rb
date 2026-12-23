@@ -448,11 +448,11 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       ].each do |forbidden|
         expect(serialized).not_to include(forbidden)
       end
-      # The check number must not appear as a value. Matched with hex
-      # boundaries so the report's own SHA-256 digests (deterministic for a
-      # given as_of date) can't collide with it, as "...a90010..." did on
-      # 2026-12-24.
-      expect(serialized).not_to match(/(?<![0-9a-f])9001(?![0-9a-f])/i)
+      # The check number must not appear anywhere, even formatted
+      # ("00009001", "ref9001"). The report's own SHA-256 digests are removed
+      # first: they're deterministic for a given as_of date and can contain the
+      # digits by chance, as "...a90010..." did on 2026-12-24.
+      expect(serialized.gsub(/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/i, "")).not_to include("9001")
     end
 
     it "uses REPEATABLE READ + SET TRANSACTION READ ONLY when called outside an open transaction" do
