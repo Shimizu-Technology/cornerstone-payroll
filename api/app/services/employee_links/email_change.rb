@@ -34,6 +34,8 @@ module EmployeeLinks
       return if EmployeeLinks.normalized_email(from).to_s == EmployeeLinks.normalized_email(to).to_s
 
       revoke_w9_invites!(employee, actor || Current.user) if employee.contractor?
+      # An emailed W-4 link went to the old address (W4Routes audits the close).
+      close_w4_links!(employee, actor || Current.user) unless employee.contractor?
       links = EmployeeAccountLink.where(employee_id: employee.id).where.not(status: "revoked").order(:id).lock.to_a
       # Ended links, and every link on the records this one replaced (each
       # W-2/1099 change), read without a lock: only open invites change
@@ -98,6 +100,16 @@ module EmployeeLinks
           organization_id: employee.company.organization_id, action: "employee_w9#invites_revoked_after_email_change",
           record_type: "Employee", record_id: employee.id, event_category: "compliance", metadata: { revoked_count: closed.size })
       end
+    end
+
+    # A W-2 worker's emailed W-4 link went to the old address, so it closes
+    # the same way (W4Routes audits it as employee_w4#links_closed).
+    def close_w4_links!(employee, user)
+      return unless EmployeeW4Invite.where(company_id: employee.company_id, employee_id: employee.id, status: "pending").exists?
+
+      audit_actor = change_actor(user)
+      W4Routes.close_others!(employee: employee, reason: "email_changed",
+        actor: user && audit_actor.type != "employee" ? user : audit_actor)
     end
 
     def close_invite!(link, now, user, audit_actor)

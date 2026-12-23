@@ -43,7 +43,17 @@ RSpec.describe "Certified payroll supplemental chains (CP-1.3a §10 E5, E7)" do
     original = ordinary_run!(2)
     supplemental = correct!(original, 10)
     expect(supplemental.reload).to be_committed
+    # Voiding an original with a committed supplemental is now refused; an
+    # orphan exists only in history voided before that blocker, so rebuild
+    # that state with the new blocker alone lifted.
+    expect { void!(original) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /Void those supplemental paychecks first/)
+    allow_any_instance_of(PayrollRevisionPaymentPreflight).to receive(:call).and_wrap_original do |method, **kwargs|
+      result = method.call(**kwargs)
+      blockers = result[:blockers] - [ PayrollRevisionPaymentPreflight::SUPPLEMENTAL_VOID_BLOCKER ]
+      result.merge(blockers: blockers, eligible: blockers.empty?)
+    end
     void!(original)
+    allow_any_instance_of(PayrollRevisionPaymentPreflight).to receive(:call).and_call_original
     certified = certified_private_run!(7, 8..12)
     expect { certified_approve!(certified, admin) }.to raise_error(gate_error, /worked 43.00 hours in the week of June 7, 2026/)
   end

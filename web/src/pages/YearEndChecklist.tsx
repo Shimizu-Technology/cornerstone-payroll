@@ -288,6 +288,12 @@ export function YearEndChecklist(): ReactElement {
               <EmployeeW2Copies key={`w2-copies:${scope}`} companyId={companyId} companyName={checklist.company.name} year={year}
                 canWrite={canWriteCompany(activeCompany, 'manage_client_administration')} checklistLoading={loading} />
             )}
+            {/* Shown when Cornerstone files the 1099s, or while copies posted earlier exist. */}
+            {canManageCopies && (
+              <EmployeeW2Copies key={`1099-copies:${scope}`} form="form_1099_nec" companyId={companyId} companyName={checklist.company.name}
+                year={year} canWrite={canWriteCompany(activeCompany, 'manage_client_administration')} checklistLoading={loading}
+                hideWhenEmpty={!checklist.files_1099} />
+            )}
 
             <PayrollHistoryReview key={`payroll-history:${scope}`} companyId={companyId} year={year} onSaved={onSaved} onRefresh={onRefresh} />
           </>

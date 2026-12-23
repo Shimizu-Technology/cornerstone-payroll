@@ -22,12 +22,12 @@ module EmployeeLinks
       new(...).call
     end
 
-    def initialize(user:, token:, code:, date_of_birth:, ssn_last4:, azp: nil, request: nil, terms_version: nil, session: nil,
+    def initialize(user:, token:, code:, date_of_birth:, ssn_last4:, ein: nil, azp: nil, request: nil, terms_version: nil, session: nil,
       clerk: ClerkInvitationService.new)
       @user = user
       # The verified Clerk token payload (Reactivate checks when it was issued).
       @session = session
-      @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4 }
+      @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4, ein: ein }
       @azp = azp
       @request = request
       @terms_version = terms_version
@@ -87,6 +87,9 @@ module EmployeeLinks
       EmployeeLinks.audit!(link, audit_action, user: @user, request: @request,
         metadata: { via: link.invite_delivery, invited_by_id: link.invited_by_id,
           routed_to_login: link.claim_user_id.present?, terms_version: @terms_version }.compact)
+      # The app now takes this worker's W-4s, so open emailed W-4 links close
+      # (Verify holds the company and employee locks).
+      W4Routes.close_for_app_login!(link.employee, actor: @user)
     end
 
     def audit_action

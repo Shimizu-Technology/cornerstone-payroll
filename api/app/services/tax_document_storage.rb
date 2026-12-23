@@ -4,6 +4,7 @@ require "aws-sdk-s3"
 require "digest"
 require "fileutils"
 require "tempfile"
+require "timeout"
 
 # Storage for the private Tax Documents Vault (#973), in two targets that
 # never share a key namespace:
@@ -28,6 +29,9 @@ class TaxDocumentStorage
   class InvalidKeyError < StandardError; end
   class ChecksumMismatch < StorageError; end
   class ObjectTooLarge < StorageError; end
+  # A bucket download that ran past with_tempfile's read_timeout. Not a
+  # StorageError: the object may be fine, the caller ran out of time.
+  class ReadTimedOut < StandardError; end
 
   QUARANTINE_PREFIX = "tax_quarantine/"
   VAULT_PREFIX = "tax_vault/"
@@ -189,7 +193,12 @@ class TaxDocumentStorage
 
   # Streams the object into a binary Tempfile for the block, stopping as
   # soon as it passes max_bytes (ObjectTooLarge) rather than after it lands.
-  def with_tempfile(key, prefix:, max_bytes: TaxReturnDocument::MAX_BYTES)
+  # read_timeout (seconds, default none) caps the whole bucket download, not
+  # each read as the SDK's http_read_timeout does; past it, ReadTimedOut.
+  # The half-written tempfile is discarded and never yielded, and the SDK
+  # drops an interrupted connection from its pool rather than reusing it.
+  # Only the download is timed, never the caller's block.
+  def with_tempfile(key, prefix:, max_bytes: TaxReturnDocument::MAX_BYTES, read_timeout: nil)
     check_key!(key, prefix)
     limit = Integer(max_bytes)
     Tempfile.create([ "tax-document-", ".bin" ], binmode: true) do |file|
@@ -207,7 +216,20 @@ class TaxDocumentStorage
           end
         end
       else
-        client.get_object(bucket: bucket_for(prefix), key: key) { |chunk| write.call(chunk) }
+        download = -> { client.get_object(bucket: bucket_for(prefix), key: key) { |chunk| write.call(chunk) } }
+        if read_timeout.nil?
+          download.call
+        else
+          raise ReadTimedOut, "Tax storage read ran out of time" unless read_timeout.positive?
+
+          # No custom class: Timeout::ExitException (an Exception) gets past
+          # the SDK's own rescues, and comes out here as Timeout::Error.
+          begin
+            Timeout.timeout(read_timeout) { download.call }
+          rescue Timeout::Error
+            raise ReadTimedOut, "Tax storage read ran out of time"
+          end
+        end
       end
       file.flush
       file.rewind

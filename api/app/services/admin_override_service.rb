@@ -117,7 +117,7 @@ class AdminOverrideService
 
   def self.perform!(company:, subject:, actor:, action:, reason:, capability:, impersonated:, snapshot:,
     preflight: {}, fresh_required: false, verified: false, organization_wide: false, client_managers: false, skip_record: nil,
-    after_record: nil, organization_lock: nil)
+    after_record: nil, organization_lock: nil, row_lock: "FOR UPDATE")
     verify_session!(verified: !fresh_required || verified, impersonated: impersonated)
     reason = reason!(reason)
 
@@ -131,10 +131,16 @@ class AdminOverrideService
         # A block that re-reads entitlements locks the organization first
         # (canonical order: Organization -> Company), never after the company.
         OrganizationLock.acquire!(company.organization_id, mode: organization_lock) if organization_lock
-        company.lock!
+        # row_lock: "FOR NO KEY UPDATE" still excludes every other writer of
+        # these rows, but lets a transaction that inserts rows referencing them
+        # (foreign key FOR KEY SHARE) through. AIRE lock changes pass it, since
+        # previews and late-hours runs insert such rows while holding the
+        # source lock those changes take next. A later NO KEY UPDATE in the same
+        # transaction can't downgrade a FOR UPDATE taken here.
+        company.lock!(row_lock)
       end
-      actor = authorize!(actor: actor, company: company, capability: capability)
-      subject.lock! unless subject == company
+      actor = authorize!(actor: actor, company: company, capability: capability, row_lock: row_lock)
+      subject.lock!(row_lock) unless subject == company
       record!(company: company, subject: subject, actor: actor, reason: reason, action: action,
         snapshot: snapshot, preflight: preflight, audit_metadata: {}, self_override: false, skip_record: skip_record,
         notify: ->(entry) do
@@ -151,12 +157,12 @@ class AdminOverrideService
     raise AccessDenied, "A fresh sign-in is required" unless verified == true
   end
 
-  private_class_method def self.authorize!(actor:, company:, capability: :break_glass)
+  private_class_method def self.authorize!(actor:, company:, capability: :break_glass, row_lock: "FOR UPDATE")
     if company.practice_copy? || company.test_workspace_archived_at.present?
       raise AccessDenied, "Admin overrides are unavailable in this workspace"
     end
 
-    actor = User.lock.find_by(id: actor&.id)
+    actor = User.lock(row_lock).find_by(id: actor&.id)
     company.company_assignments.where(user_id: actor&.id).lock.load
     unless StaffRolePolicy.allowed?(actor, capability, company: company) &&
         actor.payroll_access_allowed? && actor.can_access_company?(company.id) &&

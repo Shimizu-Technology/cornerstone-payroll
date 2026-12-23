@@ -72,6 +72,7 @@ require Rails.root.join("db/migrate/20261215090000_create_timekeeping_period_own
 require Rails.root.join("db/migrate/20261215110000_create_timekeeping_handoff_rehearsals")
 require Rails.root.join("db/migrate/20261218200000_add_timekeeping_shift_withdrawals_and_change_requests")
 require Rails.root.join("db/migrate/20261220130000_add_onboarding_form_requests_and_w9_intake")
+require Rails.root.join("db/migrate/20261222120000_add_w9_links_to_onboarding_form_sends")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -223,6 +224,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         filing_corrections_key.suppress_messages { filing_corrections_key.down }
         w4_assisted_key.suppress_messages { w4_assisted_key.down }
         # onboarding_form_requests references the W-9 invites, so it comes off first and goes back last.
+        # Bulk W-9 sends reference the W-9 invites too: off first, back last.
+        w9_sends = AddW9LinksToOnboardingFormSends.new
+        w9_sends.suppress_messages { w9_sends.down }
         onboarding_requests = AddOnboardingFormRequestsAndW9Intake.new
         onboarding_requests.suppress_messages { onboarding_requests.down }
         w9_tables.suppress_messages { w9_tables.down }
@@ -252,6 +256,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         w9_digital_key.suppress_messages { w9_digital_key.up }
         w9_tables.suppress_messages { w9_tables.up }
         onboarding_requests.suppress_messages { onboarding_requests.up }
+        w9_sends.suppress_messages { w9_sends.up }
         w4_assisted_key.suppress_messages { w4_assisted_key.up }
         connection.execute("ALTER TABLE company_module_switches VALIDATE CONSTRAINT company_module_switches_key_check")
         filing_corrections_key.suppress_messages { filing_corrections_key.up }

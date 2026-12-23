@@ -7,6 +7,7 @@ import { Menu, X } from 'lucide-react';
 import { CORE_PAGE_KEYS } from './types';
 import { FallbackContact } from './InquiryForm';
 import { PersonalTaxIntake } from './PersonalTaxIntake';
+import { FrontDeskTabletSetup } from './FrontDeskTabletSetup';
 import { FormSection, Section, type SectionContext } from './sections';
 import './training.css';
 import { isTrainingLayout, SCHEMA_TYPES, websitePalette, BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, navigationPages } from './site-data';
@@ -170,6 +171,7 @@ export function PublicWebsite({ data, basePath, officeName, pathname: previewPat
               kiosk={kiosk}
               businessInquiryPath={`${basePath}/${BUSINESS_INQUIRY_PATH}`}
             />
+            {kiosk && <FrontDeskTabletSetup colors={colors} />}
           </div>
         </section>
       </>

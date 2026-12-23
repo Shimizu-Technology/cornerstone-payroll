@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -12,7 +12,7 @@ import type {
   TimekeepingWorkCategory,
   TimekeepingWorkerAssignment,
 } from '@/services/timekeeping-assignments';
-import { apiErrorCode, staffPinProblemText, suggestWorkerCode } from '@/pages/timekeeping-kiosks/kiosk-admin';
+import { apiErrorCode, PIN_MAX, staffPinProblemText, suggestWorkerCode, WEAK_PIN_RULE } from '@/pages/timekeeping-kiosks/kiosk-admin';
 import { useStaffPinCheck } from '@/pages/timekeeping-kiosks/useStaffPinCheck';
 import { employeePayInput, paySummaryLine } from '@/lib/worker-pay-summary';
 import type { Employee } from '@/types';
@@ -96,9 +96,7 @@ function draftFrom(assignment: TimekeepingWorkerAssignment | null, catalog: Cata
 
 // From the kiosk roster's employee_app_status, which the server works out with the same test the
 // "Let them set it in the app" choice applies, so this line and that choice always agree.
-// A 1099 contractor has no employee app account (and no Employee app card), so a "Not invited"
-// contractor gets a typed or generated PIN instead of an invite.
-function appReadiness(status: KioskWorkerAppStatus | null, contractor = false): { label: string; detail: string } | null {
+function appReadiness(status: KioskWorkerAppStatus | null): { label: string; detail: string } | null {
   switch (status) {
     case null:
       return null;
@@ -109,9 +107,7 @@ function appReadiness(status: KioskWorkerAppStatus | null, contractor = false): 
     case 'inactive':
       return { label: 'Not available for a self-set PIN', detail: 'Their app sign-in is off, locked or not allowed right now, so type or generate a PIN for them.' };
     default:
-      return contractor
-        ? { label: 'Not used', detail: "Contractors don't get the employee app, so set their PIN here." }
-        : { label: 'Not invited', detail: 'Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.' };
+      return { label: 'Not invited', detail: 'Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.' };
   }
 }
 
@@ -123,6 +119,9 @@ function appReadiness(status: KioskWorkerAppStatus | null, contractor = false): 
 export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = 'staff', api }: Props): ReactElement | null {
   const adapter = api ?? (audience === 'staff' ? staffEmployeeTimeClockApi : null);
   const [mode, setMode] = useState<KioskIdentificationMode>('pin_only');
+  // The company's shortest PIN-only PIN; PINs may be longer, up to PIN_MAX.
+  const [pinMinimum, setPinMinimum] = useState(6);
+  const pinRange = useMemo(() => ({ min: pinMinimum, max: PIN_MAX }), [pinMinimum]);
   const [credential, setCredential] = useState<AdminKioskCredential | null>(null);
   const [catalog, setCatalog] = useState<Catalog>(EMPTY_CATALOG);
   const [assignment, setAssignment] = useState<TimekeepingWorkerAssignment | null>(null);
@@ -146,7 +145,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   const cardRef = useRef<HTMLDivElement>(null);
   const scrolledKeyRef = useRef<string | null>(null);
   const { notify } = useFeedback();
-  const pinCheck = useStaffPinCheck(mode === 'pin_only' && pinChoice === 'custom' ? String(employee.id) : null, pin, 6, adapter?.checkWorkerPin);
+  const pinCheck = useStaffPinCheck(mode === 'pin_only' && pinChoice === 'custom' ? String(employee.id) : null, pin, pinRange, adapter?.checkWorkerPin);
 
   const load = useCallback(async (isLive: () => boolean): Promise<void> => {
     if (!adapter) return;
@@ -180,6 +179,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
       const nextMode = kiosks.settings?.identification_mode ?? 'pin_only';
       const nextCredential = worker?.credential ?? null;
       setMode(nextMode);
+      setPinMinimum(kiosks.settings?.pin_length ?? 6);
       setCredential(nextCredential);
       setAssignment(current);
       setCatalog(nextCatalog);
@@ -376,7 +376,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   const pinOnly = mode === 'pin_only';
 
   const workerName = [employee.first_name, employee.last_name].filter(Boolean).join(' ');
-  const readiness = appReadiness(appStatus, employee.employment_type === 'contractor');
+  const readiness = appReadiness(appStatus);
   const sitesText = assignment?.sites.length
     ? assignment.sites.map((site) => (site.is_primary && assignment.sites.length > 1 ? `${site.name} (primary)` : site.name)).join(', ')
     : 'Not assigned';
@@ -542,7 +542,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
       ];
 
   const customPinInvalid = pinOnly
-    ? pin.length !== 6 || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem'
+    ? pin.length < pinMinimum || pin.length > PIN_MAX || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem'
     : (pin.length < 4 || pin.length > 8 || workerCode.trim() === '');
 
   const toggleSite = (siteId: number): void => {
@@ -755,14 +755,14 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
                 {pinChoice === 'custom' && (
                   <div>
                     <label htmlFor={`employee-pin-${employee.id}`} className="text-sm font-medium">
-                      {pinOnly ? '6-digit PIN' : 'PIN (4–8 digits)'}
+                      {pinOnly ? `PIN (${pinMinimum}–${PIN_MAX} digits)` : 'PIN (4–8 digits)'}
                     </label>
                     <input
                       id={`employee-pin-${employee.id}`}
                       inputMode="numeric"
-                      maxLength={pinOnly ? 6 : 8}
+                      maxLength={PIN_MAX}
                       value={pin}
-                      onChange={(event) => { setPin(event.target.value.replace(/\D/g, '').slice(0, pinOnly ? 6 : 8)); setSaveError(null); }}
+                      onChange={(event) => { setPin(event.target.value.replace(/\D/g, '').slice(0, PIN_MAX)); setSaveError(null); }}
                       readOnly={saving}
                       autoComplete="off"
                       aria-describedby={pinOnly ? `employee-pin-status-${employee.id}` : undefined}
@@ -776,7 +776,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
                         aria-live="polite"
                         className={`mt-1 min-h-10 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
                       >
-                        {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : ''}
+                        {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : WEAK_PIN_RULE}
                       </p>
                     )}
                   </div>

@@ -30,14 +30,14 @@ export function prefetchEmployeeOverview(companyId: number, employeeId: number, 
 /**
  * Once the employee answers, drops the reads whose panel won't mount, so no
  * prefetched read (the client-wide module switches included) outlives the visit
- * unused: tipped occupations and the employee app card aren't shown for contractors, the time clock card
+ * unused: tipped occupations aren't shown for contractors, the time clock card
  * only for active employees, and nothing mounts if the employee didn't load.
  */
 export function settleEmployeeOverviewPrefetch(companyId: number, employeeId: number, employee: Pick<Employee, 'id' | 'company_id' | 'employment_type' | 'status'> | null): void {
   const loaded = employee !== null && employee.id === employeeId && employee.company_id === companyId;
   try {
     forgetPrefetch(() => overviewReads(companyId, employeeId, {
-      app: !loaded || employee.employment_type === 'contractor',
+      app: !loaded,
       notes: !loaded,
       tipped: !loaded || employee.employment_type === 'contractor',
       timeClock: employee === null || employee.status !== 'active',

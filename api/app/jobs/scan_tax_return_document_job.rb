@@ -23,7 +23,7 @@
 # and a result is recorded only if the row is still pending and undeleted, so
 # a document deleted mid-scan never reaches the vault (its copy is removed).
 class ScanTaxReturnDocumentJob < ApplicationJob
-  queue_as :default
+  queue_as :tax_documents
 
   POLL_DELAYS = [
     30.seconds,

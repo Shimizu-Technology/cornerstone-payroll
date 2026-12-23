@@ -6,6 +6,7 @@ import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockC
 import { EmployeeFinalPayRehearsalPanel } from '@/components/employees/EmployeeFinalPayRehearsalPanel';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { EmployeeSignedFormsCard } from '@/components/employees/EmployeeSignedFormsCard';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import {
@@ -422,8 +423,7 @@ export function EmployeeWorkspace(): ReactElement {
                 if (savedFields.length > 0) void refreshIntakeReadiness(updated.id);
               }}
             />
-            {/* 1099 contractors have no employee app account. */}
-            {employee.employment_type !== 'contractor' && <EmployeeAppPanel
+            <EmployeeAppPanel
               key={`${companyId}:${employee.id}:${appPanelVersion}`}
               companyId={companyId}
               companyName={activeCompany?.name || ""}
@@ -431,7 +431,7 @@ export function EmployeeWorkspace(): ReactElement {
               audience="admin"
               canEditContact={!readOnly}
               onEditContact={() => setContactEditRequest((request) => request + 1)}
-            />}
+            />
             <EmployeeTimeClockCard employee={employee} enabled={canManageTimekeeping} canEdit={!readOnly && canManageTimekeeping} />
             {employee.company_id === companyId && employee.id === employeeId && (
               <EmployeeFinalPayRehearsalPanel key={`final-pay:${companyId}:${employee.id}`} employee={employee} companyId={companyId} />
@@ -484,8 +484,11 @@ export function EmployeeWorkspace(): ReactElement {
           />
         )}
         {activeTab === 'documents' && (
-          <EmployeeDocumentsPanel employeeId={employee.id} isClient={false} canWrite={!readOnly}
-            canReview={canReviewDocuments} onReadinessChange={handleDocumentReadinessChange} />
+          <div className="space-y-6">
+            <EmployeeSignedFormsCard companyId={companyId} employeeId={employee.id} />
+            <EmployeeDocumentsPanel employeeId={employee.id} isClient={false} canWrite={!readOnly}
+              canReview={canReviewDocuments} onReadinessChange={handleDocumentReadinessChange} />
+          </div>
         )}
         {activeTab === 'pay-history' && (
           <PayHistory companyId={companyId} report={payHistory} returnTo={currentPath} readOnly={readOnly} />

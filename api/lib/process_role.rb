@@ -23,6 +23,9 @@ module ProcessRole
   PUBLIC_W9_ROUTES = %w[/api/v1/public/w9_invites/exchange /api/v1/public/w9_invites/send_otp
     /api/v1/public/w9_invites/verify_otp /api/v1/public/w9_invites/not_meant_for_me /api/v1/public/w9_invites/step
     /api/v1/public/w9_invites/preview /api/v1/public/w9_invites/sign].freeze
+  PUBLIC_W4_ROUTES = %w[/api/v1/public/w4_invites/exchange /api/v1/public/w4_invites/send_otp
+    /api/v1/public/w4_invites/verify_otp /api/v1/public/w4_invites/not_meant_for_me /api/v1/public/w4_invites/draft
+    /api/v1/public/w4_invites/save_step /api/v1/public/w4_invites/confirm /api/v1/public/w4_invites/sign].freeze
   ASSISTED_W4_ROUTES = %w[
     /api/v1/assisted_w4/sessions/redeem
     /api/v1/assisted_w4/sessions/ack

@@ -69,6 +69,8 @@ vi.mock('@/components/employees/EmployeeFinalPayRehearsalPanel', () => ({
 vi.mock('@/components/documents/PdfPreview', () => ({
   PdfPreview: ({ artifact }: { artifact: { title: string } | null }) => artifact ? <div role="dialog">{artifact.title}</div> : null,
 }));
+// The signed forms card loads its own data and has its own tests.
+vi.mock('@/components/employees/EmployeeSignedFormsCard', () => ({ EmployeeSignedFormsCard: () => null }));
 
 const employee = {
   id: 2,
@@ -485,7 +487,7 @@ describe('EmployeeWorkspace Contact card', () => {
     await waitFor(() => expect(apiMocks.appGet.mock.calls.length).toBeGreaterThan(panelReads));
   });
 
-  it('uses contractor wording for a 1099 contractor and shows no Employee app card', async () => {
+  it('uses contractor wording for a 1099 contractor and shows the Employee app card, like an employee', async () => {
     apiMocks.get.mockResolvedValue({ data: {
       ...withContact, employment_type: 'contractor', tax_classification: '1099', configuration_review_items: [],
       contact_details_status: { needs_contact_details: false, missing_fields: [], email_issue: 'shared_with_coworker' },
@@ -495,10 +497,8 @@ describe('EmployeeWorkspace Contact card', () => {
     expect(screen.queryByRole('link', { name: 'Edit employee' })).toBeNull();
     expect(screen.getByText('Another worker at this company uses this email.')).toBeTruthy();
     expect(screen.queryByText(/Another employee/)).toBeNull();
-    // The time clock card renders after the app panel's slot: nothing there for a contractor.
-    await screen.findByTestId('staff-time-hub');
-    expect(screen.queryByText('Employee app')).toBeNull();
-    expect(screen.queryByText(/employee app isn't turned on/)).toBeNull();
+    // Contractors get the employee app too (Dec 22 2026).
+    expect(await screen.findByText('Employee app')).toBeTruthy();
   });
 
   it('keeps the employee wording and the Employee app card for a W-2 employee', async () => {

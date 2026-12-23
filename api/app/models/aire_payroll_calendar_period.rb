@@ -43,7 +43,34 @@ class AirePayrollCalendarPeriod < ApplicationRecord
   end
 
   def latest_verified_event
-    payroll_events.verified.order(occurred_at: :desc, id: :desc).first
+    live_payroll_events.verified.order(occurred_at: :desc, id: :desc).first
+  end
+
+  # The newest finalized batch a reopen has not replaced.
+  def latest_live_event
+    live_payroll_events.order(occurred_at: :desc, id: :desc).first
+  end
+
+  def live_payroll_events
+    payroll_events.where.not(payroll_batch_id: superseded_batch_ids)
+  end
+
+  def lock_reopens
+    AirePayrollCutoffOverride.where(aire_payroll_calendar_period_id: id, action: "reopen").newest_first
+  end
+
+  # Batches a reopen replaced or is replacing. Payroll never imports these:
+  # once AIRE confirms the reopen they no longer hold any hours, and while it
+  # is on its way they are about to stop holding them.
+  def superseded_batch_ids(now = Time.current)
+    lock_reopens.to_a.reject { |reopen| reopen.reopen_state(now) == "refused" }.map(&:superseded_payroll_batch_id)
+  end
+
+  def self.superseded_batch?(source:, batch_id:, now: Time.current)
+    AirePayrollCutoffOverride.joins(:aire_payroll_calendar_period)
+      .where(action: "reopen", superseded_payroll_batch_id: batch_id.to_s,
+             aire_payroll_calendar_periods: { time_tracking_source_id: source.id })
+      .any? { |reopen| reopen.reopen_state(now) != "refused" }
   end
 
   private

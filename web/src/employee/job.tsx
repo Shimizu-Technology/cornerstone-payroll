@@ -149,7 +149,8 @@ export function MyJobCard(): ReactElement | null {
 export function JobLine(): ReactElement | null {
   const { state } = useJob();
   if (state.status !== 'ready' || !state.data) return null;
-  const parts = [state.data.role, state.data.department].filter(Boolean);
+  // A contractor sees that they're a contractor wherever their role shows.
+  const parts = [state.data.role, state.data.department, state.data.workerType === '1099' ? 'Contractor (1099)' : null].filter(Boolean);
   if (parts.length === 0) return null;
   return <p className="emp-job-line">{parts.join(' · ')}</p>;
 }

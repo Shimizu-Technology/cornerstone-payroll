@@ -72,7 +72,7 @@ module TimekeepingLocationRulesActions
   end
 
   def policy_params
-    params.permit(:enforcement, :unavailable_action)
+    params.permit(:enforcement, :unavailable_action, :accuracy_allowance_meters)
   end
 
   def pin_params

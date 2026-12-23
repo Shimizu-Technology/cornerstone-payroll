@@ -75,7 +75,7 @@ RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
   end
 
   it "adds no protected table" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(330)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(332)
   end
 
   it "refuses to roll back while any switch history exists, even closed" do

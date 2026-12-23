@@ -811,7 +811,7 @@ export function ShiftFixDrawer({
                       {staleCorrectionDraft.clockInEdited ? ` · Clock in: ${staleCorrectionDraft.clockIn}` : ''}
                       {staleCorrectionDraft.clockOutEdited ? ` · Clock out: ${staleCorrectionDraft.clockOut}` : ''}
                       {staleCorrectionDraft.paidBreakEdited ? ` · Paid break: ${staleCorrectionDraft.paidBreakMins}m` : ''}
-                      {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid meal: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
+                      {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid lunch: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
                       {realBreaksStaleEdited ? ' · Real break time edited' : ''}
                     </p>
                     <div className="flex flex-wrap gap-2">
@@ -844,7 +844,7 @@ export function ShiftFixDrawer({
                   </p>
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[11px] font-medium text-neutral-500">Unpaid meal</p>
+                  <p className="text-[11px] font-medium text-neutral-500">Unpaid lunch</p>
                   <p className="mt-0.5 text-base font-bold tabular-nums text-neutral-900">
                     {wholeBreakMinutes(displayedUnpaidSeconds)} min
                   </p>
@@ -936,8 +936,8 @@ export function ShiftFixDrawer({
                           type="number"
                           min={0}
                           step={1}
-                          label="Unpaid meal (minutes)"
-                          aria-label="Unpaid meal (minutes)"
+                          label="Lunch, unpaid (minutes)"
+                          aria-label="Lunch, unpaid (minutes)"
                           error={unpaidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={
@@ -956,8 +956,8 @@ export function ShiftFixDrawer({
                           type="number"
                           min={0}
                           step={1}
-                          label="Paid break (minutes)"
-                          aria-label="Paid break (minutes)"
+                          label="Paid breaks (minutes)"
+                          aria-label="Paid breaks (minutes)"
                           error={paidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={
@@ -978,7 +978,7 @@ export function ShiftFixDrawer({
                       <fieldset className="min-w-0 space-y-3 rounded-xl border border-neutral-200 bg-neutral-50/70 p-3" aria-describedby="real-break-help">
                         <legend className="px-1 text-sm font-semibold text-neutral-900">Real break time</legend>
                         <p id="real-break-help" className="text-xs text-neutral-600">
-                          This break ran past its limit, so it was saved as paid. If the worker really took an unpaid meal,
+                          This break ran past its limit, so it was saved as paid. If the worker really took an unpaid lunch,
                           enter when it started and ended. The rest of the break counts as work.
                         </p>
                         {longBreakSources.map((source, index) => {
@@ -1007,7 +1007,7 @@ export function ShiftFixDrawer({
                                   onChange={(e) => onUpdateRealBreak(source.source_break_id, { enabled: e.target.checked })}
                                 />
                                 <span id={titleId} className="min-w-0 break-words">
-                                  Take the real meal off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
+                                  Take the real lunch off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
                                   {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
                                 </span>
                               </label>
@@ -1069,7 +1069,7 @@ export function ShiftFixDrawer({
                             <dd className="font-semibold tabular-nums">{formatDurationWords(correctionPreview.paidSeconds)}</dd>
                           </div>
                           <div className="min-w-0">
-                            <dt className="text-xs text-neutral-500">Unpaid meals</dt>
+                            <dt className="text-xs text-neutral-500">Unpaid lunches</dt>
                             <dd className="font-semibold tabular-nums">{formatDurationWords(correctionPreview.unpaidSeconds)}</dd>
                           </div>
                           <div className="min-w-0">

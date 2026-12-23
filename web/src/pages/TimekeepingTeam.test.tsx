@@ -973,6 +973,10 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     }
     expect(addBreak.disabled).toBe(false);
 
+    // Supervisors read the same break names workers see on the phone and the time clock.
+    const breakTypeSelect = within(dialog).getByLabelText('Break 1 type') as HTMLSelectElement;
+    expect(Array.from(breakTypeSelect.options).map((option) => option.textContent)).toEqual(['Short break', 'Lunch', 'On-duty meal']);
+
     await user.selectOptions(within(dialog).getByLabelText('Break 1 type'), 'on_duty_meal');
     await user.type(within(dialog).getByLabelText('Break 1 start'), '2026-12-07T23:45');
     await user.type(within(dialog).getByLabelText('Break 1 end'), '2026-12-08T00:15');
@@ -1057,7 +1061,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       reason: 'Stepped away for lunch without phone',
     });
     expect(startBreak.mock.calls[1][0].action_key).not.toBe(startBreak.mock.calls[0][0].action_key);
-    expect(await screen.findByText(/Started lunch break for Ana Cruz at 10:00 AM/)).toBeTruthy();
+    expect(await screen.findByText(/Started lunch for Ana Cruz at 10:00 AM/)).toBeTruthy();
   });
 
   it('ends a lunch break with the lunch relief prompt when the company asks, and supports client portal managers', async () => {
@@ -1125,7 +1129,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       fully_relieved: true,
       reason: 'Returned from uninterrupted lunch',
     });
-    expect(await screen.findByText(/Ended lunch break for Cora Lim at 10:35 AM \(unpaid meal\)/)).toBeTruthy();
+    expect(await screen.findByText(/Ended lunch for Cora Lim at 10:35 AM \(unpaid\)/)).toBeTruthy();
   });
 
   it('omits the lunch relief prompt when ending a paid rest break', async () => {
@@ -1166,7 +1170,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
 
     await waitFor(() => expect(endBreak).toHaveBeenCalledTimes(1));
     expect(endBreak.mock.calls[0][0]).not.toHaveProperty('fully_relieved');
-    expect(await screen.findByText(/Ended rest break for Cora Lim at 10:15 AM \(paid\)/)).toBeTruthy();
+    expect(await screen.findByText(/Ended short break for Cora Lim at 10:15 AM \(paid\)/)).toBeTruthy();
   });
 
   it('shows the company lunch rule instead of the relief question when the question is off, and never sends fully_relieved', async () => {
@@ -1402,6 +1406,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     const dialog = await screen.findByRole('dialog');
     const select = within(dialog).getByLabelText('Break type') as HTMLSelectElement;
     expect(Array.from(select.options).map((option) => option.value)).toEqual(['built_in:paid_rest', 'built_in:unpaid_meal']);
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['Short break (paid)', 'Lunch (unpaid)']);
     await user.selectOptions(select, 'built_in:unpaid_meal');
     await user.type(within(dialog).getByLabelText('Reason'), 'Lunch');
     await user.click(within(dialog).getByRole('button', { name: 'Start break' }));

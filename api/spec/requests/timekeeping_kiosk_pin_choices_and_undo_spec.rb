@@ -165,7 +165,27 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
   end
 
   describe "Admin 3-way PIN assignment (generate, custom, worker_self_set)" do
-    it "supports simple custom PINs, says why a taken PIN can't be used, and worker_self_set until worker chooses" do
+    it "lets a 1099 contractor with the employee app set their own PIN, like an employee" do
+      device_token = pair_device!
+      TenantScope.with_company(company.id) do
+        employee_a.update_columns(employment_type: "contractor", contractor_type: "individual", contractor_pay_type: "flat_fee")
+      end
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
+        params: { mode: "worker_self_set" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("credential")).to include("pin_self_set_pending" => true)
+
+      get "/api/v1/employee/kiosk_pin", headers: worker_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("kiosk_pin")).to include("pin_self_set_pending" => true, "can_change" => true)
+      patch "/api/v1/employee/kiosk_pin", params: { pin: "582910", pin_confirmation: "582910" }.to_json, headers: worker_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(start_session!(device_token, "582910").dig("worker", "status")).to eq("clocked_out")
+    end
+
+    it "refuses weak custom PINs, says why a taken PIN can't be used, and worker_self_set until worker chooses" do
       device_token = pair_device!
 
       # 1. Admin types a custom 6-digit PIN for employee_b.
@@ -176,9 +196,17 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       expect(response.parsed_body).to include("pin" => nil, "mode" => "custom")
       expect(response.parsed_body.fetch("credential")).to include("pin_assigned" => true, "pin_self_set_pending" => false)
 
-      # Simple PINs are allowed; the kiosk's wrong-PIN lockout limits guessing.
+      # In PIN-only mode the PIN alone identifies the worker, so easy-to-guess
+      # PINs are refused and staff are told which patterns are blocked.
       post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
         params: { mode: "custom", pin: "123456" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("code" => "pin_too_simple",
+        "error" => Timekeeping::KioskPinPolicy::WEAK_PIN_MESSAGE)
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
+        params: { mode: "custom", pin: "305718" }.to_json,
         headers: admin_headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("credential")).to include("pin_assigned" => true)

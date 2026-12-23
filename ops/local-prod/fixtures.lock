@@ -58,6 +58,7 @@ code - api/app/channels/application_cable/channel.rb
 code - api/app/channels/client_inbox_channel.rb
 code - api/app/models/aire_history_review.rb
 code - api/app/models/aire_payroll_acknowledgement.rb
+code - api/app/models/aire_payroll_calendar_period.rb
 code - api/app/models/aire_payroll_calendar_publication.rb
 code - api/app/models/aire_payroll_entry_acknowledgement.rb
 code - api/app/models/aire_payroll_event.rb
@@ -79,6 +80,7 @@ code - api/app/models/company_workweek.rb
 code - api/app/models/company_ytd_total.rb
 code - api/app/models/concerns/company_from_parent.rb
 code - api/app/models/concerns/effective_dated_compensation_version.rb
+code - api/app/models/concerns/emailed_form_link.rb
 code - api/app/models/concerns/entitlement_versioning.rb
 code - api/app/models/concerns/payroll_adjustable.rb
 code - api/app/models/concerns/payroll_reporting_groups.rb
@@ -108,6 +110,7 @@ code - api/app/models/employee_status_event.rb
 code - api/app/models/employee_terms_version.rb
 code - api/app/models/employee_verification_item.rb
 code - api/app/models/employee_w4_election.rb
+code - api/app/models/employee_w4_invite.rb
 code - api/app/models/employee_w4_signature.rb
 code - api/app/models/employee_wage_rate.rb
 code - api/app/models/employee_wage_rate_version.rb
@@ -185,6 +188,7 @@ code - api/app/models/timekeeping_clock_action.rb
 code - api/app/models/timekeeping_clock_rule.rb
 code - api/app/models/timekeeping_clock_subject.rb
 code - api/app/models/timekeeping_kiosk_device.rb
+code - api/app/models/timekeeping_kiosk_legacy_pin.rb
 code - api/app/models/timekeeping_kiosk_session.rb
 code - api/app/models/timekeeping_kiosk_setting.rb
 code - api/app/models/timekeeping_kiosk_worker_credential.rb
@@ -366,9 +370,12 @@ code - api/app/services/timekeeping/attendance.rb
 code - api/app/services/timekeeping/clock_rules.rb
 code - api/app/services/timekeeping/go_live_guard.rb
 code - api/app/services/timekeeping/kiosk.rb
+code - api/app/services/timekeeping/kiosk_legacy_pins.rb
 code - api/app/services/timekeeping/kiosk_lockout.rb
 code - api/app/services/timekeeping/kiosk_lookup_key.rb
+code - api/app/services/timekeeping/kiosk_pin_length.rb
 code - api/app/services/timekeeping/kiosk_pin_lookup.rb
+code - api/app/services/timekeeping/kiosk_pin_policy.rb
 code - api/app/services/timekeeping/kiosk_pin_verifier.rb
 code - api/app/services/timekeeping/kiosk_settings.rb
 code - api/app/services/timekeeping/management_audience.rb
@@ -389,10 +396,13 @@ code - api/app/services/w4_employee_entries.rb
 code - api/app/services/w4_employee_signing.rb
 code - api/app/services/w4_form_edition.rb
 code - api/app/services/w4_hr_tasks.rb
+code - api/app/services/w4_link_rules.rb
 code - api/app/services/w4_paper_entry_service.rb
 code - api/app/services/w4_pending_review.rb
+code - api/app/services/w4_routes.rb
 code - api/app/services/w4_withholding_letter_timeline.rb
 code - api/app/services/w9_digital.rb
+code - api/app/services/w9_routes.rb
 code - api/app/services/worksheet_1a.rb
 code - api/lib/local_prod/fixture_manifest.rb
 code - api/lib/local_prod/synthetic_seed.rb

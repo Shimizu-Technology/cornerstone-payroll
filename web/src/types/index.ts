@@ -1277,7 +1277,7 @@ export type AirePayrollCutoffState =
 
 export interface AireCutoffOverride {
   override_id: string;
-  action: 'lock_now' | 'change' | 'reset';
+  action: 'lock_now' | 'change' | 'reset' | 'reopen';
   reason: string;
   set_at: string;
   set_by_name: string | null;
@@ -1297,6 +1297,37 @@ export interface AireCutoffControl {
   unavailable_reason: string | null;
 }
 
+/** One reopen of a lock time tracking already finalized. pending: AIRE hasn't confirmed it yet. */
+export interface AireLockReopenEntry {
+  override_id: string;
+  state: 'applied' | 'pending' | 'refused' | 'blocked';
+  reason: string;
+  set_by_name: string | null;
+  set_at: string;
+  cutoff_at: string;
+  previous_cutoff_at: string;
+  superseded_payroll_batch_id: string | null;
+  /** Why AIRE refused this reopen; set only when state is refused. */
+  refused_message?: string | null;
+  /** Why a reopen that may have reached AIRE will never be sent again; set only when state is blocked. */
+  blocked_message?: string | null;
+}
+
+export interface AireLockReopen {
+  available: boolean;
+  unavailable_reason: string | null;
+  /** Time tracking has locked this period and Payroll verified the hours. */
+  locked: boolean;
+  payroll_batch_id: string | null;
+  earliest_at: string;
+  latest_at: string;
+  used: number;
+  max: number;
+  refused_message: string | null;
+  /** Newest first. */
+  history: AireLockReopenEntry[];
+}
+
 /** A newer lock time Cornerstone published that AIRE hasn't applied: still on its way, or refused. */
 export interface AireCutoffDelivery {
   /** expired: it was first delivered after its time had passed, so AIRE couldn't apply it. */
@@ -1311,7 +1342,7 @@ export interface AireCutoffDelivery {
 
 /** Who changed the lock AIRE is running on. */
 export interface AireAppliedCutoffOverride {
-  action: 'lock_now' | 'change';
+  action: 'lock_now' | 'change' | 'reopen';
   reason: string;
   set_by_name: string | null;
   requested_via: 'cornerstone_payroll' | 'aire_services' | null;
@@ -1328,6 +1359,7 @@ export interface AirePayrollCalendarState {
   cutoff_override?: AireCutoffOverride | null;
   cutoff_history?: AireCutoffOverride[];
   cutoff_control?: AireCutoffControl;
+  lock_reopen?: AireLockReopen;
   connected_payroll?: { mode: 'enabled' | 'paused'; enabled: boolean; message: string | null };
   enabled: boolean;
   source_id: number;
@@ -1438,6 +1470,8 @@ export interface AirePayrollCockpitPeriod {
   finalized_at?: string;
   finalization_attempts?: number;
   last_finalization_error?: string;
+  /** The earlier reopened period this one waits for before it can lock. */
+  waiting_on_reopen?: { external_pay_period_id: string; start_date: string; end_date: string; message: string } | null;
 }
 
 export interface AirePayrollReadiness {

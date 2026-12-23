@@ -10,6 +10,7 @@ const pages = import.meta.glob<string>(['/src/pages/**/*.tsx', '!/src/pages/**/*
 const STANDALONE = new Set([
   '/src/pages/AssistedW4SignPage.tsx',
   '/src/pages/PublicHome.tsx',
+  '/src/pages/PublicW4SignPage.tsx',
   '/src/pages/PublicW9SignPage.tsx',
   '/src/pages/legal/LegalLayout.tsx',
   // The time supervisor workspace (#874) is its own shell, outside Layout.

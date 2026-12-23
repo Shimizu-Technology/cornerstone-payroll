@@ -74,14 +74,14 @@ describe('break minutes match the phone and the time clock', () => {
 
   it('shows 31 min 40 sec as 31m, recorded or corrected', () => {
     expect(wholeBreakMinutes(1900)).toBe('31');
-    expect(formatShiftBreakSummary(lunch(1900))).toBe('Lunch · Unpaid · Qualifying unpaid meal (31m)');
-    expect(formatShiftBreakSummary(corrected(1900, 0))).toBe('31m unpaid meal');
-    expect(formatShiftBreakSummary(corrected(1900, 1199))).toBe('31m unpaid meal · 19m paid breaks');
+    expect(formatShiftBreakSummary(lunch(1900))).toBe('Lunch · Unpaid · Full lunch break (31m)');
+    expect(formatShiftBreakSummary(corrected(1900, 0))).toBe('31m unpaid lunch');
+    expect(formatShiftBreakSummary(corrected(1900, 1199))).toBe('31m unpaid lunch · 19m paid breaks');
   });
 
   it('shows a break under a minute as < 1m instead of 0m or nothing', () => {
-    expect(formatShiftBreakSummary(lunch(40))).toBe('Lunch · Unpaid · Qualifying unpaid meal (< 1m)');
-    expect(formatShiftBreakSummary(corrected(40, 0))).toBe('< 1m unpaid meal');
+    expect(formatShiftBreakSummary(lunch(40))).toBe('Lunch · Unpaid · Full lunch break (< 1m)');
+    expect(formatShiftBreakSummary(corrected(40, 0))).toBe('< 1m unpaid lunch');
     expect(formatShiftBreakSummary(corrected(0, 40))).toBe('< 1m paid breaks');
     const short = lunch(40);
     short.breaks[0].paid = true;
@@ -173,11 +173,11 @@ describe('policyAttentionReasons', () => {
   });
 
   it('flags a missed meal for nonexempt staff and stays quiet for confirmed exempt staff', () => {
-    expect(policyAttentionReasons(shift({ meal_required: true })).map((r) => r.label)).toEqual(['Missed meal break']);
+    expect(policyAttentionReasons(shift({ meal_required: true })).map((r) => r.label)).toEqual(['Missed lunch']);
     expect(policyAttentionReasons(shift({ meal_required: false, meal_rule_exempt: true }))).toEqual([]);
     // meal_required alone decides: a shift that is only partly exempt (into an 18th birthday) still shows it.
     expect(policyAttentionReasons(shift({ meal_required: true, meal_rule_exempt: true })).map((r) => r.label))
-      .toEqual(['Missed meal break']);
+      .toEqual(['Missed lunch']);
     expect(policyAttentionReasons(shift({ meal_required: true, qualifying_unpaid_meal_taken: true }))).toEqual([]);
     expect(policyAttentionReasons(shift({ meal_required: true, meal_waiver_effective: true }))).toEqual([]);
     expect(policyAttentionReasons(shift({}))).toEqual([]);
@@ -196,14 +196,16 @@ describe('break names match the worker\'s Phone and Kiosk (WG-Fix-2)', () => {
     expect(breakName({ break_type: 'on_duty_meal' })).toBe('On-duty meal');
     const rest = { break_type: 'paid_rest', paid: true, duration_seconds: 600, qualifying_unpaid_meal: false };
     expect(formatBreakLabel(rest)).toBe('Short break · Paid');
-    expect(formatBreakLabel({ ...rest, break_type: 'unpaid_meal', paid: false, qualifying_unpaid_meal: true })).toBe('Lunch · Unpaid · Qualifying unpaid meal');
+    expect(formatBreakLabel({ ...rest, break_type: 'unpaid_meal', paid: false, qualifying_unpaid_meal: true })).toBe('Lunch · Unpaid · Full lunch break');
   });
 
   it("uses the company's own name for the break when it has one", () => {
     expect(breakName({ break_type: 'unpaid_meal', break_type_label: 'Dinner' })).toBe('Dinner');
     expect(breakName({ break_type: 'paid_rest', break_type_label: '  ' })).toBe('Short break');
     expect(formatBreakLabel({ break_type: 'unpaid_meal', break_type_label: 'Dinner', paid: false, duration_seconds: 2700, qualifying_unpaid_meal: true }))
-      .toBe('Dinner · Unpaid · Qualifying unpaid meal');
+      .toBe('Dinner · Unpaid · Full meal break');
+    expect(formatBreakLabel({ break_type: 'unpaid_meal', break_type_label: 'Lunch', paid: false, duration_seconds: 2700, qualifying_unpaid_meal: true }))
+      .toBe('Lunch · Unpaid · Full lunch break');
   });
 });
 

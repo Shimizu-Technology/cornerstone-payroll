@@ -12,7 +12,9 @@ import { TaxDocumentVault } from '@/components/tax/TaxDocumentVault';
 import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
+import { TaxPreparerPacketButton } from '@/components/tax/TaxPreparerPacketButton';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
+import { TaxReturnClientEmails } from '@/components/tax/TaxReturnClientEmails';
 import { TaxReturnFees } from '@/components/tax/TaxReturnFees';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
@@ -77,9 +79,15 @@ export function TaxReturnDetail(): ReactElement {
     return () => controller.abort();
   }, [stagesAttempt]);
 
-  // A save answers with the whole return; one from a return the user has since left is dropped.
+  // A save answers with the whole return; one from a return the user has since left is dropped. Its document_count
+  // is a snapshot from when the save ran, so the count this page keeps (from the load and the Documents tab's uploads
+  // and deletes) wins: a slow save landing after an upload must not take the count back and disable the packet button.
   const saved = useCallback((next: TaxReturnRecord) => {
-    setLoaded((current) => (current && current.id !== next.id ? current : next));
+    setLoaded((current) => {
+      if (!current) return next;
+      if (current.id !== next.id) return current;
+      return { ...next, document_count: current.document_count ?? next.document_count };
+    });
   }, []);
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
 
@@ -136,7 +144,8 @@ export function TaxReturnDetail(): ReactElement {
           </div>
           <p className="mt-2 text-sm text-neutral-700">Due {guamDueLabel(taxReturn.due_on)} · All dates and times are Guam time.</p>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+          <TaxPreparerPacketButton returnId={taxReturn.id} documentCount={taxReturn.document_count} />
           <HandOverDocumentsLink clientId={taxReturn.tax_client_id} returnId={taxReturn.id} />
           <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>
             <Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details
@@ -179,6 +188,17 @@ export function TaxReturnDetail(): ReactElement {
             onRetryStages={() => setStagesAttempt((value) => value + 1)}
             onSaved={saved}
           />
+          {/* Its own boundary: a problem in the email history never hides the Stage panel above it. */}
+          <TaxPanelErrorBoundary
+            resetKey={`${taxReturn.id}:${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}`}
+            title="Client emails couldn’t be shown. Nothing was lost."
+          >
+            <TaxReturnClientEmails
+              key={`${taxReturn.id}:${taxReturn.stage?.id ?? 'none'}:${taxReturn.updated_at ?? ''}`}
+              returnId={taxReturn.id}
+              clientHref={taxClientPath(taxReturn.tax_client_id)}
+            />
+          </TaxPanelErrorBoundary>
           <TaxReturnFilingPanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnOutcomePanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnFacts taxReturn={taxReturn} people={staffPeople} onSaved={saved} />
@@ -204,7 +224,15 @@ export function TaxReturnDetail(): ReactElement {
           <TaxInvoiceLinkPanel taxReturn={taxReturn} onReturnChanged={reload} />
         </div>
       )}
-      {tab === 'documents' && <TaxDocumentVault key={taxReturn.id} returnId={taxReturn.id} />}
+      {tab === 'documents' && (
+        <TaxDocumentVault
+          key={taxReturn.id}
+          returnId={taxReturn.id}
+          onDocumentsChanged={(delta) => setLoaded((current) => (current?.id === taxReturn.id
+            ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
+            : current))}
+        />
+      )}
       {tab === 'consents' && (
         <TaxConsentManager key={taxReturn.id} clientId={taxReturn.tax_client_id} returnId={taxReturn.id} returnYear={taxReturn.tax_year} />
       )}

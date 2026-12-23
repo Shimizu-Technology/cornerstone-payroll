@@ -440,6 +440,22 @@ RSpec.describe ExternalWorkforceHistory::CutoffCarry do
         override_cutoff_at: guam.local(2026, 12, 17, 20, 30))
     end
 
+    it "carries a reopened lock as a change, instead of skipping the revision as incomplete" do
+      reopened = bundle_record("payroll_calendar_period_revision", aire_calendar_revision(408, period_id: 301, version: 7,
+        cutoff_at: "2026-12-17T20:30:00+10:00",
+        override: aire_override(action: "reopen", previous: aire_policy_cutoff, set_at: "2026-12-16T20:00:00+10:00",
+          reason: "Give managers time to approve shifts")))
+      snapshot = import_verified_snapshot!(aire_cutoff_records(extra: [ reset, reopened ]), key: "aire-cutoff-reopen", company: company, actor: org_admin)
+
+      carry(snapshot)
+
+      expect(ledger("payroll_calendar_period_revision").map(&:reason_code)).not_to include("source_incomplete")
+      expect(events.last).to have_attributes(action: "change", notice_version: 4, previous_cutoff_at: policy_cutoff,
+        cutoff_at: guam.local(2026, 12, 17, 20, 30), reason: "Lock reopened: Give managers time to approve shifts")
+      expect(in_company { TimekeepingCutoff.sole }).to have_attributes(cutoff_source: "override", notice_version: 4,
+        override_cutoff_at: guam.local(2026, 12, 17, 20, 30))
+    end
+
     it "leaves an acknowledgment unresolved when AIRE's cutoff matches no native notice" do
       mismatched = aire_cutoff_records.map do |record|
         next record unless record["record_type"] == "payroll_calendar_period_revision" && record["source_id"] == "403"

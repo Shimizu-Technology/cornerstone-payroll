@@ -139,7 +139,7 @@ describe('the long-day badge', () => {
     const list = await screen.findByRole('list', { name: 'Recent shifts' });
     expect(within(list).getByText(label)).toBeTruthy();
     expect(list.textContent).not.toMatch(/split|>14h/i);
-    await userEvent.setup().click(within(list).getByRole('button', { name: 'Add a skipped-meal or long-day note' }));
+    await userEvent.setup().click(within(list).getByRole('button', { name: 'Add a skipped-lunch or long-day note' }));
     await userEvent.setup().selectOptions(within(list).getByLabelText('What is this about?'), 'split_shift_emergency');
     expect(within(list).getByLabelText('An emergency needed me to work shifts spread over more than 14 hours')).toBeTruthy();
   });

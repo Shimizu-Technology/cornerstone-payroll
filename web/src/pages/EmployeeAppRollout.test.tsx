@@ -29,7 +29,7 @@ const rollout: Rollout = {
   can_manage_invites: true,
   can_print_codes: true,
   max_wave_size: 25,
-  counts: { ready_to_invite: 2, invited: 0, active: 0, needs_contact_details: 0, locked: 0, former: 0 },
+  counts: { ready_to_invite: 2, needs_info: 0, invited: 0, active: 0, needs_contact_details: 0, locked: 0, former: 0 },
   candidates: [
     { id: 21, name: 'Sample One', email: 'one@example.test', email_ready: true, email_review_required: false },
     { id: 22, name: 'Sample Two', email: 'two@example.test', email_ready: true, email_review_required: false },
@@ -73,7 +73,7 @@ describe('Employee app rollout', () => {
 
     const filters = within(await screen.findByRole('group', { name: 'Show only' }));
     expect(filters.getAllByRole('button').map((chip) => chip.textContent)).toEqual([
-      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Invited, waiting 1', 'Set up 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
+      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Needs info 0', 'Invited, waiting 1', 'Set up 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
     ]);
     expect(screen.getByText(/Invite sent. Waiting for them to set up. Expires Dec 21, 2026/)).toBeTruthy();
     expect(screen.getByText('No email on file. Add one to invite them. Or ask Cornerstone for a printed code.')).toBeTruthy();
@@ -84,6 +84,45 @@ describe('Employee app rollout', () => {
     expect(list.getAllByRole('listitem').map((row) => within(row).getAllByRole('link')[0].textContent)).toEqual(['No Email Worker', 'Locked Worker']);
     expect(screen.queryByRole('radio', { name: 'Printed code' })).toBeNull();
     expect(screen.queryByText('Printed sign-up codes')).toBeNull();
+  });
+
+  it('lists people an invite would refuse as Needs info, with the reason, and leaves them out of Invite everyone', async () => {
+    const withGaps = [
+      ...people,
+      person(28, 'Business Contractor', { state: 'needs_info', can_invite: false, needs_attention: true,
+        needs_info_reason: "Add the business's 9-digit EIN before inviting this contractor to the employee app. A business signs up with its EIN." }),
+      person(29, 'No Birthday Worker', { state: 'needs_info', can_invite: false, needs_attention: true,
+        needs_info_reason: 'Add a date of birth before inviting this employee to the employee app.' }),
+    ];
+    mocks.get.mockResolvedValue({ data: { ...rollout, can_print_codes: false, people: withGaps } });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    const filters = within(await screen.findByRole('group', { name: 'Show only' }));
+    expect(filters.getByRole('button', { name: /Needs info/ }).textContent).toBe('Needs info 2');
+    expect(filters.getByRole('button', { name: /Not invited/ }).textContent).toBe('Not invited 2');
+    expect(screen.getByRole('button', { name: 'Invite everyone not yet invited (2)' })).toBeTruthy();
+
+    await user.click(filters.getByRole('button', { name: /Needs info/ }));
+    const list = within(screen.getByRole('list', { name: 'Employees' }));
+    expect(list.getAllByRole('listitem').map((row) => within(row).getAllByRole('link')[0].textContent)).toEqual(['Business Contractor', 'No Birthday Worker']);
+    expect(list.getAllByText('Needs info')).toHaveLength(2);
+    expect(list.getByText('Add a date of birth before inviting this employee to the employee app.')).toBeTruthy();
+    expect(list.getByText(/Add the business's 9-digit EIN/)).toBeTruthy();
+  });
+
+  it('shows a state from a newer API as a plain badge instead of crashing, and leaves it out of the filter counts', async () => {
+    const future = person(30, 'Future Worker', { state: 'some_new_state' as RolloutPerson['state'], can_invite: false });
+    mocks.get.mockResolvedValue({ data: { ...rollout, can_print_codes: false, people: [person(21, 'Sample One'), future] } });
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    const list = within(await screen.findByRole('list', { name: 'Employees' }));
+    const row = within(list.getByText('Future Worker').closest('li')!);
+    expect(row.getByText('See their record')).toBeTruthy();
+    const filters = within(screen.getByRole('group', { name: 'Show only' }));
+    expect(filters.getByRole('button', { name: /Everyone/ }).textContent).toBe('Everyone 2');
+    expect(filters.getByRole('button', { name: /Not invited/ }).textContent).toBe('Not invited 1');
+    expect(filters.getAllByRole('button').every((chip) => !/NaN/.test(chip.textContent ?? ''))).toBe(true);
   });
 
   it('invites everyone not yet invited after a confirm with the count, then shows live progress', async () => {

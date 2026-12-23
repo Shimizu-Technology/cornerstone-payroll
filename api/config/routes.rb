@@ -54,6 +54,17 @@ Rails.application.routes.draw do
           post :preview
           post :sign
         end if payroll_routes
+        # A W-2 employee's emailed W-4 link (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md).
+        scope "w4_invites", controller: :w4_invites, format: false do
+          post :exchange
+          post :send_otp
+          post :verify_otp
+          post :not_meant_for_me
+          post :draft
+          post :save_step
+          post :confirm
+          post :sign
+        end if payroll_routes
       end
 
       namespace :assisted_w4, format: false do
@@ -144,6 +155,13 @@ Rails.application.routes.draw do
           post "portal_access/invitations", to: "portal_access#invitations"
           post "portal_access/:id/revoke", to: "portal_access#revoke", as: :revoke_portal_access
         end
+        # Portal invites at scale: bulk invites, their progress and results.
+        resources :portal_invite_batches, only: %i[create show] do
+          collection do
+            post :preview
+            get :latest
+          end
+        end
         resources :service_types, only: %i[index create update] do
           resources :tasks, controller: "service_tasks", only: %i[index create update destroy]
         end
@@ -162,7 +180,12 @@ Rails.application.routes.draw do
           end
         end
         resources :returns, controller: "tax_returns", only: %i[index show create update] do
-          collection { get :options }
+          collection do
+            get :options
+            get :summary
+            post :bulk
+            get "bulk/:token", action: :bulk_status, as: :bulk_status
+          end
           member do
             post :transition
             get :events
@@ -170,6 +193,8 @@ Rails.application.routes.draw do
           resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
           # Private Tax Documents Vault (#973).
           resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
+            # One PDF of the return's documents for the preparer's tax software.
+            get :preparer_packet, on: :collection
             member do
               post :download_url
               post :rescan
@@ -178,6 +203,14 @@ Rails.application.routes.draw do
           # §7216-safe Invoice Center link and one-click payment sync (#976).
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
             post :sync_payment
+          end
+          # Automatic client status emails (TaxReturns::StageNotice).
+          resources :client_emails, controller: "tax_return_client_emails", only: :index do
+            collection do
+              get :preview
+              patch :settings
+            end
+            member { post :skip }
           end
         end
         # The Tax audit log viewer and export, Tax admins only (#981).
@@ -216,6 +249,8 @@ Rails.application.routes.draw do
           end
         end
         resource :settings, controller: "practice_settings", only: %i[show update]
+        # A front-desk tablet code for the public intake page (#1531).
+        post "settings/front_desk_code", to: "practice_settings#front_desk_code"
         # The Intake Match Review queue for staged public intake (#987).
         resources :intake_submissions, only: %i[index show] do
           member do
@@ -1208,6 +1243,7 @@ Rails.application.routes.draw do
             get :rehire_status, on: :collection
           end
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
+          resources :signed_forms, only: :index, controller: :employee_signed_forms
           resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
             get :timing
           end
@@ -1311,6 +1347,8 @@ Rails.application.routes.draw do
         post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
         post "timekeeping_staff_time_history/items/bulk_accept_unassigned", to: "timekeeping_staff_time_history#bulk_accept_unassigned"
         concerns :company_timekeeping
+        # Staff only: deletes a company's stored AIRE kiosk PINs (never on /client).
+        post "timekeeping_kiosks/legacy_pins/expire", to: "timekeeping_kiosks#expire_legacy_pins"
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
         post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
@@ -1449,12 +1487,14 @@ Rails.application.routes.draw do
             post :retry_delivery
             post :refresh
             post :change_cutoff
+            post :reopen_lock
           end
           resource :time_tracking_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish
             post :retry_delivery
             post :refresh
             post :change_cutoff
+            post :reopen_lock
           end
           resource :aire_payroll_cockpit, only: [ :show ], controller: :aire_payroll_cockpits do
             get :manual_review

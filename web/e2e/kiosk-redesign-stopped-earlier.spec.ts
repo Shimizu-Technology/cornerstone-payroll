@@ -97,7 +97,7 @@ for (const size of SIZES) {
 
       await step(page, '[data-kiosk-early-step="tenUp"]');
       await step(page, '[data-kiosk-early-next]');
-      await expect(heading(page)).toHaveText('Were you completely off duty for your entire meal break?');
+      await expect(heading(page)).toHaveText('Were you fully off duty for your whole lunch?');
       await shot(page, size.name, '08-meal-question');
 
       await step(page, '[data-kiosk-answer="no-work"]');

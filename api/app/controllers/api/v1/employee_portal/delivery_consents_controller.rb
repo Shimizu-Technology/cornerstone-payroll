@@ -19,6 +19,7 @@ module Api
         before_action :no_store, :require_delivery_consent!, :load_employee
         before_action :require_direct_employee!, only: %i[create withdraw keep_paper]
         before_action :require_active_link!, only: %i[create w2gu_access_proof]
+        before_action :require_w2gu_for_employee!, only: :w2gu_access_proof
 
         # GET /api/v1/employee/delivery_consents
         def show
@@ -60,7 +61,7 @@ module Api
             next if performed?
 
             kind = params[:kind].to_s
-            unless DeliveryDisclosure::KINDS.include?(kind)
+            unless startable_kind?(kind)
               error_response = [ { error: "Unsupported delivery consent type.", code: "invalid_kind" }, :unprocessable_entity ]
               next
             end
@@ -224,7 +225,7 @@ module Api
         # consent the employee withdraws instead, so the answer can't contradict it.
         def keep_paper
           kind = params[:kind].to_s
-          unless DeliveryDisclosure::KINDS.include?(kind)
+          unless startable_kind?(kind)
             return render json: { error: "Unsupported delivery consent type.", code: "invalid_kind" },
               status: :unprocessable_entity
           end
@@ -299,6 +300,16 @@ module Api
 
         def require_active_link!
           head :not_found unless @employee_link.active?
+        end
+
+        # A 1099 contractor gets no W-2GU, so can't start a W-2GU consent or
+        # a "keep paper" answer for one. Withdrawing an earlier one stays open.
+        def startable_kind?(kind)
+          DeliveryDisclosure::KINDS.include?(kind) && (kind != "w2gu" || !@employee.contractor?)
+        end
+
+        def require_w2gu_for_employee!
+          head :not_found if @employee.contractor?
         end
 
         def lock_consent_context!

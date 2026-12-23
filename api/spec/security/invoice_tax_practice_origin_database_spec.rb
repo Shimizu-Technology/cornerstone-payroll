@@ -77,8 +77,8 @@ RSpec.describe "Invoice tax_practice_origin database guards", :rls do
   end
 
   it "adds no row-level-security table and keeps the registered isolated definer functions" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(330)
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(332)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(28)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(7)
     expect(RlsTables::RLS_EXEMPT_TABLES).to include("invoices", "invoice_recipients")
     # company_has_tax_or_website_links shipped with the Tax Client Master (#971).

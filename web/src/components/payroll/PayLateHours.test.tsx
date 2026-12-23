@@ -52,3 +52,31 @@ it('requires an explicit review reason to cancel an unapplied reserved claim', a
   fireEvent.click(screen.getByRole('button', { name: 'Cancel unpaid claim' }));
   await waitFor(() => expect(payPeriodsApi.cancelLateHours).toHaveBeenCalledWith(17, 8, 'Reviewed changed source; select current hours'));
 });
+it('says why no adjustment can start while a lock reopen is on its way', async () => {
+  vi.mocked(payPeriodsApi.lateHours).mockResolvedValue({ ...review,
+    blocked_reason: "A reopen of this period's lock is still on its way to time tracking. Pay late hours once it's confirmed or refused." });
+  mount(); fireEvent.click(screen.getByRole('button', { name: 'Pay late hours' }));
+  expect(await screen.findByText(/still on its way to time tracking/)).toBeTruthy();
+  expect(screen.getByRole('checkbox', { name: /Pilot One/ })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Create adjustment run' })).toHaveProperty('disabled', true);
+});
+it('keeps a retained selection disabled when a reload after a failed create finds a reopen on its way', async () => {
+  vi.mocked(payPeriodsApi.lateHours)
+    .mockResolvedValueOnce(review)
+    .mockResolvedValue({ ...review,
+      blocked_reason: "A reopen of this period's lock is still on its way to time tracking. Pay late hours once it's confirmed or refused." });
+  vi.mocked(payPeriodsApi.payLateHours).mockRejectedValue(new Error("A reopen of this period's lock is still on its way to time tracking."));
+  mount(); fireEvent.click(screen.getByRole('button', { name: 'Pay late hours' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Pilot One/ }));
+  fireEvent.change(screen.getByLabelText('Pay date'), { target: { value: '2026-10-24' } });
+  expect(screen.getByRole('button', { name: 'Create adjustment run' })).toHaveProperty('disabled', false);
+  fireEvent.click(screen.getByRole('button', { name: 'Create adjustment run' }));
+
+  expect(await screen.findByRole('status')).toBeTruthy();
+  await waitFor(() => expect(screen.getByText(/still on its way to time tracking\. Pay late hours/)).toBeTruthy());
+  // The selection survives the reload, but nothing can be sent with it.
+  expect(screen.getByRole('checkbox', { name: /Pilot One/ })).toHaveProperty('checked', true);
+  expect(screen.getByRole('checkbox', { name: /Pilot One/ })).toHaveProperty('disabled', true);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Create adjustment run' })).toHaveProperty('disabled', true));
+  expect(payPeriodsApi.payLateHours).toHaveBeenCalledTimes(1);
+});

@@ -96,6 +96,26 @@ RSpec.describe "Api::V1::TaxPractice settings and notifications", type: :request
       expect(payroll_audit_actions.grep(/tax_practice/)).to be_empty
     end
 
+    it "makes a front-desk tablet code for Tax admins only, shown once and never logged" do
+      post "#{settings_path}/front_desk_code", headers: tax_sign_in(admin), as: :json
+      expect(response).to have_http_status(:created), response.body
+      body = response.parsed_body.fetch("front_desk_code")
+      expect(TaxIntakeOfficeToken.verify(body.fetch("code"))).to eq(TaxIntakeOfficeToken::Claims.new(organization_id: organization.id))
+      expect(Time.iso8601(body.fetch("expires_at"))).to be_within(1.minute).of(365.days.from_now)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      entry = tax_audit_entries.last
+      expect(entry).to have_attributes(event_category: "mutation", outcome: "success", action: "tax_intake.front_desk_code_created",
+        actor_user_id: admin.id, organization_id: organization.id)
+      expect(entry.metadata.to_json).not_to include(body.fetch("code"))
+      expect(settings_count).to eq(0)
+
+      post "#{settings_path}/front_desk_code", headers: tax_sign_in(employee), as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("tax_admin_required")
+      post "#{settings_path}/front_desk_code", headers: tax_sign_in(org_admin), as: :json
+      expect(response.parsed_body.fetch("code")).to eq("tax_grant_required")
+    end
+
     it "surfaces runtime_regions parity and enforces editable compliance policy defaults and statutory floors" do
       get settings_path, headers: tax_sign_in(admin)
       expect(response).to have_http_status(:ok)
@@ -298,6 +318,23 @@ RSpec.describe "Api::V1::TaxPractice settings and notifications", type: :request
       expect(response).to have_http_status(:not_found)
       expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 404, organization_id: other_org.id)
       expect(as_tax_staff(organization) { TaxPracticeNotification.find(body.fetch("id")).status }).to eq("pending")
+    end
+
+    it "leaves automatic client status emails out: they are listed and stopped on the return page" do
+      staff_note = create_notification!
+      stage_notice = as_tax_staff(organization) do
+        TaxPracticeNotification.create!(organization: organization, tax_client: client, tax_return: tax_return,
+          kind: "return_update", channel: "email", status: "pending", recipient_email: "avery.sample@example.test",
+          subject: "We received your documents", deliver_after: 5.minutes.from_now, dedupe_key: "stage-entry-999")
+      end
+      get notifications_path, headers: tax_sign_in(admin)
+      expect(response.parsed_body.fetch("notifications").pluck("id")).to eq([ staff_note.fetch("id") ])
+
+      get "#{notifications_path}/#{stage_notice.id}", headers: tax_sign_in(admin)
+      expect(response).to have_http_status(:not_found)
+      post "#{notifications_path}/#{stage_notice.id}/dismiss", headers: tax_sign_in(admin)
+      expect(response).to have_http_status(:not_found)
+      expect(as_tax_staff(organization) { TaxPracticeNotification.find(stage_notice.id).status }).to eq("pending")
     end
   end
 end

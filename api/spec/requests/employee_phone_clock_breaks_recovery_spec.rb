@@ -87,6 +87,17 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
     bearer("user_breaks_ana").merge("X-Employee-Link-Id" => link.id.to_s).merge(extra)
   end
 
+  it "lets a 1099 contractor with the employee app clock in from their phone, like an employee" do
+    TenantScope.with_company(company.id) do
+      employee.update_columns(employment_type: "contractor", contractor_type: "individual", contractor_pay_type: "hourly")
+    end
+    get "/api/v1/employee/clock", headers: auth_headers
+    expect(response).to have_http_status(:ok), response.body
+    post "/api/v1/employee/clock/in", params: { action_key: "contractor-in" }.to_json,
+      headers: auth_headers("CONTENT_TYPE" => "application/json")
+    expect(response).to have_http_status(:created), response.body
+  end
+
   it "shares the configured options and records a 35-minute lunch as paid under a 45-minute minimum" do
     BreakPolicyHelpers.policy_settings!(company, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 45)
     get "/api/v1/employee/clock", headers: auth_headers

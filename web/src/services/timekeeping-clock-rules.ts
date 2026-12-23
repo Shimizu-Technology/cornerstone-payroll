@@ -11,6 +11,8 @@ export interface TimekeepingClockRules {
   /** Off by default. Only completed ordinary shifts within auto_approve_max_minutes auto-approve. */
   auto_approve_ordinary_shifts: boolean;
   auto_approve_max_minutes: number | null;
+  /** Minutes either side of a scheduled end that still auto-approve; null means 0. */
+  auto_approve_clock_out_grace_minutes?: number | null;
   lock_version: number;
   saved: boolean;
   updated_at: string | null;
@@ -21,6 +23,7 @@ export interface TimekeepingClockRules {
     max_weekly_alert_minutes: number;
     max_auto_approve_minutes?: number;
     default_auto_approve_minutes?: number;
+    max_clock_out_grace_minutes?: number;
   };
 }
 
@@ -31,6 +34,7 @@ export interface TimekeepingClockRulesInput {
   weekly_alert_minutes: number | null;
   auto_approve_ordinary_shifts: boolean;
   auto_approve_max_minutes: number | null;
+  auto_approve_clock_out_grace_minutes: number | null;
   /** The version the editor loaded, so a second editor's save is refused instead of overwritten. */
   expected_lock_version: number;
 }

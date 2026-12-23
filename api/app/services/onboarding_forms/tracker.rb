@@ -14,7 +14,8 @@ module OnboardingForms
   # withholding on its own).
   class Tracker
     W4_STATUSES = {
-      "signed_in_app" => "Signed in the app",
+      # In the employee app or on an emailed W-4 link (the key predates links).
+      "signed_in_app" => "Signed electronically",
       "paper_on_file" => "Paper on file",
       "keyed_scan_missing" => "Keyed in, scan missing",
       "on_file_elsewhere" => "On file elsewhere — find or upload the paper",
@@ -60,6 +61,11 @@ module OnboardingForms
       "missing_tin_on_file" => "Upload a paper W-9",
       "missing_no_tin" => "Upload a paper W-9. Blocks 1099s."
     }.freeze
+    # The row's link is still open: the one thing a manager can do now is send
+    # a new one, which replaces it (W4Routes/W9Routes.close_others!).
+    W4_OPEN_ACTION = "Waiting on them. Send again if they need a new link; the old one stops working."
+    W9_OPEN_ACTION = "Waiting on them. Send again from their employee page if they need a new link; " \
+      "the old one stops working. Or upload a paper W-9."
     # A W-4 send this recent counts as an open request: bulk skips the person.
     OPEN_REQUEST_FOR = 7.days
     NEVER_RECEIVED_LABEL = "No W-4 ever received"
@@ -121,6 +127,13 @@ module OnboardingForms
       @app_enabled ||= EmployeeAccountLink.new(company: company).portal_enabled?
     end
 
+    # How a W-4 invite would reach this employee now: "link" (an emailed W-4
+    # link they sign without a login) or "app" (the employee app). The send
+    # dialogs say which, so a sender knows what the worker gets.
+    def w4_route(employee)
+      link_route?(employee) ? "link" : "app"
+    end
+
     private
 
     def employees
@@ -144,11 +157,14 @@ module OnboardingForms
       search = latest_search(employee, "w4")
       status, due_on = w4_status(employee, election, search)
       redo_needed = setting.redo_all? && !w4_received_since?(employee, election, setting.redo_all_since)
-      never = W4_MISSING.include?(status) && status != "missing_exempt_expired" && !w4_ever_received?(employee)
       send = last_send(employee)
       block = w4_send_block(employee, status)
       open_since = open_request_on(employee, send)
       review_id = pending_w4_reviews[employee.id]
+      # A signed W-4 waiting for review was received: the row reads "Signed,
+      # ready to review", not "No W-4 ever received". It still isn't done
+      # until staff approve it, and a returned one counts as never again.
+      never = review_id.nil? && W4_MISSING.include?(status) && status != "missing_exempt_expired" && !w4_ever_received?(employee)
       wording = if W4_MISSING.include?(status) then "please_complete"
       elsif status == "exempt_renew" then "exempt_renewal"
       elsif redo_needed then "redo_requested"
@@ -156,7 +172,7 @@ module OnboardingForms
       end
       Row.new(
         employee: employee, form: "w4", status: status, status_label: W4_STATUSES.fetch(status), due_on: due_on,
-        next_action: review_id ? NEXT_ACTIONS["w4_ready_to_review"] : NEXT_ACTIONS[status],
+        next_action: w4_next_action(status, review_id, block, open_since),
         request_line: w4_request_line(employee, send), has_email: email?(employee),
         app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: never,
         redo_needed: redo_needed, search: search, send_block: block,
@@ -167,6 +183,14 @@ module OnboardingForms
         # count the row as done. #1502's employee Home prompt agrees.
         awaiting_worker: review_id.nil? && w4_awaiting_worker?(employee, send), review_id: review_id
       )
+    end
+
+    def w4_next_action(status, review_id, block, open_since)
+      return NEXT_ACTIONS["w4_ready_to_review"] if review_id
+      # An open request the tracker's Send again button can replace.
+      return W4_OPEN_ACTION if open_since && block.nil? && status != "set_by_agency"
+
+      NEXT_ACTIONS[status]
     end
 
     def w4_status(employee, election, search)
@@ -237,7 +261,22 @@ module OnboardingForms
       # re-email someone who already answered. Not selected, not batched.
       return PENDING_REVIEW if pending_w4_reviews.key?(employee.id)
 
-      contact_block(employee) || app_block(employee)
+      contact_block(employee) || (link_route?(employee) ? nil : app_block(employee))
+    end
+
+    # The worker gets an emailed W-4 link rather than the app (W4Delivery).
+    def link_route?(employee)
+      W4Delivery.route_for(employee, link: links[employee.id], link_enabled: link_enabled?, online_open: online_open?) == :link
+    end
+
+    def link_enabled?
+      @link_enabled = W4Delivery.link_enabled?(company, setting: setting) if @link_enabled.nil?
+      @link_enabled
+    end
+
+    def online_open?
+      @online_open = W4Request.online_open?(company) if @online_open.nil?
+      @online_open
     end
 
     # The Guam date of an open W-4 request (queued, or sent in the last
@@ -250,6 +289,8 @@ module OnboardingForms
       return unless send
       return PayrollBusinessClock.today if send.status == "queued"
       return unless send.status == "sent" && send.sent_at && send.sent_at > OPEN_REQUEST_FOR.ago
+      # A closed or locked-out W-4 link asks nothing more of the worker.
+      return if send.channel == "w4_link" && !usable_w4_invite?(send)
       return if w4_request_answered?(employee, send.sent_at)
       # Staff returned what they signed: the request is over, ask again.
       return if w4_returned_since?(employee, send.sent_at)
@@ -272,8 +313,17 @@ module OnboardingForms
     # OPEN_REQUEST_FOR window is only the bulk skip.
     def w4_request_open?(employee, send)
       return false unless send&.status == "sent" && send.sent_at && send.sent_at > EmployeeAccountLink::INVITE_LIFETIME.ago
+      # An emailed W-4 link that closed (reported, replaced, expired) waits on staff, not the worker.
+      return false if send.channel == "w4_link" && !usable_w4_invite?(send)
 
       !w4_request_answered?(employee, send.sent_at) && !w4_returned_since?(employee, send.sent_at)
+    end
+
+    # The send's emailed W-4 link can still be opened and verified: pending,
+    # not expired, and not locked out by wrong codes.
+    def usable_w4_invite?(send)
+      invite = w4_invites[send.employee_w4_invite_id]
+      invite.present? && invite.usable? && !invite.otp_locked_out?
     end
 
     def w4_request_answered?(employee, sent_at)
@@ -303,6 +353,8 @@ module OnboardingForms
       when "superseded" then "Batch cancelled. A newer invite stays open."
       when "revoke_failed" then "Batch cancelled, but this invite couldn't be revoked. Revoke it from the employee page."
       else
+        return w4_link_line(send, day) if send.channel == "w4_link"
+
         link = links[employee.id]
         # date, not sent_at: a send whose email never confirmed has none.
         if link&.active? && link.activated_at && link.activated_at >= date
@@ -310,6 +362,30 @@ module OnboardingForms
         else
           "Sent #{day}#{send.email_status == 'sent' ? '' : " · #{send.email_status}" if send.email_status}"
         end
+      end
+    end
+
+    def w4_link_line(send, day)
+      invite = w4_invites[send.employee_w4_invite_id]
+      return "W-4 link sent #{day}" unless invite
+      return "Bounced" if EmailedFormLink::FINAL_DELIVERY_STATUSES.include?(invite.delivery_status)
+      return "W-4 link email failed" if invite.delivery_status == "failed"
+      return "W-4 link not emailed" if invite.delivery_status == "skipped"
+      if invite.status == "revoked"
+        return "They said the W-4 link reached the wrong person. Check their email, then send again." if invite.revoke_reason == "recipient_reported"
+
+        return "W-4 link closed"
+      end
+      return "W-4 link closed" if invite.otp_locked_out?
+      return "W-4 link expired, send again" if invite.expired?
+
+      "W-4 link sent #{day}"
+    end
+
+    def w4_invites
+      @w4_invites ||= begin
+        ids = sends.values.filter_map(&:employee_w4_invite_id)
+        ids.empty? ? {} : EmployeeW4Invite.where(company_id: company.id, id: ids).index_by(&:id)
       end
     end
 
@@ -337,14 +413,19 @@ module OnboardingForms
       status, due_on = w9_status(employee, pending, review)
       redo_needed = setting.redo_all? && !(review && %w[applied applied_for_pending_tin].include?(review.status) &&
         review.submission.created_at >= setting.redo_all_since)
+      send = last_w9_send(employee)
+      # Bulk W-9 invites (W9Batch): why this contractor can't get one now.
+      block = W9Batch.send_block(employee: employee, status: status, pending_review: pending, redo_needed: redo_needed,
+        contact_block: contact_block(employee), unavailable: w9_unavailable)
+      open_since = w9_open_request_on(employee, send)
       Row.new(
         employee: employee, form: "w9", status: status, status_label: W9_STATUSES.fetch(status), due_on: due_on,
-        next_action: NEXT_ACTIONS[status], request_line: w9_request_line(employee, pending), has_email: email?(employee),
+        next_action: w9_next_action(status, block, open_since, open_link: W9_DELIVERED.include?(open_w9_invites[employee.id]&.delivery_status)), request_line: w9_request_line(employee, pending, send, review), has_email: email?(employee),
         app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: false,
-        redo_needed: redo_needed, search: search,
-        # W-9 sending stays on the employee page until MVP-2.
-        send_block: "W-9 requests are sent from the employee page", default_selected: false, wording: nil, last_send: nil,
-        open_request: nil, awaiting_worker: w9_awaiting_worker?(employee, pending, review), review_id: pending&.id
+        redo_needed: redo_needed, search: search, send_block: block,
+        default_selected: block.nil? && open_since.nil? && (W9_MISSING.include?(status) || redo_needed),
+        wording: W9Batch::WORDING, last_send: send, open_request: open_since,
+        awaiting_worker: send&.status == "queued" || w9_awaiting_worker?(employee, pending, review), review_id: pending&.id
       )
     end
 
@@ -415,10 +496,19 @@ module OnboardingForms
       !(review && %w[applied applied_for_pending_tin].include?(review.status) && review.submission.created_at >= invite.created_at)
     end
 
-    def w9_request_line(employee, pending)
+    def w9_request_line(employee, pending, send = nil, review = nil)
       return "Signed, ready to review" if pending
 
       invite = open_w9_invites[employee.id]
+      # A bulk send newer than the open link (or still going out, or a cancel
+      # still closing the link it sent) says how it went, unless a newer
+      # request (another W-9 link) or W-9 applied since has taken its place.
+      closing = invite && send&.employee_w9_invite_id == invite.id && Batch::REVOKE_OWED.include?(send.status)
+      if send && send.status != "sent" &&
+          (send.status == "queued" || closing || ((invite.nil? || send.created_at > invite.created_at) && !w9_send_superseded?(send, review)))
+        line = w9_send_line(send)
+        return line if line
+      end
       return unless invite
 
       day = invite.created_at.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
@@ -428,6 +518,74 @@ module OnboardingForms
       return "W-9 link created, email not confirmed" unless W9_DELIVERED.include?(invite.delivery_status)
 
       "W-9 link sent #{day}"
+    end
+
+    def w9_next_action(status, block, open_since, open_link: false)
+      # A W-9 link is still open and its email went out (not failed, bounced or
+      # merely a bulk send going out).
+      return W9_OPEN_ACTION if open_link && block.nil? && W9_MISSING.include?(status)
+      return NEXT_ACTIONS[status] unless block.nil? && open_since.nil? && W9_MISSING.include?(status)
+
+      "Send a W-9 invite, or upload a paper W-9.#{' Blocks 1099s.' if status == 'missing_no_tin'}"
+    end
+
+    # A W-9 link other than this send's own was created after it, or a W-9
+    # was applied from a submission made after it.
+    def w9_send_superseded?(send, review)
+      return true if review && review.submission.created_at > send.created_at
+
+      (w9_invite_times[send.employee_id] || []).any? do |id, created_at|
+        id != send.employee_w9_invite_id && created_at > send.created_at
+      end
+    end
+
+    # Employee id => [[invite id, created_at], ...] for every W-9 link, any status.
+    def w9_invite_times
+      @w9_invite_times ||= only_listed(EmployeeW9Invite.where(company_id: company.id), :employee_id)
+        .pluck(:employee_id, :id, :created_at).group_by(&:first).transform_values { |rows| rows.map { |row| row.drop(1) } }
+    end
+
+    def w9_send_line(send)
+      day = (send.sent_at || send.created_at).in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE).strftime("%b %-d")
+      # The cancel's close read from the link as it is now (W9Batch.live_status).
+      case Batch.live_status(send, invites: revoke_owed_invites)
+      when "queued" then "Sending…"
+      when "failed" then "W-9 link couldn't be sent"
+      when "skipped" then "W-9 link not sent (#{(@staff && send.staff_message.presence) || send.message.presence || 'skipped'})"
+      when "cancelled" then "Request cancelled"
+      when "revoked" then "W-9 link closed #{day}"
+      when "revoke_pending" then "Batch cancelled. Closing this W-9 link; it retries on its own."
+      when "revoke_failed" then "Batch cancelled, but this W-9 link couldn't be closed. Send a new one from the employee page to replace it."
+      end
+    end
+
+    # The Guam date of an open W-9 request (a bulk send going out, or a W-9
+    # link that is still open), or nil. Bulk skips these.
+    def w9_open_request_on(employee, send)
+      return PayrollBusinessClock.today if send&.status == "queued"
+
+      invite = open_w9_invites[employee.id]
+      invite&.created_at&.in_time_zone(EmployeeEmails::Message::GUAM_TIME_ZONE)&.to_date
+    end
+
+    def w9_unavailable
+      @w9_unavailable = [ W9Batch.unavailable_reason(company) ] unless defined?(@w9_unavailable)
+      @w9_unavailable.first
+    end
+
+    def last_w9_send(employee)
+      w9_sends[employee.id]
+    end
+
+    # W-9 links behind the latest W-9 sends' owed closes, loaded once for every row.
+    def revoke_owed_invites
+      @revoke_owed_invites ||= W9Batch.revoke_owed_invites(w9_sends.values)
+    end
+
+    def w9_sends
+      @w9_sends ||= only_listed(OnboardingFormSend.where(company_id: company.id, form_kind: "w9"), :employee_id)
+        .select("DISTINCT ON (employee_id) onboarding_form_sends.*")
+        .reorder(:employee_id, created_at: :desc, id: :desc).index_by(&:employee_id)
     end
 
     # ---------- shared ----------
@@ -577,9 +735,16 @@ module OnboardingForms
       @pending_w4_review_ids ||= pending_w4_reviews.keys.to_set
     end
 
-    # Same rule as EmployeeW9Invite.blocking_delivery_for, for every row in one query.
+    # Same rule as EmployeeW9Invite.blocking_delivery_for, for every row in
+    # one query, for W-9 and W-4 link emails alike.
     def blocked_addresses
-      @blocked_addresses ||= EmployeeW9Invite.blocked_addresses_by_employee(company_id: company.id, employee_ids: employees.map(&:id))
+      @blocked_addresses ||= begin
+        ids = employees.map(&:id)
+        w4 = EmployeeW4Invite.blocked_addresses_by_employee(company_id: company.id, employee_ids: ids)
+        EmployeeW9Invite.blocked_addresses_by_employee(company_id: company.id, employee_ids: ids).tap do |by|
+          w4.each { |id, emails| by[id].merge(emails) }
+        end
+      end
     end
 
     # Only the reviews the status reads: never quarantined (wrong person) or

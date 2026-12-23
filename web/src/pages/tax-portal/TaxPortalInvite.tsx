@@ -16,7 +16,7 @@ import { TaxPortalFrame } from './TaxPortalShell';
 
 type Step =
   | { kind: 'ready' } | { kind: 'redeeming' } | { kind: 'mfa'; enrollment: boolean }
-  | { kind: 'problem'; message: string; signOut?: boolean; openPortal?: boolean };
+  | { kind: 'problem'; message: string; signOut?: boolean; openPortal?: boolean; deadLink?: boolean };
 
 function problemFor(error: unknown): Step {
   if (!(error instanceof ApiError)) return { kind: 'problem', message: 'The invitation couldn’t be accepted. Check your internet connection and try again.' };
@@ -31,11 +31,13 @@ function problemFor(error: unknown): Step {
     case 'authorization_basis_required':
     case 'authorization_consent_required':
       return { kind: 'problem', message: 'This invitation can’t be accepted yet. Your tax preparer still needs to record why you’re allowed access. Contact them.' };
+    case 'portal_invite_replaced':
+      return { kind: 'problem', message: 'This link was replaced by a newer invitation. Check your email for the latest invitation from your tax preparer and open the link in it.', deadLink: true };
     case 'account_already_bound':
     case 'email_already_in_use':
       return { kind: 'problem', message: 'That email address already belongs to another sign-in. Sign out and sign in with that one, or contact your tax preparer.', signOut: true };
   }
-  if (error.status === 404) return { kind: 'problem', message: 'This invitation has expired, was already used, or was cancelled. Ask your tax preparer for a new one.' };
+  if (error.status === 404) return { kind: 'problem', message: 'This invitation has expired, was already used, or was cancelled. Ask your tax preparer for a new one.', deadLink: true };
   return { kind: 'problem', message: error.message || 'The invitation couldn’t be accepted. Try again.' };
 }
 
@@ -84,7 +86,7 @@ export function TaxPortalInvite(): ReactElement {
         <div className="flex flex-col gap-2 sm:flex-row">
           {step.kind === 'problem' && step.openPortal ? (
             <Link to={PORTAL_RETURNS_PATH} className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800">Open your portal</Link>
-          ) : (
+          ) : step.kind === 'problem' && step.deadLink ? null : (
             <Button type="button" size="lg" loading={step.kind === 'redeeming'} loadingLabel="Accepting…" onClick={() => { void accept(); }}>Accept invitation</Button>
           )}
           {step.kind === 'problem' && step.signOut && <Button type="button" variant="outline" size="lg" onClick={() => { void auth.signOut(PORTAL_INVITE_PATH); }}>Sign out</Button>}
