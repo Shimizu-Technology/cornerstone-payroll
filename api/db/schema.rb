@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_23_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_23_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -8220,12 +8220,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_130000) do
     t.timestamptz "last_invited_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "replaced_invite_token_digest"
     t.index ["authority_document_id", "organization_id"], name: "idx_tax_client_account_links_authority_document", where: "(authority_document_id IS NOT NULL)"
     t.index ["id", "organization_id"], name: "idx_tax_client_account_links_tenant_key", unique: true
     t.index ["invite_token_digest"], name: "idx_tax_client_account_links_invite_token_digest", unique: true, where: "(invite_token_digest IS NOT NULL)"
     t.index ["invited_by_id"], name: "idx_tax_client_account_links_invited_by", where: "(invited_by_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id", "status"], name: "idx_tax_client_account_links_org_client_status"
     t.index ["organization_id", "tax_client_id", "user_id"], name: "idx_tax_client_account_links_active_user_client", unique: true, where: "(((status)::text = 'active'::text) AND (user_id IS NOT NULL))"
+    t.index ["replaced_invite_token_digest"], name: "idx_tax_client_account_links_replaced_invite_token_digest", where: "(replaced_invite_token_digest IS NOT NULL)"
     t.index ["revoked_by_id"], name: "idx_tax_client_account_links_revoked_by", where: "(revoked_by_id IS NOT NULL)"
     t.index ["tax_return_consent_id", "organization_id"], name: "idx_tax_client_account_links_consent", where: "(tax_return_consent_id IS NOT NULL)"
     t.index ["user_id", "status", "organization_id"], name: "idx_tax_client_account_links_user_status", where: "(user_id IS NOT NULL)"
@@ -8237,6 +8239,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_130000) do
     t.check_constraint "notification_preference::text = ANY (ARRAY['email'::character varying::text, 'none'::character varying::text])", name: "tax_client_account_links_notification_preference_check"
     t.check_constraint "relationship::text = 'self'::text AND (authorization_basis IS NULL OR authorization_basis::text = 'self'::text) OR relationship::text <> 'self'::text AND (authorization_basis IS NULL OR authorization_basis::text <> 'self'::text)", name: "tax_client_account_links_relationship_basis_alignment_check"
     t.check_constraint "relationship::text = ANY (ARRAY['self'::character varying::text, 'spouse'::character varying::text, 'parent'::character varying::text, 'authorized_representative'::character varying::text, 'business_owner'::character varying::text])", name: "tax_client_account_links_relationship_check"
+    t.check_constraint "replaced_invite_token_digest IS NULL OR replaced_invite_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tax_client_account_links_replaced_invite_token_digest_check"
     t.check_constraint "revocation_reason IS NULL OR char_length(revocation_reason::text) <= 500", name: "tax_client_account_links_revocation_reason_check"
     t.check_constraint "status::text <> 'active'::text OR authorization_basis::text IS DISTINCT FROM 'sec_7216_disclosure_consent'::text OR tax_return_consent_id IS NOT NULL", name: "tax_client_account_links_sec_7216_consent_active_check"
     t.check_constraint "status::text <> 'active'::text OR relationship::text = 'self'::text OR authorization_basis IS NOT NULL AND (authorization_basis::text = ANY (ARRAY['joint_return_spouse'::character varying::text, 'form_2848_poa'::character varying::text, 'form_8821'::character varying::text, 'entity_officer'::character varying::text, 'sec_7216_disclosure_consent'::character varying::text]))", name: "tax_client_account_links_non_self_active_basis_check"

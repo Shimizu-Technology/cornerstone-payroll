@@ -35,7 +35,11 @@ module TaxPortal
       return not_found("Invite token is missing or malformed") if digest.nil?
 
       invite = TaxClientAccountLink.lookup_invite_by_digest(digest)
-      return not_found("Invite token invalid, expired, or already used") unless invite
+      unless invite
+        return replaced if TaxClientAccountLink.replaced_invite?(digest, organization_id: @portal_origin_organization_id)
+
+        return not_found("Invite token invalid, expired, or already used")
+      end
 
       if @portal_origin_organization_id && invite.organization_id != @portal_origin_organization_id
         return not_found(
@@ -133,7 +137,9 @@ module TaxPortal
               status: "active",
               accepted_at: now,
               invite_token_digest: nil,
-              invite_expires_at: nil
+              invite_expires_at: nil,
+              # Accepted: an older link of this one now reads as used, not replaced.
+              replaced_invite_token_digest: nil
             )
 
             append_redemption_audit!(link: link, user: user, created_user: created_user)
@@ -452,6 +458,20 @@ module TaxPortal
         notification_preference: link.notification_preference,
         accepted_at: link.accepted_at&.iso8601
       }
+    end
+
+    # The token's invitation was replaced by a newer one (a 404 like any
+    # other dead link, with a code so the page can point to the newest email).
+    def replaced
+      Result.new(
+        ok: false,
+        status: :not_found,
+        payload: { error: "This invitation was replaced by a newer one", code: "portal_invite_replaced" },
+        error_code: "portal_invite_replaced",
+        audit_reason: "Invite token was replaced by a newer invitation",
+        organization_id: @portal_origin_organization_id,
+        tax_client_id: nil
+      )
     end
 
     def not_found(reason, organization_id: nil, tax_client_id: nil)

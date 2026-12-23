@@ -222,6 +222,22 @@ RSpec.describe TaxStageNoticeDeliveryJob, type: :job do
     expect(reload(notice).failure_reason).not_to include("avery")
   end
 
+  it "never sends a \"we need more from you\" email waiting on a retry once a later move replaced it" do
+    notice = move!("documents_pending")
+    start = 6.minutes.from_now.change(usec: 0)
+    allow(PortalNotifications::Transport).to receive(:deliver).and_raise(StandardError, "provider busy")
+    travel_to(start) { expect(deliver(notice)).to eq(:retry) }
+    allow(PortalNotifications::Transport).to receive(:deliver).and_call_original
+
+    # The documents arrive before the retry: the return moves on.
+    travel_to(start + 10.seconds) { move!("intake_received") }
+    expect(reload(notice)).to have_attributes(status: "skipped", skip_reason: "replaced_by_later_move")
+
+    travel_to(start + 2.minutes) { expect(deliver(notice)).to eq(:gone) }
+    expect(reload(notice).status).to eq("skipped")
+    expect(PortalNotifications::Transport.captured).to be_empty
+  end
+
 it "waits its throttle after a failed send too, so a provider rate limit gets room" do
   notice = move!("documents_pending")
   allow(PortalNotifications::Transport).to receive(:deliver).and_raise(StandardError, "rate limited")

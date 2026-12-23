@@ -58,6 +58,7 @@ class TaxClientAccountLink < ApplicationRecord
   validates :authorization_basis, inclusion: { in: AUTHORIZATION_BASES }, allow_nil: true
   validates :notification_preference, inclusion: { in: NOTIFICATION_PREFERENCES }
   validates :invite_token_digest, format: { with: SHA256 }, allow_nil: true
+  validates :replaced_invite_token_digest, format: { with: SHA256 }, allow_nil: true
   validates :invited_email, length: { maximum: 320 }, format: { with: URI::MailTo::EMAIL_REGEXP }, allow_nil: true
   validates :revocation_reason, length: { maximum: 500 }, allow_nil: true
   validates :authorization_notes, length: { maximum: 2_000 }, allow_nil: true
@@ -128,6 +129,22 @@ class TaxClientAccountLink < ApplicationRecord
     row && InviteLookup.new(**row.symbolize_keys.slice(*InviteLookup.members))
   end
 
+  # Whether this raw token's link was replaced by a newer invitation: a
+  # narrow read in the audited Tax system scope, run only once the live
+  # lookup found nothing. Optionally limited to the portal host's
+  # organization. Answers true or false, never the link.
+  def self.replaced_invite?(token_digest, organization_id: nil)
+    digest = token_digest.to_s.strip.downcase
+    return false unless digest.match?(SHA256)
+
+    TenantScope.as_tax_system(reason: "Check a replaced Tax Client Portal invitation", actor: "tax_portal_invite_redemption",
+      organization_id: organization_id, action: "tax_portal_invitations#replaced_lookup") do
+      scope = uncached { where(replaced_invite_token_digest: digest) }
+      scope = scope.where(organization_id: organization_id) if organization_id
+      uncached { scope.exists? }
+    end
+  end
+
   def invited?
     status == "invited"
   end
@@ -144,7 +161,11 @@ class TaxClientAccountLink < ApplicationRecord
     relationship == "self"
   end
 
-  def revoke!(actor:, reason: nil)
+  # A link revoked because a newer invitation replaced it (replaced: true)
+  # keeps its old token digest as replaced_invite_token_digest, so that old
+  # link can say so.
+  def revoke!(actor:, reason: nil, replaced: false)
+    self.replaced_invite_token_digest = invite_token_digest if replaced && invite_token_digest.present?
     update!(
       status: "revoked",
       revoked_at: Time.current,

@@ -238,6 +238,30 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturns at scale", type: :request do
       expect([ first, third ].map { |row| reload_return(row.id).tax_workflow_stage_id }).to all(eq(stages.fetch("in_review").id))
     end
 
+    it "gives each return its own savepoint, so a database error on one undoes only that return" do
+      in_review = stages.fetch("in_review")
+      allow(TaxReturnWorkflowEvent).to receive(:record_return_changes!).and_wrap_original do |original, tax_return, **kwargs|
+        if tax_return.id == signed.id
+          # A real database error aborts the row's savepoint (its stage change included), then reads as a refused row.
+          begin
+            TaxReturn.connection.execute("SELECT 1/0")
+          rescue ActiveRecord::StatementInvalid
+            raise ActiveRecord::RecordNotUnique, "simulated duplicate"
+          end
+        end
+        original.call(tax_return, **kwargs)
+      end
+
+      body = bulk!(bulk_action: "move_stage", value: in_review.id, ids: [ first.id, signed.id, third.id ])
+      results = body.dig("run", "results").index_by { |row| row.fetch("id") }
+      expect(body.fetch("run")).to include("status" => "done", "changed" => 2, "failed" => 1)
+      expect(results.dig(signed.id, "outcome")).to eq("failed")
+      expect([ first, third ].map { |row| reload_return(row.id).tax_workflow_stage_id }).to all(eq(in_review.id))
+      expect(reload_return(signed.id).tax_workflow_stage_id).to eq(stages.fetch("in_preparation").id)
+      moved = as_tax_staff(organization) { TaxReturnWorkflowEvent.where(event_type: "status_changed").pluck(:tax_return_id) }
+      expect(moved).to contain_exactly(first.id, third.id)
+    end
+
     it "marks the 8879 signature requested, leaving signed returns alone" do
       before_count = tax_audit_entries.size
       body = bulk!(bulk_action: "request_signature", ids: [ first.id, signed.id ])
