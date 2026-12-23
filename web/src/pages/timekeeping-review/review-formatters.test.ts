@@ -203,7 +203,9 @@ describe('break names match the worker\'s Phone and Kiosk (WG-Fix-2)', () => {
     expect(breakName({ break_type: 'unpaid_meal', break_type_label: 'Dinner' })).toBe('Dinner');
     expect(breakName({ break_type: 'paid_rest', break_type_label: '  ' })).toBe('Short break');
     expect(formatBreakLabel({ break_type: 'unpaid_meal', break_type_label: 'Dinner', paid: false, duration_seconds: 2700, qualifying_unpaid_meal: true }))
-      .toBe('Dinner · Unpaid · Full lunch break');
+      .toBe('Dinner · Unpaid · Full meal break');
+    expect(formatBreakLabel({ break_type: 'unpaid_meal', break_type_label: 'Lunch', paid: false, duration_seconds: 2700, qualifying_unpaid_meal: true }))
+      .toBe('Lunch · Unpaid · Full lunch break');
   });
 });
 

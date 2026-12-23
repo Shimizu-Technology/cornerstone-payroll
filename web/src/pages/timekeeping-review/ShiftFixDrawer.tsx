@@ -955,8 +955,8 @@ export function ShiftFixDrawer({
                           type="number"
                           min={0}
                           step={1}
-                          label="Short break, paid (minutes)"
-                          aria-label="Short break, paid (minutes)"
+                          label="Paid breaks (minutes)"
+                          aria-label="Paid breaks (minutes)"
                           error={paidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={

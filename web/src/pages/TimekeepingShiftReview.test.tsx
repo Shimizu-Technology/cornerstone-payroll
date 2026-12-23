@@ -2295,7 +2295,7 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview />);
     const dialog = await openDrawerFor('Ana Cruz');
 
-    fireEvent.change(within(dialog).getByLabelText('Short break, paid (minutes)'), { target: { value: '20' } });
+    fireEvent.change(within(dialog).getByLabelText('Paid breaks (minutes)'), { target: { value: '20' } });
     fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
       target: { value: 'Documented precision check without altering times' },
     });
@@ -2907,9 +2907,9 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.change(end, { target: { value: '2026-12-08T00:15:00' } });
       expect(preview(dialog)).toEqual({ 'Paid breaks': '15 min', 'Unpaid lunches': '45 min', Worked: '7 h 45 min' });
       expect(within(dialog).getByLabelText<HTMLInputElement>('Lunch, unpaid (minutes)').value).toBe('45');
-      expect(within(dialog).getByLabelText<HTMLInputElement>('Short break, paid (minutes)').value).toBe('15');
+      expect(within(dialog).getByLabelText<HTMLInputElement>('Paid breaks (minutes)').value).toBe('15');
       expect(within(dialog).getByLabelText<HTMLInputElement>('Lunch, unpaid (minutes)').readOnly).toBe(true);
-      expect(within(dialog).getByLabelText<HTMLInputElement>('Short break, paid (minutes)').readOnly).toBe(true);
+      expect(within(dialog).getByLabelText<HTMLInputElement>('Paid breaks (minutes)').readOnly).toBe(true);
 
       fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
         target: { value: 'Confirmed the real meal' },
@@ -4627,7 +4627,7 @@ describe('TimekeepingShiftReview', () => {
       const dialog = await openDrawerFor('Ana Cruz', 'Fix');
 
       expect((within(dialog).getByLabelText('Lunch, unpaid (minutes)') as HTMLInputElement).value).toBe('35');
-      expect((within(dialog).getByLabelText('Short break, paid (minutes)') as HTMLInputElement).value).toBe('0');
+      expect((within(dialog).getByLabelText('Paid breaks (minutes)') as HTMLInputElement).value).toBe('0');
 
       // Editing clock-out without touching break inputs must preserve exact 2123s and 23s without drift
       fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-05T18:00:00' } });

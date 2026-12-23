@@ -28,12 +28,14 @@ export type DataState<T> =
  * state: it's gone on reload, sign-out or a switch of employer, and nothing is
  * written to the device. Session failures sign out or show a full screen.
  * Other failures stay on this screen with Try again. A screen that needs
- * current status on entry can opt in to fetching before showing cached data.
+ * current status on entry can opt in to fetching before showing cached data,
+ * and with keepCachedWhileRefreshing it keeps showing that cached copy while
+ * the fresh read runs, so a card doesn't flicker on every entry.
  */
 export function useEmployeeData<T>(
   key: string | null,
   load: (api: EmployeeApi, linkId: string, signal: AbortSignal) => Promise<T>,
-  { refreshOnEntry = false }: { refreshOnEntry?: boolean } = {},
+  { refreshOnEntry = false, keepCachedWhileRefreshing = false }: { refreshOnEntry?: boolean; keepCachedWhileRefreshing?: boolean } = {},
 ): { state: DataState<T>; reload: () => void; update: (data: T) => void } {
   const { api, state: session, reportError, memory } = useReadySession();
   const linkId = session.link.id;
@@ -89,5 +91,8 @@ export function useEmployeeData<T>(
   let state: DataState<T> = { status: 'loading' };
   if (loaded && loaded.key === cacheKey) state = loaded.state;
   else if (!refreshOnEntry && cacheKey && memory.has(cacheKey)) state = { status: 'ready', data: memory.get(cacheKey) as T };
+  if (state.status === 'loading' && keepCachedWhileRefreshing && cacheKey && memory.has(cacheKey)) {
+    state = { status: 'ready', data: memory.get(cacheKey) as T };
+  }
   return { state, reload, update };
 }

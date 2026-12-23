@@ -21,15 +21,16 @@ RSpec.describe Timekeeping::PolicyEvaluator do
     )
   end
 
-  def shift(id, from, to, breaks: [])
+  def shift(id, from, to, breaks: [], corrected: false, unpaid: nil)
     in_date = PayrollBusinessClock.date_for(from)
-    unpaid = breaks.reject(&:paid?).sum(&:duration_seconds)
+    unpaid ||= breaks.reject(&:paid?).sum(&:duration_seconds)
     Timekeeping::ShiftReview::EffectiveShiftProxy.new(
-      id: id, company_id: 1, clock_subject_id: 1, status: "completed", entry_source: "phone",
+      id: id, company_id: 1, clock_subject_id: 1, status: to ? "completed" : "working", entry_source: "phone",
       clocked_in_at: from, clocked_out_at: to, clock_in_work_date: in_date,
-      clock_out_work_date: PayrollBusinessClock.date_for(to), workweek_started_on: in_date - in_date.wday,
-      timezone: "Pacific/Guam", worked_seconds: (to - from).to_i - unpaid, paid_break_seconds: 0, unpaid_break_seconds: unpaid,
-      breaks: breaks, shift_exceptions: [], corrected: false, corrected_unpaid_meal_intervals: []
+      clock_out_work_date: to && PayrollBusinessClock.date_for(to), workweek_started_on: in_date - in_date.wday,
+      timezone: "Pacific/Guam", worked_seconds: to ? (to - from).to_i - unpaid : 0, paid_break_seconds: 0,
+      unpaid_break_seconds: unpaid, breaks: breaks, shift_exceptions: [], corrected: corrected,
+      corrected_unpaid_meal_intervals: []
     )
   end
 
@@ -50,9 +51,79 @@ RSpec.describe Timekeeping::PolicyEvaluator do
 
       [ logged, next_day ].each do |target|
         result = summary(target, [ logged, next_day ])
-        expect(result["split_shift_detected"]).to be(true)
+        expect(result["split_shift_detected"]).to be(false)
         expect(result["split_shift_exceeds_14_hours"]).to be(false)
       end
+    end
+
+    it "does not report Monday 9-5 and Tuesday 8-4 as a 31-hour overnight split shift" do
+      monday = shift(1, at(9), at(17))
+      tuesday = shift(2, at(8, day: 22), at(16, day: 22))
+
+      [ monday, tuesday ].each do |target|
+        result = summary(target, [ monday, tuesday ])
+        expect(result["split_shift_detected"]).to be(false)
+        expect(result["split_shift_span_seconds"]).to be_nil
+        expect(result["overnight_split_shift"]).to be(false)
+      end
+      split = described_class.split_shift_analysis(shift: monday, related_shifts: [ monday, tuesday ], now: at(23, 0, day: 23))
+      expect(split[:pairs]).to be_empty
+    end
+
+    it "keeps the real over-14-hour split when the next day's shift starts within 24 hours" do
+      early = shift(1, at(6), at(8))
+      late = shift(2, at(19), at(21))
+      next_day = shift(3, at(5, 30, day: 22), at(13, 30, day: 22))
+      all = [ early, late, next_day ]
+
+      early_result = summary(early, all)
+      expect(early_result["split_shift_exceeds_14_hours"]).to be(true)
+      expect(early_result["split_shift_span_seconds"]).to eq(15 * 3600)
+      expect(early_result["overnight_split_shift"]).to be(false)
+      early_split = described_class.split_shift_analysis(shift: early, related_shifts: all, now: at(23, 0, day: 23))
+      expect(early_split[:related_shift_id]).to eq(2)
+      expect(early_split[:pairs].map { |pair| pair[:related_shift_id] }).to eq([ 2 ])
+
+      late_split = described_class.split_shift_analysis(shift: late, related_shifts: all, now: at(23, 0, day: 23))
+      expect(late_split[:pairs].map { |pair| pair[:related_shift_id] }).to eq([ 1 ])
+      expect(summary(next_day, all)["split_shift_detected"]).to be(false)
+    end
+
+    it "still pairs a genuine overnight split that resumes after midnight" do
+      evening = shift(1, at(18), at(22))
+      after_midnight = shift(2, at(0, 30, day: 22), at(2, 30, day: 22))
+
+      [ evening, after_midnight ].each do |target|
+        result = summary(target, [ evening, after_midnight ])
+        expect(result["split_shift_detected"]).to be(true)
+        expect(result["overnight_split_shift"]).to be(true)
+        expect(result["split_shift_span_seconds"]).to eq(8.5 * 3600)
+        expect(result["split_shift_exceeds_14_hours"]).to be(false)
+      end
+    end
+
+    it "does not chain the next evening onto a workday through its after-midnight continuation" do
+      evening = shift(1, at(18), at(22))
+      after_midnight = shift(2, at(0, 30, day: 22), at(2, 30, day: 22))
+      next_evening = shift(3, at(17, day: 22), at(22, day: 22))
+      all = [ evening, after_midnight, next_evening ]
+
+      groups = described_class.split_workday_groups(all, now: at(23, 0, day: 23))
+      expect(groups.values).to eq([ 0, 0, 1 ])
+      all.each { |target| expect(summary(target, all)["split_shift_exceeds_14_hours"]).to be(false) }
+      expect(summary(next_evening, all)["split_shift_detected"]).to be(false)
+    end
+
+    it "does not let a stale open shift pull later logged days into one workday" do
+      stale_open = shift(1, at(9), nil)
+      tuesday = shift(2, at(8, day: 22), at(10, day: 22))
+      wednesday = shift(3, at(7, day: 23), at(17, day: 23))
+      all = [ stale_open, tuesday, wednesday ]
+
+      groups = described_class.split_workday_groups(all, now: at(23, 0, day: 23))
+      expect(groups.values.uniq.size).to eq(3)
+      expect(summary(wednesday, all)["split_shift_detected"]).to be(false)
+      expect(summary(wednesday, all)["split_shift_exceeds_14_hours"]).to be(false)
     end
 
     it "does not flag two short entries on one day that sit inside 14 hours" do
@@ -123,6 +194,17 @@ RSpec.describe Timekeeping::PolicyEvaluator do
       short = shift(2, at(16, 40), at(18))
 
       expect(missed_meal?(summary(short, [ long, short ]))).to be(true)
+    end
+
+    it "counts only the meals a correction's unpaid time still covers, in time order" do
+      lunch = meal(at(10), 1800)
+      dinner = meal(at(14), 1800)
+      corrected = shift(1, at(6), at(18), breaks: [ lunch, dinner ], corrected: true, unpaid: 1800)
+
+      stretch = described_class.meal_continuous_work_rational(
+        shift: corrected, breaks: corrected.breaks, related_shifts: [ corrected ], now: at(23, 0, day: 23)
+      )
+      expect(stretch).to eq(Rational(7.5 * 3600))
     end
 
     it "keeps flagging a single shift over 5 hours with no meal" do

@@ -47,12 +47,28 @@ export function ScheduleHomeCard(): ReactElement | null {
   const contractor = session.info.workerType === '1099';
   const leaveOpen = session.info.features.leaveRequests === true;
   // A contractor logs hours without a schedule: the card shows only when they have scheduled shifts.
-  // Same key as the schedule screen's first page, so opening it reuses this read.
+  // Same key as the schedule screen's first page. Refreshed on every Home entry so shifts staff
+  // add or remove show up, while the last copy stays on screen during the refresh.
   const load = useCallback(
     (client: EmployeeApi, linkId: string, signal: AbortSignal) => client.schedule(linkId, { page: 1, weekStart: undefined }, signal),
     [],
   );
-  const { state: scheduleState } = useEmployeeData<WorkerScheduleState>(contractor ? 'schedule:1:current' : null, load);
+  const { state: scheduleState, reload } = useEmployeeData<WorkerScheduleState>(
+    contractor ? 'schedule:1:current' : null,
+    load,
+    { refreshOnEntry: true, keepCachedWhileRefreshing: true },
+  );
+  if (contractor && scheduleState.status === 'error') {
+    // Don't hide the schedule silently when it fails to load: say so, with Try again.
+    return (
+      <Card title="Schedule & work choices" className="emp-home-schedule">
+        <LoadProblem kind={scheduleState.kind} onRetry={reload} what="your schedule" />
+        <p className="mt-3">
+          <Link to="/schedule" className="emp-link" onClick={focusHeadingOnNextScreen}>Open schedule</Link>
+        </p>
+      </Card>
+    );
+  }
   if (contractor && !(scheduleState.status === 'ready' && hasScheduledShifts(scheduleState.data))) return null;
   return (
     <Card title="Schedule & work choices" className="emp-home-schedule">

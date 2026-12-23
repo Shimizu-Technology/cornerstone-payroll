@@ -346,18 +346,17 @@ module Timekeeping
         next unless first.clocked_out_at.present?
         next unless second.clocked_in_at > first_end
         next unless (second.clocked_in_at.to_r - first.clocked_in_at.to_r) < SPLIT_SHIFT_WINDOW_SECONDS
+        # § 3107(b) limits the spread of one workday's split shifts, so only
+        # shifts in one workday pair (see split_workday_groups): Monday 9-5
+        # then Tuesday 8-4 is two workdays, not a 31-hour split shift.
+        next unless workday_of[shift_identity_key(first)] == workday_of[shift_identity_key(second)]
 
         span_rational = second_end.to_r - first.clocked_in_at.to_r
         span_seconds = span_rational.round
         first_date = first.clock_in_work_date
         second_end_date = second.clock_out_work_date || PayrollBusinessClock.date_for(second_end)
         overnight = second_end_date > first_date
-        # § 3107(b) limits the spread of one workday's split shifts, so a
-        # pair counts as over 14 hours only inside one workday (see
-        # split_workday_groups): Monday 9-5 then Tuesday 8-4 is two workdays,
-        # not a 31-hour split shift. Such pairs stay listed with their span.
-        same_workday = workday_of[shift_identity_key(first)] == workday_of[shift_identity_key(second)]
-        exceeds = same_workday && span_rational > SPLIT_SHIFT_MAX_SPAN_SECONDS
+        exceeds = span_rational > SPLIT_SHIFT_MAX_SPAN_SECONDS
         completed_pair = first.completed? && second.completed? &&
           first.clocked_out_at.present? && second.clocked_out_at.present?
 
@@ -370,8 +369,7 @@ module Timekeeping
           span_rational: span_rational,
           exceeds_14_hours: exceeds,
           completed_pair: completed_pair,
-          overnight: overnight,
-          same_workday: same_workday
+          overnight: overnight
         }
         pairs << pair
 
@@ -411,25 +409,29 @@ module Timekeeping
     end
 
     # Numbers the worker's workdays across their shifts in start order. A
-    # shift stays in the previous shift's workday when it starts on the same
-    # Guam date, or when it starts less than SPLIT_SHIFT_REST_GAP_SECONDS
-    # after the workday's latest end (an evening shift and the after-midnight
-    # shift that continues it). A night's rest starts a new workday, so two
-    # ordinary days, or two nights, never pair into one split shift.
+    # shift stays in the current workday when it starts on the Guam date the
+    # workday started on, or when it starts less than
+    # SPLIT_SHIFT_REST_GAP_SECONDS after the workday's latest clock-out (an
+    # evening shift and the after-midnight shift that continues it). A
+    # night's rest starts a new workday, so two ordinary days, or two nights,
+    # never pair into one split shift. The workday keeps its starting date, so
+    # an after-midnight continuation does not pull that next evening in too.
+    # Only clock-outs extend the workday: an open shift has no end yet (a
+    # forgotten clock-out would otherwise swallow every later day), and a
+    # shift that is still running is the latest one, so nothing follows it.
     def split_workday_groups(shifts, now:)
       group = -1
       latest_end = nil
-      previous_date = nil
+      group_date = nil
       unique_shifts(shifts).sort_by { |row| [ row.clocked_in_at, (row.clocked_out_at || now) ] }.each_with_object({}) do |row, groups|
-        row_end = row.clocked_out_at || now
-        joins = latest_end && (row.clock_in_work_date == previous_date ||
-          (row.clocked_in_at.to_r - latest_end.to_r) < SPLIT_SHIFT_REST_GAP_SECONDS)
+        joins = group_date && (row.clock_in_work_date == group_date ||
+          (latest_end && (row.clocked_in_at.to_r - latest_end.to_r) < SPLIT_SHIFT_REST_GAP_SECONDS))
         unless joins
           group += 1
+          group_date = row.clock_in_work_date
           latest_end = nil
         end
-        latest_end = [ latest_end, row_end ].compact.max
-        previous_date = row.clock_in_work_date
+        latest_end = [ latest_end, row.clocked_out_at ].compact.max if row.clocked_out_at
         groups[shift_identity_key(row)] = group
       end
     end
@@ -595,9 +597,7 @@ module Timekeeping
     def meal_reset_intervals(row, row_breaks, start_r, end_r, now)
       row_end = row.clocked_out_at || now
       meals = if row.respond_to?(:corrected?) && row.corrected?
-        matching_corrected_unpaid_breaks(row, shift_end: row_end, breaks: row_breaks).select do |brk|
-          row.unpaid_break_seconds.to_i >= brk.duration_seconds.to_i
-        end
+        corrected_meal_resets(row, matching_corrected_unpaid_breaks(row, shift_end: row_end, breaks: row_breaks))
       else
         row_breaks.select do |brk|
           next false if brk.respond_to?(:undone?) && brk.undone?
@@ -611,6 +611,21 @@ module Timekeeping
         b_start = [ brk.started_at.to_r, start_r ].max
         b_end = [ (brk.ended_at || now).to_r, end_r ].min
         [ b_start, b_end, false ] if b_end > b_start
+      end
+    end
+
+    # On a corrected shift a meal resets the clock only while the correction's
+    # unpaid seconds still cover it, taken in time order (as
+    # minor_rest_breaks does), so two 30-minute lunches on a shift corrected
+    # down to 30 unpaid minutes in all count as one lunch, not two.
+    def corrected_meal_resets(row, meals)
+      unpaid_left = row.unpaid_break_seconds.to_i
+      meals.sort_by(&:started_at).select do |brk|
+        seconds = brk.duration_seconds.to_i
+        next false if seconds > unpaid_left
+
+        unpaid_left -= seconds
+        true
       end
     end
 

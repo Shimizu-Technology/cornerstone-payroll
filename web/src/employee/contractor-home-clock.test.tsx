@@ -3,7 +3,7 @@
 // clock (flight instructors log hours), but Home drops the 40-hour week, says "the company"
 // instead of "your employer" or "your manager", and shows the schedule card only when they have
 // scheduled shifts. A W-2 employee's Home is unchanged. Fictional people only.
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -20,7 +20,12 @@ function scheduleDay(date: string, shifts: unknown[] = []): Record<string, unkno
   return { date, shifts, approved_leave: [] };
 }
 
-function routes(workerType: 'w2' | '1099', { scheduledShifts = false }: { scheduledShifts?: boolean } = {}): ReturnType<typeof vi.fn<typeof fetch>> {
+function routes(
+  workerType: 'w2' | '1099',
+  { scheduledShifts = false, scheduleFails = () => false, scheduleHangs = () => false }: {
+    scheduledShifts?: boolean; scheduleFails?: () => boolean; scheduleHangs?: () => boolean;
+  } = {},
+): ReturnType<typeof vi.fn<typeof fetch>> {
   const upcoming = scheduledShifts
     ? [{ id: '61', work_date: '2026-12-24', starts_at: '2026-12-24T08:00:00+10:00', ends_at: '2026-12-24T12:00:00+10:00', earliest_clock_in_at: '2026-12-24T07:45:00+10:00', duration_seconds: 14400, state: 'upcoming' }]
     : [];
@@ -45,7 +50,7 @@ function routes(workerType: 'w2' | '1099', { scheduledShifts = false }: { schedu
       },
       location_rules: { enforcement: 'flag', unavailable_action: 'flag', pinned_site_ids: [], notice: LOCATION_NOTICE },
     }),
-    '/employee/schedule': () => Response.json({
+    '/employee/schedule': () => (scheduleFails() ? new Response(null, { status: 500 }) : Response.json({
       my_schedule: {
         week_start: '2026-12-20', week_end: '2026-12-26', previous_week_start: '2026-12-13', next_week_start: '2026-12-27', today: '2026-12-23',
         days: ['20', '21', '22', '23', '24', '25', '26'].map((d) => scheduleDay(`2026-12-${d}`)),
@@ -54,10 +59,11 @@ function routes(workerType: 'w2' | '1099', { scheduledShifts = false }: { schedu
       can_select_work: false, assignment_version: null, assigned_at: null, schedule: null, review_group: null,
       allowed_sites: [], allowed_work_categories: [], recorded_choices: [],
       recorded_choices_pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 0 },
-    }),
+    })),
   };
   return vi.fn<typeof fetch>(async (input) => {
     const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+    if (path === '/employee/schedule' && scheduleHangs()) return new Promise<Response>(() => {});
     const handler = table[path];
     return handler ? handler() : new Response(null, { status: 404 });
   });
@@ -113,6 +119,41 @@ describe('a contractor on Home', () => {
     render(<EmployeeApp />);
     expect(await screen.findByRole('link', { name: 'Open schedule' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Time off' })).toBeNull();
+  });
+});
+
+describe('the contractor schedule card', () => {
+  const scheduleCalls = (fetchMock: ReturnType<typeof routes>) =>
+    fetchMock.mock.calls.filter(([input]) => String(input).includes('/employee/schedule')).length;
+
+  it('says the schedule could not load, with Try again, instead of hiding it', async () => {
+    let fail = true;
+    vi.stubGlobal('fetch', routes('1099', { scheduledShifts: true, scheduleFails: () => fail }));
+    render(<EmployeeApp />);
+    expect(await screen.findByText("We couldn't load your schedule. Try again in a minute.")).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open schedule' })).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText("We couldn't load your schedule. Try again in a minute.")).toBeNull());
+    expect(screen.getByRole('link', { name: 'Open schedule' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Time off' })).toBeNull();
+  });
+
+  it('reloads the schedule on every Home entry and keeps the card on screen while it does', async () => {
+    let hang = false;
+    const fetchMock = routes('1099', { scheduledShifts: true, scheduleHangs: () => hang });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+    fireEvent.click(await screen.findByRole('link', { name: 'Open schedule' }));
+    await screen.findByRole('heading', { level: 1, name: 'Schedule & work choices' });
+    await screen.findByRole('heading', { name: 'My upcoming shifts' });
+    const before = scheduleCalls(fetchMock);
+    hang = true;
+    fireEvent.click(screen.getAllByRole('link', { name: 'Home' })[0]);
+    // The last copy shows at once, with no blank moment; the fresh read runs behind it.
+    await screen.findByRole('heading', { name: 'Time clock' });
+    expect(screen.getByRole('link', { name: 'Open schedule' })).toBeTruthy();
+    await waitFor(() => expect(scheduleCalls(fetchMock)).toBeGreaterThan(before));
   });
 });
 

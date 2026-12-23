@@ -340,9 +340,9 @@ export function formatBreakLabel(
       }
       return `${name} · Paid`;
     }
-    return shiftBreak.qualifying_unpaid_meal
-      ? `${name} · Unpaid · Full lunch break`
-      : `${name} · Unpaid`;
+    if (!shiftBreak.qualifying_unpaid_meal) return `${name} · Unpaid`;
+    // A company that renamed the break (say "Dinner") gets neutral wording.
+    return `${name} · Unpaid · ${name === 'Lunch' ? 'Full lunch break' : 'Full meal break'}`;
   }
   return `${name} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;
 }
