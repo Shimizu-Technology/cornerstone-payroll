@@ -158,6 +158,26 @@ describe('FormsTrackerPage sending W-4s and W-9s together', () => {
     expect(api.batch).not.toHaveBeenCalled();
   });
 
+  it('keeps the page up and offers Try again when the tracker reload after an unclear start fails', async () => {
+    stepUp.send.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Internal error' }), { status: 500 }));
+    const { user, dialog } = await openMixedReview();
+    // The dialog's refresh (and the reload when it closes) fail; the next reload works.
+    api.get.mockRejectedValueOnce(new Error('Network error')).mockRejectedValueOnce(new Error('Network error'))
+      .mockResolvedValue({ data: tracker() });
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /the email shown is theirs/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Send 3 invites' }));
+    expect(await within(dialog).findByText(/We couldn't tell whether the W-4 invites started/)).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Try again' })).toBeTruthy();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    const alert = await screen.findByText('Could not reload the forms tracker: Network error');
+    // The rows stay on screen behind the error.
+    expect(screen.getByText('Reese Synthetic Contractor')).toBeTruthy();
+    await user.click(within(alert.parentElement as HTMLElement).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText(/Could not reload the forms tracker/)).toBeNull());
+  });
+
   it('says the W-4s went out when the W-9 start is refused', async () => {
     stepUp.send
       .mockResolvedValueOnce(new Response(JSON.stringify({ data: { id: 21, status: 'running' } }), { status: 202 }))

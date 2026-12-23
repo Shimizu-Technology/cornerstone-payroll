@@ -336,7 +336,7 @@ export function successContent(
       const type = result.break.break_type;
       const minutes = (result.break.minimum_unpaid_meal_seconds ?? 1800) / 60;
       return {
-        title: t('success.break_start'),
+        title: t(type === 'unpaid_meal' ? 'success.lunch_start' : 'success.break_start'),
         time: isoTime(result.break.started_at, timeZone),
         sub: null,
         detail: t('success.breakStarted', { type: breakName(result.break), pay: type === 'unpaid_meal'
@@ -349,7 +349,7 @@ export function successContent(
       const brk = result.break;
       const shortLunch = brk.break_type === 'unpaid_meal' && (brk.duration_seconds ?? Infinity) <= SHORT_LUNCH_SECONDS;
       return {
-        title: t('success.break_end'),
+        title: t(brk.break_type === 'unpaid_meal' ? 'success.lunch_end' : 'success.break_end'),
         time: isoTime(brk.ended_at, timeZone),
         sub: t('success.backOn'),
         detail: breakLine(result, pending),

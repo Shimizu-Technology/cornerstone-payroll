@@ -300,8 +300,8 @@ export function policyAttentionReasons(shift: Pick<TimekeepingShiftReviewItem, '
   if (missedMeal) {
     reasons.push({
       key: 'missed_meal',
-      label: 'Missed meal break',
-      detail: 'Missed meal break (over 5 hours without a 30-min meal)',
+      label: 'Missed lunch',
+      detail: 'Missed lunch (over 5 hours without a 30-min lunch)',
     });
   }
   return reasons;
@@ -340,9 +340,9 @@ export function formatBreakLabel(
       }
       return `${name} · Paid`;
     }
-    return shiftBreak.qualifying_unpaid_meal
-      ? `${name} · Unpaid · Qualifying unpaid meal`
-      : `${name} · Unpaid`;
+    if (!shiftBreak.qualifying_unpaid_meal) return `${name} · Unpaid`;
+    // A company that renamed the break (say "Dinner") gets neutral wording.
+    return `${name} · Unpaid · ${name === 'Lunch' ? 'Full lunch break' : 'Full meal break'}`;
   }
   return `${name} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;
 }

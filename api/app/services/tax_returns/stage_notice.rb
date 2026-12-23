@@ -83,10 +83,15 @@ module TaxReturns
     #   the delivery jobs after the outermost commit.
     #
     # Returns the notices (nil where none was recorded) in the caller's order.
+    # A return listed more than once gets the same notice at each place, and
+    # one delivery job.
     def enqueue_for_many(moves, to:, actor:, skip: false, now: Time.current)
       return [] if moves.empty?
 
-      organization_id = moves.first.first.organization_id
+      first_return = moves.find { |move| move&.first }&.first
+      return Array.new(moves.size) if first_return.nil?
+
+      organization_id = first_return.organization_id
       to_stage = to.is_a?(TaxWorkflowStage) ? to : TaxWorkflowStage.for_organization(organization_id).find_by(id: to)
       return Array.new(moves.size) if to_stage.nil?
 
@@ -105,7 +110,7 @@ module TaxReturns
         end
       end
       audit_hold!(organization, results, actor) if gate == "email_on_hold"
-      schedule_deliveries(results.select { |notice| notice&.status == "pending" && notice.previously_new_record? })
+      schedule_deliveries(results.select { |notice| notice&.status == "pending" && notice.previously_new_record? }.uniq(&:id))
       results
     end
 
@@ -157,8 +162,9 @@ module TaxReturns
 
       client = chunk.clients[tax_return.tax_client_id]
       reason = skip ? "staff_skipped" : recipient_skip_reason(tax_return, client, portal_off: chunk.portal_off.include?(client&.id)) || gate
-      create_notice!(tax_return, client, from_id, to_stage, event, actor: actor, now: now, status: reason ? "skipped" : "pending",
-        skip_reason: reason, recipient_email: usable_address(client))
+      # Kept with the chunk, so a return listed twice gets this notice back.
+      chunk.existing[key] = create_notice!(tax_return, client, from_id, to_stage, event, actor: actor, now: now,
+        status: reason ? "skipped" : "pending", skip_reason: reason, recipient_email: usable_address(client))
     end
 
     # The row couldn't be recorded as it was: record it as skipped, with no
@@ -170,7 +176,10 @@ module TaxReturns
       event = chunk.events[tax_return.id]
       return nil unless entered?(event, to_stage)
 
-      TaxReturn.transaction(requires_new: true) do
+      key = dedupe_key(event)
+      return chunk.existing[key] if chunk.existing[key]
+
+      chunk.existing[key] = TaxReturn.transaction(requires_new: true) do
         create_notice!(tax_return, chunk.clients[tax_return.tax_client_id], from_id, to_stage, event, actor: actor, now: now,
           status: "skipped", skip_reason: "not_recorded", recipient_email: nil)
       end
@@ -319,7 +328,7 @@ module TaxReturns
     end
 
     def audit_hold!(organization, notices, actor)
-      recorded = notices.compact.select { |notice| notice.skip_reason == "email_on_hold" && notice.previously_new_record? }
+      recorded = notices.compact.select { |notice| notice.skip_reason == "email_on_hold" && notice.previously_new_record? }.uniq(&:id)
       return if recorded.empty? || organization.nil?
 
       TaxPortal::EmailHold.audit_held!(organization: organization, action: "tax_stage_notice#held", actor: actor,

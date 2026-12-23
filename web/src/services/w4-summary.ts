@@ -78,6 +78,10 @@ export interface W4SummaryElection {
   exempt_tax_year?: number | null;
   nonresident_alien?: boolean;
   signed_by_label?: string | null;
+  /** How the form came in ("Signed online through an emailed link", "Paper form", …); null when it wasn't a received form. */
+  signing_channel?: string | null;
+  /** The pay date staff chose when they applied a reviewed W-4 (the review's "starting" date). */
+  first_pay_date?: string | null;
   w4_step2_multiple_jobs: boolean;
   w4_dependent_credit: number;
   w4_step4a_other_income: number;

@@ -141,8 +141,8 @@ for (const viewport of VIEWPORTS) {
         await notes.evaluate((el) => el.scrollIntoView({ block: 'center' }));
         await shot(page, '04-worker-shift-notes', viewport.width);
 
-        await page.getByRole('button', { name: 'Add a skipped-meal or long-day note' }).click();
-        const form = page.getByRole('form', { name: 'Skipped meal or long-day note' });
+        await page.getByRole('button', { name: 'Add a skipped-lunch or long-day note' }).click();
+        const form = page.getByRole('form', { name: 'Skipped lunch or long-day note' });
         await form.getByLabel('What is this about?').selectOption('split_shift_emergency');
         await form.getByRole('checkbox').check();
         await form.getByLabel('What happened').fill('Power outage');

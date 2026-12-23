@@ -153,7 +153,8 @@ class EmployeeW4SummaryBuilder
       )
     end
 
-    elections = employee.employee_w4_elections.includes(:created_by).recent_first.to_a
+    elections = employee.employee_w4_elections.includes(:created_by, :employee_w4_signature).recent_first.to_a
+    @first_pay_dates = load_first_pay_dates(elections)
     history_effective_record = employee.w4_election_on(as_of_pay_date)
     payroll_usage_context = build_payroll_usage_context(
       elections: elections,
@@ -711,6 +712,13 @@ class EmployeeW4SummaryBuilder
       allowances: record.allowances,
       source: record.source,
       source_label: SOURCE_LABELS.fetch(record.source, record.source.humanize),
+      # How the form came in (emailed link, employee app, in person, paper), or
+      # nil for a record that wasn't a received form.
+      signing_channel: W4SigningChannel.for_election(record),
+      # The pay date staff chose when they applied it ("starting" on the
+      # review). The election's own effective date can be earlier: it starts
+      # the day after the payroll before that one.
+      first_pay_date: @first_pay_dates&.[](record.id)&.iso8601,
       created_at: record.created_at.iso8601,
       entered_by_name: attribution[:entered_by_name],
       approved_by_name: attribution[:approved_by_name],
@@ -846,6 +854,29 @@ class EmployeeW4SummaryBuilder
         approved_at: nil,
         approval_status: "imported"
       }
+    end
+  end
+
+  # Election id => the pay date chosen when a reviewed W-4 was applied, read
+  # from its employee_w4#applied audit row: the pay_date it records, or for
+  # an older row the earliest of the pay runs it names.
+  def load_first_pay_dates(elections)
+    ids = elections.select { |record| record.employee_change_request_id.present? }.map(&:id)
+    return {} if ids.empty?
+
+    logs = AuditLog.where(company_id: employee.company_id, action: "employee_w4#applied", record_type: "EmployeeW4Election",
+      record_id: ids).pluck(:record_id, :metadata)
+    run_ids = logs.flat_map { |_id, metadata| Array((metadata || {})["pay_period_ids"]) }.uniq
+    run_dates = run_ids.empty? ? {} : PayPeriod.where(company_id: employee.company_id, id: run_ids).pluck(:id, :pay_date).to_h
+    logs.each_with_object({}) do |(id, metadata), dates|
+      metadata ||= {}
+      recorded = begin
+        metadata["pay_date"].present? ? Date.iso8601(metadata["pay_date"]) : nil
+      rescue Date::Error
+        nil
+      end
+      date = recorded || Array(metadata["pay_period_ids"]).filter_map { |run_id| run_dates[run_id.to_i] }.min
+      dates[id.to_i] = date if date
     end
   end
 

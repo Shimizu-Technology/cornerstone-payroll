@@ -6,6 +6,7 @@ import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockC
 import { EmployeeFinalPayRehearsalPanel } from '@/components/employees/EmployeeFinalPayRehearsalPanel';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { EmployeeSignedFormsCard } from '@/components/employees/EmployeeSignedFormsCard';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import {
@@ -483,8 +484,11 @@ export function EmployeeWorkspace(): ReactElement {
           />
         )}
         {activeTab === 'documents' && (
-          <EmployeeDocumentsPanel employeeId={employee.id} isClient={false} canWrite={!readOnly}
-            canReview={canReviewDocuments} onReadinessChange={handleDocumentReadinessChange} />
+          <div className="space-y-6">
+            <EmployeeSignedFormsCard companyId={companyId} employeeId={employee.id} />
+            <EmployeeDocumentsPanel employeeId={employee.id} isClient={false} canWrite={!readOnly}
+              canReview={canReviewDocuments} onReadinessChange={handleDocumentReadinessChange} />
+          </div>
         )}
         {activeTab === 'pay-history' && (
           <PayHistory companyId={companyId} report={payHistory} returnTo={currentPath} readOnly={readOnly} />

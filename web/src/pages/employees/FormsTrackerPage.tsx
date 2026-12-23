@@ -58,6 +58,7 @@ const WORDING_NOTE: Record<string, string> = {
 };
 // OnboardingForms::Tracker::PENDING_REVIEW
 const PENDING_REVIEW = 'Signed, ready to review';
+const WAITING_FOR_REVIEW = 'Signed, waiting for review';
 // OnboardingForms::BlankFormsPdf::MAX_PEOPLE: the most one packet holds.
 const BLANK_FORMS_MAX = 100;
 const POLL_MS = 15_000;
@@ -177,6 +178,17 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
     }
   }, [api]);
 
+  /**
+   * Reload after an action (a send, a setting change, a dialog's refresh). A failed reload keeps the rows on screen and
+   * says so with a Try again, instead of rejecting with nobody to hear it.
+   */
+  const reload = useCallback(() => {
+    load().catch((error: unknown) => {
+      const why = error instanceof Error ? error.message : 'Something went wrong.';
+      setLoadError(`Could not reload the forms tracker: ${why}`);
+    });
+  }, [load]);
+
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal).catch((error: unknown) => {
@@ -209,6 +221,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const w9Rows = useMemo(() => rows.filter((row) => row.form === 'w9'), [rows]);
   const selectedW9 = useMemo(() => (canSendW9 ? w9Rows.filter((row) => isSelectableW9(row) && selected.has(row.employee_id)) : []),
     [canSendW9, w9Rows, selected]);
+  // Selected rows the current filter or search hides. The selection is kept (sending uses it), so the bar says how
+  // many of the people it counts aren't on screen.
+  const hiddenSelected = useMemo(() => {
+    const visible = new Set(shown.map((row) => `${row.form}:${row.employee_id}`));
+    return [...selectedW4, ...selectedW9].filter((row) => !visible.has(`${row.form}:${row.employee_id}`)).length;
+  }, [shown, selectedW4, selectedW9]);
   // The suggested W-9 selection: contractors still missing one who can get an invite now.
   const suggestedW9 = useMemo(() => w9Rows.filter((row) => isSelectableW9(row) && row.default_selected).slice(0, maxBatch),
     [w9Rows, maxBatch]);
@@ -263,7 +281,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
         description={`Who has a current W-4 or W-9 at ${companyName}, and who still needs one.`}
       />
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-        {loadError && <Alert tone="error">{loadError}</Alert>}
+        {loadError && (
+          <Alert tone="error" className="flex items-start justify-between gap-3">
+            <span>{loadError}</span>
+            <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={reload}>Try again</button>
+          </Alert>
+        )}
         {!tracker && !loadError && <p className="text-sm text-neutral-600" role="status">Loading forms…</p>}
 
         {tracker && (
@@ -299,17 +322,17 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                   setNotice({ tone: 'success', text });
                   // The suggested selection follows the setting: pick it again from the fresh rows.
                   seeded.current = false;
-                  void load();
+                  reload();
                 }}
                 onError={(text) => setNotice({ tone: 'error', text })} />
             )}
 
             {!viewOnly && tracker.batch && <BatchCard batch={tracker.batch}
               canCancel={tracker.batch.form_kind === 'w9' ? canSendW9 : canSend} api={api}
-              onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+              onChanged={() => { reload(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
             {/* The other form's last batch: a mixed send's W-4 results stay here after its W-9 batch starts. */}
             {!viewOnly && tracker.other_batch && <BatchCard batch={tracker.other_batch} canCancel={false} api={api}
-              onChanged={() => { void load(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
+              onChanged={() => { reload(); }} onError={(text) => setNotice({ tone: 'error', text })} />}
 
             {!viewOnly && tracker.counts.never_received > 0 && (
               <Card>
@@ -396,6 +419,15 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                       {' · '}{selectedW9.length} for a W-9 invite{selectedW9.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
                     </span>
                   )}
+                  {hiddenSelected > 0 && (
+                    <span className="block font-medium text-neutral-900" data-testid="hidden-selected-count">
+                      {hiddenSelected === selectedW4.length + selectedW9.length
+                        ? `${hiddenSelected === 1 ? 'It isn’t' : `None of them are`} shown in this view.`
+                        : `${hiddenSelected} of them ${hiddenSelected === 1 ? 'isn’t' : 'aren’t'} shown in this view.`}{' '}
+                      <button type="button" className="font-semibold text-primary-700 underline-offset-2 hover:underline"
+                        onClick={() => { setFilter('all'); setQuery(''); }}>Show all</button>
+                    </span>
+                  )}
                 </p>
                 {running && <p className="w-full text-sm text-neutral-600 sm:order-last">You can send more once these invites finish.</p>}
                 <div className="flex flex-wrap gap-2">
@@ -432,27 +464,27 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
 
         {dialog?.kind === 'send' && (
           <SendOneDialog row={dialog.row} api={api} onClose={() => setDialog(null)}
-            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); void load(); }} />
+            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); reload(); }} />
         )}
         {dialog?.kind === 'search' && (
           <SearchDialog row={dialog.row} api={api} onClose={() => setDialog(null)}
-            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); void load(); }} />
+            onDone={(text) => { setDialog(null); setNotice({ tone: 'success', text }); reload(); }} />
         )}
         {dialog?.kind === 'w9preview' && (
           <W9BulkReviewDialog ids={selectedW9.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
             onClose={() => setDialog(null)}
-            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); void load(); }} />
+            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); reload(); }} />
         )}
         {dialog?.kind === 'mixed' && tracker && (
           <SendFormsDialog w4Ids={selectedW4.map((row) => row.employee_id)} w9Ids={selectedW9.map((row) => row.employee_id)}
             api={api} companyId={companyId} audience={audience} formYear={tracker.w4_form_year}
-            onClose={() => { setDialog(null); void load(); }} onRefresh={() => { void load(); }}
-            onFinished={(next) => { setDialog(null); setSelected(new Set()); setNotice(next); void load(); }} />
+            onClose={() => { setDialog(null); reload(); }} onRefresh={() => { reload(); }}
+            onFinished={(next) => { setDialog(null); setSelected(new Set()); setNotice(next); reload(); }} />
         )}
         {dialog?.kind === 'preview' && tracker && (
           <PreviewDialog ids={selectedW4.map((row) => row.employee_id)} api={api} companyId={companyId} audience={audience}
             formYear={tracker.w4_form_year} onClose={() => setDialog(null)}
-            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); void load(); }} />
+            onStarted={(text) => { setDialog(null); setSelected(new Set()); setNotice({ tone: 'success', text }); reload(); }} />
         )}
       </div>
     </div>
@@ -469,7 +501,9 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
   const formLabel = row.form === 'w4' ? 'W-4' : 'W-9';
   const reviewing = awaitingReview(row);
   // A W-4 awaiting review reads as that, not as the paper prompt of the election in effect.
-  const statusLabel = reviewing && row.form === 'w4' ? PENDING_REVIEW : row.status_label;
+  // Someone who can't open the review screen reads that staff have it, not that it's ready for them.
+  const reviewLabel = canReview ? PENDING_REVIEW : WAITING_FOR_REVIEW;
+  const statusLabel = reviewing && row.form === 'w4' ? reviewLabel : row.status_label;
   // Someone who can't open the review screen isn't told to review.
   const nextAction = reviewing && !canReview ? 'Waiting for staff review' : row.next_action;
   const reviewHref = row.review_id
@@ -517,7 +551,7 @@ function TrackerRow({ row, companyId, viewOnly, canSend, canSendW9, w9Unavailabl
         </div>
         {!viewOnly && (
           <div className="space-y-0.5 text-sm text-neutral-700">
-            {row.request_line && row.request_line !== statusLabel && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
+            {row.request_line && row.request_line !== statusLabel && !(reviewing && row.form === 'w4' && row.request_line === PENDING_REVIEW) && <p><span className="text-neutral-500">Request:</span> {row.request_line}</p>}
             {row.search && <p className="text-neutral-600">Searched, not found {formatGuamDate(row.search.recorded_at)} by {row.search.recorded_by}: {row.search.reason}</p>}
             {nextAction && <p className="text-neutral-600">{nextAction}</p>}
             {row.never_received && <p className="text-neutral-600">Staff decide withholding case by case. Nothing changes automatically.</p>}

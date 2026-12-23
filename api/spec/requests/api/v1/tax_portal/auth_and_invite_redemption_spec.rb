@@ -392,6 +392,166 @@ RSpec.describe "Tax Client Portal auth, cross-org links, MFA-gated redemption, a
       expect(response.parsed_body).to eq({ "error" => "Not found" })
     end
 
+    it "tells the holder of a replaced link it was replaced, on its own portal host only, until the newer one is accepted" do
+      client_b = create_tax_client!(org_b, first_name: "Replaced")
+      email = client_b.email
+      issue = lambda do |replace|
+        TenantScope.with_tax_staff(org_b.id) do
+          TaxPortal::StaffPortalAccessService.new(organization: org_b, tax_client: client_b, actor: admin_b)
+            .invite({ relationship: "self", invited_email: email }, replace: replace)
+        end
+      end
+      redeem = lambda do |token, azp: org_b_portal_origin, sub: "user_p302_replaced"|
+        post "/api/v1/tax_portal/invitations/redeem", params: { token: token },
+          headers: jwt_headers(sub: sub, azp: azp, extra_claims: { email: email, name: "Replaced Taxpayer" })
+      end
+
+      first = issue.call(nil)
+      # A resend reissues the same link with a new token.
+      second = issue.call(:any)
+      expect(second.link.id).to eq(first.link.id)
+
+      redeem.call(first.raw_token)
+      expect(response).to have_http_status(:not_found)
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.parsed_body).to eq("error" => "This invitation was replaced by a newer one", "code" => "portal_invite_replaced")
+      denied = read_tax_audit_logs(org_b.id).select { |log| log.action == "tax_portal_invitations#redeem" && log.outcome == "denied" }
+      expect(denied.last.metadata).to include("code" => "portal_invite_replaced")
+      expect(denied.last.reason).to eq("Invite token was replaced by a newer invitation")
+      expect(TenantScope.with_tax_staff(org_b.id) { first.link.reload.status }).to eq("invited")
+
+      # Another firm's portal host learns nothing.
+      redeem.call(first.raw_token, azp: org_a_portal_origin)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq({ "error" => "Not found" })
+
+      # A token that never existed reads as any other dead link.
+      redeem.call(SecureRandom.urlsafe_base64(32))
+      expect(response.parsed_body).to eq({ "error" => "Not found" })
+
+      redeem.call(second.raw_token)
+      expect(response).to have_http_status(:ok), response.body
+      expect(TenantScope.with_tax_staff(org_b.id) { first.link.reload.replaced_invite_token_digest }).to be_nil
+
+      # Once the newer invitation is accepted, the old link reads as used.
+      redeem.call(first.raw_token)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq({ "error" => "Not found" })
+    end
+
+    describe "a replaced invitation link" do
+      let(:client_b) { create_tax_client!(org_b, first_name: "Chain") }
+
+      def issue!(replace)
+        TenantScope.with_tax_staff(org_b.id) do
+          TaxPortal::StaffPortalAccessService.new(organization: org_b, tax_client: client_b, actor: admin_b)
+            .invite({ relationship: "self", invited_email: client_b.email }, replace: replace)
+        end
+      end
+
+      def redeem!(token, sub: "user_p302_chain")
+        post "/api/v1/tax_portal/invitations/redeem", params: { token: token },
+          headers: jwt_headers(sub: sub, azp: org_b_portal_origin, extra_claims: { email: client_b.email, name: "Chain Taxpayer" })
+      end
+
+      def expect_replaced
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body["code"]).to eq("portal_invite_replaced")
+      end
+
+      def expect_generic
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq({ "error" => "Not found" })
+      end
+
+      it "says replaced for each expired invitation a new one replaced, then used for both once the new one is accepted" do
+        older, older_token = create_invite!(org: org_b, client: client_b, invited_email: client_b.email, expires_at: 2.days.ago)
+        newer, newer_token = create_invite!(org: org_b, client: client_b, invited_email: client_b.email, expires_at: 1.day.ago)
+        fresh = issue!(:expired)
+        expect(fresh.link.id).to eq(older.id)
+        revoked = TenantScope.with_tax_staff(org_b.id) { newer.reload }
+        expect(revoked).to have_attributes(status: "revoked", revocation_reason: "Replaced by a new invitation")
+        expect(revoked.replaced_invite_token_digest).to eq(TaxClientAccountLink.digest_token(newer_token))
+
+        [ older_token, newer_token ].each do |token|
+          redeem!(token)
+          expect_replaced
+        end
+
+        redeem!(fresh.raw_token)
+        expect(response).to have_http_status(:ok), response.body
+        markers = TenantScope.with_tax_staff(org_b.id) do
+          TaxClientAccountLink.where(tax_client_id: client_b.id).pluck(:replaced_invite_token_digest)
+        end
+        expect(markers).to all(be_nil)
+        [ older_token, newer_token ].each do |token|
+          redeem!(token)
+          expect_generic
+        end
+      end
+
+      it "leaves another client's replaced link alone when this client accepts" do
+        other_client = create_tax_client!(org_b, first_name: "Neighbor")
+        _neighbor, neighbor_token = create_invite!(org: org_b, client: other_client, invited_email: other_client.email)
+        TenantScope.with_tax_staff(org_b.id) do
+          TaxPortal::StaffPortalAccessService.new(organization: org_b, tax_client: other_client, actor: admin_b)
+            .invite({ relationship: "self", invited_email: other_client.email }, replace: :any)
+        end
+        first = issue!(nil)
+        second = issue!(:any)
+        redeem!(second.raw_token)
+        expect(response).to have_http_status(:ok), response.body
+        redeem!(first.raw_token)
+        expect_generic
+
+        post "/api/v1/tax_portal/invitations/redeem", params: { token: neighbor_token },
+          headers: jwt_headers(sub: "user_p302_neighbor", azp: org_b_portal_origin, extra_claims: { email: other_client.email })
+        expect_replaced
+      end
+
+      it "gives the generic denial once staff cancel the newer invitation" do
+        first = issue!(nil)
+        second = issue!(:any)
+        redeem!(first.raw_token)
+        expect_replaced
+
+        TenantScope.with_tax_staff(org_b.id) { second.link.reload.revoke!(actor: admin_b, reason: "Sent by mistake") }
+        expect(TenantScope.with_tax_staff(org_b.id) { second.link.reload.replaced_invite_token_digest }).to be_nil
+        redeem!(first.raw_token)
+        expect_generic
+      end
+
+      it "gives the generic denial once the newer invitation has expired" do
+        first = issue!(nil)
+        second = issue!(:any)
+        TenantScope.with_tax_staff(org_b.id) { second.link.reload.update!(invite_expires_at: 1.minute.ago) }
+        redeem!(first.raw_token)
+        expect_generic
+      end
+
+      it "gives the generic denial once the client is archived" do
+        first = issue!(nil)
+        issue!(:any)
+        TenantScope.with_tax_staff(org_b.id) { client_b.update!(archived_at: Time.current, archived_by: admin_b) }
+        redeem!(first.raw_token)
+        expect_generic
+      end
+
+      it "says replaced when a resend commits between the lookup and the locked check" do
+        first = issue!(nil)
+        resent = nil
+        allow(TaxClientAccountLink).to receive(:lookup_invite_by_digest).and_wrap_original do |original, digest|
+          found = original.call(digest)
+          resent ||= issue!(:any)
+          found
+        end
+        redeem!(first.raw_token)
+        expect(resent).to be_present
+        expect_replaced
+        expect(TenantScope.with_tax_staff(org_b.id) { first.link.reload.status }).to eq("invited")
+      end
+    end
+
     it "returns 503 identity_service_unavailable on Clerk lookup failure and fails closed without an email claim" do
       client_b = create_tax_client!(org_b, first_name: "LookupFail")
       invite, raw_token = create_invite!(org: org_b, client: client_b, invited_email: "lookup.fail@example.test")

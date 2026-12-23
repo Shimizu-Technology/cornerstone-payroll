@@ -67,7 +67,7 @@ Clear every waiting or flagged shift in **Review shifts**, including every **Wor
 - **PINs.** Nothing to hand out: workers keep their current PINs (being built before launch; Cornerstone confirms it's on).
 - **Edits need approval.** Tell workers that changing their own hours now waits for you.
 - Show each CFI **Log completed work** once. CFIs can log the same day or later.
-- Remind everyone: **Lunch** replaces Start break, and the tablet **counts to 5** before it saves.
+- Remind everyone: **Lunch** replaces Start break, and the tablet saves at once, with **Undo** for a few seconds after a wrong tap.
 - **Split workweek.** Both possible start dates fall mid-week, so one workweek is split between the two clocks. Old-clock hours count toward the 40-hour overtime threshold for the new-clock days of that week:
   - Jan 16 start: Sun Jan 10 – Sat Jan 16.
   - Feb 1 start: Sun Jan 31 – Sat Feb 6.

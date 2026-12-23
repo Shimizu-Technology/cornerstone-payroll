@@ -1243,6 +1243,7 @@ Rails.application.routes.draw do
             get :rehire_status, on: :collection
           end
           resource :w4_summary, only: :show, controller: :employee_w4_summaries
+          resources :signed_forms, only: :index, controller: :employee_signed_forms
           resource :w4_paper_entry, only: :create, controller: :employee_w4_paper_entries do
             get :timing
           end

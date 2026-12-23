@@ -69,6 +69,8 @@ vi.mock('@/components/employees/EmployeeFinalPayRehearsalPanel', () => ({
 vi.mock('@/components/documents/PdfPreview', () => ({
   PdfPreview: ({ artifact }: { artifact: { title: string } | null }) => artifact ? <div role="dialog">{artifact.title}</div> : null,
 }));
+// The signed forms card loads its own data and has its own tests.
+vi.mock('@/components/employees/EmployeeSignedFormsCard', () => ({ EmployeeSignedFormsCard: () => null }));
 
 const employee = {
   id: 2,

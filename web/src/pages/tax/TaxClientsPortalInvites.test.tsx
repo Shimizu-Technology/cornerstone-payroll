@@ -184,31 +184,41 @@ describe('Portal invites on the Clients page', () => {
     expect(keys[2]).not.toBe(keys[1]);
   });
 
-  it('keeps the request key, and the preview, when the page re-renders between a server error and the retry', async () => {
+  it('keeps the request key, and the preview, when the list refreshes between a server error and the retry', async () => {
     mocks.preview.mockResolvedValue({
       preview: { total: 1, ready: 1, no_email: 0, has_access: 0, invite_pending: 0, archived: 0, internal: 0, not_found: 0 },
       readiness: { ready: true },
     });
     mocks.start.mockRejectedValueOnce(new ApiError('Server error', 503)).mockResolvedValue(batch());
-    // The page's returns load finishes late, re-rendering it while the dialog is open.
-    let finishReturns: (value: unknown) => void = () => {};
-    mocks.listReturns.mockReturnValue(new Promise((resolve) => { finishReturns = resolve; }));
-    renderList();
-    const table = await screen.findByRole('table', { name: 'Tax clients' });
-    await userEvent.click(within(table).getByRole('checkbox', { name: 'Pick Sample Taxpayer' }));
-    await userEvent.click(within(visibleText('1 client picked').parentElement as HTMLElement).getByRole('button', { name: 'Invite to portal' }));
-    const dialog = await screen.findByRole('dialog');
-    await userEvent.click(await within(dialog).findByRole('button', { name: 'Send 1 invite' }));
-    await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(1));
-    const previews = mocks.preview.mock.calls.length;
+    // An earlier group is still sending: its next poll reports progress, and
+    // the progress card refreshes the list, re-rendering the page under the open dialog.
+    mocks.latest.mockResolvedValueOnce({ batch: batch({ id: 5, done: 0 }), readiness: { ready: true } })
+      .mockResolvedValue({ batch: batch({ id: 5, done: 1 }), readiness: { ready: true } });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderList();
+      const table = await screen.findByRole('table', { name: 'Tax clients' });
+      await screen.findByText('Sending portal invites');
+      await userEvent.click(within(table).getByRole('checkbox', { name: 'Pick Sample Taxpayer' }));
+      await userEvent.click(within(visibleText('1 client picked').parentElement as HTMLElement).getByRole('button', { name: 'Invite to portal' }));
+      const dialog = await screen.findByRole('dialog');
+      await userEvent.click(await within(dialog).findByRole('button', { name: 'Send 1 invite' }));
+      await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(1));
+      const previews = mocks.preview.mock.calls.length;
+      expect(mocks.listClients).toHaveBeenCalledTimes(1);
 
-    finishReturns({ items: [], page: 1, perPage: 100, total: 0 });
-    await waitFor(() => expect(screen.getAllByText('Sample Taxpayer').length).toBeGreaterThan(0));
-    await userEvent.click(await within(dialog).findByRole('button', { name: 'Send 1 invite' }));
-    await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(2));
+      vi.advanceTimersByTime(3000);
+      await waitFor(() => expect(mocks.listClients).toHaveBeenCalledTimes(2));
+      await screen.findByRole('table', { name: 'Tax clients' });
+      await userEvent.click(await within(dialog).findByRole('button', { name: 'Send 1 invite' }));
+      await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(2));
 
-    expect(mocks.start.mock.calls[1][1]).toBe(mocks.start.mock.calls[0][1]);
-    expect(mocks.preview.mock.calls.length).toBe(previews);
+      expect(mocks.start.mock.calls[1][1]).toBe(mocks.start.mock.calls[0][1]);
+      expect(mocks.start.mock.calls[1][0]).toEqual({ tax_client_ids: [11], resend_pending: false });
+      expect(mocks.preview.mock.calls.length).toBe(previews);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows no picking or inviting to a Tax employee', async () => {

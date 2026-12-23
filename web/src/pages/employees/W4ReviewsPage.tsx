@@ -14,7 +14,8 @@ import { formatDate } from '@/lib/display-date';
 import { employeesPath, w4ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import { formatCurrency } from '@/lib/utils';
-import { formatW4RunSummary, w4ReviewFlags } from '@/lib/w4-display';
+import { formatW4RunSummary, w4ReviewFlags, w4ReviewUrgency } from '@/lib/w4-display';
+import { guamToday } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
 import { useScanDownload, useStepUpDownload } from '@/lib/useStepUpDownload';
 import { w4ReviewsApiFor, type FormReviewAudience, type W4ReviewDetail, type W4ReviewRow, type W4ReviewTarget } from '@/services/w4-reviews';
@@ -81,7 +82,7 @@ function Queue({ audience, companyId }: { audience: FormReviewAudience; companyI
             </div>
             <div className="text-sm sm:text-right">
               <p className="font-semibold text-neutral-900">Apply by {row.apply_by?.pay_date ? formatDate(row.apply_by.pay_date) : `payroll paid on or after ${formatDate(row.due_on)}`}</p>
-              {row.attention && <Badge variant="danger" className="mt-1">Review due</Badge>}
+              <UrgencyBadge row={row} />
             </div>
           </CardContent>
         </Card>
@@ -89,6 +90,13 @@ function Queue({ audience, companyId }: { audience: FormReviewAudience; companyI
       </PageContainer>
     </div>
   );
+}
+
+/** Red only once the apply-by date is close or past; before that the next payroll is information. */
+function UrgencyBadge({ row }: { row: W4ReviewRow }) {
+  const urgency = w4ReviewUrgency(row, guamToday());
+  if (!urgency) return null;
+  return <Badge variant={urgency.variant} className="mt-1">{urgency.label}</Badge>;
 }
 
 // `locked` follows the selected payroll so the badge agrees with the lock-in grid.

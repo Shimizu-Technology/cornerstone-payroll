@@ -61,6 +61,11 @@ module OnboardingForms
       "missing_tin_on_file" => "Upload a paper W-9",
       "missing_no_tin" => "Upload a paper W-9. Blocks 1099s."
     }.freeze
+    # The row's link is still open: the one thing a manager can do now is send
+    # a new one, which replaces it (W4Routes/W9Routes.close_others!).
+    W4_OPEN_ACTION = "Waiting on them. Send again if they need a new link; the old one stops working."
+    W9_OPEN_ACTION = "Waiting on them. Send again from their employee page if they need a new link; " \
+      "the old one stops working. Or upload a paper W-9."
     # A W-4 send this recent counts as an open request: bulk skips the person.
     OPEN_REQUEST_FOR = 7.days
     NEVER_RECEIVED_LABEL = "No W-4 ever received"
@@ -152,11 +157,14 @@ module OnboardingForms
       search = latest_search(employee, "w4")
       status, due_on = w4_status(employee, election, search)
       redo_needed = setting.redo_all? && !w4_received_since?(employee, election, setting.redo_all_since)
-      never = W4_MISSING.include?(status) && status != "missing_exempt_expired" && !w4_ever_received?(employee)
       send = last_send(employee)
       block = w4_send_block(employee, status)
       open_since = open_request_on(employee, send)
       review_id = pending_w4_reviews[employee.id]
+      # A signed W-4 waiting for review was received: the row reads "Signed,
+      # ready to review", not "No W-4 ever received". It still isn't done
+      # until staff approve it, and a returned one counts as never again.
+      never = review_id.nil? && W4_MISSING.include?(status) && status != "missing_exempt_expired" && !w4_ever_received?(employee)
       wording = if W4_MISSING.include?(status) then "please_complete"
       elsif status == "exempt_renew" then "exempt_renewal"
       elsif redo_needed then "redo_requested"
@@ -164,7 +172,7 @@ module OnboardingForms
       end
       Row.new(
         employee: employee, form: "w4", status: status, status_label: W4_STATUSES.fetch(status), due_on: due_on,
-        next_action: review_id ? NEXT_ACTIONS["w4_ready_to_review"] : NEXT_ACTIONS[status],
+        next_action: w4_next_action(status, review_id, block, open_since),
         request_line: w4_request_line(employee, send), has_email: email?(employee),
         app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: never,
         redo_needed: redo_needed, search: search, send_block: block,
@@ -175,6 +183,14 @@ module OnboardingForms
         # count the row as done. #1502's employee Home prompt agrees.
         awaiting_worker: review_id.nil? && w4_awaiting_worker?(employee, send), review_id: review_id
       )
+    end
+
+    def w4_next_action(status, review_id, block, open_since)
+      return NEXT_ACTIONS["w4_ready_to_review"] if review_id
+      # An open request the tracker's Send again button can replace.
+      return W4_OPEN_ACTION if open_since && block.nil? && status != "set_by_agency"
+
+      NEXT_ACTIONS[status]
     end
 
     def w4_status(employee, election, search)
@@ -404,7 +420,7 @@ module OnboardingForms
       open_since = w9_open_request_on(employee, send)
       Row.new(
         employee: employee, form: "w9", status: status, status_label: W9_STATUSES.fetch(status), due_on: due_on,
-        next_action: w9_next_action(status, block, open_since), request_line: w9_request_line(employee, pending, send, review), has_email: email?(employee),
+        next_action: w9_next_action(status, block, open_since, open_link: W9_DELIVERED.include?(open_w9_invites[employee.id]&.delivery_status)), request_line: w9_request_line(employee, pending, send, review), has_email: email?(employee),
         app_state: app_state(employee), no_email_pile: no_email_pile?(employee), never_received: false,
         redo_needed: redo_needed, search: search, send_block: block,
         default_selected: block.nil? && open_since.nil? && (W9_MISSING.include?(status) || redo_needed),
@@ -504,7 +520,10 @@ module OnboardingForms
       "W-9 link sent #{day}"
     end
 
-    def w9_next_action(status, block, open_since)
+    def w9_next_action(status, block, open_since, open_link: false)
+      # A W-9 link is still open and its email went out (not failed, bounced or
+      # merely a bulk send going out).
+      return W9_OPEN_ACTION if open_link && block.nil? && W9_MISSING.include?(status)
       return NEXT_ACTIONS[status] unless block.nil? && open_since.nil? && W9_MISSING.include?(status)
 
       "Send a W-9 invite, or upload a paper W-9.#{' Blocks 1099s.' if status == 'missing_no_tin'}"

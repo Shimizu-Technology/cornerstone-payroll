@@ -104,6 +104,8 @@ module TaxPortal
         TaxClientAccountLink.new(organization: @organization, tax_client: @tax_client)
       replaced = relationship == "self" && @replace ? replace_other_invitations!(link) : nil
       return replaced if replaced.is_a?(Refusal)
+      # A link reissued in place keeps the token it replaces, so that old link says so.
+      link.replaced_invite_token_digest = link.invite_token_digest if link.invite_token_digest.present?
       link.assign_attributes(
         relationship: relationship,
         authorization_basis: relationship == "self" ? "self" : basis, authority_document: document, tax_return_consent: consent,
@@ -209,7 +211,7 @@ module TaxPortal
     # one being issued stays live. A Refusal if one can't be revoked.
     def replace_other_invitations!(keep)
       others = TaxClientAccountLink.uncached { replaceable_self_links.where.not(id: keep.id).lock("FOR UPDATE").to_a }
-      others.each { |other| other.revoke!(actor: @actor, reason: REPLACED_REASON) }
+      others.each { |other| other.revoke!(actor: @actor, reason: REPLACED_REASON, replaced: true) }
       nil
     rescue ActiveRecord::RecordInvalid
       refuse(:unprocessable_content, "portal_invite_invalid", "An earlier invitation couldn't be replaced")

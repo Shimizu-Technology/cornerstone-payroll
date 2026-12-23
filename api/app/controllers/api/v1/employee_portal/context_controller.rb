@@ -28,7 +28,8 @@ module Api
             open_features[:phone_clock] = true
           end
           open_features[:statement_email] = true if statement_email_open?
-          open_features[:leave_requests] = true if open_features[:phone_clock] && leave_requests_open?
+          # Time off is for employees; a 1099 contractor has no leave to request.
+          open_features[:leave_requests] = true if open_features[:phone_clock] && !contractor && leave_requests_open?
           open_features[:clock_rules] = true if open_features[:phone_clock] && clock_rules_open?
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           request = open_w4_request if open_features[:w4_drafts] && Current.view_as_grant.nil?

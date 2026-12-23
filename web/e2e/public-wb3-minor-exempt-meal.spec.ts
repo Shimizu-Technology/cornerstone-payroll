@@ -74,15 +74,15 @@ for (const viewport of VIEWPORTS) {
       await expect(minorRow.getByText('Minor break needed', { exact: true })).toBeVisible();
       await expect(minorRow.getByTestId('shift-row-policy-reasons')).toHaveText(MINOR_DETAIL);
       await expect(minorRow.getByText('4.25 h').filter({ visible: true })).toHaveCount(1);
-      await expect(minorRow.getByText('Missed meal break', { exact: true })).toHaveCount(0);
+      await expect(minorRow.getByText('Missed lunch', { exact: true })).toHaveCount(0);
 
       const exemptRow = page.getByTestId('shift-row-202');
       await expect(exemptRow).toBeVisible();
-      await expect(exemptRow.getByText('Missed meal break', { exact: true })).toHaveCount(0);
+      await expect(exemptRow.getByText('Missed lunch', { exact: true })).toHaveCount(0);
       await expect(exemptRow.getByTestId('shift-row-policy-reasons')).toHaveCount(0);
 
       const hourlyRow = page.getByTestId('shift-row-203');
-      await expect(hourlyRow.getByText('Missed meal break', { exact: true })).toBeVisible();
+      await expect(hourlyRow.getByText('Missed lunch', { exact: true })).toBeVisible();
 
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       expect(overflow).toBeLessThanOrEqual(0);
