@@ -217,6 +217,7 @@ export function WorkerScreen({
   const compact = useMediaQuery(COMPACT_LANDSCAPE);
   const shortLandscape = useMediaQuery(SHORT_LANDSCAPE);
   const worker = state.session.data.worker;
+  const onLunch = worker.active_break?.break_type === 'unpaid_meal';
   const waiting = state.session.data.waiting_for_approval;
   const approval = waiting && waiting.count > 0
     ? <p className="k-notice k-detail" data-kiosk-approval="" role="status">{waitingForApprovalText(waiting)}</p>
@@ -387,7 +388,7 @@ export function WorkerScreen({
           <Icon name="right" />
           <span className="k-btn-col">
             {t('actions.endBreak')}
-            <span className="k-sr">,</span>{' '}<span className="k-sub">{t('actions.endBreakSub')}</span>
+            <span className="k-sr">,</span>{' '}<span className="k-sub">{t(onLunch ? 'actions.endLunchSub' : 'actions.endBreakSub')}</span>
           </span>
         </button>
         {withEarlyStop((
@@ -395,7 +396,7 @@ export function WorkerScreen({
             <Icon name="out" />
             <span className="k-btn-col">
               {t('actions.endBreakOut')}
-              <span className="k-sr">,</span>{' '}<span className="k-sub">{t('actions.endBreakOutSub')}</span>
+              <span className="k-sr">,</span>{' '}<span className="k-sub">{t(onLunch ? 'actions.endLunchOutSub' : 'actions.endBreakOutSub')}</span>
             </span>
           </button>
         ))}

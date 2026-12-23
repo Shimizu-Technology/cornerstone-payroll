@@ -443,9 +443,9 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
             action_key: "sp-lock-a",
             recovery_kind: "outage_shift",
             recovery_source: "outage",
-            reason: "Late evening shift A",
-            clocked_in_at: "2026-12-05T18:00:00+10:00",
-            clocked_out_at: "2026-12-05T20:00:00+10:00"
+            reason: "Afternoon shift A",
+            clocked_in_at: "2026-12-05T14:00:00+10:00",
+            clocked_out_at: "2026-12-05T18:00:00+10:00"
           }.to_json,
           headers: worker_headers
         expect(response).to have_http_status(:created), response.body
@@ -455,9 +455,10 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
             action_key: "sp-lock-b",
             recovery_kind: "outage_shift",
             recovery_source: "outage",
-            reason: "Next morning shift B",
-            clocked_in_at: "2026-12-06T09:30:00+10:00",
-            clocked_out_at: "2026-12-06T12:00:00+10:00"
+            # Starts 7h after A ends (no night's rest), so one workday: 14.5h span.
+            reason: "After-midnight shift B",
+            clocked_in_at: "2026-12-06T01:00:00+10:00",
+            clocked_out_at: "2026-12-06T04:30:00+10:00"
           }.to_json,
           headers: worker_headers
         expect(response).to have_http_status(:created), response.body
