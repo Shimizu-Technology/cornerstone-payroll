@@ -10,6 +10,10 @@ export const PREPARER_PACKET_TIP =
   'One PDF of this return’s documents in a standard order (ID, W-2s, 1099s, 1098s, 1095s, prior-year return, other) behind a cover page. Drop it into your tax software’s scan import or open it on a second screen.';
 export const NO_DOCUMENTS_REASON = 'Upload a document to this return first.';
 
+// Refusals whose message is written for staff: too large (422), a document removed mid-build (409), another
+// packet being made (429).
+const REFUSAL_STATUSES = new Set([409, 422, 429]);
+
 /**
  * Downloads the return's Preparer packet. Disabled, with the reason shown, when the return has no documents;
  * a refusal (say, too large) is shown under the button.
@@ -31,7 +35,7 @@ export function TaxPreparerPacketButton({ returnId, documentCount }: { returnId:
       const { blob, filename } = await taxPracticeApi.downloadPreparerPacket(returnId);
       saveBlob(blob, filename ?? `preparer-packet-return-${returnId}.pdf`);
     } catch (caught: unknown) {
-      setError(caught instanceof ApiError && caught.status === 422 && caught.message
+      setError(caught instanceof ApiError && REFUSAL_STATUSES.has(caught.status) && caught.message
         ? caught.message
         : 'The packet couldn’t be made. Try again, or download the documents one at a time.');
     } finally {

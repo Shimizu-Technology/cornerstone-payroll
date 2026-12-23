@@ -52,6 +52,17 @@ describe('TaxPreparerPacketButton', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The packet couldn’t be made'));
   });
 
+  it('shows the server’s message when another packet is being made or a document was removed mid-build', async () => {
+    render(<TaxPreparerPacketButton returnId={71} documentCount={4} />);
+    mocks.download.mockRejectedValueOnce(new ApiError('Another packet is being made right now. Try again in a minute.', 429));
+    await userEvent.click(button());
+    expect((await screen.findByRole('alert')).textContent).toContain('Another packet is being made right now.');
+
+    mocks.download.mockRejectedValueOnce(new ApiError('A document was removed while the packet was being made. Try again.', 409));
+    await userEvent.click(button());
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('A document was removed while the packet was being made.'));
+  });
+
   it('drops a refusal shown for one return when the button moves to another', async () => {
     mocks.download.mockRejectedValueOnce(new ApiError('This packet would be 412 pages, over the 300-page limit.', 422));
     const { rerender } = render(<TaxPreparerPacketButton returnId={71} documentCount={3} />);
