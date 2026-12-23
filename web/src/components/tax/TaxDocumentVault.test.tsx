@@ -127,6 +127,29 @@ describe('Tax Documents Vault', () => {
     click.mockRestore();
   });
 
+  it('closes the dialog after a delete finds the file already gone, and counts that file as removed only once', async () => {
+    const stale = [document(), document({ id: 93, filename: 'sample-id.pdf', category: 'id', scan_status: 'pending', downloadable: false })];
+    mocks.api.listDocuments.mockResolvedValue({ documents: stale, nextAfterId: null });
+    mocks.api.deleteDocument.mockRejectedValue(new ApiError('Not found', 404));
+    const changed = vi.fn();
+    render(<TaxDocumentVault returnId={71} onDocumentsChanged={changed} />);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' })).getByRole('button', { name: 'Delete file' }));
+    expect(await screen.findByText('sample-w2.pdf was already deleted.')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete sample-w2.pdf?' })).toBeNull());
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledWith(-1);
+
+    // A reload that still lists it (a stale read), then a second delete: the count isn't taken down again.
+    await userEvent.click(screen.getByRole('button', { name: /Check again/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete sample-w2.pdf' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' })).getByRole('button', { name: 'Delete file' }));
+    await waitFor(() => expect(mocks.api.deleteDocument).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete sample-w2.pdf?' })).toBeNull());
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a §7216 consent’s signed copy and says why', async () => {
     mocks.api.deleteDocument.mockRejectedValue(new ApiError('This file is the signed copy of a §7216 consent and is kept.', 409, undefined, { code: 'tax_document_is_consent_evidence' }));
     render(<TaxDocumentVault returnId={71} />);

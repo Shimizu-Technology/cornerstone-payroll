@@ -34,10 +34,6 @@ require "prawn/table"
 module TaxReturns
   class PreparerPacket
     class TooLarge < StandardError; end
-    # Raised by Timeout inside a pure-Ruby step (parse, merge, cover, render)
-    # that runs past the build budget; re-raised past every StandardError
-    # rescue below and turned into TooLarge by within_budget.
-    class BudgetExceeded < StandardError; end
 
     # Sized for one Puma process (no forked workers, three threads) and
     # Render's ~100 s request timeout. CombinePDF holds a parsed PDF as Ruby
@@ -54,9 +50,18 @@ module TaxReturns
     # Leaves time for the cover, the final render and the transfer. Checked
     # between steps, and enforced with Timeout around the pure-Ruby steps
     # (PDF parse, merge, cover, final render) so one slow file can't run past
-    # it. Vault reads and libvips aren't wrapped (interrupting I/O or a C
-    # extension mid-call isn't safe); their size caps bound them instead.
+    # it. A vault read gets the time left too: TaxDocumentStorage#with_tempfile
+    # stops the download when it runs out (the half-written tempfile is
+    # discarded, and the AWS SDK drops an interrupted connection instead of
+    # pooling it). libvips isn't wrapped (interrupting a C extension mid-call
+    # isn't safe); the photo header and pixel caps bound it instead.
     BUILD_SECONDS = 45
+    # Builds one process may run at once. Production runs one Puma process
+    # with three threads, so a second overlapping build could leave one
+    # thread for every other request of every tenant. The controller takes a
+    # slot with try_acquire (never waits) and refuses when none is free.
+    MAX_CONCURRENT_BUILDS = 1
+    BUILD_SLOTS = Concurrent::Semaphore.new(MAX_CONCURRENT_BUILDS)
     IMAGE_TYPES = %w[image/jpeg image/png image/webp].freeze
     IMAGE_MAX_EDGE = 2200
     # A photo is refused (listed as not included) before it's decoded if its
@@ -72,11 +77,14 @@ module TaxReturns
     # hyphens ("W-2-123-45-6789.pdf", "ein-12-3456789"). A separator is an
     # ASCII hyphen, whitespace or underscore, a no-break space, or a Unicode
     # hyphen, dash or minus (U+2010 to U+2015, U+2212), as pasted from a word
-    # processor. Only another digit ends the match early, so a ZIP+4
+    # processor. Up to three separators in a row count as one gap
+    # ("123  45  6789"); the run is bounded so the pattern can't backtrack
+    # badly. Only another digit ends the match early, so a ZIP+4
     # (96910-0100), phone number (671-555-0100) or ISO date (2026-12-20) has
-    # a different shape and is left alone.
+    # a different shape and is left alone, with doubled separators too.
     TAXPAYER_ID_SEPARATOR = "[-\\s_\u00A0\u2010-\u2015\u2212]"
-    TAXPAYER_ID = /(?<!\d)(?:\d{3}#{TAXPAYER_ID_SEPARATOR}\d{2}#{TAXPAYER_ID_SEPARATOR}(?<a>\d{4})|\d{5}(?<b>\d{4})|\d{2}#{TAXPAYER_ID_SEPARATOR}\d{3}(?<c>\d{4}))(?!\d)/
+    TAXPAYER_ID_GAP = "#{TAXPAYER_ID_SEPARATOR}{1,3}"
+    TAXPAYER_ID = /(?<!\d)(?:\d{3}#{TAXPAYER_ID_GAP}\d{2}#{TAXPAYER_ID_GAP}(?<a>\d{4})|\d{5}(?<b>\d{4})|\d{2}#{TAXPAYER_ID_GAP}\d{3}(?<c>\d{4}))(?!\d)/
     PAGE_WIDTH = 612
     PAGE_HEIGHT = 792
     MARGIN = 40
@@ -111,7 +119,10 @@ module TaxReturns
     Entry = Struct.new(:document, :group, :status, :reason, :first_page, :page_count, keyword_init: true) do
       def included? = status == :included
     end
-    Result = Data.define(:pdf, :filename, :page_count, :included_count, :skipped_count, :excluded_count, :missing_count)
+    # included_document_ids: ids only (never names), so the controller can
+    # check each is still live before it sends the bytes.
+    Result = Data.define(:pdf, :filename, :page_count, :included_count, :skipped_count, :excluded_count, :missing_count,
+      :included_document_ids)
 
     class Unreadable < StandardError; end
     # A photo refused before decoding; the message is the cover's reason.
@@ -168,10 +179,10 @@ module TaxReturns
         cover, pages = render_cover_fitting(entries, missing)
         [ assemble(cover, pages, documents_pdf, entries).to_pdf, pages ]
       end
-      included = entries.count(&:included?)
-      Result.new(pdf: bytes, filename: filename, page_count: cover_pages + document_pages, included_count: included,
+      included = entries.select(&:included?)
+      Result.new(pdf: bytes, filename: filename, page_count: cover_pages + document_pages, included_count: included.size,
         skipped_count: entries.count { |entry| entry.status == :skipped }, excluded_count: @excluded.size,
-        missing_count: missing.size)
+        missing_count: missing.size, included_document_ids: included.map { |entry| entry.document.id })
     end
 
     # No client name: a download's file name lands in browser history, the
@@ -266,11 +277,19 @@ module TaxReturns
       @deadline - monotonic_now
     end
 
-    # Runs a pure-Ruby step under the time left in the build budget.
+    # Runs a pure-Ruby step under the time left in the build budget. No
+    # custom error class for Timeout: inside the block it then raises
+    # Timeout::ExitException (an Exception, not a StandardError), so the
+    # `rescue => e` and bare rescues inside CombinePDF and Prawn can't
+    # swallow it or turn it into a parse error; it comes out here as
+    # Timeout::Error. The time left is read once: a deadline crossed between
+    # two reads would give Timeout 0 (no limit) or a negative (ArgumentError).
     def within_budget(&)
-      check_time!
-      Timeout.timeout(remaining_seconds, BudgetExceeded, &)
-    rescue BudgetExceeded
+      remaining = remaining_seconds
+      raise TooLarge, TOO_SLOW unless remaining.positive?
+
+      Timeout.timeout(remaining, &)
+    rescue Timeout::Error
       raise TooLarge, TOO_SLOW
     end
 
@@ -283,7 +302,7 @@ module TaxReturns
     def load_pdf(entry)
       document = entry.document
       pdf = @storage.with_tempfile(document.storage_key, prefix: TaxDocumentStorage::VAULT_PREFIX,
-        max_bytes: document.byte_size) do |file|
+        max_bytes: document.byte_size, read_timeout: [ remaining_seconds, 0 ].max) do |file|
         next :mismatch unless file.size == document.byte_size && TaxDocumentStorage.sha256_io(file) == document.checksum_sha256
 
         bytes = file.read
@@ -295,6 +314,8 @@ module TaxReturns
       # The packet carries its own bookmarks, one per document.
       pdf.outlines.clear
       pdf
+    rescue TaxDocumentStorage::ReadTimedOut
+      raise TooLarge, TOO_SLOW
     rescue ImageRefused => error
       skipped(entry, error.message)
     rescue Unreadable
@@ -316,8 +337,6 @@ module TaxReturns
       before = documents_pdf.pages.size
       begin
         documents_pdf << pdf
-      rescue BudgetExceeded
-        raise
       rescue StandardError, SystemStackError
         raise unless documents_pdf.pages.size == before
 
@@ -339,7 +358,7 @@ module TaxReturns
       raise Unreadable if pdf.pages.empty?
 
       pdf
-    rescue Unreadable, BudgetExceeded
+    rescue Unreadable
       raise
     rescue StandardError, SystemStackError
       # SystemStackError: a deeply nested or self-referencing object tree.
@@ -395,10 +414,22 @@ module TaxReturns
     end
 
     # The return's income sources (and a prior-year return the client said
-    # they have) with no upload of that kind. A source matches an upload in
-    # its group of the right kind that names its payer first, then any other
-    # upload of that kind; what's left over is missing. An infected upload
-    # doesn't count: the client has to send a clean copy.
+    # they have) with no upload of that kind. An infected upload doesn't
+    # count: the client has to send a clean copy.
+    #
+    # Sources and uploads are matched in tiers across every source in a
+    # group, and each tier finishes before the next starts:
+    #   1. an upload of the source's 1099 type that names its payer,
+    #   2. an upload of that type naming any payer,
+    #   3. an untyped upload that names the payer,
+    #   4. any compatible upload left.
+    # So a typed upload is never spent on a source a looser upload could
+    # cover ("1099 Sample Bank.pdf" goes to the DIV once "1099-INT.pdf" has
+    # taken the INT). The trade-off: an upload can still be credited to a
+    # source it doesn't really belong to when two sources compete for one
+    # loose file, so "missing" can under-count, never over-count, against
+    # the uploads staff can see. W-2s have no type, so only tiers 3 and 4
+    # apply to them.
     def missing_items(entries)
       usable = entries.reject { |entry| entry.document.scan_status == "infected" }
       by_group = usable.group_by { |entry| entry.group.key }.transform_values { |list| list.map(&:document) }
@@ -406,16 +437,12 @@ module TaxReturns
       sources = @income_sources.select { |source| SOURCE_GROUPS.key?(source.source_type) }
       sources.group_by { |source| SOURCE_GROUPS.fetch(source.source_type) }.each do |group, list|
         available = by_group.fetch(group, []).dup
-        unmatched = list.reject do |source|
-          match = available.find do |document|
-            fits_source?(source, document) &&
-              PreparerPacketOrder.search_text(document).downcase.include?(source.payer_name.to_s.downcase)
+        unmatched = list.dup
+        MATCH_TIERS.each do |tier|
+          unmatched.reject! do |source|
+            match = available.find { |document| match_tier?(tier, source, document) }
+            available.delete(match) if match
           end
-          available.delete(match) if match
-        end
-        unmatched.reject! do |source|
-          match = available.find { |document| fits_source?(source, document) }
-          available.delete(match) if match
         end
         unmatched.each { |source| missing << "#{SOURCE_LABELS.fetch(source.source_type)} from #{source.payer_name}" }
       end
@@ -423,6 +450,24 @@ module TaxReturns
         missing << "Prior-year return (the client said they have one)"
       end
       missing
+    end
+
+    MATCH_TIERS = %i[typed_payer typed untyped_payer any].freeze
+
+    def match_tier?(tier, source, document)
+      wanted = SOURCE_1099_TYPES[source.source_type]
+      type = wanted && PreparerPacketOrder.form_1099_type(document)
+      case tier
+      when :typed_payer then !wanted.nil? && type == wanted && names_payer?(source, document)
+      when :typed then !wanted.nil? && type == wanted
+      when :untyped_payer then type.nil? && names_payer?(source, document)
+      else fits_source?(source, document)
+      end
+    end
+
+    def names_payer?(source, document)
+      payer = source.payer_name.to_s.downcase
+      payer.present? && PreparerPacketOrder.search_text(document).downcase.include?(payer)
     end
 
     # An upload that doesn't name the payer still counts for a source of its

@@ -79,9 +79,15 @@ export function TaxReturnDetail(): ReactElement {
     return () => controller.abort();
   }, [stagesAttempt]);
 
-  // A save answers with the whole return; one from a return the user has since left is dropped.
+  // A save answers with the whole return; one from a return the user has since left is dropped. Its document_count
+  // is a snapshot from when the save ran, so the count this page keeps (from the load and the Documents tab's uploads
+  // and deletes) wins: a slow save landing after an upload must not take the count back and disable the packet button.
   const saved = useCallback((next: TaxReturnRecord) => {
-    setLoaded((current) => (current && current.id !== next.id ? current : next));
+    setLoaded((current) => {
+      if (!current) return next;
+      if (current.id !== next.id) return current;
+      return { ...next, document_count: current.document_count ?? next.document_count };
+    });
   }, []);
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
 

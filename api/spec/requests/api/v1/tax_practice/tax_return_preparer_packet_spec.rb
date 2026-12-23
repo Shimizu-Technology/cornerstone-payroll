@@ -289,6 +289,21 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
       expect(TaxReturns::PreparerPacket.mask_taxpayer_ids(unicode)).to eq(unicode)
     end
 
+    it "masks IDs typed with doubled or tripled separators, but not ZIP+4s, phones or dates typed that way" do
+      {
+        "SSN 123  45  6789" => "SSN ***-**-6789",
+        "123 - 45 - 6789" => "***-**-6789",
+        "123__45__6789.pdf" => "***-**-6789.pdf",
+        "EIN 12  3456789" => "EIN ***-**-6789"
+      }.each do |text, masked|
+        expect(TaxReturns::PreparerPacket.mask_taxpayer_ids(text)).to eq(masked)
+      end
+      text = "671  555  0100 96910  0100 2026  12  20 1-671  555  0100 96910 - 0100"
+      expect(TaxReturns::PreparerPacket.mask_taxpayer_ids(text)).to eq(text)
+      # Four separators is past the bounded run, so it's left as typed.
+      expect(TaxReturns::PreparerPacket.mask_taxpayer_ids("123    45 6789")).to eq("123    45 6789")
+    end
+
     it "masks an underscored EIN and IDs pasted with Unicode dashes or no-break spaces" do
       {
         "EIN_12_3456789.pdf" => "EIN_***-**-6789.pdf",
@@ -433,17 +448,100 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
     it "stops a single slow PDF parse at the time budget" do
       vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
       stub_const("TaxReturns::PreparerPacket::BUILD_SECONDS", 0.3)
+      finished_sleep = false
       allow(CombinePDF).to receive(:parse).and_wrap_original do |original, *args, **kwargs|
-        sleep 2
+        sleep 10
+        finished_sleep = true
         original.call(*args, **kwargs)
       end
 
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       get packet_path, headers: tax_sign_in(preparer)
 
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 1.8
+      expect(finished_sleep).to be(false)
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 5
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body.fetch("error")).to include("taking too long")
+    end
+
+    it "still reports a slow parse as too long when the PDF library rescues StandardError around it" do
+      vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+      stub_const("TaxReturns::PreparerPacket::BUILD_SECONDS", 0.3)
+      swallowed = false
+      # As CombinePDF's decrypt and inflate steps do: a rescue that would turn
+      # a StandardError timeout into "couldn't be read" or carry on.
+      allow(CombinePDF).to receive(:parse) do
+        begin
+          sleep 10
+        rescue StandardError
+          swallowed = true
+        end
+        raise CombinePDF::ParsingError, "damaged"
+      end
+
+      get packet_path, headers: tax_sign_in(preparer)
+
+      expect(swallowed).to be(false)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("taking too long")
+      expect(response.parsed_body.fetch("error")).not_to include("couldn't be read")
+    end
+
+    it "gives each vault read the time left in the budget, and stops a slow download there" do
+      vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+      timeouts = []
+      allow_any_instance_of(TaxDocumentStorage).to receive(:with_tempfile).and_wrap_original do |original, *args, **kwargs, &block|
+        timeouts << kwargs[:read_timeout]
+        original.call(*args, **kwargs, &block)
+      end
+      get packet_path, headers: tax_sign_in(preparer)
+      expect(response).to have_http_status(:ok)
+      expect(timeouts.size).to eq(1)
+      expect(timeouts.first).to be_between(0, TaxReturns::PreparerPacket::BUILD_SECONDS).exclusive
+
+      allow_any_instance_of(TaxDocumentStorage).to receive(:with_tempfile)
+        .and_raise(TaxDocumentStorage::ReadTimedOut, "Tax storage read ran out of time")
+      get packet_path, headers: tax_sign_in(preparer)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "tax_preparer_packet_too_large")
+      expect(response.parsed_body.fetch("error")).to include("taking too long")
+    end
+
+    it "lets one packet build at a time and refuses another with a logged 429" do
+      vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+      slots = TaxReturns::PreparerPacket::BUILD_SLOTS
+      expect(TaxReturns::PreparerPacket::MAX_CONCURRENT_BUILDS).to eq(1)
+
+      allow(slots).to receive(:try_acquire).and_return(false)
+      expect(slots).not_to receive(:release)
+      expect(TaxReturns::PreparerPacket).not_to receive(:new)
+      get packet_path, headers: tax_sign_in(preparer)
+
+      expect(response).to have_http_status(:too_many_requests)
+      expect(response.headers["Retry-After"]).to eq("60")
+      expect(response.parsed_body).to eq("error" => "Another packet is being made right now. Try again in a minute.",
+        "code" => "tax_preparer_packet_busy")
+      expect(tax_audit_entries.last).to have_attributes(event_category: "export", outcome: "denied", http_status: 429)
+      expect(tax_audit_entries.last.metadata).to include("code" => "tax_preparer_packet_busy")
+    end
+
+    it "gives its build slot back after a packet, a refusal and an error" do
+      vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+      slots = TaxReturns::PreparerPacket::BUILD_SLOTS
+
+      get packet_path, headers: tax_sign_in(preparer)
+      expect(response).to have_http_status(:ok)
+      expect(slots.available_permits).to eq(1)
+
+      stub_const("TaxReturns::PreparerPacket::MAX_PAGES", 0)
+      get packet_path, headers: tax_sign_in(preparer)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(slots.available_permits).to eq(1)
+
+      allow_any_instance_of(TaxReturns::PreparerPacket).to receive(:build).and_raise(TaxDocumentStorage::ConfigurationError)
+      get packet_path, headers: tax_sign_in(preparer)
+      expect(response).to have_http_status(:service_unavailable)
+      expect(slots.available_permits).to eq(1)
     end
 
     it "refuses a return with more files than the cover can list" do
@@ -563,6 +661,62 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
       expect(cover).to include("1099-INT from Sample Bank", "W-2 from Sample Hotel")
       expect(cover).not_to include("1099-DIV from Sample Bank")
     end
+
+    it "matches typed uploads before an untyped one that names the payer, across every source in the group" do
+      vault_document!(pdf_with_pages("INT"), category: "1099", filename: "1099-INT.pdf")
+      vault_document!(pdf_with_pages("Bank"), category: "1099", filename: "1099 Sample Bank.pdf", minutes: 1)
+      as_tax_staff(organization) do
+        tax_return.income_sources.create!(organization: organization, source_type: "1099_int", payer_name: "Sample Bank")
+        tax_return.income_sources.create!(organization: organization, source_type: "1099_div", payer_name: "Sample Bank")
+      end
+
+      get packet_path, headers: tax_sign_in(preparer)
+
+      expect(response).to have_http_status(:ok)
+      cover = packet_text(response.body).first.squish
+      expect(cover).not_to include("1099-INT from Sample Bank", "1099-DIV from Sample Bank")
+    end
+
+    it "prefers a typed upload naming the payer, and still reports a source with nothing left for it" do
+      vault_document!(pdf_with_pages("A"), category: "1099", filename: "1099-INT First Bank.pdf")
+      vault_document!(pdf_with_pages("B"), category: "1099", filename: "1099-INT Second Bank.pdf", minutes: 1)
+      as_tax_staff(organization) do
+        tax_return.income_sources.create!(organization: organization, source_type: "1099_int", payer_name: "Second Bank")
+        tax_return.income_sources.create!(organization: organization, source_type: "1099_int", payer_name: "First Bank")
+        tax_return.income_sources.create!(organization: organization, source_type: "1099_div", payer_name: "First Bank")
+      end
+
+      get packet_path, headers: tax_sign_in(preparer)
+
+      cover = packet_text(response.body).first.squish
+      expect(cover).to include("1099-DIV from First Bank")
+      expect(cover).not_to include("1099-INT from First Bank", "1099-INT from Second Bank")
+    end
+  end
+
+  it "sends nothing, with a logged 409, when an included document is deleted while the packet is being made" do
+    w2 = vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+    vault_document!(pdf_with_pages("ID"), category: "id", filename: "id.pdf", minutes: 1)
+    allow_any_instance_of(TaxReturns::PreparerPacket).to receive(:build).and_wrap_original do |original, *args|
+      result = original.call(*args)
+      expect(result.included_document_ids).to contain_exactly(w2.id, anything)
+      TenantScope.as_tax_system(reason: "Spec: another staff member deletes a document mid-build", actor: "spec") do
+        TaxReturnDocument.where(id: w2.id).update_all(deleted_at: Time.current)
+      end
+      result
+    end
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    expect(response).to have_http_status(:conflict)
+    expect(response.body).not_to include("%PDF")
+    expect(response.parsed_body).to eq("error" => "A document was removed while the packet was being made. Try again.",
+      "code" => "tax_preparer_packet_document_removed")
+    exports = tax_audit_entries.select { |entry| entry.event_category == "export" }
+    expect(exports.map(&:outcome)).to eq([ "denied" ])
+    expect(exports.last).to have_attributes(http_status: 409)
+    expect(exports.last.metadata).to include("code" => "tax_preparer_packet_document_removed")
+    expect(TaxReturns::PreparerPacket::BUILD_SLOTS.available_permits).to eq(1)
   end
 
   it "answers 503 with an audited export error when document storage isn't configured" do

@@ -527,4 +527,31 @@ describe('Preparer packet button', () => {
     await waitFor(() => expect(packetButton().disabled).toBe(true));
   });
 
+  it('keeps the count from an upload when an Edit details save answers with an older one', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ document_count: 0 }));
+    mocks.api.listDocuments.mockResolvedValue({ documents: [], nextAfterId: null });
+    mocks.api.uploadDocument.mockResolvedValue({
+      id: 92, tax_return_id: 71, tax_client_id: 5, category: 'w2', filename: 'sample-w2.pdf', content_type: 'application/pdf',
+      byte_size: 2048, checksum_sha256: 'a'.repeat(64), description: null, client_visible: false, scan_status: 'clean',
+      scanned_at: '2026-12-02T00:00:00Z', downloadable: true, upload_source: 'staff', uploaded_by: { id: 3, name: 'Example Preparer' },
+      created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+    });
+    // The save's answer was read before the upload landed, so it still says no documents.
+    mocks.api.updateReturn.mockResolvedValue(record({ document_count: 0, priority: 'high' }));
+    renderDetail('/tax/returns/71/documents');
+
+    await screen.findByRole('heading', { name: 'Documents' });
+    await userEvent.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'sample-w2.pdf', { type: 'application/pdf' }));
+    await userEvent.selectOptions(screen.getByLabelText('What is sample-w2.pdf?'), 'w2');
+    await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
+    await waitFor(() => expect(packetButton().disabled).toBe(false));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalled());
+    expect(await screen.findByText('Changes saved.')).toBeTruthy();
+    expect(screen.getByText('High priority')).toBeTruthy();
+    expect(packetButton().disabled).toBe(false);
+  });
+
 });

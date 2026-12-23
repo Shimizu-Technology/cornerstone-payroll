@@ -173,9 +173,17 @@ module Api
         # everything the cover shows, the audit entry) runs inside the Tax
         # scope; reading the files and merging them runs outside it, so a slow
         # build doesn't hold a database connection with the scope's settings.
+        #
+        # A build holds a Puma thread for up to the build budget, so only
+        # PreparerPacket::MAX_CONCURRENT_BUILDS run at once per process; one
+        # more is a logged 429 (tax_preparer_packet_busy) rather than a queue.
+        # Before the bytes go out, every included document must still be live
+        # on this return: one deleted or purged mid-build is a logged 409
+        # (tax_preparer_packet_document_removed) and nothing is sent.
         def preparer_packet
           packet = nil
           document_count = 0
+          acquired = false
           TenantScope.with_tax_staff(tax_organization.id) do
             set_tax_return
             next if performed?
@@ -183,6 +191,9 @@ module Api
             scope = documents.ordered.to_a
             document_count = scope.size
             next refuse_packet("tax_preparer_packet_empty", "This return has no documents yet.", 0) if scope.empty?
+
+            acquired = TaxReturns::PreparerPacket::BUILD_SLOTS.try_acquire
+            next refuse_packet_busy(document_count) unless acquired
 
             packet = TaxReturns::PreparerPacket.new(tax_return: @tax_return, documents: scope, generated_by: current_user,
               firm_name: TaxPracticeSetting.current_for(tax_organization).firm_display_name)
@@ -203,12 +214,21 @@ module Api
           end
 
           TenantScope.with_tax_staff(tax_organization.id) do
+            ids = result.included_document_ids.uniq
+            # The same rule as PreparerPacket#belongs_to_return?: this
+            # organization, this return, not deleted.
+            next refuse_packet_removed(document_count) if documents.where(id: ids).count != ids.size
+
             record_tax_audit!("export", resource: @tax_return, metadata: { tax_return_id: @tax_return.id, packet: "preparer",
               document_count: document_count, included_count: result.included_count, skipped_count: result.skipped_count,
               excluded_count: result.excluded_count, missing_count: result.missing_count, page_count: result.page_count })
           end
+          return if performed?
+
           send_data result.pdf, filename: result.filename, type: "application/pdf", disposition: "attachment"
           response.headers["Cache-Control"] = "private, no-store"
+        ensure
+          TaxReturns::PreparerPacket::BUILD_SLOTS.release if acquired
         end
 
         # POST /api/v1/tax_practice/returns/:tax_return_id/documents/:id/rescan
@@ -456,6 +476,25 @@ module Api
           record_tax_audit!("export", outcome: "denied", http_status: 422, resource: @tax_return, reason: message,
             metadata: { tax_return_id: @tax_return.id, packet: "preparer", code: code, document_count: document_count })
           render json: { error: message, code: code }, status: :unprocessable_content
+        end
+
+        PACKET_BUSY_RETRY_AFTER = 60
+
+        def refuse_packet_busy(document_count)
+          message = "Another packet is being made right now. Try again in a minute."
+          record_tax_audit!("export", outcome: "denied", http_status: 429, resource: @tax_return, reason: message,
+            metadata: { tax_return_id: @tax_return.id, packet: "preparer", code: "tax_preparer_packet_busy",
+              document_count: document_count })
+          response.headers["Retry-After"] = PACKET_BUSY_RETRY_AFTER.to_s
+          render json: { error: message, code: "tax_preparer_packet_busy" }, status: :too_many_requests
+        end
+
+        def refuse_packet_removed(document_count)
+          message = "A document was removed while the packet was being made. Try again."
+          record_tax_audit!("export", outcome: "denied", http_status: 409, resource: @tax_return, reason: message,
+            metadata: { tax_return_id: @tax_return.id, packet: "preparer", code: "tax_preparer_packet_document_removed",
+              document_count: document_count })
+          render json: { error: message, code: "tax_preparer_packet_document_removed" }, status: :conflict
         end
 
         def render_packet_storage_unavailable(error)
