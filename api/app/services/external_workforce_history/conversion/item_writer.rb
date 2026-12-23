@@ -102,7 +102,9 @@ module ExternalWorkforceHistory
       end
 
       # The parent already converted: re-attempt only its children that did not
-      # convert. The parent's native record and item are never touched.
+      # convert. The parent's native record is never touched, and its item only
+      # gets a new converted-shift fingerprint (the two native_fingerprint facts,
+      # W-F design 2.5) when the shift was still unedited.
       def retry_children(record, children, parent_item)
         return unless parent_item.disposition == "converted" && converter_class(record).retries_children?
 

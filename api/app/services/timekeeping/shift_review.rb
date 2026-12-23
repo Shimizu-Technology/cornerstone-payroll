@@ -1117,6 +1117,27 @@ module Timekeeping
                 )
               end
 
+              # A converted AIRE batch is refused before the batch or any subject
+              # is locked: conversion holds a subject and then inserts decisions
+              # that need this batch row, so locking in the other order could
+              # deadlock (W-F design 2.5). An unlocked read of a column that
+              # never changes; a missing batch still gets batch_not_found.
+              # Someone who can't review the batch's groups gets the same answer
+              # as for a missing batch, so the refusal never reveals it.
+              role, converted_group_ids = TimekeepingReviewBatch.where(company_id: locked_company.id, id: parsed_batch_id)
+                .where.not(finalized_at: nil).pick(:actor_role, :review_group_ids)
+              if role == TimekeepingReviewBatch::CONVERTED_ACTOR_ROLE
+                group_ids = Array(converted_group_ids)
+                unless client_manager_company_scope? || (group_ids.any? && (group_ids - assigned_group_ids).empty?)
+                  raise NotFoundError.new("batch_not_found", "Review batch was not found.")
+                end
+
+                raise ValidationError.new(
+                  "batch_not_reversible",
+                  "Batches converted from AIRE are AIRE's own record and can't be undone in Payroll."
+                )
+              end
+
               batch = TimekeepingReviewBatch.where(company_id: locked_company.id)
                 .includes(:actor_user, :undone_by_user)
                 .lock("FOR UPDATE")

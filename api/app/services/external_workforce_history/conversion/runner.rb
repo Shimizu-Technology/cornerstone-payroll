@@ -97,6 +97,7 @@ module ExternalWorkforceHistory
         batch_size = [ budget, BATCH_SIZE ].min
         pending = pending_units(ctx, writer, plan_for(ctx), attempted, pass_started_at(run), batch_size)
         batch = pending.first(batch_size)
+        ctx.lock_batch_subjects!(ExternalWorkforceSnapshotRecord.where(id: batch.map(&:first)).to_a) if batch.any?
         batch.each do |id, _type, _source|
           attempted << id
           writer.process(ExternalWorkforceSnapshotRecord.find(id))

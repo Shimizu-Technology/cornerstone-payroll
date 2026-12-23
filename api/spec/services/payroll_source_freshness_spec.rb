@@ -337,7 +337,9 @@ RSpec.describe PayrollSourceFreshness do
         expect(version_2.source_watermark_at).to be >= current.source_watermark_at
 
         seal = PayrollSourceSeal.find_by!(pay_period_id: period.id)
-        expect(seal.evidence).to include("version" => 3, "version_2_source_digest" => version_2.source_digest)
+        expect(seal.evidence).to include("version" => described_class::EVIDENCE_VERSION,
+          "version_3_source_digest" => current.as_of(3).source_digest, "version_2_source_digest" => version_2.source_digest)
+        expect(described_class.source_digest_as_of(seal, 3)).to eq(current.as_of(3).source_digest)
         expect(described_class.source_digest_as_of(seal, 2)).to eq(version_2.source_digest)
         expect(described_class.source_digest_as_of(seal, 1)).to eq(current.as_of(1).source_digest)
 

@@ -82,6 +82,10 @@ module ExternalWorkforceHistory
             "corrections" => corrections.size, "decisions" => decisions.size, "break_seconds" => timeline.last.break_seconds,
             "source_lock_version" => row["lock_version"]
           }
+          # The shift's own evidence as converted, so a later edit makes it
+          # count as time again (W-F design 2.5). The batch already holds the
+          # worker's subject FOR UPDATE (Runner#run_batch).
+          facts.merge!(PayrollSourceFreshness::ConvertedHistory.facts_for(ctx.company.id, shift.id))
           result(shift, facts, break_children + revision_children + decision_children)
         end
 
@@ -98,12 +102,24 @@ module ExternalWorkforceHistory
           group = ctx.review_group_for(worker, row["user_id"])
           raise Unmatched.new("no_review_group", "#{worker.employee.full_name} has no review group in Payroll.", owner: "worker_mapping") unless group
 
+          # One lock on the worker's subject (already held by the batch) covers
+          # reading the shift, checking its saved fingerprint, writing the
+          # decisions and saving the new fingerprint, so a manager's edit can
+          # never land in between and be saved as "unedited".
+          TimekeepingClockSubject.where(company_id: ctx.company.id, id: worker.subject.id).lock("FOR UPDATE").load
+          shift.reload
+          unedited = PayrollSourceFreshness::ConvertedHistory.unedited_facts?(ctx.company.id, shift.id, parent_item.facts)
           decisions = TimekeepingShiftReviewDecision.where(company_id: ctx.company.id, shift_id: shift.id).order(:decision_number).to_a
           latest_correction = TimekeepingShiftCorrection.where(company_id: ctx.company.id, shift_id: shift.id).order(:revision_number).last
           write = decision_writer(record, shift, worker, group, latest_correction, decisions)
           outcomes = todo.select { |child| child.record_type == "review_batch_item" }.sort_by { |item| item.source_id.to_i }
             .map { |item| batch_item_decision(item, write) }
           settle_current_approval!(record, row, approval, overtime, decisions, write)
+          # Only the two fingerprint facts change. An edited shift keeps its
+          # old fingerprint and stays "edited".
+          if unedited
+            parent_item.update!(facts: parent_item.facts.merge(PayrollSourceFreshness::ConvertedHistory.facts_for(ctx.company.id, shift.id)))
+          end
           outcomes.compact
         end
 

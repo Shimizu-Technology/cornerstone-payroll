@@ -152,7 +152,15 @@ module Timekeeping
             @blockers << "seal_order_mismatch"
           end
         end
-        @proof.merge!(payable_revision_sha256: current.payable_revision_digest, source_sha256: current.source_digest)
+        # The verified seal's own reading (its version and stored exclusion),
+        # so the proof doesn't change when converted history is added later.
+        proven = commit || @staff
+        source = if proven
+          current.as_of(proven.evidence["version"], exclude_converted_history: PayrollSourceFreshness.stored_exclusion(proven))
+        else
+          current
+        end
+        @proof.merge!(payable_revision_sha256: current.payable_revision_digest, source_sha256: source.source_digest)
       end
 
       def seals_required?
@@ -169,7 +177,12 @@ module Timekeeping
         end
         (@proof[:seal_ids] ||= []) << seal.id
         version = seal.evidence["version"]
-        current = current.as_of(version)
+        # The stored exclude_converted_history, never the fence as it is now.
+        exclusion = PayrollSourceFreshness.stored_exclusion(seal)
+        current = current.as_of(version, exclude_converted_history: exclusion)
+        # A legacy run's version 4 seal must leave converted history out, or a
+        # conversion after it would turn it stale (design 2.5 item 4).
+        @blockers << "converted_history_not_excluded" if version.to_i >= 4 && exclusion != true
         unless version.in?(1..PayrollSourceFreshness::EVIDENCE_VERSION) && seal.payable_revision_digest == current.payable_revision_digest &&
             seal.source_digest == current.source_digest && seal.native_manifest_digest == current.native_manifest_digest &&
             seal.entries == current.entries && seal.spanning_started_on == current.spanning_started_on &&
