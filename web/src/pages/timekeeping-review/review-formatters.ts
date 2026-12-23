@@ -300,8 +300,8 @@ export function policyAttentionReasons(shift: Pick<TimekeepingShiftReviewItem, '
   if (missedMeal) {
     reasons.push({
       key: 'missed_meal',
-      label: 'Missed meal break',
-      detail: 'Missed meal break (over 5 hours without a 30-min meal)',
+      label: 'Missed lunch',
+      detail: 'Missed lunch (over 5 hours without a 30-min lunch)',
     });
   }
   return reasons;
@@ -341,7 +341,7 @@ export function formatBreakLabel(
       return `${name} · Paid`;
     }
     return shiftBreak.qualifying_unpaid_meal
-      ? `${name} · Unpaid · Qualifying unpaid meal`
+      ? `${name} · Unpaid · Full lunch break`
       : `${name} · Unpaid`;
   }
   return `${name} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;

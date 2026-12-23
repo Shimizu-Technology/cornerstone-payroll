@@ -298,13 +298,13 @@ describe('I stopped earlier (AP-2b)', () => {
     expect(value('break')).toBe('1:10 PM');
     await tapEl(q('[data-kiosk-early-next]'));
 
-    expect(heading()).toBe('Were you completely off duty for your entire meal break?');
+    expect(heading()).toBe('Were you fully off duty for your whole lunch?');
     await tapEl(q('[data-kiosk-answer="no-work"]'));
 
     expect(heading()).toBe('When did you stop working?');
     await pickStopAndConfirm();
     expect(q('[data-kiosk-early-confirm="break"]')?.textContent).toBe('Break ended: 1:10 PM');
-    expect(q('[data-kiosk-early-confirm="meal"]')?.textContent).toBe('Off duty for the whole meal break: Yes');
+    expect(q('[data-kiosk-early-confirm="meal"]')?.textContent).toBe('Off duty for the whole lunch: Yes');
 
     const call = vi.spyOn(kioskApi, 'stoppedEarlier').mockResolvedValue(saved('2026-12-07T17:05:00+10:00', '2026-12-07T13:10:00+10:00'));
     await tapEl(q('[data-kiosk-early-save]'));
@@ -408,7 +408,7 @@ describe('I stopped earlier (AP-2b)', () => {
       .mockRejectedValueOnce(new KioskApiError('meal', 422, 'meal_relief_required'))
       .mockResolvedValueOnce(saved());
     await tapEl(q('[data-kiosk-early-save]'));
-    expect(heading()).toBe('Were you completely off duty for your entire meal break?');
+    expect(heading()).toBe('Were you fully off duty for your whole lunch?');
     expect(call).toHaveBeenCalledTimes(1);
     await tapEl(q('[data-kiosk-answer="no-work"]'));
     expect(heading()).toBe('When did you stop working?');

@@ -808,7 +808,7 @@ describe('tap safety matrix (4.22, 11.2 #20)', () => {
         active_break: { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-07T08:26:00+10:00', open_check: { state: 'ok' } },
       })),
       trigger: () => screen.getByRole('button', { name: 'Back to work, End my lunch' }),
-      expectAfter: () => expect(heading('Were you completely off duty for your entire meal break?')).toBeTruthy(),
+      expectAfter: () => expect(heading('Were you fully off duty for your whole lunch?')).toBeTruthy(),
     },
     {
       name: '"Yes, still working" → actions',

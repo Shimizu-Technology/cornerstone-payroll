@@ -935,8 +935,8 @@ export function ShiftFixDrawer({
                           type="number"
                           min={0}
                           step={1}
-                          label="Unpaid lunch (minutes)"
-                          aria-label="Unpaid lunch (minutes)"
+                          label="Lunch, unpaid (minutes)"
+                          aria-label="Lunch, unpaid (minutes)"
                           error={unpaidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={
@@ -955,8 +955,8 @@ export function ShiftFixDrawer({
                           type="number"
                           min={0}
                           step={1}
-                          label="Paid break (minutes)"
-                          aria-label="Paid break (minutes)"
+                          label="Short break, paid (minutes)"
+                          aria-label="Short break, paid (minutes)"
                           error={paidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={

@@ -52,7 +52,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await page.getByRole('button', { name: /^(Review|Fix) .*shift/ }).filter({ visible: true }).first().click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText('31 min', { exact: true })).toBeVisible();
-    await expect(dialog.getByLabel('Unpaid lunch (minutes)')).toHaveValue('31');
+    await expect(dialog.getByLabel('Lunch, unpaid (minutes)')).toHaveValue('31');
     await dialog.getByLabel('Clock out').fill('2026-12-05T19:20');
     await dialog.getByLabel('Note for employee (required)').fill('Stayed to hand over the kitchen');
     await dialog.getByRole('button', { name: 'Save time edits only' }).click();

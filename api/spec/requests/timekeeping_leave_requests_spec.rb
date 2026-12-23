@@ -788,6 +788,15 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["features"]).to include("phone_clock" => true, "leave_requests" => true)
 
+      # A 1099 contractor keeps the time clock but has no leave to request (Dec 23 walkthrough).
+      TenantScope.with_company(company.id) { employee_a.update_columns(employment_type: "contractor") }
+      get "/api/v1/employee/context", headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("worker_type" => "1099")
+      expect(response.parsed_body["features"]).to include("phone_clock" => true)
+      expect(response.parsed_body["features"]).not_to include("leave_requests")
+      TenantScope.with_company(company.id) { employee_a.update_columns(employment_type: "hourly") }
+
       get "/api/v1/supervisor/context", headers: headers_for(real_sup, target_company: real_company)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "leave_requests_available" => false))

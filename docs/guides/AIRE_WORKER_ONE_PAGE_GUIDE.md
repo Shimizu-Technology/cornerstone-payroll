@@ -13,7 +13,7 @@
 | Before | Now |
 |---|---|
 | Start break / End break | **Lunch**, then **Back to work** (tablet) or **Clock back in** (phone) |
-| Tablet saves right away | The tablet **counts to 5**, then saves. **Undo** shows after |
+| Tablet saves right away | Still saves right away. **Undo** shows for a few seconds after, in case you tapped the wrong thing |
 | Log time (phone) | **Log completed work** |
 | Every shift waited for approval | A normal clock-in and clock-out is **approved automatically** |
 | You could change your own hours | Any change you make to your hours **waits for your supervisor** |
@@ -24,7 +24,7 @@
 
 1. Type your **PIN** (the same one as before, once that's set up before the start date) and tap **Continue**. If the wrong name shows, tap **This isn't me**.
 2. **Clock in.** If you have one job, tap **Clock in**. If you have more than one, tap your job; that clocks you in.
-3. **The tablet counts to 5, then saves.** Tapped the wrong thing? Tap **Cancel**. In a hurry? Tap **Clock in now** or **Clock out now**. You can walk away; it still saves. After it saves, **Undo** shows for about 10 seconds.
+3. **The tablet saves as soon as you tap.** Tapped the wrong thing? Tap **Undo** right away: it shows for up to 12 seconds after your tap, less if the save was slow. You can walk away; it's already saved. Missed the Undo? Tell your supervisor.
 4. **Lunch.** Tap **Lunch** when you stop to eat. When you're back, type your PIN and tap **Back to work**. Leaving for the day from lunch? Tap **Go home**.
 5. **Switch work.** You stay clocked in. You need at least one minute on the current job first; until then the tablet shows a short countdown.
    - One other job: tap **Switch to** that job, then **Switch**.

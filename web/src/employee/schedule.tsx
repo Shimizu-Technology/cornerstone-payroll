@@ -7,6 +7,7 @@ import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { MyScheduleCard, UpcomingShiftsCard } from './schedule-shifts';
+import { hasScheduledShifts } from './contractor-wording';
 import { Card, Chip, EmpButton, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData } from './useEmployeeData';
 
@@ -41,9 +42,18 @@ function formatTimestamp(iso: string, timezone = 'Pacific/Guam'): string {
   }
 }
 
-export function ScheduleHomeCard(): ReactElement {
+export function ScheduleHomeCard(): ReactElement | null {
   const { state: session } = useReadySession();
+  const contractor = session.info.workerType === '1099';
   const leaveOpen = session.info.features.leaveRequests === true;
+  // A contractor logs hours without a schedule: the card shows only when they have scheduled shifts.
+  // Same key as the schedule screen's first page, so opening it reuses this read.
+  const load = useCallback(
+    (client: EmployeeApi, linkId: string, signal: AbortSignal) => client.schedule(linkId, { page: 1, weekStart: undefined }, signal),
+    [],
+  );
+  const { state: scheduleState } = useEmployeeData<WorkerScheduleState>(contractor ? 'schedule:1:current' : null, load);
+  if (contractor && !(scheduleState.status === 'ready' && hasScheduledShifts(scheduleState.data))) return null;
   return (
     <Card title="Schedule & work choices" className="emp-home-schedule">
       <div className="flex flex-wrap items-center justify-between gap-3">
