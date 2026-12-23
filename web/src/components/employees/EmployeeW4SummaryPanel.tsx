@@ -424,7 +424,9 @@ export function EmployeeW4SummaryPanel({
                         label="Approval / verification"
                         value={formatApprovalDetail(effective, true)}
                       />
-                      {!isClientAudience && (
+                      {effective.signing_channel && effective.signing_channel !== PAPER_CHANNEL ? (
+                        <SummaryDatum label="How it came in" value={effective.signing_channel} />
+                      ) : !isClientAudience && (
                         <SummaryDatum
                           label="Paper source reference"
                           value={effective.w4_source_reference || 'Not recorded'}

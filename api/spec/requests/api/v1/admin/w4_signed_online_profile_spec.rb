@@ -120,7 +120,22 @@ RSpec.describe "A W-4 signed online, after staff apply it", type: :request do
       TenantScope.with_company(company.id) { W9Quarantine.quarantine!(review: review.reload, actor: admin) }
       get "/api/v1/admin/employees/#{contractor.id}/signed_forms", headers: headers
       expect(response.parsed_body["data"]).to be_empty
+
+      # Its events leave the contractor's Activity too, while the audit rows stay.
+      get "/api/v1/admin/record_activities/employees/#{contractor.id}", headers: headers
+      actions = response.parsed_body["data"].pluck("action")
+      expect(actions).not_to include("employee_w9#signed")
+      expect(AuditLog.where(company_id: company.id, action: "employee_w9#signed",
+        record_type: "EmployeeW9Submission", record_id: review.employee_w9_submission_id)).to exist
     end
+  end
+
+  it "refuses the signed forms list to a client manager" do
+    manager = create(:user, :with_client_assignment, company: company, organization: company.organization,
+      role: "client", client_access_level: "manager", clerk_id: "clerk_w4online_manager")
+    get "/api/v1/admin/employees/#{employee.id}/signed_forms",
+      headers: bearer(manager.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s)
+    expect(response).to have_http_status(:forbidden)
   end
 
   it "keeps another company's worker out of the signed forms list" do

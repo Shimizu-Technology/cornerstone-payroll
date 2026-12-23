@@ -48,7 +48,7 @@ module Api
         def w9_channel(submission)
           return "Paper W-9 uploaded" if submission.paper_upload?
 
-          submission.invite.present? ? W4SigningChannel::EMAILED_LINK : W4SigningChannel::EMPLOYEE_APP
+          submission.invite_id.present? ? W4SigningChannel::EMAILED_LINK : W4SigningChannel::EMPLOYEE_APP
         end
 
         def w9_rows(employee)
@@ -60,7 +60,7 @@ module Api
             {
               form: "w9", review_id: review.id, status: review.status,
               channel: w9_channel(submission),
-              signed_at: submission.created_at.iso8601, applied_at: review.applied_at&.iso8601, effective_on: nil,
+              signed_at: (submission.signed_at || submission.created_at).iso8601, applied_at: review.applied_at&.iso8601, effective_on: nil,
               # A paper W-9's original is the uploaded scan, already on this tab.
               pdf: !submission.paper_upload?
             }

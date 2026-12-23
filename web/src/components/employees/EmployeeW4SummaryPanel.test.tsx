@@ -255,6 +255,9 @@ describe('EmployeeW4SummaryPanel', () => {
     );
 
     expect(await screen.findByRole('heading', { name: 'W-4 summary' })).toBeTruthy();
+    const howTile = screen.getByText('How it came in').closest('div')!;
+    expect(within(howTile).getByText('Signed online through an emailed link')).toBeTruthy();
+    expect(screen.queryByText('Paper source reference')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Print W-4 summary' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Form W-4 Summary · Signed online · Read-only')).toBeTruthy();

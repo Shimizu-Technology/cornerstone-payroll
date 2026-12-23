@@ -31,6 +31,7 @@ class AuditLogPresenter
     "employee_w4#invalid" => "returned a Form W-4",
     "employee_w9#signed" => "signed a Form W-9",
     "employee_w9#applied" => "applied a Form W-9",
+    "employee_w9#applied_for_exception" => "applied a Form W-9 (TIN applied for)",
     "employee_w9#invalid" => "returned a Form W-9",
     "employee_w9#invite_complained" => "recorded a spam complaint about the W-9 invite email for",
     "view_as#started" => "viewed as",
@@ -252,8 +253,19 @@ class AuditLogPresenter
   def form_headline
     employee_id = (log.metadata || {})["employee_id"]
     name = log.subject_name.presence || (company_employee_name(employee_id) if employee_id.present?)
+    return assisted_w4_headline(name) if assisted_w4_signing? && name.present?
+
     name = nil if name.present? && name == actor_name
     [ actor_name, verb, ("for #{name}" if name.present?) ].compact.join(" ")
+  end
+
+  def assisted_w4_signing?
+    log.action == "employee_w4#signed" && (log.metadata || {})["signing_mode"] == "assisted_in_person"
+  end
+
+  # The staff member is the actor on an in-person signing; the worker signed.
+  def assisted_w4_headline(name)
+    "#{name} signed a Form W-4 in person (assisted by #{actor_name})"
   end
 
   def fallback_verb

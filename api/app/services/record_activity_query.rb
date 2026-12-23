@@ -19,7 +19,7 @@ class RecordActivityQuery
   # or election rather than the employee: their feed lists them too.
   EMPLOYEE_FORM_ACTIONS = %w[
     employee_w4#signed employee_w4#submitted employee_w4#applied employee_w4#invalid
-    employee_w9#signed employee_w9#applied employee_w9#invalid
+    employee_w9#signed employee_w9#applied employee_w9#applied_for_exception employee_w9#invalid
   ].freeze
   # Rows the run's feed leaves out unless asked: editor data the report panel
   # loads before a document is made (the document itself is listed), and
@@ -67,12 +67,27 @@ class RecordActivityQuery
     own = logs.where(record_id: record.id, record_type: definition.fetch(:audit_aliases))
     if record_type == "employees"
       forms = logs.where(action: EMPLOYEE_FORM_ACTIONS).where("audit_logs.metadata ->> 'employee_id' = ?", record.id.to_s)
-      return own.or(forms)
+      return own.or(forms).where.not(id: quarantined_w9_log_ids(logs))
     end
     return own unless definition[:pay_run_feed]
 
     logs = logs.where(id: pay_run_log_ids)
     include_hidden_details ? logs : logs.where.not(action: HIDDEN_DETAIL_ACTIONS)
+  end
+
+  # A W-9 under quarantine was signed by someone who may not be the worker:
+  # its events stay in the audit log but leave the worker's own feed.
+  def quarantined_w9_log_ids(logs)
+    reviews = EmployeeW9ReviewRequest.quarantined.where(company_id: company_id, employee_id: record.id)
+    review_ids = reviews.pluck(:id)
+    return AuditLog.none.select(:id) if review_ids.empty?
+
+    submission_ids = reviews.where.not(employee_w9_submission_id: nil).pluck(:employee_w9_submission_id)
+    tied = logs.where(record_type: "EmployeeW9ReviewRequest", record_id: review_ids)
+    tied = tied.or(logs.where(record_type: "EmployeeW9Submission", record_id: submission_ids)) if submission_ids.any?
+    tied = tied.or(logs.where("audit_logs.metadata ->> 'review_request_id' IN (?)", review_ids.map(&:to_s)))
+    tied = tied.or(logs.where("audit_logs.metadata ->> 'submission_id' IN (?)", submission_ids.map(&:to_s))) if submission_ids.any?
+    tied.where(action: EMPLOYEE_FORM_ACTIONS).select(:id)
   end
 
   def hidden_detail_count

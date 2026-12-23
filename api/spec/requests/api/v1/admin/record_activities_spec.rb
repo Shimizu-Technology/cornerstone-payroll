@@ -120,6 +120,25 @@ RSpec.describe "Api::V1::Admin::RecordActivities", type: :request do
     ])
   end
 
+  it "names an in-person W-4 signing for the worker, and a W-9 applied while the TIN is applied for" do
+    assisted = create(:audit_log, user: actor, company: company, organization: organization, action: "employee_w4#signed",
+      record_type: "EmployeeW4Signature", record_id: 9_011, subject_name: employee.full_name,
+      metadata: { employee_id: employee.id, signing_mode: "assisted_in_person", assisted_by_user_id: actor.id },
+      created_at: 1.minute.ago)
+    exception = create(:audit_log, user: actor, company: company, organization: organization,
+      action: "employee_w9#applied_for_exception", record_type: "EmployeeW9ReviewRequest", record_id: 9_012,
+      metadata: { employee_id: employee.id, submission_id: 9_013 })
+
+    get "/api/v1/admin/record_activities/employees/#{employee.id}"
+
+    rows = response.parsed_body.fetch("data")
+    expect(rows.pluck("id")).to eq([ exception.id, assisted.id ])
+    expect(rows.pluck("display_action")).to eq([
+      "Morgan Manager applied a Form W-9 (TIN applied for) for Ada Payroll",
+      "Ada Payroll signed a Form W-4 in person (assisted by Morgan Manager)"
+    ])
+  end
+
   it "returns pay-period activity for accountants" do
     accountant = create(:user, organization: organization, company: company, role: :accountant)
     allow_any_instance_of(Api::V1::Admin::RecordActivitiesController).to receive(:current_user).and_return(accountant)
