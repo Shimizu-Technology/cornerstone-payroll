@@ -210,7 +210,13 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       existing = request_leave(worker_a, link_a, { leave_type: "vacation", start_date: "2026-12-28" })
       existing_id = existing.dig("leave_request", "id")
       expect(existing_id).to be_present
+      # A second request, cancelled while still W-2, so undo-cancel is in its window.
+      cancelled_id = request_leave(worker_a, link_a, { leave_type: "personal", start_date: "2027-01-04" }).dig("leave_request", "id")
+      post "/api/v1/employee/leave_requests/cancel", params: { id: cancelled_id, expected_version: 0 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("leave_request", "can_undo_cancel")).to be(true)
       TenantScope.with_company(company.id) { employee_a.update_columns(employment_type: "contractor") }
+      status_of = ->(id) { TenantScope.with_company(company.id) { TimekeepingLeaveRequest.find(id).status } }
       count = -> { TenantScope.with_company(company.id) { TimekeepingLeaveRequest.where(company_id: company.id).count } }
 
       get "/api/v1/employee/leave_requests", headers: worker_headers(worker_a, link_a)
@@ -219,7 +225,10 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(response).to have_http_status(:not_found)
       post "/api/v1/employee/leave_requests/cancel", params: { id: existing_id, expected_version: 0 }.to_json, headers: worker_headers(worker_a, link_a)
       expect(response).to have_http_status(:not_found)
-      expect(count.call).to eq(1)
+      post "/api/v1/employee/leave_requests/undo_cancel", params: { id: cancelled_id, expected_version: 1 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:not_found)
+      expect(status_of.call(cancelled_id)).to eq("cancelled")
+      expect(count.call).to eq(2)
 
       # The service refuses under lock too, even if a request got past the controller.
       allow_any_instance_of(Api::V1::EmployeePortal::LeaveRequestsController).to receive(:require_leave_access!).and_return(nil)
@@ -228,8 +237,12 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(response).to have_http_status(:not_found)
       post "/api/v1/employee/leave_requests/cancel", params: { id: existing_id, expected_version: 0 }.to_json, headers: worker_headers(worker_a, link_a)
       expect(response).to have_http_status(:not_found)
-      expect(Timekeeping::LeaveRequests::NotFoundError).to have_received(:new).with("leave_unavailable", anything).twice
-      expect(count.call).to eq(1)
+      post "/api/v1/employee/leave_requests/undo_cancel", params: { id: cancelled_id, expected_version: 1 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:not_found)
+      expect(Timekeeping::LeaveRequests::NotFoundError).to have_received(:new).with("leave_unavailable", anything).exactly(3).times
+      expect(status_of.call(cancelled_id)).to eq("cancelled")
+      expect(status_of.call(existing_id)).to eq("pending")
+      expect(count.call).to eq(2)
 
       # A W-2 coworker is unaffected, and staff can still clear the old request.
       request_leave(worker_b, link_b, { leave_type: "sick", start_date: "2026-12-29" })

@@ -127,6 +127,18 @@ RSpec.describe "A W-4 signed online, after staff apply it", type: :request do
       expect(actions).not_to include("employee_w9#signed")
       expect(AuditLog.where(company_id: company.id, action: "employee_w9#signed",
         record_type: "EmployeeW9Submission", record_id: review.employee_w9_submission_id)).to exist
+
+      # The exclusion covers W-9 events only: a W-4 event whose metadata happens to
+      # reuse the quarantined review's and submission's ids stays listed.
+      w4_log = TenantScope.with_company(company.id) do
+        create(:audit_log, company: company, action: "employee_w4#signed", record_type: "EmployeeW9Submission",
+          record_id: review.employee_w9_submission_id,
+          metadata: { "employee_id" => contractor.id, "review_request_id" => review.id,
+                      "submission_id" => review.employee_w9_submission_id })
+      end
+      get "/api/v1/admin/record_activities/employees/#{contractor.id}", headers: headers
+      expect(response.parsed_body["data"].pluck("id")).to include(w4_log.id)
+      expect(response.parsed_body["data"].pluck("action")).not_to include("employee_w9#signed")
     end
   end
 

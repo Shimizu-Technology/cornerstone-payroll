@@ -210,6 +210,9 @@ export function EmployeeW4SummaryPanel({
   const defaultPayDate = summary?.default_pay_date || summary?.guam_today || '';
   const defaultPayDateLabel = summary?.default_pay_date_label || 'Today';
   const effective = summary?.effective_election ?? null;
+  // An online-signed W-4 shows how it came in; a paper one shows its source reference, to staff only.
+  const onlineChannel = effective?.signing_channel && effective.signing_channel !== PAPER_CHANNEL ? effective.signing_channel : null;
+  const showChannelTile = onlineChannel !== null;
   const upcoming = summary?.upcoming_election ?? null;
   const payrollUsage = summary?.payroll_usage ?? null;
 
@@ -221,7 +224,7 @@ export function EmployeeW4SummaryPanel({
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle id="w4-summary-heading" className="flex items-center gap-2">
                 <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
-                {effective?.signing_channel && effective.signing_channel !== PAPER_CHANNEL ? 'W-4 summary' : 'Paper W-4 summary'}
+                {showChannelTile ? 'W-4 summary' : 'Paper W-4 summary'}
               </CardTitle>
               <Badge variant="outline">Read-only</Badge>
             </div>
@@ -415,7 +418,7 @@ export function EmployeeW4SummaryPanel({
                       )}
                     </dl>
 
-                    <dl className={`mt-4 grid gap-3 border-t border-primary-100 pt-4 sm:grid-cols-2 ${isClientAudience ? '' : 'lg:grid-cols-3'}`}>
+                    <dl className={`mt-4 grid gap-3 border-t border-primary-100 pt-4 sm:grid-cols-2 ${showChannelTile || !isClientAudience ? 'lg:grid-cols-3' : ''}`}>
                       <SummaryDatum
                         label="Entered by"
                         value={effective.entered_by_name ? `${effective.entered_by_name} · ${formatGuamDateTime(effective.created_at)}` : formatGuamDateTime(effective.created_at)}
@@ -424,8 +427,8 @@ export function EmployeeW4SummaryPanel({
                         label="Approval / verification"
                         value={formatApprovalDetail(effective, true)}
                       />
-                      {effective.signing_channel && effective.signing_channel !== PAPER_CHANNEL ? (
-                        <SummaryDatum label="How it came in" value={effective.signing_channel} />
+                      {onlineChannel ? (
+                        <SummaryDatum label="How it came in" value={onlineChannel} />
                       ) : !isClientAudience && (
                         <SummaryDatum
                           label="Paper source reference"
