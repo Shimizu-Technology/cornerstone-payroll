@@ -221,6 +221,12 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
   const w9Rows = useMemo(() => rows.filter((row) => row.form === 'w9'), [rows]);
   const selectedW9 = useMemo(() => (canSendW9 ? w9Rows.filter((row) => isSelectableW9(row) && selected.has(row.employee_id)) : []),
     [canSendW9, w9Rows, selected]);
+  // Selected rows the current filter or search hides. The selection is kept (sending uses it), so the bar says how
+  // many of the people it counts aren't on screen.
+  const hiddenSelected = useMemo(() => {
+    const visible = new Set(shown.map((row) => `${row.form}:${row.employee_id}`));
+    return [...selectedW4, ...selectedW9].filter((row) => !visible.has(`${row.form}:${row.employee_id}`)).length;
+  }, [shown, selectedW4, selectedW9]);
   // The suggested W-9 selection: contractors still missing one who can get an invite now.
   const suggestedW9 = useMemo(() => w9Rows.filter((row) => isSelectableW9(row) && row.default_selected).slice(0, maxBatch),
     [w9Rows, maxBatch]);
@@ -411,6 +417,15 @@ function CompanyFormsTracker({ companyId, companyName, audience, viewOnlyHint }:
                   {canSendW9 && w9Rows.length > 0 && (
                     <span data-testid="w9-selected-count">
                       {' · '}{selectedW9.length} for a W-9 invite{selectedW9.length > maxBatch ? ` (at most ${maxBatch} at a time)` : ''}
+                    </span>
+                  )}
+                  {hiddenSelected > 0 && (
+                    <span className="block font-medium text-neutral-900" data-testid="hidden-selected-count">
+                      {hiddenSelected === selectedW4.length + selectedW9.length
+                        ? `${hiddenSelected === 1 ? 'It isn’t' : `None of them are`} shown in this view.`
+                        : `${hiddenSelected} of them ${hiddenSelected === 1 ? 'isn’t' : 'aren’t'} shown in this view.`}{' '}
+                      <button type="button" className="font-semibold text-primary-700 underline-offset-2 hover:underline"
+                        onClick={() => { setFilter('all'); setQuery(''); }}>Show all</button>
                     </span>
                   )}
                 </p>

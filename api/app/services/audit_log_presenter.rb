@@ -25,6 +25,13 @@ class AuditLogPresenter
     "employee_pay_stubs#notice_bounced" => "recorded a bounced pay stub correction email for",
     "employee_pay_stubs#notice_complained" => "recorded a spam complaint about the pay stub correction email for",
     "employee_w9#invite_bounced" => "recorded a bounced W-9 invite email for",
+    "employee_w4#signed" => "signed a Form W-4",
+    "employee_w4#submitted" => "sent a Form W-4 for review",
+    "employee_w4#applied" => "applied a Form W-4",
+    "employee_w4#invalid" => "returned a Form W-4",
+    "employee_w9#signed" => "signed a Form W-9",
+    "employee_w9#applied" => "applied a Form W-9",
+    "employee_w9#invalid" => "returned a Form W-9",
     "employee_w9#invite_complained" => "recorded a spam complaint about the W-9 invite email for",
     "view_as#started" => "viewed as",
     "companies#create" => "created",
@@ -163,7 +170,8 @@ class AuditLogPresenter
 
   def self.load_employee_names(logs)
     references = logs.filter_map do |log|
-      next unless PayRunActivityPhrase.handles?(log.action) && log.company_id.present?
+      next unless (PayRunActivityPhrase.handles?(log.action) || log.action.in?(RecordActivityQuery::EMPLOYEE_FORM_ACTIONS)) &&
+        log.company_id.present?
       next if log.subject_name.present? || log.metadata&.dig("employee_name").present?
 
       employee_id = log.metadata&.dig("employee_id") || log.metadata&.dig("resolution", "employee_id")
@@ -211,6 +219,8 @@ class AuditLogPresenter
       "#{actor_name} #{phrase}"
     elsif report_action?
       report_headline
+    elsif log.action.in?(RecordActivityQuery::EMPLOYEE_FORM_ACTIONS)
+      form_headline
     else
       [ actor_name, verb, subject ].compact_blank.join(" ")
     end
@@ -235,6 +245,15 @@ class AuditLogPresenter
 
   def verb
     VERBS[log.action] || fallback_verb
+  end
+
+  # "Dana applied a Form W-4 for Jordan Kline"; a worker who signed their own
+  # form reads "Jordan Kline signed a Form W-4".
+  def form_headline
+    employee_id = (log.metadata || {})["employee_id"]
+    name = log.subject_name.presence || (company_employee_name(employee_id) if employee_id.present?)
+    name = nil if name.present? && name == actor_name
+    [ actor_name, verb, ("for #{name}" if name.present?) ].compact.join(" ")
   end
 
   def fallback_verb

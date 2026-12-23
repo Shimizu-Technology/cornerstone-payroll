@@ -96,7 +96,7 @@ function effectiveSectionLabel(summary: EmployeeW4Summary): string {
 }
 
 const EXEMPT_RELIANCE_NOTE =
-  'Exempt detection relies on exempt status being recorded on the W-4 record or $0 federal withholding on 2026 W-2 paychecks; always verify against the employee’s signed paper Form W-4.';
+  'Exempt detection relies on exempt status being recorded on the W-4 record or $0 federal withholding on 2026 W-2 paychecks; always verify against the employee’s signed Form W-4 (paper or signed online).';
 
 function filingStatusLabel(status: string): string {
   return filingStatusLabels[status as keyof typeof filingStatusLabels] || status.replaceAll('_', ' ');
@@ -221,7 +221,7 @@ export function EmployeeW4SummaryPanel({
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle id="w4-summary-heading" className="flex items-center gap-2">
                 <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
-                Paper W-4 summary
+                {effective?.signing_channel && effective.signing_channel !== PAPER_CHANNEL ? 'W-4 summary' : 'Paper W-4 summary'}
               </CardTitle>
               <Badge variant="outline">Read-only</Badge>
             </div>
@@ -364,7 +364,7 @@ export function EmployeeW4SummaryPanel({
                           {filingStatusLabel(effective.filing_status)}
                         </h3>
                         <p className="mt-1 text-sm text-neutral-700">
-                          Form W-4 ({effective.w4_form_version}) · Effective {formatDate(effective.effective_on)}
+                          Form W-4 ({effective.w4_form_version}) · Effective {effectiveWithFirstPayroll(effective)}
                           {effective.w4_signed_on
                             ? ` · Signed ${formatDate(effective.w4_signed_on)}${effective.signed_by_label ? ` (${effective.signed_by_label})` : ''}`
                             : effective.source === 'system_exempt_lapse'
@@ -698,6 +698,9 @@ function PrintableW4Dialog({
     ? selectedElection.completeness_hints
     : summary.completeness_hints;
   const payrollUsage = summary.payroll_usage;
+  // Only a form that came on paper is paper evidence; an online-signed W-4 keeps its signed PDF in Payroll.
+  const channel = selectedElection?.signing_channel ?? null;
+  const online = Boolean(channel) && channel !== PAPER_CHANNEL;
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
@@ -705,7 +708,9 @@ function PrintableW4Dialog({
         <DialogHeader className="print:hidden">
           <DialogTitle>Printable W-4 on file summary</DialogTitle>
           <DialogDescription>
-            Review this read-only paper W-4 evidence sheet, then print or save as PDF for employer retention.
+            {online
+              ? 'Review this read-only W-4 summary, then print or save as PDF for employer retention.'
+              : 'Review this read-only paper W-4 evidence sheet, then print or save as PDF for employer retention.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -713,7 +718,7 @@ function PrintableW4Dialog({
           <header className="w4-summary-print-section flex flex-wrap items-start justify-between gap-4 border-b border-neutral-300 pb-4">
             <div className="min-w-0">
               <p className="text-xs font-bold uppercase tracking-[0.14em] text-neutral-500">
-                Paper Form W-4 Evidence Summary · Read-only
+                {online ? 'Form W-4 Summary · Signed online · Read-only' : 'Paper Form W-4 Evidence Summary · Read-only'}
               </p>
               <h2 className="mt-1 font-display text-xl font-extrabold text-neutral-950 [overflow-wrap:anywhere]">
                 {summary.employee.full_name}
@@ -762,14 +767,15 @@ function PrintableW4Dialog({
 
           <section className="w4-summary-print-section space-y-3">
             <h3 className="text-sm font-bold uppercase tracking-wide text-neutral-700">
-              {selectedElection ? `Recorded election · Effective ${formatDate(selectedElection.effective_on)}` : 'Election in effect'}
+              {selectedElection ? `Recorded election · Effective ${effectiveWithFirstPayroll(selectedElection)}` : 'Election in effect'}
             </h3>
             {selectedElection ? (
               <dl className="grid grid-cols-1 gap-2.5 text-sm sm:grid-cols-2">
                 <PrintField label="Status for pay date" value={getPayDateStatusMeta(selectedElection.status_for_pay_date, payrollUsage).label} />
                 <PrintField label="Form W-4 edition" value={`Form W-4 (${selectedElection.w4_form_version})`} />
                 <PrintField label="Filing status (Step 1c)" value={filingStatusLabel(selectedElection.filing_status)} />
-                <PrintField label="Effective date" value={formatDate(selectedElection.effective_on)} />
+                <PrintField label="Effective date" value={effectiveWithFirstPayroll(selectedElection)} />
+                {channel && <PrintField label="How it came in" value={channel} />}
                 <PrintField
                   label="Employee signed date"
                   value={
@@ -870,7 +876,9 @@ function PrintableW4Dialog({
           <footer className="w4-summary-print-section flex items-center gap-2 border-t border-neutral-300 pt-3 text-xs text-neutral-600">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-neutral-500" aria-hidden="true" />
             <span>
-              Read-only record of entered Form W-4 values on file. Retain the employee’s original signed paper Form W-4 per IRS/DRT retention rules.
+              {online
+                ? 'Read-only record of the Form W-4 values on file. The employee signed this form online; Payroll keeps the signed PDF and its signing record.'
+                : 'Read-only record of entered Form W-4 values on file. Retain the employee’s original signed paper Form W-4 per IRS/DRT retention rules.'}
             </span>
           </footer>
         </article>
@@ -885,6 +893,14 @@ function PrintableW4Dialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+const PAPER_CHANNEL = 'Paper form';
+
+/** The record's effective date, with the payroll staff chose when they applied it, so the sheet matches the review. */
+function effectiveWithFirstPayroll(election: W4SummaryElection): string {
+  const effective = formatDate(election.effective_on);
+  return election.first_pay_date ? `${effective} · first payroll ${formatDate(election.first_pay_date)}` : effective;
 }
 
 function PrintField({ label, value }: { label: string; value: string }) {

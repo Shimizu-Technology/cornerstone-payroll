@@ -32,6 +32,9 @@ interface HrTask {
   description?: string;
   instructions?: string;
   note?: string;
+  /** How a done "Complete your W-4" came in, e.g. "Signed online through an emailed link" or "Paper form". */
+  completed_via?: string;
+  completed_signed_on?: string | null;
 }
 
 interface Checklist {
@@ -170,7 +173,11 @@ function TaskRow({ task, staff, save, reload, loadReportRoster }: {
   const canEdit = task.writable && (!details ||
     (csed ? task.status === 'open' || details.can_record_outcome :
       (taskKey !== 'i9_section_1' || details.form_choice === 'new_form') && ['open', 'done'].includes(task.status)));
-  const owner = { client: staff ? 'Client' : 'You', cornerstone: 'Cornerstone', employee: 'Employee (on paper)' }[task.owner_party];
+  const w4Task = taskKey === 'complete_your_w4';
+  // The employee signs their W-4 online or on paper: the task says which once it's done, never assumes paper.
+  const owner = { client: staff ? 'Client' : 'You', cornerstone: 'Cornerstone', employee: w4Task ? 'Employee' : 'Employee (on paper)' }[task.owner_party];
+  // A done W-4 has nothing left to be due.
+  const showDue = Boolean(task.due_on) && taskKey !== 'i9_section_2' && !(w4Task && task.status !== 'open');
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -199,8 +206,10 @@ function TaskRow({ task, staff, save, reload, loadReportRoster }: {
         {task.activation_ended_on && <p className="text-sm text-neutral-600">Activation ended {inGuam.format(new Date(task.activation_ended_on))}</p>}
         {task.description && <p className="text-sm text-neutral-600">{task.description}</p>}
         {task.instructions && <p className="whitespace-pre-line text-sm text-neutral-600">{task.instructions}</p>}
-        {task.due_on && taskKey !== 'i9_section_2' && <p className="text-sm text-neutral-600">Due {formatDate(task.due_on)}</p>}
-        {task.due_basis && (taskKey !== 'i9_section_2' || !task.due_on) &&
+        {task.completed_via && <p className="text-sm text-neutral-600">
+          {task.completed_via}{task.completed_signed_on ? ` · Signed ${formatDate(task.completed_signed_on)}` : ''}</p>}
+        {showDue && task.due_on && <p className="text-sm text-neutral-600">Due {formatDate(task.due_on)}</p>}
+        {task.due_basis && (taskKey !== 'i9_section_2' || !task.due_on) && !(w4Task && task.status !== 'open') &&
           <p className="whitespace-pre-line text-sm text-neutral-600">{task.due_basis}</p>}
         {task.note && <p className="whitespace-pre-line text-sm text-neutral-600">{task.note}</p>}
       </div>

@@ -100,6 +100,29 @@ describe('FormsTrackerPage', () => {
     expect(vi.mocked(useLiveRefresh)).toHaveBeenCalledWith(expect.objectContaining({ intervalMs: 15_000 }));
   });
 
+  it('says when the selection counted in the bar is hidden by the current filter, and Show all brings it back', async () => {
+    api.get.mockResolvedValue({ data: tracker() });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+    expect(screen.queryByTestId('hidden-selected-count')).toBeNull();
+
+    // The W-9 tab shows none of the selected W-4 rows: the bar still counts Avery, and says so.
+    await user.click(within(screen.getByTestId('forms-filter-chips')).getByRole('tab', { name: /^W-9/ }));
+    expect(screen.queryByText('Avery Synthetic')).toBeNull();
+    expect(screen.getByTestId('hidden-selected-count').textContent).toMatch(/^It isn’t shown in this view\./);
+
+    // Some selected rows visible, some not.
+    await user.click(within(screen.getByTestId('forms-filter-chips')).getByRole('tab', { name: /^All/ }));
+    await user.click(screen.getByLabelText('Select Blake Synthetic for a W-4 invite'));
+    await user.type(screen.getByPlaceholderText(/Search/i), 'Blake');
+    expect(screen.getByTestId('hidden-selected-count').textContent).toMatch(/^1 of them isn’t shown in this view\./);
+
+    await user.click(within(screen.getByTestId('hidden-selected-count')).getByRole('button', { name: 'Show all' }));
+    expect(screen.getByText('Avery Synthetic')).toBeTruthy();
+    expect(screen.queryByTestId('hidden-selected-count')).toBeNull();
+  });
+
   it.each([
     [0, /no W-4 on record yet, for example new hires who haven't turned one in\. Send a W-4 invite or record their paper W-4\./, /no paper was found/],
     [2, /no W-4 on record, and no paper was found\. Cornerstone staff decide their withholding case by case\./, /new hires/],

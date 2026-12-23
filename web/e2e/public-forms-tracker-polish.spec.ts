@@ -79,5 +79,19 @@ for (const width of [390, 1280]) {
       await page.waitForTimeout(400);
       await page.locator('ul:has([data-testid="forms-row"])').screenshot({ path: `${EVIDENCE_DIR}/${width}-tracker-rows.png` });
     }
+
+    // A selection hidden by the current tab: the bar says so and offers Show all.
+    await page.getByLabel('Select Avery Synthetic for a W-4 invite').check();
+    await page.getByTestId('forms-filter-chips').getByRole('tab', { name: /^Ready to review/ }).click();
+    await expect(list).toHaveCount(1);
+    const hidden = page.getByTestId('hidden-selected-count');
+    await expect(hidden).toContainText('It isn’t shown in this view.');
+    if (process.env.CAPTURE_EVIDENCE === '1') {
+      await page.waitForTimeout(400);
+      await page.locator('div.sticky:has([data-testid="hidden-selected-count"])').screenshot({ path: `${EVIDENCE_DIR}/${width}-tracker-hidden-selection.png` });
+    }
+    await hidden.getByRole('button', { name: 'Show all' }).click();
+    await expect(list).toHaveCount(3);
+    await expect(hidden).toHaveCount(0);
   });
 }
