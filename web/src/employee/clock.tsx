@@ -745,14 +745,18 @@ async function tracked<R>(counter: { current: number }, work: () => Promise<R>):
   }
 }
 
-/** Parts of a clock read that the server works out from "now", so they move on every read. */
-const PER_READ_CLOCK_KEYS = new Set(['serverNow', 'observedAtMs', 'observedAtMonotonicMs', 'hoursAlerts', 'policySummary']);
+/**
+ * Parts of a clock read that the server works out from "now", so they move on every read. `segments`
+ * appears only on `workCategory` (each segment's worked_seconds, the open one counting up); a real
+ * category switch also adds to `workCategory.switches`, which still counts.
+ */
+const PER_READ_CLOCK_KEYS = new Set(['serverNow', 'observedAtMs', 'observedAtMonotonicMs', 'hoursAlerts', 'policySummary', 'segments']);
 
 /**
  * What the clock says, without the parts that change on every read: the server time, the running
- * hours, and each shift's policy summary (elapsed and workday worked seconds, meal-waiver worked
+ * hours, each shift's policy summary (elapsed and workday worked seconds, meal-waiver worked
  * seconds, split-shift span), which the server fills from "now" on the open shift and every recent
- * one. What's left changes only when a shift, break, correction, review, exception or recovery
+ * one, and the work category's per-segment worked time. What's left changes only when a shift, break, correction, review, exception or recovery
  * does, so the cutoff notice recounts only then.
  */
 function clockRevision(data: PhoneClockState): string {

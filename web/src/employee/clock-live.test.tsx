@@ -341,6 +341,14 @@ describe('phone clock: the background read never gets in the way', () => {
           : shift({ policy_summary: policySummary(8_040) });
         return Response.json(clockState({
           cutoff_controls_enabled: true, status: onBreak ? 'on_break' : 'working', active_shift: active, recent_shifts: [recent()],
+          // With clock rules on, the open category segment's worked time counts up on every read too.
+          work_category: {
+            current_work_category: { id: '1', name: 'Kitchen' }, switches: [],
+            segments: [{
+              work_category_id: '1', work_category_name: 'Kitchen', started_at: '2026-12-06T08:00:00+10:00', ended_at: null,
+              worked_seconds: 8_040 + reads * 60,
+            }],
+          },
         }));
       },
       'GET /employee/clock/cutoff_notice': () => (cutoffFails ? new Response(null, { status: 500 }) : Response.json({
@@ -357,7 +365,8 @@ describe('phone clock: the background read never gets in the way', () => {
     await flush();
     expect(screen.getByRole('region', { name: 'Waiting for approval' })).toBeTruthy();
     const first = cutoffReads();
-    // The same shifts read again, with only the server time and the policy summaries moved: no recount.
+    // The same shifts read again, with only the server time, the policy summaries and the open
+    // category segment moved: no recount.
     await flush(CLOCK_BACKGROUND_REFRESH_MS * 3 + 100);
     expect(reads).toBeGreaterThanOrEqual(4);
     expect(cutoffReads()).toBe(first);
