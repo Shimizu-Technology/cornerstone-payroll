@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_23_140000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_24_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -7013,15 +7013,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_140000) do
     t.bigint "sealed_by_id"
     t.datetime "sealed_at", null: false
     t.datetime "created_at", null: false
+    t.text "confirmation_reason"
+    t.string "idempotency_key"
+    t.string "request_fingerprint"
+    t.index ["company_id", "idempotency_key"], name: "idx_payroll_source_seals_confirmation_key", unique: true, where: "(idempotency_key IS NOT NULL)"
     t.index ["company_id", "pay_period_id", "stage", "id"], name: "idx_payroll_source_seals_period_stage"
     t.index ["id", "company_id", "pay_period_id"], name: "idx_payroll_source_seals_tenant_period_key", unique: true
+    t.index ["pay_period_id"], name: "idx_payroll_source_seals_one_confirmation", unique: true, where: "((stage)::text = 'release_confirmation'::text)"
     t.index ["payroll_review_package_id"], name: "idx_payroll_source_seals_review_package", where: "(payroll_review_package_id IS NOT NULL)"
     t.index ["sealed_by_id"], name: "index_payroll_source_seals_on_sealed_by_id"
     t.check_constraint "(stage::text = 'client_approval'::text) = (payroll_review_package_id IS NOT NULL)", name: "payroll_source_seals_review_package_check"
+    t.check_constraint "stage::text = 'release_confirmation'::text AND confirmation_reason IS NOT NULL AND idempotency_key IS NOT NULL AND request_fingerprint IS NOT NULL AND char_length(btrim(confirmation_reason)) >= 10 AND char_length(btrim(confirmation_reason)) <= 1000 AND idempotency_key::text ~ '^[A-Za-z0-9_:-]{8,128}$'::text AND request_fingerprint::text ~ '^[0-9a-f]{64}$'::text OR stage::text <> 'release_confirmation'::text AND confirmation_reason IS NULL AND idempotency_key IS NULL AND request_fingerprint IS NULL", name: "payroll_source_seals_confirmation_check"
     t.check_constraint "jsonb_typeof(evidence) = 'object'::text", name: "payroll_source_seals_evidence_check"
     t.check_constraint "payable_revision_digest::text ~ '^[0-9a-f]{64}$'::text AND source_digest::text ~ '^[0-9a-f]{64}$'::text AND (native_manifest_digest IS NULL OR native_manifest_digest::text ~ '^[0-9a-f]{64}$'::text)", name: "payroll_source_seals_digest_check"
     t.check_constraint "spanning_started_on <= material_ended_on AND material_ended_on <= spanning_ended_on", name: "payroll_source_seals_range_check"
-    t.check_constraint "stage::text = ANY (ARRAY['staff_approval'::character varying, 'client_approval'::character varying, 'commit'::character varying]::text[])", name: "payroll_source_seals_stage_check"
+    t.check_constraint "stage::text = ANY (ARRAY['staff_approval'::character varying, 'client_approval'::character varying, 'commit'::character varying, 'release_confirmation'::character varying]::text[])", name: "payroll_source_seals_stage_check"
   end
 
   create_table "payroll_standing_changes", force: :cascade do |t|
