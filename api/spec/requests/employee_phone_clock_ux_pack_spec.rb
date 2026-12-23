@@ -79,6 +79,7 @@ RSpec.describe "Employee phone clock UX pack: end break & clock out, logged comp
         assigned_at: Time.current
       )
     end
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company)
   end
 
   def auth_headers(extra = {})

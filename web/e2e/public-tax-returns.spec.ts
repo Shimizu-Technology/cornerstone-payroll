@@ -142,6 +142,27 @@ async function mockApi(page: Page, options: { firmOps?: boolean } = {}): Promise
       state.returns.push(created);
       return json({ return: created }, 201);
     }
+    if (path === '/tax_practice/returns/summary') {
+      return json({
+        counts: {
+          total: 1240, open: 1180, finished: 60, late: 37, due_soon: 112, in_review: 48, ready_for_pickup: 21, unpaid: 305,
+          mine: 140, waiting_for_my_review: 1,
+        },
+        by_stage: [], today: '2026-12-22',
+        late_returns: [taxReturn(71, individual, { due_on: '2026-11-15' })],
+        waiting_for_my_review: [taxReturn(72, business, { reviewed_by: { id: 3, name: 'Example Preparer' } })],
+      });
+    }
+    if (path === '/tax_practice/returns/bulk' && method === 'POST') {
+      const input = body();
+      const ids = (input.ids as number[] | undefined) ?? state.returns.map((item) => item.id as number);
+      return json({
+        run: {
+          status: 'done', bulk_action: input.bulk_action, total: ids.length, processed: ids.length, changed: ids.length, unchanged: 0,
+          failed: 0, results: ids.map((id) => ({ id, outcome: 'changed' })),
+        },
+      });
+    }
     const returnMatch = path.match(/^\/tax_practice\/returns\/(\d+)(\/.*)?$/);
     if (returnMatch) {
       const record = findReturn(Number(returnMatch[1]));
@@ -277,6 +298,39 @@ for (const viewport of VIEWPORTS) {
   test.describe(`Tax returns at ${viewport.width}px`, () => {
     test.beforeEach(async ({ page }) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    });
+
+    test('J1b: Tax Home shows the server counts past 1,000 returns', async ({ page }) => {
+      await mockApi(page);
+      await page.goto('/tax');
+      const overview = page.getByRole('region', { name: 'Practice overview' });
+      await expect(overview.getByRole('link', { name: /Late/ })).toContainText('37');
+      await expect(overview.getByRole('link', { name: /Unpaid balance/ })).toContainText('305');
+      expect(await horizontalOverflow(page)).toBe(0);
+      await page.screenshot({ path: `test-results/tax-scale/tax-home-${viewport.width}.png`, fullPage: true });
+    });
+
+    test('J1c: select returns and change them together from the action bar', async ({ page }) => {
+      const state = await mockApi(page);
+      await page.goto('/tax/returns?state=all');
+      await expect(page.getByRole('heading', { name: 'Returns', exact: true })).toBeVisible();
+      const scope = phone ? page.getByRole('list', { name: 'Returns' }) : page.getByRole('table', { name: 'Returns' });
+      await scope.getByLabel(/^Select Sample Taxpayer 2026/).check();
+      await scope.getByLabel(/^Select Example Trading LLC 2026/).check();
+      const bar = page.getByRole('region', { name: 'Change selected returns' });
+      await expect(bar.getByText('Selected 2 of 2')).toBeVisible();
+      await bar.getByLabel('Change').selectOption('set_priority');
+      await bar.getByLabel('Priority').selectOption('high');
+      expect(await horizontalOverflow(page)).toBe(0);
+      const applyBox = await bar.getByRole('button', { name: 'Apply to 2' }).boundingBox();
+      expect(applyBox && applyBox.height).toBeGreaterThanOrEqual(phone ? 44 : 36);
+      expect(applyBox && applyBox.x + applyBox.width).toBeLessThanOrEqual(viewport.width);
+      // The bar stays on screen while the list scrolls, so it's in reach on a phone.
+      expect(applyBox && applyBox.y + applyBox.height).toBeLessThanOrEqual(viewport.height);
+      await page.screenshot({ path: `test-results/tax-scale/returns-bulk-${viewport.width}.png`, fullPage: false });
+      await bar.getByRole('button', { name: 'Apply to 2' }).click();
+      await expect(page.getByText('Set priority to High: 2 changed.')).toBeVisible();
+      expect(state.requests).toContain('POST /tax_practice/returns/bulk');
     });
 
     test('J1: the returns list keeps its filters, a sticky table and Guam due dates', async ({ page }) => {

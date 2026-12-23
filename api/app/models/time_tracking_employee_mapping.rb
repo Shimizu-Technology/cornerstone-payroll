@@ -20,6 +20,14 @@ class TimeTrackingEmployeeMapping < ApplicationRecord
   validate :employee_belongs_to_company
   validate :source_belongs_to_company
   before_validation :normalize_source_user_uuid
+  # A waiting AIRE kiosk PIN belongs to the worker this identity mapped to
+  # at import (Timekeeping::KioskLegacyPins). Correcting or removing the
+  # mapping expires that row in the same transaction, under the kiosk lock
+  # the import and sign-in also take.
+  before_save :lock_kiosk_for_legacy_pins, if: :legacy_pin_identity_changing?
+  before_destroy :lock_kiosk_for_legacy_pins, if: :aire_source?
+  after_save :expire_legacy_kiosk_pins, if: :legacy_pin_identity_changed?
+  after_destroy :expire_legacy_kiosk_pins, if: :aire_source?
 
   def self.resolve_source_identity!(company:, source:, source_user_id:, source_user_uuid:)
     unless source.company_id == company.id
@@ -53,6 +61,27 @@ class TimeTrackingEmployeeMapping < ApplicationRecord
   end
 
   private
+
+  def aire_source?
+    time_tracking_source&.source_type == Timekeeping::KioskLegacyPins::SOURCE
+  end
+
+  def legacy_pin_identity_changing?
+    persisted? && aire_source? && (will_save_change_to_employee_id? || will_save_change_to_source_user_id?)
+  end
+
+  def legacy_pin_identity_changed?
+    aire_source? && !previously_new_record? && (saved_change_to_employee_id? || saved_change_to_source_user_id?)
+  end
+
+  def lock_kiosk_for_legacy_pins
+    Timekeeping::KioskLockout.acquire!(company_id)
+  end
+
+  def expire_legacy_kiosk_pins
+    ids = [ source_user_id, source_user_id_before_last_save, attribute_in_database(:source_user_id) ]
+    Timekeeping::KioskLegacyPins.expire_for_mapping_change!(company_id: company_id, source_user_ids: ids)
+  end
 
   def normalize_source_user_uuid
     self.source_user_uuid = self.class.normalize_uuid(source_user_uuid)

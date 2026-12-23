@@ -10,6 +10,7 @@ class TimekeepingClockRule < ApplicationRecord
   MAX_WEEKLY_ALERT_MINUTES = 7 * 24 * 60
   MAX_AUTO_APPROVE_MINUTES = 24 * 60
   DEFAULT_AUTO_APPROVE_MINUTES = 8 * 60
+  MAX_CLOCK_OUT_GRACE_MINUTES = 30
 
   belongs_to :company
   belongs_to :updated_by_user, class_name: "User", optional: true
@@ -24,6 +25,8 @@ class TimekeepingClockRule < ApplicationRecord
   validates :auto_approve_ordinary_shifts, inclusion: { in: [ true, false ] }
   validates :auto_approve_max_minutes, numericality: { only_integer: true, greater_than: 0, less_than_or_equal_to: MAX_AUTO_APPROVE_MINUTES },
     allow_nil: true
+  validates :auto_approve_clock_out_grace_minutes,
+    numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: MAX_CLOCK_OUT_GRACE_MINUTES }, allow_nil: true
   validate :auto_approve_max_required_when_enabled
 
   private

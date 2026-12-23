@@ -33,9 +33,9 @@ module EmployeeLinks
       new(...).call
     end
 
-    def initialize(token:, code:, date_of_birth:, ssn_last4:, email:, use_for_notices: false, request: nil, terms_version: nil,
+    def initialize(token:, code:, date_of_birth:, ssn_last4:, ein: nil, email:, use_for_notices: false, request: nil, terms_version: nil,
       invitations: PayrollInvitation.new)
-      @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4 }
+      @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4, ein: ein }
       @email = EmployeeLinks.normalized_email(email)
       @use_for_notices = ActiveModel::Type::Boolean.new.cast(use_for_notices) == true
       @request = request

@@ -3,12 +3,13 @@
 module TimekeepingKiosksActions
   extend ActiveSupport::Concern
 
-  # Typed-PIN checks and typed-PIN saves share these per-minute buckets,
-  # so a save can't probe past the check limit. The dialog checks once per
-  # complete PIN, so only scripted probing reaches them.
-  TYPED_PINS_PER_USER_PER_MINUTE = 30
-  TYPED_PINS_PER_COMPANY_PER_MINUTE = 60
-  TYPED_PIN_LIMITED_ACTION = "timekeeping_kiosk#typed_pin_rate_limited"
+  # Typed-PIN checks, typed-PIN saves and PIN help's custom reset share the
+  # per-user and per-company budgets in Timekeeping::KioskTypedPinLimiter
+  # (a minute, a rolling hour and a rolling day; tighter while PIN-only PINs
+  # can be under 6 digits), so no endpoint can probe past another's limit.
+  TYPED_PINS_PER_USER_PER_MINUTE = Timekeeping::KioskTypedPinLimiter::NORMAL.dig("user", "minute")
+  TYPED_PINS_PER_COMPANY_PER_MINUTE = Timekeeping::KioskTypedPinLimiter::NORMAL.dig("company", "minute")
+  TYPED_PIN_LIMITED_ACTION = Timekeeping::KioskTypedPinLimiter::LIMITED_ACTION
 
   included do
     rescue_from ModuleSwitch::Off, with: :render_module_switched_off
@@ -22,7 +23,8 @@ module TimekeepingKiosksActions
     before_action :require_module_enabled!,
       only: %i[create renew change_site configure_worker_credential update_settings assign_worker_pin check_worker_pin
                assign_all_worker_pins]
-    before_action :limit_typed_pins!, only: %i[check_worker_pin assign_worker_pin]
+    before_action :limit_typed_pins!,
+      only: %i[check_worker_pin assign_worker_pin assign_all_worker_pins configure_worker_credential]
     before_action :require_switch_history!,
       only: %i[index revoke disable_worker_credential unlock unlock_all lock_all unlock_worker_credential unsaved_actions
                handle_unsaved_action]
@@ -106,6 +108,7 @@ module TimekeepingKiosksActions
       authorize: write_authorizer
     }
     kwargs[:pairing_duration_days] = input["pairing_duration_days"] if input.key?("pairing_duration_days")
+    kwargs[:pin_length] = input["pin_length"] if input.key?("pin_length")
     render json: service.update_settings!(**kwargs)
   end
 
@@ -113,37 +116,48 @@ module TimekeepingKiosksActions
   def assign_worker_pin
     skip_default_audit_log!
     input = request.request_parameters
-    render json: service.assign_worker_pin!(
-      company: current_company,
-      employee_id: params[:employee_id],
-      mode: input["mode"],
-      pin: input["pin"],
-      worker_code: input["worker_code"],
-      authorize: write_authorizer
-    )
+    result = noting_typed_pin_in_use do
+      service.assign_worker_pin!(
+        company: current_company,
+        employee_id: params[:employee_id],
+        mode: input["mode"],
+        pin: input["pin"],
+        worker_code: input["worker_code"],
+        authorize: write_authorizer
+      )
+    end
+    render json: result
   end
 
   # Whether a typed PIN can be given to this worker, so the dialog can
   # say why before Save. The PIN stays in the body, out of URLs and logs.
   def check_worker_pin
     skip_default_audit_log!
-    render json: service.check_custom_worker_pin(
-      company: current_company,
-      employee_id: params[:employee_id],
-      pin: request.request_parameters["pin"],
-      authorize: write_authorizer
-    )
+    result = noting_typed_pin_in_use do
+      service.check_custom_worker_pin(
+        company: current_company,
+        employee_id: params[:employee_id],
+        pin: request.request_parameters["pin"],
+        authorize: write_authorizer
+      )
+    end
+    render json: result
   end
 
   def assign_all_worker_pins
     skip_default_audit_log!
     input = request.request_parameters
-    render json: service.assign_all_worker_pins!(
+    result = service.assign_all_worker_pins!(
       company: current_company,
       rotate_valid: input["rotate_valid"],
       confirm: input["confirm"],
       authorize: write_authorizer
     )
+    # Repairs were checked and spent before the run (limit_typed_pins!).
+    # Rotated PINs are draws too: counted after, as the rotate budget
+    # already limits the runs.
+    typed_pin_limiter.count!("generate", result[:assigned_count] - result[:created_count]) if input["rotate_valid"] == true
+    render json: result
   end
 
   def disable_worker_credential
@@ -226,33 +240,71 @@ module TimekeepingKiosksActions
   end
 
   def limit_typed_pins!
-    return if action_name == "assign_worker_pin" && request.request_parameters["mode"].to_s.strip != "custom"
+    kind = typed_pin_kind
+    return unless kind
 
-    # Authentication has already resolved the trusted user here, which
-    # Rack::Attack's middleware cannot key on.
-    limits = { "user" => TYPED_PINS_PER_USER_PER_MINUTE, "company" => TYPED_PINS_PER_COMPANY_PER_MINUTE }
-    # The company bucket counts only requests the user bucket let through,
-    # so one throttled admin can't use up the company's share.
-    scope = nil
-    count = Rack::Attack.cache.count("kiosk-typed-pins/user/#{current_user.id}/company/#{current_company.id}", 1.minute)
-    if count > limits["user"]
-      scope = "user"
-    else
-      count = Rack::Attack.cache.count("kiosk-typed-pins/company/#{current_company.id}", 1.minute)
-      scope = "company" if count > limits["company"]
+    requests = [ [ kind, 1 ] ]
+    # Each credential a Give PINs run repairs is a generated PIN, the same
+    # draw as giving one worker a PIN: checked against that budget before
+    # anything is drawn, so a clear-and-repair loop stops at it.
+    if kind == "bulk"
+      requests << [ "generate", service.bulk_pin_repair_count(company: current_company) ]
     end
-    return unless scope
+    render_typed_pin_refusal(typed_pin_limiter.spend_all!(requests))
+  end
 
-    # Only the first refusal in each minute is recorded, so a script can't flood the log.
-    if count == limits[scope] + 1
-      AuditLog.record!(user: current_user, company_id: current_company.id, action: TYPED_PIN_LIMITED_ACTION,
-        record_type: "Company", record_id: current_company.id, event_category: "security",
-        metadata: { limit_scope: scope, limit_per_minute: limits[scope], endpoint: action_name,
-          employee_id: params[:employee_id].to_s })
+  # check and a custom PIN answer whether a typed PIN is free; a generated
+  # PIN (one worker's, or a Give PINs run's) is never one in use, so many
+  # draws show which are. "Let them set it" returns no PIN.
+  def typed_pin_kind
+    return "typed" if action_name == "check_worker_pin"
+    # A manager's PIN in worker number + PIN leaves a credential with no
+    # PIN-only PIN, which Give PINs then repairs with a fresh draw.
+    return "generate" if action_name == "configure_worker_credential"
+
+    if action_name == "assign_all_worker_pins"
+      input = request.request_parameters
+      # Every Give PINs run draws fresh PINs that are never one in use. A
+      # rotation without a confirmation shaped "ROTATE <n>" is refused before
+      # any draw, so only a real attempt spends.
+      return "bulk" unless input["rotate_valid"] == true
+      return input["confirm"].to_s.match?(/\AROTATE \d+\z/) ? "bulk_rotate" : nil
     end
-    response.set_header("Retry-After", "60")
-    render json: { code: "pin_check_rate_limited", error: "Too many PIN checks. Wait a minute, then try again." },
-      status: :too_many_requests
+
+    Timekeeping::KioskTypedPinLimiter.kind_for_mode(request.request_parameters["mode"])
+  end
+
+  # 429 when a budget is used up; 503, closed, when it can't be counted.
+  def render_typed_pin_refusal(refusal)
+    return unless refusal
+
+    if refusal == Timekeeping::KioskTypedPinLimiter::UNAVAILABLE
+      response.set_header("Retry-After", "60")
+      return render json: { code: "pin_check_unavailable", error: "PIN changes are briefly unavailable. Try again in a minute." },
+        status: :service_unavailable
+    end
+
+    response.set_header("Retry-After", refusal.retry_after.to_s)
+    render json: { code: "pin_check_rate_limited", error: refusal.message }, status: :too_many_requests
+  end
+
+  def typed_pin_limiter
+    @typed_pin_limiter ||= Timekeeping::KioskTypedPinLimiter.new(
+      user: current_user, company: current_company, endpoint: action_name, employee_id: params[:employee_id]
+    )
+  end
+
+  # Counts answers that say a typed PIN is someone's, for the "many PINs in
+  # use" alert. Only typed PINs (check and custom) count.
+  def noting_typed_pin_in_use
+    typed = typed_pin_kind == "typed"
+    result = yield
+    code = result.is_a?(Hash) ? (result["code"] || result[:code]) : nil
+    typed_pin_limiter.note_in_use! if typed && Timekeeping::KioskTypedPinLimiter::IN_USE_CODES.include?(code.to_s)
+    result
+  rescue Timekeeping::Kiosk::Error => error
+    typed_pin_limiter.note_in_use! if typed && Timekeeping::KioskTypedPinLimiter::IN_USE_CODES.include?(error.code.to_s)
+    raise
   end
 
   def write_authorizer

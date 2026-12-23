@@ -135,7 +135,7 @@ function portalReturn(documentsEnabled: boolean): Json {
   };
 }
 
-async function mockPortalApi(page: Page, options: { links?: Json[]; role?: string } = {}) {
+async function mockPortalApi(page: Page, options: { links?: Json[]; role?: string; inviteReplaced?: boolean } = {}) {
   const state = {
     links: options.links ?? [SELF, SPOUSE],
     published: false,
@@ -175,6 +175,7 @@ async function mockPortalApi(page: Page, options: { links?: Json[]; role?: strin
     }
     if (path === '/tax_portal/invitations/redeem') {
       state.redeemed.push(String((request.postDataJSON() as Json).token));
+      if (options.inviteReplaced) return json({ error: 'This invitation was replaced by a newer one', code: 'portal_invite_replaced' }, 404);
       return json({ link: SELF, user: { id: 5 } }, 201);
     }
     if (path === '/tax_portal/context') {
@@ -386,6 +387,19 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await page.goto('/returns?profile=12');
       await expect(page.getByText(/That profile isn’t available anymore/)).toBeVisible();
       await expect(page).toHaveURL(/\/returns\?profile=11$/);
+    });
+
+    test('an invitation link replaced by a newer one points the client to the newest email', async ({ page }) => {
+      const state = await mockPortalApi(page, { inviteReplaced: true });
+      await page.goto(`/invite?portalHost=${PORTAL_HOST}#token=${TOKEN}`);
+      await page.getByRole('button', { name: 'Accept invitation' }).click();
+      await expect.poll(() => state.redeemed).toEqual([TOKEN]);
+      await expect(page.getByRole('alert')).toContainText('replaced by a newer invitation');
+      await expect(page.getByRole('alert')).toContainText('Check your email for the latest invitation');
+      await expect(page.getByText(/has expired, was already used/)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Accept invitation' })).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+      if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/invite-replaced-${viewport.width}px.png`, fullPage: true });
     });
 
     test('a view-only link sees returns and consents with nothing it could change', async ({ page }) => {

@@ -30,6 +30,7 @@ module TimeTracking
         allow_legacy_uncategorized: pay_period.committed?
       ).validate!
       validate_summary_identity!(batch_summary, raw) if batch_summary
+      refuse_superseded_batch!(raw["batch_id"]) unless @supplemental_payload
       validate_source_workweeks!(raw, workweek)
 
       processed = process(raw, workweek: workweek)
@@ -44,6 +45,13 @@ module TimeTracking
     end
 
     private
+
+    # A batch whose lock was reopened no longer holds these hours.
+    def refuse_superseded_batch!(batch_id)
+      return unless AirePayrollCalendarPeriod.superseded_batch?(source: source, batch_id: batch_id)
+
+      raise ArgumentError, "This time tracking batch was replaced when its lock was reopened. Wait for the new lock."
+    end
 
     def validate_supplemental_target!(raw)
       unless pay_period.run_purpose == "adjustment" && pay_period.late_hours_run &&
@@ -279,6 +287,9 @@ module TimeTracking
         # Re-check under the fence row's FOR SHARE lock, in this write's own
         # transaction (the check in #call held no lock across the AIRE fetch).
         Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: pay_period)
+        # A lock reopen takes this source lock too and flags the previews it
+        # finds; one that committed during the AIRE fetch is seen here.
+        refuse_superseded_batch!(batch_id) unless @supplemental_payload
         existing = TimeTrackingImport.lock.find_by(time_tracking_source: source, external_batch_id: batch_id)
         return refresh_existing_preview!(validate_existing_import!(existing, checksum), processed, warnings) if existing
 

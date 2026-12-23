@@ -370,7 +370,11 @@ module ExternalWorkforceHistory
 
     def change_values(revision, state)
       override = revision.override
-      { action: override.action, reason: override.reason, label: override_label(override), created_at: override.set_at,
+      # Native cutoffs have no reopen: it moved the cutoff later, which is a
+      # change. The reason keeps that it was a reopen.
+      reopen = override.action == "reopen"
+      { action: reopen ? "change" : override.action, reason: reopen ? "Lock reopened: #{override.reason}" : override.reason,
+        label: override_label(override), created_at: override.set_at,
         previous_cutoff_at: override.previous_cutoff_at || state.cutoff_at || revision.policy_cutoff_at,
         policy_cutoff_at: revision.policy_cutoff_at }
     end

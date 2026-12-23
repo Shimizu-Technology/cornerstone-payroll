@@ -5,13 +5,14 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
-import type { TaxReturnSummary, TaxWorkflowStage } from '@/services/tax-practice';
+import type { TaxReturnsSummary, TaxReturnSummary, TaxWorkflowStage } from '@/services/tax-practice';
 import type { DailyTask } from '@/services/tax-practice-work';
 import { TaxHome } from './TaxHome';
 
 const mocks = vi.hoisted(() => ({
   taxApi: {
     listReturns: vi.fn(),
+    getReturnsSummary: vi.fn(),
     listStaffMembers: vi.fn(),
     listWorkflowStages: vi.fn(),
     listClients: vi.fn(),
@@ -78,6 +79,38 @@ const taxReturn = (overrides: Partial<TaxReturnSummary>): TaxReturnSummary => ({
   ...overrides,
 });
 
+const OLDEST_LATE = taxReturn({
+  id: 11,
+  client_display_name: 'Oldest Late Client',
+  due_on: '2026-11-15',
+  stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false },
+  reviewed_by: { id: 7, name: 'Sample Reviewer' },
+  payment_status: 'unpaid',
+  balance_due_cents: 35000,
+});
+const RECENT_LATE = taxReturn({
+  id: 12,
+  client_display_name: 'Recent Late Client',
+  due_on: '2026-12-01',
+  stage: { id: 1, name: 'In Preparation', slug: 'in_preparation', color: null, is_terminal: false },
+  reviewed_by: null,
+});
+
+// The server works out every count; the page only shows them.
+function summaryOf(overrides: Partial<TaxReturnsSummary>): TaxReturnsSummary {
+  return {
+    counts: {
+      total: 4, open: 3, finished: 1, late: 2, due_soon: 1, in_review: 1, ready_for_pickup: 1, unpaid: 2, mine: 0,
+      waiting_for_my_review: 1,
+    },
+    by_stage: [],
+    today: '2026-12-11',
+    late_returns: [OLDEST_LATE, RECENT_LATE],
+    waiting_for_my_review: [OLDEST_LATE],
+    ...overrides,
+  };
+}
+
 const dailyTask = (overrides: Partial<DailyTask>): DailyTask => ({
   id: 30,
   task_date: '2026-12-11',
@@ -128,48 +161,7 @@ beforeEach(() => {
     { id: 8, name: 'Colleague Checker', tax_role: 'employee' },
     { id: 7, name: 'Sample Reviewer', tax_role: 'admin' },
   ]);
-  mocks.taxApi.listReturns.mockResolvedValue({
-    items: [
-      // Late (older) + In Review + waiting for user #7 + unpaid
-      taxReturn({
-        id: 11,
-        client_display_name: 'Oldest Late Client',
-        due_on: '2026-11-15',
-        stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false },
-        reviewed_by: { id: 7, name: 'Sample Reviewer' },
-        payment_status: 'unpaid',
-        balance_due_cents: 35000,
-      }),
-      // Late (newer)
-      taxReturn({
-        id: 12,
-        client_display_name: 'Recent Late Client',
-        due_on: '2026-12-01',
-        stage: { id: 1, name: 'In Preparation', slug: 'in_preparation', color: null, is_terminal: false },
-        reviewed_by: null,
-      }),
-      // Due within 7 days + Ready for Pickup
-      taxReturn({
-        id: 13,
-        client_display_name: 'Due Soon Client',
-        due_on: '2026-12-15',
-        stage: { id: 3, name: 'Ready for Pickup', slug: 'ready_for_pickup', color: null, is_terminal: false, portal_action_kind: 'ready_for_pickup' },
-        payment_status: 'partially_paid',
-        balance_due_cents: 10000,
-      }),
-      // Complete return past due date: must NOT count as late
-      taxReturn({
-        id: 14,
-        client_display_name: 'Finished Client',
-        due_on: '2026-10-15',
-        stage: { id: 4, name: 'Complete', slug: 'complete', color: null, is_terminal: true },
-        balance_due_cents: 0,
-      }),
-    ],
-    page: 1,
-    perPage: 100,
-    total: 4,
-  });
+  mocks.taxApi.getReturnsSummary.mockResolvedValue(summaryOf({}));
   mocks.workApi.listDailyTasks.mockResolvedValue({
     daily_tasks: [dailyTask({})],
     meta: { from: '2026-12-11', to: '2026-12-11', scope: 'mine', today: '2026-12-11' },
@@ -206,7 +198,7 @@ describe('Tax Home overview', () => {
     expect(within(pickupTile).getByText('1')).toBeTruthy();
 
     const unpaidTile = within(overview).getByRole('link', { name: /Unpaid balance/ });
-    expect(unpaidTile.getAttribute('href')).toBe('/tax/returns?balance=unpaid');
+    expect(unpaidTile.getAttribute('href')).toBe('/tax/returns?balance=unpaid&state=all');
     expect(within(unpaidTile).getByText('2')).toBeTruthy();
 
     expect(screen.getByText(/All dates and times are Guam time\./)).toBeTruthy();
@@ -246,59 +238,32 @@ describe('Tax Home overview', () => {
     expect(within(within(dialog).getByLabelText('Reviewer')).getByRole('option', { name: 'Colleague Checker' })).toBeTruthy();
   });
 
-  it('scans past page 1 for late returns and avoids saying "on track" when results are capped', async () => {
-    const cleanPage = (page: number) => Array.from({ length: 100 }, (_, index) => taxReturn({
-      id: page * 1000 + index,
-      client_display_name: `On Time Client ${page}-${index}`,
-      due_on: '2027-04-15',
-      stage: { id: 1, name: 'In Preparation', slug: 'in_preparation', color: null, is_terminal: false },
-      reviewed_by: null,
-      balance_due_cents: 0,
-      payment_status: 'paid',
+  it('shows counts past 1,000 returns from one summary request, without loading the returns', async () => {
+    mocks.taxApi.getReturnsSummary.mockResolvedValue(summaryOf({
+      counts: {
+        total: 1450, open: 1300, finished: 150, late: 240, due_soon: 85, in_review: 60, ready_for_pickup: 30, unpaid: 410,
+        mine: 120, waiting_for_my_review: 12,
+      },
+      late_returns: Array.from({ length: 10 }, (_, index) => taxReturn({ id: 500 + index, client_display_name: `Late Client ${index}`, due_on: '2026-11-01' })),
     }));
-
-    mocks.taxApi.listReturns.mockImplementation(({ page }: { page?: number }) => Promise.resolve({
-      items: cleanPage(page ?? 1),
-      page: page ?? 1,
-      perPage: 100,
-      total: 1200,
-    }));
-
-    renderHome();
-    await screen.findByRole('region', { name: 'Practice overview' });
-    expect(screen.getByText(/None in the newest loaded returns/)).toBeTruthy();
-    expect(screen.getByText(/No late returns in the newest 1000 of 1200 returns/)).toBeTruthy();
-    expect(screen.queryByText(/Every open return is on track/)).toBeNull();
-  });
-
-  it('recognizes a renamed default In Review stage via workflow-stage platform_default_key', async () => {
-    mocks.taxApi.listWorkflowStages.mockResolvedValue([
-      ...STAGES.filter((item) => item.id !== 2),
-      stage({ id: 2, name: 'Manager Check', slug: 'manager_check', platform_default_key: 'in_review' }),
-    ]);
-    mocks.taxApi.listReturns.mockResolvedValue({
-      items: [
-        taxReturn({
-          id: 21,
-          client_display_name: 'Renamed Stage Client',
-          due_on: '2026-12-20',
-          // Return payload omits platform_default_key (matching tax_return_payload.rb).
-          stage: { id: 2, name: 'Manager Check', slug: 'manager_check', color: null, is_terminal: false },
-          reviewed_by: { id: 7, name: 'Sample Reviewer' },
-        }),
-      ],
-      page: 1,
-      perPage: 100,
-      total: 1,
-    });
 
     renderHome();
     const overview = await screen.findByRole('region', { name: 'Practice overview' });
-    const reviewTile = within(overview).getByRole('link', { name: /In review/ });
-    expect(within(reviewTile).getByText('1')).toBeTruthy();
-    expect(reviewTile.getAttribute('href')).toBe('/tax/returns?quick=in_review');
+    expect(within(within(overview).getByRole('link', { name: /Late/ })).getByText('240')).toBeTruthy();
+    expect(within(within(overview).getByRole('link', { name: /Unpaid balance/ })).getByText('410')).toBeTruthy();
+    expect(screen.getByText(/Showing the 10 most overdue of 240/)).toBeTruthy();
+    expect(mocks.taxApi.getReturnsSummary).toHaveBeenCalledTimes(1);
+    expect(mocks.taxApi.listReturns).not.toHaveBeenCalled();
+  });
 
-    const reviewList = screen.getByRole('list', { name: 'Returns waiting for my review' });
-    expect(within(reviewList).getByText('Renamed Stage Client')).toBeTruthy();
+  it('says every open return is on track only when the server counts none late', async () => {
+    mocks.taxApi.getReturnsSummary.mockResolvedValue(summaryOf({
+      counts: { total: 3, open: 3, finished: 0, late: 0, due_soon: 0, in_review: 0, ready_for_pickup: 0, unpaid: 0, mine: 0, waiting_for_my_review: 0 },
+      late_returns: [],
+      waiting_for_my_review: [],
+    }));
+    renderHome();
+    expect(await screen.findByText(/Every open return is on track/)).toBeTruthy();
+    expect(screen.getByText('All open returns on time')).toBeTruthy();
   });
 });

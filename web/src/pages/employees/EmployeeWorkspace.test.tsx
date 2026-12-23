@@ -69,6 +69,8 @@ vi.mock('@/components/employees/EmployeeFinalPayRehearsalPanel', () => ({
 vi.mock('@/components/documents/PdfPreview', () => ({
   PdfPreview: ({ artifact }: { artifact: { title: string } | null }) => artifact ? <div role="dialog">{artifact.title}</div> : null,
 }));
+// The signed forms card loads its own data and has its own tests.
+vi.mock('@/components/employees/EmployeeSignedFormsCard', () => ({ EmployeeSignedFormsCard: () => null }));
 
 const employee = {
   id: 2,
@@ -483,6 +485,26 @@ describe('EmployeeWorkspace Contact card', () => {
     expect(await screen.findByText('mo.new@example.net')).toBeTruthy();
     await waitFor(() => expect(screen.queryByText('Profile incomplete')).toBeNull());
     await waitFor(() => expect(apiMocks.appGet.mock.calls.length).toBeGreaterThan(panelReads));
+  });
+
+  it('uses contractor wording for a 1099 contractor and shows the Employee app card, like an employee', async () => {
+    apiMocks.get.mockResolvedValue({ data: {
+      ...withContact, employment_type: 'contractor', tax_classification: '1099', configuration_review_items: [],
+      contact_details_status: { needs_contact_details: false, missing_fields: [], email_issue: 'shared_with_coworker' },
+    } });
+    renderOverview();
+    expect(await screen.findByRole('link', { name: 'Edit contractor' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Edit employee' })).toBeNull();
+    expect(screen.getByText('Another worker at this company uses this email.')).toBeTruthy();
+    expect(screen.queryByText(/Another employee/)).toBeNull();
+    // Contractors get the employee app too (Dec 22 2026).
+    expect(await screen.findByText('Employee app')).toBeTruthy();
+  });
+
+  it('keeps the employee wording and the Employee app card for a W-2 employee', async () => {
+    renderOverview();
+    expect(await screen.findByRole('link', { name: 'Edit employee' })).toBeTruthy();
+    expect(await screen.findByText('Employee app')).toBeTruthy();
   });
 
   it('shows contact read-only and hides Edit contact details in a read-only workspace', async () => {

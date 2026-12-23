@@ -472,7 +472,11 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
  * opened only after the virus scan finds them clean; staff uploads stay
  * hidden from the client unless someone shows them.
  */
-export function TaxDocumentVault({ returnId }: { returnId: number }): ReactElement {
+/**
+ * onDocumentsChanged gets how many live documents an upload added (positive) or a delete removed (negative), so the
+ * return header (the Preparer packet button) can keep its document count current without reloading the page.
+ */
+export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: number; onDocumentsChanged?: (delta: number) => void }): ReactElement {
   const [documents, setDocuments] = useState<TaxDocument[]>();
   const [nextAfterId, setNextAfterId] = useState<number | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -485,6 +489,16 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
   const generation = useRef(0);
   const [previewing, setPreviewing] = useState<TaxDocument | null>(null);
   const [scrollToId, setScrollToId] = useState<number>();
+  // Documents this vault has already reported as removed, so a repeated delete (or a 404 after one) never takes the
+  // return's document count down twice for the same file.
+  const reportedRemoved = useRef(new Set<number>());
+
+  const removeDocument = useCallback((id: number) => {
+    setDocuments((current) => current?.filter((item) => item.id !== id));
+    if (reportedRemoved.current.has(id)) return;
+    reportedRemoved.current.add(id);
+    onDocumentsChanged?.(-1);
+  }, [onDocumentsChanged]);
 
   // After an upload, bring the newest file's row into view (on a phone it is below the form).
   useEffect(() => {
@@ -539,17 +553,22 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
       setDeleteProblem(undefined);
       try {
         await taxPracticeApi.deleteDocument(returnId, deleting.id);
-        setDocuments((current) => current?.filter((item) => item.id !== deleting.id));
+        removeDocument(deleting.id);
         setNotice({ tone: 'success', text: `${deleting.filename} was deleted.` });
         setDeleting(null);
       } catch (error) {
+        // Already gone (someone else deleted it): drop the row, close the dialog so it can't be confirmed again,
+        // and say so above the list.
+        if (error instanceof ApiError && error.status === 404) {
+          removeDocument(deleting.id);
+          setNotice({ tone: 'success', text: `${deleting.filename} was already deleted.` });
+          setDeleting(null);
+          return;
+        }
         const code = errorCode(error);
         setDeleteProblem(code === 'tax_document_is_consent_evidence'
           ? 'This file is the taxpayer’s signed copy of a §7216 consent, so it’s kept for the record and can’t be deleted. Revoking the consent doesn’t remove it either.'
-          : error instanceof ApiError && error.status === 404
-            ? 'This file was already deleted.'
-            : `${validationMessage(error, 'The file couldn’t be deleted.')} Nothing was deleted.`);
-        if (error instanceof ApiError && error.status === 404) setDocuments((current) => current?.filter((item) => item.id !== deleting.id));
+          : `${validationMessage(error, 'The file couldn’t be deleted.')} Nothing was deleted.`);
       }
     });
   }
@@ -566,6 +585,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
       </div>
       <UploadForm returnId={returnId} onUploaded={(uploaded) => {
         setDocuments((current) => mergeDocuments(current, uploaded));
+        if (uploaded.length > 0) onDocumentsChanged?.(uploaded.length);
         setNotice({
           tone: 'success',
           text: uploaded.length === 1

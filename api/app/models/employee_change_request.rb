@@ -8,6 +8,7 @@ class EmployeeChangeRequest < ApplicationRecord
   PENDING_PROFILE_REQUEST_MESSAGE = "A change is already being reviewed"
   ADDRESS_FIELDS = EmployeeContactValidator::ADDRESS_FIELDS.map(&:to_s).freeze
   IDENTIFIER_KEYS = %i[ssn ssn_encrypted contractor_ein].freeze
+  TIN_IDENTITY_FIELDS = %w[employment_type contractor_type ssn_encrypted contractor_ein].freeze
   PERMITTED_EMPLOYEE_UPDATE_KEYS = %i[
     first_name
     middle_name
@@ -139,9 +140,17 @@ class EmployeeChangeRequest < ApplicationRecord
   # identity history), whatever the lifecycle mode: a manager who is also on
   # the payroll must not decide their own W-4.
   def same_person_reviewer?(actor)
-    return true if requested_by_id == actor.id || requested_by_link&.user_id == actor.id
+    # A W-4 signed on an emailed link names the manager who sent the link as
+    # its requester, but the employee filled it in and signed it, so sending
+    # the link alone doesn't stop that manager reviewing it. Their own W-4
+    # still can't be theirs to review (the identity checks below).
+    sent_link_only = w4? && employee_w4_signature&.emailed_link?
+    return true if (!sent_link_only && requested_by_id == actor.id) || requested_by_link&.user_id == actor.id
 
-    if actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
+    # Every W-4 gets the stronger check too: a staff reviewer whose own
+    # record has no app link (a personal email, no login) must still not
+    # decide their own W-4, now that sending a link doesn't block them.
+    if w4? || actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
       EmployeeProfileIdentity.own_record_for_client_managed?(employee, actor)
     else
       EmployeeProfileIdentity.own_record?(employee, actor)
@@ -408,6 +417,10 @@ class EmployeeChangeRequest < ApplicationRecord
       signer_matches = if signature.assisted_in_person?
         signature.employee_account_link_id.nil? && requested_by_link_id.nil? &&
           signature.user_id.nil? && signature.assisted_by_user_id == requested_by_id
+      elsif signature.emailed_link?
+        # Signed on an emailed W-4 link: requested by the person who sent it.
+        signature.employee_account_link_id.nil? && requested_by_link_id.nil? && signature.user_id.nil? &&
+          signature.employee_w4_invite&.invited_by_id == requested_by_id
       else
         signature.employee_account_link_id == requested_by_link_id && signature.user_id == requested_by_id
       end
@@ -460,6 +473,7 @@ class EmployeeChangeRequest < ApplicationRecord
   end
 
   def apply_proposed_changes!(actor:, effective_on:)
+    tin_identity_before = employee.slice(*TIN_IDENTITY_FIELDS)
     attrs = effective_proposed_changes
     wage_rates = attrs.delete(:wage_rates)
     validate_supported_change_keys!(attrs.keys)
@@ -479,6 +493,8 @@ class EmployeeChangeRequest < ApplicationRecord
 
     requested_pay_rate = safe_attrs.key?(:pay_rate) ? safe_attrs.delete(:pay_rate) : EmployeeCompensationChangeService::UNCHANGED
     basis = safe_attrs.extract!(*EmployeeCompensationChangeService::BASIS_ATTRIBUTES.map(&:to_sym))
+    # A contractor's TIN another contractor record here already has is refused (F8).
+    employee.check_duplicate_contractor_tin = true
     employee.update!(safe_attrs) if safe_attrs.present?
     if payment_delivery_method_requested
       EmployeePaymentDefaultService.new(
@@ -506,6 +522,18 @@ class EmployeeChangeRequest < ApplicationRecord
       reject_scheduled_conflict: true,
       wage_rates: wage_rates.presence
     ).call!
+    refuse_duplicate_contractor_tin_after_basis!(tin_identity_before)
+  end
+
+  # The pay basis (employment type) lands without validations, so when an
+  # approval makes the worker a contractor, or changes its TIN or contractor
+  # type, the saved record is checked against other contractors (F8). Other
+  # edits to legacy records that already share a TIN still go through.
+  def refuse_duplicate_contractor_tin_after_basis!(before)
+    saved = Employee.find(employee.id)
+    return if saved.slice(*TIN_IDENTITY_FIELDS) == before
+
+    saved.refuse_duplicate_contractor_tin!
   end
 
   def effective_proposed_changes

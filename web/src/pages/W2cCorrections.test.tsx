@@ -604,7 +604,8 @@ describe('W2cCorrections', () => {
   });
 
   it('keeps earlier proof listed and downloadable after switching to the in-app original', async () => {
-    const entry = { agency: 'ssa' as const, document_id: 77, title: 'Proof', file_name: 'proof.pdf', previous_document_id: null, linked_at: '2026-12-08T00:00:00Z', linked_by_name: 'Admin Operator', source: 'upload' as const, active: false };
+    // 20:30 UTC on Dec 7 is 6:30 a.m. on Dec 8 in Guam.
+    const entry = { agency: 'ssa' as const, document_id: 77, title: 'Proof', file_name: 'proof.pdf', previous_document_id: null, linked_at: '2026-12-07T20:30:00Z', linked_by_name: 'Admin Operator', source: 'upload' as const, active: false };
     apiMocks.show.mockResolvedValue({
       data: detail({
         originals: {
@@ -624,6 +625,7 @@ describe('W2cCorrections', () => {
 
     const history = await screen.findByRole('list', { name: 'SSA proof history' });
     expect(within(history).getByText(/proof.pdf · replaced/)).toBeTruthy();
+    expect(within(history).getByText(/linked Dec 8, 2026 by Admin Operator/)).toBeTruthy();
     fireEvent.click(within(history).getByRole('button', { name: /Download/ }));
     await waitFor(() => expect(apiMocks.downloadEvidence).toHaveBeenCalledWith(7, 41, 77));
   });

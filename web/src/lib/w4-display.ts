@@ -44,3 +44,23 @@ export function w4ReviewFlags(flags: string[], locked?: boolean): string[] {
   const others = flags.filter((flag) => flag !== LOCKED_BY_AGENCY);
   return locked ? [LOCKED_BY_AGENCY, ...others] : others;
 }
+
+/** Days before the apply-by date when a W-4 review turns urgent (red). */
+export const W4_REVIEW_URGENT_DAYS = 7;
+
+/**
+ * The pill on a W-4 waiting for review. The server flags `attention` as soon as the next payroll is the apply-by
+ * payroll, which can be two weeks out; that reads as information until the apply-by date is within
+ * W4_REVIEW_URGENT_DAYS (a weekly cycle, and the days a biweekly payroll is prepared before it pays) or past.
+ * Dates are Guam calendar dates (YYYY-MM-DD).
+ */
+export function w4ReviewUrgency(row: { attention: boolean; due_on: string; apply_by: { pay_date?: string | null } | null },
+  today: string): { label: string; variant: 'danger' | 'info' } | null {
+  if (!row.attention) return null;
+  const applyBy = row.apply_by?.pay_date || row.due_on;
+  const days = Math.round((Date.parse(`${applyBy}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+  if (Number.isNaN(days)) return { label: 'Review due', variant: 'danger' };
+  if (days < 0) return { label: 'Review overdue', variant: 'danger' };
+  if (days <= W4_REVIEW_URGENT_DAYS) return { label: 'Review due', variant: 'danger' };
+  return { label: 'Due with the next payroll', variant: 'info' };
+}

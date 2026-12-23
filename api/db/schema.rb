@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_24_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -256,6 +256,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.string "requested_via", null: false
     t.bigint "set_by_id"
     t.jsonb "source_actor"
+    t.bigint "superseded_aire_payroll_event_id"
+    t.string "superseded_payroll_batch_id"
     t.index ["aire_payroll_calendar_period_id"], name: "idx_aire_cutoff_overrides_calendar_period"
     t.index ["company_id"], name: "index_aire_payroll_cutoff_overrides_on_company_id"
     t.index ["override_id"], name: "index_aire_payroll_cutoff_overrides_on_override_id", unique: true
@@ -263,8 +265,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.index ["pay_period_id"], name: "index_aire_payroll_cutoff_overrides_on_pay_period_id"
     t.index ["request_id"], name: "index_aire_payroll_cutoff_overrides_on_request_id", unique: true, where: "(request_id IS NOT NULL)"
     t.index ["set_by_id"], name: "index_aire_payroll_cutoff_overrides_on_set_by_id"
+    t.index ["superseded_aire_payroll_event_id"], name: "idx_aire_cutoff_overrides_superseded_event"
+    t.check_constraint "(action::text = 'reopen'::text) = (superseded_aire_payroll_event_id IS NOT NULL AND length(btrim(COALESCE(superseded_payroll_batch_id, ''::character varying)::text)) > 0)", name: "aire_cutoff_overrides_reopen_shape"
     t.check_constraint "action::text <> 'reset'::text OR cutoff_at = policy_cutoff_at", name: "aire_cutoff_overrides_reset_policy"
-    t.check_constraint "action::text = ANY (ARRAY['lock_now'::character varying::text, 'change'::character varying::text, 'reset'::character varying::text])", name: "aire_cutoff_overrides_action"
+    t.check_constraint "action::text = ANY (ARRAY['lock_now'::character varying, 'change'::character varying, 'reset'::character varying, 'reopen'::character varying]::text[])", name: "aire_cutoff_overrides_action"
     t.check_constraint "length(btrim(reason)) > 0 AND length(reason) <= 500", name: "aire_cutoff_overrides_reason"
     t.check_constraint "requested_via::text = 'cornerstone_payroll'::text AND set_by_id IS NOT NULL OR requested_via::text = 'aire_services'::text AND source_actor IS NOT NULL AND jsonb_typeof(source_actor) = 'object'::text", name: "aire_cutoff_overrides_actor"
     t.check_constraint "requested_via::text = ANY (ARRAY['cornerstone_payroll'::character varying::text, 'aire_services'::character varying::text])", name: "aire_cutoff_overrides_requested_via"
@@ -1597,11 +1601,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.string "reporting_group"
     t.string "sub_category"
     t.datetime "updated_at", null: false
+    t.string "copeland_category", limit: 40, default: "unclassified", null: false
+    t.boolean "written_authorization_required", default: false, null: false
+    t.string "dol_approval_reference", limit: 200
+    t.date "dol_approval_expires_on"
     t.index ["category"], name: "index_deduction_types_on_category"
     t.index ["company_id", "name"], name: "index_deduction_types_on_company_id_and_name", unique: true
     t.index ["company_id", "reporting_group"], name: "idx_deduction_types_company_reporting_group"
     t.index ["company_id", "sub_category"], name: "index_deduction_types_on_company_id_and_sub_category"
     t.index ["company_id"], name: "index_deduction_types_on_company_id"
+    t.check_constraint "copeland_category::text <> 'dol_approved_3_6'::text OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_dol_reference_check"
+    t.check_constraint "copeland_category::text = ANY (ARRAY['statutory'::character varying, 'permitted_3_5'::character varying, 'dol_approved_3_6'::character varying, 'restricted'::character varying, 'unclassified'::character varying]::text[])", name: "deduction_types_copeland_category_check"
+    t.check_constraint "dol_approval_expires_on IS NULL OR dol_approval_reference IS NOT NULL AND btrim(dol_approval_reference::text) <> ''::text", name: "deduction_types_copeland_expiry_check"
   end
 
   create_table "delivery_consents", force: :cascade do |t|
@@ -2135,6 +2146,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.boolean "is_percentage", default: false
     t.datetime "updated_at", null: false
     t.bigint "company_id", null: false
+    t.date "written_authorization_on_file_on"
     t.index ["company_id", "employee_id"], name: "index_employee_deductions_on_company_id_and_employee_id"
     t.index ["deduction_type_id"], name: "index_employee_deductions_on_deduction_type_id"
     t.index ["employee_id", "deduction_type_id"], name: "idx_employee_deductions_unique", unique: true
@@ -2166,7 +2178,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.index ["paper_mailed_by_id"], name: "index_employee_document_notices_on_paper_mailed_by_id"
     t.index ["provider_message_id"], name: "idx_employee_document_notices_provider_message", unique: true, where: "(provider_message_id IS NOT NULL)"
     t.check_constraint "delivery_status::text = ANY (ARRAY['unknown'::character varying::text, 'delivered'::character varying::text, 'delayed'::character varying::text, 'bounced'::character varying::text, 'complained'::character varying::text])", name: "employee_document_notices_delivery_status"
-    t.check_constraint "kind::text = ANY (ARRAY['w2gu_available'::character varying::text, 'pay_stub_corrected'::character varying::text])", name: "employee_document_notices_kind"
+    t.check_constraint "kind::text = ANY (ARRAY['w2gu_available'::character varying::text, 'pay_stub_corrected'::character varying::text, 'form_1099_nec_available'::character varying::text])", name: "employee_document_notices_kind"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'skipped'::character varying::text, 'failed'::character varying::text])", name: "employee_document_notices_status"
   end
 
@@ -2246,8 +2258,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.string "current_figures_sha256"
     t.boolean "correction_label"
     t.boolean "ytd_changed"
+    t.string "tax_form"
     t.index ["company_id"], name: "index_employee_documents_on_company_id"
-    t.index ["employee_id", "tax_year", "revision"], name: "idx_on_employee_id_tax_year_revision_dbe51f3d5c", unique: true, where: "(tax_year IS NOT NULL)"
+    t.index ["employee_id", "tax_year", "tax_form", "revision"], name: "idx_employee_documents_tax_form_revision", unique: true, where: "(tax_year IS NOT NULL)"
     t.index ["historical_paycheck_id", "revision"], name: "idx_on_historical_paycheck_id_revision_42100f7406", unique: true, where: "(historical_paycheck_id IS NOT NULL)"
     t.index ["id", "company_id"], name: "index_employee_documents_on_id_and_company_id", unique: true
     t.index ["payroll_item_id", "revision"], name: "index_employee_documents_on_payroll_item_id_and_revision", unique: true, where: "(payroll_item_id IS NOT NULL)"
@@ -2257,6 +2270,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "num_nonnulls(payroll_item_id, historical_paycheck_id, tax_year) = 1 AND (tax_year IS NULL) = (employee_id IS NULL)", name: "employee_documents_one_source"
     t.check_constraint "revision > 0", name: "employee_documents_positive_revision"
     t.check_constraint "sha256::text ~ '^[a-f0-9]{64}$'::text", name: "employee_documents_sha256"
+    t.check_constraint "(tax_year IS NULL) = (tax_form IS NULL) AND (tax_form IS NULL OR (tax_form::text = ANY (ARRAY['w2gu'::character varying::text, 'form_1099_nec'::character varying::text])))", name: "employee_documents_tax_form"
     t.check_constraint "status::text = ANY (ARRAY['posted'::character varying::text, 'replaced'::character varying::text, 'withdrawn'::character varying::text])", name: "employee_documents_valid_status"
   end
 
@@ -2895,8 +2909,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   create_table "employee_w4_drafts", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
-    t.bigint "employee_account_link_id", null: false
-    t.bigint "user_id", null: false
+    t.bigint "employee_account_link_id"
+    t.bigint "user_id"
     t.integer "form_year", null: false
     t.jsonb "entries", default: {}, null: false
     t.string "ssn_last4"
@@ -2908,11 +2922,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.datetime "expires_at", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "employee_w4_invite_id"
     t.index ["company_id", "employee_id"], name: "index_employee_w4_drafts_on_company_id_and_employee_id"
     t.index ["employee_account_link_id"], name: "index_employee_w4_drafts_on_employee_account_link_id", unique: true
+    t.index ["employee_w4_invite_id"], name: "idx_w4_drafts_w4_invite", unique: true, where: "(employee_w4_invite_id IS NOT NULL)"
     t.index ["expires_at"], name: "index_employee_w4_drafts_on_expires_at"
     t.index ["id", "company_id"], name: "index_employee_w4_drafts_on_id_and_company_id", unique: true
     t.index ["user_id"], name: "index_employee_w4_drafts_on_user_id"
+    t.check_constraint "employee_account_link_id IS NOT NULL AND user_id IS NOT NULL AND employee_w4_invite_id IS NULL OR employee_account_link_id IS NULL AND user_id IS NULL AND employee_w4_invite_id IS NOT NULL", name: "w4_draft_owner_check"
     t.check_constraint "jsonb_typeof(entries) = 'object'::text AND jsonb_typeof(visited_steps) = 'object'::text AND NOT entries ?| ARRAY['ssn'::text, 'ssn_encrypted'::text, 'ssn_last4'::text, 'ssn_fingerprint'::text, 'ssn_fingerprint_key_version'::text, 'tin'::text, 'tin_encrypted'::text] AND (num_nonnulls(ssn_last4, ssn_fingerprint, ssn_fingerprint_key_version, ssn_checked_at) = 0 OR num_nonnulls(ssn_last4, ssn_fingerprint, ssn_fingerprint_key_version, ssn_checked_at) = 4 AND ssn_last4::text ~ '^[0-9]{4}$'::text AND ssn_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND ssn_fingerprint_key_version > 0) AND (confirmation_session_sha256 IS NULL OR confirmation_session_sha256::text ~ '^[0-9a-f]{64}$'::text)", name: "w4_draft_masked_entries_check"
   end
 
@@ -2968,6 +2985,54 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "source::text = ANY (ARRAY['staff'::character varying::text, 'client_approved'::character varying::text, 'client_direct'::character varying::text, 'employee_creation'::character varying::text, 'legacy_profile'::character varying::text, 'quickbooks_history'::character varying::text, 'default_withholding'::character varying::text, 'employee_esigned'::character varying::text, 'paper'::character varying::text, 'agency_lock_in'::character varying::text, 'agency_release'::character varying::text, 'system_exempt_lapse'::character varying::text])", name: "employee_w4_elections_source_check"
   end
 
+  create_table "employee_w4_invites", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "invited_by_id", null: false
+    t.string "recipient_email", null: false
+    t.string "token_digest", null: false
+    t.string "exchange_session_digest"
+    t.datetime "exchange_session_expires_at"
+    t.string "otp_digest"
+    t.datetime "otp_sent_at"
+    t.datetime "otp_expires_at"
+    t.integer "otp_attempts", default: 0, null: false
+    t.datetime "otp_verified_at"
+    t.string "otp_session_digest"
+    t.jsonb "access_events", default: [], null: false
+    t.string "status", default: "pending", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "completed_at"
+    t.datetime "revoked_at"
+    t.string "revoke_reason"
+    t.bigint "revoked_by_id"
+    t.string "delivery_status", default: "unknown", null: false
+    t.datetime "delivery_status_at"
+    t.string "provider_message_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "employee_id", "created_at"], name: "idx_w4_invites_employee_created"
+    t.index ["exchange_session_digest"], name: "idx_w4_invites_exchange", unique: true, where: "(exchange_session_digest IS NOT NULL)"
+    t.index ["id", "company_id", "employee_id"], name: "idx_w4_invites_same_worker_key", unique: true
+    t.index ["id", "company_id"], name: "idx_w4_invites_tenant_key", unique: true
+    t.index ["invited_by_id"], name: "idx_w4_invites_invited_by"
+    t.index ["otp_session_digest"], name: "idx_w4_invites_session", unique: true, where: "(otp_session_digest IS NOT NULL)"
+    t.index ["provider_message_id"], name: "idx_w4_invites_provider_message", unique: true, where: "(provider_message_id IS NOT NULL)"
+    t.index ["revoked_by_id"], name: "idx_w4_invites_revoked_by", where: "(revoked_by_id IS NOT NULL)"
+    t.index ["token_digest"], name: "idx_w4_invites_token", unique: true
+    t.check_constraint "(exchange_session_digest IS NULL) = (exchange_session_expires_at IS NULL)", name: "w4_invites_exchange_expiry_check"
+    t.check_constraint "(status::text = 'completed'::text) = (completed_at IS NOT NULL)", name: "w4_invites_completed_check"
+    t.check_constraint "(status::text = 'revoked'::text) = (revoke_reason IS NOT NULL) AND (revoke_reason IS NULL OR (revoke_reason::text = ANY (ARRAY['reissued'::character varying, 'cancelled'::character varying, 'email_changed'::character varying, 'signed_elsewhere'::character varying, 'paper_received'::character varying, 'deactivated'::character varying, 'terminated'::character varying, 'reclassified'::character varying, 'recipient_reported'::character varying, 'app_route'::character varying]::text[])))", name: "w4_invites_revoke_reason_check"
+    t.check_constraint "delivery_status::text = ANY (ARRAY['unknown'::character varying, 'sent'::character varying, 'captured'::character varying, 'skipped'::character varying, 'failed'::character varying, 'delivered'::character varying, 'delayed'::character varying, 'bounced'::character varying, 'complained'::character varying]::text[])", name: "w4_invites_delivery_status_check"
+    t.check_constraint "exchange_session_digest IS NULL OR exchange_session_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w4_invites_exchange_digest_check"
+    t.check_constraint "jsonb_typeof(access_events) = 'array'::text", name: "w4_invites_access_events_check"
+    t.check_constraint "otp_attempts >= 0 AND otp_attempts <= 5", name: "w4_invites_otp_attempts_check"
+    t.check_constraint "otp_digest IS NULL OR otp_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w4_invites_otp_digest_check"
+    t.check_constraint "otp_session_digest IS NULL OR otp_session_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w4_invites_session_digest_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'completed'::character varying, 'revoked'::character varying, 'expired'::character varying]::text[])", name: "w4_invites_status_check"
+    t.check_constraint "token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w4_invites_token_digest_check"
+  end
+
   create_table "employee_w4_signatures", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "employee_id", null: false
@@ -3000,10 +3065,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.string "assisted_id_type"
     t.datetime "assisted_id_attested_at"
     t.datetime "assisted_handoff_at"
+    t.bigint "employee_w4_invite_id"
     t.index ["assisted_by_user_id"], name: "index_employee_w4_signatures_on_assisted_by_user_id"
     t.index ["assisted_session_id"], name: "idx_w4_signatures_assisted_session", unique: true, where: "(assisted_session_id IS NOT NULL)"
     t.index ["company_id", "employee_id"], name: "index_employee_w4_signatures_on_company_id_and_employee_id"
     t.index ["employee_account_link_id"], name: "index_employee_w4_signatures_on_employee_account_link_id"
+    t.index ["employee_w4_invite_id"], name: "idx_w4_signatures_w4_invite", unique: true, where: "(employee_w4_invite_id IS NOT NULL)"
     t.index ["id", "company_id", "employee_id"], name: "idx_w4_signatures_same_worker_key", unique: true
     t.index ["id", "company_id"], name: "index_employee_w4_signatures_on_id_and_company_id", unique: true
     t.index ["pdf_storage_key"], name: "index_employee_w4_signatures_on_pdf_storage_key", unique: true
@@ -3011,7 +3078,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "form_template_sha256::text ~ '^[0-9a-f]{64}$'::text AND payload_sha256::text ~ '^[0-9a-f]{64}$'::text AND pdf_sha256::text ~ '^[0-9a-f]{64}$'::text AND session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "w4_signature_digests_check"
     t.check_constraint "jsonb_typeof(payload) = 'object'::text AND payload ?& ARRAY['ssn_last4'::text, 'ssn_fingerprint'::text, 'ssn_fingerprint_key_version'::text] AND COALESCE(payload ->> 'ssn_last4'::text, ''::text) ~ '^[0-9]{4}$'::text AND COALESCE(payload ->> 'ssn_fingerprint'::text, ''::text) ~ '^[0-9a-f]{64}$'::text AND COALESCE(payload ->> 'ssn_fingerprint_key_version'::text, ''::text) ~ '^[1-9][0-9]*$'::text AND NOT payload ?| ARRAY['ssn'::text, 'ssn_encrypted'::text, 'tin'::text, 'tin_encrypted'::text]", name: "w4_signature_masked_payload_check"
     t.check_constraint "pdf_storage_key::text !~ '://'::text", name: "w4_signature_pdf_key_check"
-    t.check_constraint "signing_mode::text = 'self_service'::text AND auth_level::text = 'second_factor'::text AND employee_account_link_id IS NOT NULL AND user_id IS NOT NULL AND second_factor_verified_at IS NOT NULL AND second_factor_verified_at <= signed_at AND assisted_session_id IS NULL AND assisted_by_user_id IS NULL AND assisted_by_role IS NULL AND assisted_id_type IS NULL AND assisted_id_attested_at IS NULL AND assisted_handoff_at IS NULL OR signing_mode::text = 'assisted_in_person'::text AND auth_level::text = 'assisted_in_person_id_check'::text AND employee_account_link_id IS NULL AND user_id IS NULL AND second_factor_verified_at IS NULL AND assisted_session_id IS NOT NULL AND assisted_by_user_id IS NOT NULL AND assisted_by_role IS NOT NULL AND (assisted_by_role::text = ANY (ARRAY['client_manager'::character varying::text, 'cornerstone_staff'::character varying::text])) AND assisted_id_type IS NOT NULL AND (assisted_id_type::text = ANY (ARRAY['guam_driver_license'::character varying::text, 'guam_id'::character varying::text, 'us_passport'::character varying::text, 'passport_card'::character varying::text, 'military_id'::character varying::text, 'permanent_resident_card'::character varying::text, 'employment_authorization_card'::character varying::text, 'compact_passport_fsm_rmi_palau'::character varying::text, 'other_government_photo_id'::character varying::text])) AND assisted_id_attested_at IS NOT NULL AND assisted_handoff_at IS NOT NULL AND assisted_id_attested_at <= assisted_handoff_at AND assisted_handoff_at <= signed_at", name: "w4_signature_auth_check"
+    t.check_constraint "signing_mode::text = 'self_service'::text AND auth_level::text = 'second_factor'::text AND employee_account_link_id IS NOT NULL AND user_id IS NOT NULL AND second_factor_verified_at IS NOT NULL AND second_factor_verified_at <= signed_at AND assisted_session_id IS NULL AND assisted_by_user_id IS NULL AND assisted_by_role IS NULL AND assisted_id_type IS NULL AND assisted_id_attested_at IS NULL AND assisted_handoff_at IS NULL AND employee_w4_invite_id IS NULL OR signing_mode::text = 'self_service'::text AND auth_level::text = 'email_code'::text AND employee_account_link_id IS NULL AND user_id IS NULL AND employee_w4_invite_id IS NOT NULL AND second_factor_verified_at IS NOT NULL AND second_factor_verified_at <= signed_at AND assisted_session_id IS NULL AND assisted_by_user_id IS NULL AND assisted_by_role IS NULL AND assisted_id_type IS NULL AND assisted_id_attested_at IS NULL AND assisted_handoff_at IS NULL OR signing_mode::text = 'assisted_in_person'::text AND auth_level::text = 'assisted_in_person_id_check'::text AND employee_account_link_id IS NULL AND user_id IS NULL AND second_factor_verified_at IS NULL AND assisted_session_id IS NOT NULL AND assisted_by_user_id IS NOT NULL AND assisted_by_role IS NOT NULL AND (assisted_by_role::text = ANY (ARRAY['client_manager'::character varying::text, 'cornerstone_staff'::character varying::text])) AND assisted_id_type IS NOT NULL AND (assisted_id_type::text = ANY (ARRAY['guam_driver_license'::character varying::text, 'guam_id'::character varying::text, 'us_passport'::character varying::text, 'passport_card'::character varying::text, 'military_id'::character varying::text, 'permanent_resident_card'::character varying::text, 'employment_authorization_card'::character varying::text, 'compact_passport_fsm_rmi_palau'::character varying::text, 'other_government_photo_id'::character varying::text])) AND assisted_id_attested_at IS NOT NULL AND assisted_handoff_at IS NOT NULL AND assisted_id_attested_at <= assisted_handoff_at AND assisted_handoff_at <= signed_at AND employee_w4_invite_id IS NULL", name: "w4_signature_auth_check"
     t.check_constraint "ssn_matched_record", name: "w4_signature_ssn_matched_check"
   end
 
@@ -5429,19 +5496,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.datetime "sent_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "employee_w9_invite_id"
+    t.string "recipient_email_digest"
+    t.bigint "employee_w4_invite_id"
     t.index ["company_id", "employee_id", "form_kind", "created_at"], name: "idx_onboarding_form_sends_employee"
     t.index ["employee_account_link_id"], name: "idx_onboarding_form_sends_link", where: "(employee_account_link_id IS NOT NULL)"
+    t.index ["employee_w4_invite_id"], name: "idx_onboarding_form_sends_w4_invite", where: "(employee_w4_invite_id IS NOT NULL)"
+    t.index ["employee_w9_invite_id"], name: "idx_onboarding_form_sends_w9_invite", where: "(employee_w9_invite_id IS NOT NULL)"
     t.index ["id", "company_id"], name: "idx_onboarding_form_sends_tenant_key", unique: true
     t.index ["onboarding_form_batch_id", "employee_id"], name: "idx_onboarding_form_sends_batch_person", unique: true, where: "(onboarding_form_batch_id IS NOT NULL)"
     t.index ["revoke_due_at"], name: "idx_onboarding_form_sends_revoke_due", where: "((status)::text = 'revoke_pending'::text)"
     t.index ["sent_by_id"], name: "idx_onboarding_form_sends_sent_by"
     t.check_constraint "(status::text <> 'sent'::text OR sent_at IS NOT NULL) AND ((status::text <> ALL (ARRAY['queued'::character varying, 'cancelled'::character varying, 'skipped'::character varying]::text[])) OR sent_at IS NULL)", name: "onboarding_form_sends_sent_at_check"
     t.check_constraint "(status::text = 'revoke_pending'::text) = (revoke_due_at IS NOT NULL)", name: "onboarding_form_sends_revoke_due_check"
-    t.check_constraint "channel IS NULL OR (channel::text = ANY (ARRAY['invite'::character varying, 'resend'::character varying, 'app_request'::character varying]::text[]))", name: "onboarding_form_sends_channel_check"
+    t.check_constraint "form_kind::text = 'w9'::text AND employee_account_link_id IS NULL AND (channel IS NULL OR channel::text = 'w9_link'::text) OR form_kind::text = 'w4'::text AND employee_w9_invite_id IS NULL AND recipient_email_digest IS NULL AND (channel IS NULL OR channel::text <> 'w9_link'::text)", name: "onboarding_form_sends_kind_link_check"
+    t.check_constraint "(channel IS NULL OR (channel::text = ANY (ARRAY['invite'::character varying, 'resend'::character varying, 'app_request'::character varying, 'w9_link'::character varying, 'w4_link'::character varying]::text[]))) AND (employee_w4_invite_id IS NULL OR form_kind IS NOT NULL AND form_kind::text = 'w4'::text AND channel IS NOT NULL AND channel::text = 'w4_link'::text AND employee_account_link_id IS NULL) AND (channel IS NULL OR channel::text <> 'w4_link'::text OR employee_account_link_id IS NULL)", name: "onboarding_form_sends_channel_check"
     t.check_constraint "form_kind::text = ANY (ARRAY['w4'::character varying, 'w9'::character varying]::text[])", name: "onboarding_form_sends_kind_check"
     t.check_constraint "invite_generation IS NULL OR invite_generation > 0", name: "onboarding_form_sends_invite_generation_check"
     t.check_constraint "message IS NULL OR char_length(message) <= 500", name: "onboarding_form_sends_message_check"
     t.check_constraint "reason_code IS NULL OR reason_code::text ~ '^[a-z_]{1,50}$'::text", name: "onboarding_form_sends_reason_code_check"
+    t.check_constraint "recipient_email_digest IS NULL OR recipient_email_digest::text ~ '^[0-9a-f]{64}$'::text", name: "onboarding_form_sends_email_digest_check"
     t.check_constraint "revoke_attempts >= 0", name: "onboarding_form_sends_revoke_attempts_check"
     t.check_constraint "staff_message IS NULL OR char_length(staff_message) <= 500", name: "onboarding_form_sends_staff_message_check"
     t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sent'::character varying, 'failed'::character varying, 'skipped'::character varying, 'cancelled'::character varying, 'revoke_pending'::character varying, 'revoked'::character varying, 'revoke_failed'::character varying]::text[])", name: "onboarding_form_sends_status_check"
@@ -5454,6 +5528,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.bigint "updated_by_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "w4_link_delivery", default: true, null: false
     t.index ["company_id"], name: "idx_onboarding_form_settings_company", unique: true
     t.index ["id", "company_id"], name: "idx_onboarding_form_settings_tenant_key", unique: true
     t.index ["updated_by_id"], name: "idx_onboarding_form_settings_updated_by", where: "(updated_by_id IS NOT NULL)"
@@ -8147,14 +8222,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.bigint "revoked_by_id"
     t.string "revocation_reason"
     t.string "notification_preference", default: "email", null: false
+    t.boolean "legacy_portal_login", default: false, null: false
+    t.timestamptz "last_invited_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "replaced_invite_token_digest"
     t.index ["authority_document_id", "organization_id"], name: "idx_tax_client_account_links_authority_document", where: "(authority_document_id IS NOT NULL)"
     t.index ["id", "organization_id"], name: "idx_tax_client_account_links_tenant_key", unique: true
     t.index ["invite_token_digest"], name: "idx_tax_client_account_links_invite_token_digest", unique: true, where: "(invite_token_digest IS NOT NULL)"
     t.index ["invited_by_id"], name: "idx_tax_client_account_links_invited_by", where: "(invited_by_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id", "status"], name: "idx_tax_client_account_links_org_client_status"
     t.index ["organization_id", "tax_client_id", "user_id"], name: "idx_tax_client_account_links_active_user_client", unique: true, where: "(((status)::text = 'active'::text) AND (user_id IS NOT NULL))"
+    t.index ["replaced_invite_token_digest"], name: "idx_tax_client_account_links_replaced_invite_token_digest", where: "(replaced_invite_token_digest IS NOT NULL)"
     t.index ["revoked_by_id"], name: "idx_tax_client_account_links_revoked_by", where: "(revoked_by_id IS NOT NULL)"
     t.index ["tax_return_consent_id", "organization_id"], name: "idx_tax_client_account_links_consent", where: "(tax_return_consent_id IS NOT NULL)"
     t.index ["user_id", "status", "organization_id"], name: "idx_tax_client_account_links_user_status", where: "(user_id IS NOT NULL)"
@@ -8166,6 +8245,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "notification_preference::text = ANY (ARRAY['email'::character varying::text, 'none'::character varying::text])", name: "tax_client_account_links_notification_preference_check"
     t.check_constraint "relationship::text = 'self'::text AND (authorization_basis IS NULL OR authorization_basis::text = 'self'::text) OR relationship::text <> 'self'::text AND (authorization_basis IS NULL OR authorization_basis::text <> 'self'::text)", name: "tax_client_account_links_relationship_basis_alignment_check"
     t.check_constraint "relationship::text = ANY (ARRAY['self'::character varying::text, 'spouse'::character varying::text, 'parent'::character varying::text, 'authorized_representative'::character varying::text, 'business_owner'::character varying::text])", name: "tax_client_account_links_relationship_check"
+    t.check_constraint "replaced_invite_token_digest IS NULL OR replaced_invite_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tax_client_account_links_replaced_invite_token_digest_check"
     t.check_constraint "revocation_reason IS NULL OR char_length(revocation_reason::text) <= 500", name: "tax_client_account_links_revocation_reason_check"
     t.check_constraint "status::text <> 'active'::text OR authorization_basis::text IS DISTINCT FROM 'sec_7216_disclosure_consent'::text OR tax_return_consent_id IS NOT NULL", name: "tax_client_account_links_sec_7216_consent_active_check"
     t.check_constraint "status::text <> 'active'::text OR relationship::text = 'self'::text OR authorization_basis IS NOT NULL AND (authorization_basis::text = ANY (ARRAY['joint_return_spouse'::character varying::text, 'form_2848_poa'::character varying::text, 'form_8821'::character varying::text, 'entity_officer'::character varying::text, 'sec_7216_disclosure_consent'::character varying::text]))", name: "tax_client_account_links_non_self_active_basis_check"
@@ -8373,6 +8453,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "upload_token_expires_at > submitted_at", name: "tax_intake_submissions_upload_token_expiry_check"
   end
 
+  create_table "tax_portal_invite_batches", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "kind", null: false
+    t.string "request_key", null: false
+    t.bigint "started_by_id", null: false
+    t.bigint "tax_client_ids", null: false, array: true
+    t.bigint "tax_client_account_link_id"
+    t.boolean "resend_pending", default: false, null: false
+    t.jsonb "results", default: {}, null: false
+    t.timestamptz "started_at", null: false
+    t.timestamptz "finished_at"
+    t.string "stopped_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["id", "organization_id"], name: "idx_tax_portal_invite_batches_tenant_key", unique: true
+    t.index ["organization_id", "kind", "started_at"], name: "idx_tax_portal_invite_batches_org_kind_started"
+    t.index ["organization_id", "request_key"], name: "idx_tax_portal_invite_batches_request_key", unique: true
+    t.index ["started_by_id"], name: "idx_tax_portal_invite_batches_started_by"
+    t.check_constraint "(kind::text = 'single'::text) = (tax_client_account_link_id IS NOT NULL) AND (kind::text = 'bulk'::text OR cardinality(tax_client_ids) = 1)", name: "tax_portal_invite_batches_single_check"
+    t.check_constraint "cardinality(tax_client_ids) >= 1 AND cardinality(tax_client_ids) <= 5000 AND array_position(tax_client_ids, NULL::bigint) IS NULL", name: "tax_portal_invite_batches_client_ids_check"
+    t.check_constraint "char_length(request_key::text) >= 8 AND char_length(request_key::text) <= 100 AND request_key::text ~ '^[A-Za-z0-9_-]+$'::text", name: "tax_portal_invite_batches_request_key_check"
+    t.check_constraint "jsonb_typeof(results) = 'object'::text", name: "tax_portal_invite_batches_results_check"
+    t.check_constraint "kind::text = ANY (ARRAY['bulk'::character varying, 'single'::character varying]::text[])", name: "tax_portal_invite_batches_kind_check"
+    t.check_constraint "stopped_reason IS NULL OR finished_at IS NOT NULL AND char_length(stopped_reason::text) <= 200", name: "tax_portal_invite_batches_stopped_reason_check"
+  end
+
   create_table "tax_practice_notifications", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "tax_client_id"
@@ -8393,25 +8499,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.timestamptz "deliver_after"
+    t.integer "attempts", default: 0, null: false
+    t.timestamptz "next_attempt_at"
+    t.string "skip_reason"
+    t.timestamptz "skipped_at"
+    t.string "dedupe_key"
     t.index ["created_by_id", "organization_id"], name: "idx_tax_practice_notifications_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["deliver_after", "id"], name: "idx_tax_practice_notifications_due", where: "(((status)::text = 'pending'::text) AND (deliver_after IS NOT NULL))"
+    t.index ["organization_id", "dedupe_key"], name: "idx_tax_practice_notifications_dedupe", unique: true, where: "(dedupe_key IS NOT NULL)"
     t.index ["organization_id", "legacy_source_id"], name: "idx_tax_practice_notifications_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "status", "created_at"], name: "idx_tax_practice_notifications_org_status"
     t.index ["tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_client", where: "(tax_client_id IS NOT NULL)"
     t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_return", where: "(tax_return_id IS NOT NULL)"
     t.index ["tax_transmittal_id", "tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_transmittal", where: "(tax_transmittal_id IS NOT NULL)"
+    t.check_constraint "attempts >= 0 AND attempts <= 100", name: "tax_practice_notifications_attempts_check"
     t.check_constraint "body_preview IS NULL OR char_length(body_preview) <= 2000", name: "tax_practice_notifications_body_preview_length"
-    t.check_constraint "channel::text <> 'email'::text OR recipient_email IS NOT NULL", name: "tax_practice_notifications_email_recipient"
+    t.check_constraint "channel::text <> 'email'::text OR recipient_email IS NOT NULL OR status::text = 'skipped'::text", name: "tax_practice_notifications_email_recipient"
     t.check_constraint "channel::text = ANY (ARRAY['email'::character varying::text, 'in_app'::character varying::text, 'manual'::character varying::text])", name: "tax_practice_notifications_channel_check"
     t.check_constraint "char_length(btrim(subject::text)) >= 1 AND char_length(btrim(subject::text)) <= 200", name: "tax_practice_notifications_subject_check"
+    t.check_constraint "dedupe_key IS NULL OR char_length(dedupe_key::text) >= 1 AND char_length(dedupe_key::text) <= 120", name: "tax_practice_notifications_dedupe_key_length"
     t.check_constraint "failure_reason IS NULL OR char_length(failure_reason::text) <= 200", name: "tax_practice_notifications_failure_reason_length"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text AND octet_length(metadata::text) <= 8000", name: "tax_practice_notifications_metadata_check"
     t.check_constraint "kind::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_practice_notifications_kind_check"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_practice_notifications_legacy_source_id_check"
     t.check_constraint "recipient_email IS NULL OR char_length(recipient_email::text) <= 320", name: "tax_practice_notifications_recipient_email_length"
+    t.check_constraint "skip_reason IS NULL OR skip_reason::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_practice_notifications_skip_reason_check"
     t.check_constraint "status::text <> 'dismissed'::text OR dismissed_at IS NOT NULL", name: "tax_practice_notifications_dismissed_at"
     t.check_constraint "status::text <> 'read'::text OR read_at IS NOT NULL", name: "tax_practice_notifications_read_at"
     t.check_constraint "status::text <> 'sent'::text OR sent_at IS NOT NULL", name: "tax_practice_notifications_sent_at"
-    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'failed'::character varying::text, 'read'::character varying::text, 'dismissed'::character varying::text])", name: "tax_practice_notifications_status_check"
+    t.check_constraint "status::text <> 'skipped'::text OR skipped_at IS NOT NULL AND skip_reason IS NOT NULL", name: "tax_practice_notifications_skipped"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'failed'::character varying::text, 'read'::character varying::text, 'dismissed'::character varying::text, 'skipped'::character varying::text])", name: "tax_practice_notifications_status_check"
     t.check_constraint "tax_return_id IS NULL AND tax_transmittal_id IS NULL OR tax_client_id IS NOT NULL", name: "tax_practice_notifications_client_required"
   end
 
@@ -8448,6 +8566,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.string "infected_file_policy", default: "delete_immediately", null: false
     t.string "contractor_notice_version", limit: 50
     t.timestamptz "contractor_notice_acknowledged_at"
+    t.string "firm_hours"
     t.index ["organization_id"], name: "index_tax_practice_settings_on_organization_id", unique: true
     t.check_constraint "archive_retention_years >= 3 AND archive_retention_years <= 15", name: "tax_practice_settings_archive_retention_years_check"
     t.check_constraint "audit_log_retention_years >= 6 AND audit_log_retention_years <= 15", name: "tax_practice_settings_audit_log_retention_years_check"
@@ -8462,6 +8581,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "default_tax_year IS NULL OR default_tax_year >= 1990 AND default_tax_year <= 2100", name: "tax_practice_settings_default_tax_year_check"
     t.check_constraint "firm_address IS NULL OR char_length(firm_address) <= 500", name: "tax_practice_settings_firm_address_length"
     t.check_constraint "firm_email IS NULL OR char_length(firm_email::text) <= 320", name: "tax_practice_settings_firm_email_length"
+    t.check_constraint "firm_hours IS NULL OR char_length(firm_hours::text) <= 200", name: "tax_practice_settings_firm_hours_length"
     t.check_constraint "firm_name IS NULL OR char_length(firm_name::text) <= 200", name: "tax_practice_settings_firm_name_length"
     t.check_constraint "firm_phone IS NULL OR char_length(firm_phone::text) <= 40", name: "tax_practice_settings_firm_phone_length"
     t.check_constraint "hosting_region_policy::text = ANY (ARRAY['us_only'::character varying::text, 'us_preferred_interim_apac'::character varying::text, 'custom'::character varying::text])", name: "tax_practice_settings_hosting_region_policy_check"
@@ -8475,6 +8595,47 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "transmittal_prefix::text ~ '^[A-Z][A-Z0-9]{0,9}$'::text", name: "tax_practice_settings_prefix_check"
     t.check_constraint "transmittal_sequence_last >= 0 AND transmittal_sequence_last <= 999999", name: "tax_practice_settings_sequence_last_check"
     t.check_constraint "transmittal_sequence_year IS NULL OR transmittal_sequence_year >= 1990 AND transmittal_sequence_year <= 2100", name: "tax_practice_settings_sequence_year_check"
+  end
+
+  create_table "tax_return_bulk_runs", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "requested_by_id", null: false
+    t.string "public_id", null: false
+    t.string "bulk_action", null: false
+    t.jsonb "value"
+    t.string "selection", null: false
+    t.bigint "return_ids", default: [], null: false, array: true
+    t.integer "expected_total"
+    t.string "status", default: "queued", null: false
+    t.integer "total", default: 0, null: false
+    t.integer "processed", default: 0, null: false
+    t.integer "changed_count", default: 0, null: false
+    t.integer "unchanged_count", default: 0, null: false
+    t.integer "failed_count", default: 0, null: false
+    t.jsonb "results", default: [], null: false
+    t.string "error_code"
+    t.timestamptz "started_at"
+    t.timestamptz "finished_at"
+    t.string "claim_token"
+    t.timestamptz "heartbeat_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "requested_by_id", "created_at"], name: "idx_tax_return_bulk_runs_org_requester"
+    t.index ["organization_id", "requested_by_id"], name: "idx_tax_return_bulk_runs_one_active_per_requester", unique: true, where: "((status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying])::text[]))"
+    t.index ["public_id"], name: "idx_tax_return_bulk_runs_public_id", unique: true
+    t.check_constraint "(status::text = ANY (ARRAY['done'::character varying, 'failed'::character varying]::text[])) = (finished_at IS NOT NULL)", name: "tax_return_bulk_runs_finished_check"
+    t.check_constraint "bulk_action::text = ANY (ARRAY['assign_preparer'::character varying, 'assign_reviewer'::character varying, 'move_stage'::character varying, 'set_due_date'::character varying, 'set_priority'::character varying, 'request_signature'::character varying]::text[])", name: "tax_return_bulk_runs_bulk_action_check"
+    t.check_constraint "cardinality(return_ids) >= 1 AND cardinality(return_ids) <= 2000 AND total = cardinality(return_ids)", name: "tax_return_bulk_runs_return_ids_check"
+    t.check_constraint "claim_token IS NULL OR claim_token::text ~ '^[0-9a-f]{32}$'::text", name: "tax_return_bulk_runs_claim_token_check"
+    t.check_constraint "error_code IS NULL OR error_code::text ~ '^[a-z_]{1,40}$'::text", name: "tax_return_bulk_runs_error_code_check"
+    t.check_constraint "expected_total IS NULL OR expected_total >= 1 AND expected_total <= 2000", name: "tax_return_bulk_runs_expected_total_check"
+    t.check_constraint "jsonb_typeof(results) = 'array'::text AND jsonb_array_length(results) <= 2000 AND octet_length(results::text) <= 1000000", name: "tax_return_bulk_runs_results_check"
+    t.check_constraint "processed >= 0 AND processed <= total AND changed_count >= 0 AND unchanged_count >= 0 AND failed_count >= 0 AND (changed_count + unchanged_count + failed_count) = processed", name: "tax_return_bulk_runs_counts_check"
+    t.check_constraint "public_id::text ~ '^[0-9a-f]{32}$'::text", name: "tax_return_bulk_runs_public_id_check"
+    t.check_constraint "selection::text = ANY (ARRAY['ids'::character varying, 'filter'::character varying]::text[])", name: "tax_return_bulk_runs_selection_check"
+    t.check_constraint "status::text <> 'running'::text OR claim_token IS NOT NULL AND heartbeat_at IS NOT NULL", name: "tax_return_bulk_runs_running_claim_check"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'done'::character varying, 'failed'::character varying]::text[])", name: "tax_return_bulk_runs_status_check"
+    t.check_constraint "value IS NULL OR octet_length(value::text) <= 200", name: "tax_return_bulk_runs_value_check"
   end
 
   create_table "tax_return_consents", force: :cascade do |t|
@@ -8694,6 +8855,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.bigint "linked_invoice_id"
+    t.boolean "client_emails_off", default: false, null: false
     t.index ["id", "organization_id"], name: "idx_tax_returns_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_returns_client_tenant_key", unique: true
     t.index ["linked_invoice_id"], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"
@@ -8884,6 +9046,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "ssl_status::text = ANY (ARRAY['pending'::character varying::text, 'active'::character varying::text, 'failed'::character varying::text, 'removed'::character varying::text])", name: "tenant_domains_ssl_status_check"
   end
 
+  create_table "tenant_site_media_assets", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "company_id"
+    t.bigint "tenant_site_id", null: false
+    t.virtual "company_scope_id", type: :bigint, as: "COALESCE(company_id, (0)::bigint)", stored: true
+    t.string "kind", null: false
+    t.string "alt_text", limit: 300
+    t.string "caption", limit: 300
+    t.string "storage_key", null: false
+    t.string "content_type", null: false
+    t.bigint "byte_size", null: false
+    t.string "sha256", null: false
+    t.integer "width"
+    t.integer "height"
+    t.string "original_filename"
+    t.bigint "uploaded_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id"], name: "index_tenant_site_media_assets_on_company_id"
+    t.index ["organization_id"], name: "index_tenant_site_media_assets_on_organization_id"
+    t.index ["storage_key"], name: "index_tenant_site_media_assets_on_storage_key", unique: true
+    t.index ["tenant_site_id"], name: "index_tenant_site_media_assets_on_tenant_site_id"
+    t.index ["uploaded_by_id"], name: "index_tenant_site_media_assets_on_uploaded_by_id"
+    t.check_constraint "(kind::text = ANY (ARRAY['photo'::character varying, 'hero_video'::character varying]::text[])) AND (kind::text <> 'photo'::text OR COALESCE(alt_text, ''::character varying)::text ~ '[^[:space:]]'::text)", name: "website_media_kind"
+    t.check_constraint "byte_size > 0 AND sha256::text ~ '^[0-9a-f]{64}$'::text", name: "website_media_integrity"
+  end
+
   create_table "tenant_site_pages", force: :cascade do |t|
     t.bigint "tenant_site_id", null: false
     t.bigint "organization_id", null: false
@@ -8899,13 +9088,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.boolean "visible", default: true, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "show_in_nav", default: true, null: false
+    t.integer "page_slot"
+    t.index "tenant_site_id, COALESCE(page_slot,\nCASE page_key\n    WHEN 'home'::text THEN 1\n    WHEN 'about'::text THEN 2\n    WHEN 'services'::text THEN 3\n    WHEN 'resource'::text THEN 4\n    WHEN 'contact'::text THEN 5\n    ELSE NULL::integer\nEND)", name: "idx_tenant_site_pages_slot", unique: true
     t.index ["organization_id", "company_scope_id", "tenant_site_id"], name: "idx_tenant_site_pages_scope"
     t.index ["tenant_site_id", "page_key"], name: "idx_tenant_site_pages_site_page_key", unique: true
     t.index ["tenant_site_id", "slug"], name: "idx_tenant_site_pages_site_slug", unique: true
+    t.check_constraint "(page_key::text = ANY (ARRAY['home'::character varying, 'about'::character varying, 'services'::character varying, 'resource'::character varying, 'contact'::character varying]::text[])) AND (page_slot IS NULL OR page_slot >= 1 AND page_slot <= 12) OR (page_key::text <> ALL (ARRAY['home'::character varying, 'about'::character varying, 'services'::character varying, 'resource'::character varying, 'contact'::character varying]::text[])) AND page_slot IS NOT NULL AND page_slot >= 1 AND page_slot <= 12 AND char_length(page_key::text) >= 2 AND char_length(page_key::text) <= 60 AND page_key::text ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text AND (page_key::text <> ALL (ARRAY['api'::character varying, 'admin'::character varying, 'app'::character varying, 'payroll'::character varying, 'tax'::character varying, 'clock'::character varying, 'kiosk'::character varying, 'supervisor'::character varying, 'employee'::character varying, 'assets'::character varying, 'static'::character varying, 'public'::character varying, 'auth'::character varying, 'login'::character varying, 'logout'::character varying, 'index'::character varying, '404'::character varying, 'sitemap'::character varying, 'robots'::character varying, 'portal'::character varying, 'intake'::character varying, 'sign-in'::character varying, 'sign-out'::character varying, 'signup'::character varying, 'dashboard'::character varying, 'webhooks'::character varying, 'preview'::character varying]::text[])) AND char_length(slug::text) >= 2 AND char_length(slug::text) <= 60 AND slug::text ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text AND (slug::text <> ALL (ARRAY['api'::character varying, 'admin'::character varying, 'app'::character varying, 'payroll'::character varying, 'tax'::character varying, 'clock'::character varying, 'kiosk'::character varying, 'supervisor'::character varying, 'employee'::character varying, 'assets'::character varying, 'static'::character varying, 'public'::character varying, 'auth'::character varying, 'login'::character varying, 'logout'::character varying, 'index'::character varying, '404'::character varying, 'sitemap'::character varying, 'robots'::character varying, 'portal'::character varying, 'intake'::character varying, 'sign-in'::character varying, 'sign-out'::character varying, 'signup'::character varying, 'dashboard'::character varying, 'webhooks'::character varying, 'preview'::character varying]::text[])) AND (slug::text <> ALL (ARRAY['home'::character varying, 'about'::character varying, 'services'::character varying, 'resource'::character varying, 'contact'::character varying, 'resources'::character varying]::text[]))", name: "tenant_site_pages_page_key_check"
     t.check_constraint "\"position\" >= 0", name: "tenant_site_pages_position_check"
     t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "tenant_site_pages_title_check"
     t.check_constraint "jsonb_typeof(sections) = 'array'::text AND jsonb_array_length(sections) <= 30 AND octet_length(sections::text) <= 200000", name: "tenant_site_pages_sections_array"
-    t.check_constraint "page_key::text = ANY (ARRAY['home'::character varying::text, 'about'::character varying::text, 'services'::character varying::text, 'resource'::character varying::text, 'contact'::character varying::text])", name: "tenant_site_pages_page_key_check"
     t.check_constraint "seo_description IS NULL OR char_length(seo_description::text) <= 500", name: "tenant_site_pages_seo_description_length"
     t.check_constraint "seo_title IS NULL OR char_length(seo_title::text) <= 200", name: "tenant_site_pages_seo_title_length"
     t.check_constraint "slug::text ~ '^(/|[a-z0-9]+(?:-[a-z0-9]+)*)$'::text AND char_length(slug::text) <= 100", name: "tenant_site_pages_slug_check"
@@ -8950,6 +9142,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.timestamptz "first_published_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.jsonb "notification_settings", default: {}, null: false
     t.index "lower((site_host_label)::text)", name: "idx_tenant_sites_lower_site_host_label", unique: true
     t.index ["company_id"], name: "idx_tenant_sites_one_company_site", unique: true, where: "(company_id IS NOT NULL)"
     t.index ["id", "organization_id", "company_scope_id"], name: "idx_tenant_sites_scope_key", unique: true
@@ -9389,6 +9582,39 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "timecards_scan_status_check"
   end
 
+  create_table "timekeeping_break_types", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "built_in_key"
+    t.string "name", null: false
+    t.string "kind", null: false
+    t.boolean "paid", null: false
+    t.integer "expected_minutes", null: false
+    t.integer "minimum_unpaid_minutes"
+    t.string "status", default: "active", null: false
+    t.integer "sort_order", default: 0, null: false
+    t.datetime "archived_at"
+    t.bigint "archived_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.bigint "updated_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower(btrim((name)::text))", name: "idx_tk_break_types_active_name", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["archived_by_user_id"], name: "idx_tk_break_types_archived_by", where: "(archived_by_user_id IS NOT NULL)"
+    t.index ["company_id", "built_in_key"], name: "idx_tk_break_types_built_in", unique: true, where: "((built_in_key IS NOT NULL) AND ((status)::text = 'active'::text))"
+    t.index ["company_id", "status", "sort_order"], name: "idx_tk_break_types_company_status"
+    t.index ["created_by_user_id"], name: "idx_tk_break_types_created_by"
+    t.index ["id", "company_id"], name: "idx_tk_break_types_tenant_key", unique: true
+    t.index ["updated_by_user_id"], name: "idx_tk_break_types_updated_by", where: "(updated_by_user_id IS NOT NULL)"
+    t.check_constraint "built_in_key IS NULL OR built_in_key::text = kind::text", name: "tk_break_types_built_in_check"
+    t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 80", name: "tk_break_types_name_check"
+    t.check_constraint "expected_minutes >= 1 AND expected_minutes <= 180", name: "tk_break_types_expected_check"
+    t.check_constraint "kind::text = 'unpaid_meal'::text AND paid = false AND minimum_unpaid_minutes IS NOT NULL AND minimum_unpaid_minutes >= 30 AND minimum_unpaid_minutes <= 180 AND expected_minutes >= minimum_unpaid_minutes OR (kind::text = ANY (ARRAY['paid_rest'::character varying, 'on_duty_meal'::character varying]::text[])) AND paid = true AND minimum_unpaid_minutes IS NULL", name: "tk_break_types_pay_check"
+    t.check_constraint "kind::text = ANY (ARRAY['unpaid_meal'::character varying, 'paid_rest'::character varying, 'on_duty_meal'::character varying]::text[])", name: "tk_break_types_kind_check"
+    t.check_constraint "sort_order >= 0 AND sort_order <= 1000", name: "tk_break_types_sort_check"
+    t.check_constraint "status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL OR status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL", name: "tk_break_types_archival_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "tk_break_types_status_check"
+  end
+
   create_table "timekeeping_breaks", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -9424,7 +9650,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.datetime "undo_reopened_at"
     t.string "undo_reopened_action_key", limit: 128
     t.integer "minimum_unpaid_meal_seconds", default: 1800, null: false
+    t.bigint "company_break_type_id"
+    t.string "break_type_label", limit: 80
+    t.string "meal_relief_source", limit: 32
     t.index ["actor_user_id"], name: "index_timekeeping_breaks_on_actor_user_id"
+    t.index ["company_break_type_id", "company_id"], name: "idx_timekeeping_breaks_company_break_type", where: "(company_break_type_id IS NOT NULL)"
     t.index ["company_id", "clock_subject_id", "end_action_key"], name: "idx_timekeeping_breaks_scoped_end_key", unique: true, where: "(end_action_key IS NOT NULL)"
     t.index ["company_id", "clock_subject_id", "start_action_key"], name: "idx_timekeeping_breaks_scoped_start_key", unique: true
     t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_breaks_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
@@ -9435,6 +9665,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.index ["id", "company_id"], name: "idx_timekeeping_breaks_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_timekeeping_breaks_module_switch"
     t.check_constraint "break_type::text = ANY (ARRAY['paid_rest'::character varying::text, 'unpaid_meal'::character varying::text, 'on_duty_meal'::character varying::text])", name: "timekeeping_breaks_type_check"
+    t.check_constraint "break_type_label IS NULL OR char_length(btrim(break_type_label::text)) >= 1 AND char_length(btrim(break_type_label::text)) <= 80", name: "timekeeping_breaks_type_label_check"
     t.check_constraint "capture_channel::text <> 'kiosk'::text OR kiosk_device_id IS NOT NULL AND kiosk_session_id IS NOT NULL AND employee_id IS NOT NULL AND actor_user_id IS NULL AND employee_account_link_id IS NULL", name: "timekeeping_breaks_kiosk_check"
     t.check_constraint "capture_channel::text <> 'manual_recovery'::text OR kiosk_device_id IS NULL AND kiosk_session_id IS NULL", name: "timekeeping_breaks_manual_no_kiosk_check"
     t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL AND kiosk_device_id IS NULL AND kiosk_session_id IS NULL", name: "timekeeping_breaks_phone_link_check"
@@ -9442,10 +9673,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text, 'kiosk'::character varying::text])", name: "timekeeping_breaks_channel_check"
     t.check_constraint "char_length(btrim(start_action_key::text)) >= 1 AND char_length(btrim(start_action_key::text)) <= 128", name: "timekeeping_breaks_start_key_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_breaks_timezone_check"
+    t.check_constraint "company_break_type_id IS NULL OR break_type_label IS NOT NULL", name: "timekeeping_breaks_company_type_label_check"
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_breaks_link_employee_check"
     t.check_constraint "end_action_key IS NULL OR char_length(btrim(end_action_key::text)) >= 1 AND char_length(btrim(end_action_key::text)) <= 128", name: "timekeeping_breaks_end_key_check"
     t.check_constraint "end_capture_channel IS NULL OR (end_capture_channel::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text, 'kiosk'::character varying::text]))", name: "timekeeping_breaks_end_channel_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_breaks_metadata_check"
+    t.check_constraint "meal_relief_source IS NULL OR meal_relief_source::text = 'company_policy'::text AND break_type::text = 'unpaid_meal'::text AND status::text = 'completed'::text AND fully_relieved IS TRUE", name: "timekeeping_breaks_meal_relief_source_check"
     t.check_constraint "minimum_unpaid_meal_seconds >= 1800", name: "tk_break_meal_floor_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 500", name: "timekeeping_breaks_notes_check"
     t.check_constraint "status::text = 'active'::text AND ended_at IS NULL AND end_work_date IS NULL AND duration_seconds IS NULL AND end_action_key IS NULL AND end_capture_channel IS NULL AND qualifying_unpaid_meal = false AND fully_relieved IS DISTINCT FROM true AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'completed'::text AND ended_at IS NOT NULL AND end_work_date IS NOT NULL AND ended_at >= started_at AND end_work_date >= start_work_date AND duration_seconds IS NOT NULL AND duration_seconds >= 0 AND duration_seconds::numeric = floor(EXTRACT(epoch FROM ended_at - started_at)) AND end_action_key IS NOT NULL AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'undone'::text AND ended_at IS NOT NULL AND ended_at = started_at AND end_work_date IS NOT NULL AND end_work_date = start_work_date AND duration_seconds IS NOT NULL AND duration_seconds = 0 AND end_action_key IS NULL AND end_capture_channel IS NULL AND paid = false AND qualifying_unpaid_meal = false AND fully_relieved IS NULL AND undone_at IS NOT NULL AND undone_at >= started_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_breaks_lifecycle_check"
@@ -9508,9 +9741,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.datetime "updated_at", null: false
     t.boolean "auto_approve_ordinary_shifts", default: false, null: false
     t.integer "auto_approve_max_minutes"
+    t.integer "auto_approve_clock_out_grace_minutes"
     t.index ["company_id"], name: "idx_tk_clock_rules_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_tk_clock_rules_updated_by"
     t.check_constraint "NOT auto_approve_ordinary_shifts OR auto_approve_max_minutes IS NOT NULL", name: "tk_clock_rules_auto_approve_enabled_requires_max_check"
+    t.check_constraint "auto_approve_clock_out_grace_minutes IS NULL OR auto_approve_clock_out_grace_minutes >= 0 AND auto_approve_clock_out_grace_minutes <= 30", name: "tk_clock_rules_clock_out_grace_check"
     t.check_constraint "auto_approve_max_minutes IS NULL OR auto_approve_max_minutes >= 1 AND auto_approve_max_minutes <= 1440", name: "tk_clock_rules_auto_approve_max_minutes_check"
     t.check_constraint "daily_alert_minutes IS NULL OR daily_alert_minutes >= 1 AND daily_alert_minutes <= 1440", name: "tk_clock_rules_daily_alert_check"
     t.check_constraint "early_clock_in_minutes IS NULL OR early_clock_in_minutes >= 0 AND early_clock_in_minutes <= 120", name: "tk_clock_rules_early_window_check"
@@ -9567,6 +9802,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.datetime "created_at", null: false
     t.string "external_actor_label", limit: 200
     t.bigint "external_carry_record_id"
+    t.string "actor_kind"
     t.index ["actor_user_id"], name: "idx_tk_cutoff_events_actor"
     t.index ["company_id", "request_id"], name: "idx_tk_cutoff_events_request", unique: true
     t.index ["external_carry_record_id"], name: "idx_tk_cutoff_events_carry_record", unique: true, where: "(external_carry_record_id IS NOT NULL)"
@@ -9577,6 +9813,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_cutoff_events_reason_check"
     t.check_constraint "notice_version >= 1", name: "tk_cutoff_events_notice_version_check"
     t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_cutoff_events_request_check"
+    t.check_constraint "actor_kind IS NULL OR actor_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_cutoff_events_actor_kind_check"
   end
 
   create_table "timekeeping_cutoff_reminder_deliveries", force: :cascade do |t|
@@ -10094,6 +10331,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.index ["id", "company_id"], name: "idx_tk_kiosk_leaving_tenant_key", unique: true
   end
 
+  create_table "timekeeping_kiosk_legacy_pins", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "source", null: false
+    t.string "source_user_id", null: false
+    t.string "pin_digest", null: false
+    t.string "lookup_hash", null: false
+    t.datetime "expires_at", null: false
+    t.bigint "imported_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "employee_id"], name: "idx_tk_kiosk_legacy_pins_employee", unique: true
+    t.index ["company_id", "expires_at"], name: "idx_tk_kiosk_legacy_pins_expiry"
+    t.index ["company_id", "lookup_hash"], name: "idx_tk_kiosk_legacy_pins_lookup", unique: true
+    t.index ["company_id", "source", "source_user_id"], name: "idx_tk_kiosk_legacy_pins_source_user", unique: true
+    t.index ["employee_id"], name: "idx_tk_kiosk_legacy_pins_employee_fk"
+    t.index ["imported_by_user_id"], name: "idx_tk_kiosk_legacy_pins_importer"
+    t.check_constraint "char_length(btrim(source_user_id::text)) >= 1 AND char_length(btrim(source_user_id::text)) <= 64", name: "tk_kiosk_legacy_pins_source_user_check"
+    t.check_constraint "lookup_hash::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_legacy_pins_lookup_check"
+    t.check_constraint "pin_digest::text ~ '^\\$2[aby]\\$(0[4-9]|1[0-5])\\$[./A-Za-z0-9]{53}$'::text", name: "tk_kiosk_legacy_pins_digest_check"
+    t.check_constraint "source::text = 'aire_services'::text", name: "tk_kiosk_legacy_pins_source_check"
+  end
+
   create_table "timekeeping_kiosk_lock_events", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "kiosk_device_id"
@@ -10168,7 +10428,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.bigint "company_id", null: false
     t.string "identification_mode", default: "pin_only", null: false
     t.integer "pin_length", default: 6, null: false
-    t.string "break_types", default: ["paid_rest", "unpaid_meal"], null: false, array: true
+    t.string "break_types", default: ["unpaid_meal"], null: false, array: true
     t.bigint "updated_by_user_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
@@ -10178,7 +10438,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "break_types <@ ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying, 'on_duty_meal'::character varying]", name: "tk_kiosk_settings_break_types_check"
     t.check_constraint "identification_mode::text = ANY (ARRAY['pin_only'::character varying::text, 'worker_code_and_pin'::character varying::text])", name: "tk_kiosk_settings_mode_check"
     t.check_constraint "pairing_duration_days = ANY (ARRAY[30, 90, 180, 365])", name: "tk_kiosk_settings_pairing_duration_days_check"
-    t.check_constraint "pin_length = 6", name: "tk_kiosk_settings_pin_length_check"
+    t.check_constraint "pin_length >= 4 AND pin_length <= 6", name: "tk_kiosk_settings_pin_length_check"
   end
 
   create_table "timekeeping_kiosk_worker_credentials", force: :cascade do |t|
@@ -10200,6 +10460,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.string "pin_lookup_digest"
     t.integer "pin_lookup_key_version", limit: 2
     t.boolean "pin_self_set_pending", default: false, null: false
+    t.boolean "legacy_pin_carried_over", default: false, null: false
+    t.integer "pin_digits", limit: 2
     t.index "company_id, lower(btrim((worker_code)::text))", name: "idx_tk_kiosk_creds_company_code", unique: true
     t.index ["company_id", "clock_subject_id"], name: "idx_tk_kiosk_creds_company_subject", unique: true
     t.index ["company_id", "employee_id"], name: "idx_tk_kiosk_creds_company_employee", unique: true
@@ -10209,6 +10471,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.index ["id", "company_id"], name: "idx_tk_kiosk_creds_tenant_key", unique: true
     t.check_constraint "char_length(pin_verifier::text) >= 32 AND char_length(pin_verifier::text) <= 255", name: "tk_kiosk_creds_verifier_check"
     t.check_constraint "failed_attempts >= 0", name: "tk_kiosk_creds_failed_attempts_check"
+    t.check_constraint "pin_digits IS NULL OR pin_digits >= 4 AND pin_digits <= 8", name: "tk_kiosk_credentials_pin_digits_check"
     t.check_constraint "pin_lookup_digest IS NULL AND pin_lookup_key_version IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_key_version IS NOT NULL", name: "tk_kiosk_creds_lookup_version_check"
     t.check_constraint "pin_lookup_digest IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_creds_lookup_digest_check"
     t.check_constraint "pin_lookup_key_version IS NULL OR pin_lookup_key_version IS NOT NULL AND pin_lookup_key_version >= 1", name: "tk_kiosk_creds_lookup_version_min_check"
@@ -10293,8 +10556,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.bigint "updated_by_user_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "accuracy_allowance_meters", default: 100, null: false
     t.index ["company_id"], name: "idx_timekeeping_location_policies_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_timekeeping_location_policies_updated_by"
+    t.check_constraint "accuracy_allowance_meters >= 0 AND accuracy_allowance_meters <= 250", name: "timekeeping_location_policies_accuracy_allowance_check"
     t.check_constraint "enforcement::text = ANY (ARRAY['off'::character varying::text, 'flag'::character varying::text, 'require'::character varying::text])", name: "timekeeping_location_policies_enforcement_check"
     t.check_constraint "unavailable_action::text = ANY (ARRAY['block'::character varying::text, 'flag'::character varying::text])", name: "timekeeping_location_policies_unavailable_check"
   end
@@ -10340,6 +10605,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.string "unlock_action_key"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "locked_by_kind"
+    t.string "unlocked_by_kind"
     t.index ["company_id", "action_key"], name: "idx_tk_period_locks_scoped_key", unique: true
     t.index ["company_id", "status", "starts_on", "ends_on"], name: "idx_tk_period_locks_company_range"
     t.index ["company_id", "unlock_action_key"], name: "idx_tk_period_locks_scoped_unlock_key", unique: true, where: "(unlock_action_key IS NOT NULL)"
@@ -10352,6 +10619,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_period_locks_fingerprint_check"
     t.check_constraint "status::text = 'locked'::text AND unlock_reason IS NULL AND unlocked_by_user_id IS NULL AND unlocked_at IS NULL AND unlock_action_key IS NULL OR status::text = 'unlocked'::text AND unlocked_by_user_id IS NOT NULL AND unlocked_at IS NOT NULL AND unlock_reason IS NOT NULL AND char_length(btrim(unlock_reason)) >= 1 AND char_length(btrim(unlock_reason)) <= 1000 AND unlock_action_key IS NOT NULL AND char_length(btrim(unlock_action_key::text)) >= 1 AND char_length(btrim(unlock_action_key::text)) <= 128", name: "tk_period_locks_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['locked'::character varying, 'unlocked'::character varying]::text[])", name: "tk_period_locks_status_check"
+    t.check_constraint "locked_by_kind IS NULL OR locked_by_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_period_locks_locked_by_kind_check"
+    t.check_constraint "unlocked_by_kind IS NULL OR unlocked_by_kind::text = ANY (ARRAY['cornerstone'::character varying, 'your_team'::character varying]::text[])", name: "tk_period_locks_unlocked_by_kind_check"
     t.exclusion_constraint "company_id WITH =, daterange(starts_on, ends_on, '[]'::text) WITH &&", where: "(status)::text = 'locked'::text", using: :gist, name: "tk_period_locks_no_overlap"
   end
 
@@ -10440,6 +10709,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.integer "rest_break_minutes", default: 15, null: false
     t.integer "minimum_unpaid_meal_minutes", default: 30, null: false
     t.string "time_cutoff_mode", default: "off", null: false
+    t.boolean "meal_relief_question", default: false, null: false
     t.index ["company_id"], name: "idx_tk_policy_settings_company", unique: true
     t.index ["kiosk_wording_approved_by_user_id"], name: "idx_tk_policy_settings_wording_approver", where: "(kiosk_wording_approved_by_user_id IS NOT NULL)"
     t.index ["updated_by_user_id"], name: "idx_tk_policy_settings_updated_by", where: "(updated_by_user_id IS NOT NULL)"
@@ -10941,6 +11211,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.bigint "kiosk_session_id"
     t.index "company_id, shift_id, ((metadata ->> 'action_kind'::text)), COALESCE((metadata ->> 'break_id'::text), ''::text)", name: "idx_timekeeping_shift_exceptions_stale_review_unique", unique: true, where: "((exception_type)::text = 'stale_shift_review'::text)"
     t.index "company_id, shift_id, ((metadata ->> 'break_id'::text))", name: "idx_timekeeping_shift_exceptions_long_break_unique", unique: true, where: "((exception_type)::text = 'long_break_review'::text)"
+    t.index "company_id, shift_id, ((metadata ->> 'break_id'::text))", name: "idx_timekeeping_shift_exceptions_meal_report_unique", unique: true, where: "((exception_type)::text = 'meal_interruption_report'::text)"
     t.index "company_id, shift_id, related_shift_id, exception_type, COALESCE((metadata ->> 'originating_shift_id'::text), ''::text), COALESCE((metadata ->> 'originating_shift_clocked_in_at'::text), ''::text), COALESCE((metadata ->> 'originating_shift_clocked_out_at'::text), ''::text), COALESCE((metadata ->> 'paired_shift_id'::text), ''::text), COALESCE((metadata ->> 'paired_shift_clocked_in_at'::text), ''::text), COALESCE((metadata ->> 'paired_shift_clocked_out_at'::text), ''::text)", name: "idx_timekeeping_shift_exceptions_split_attestation_v2_unique", unique: true, where: "((related_shift_id IS NOT NULL) AND ((authority_kind)::text = 'employer_attestation'::text))"
     t.index ["actor_user_id"], name: "index_timekeeping_shift_exceptions_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "client_action_key"], name: "idx_timekeeping_shift_exceptions_scoped_key", unique: true
@@ -10956,7 +11227,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "authority_kind::text <> 'employer_attestation'::text OR capture_channel::text = 'employer_review'::text AND employee_account_link_id IS NULL", name: "timekeeping_shift_exceptions_employer_attestation_check"
     t.check_constraint "authority_kind::text <> 'worker_report'::text OR (capture_channel::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text, 'kiosk'::character varying::text])) AND employer_consented = false", name: "timekeeping_shift_exceptions_worker_report_check"
     t.check_constraint "authority_kind::text = ANY (ARRAY['worker_report'::character varying::text, 'employer_attestation'::character varying::text])", name: "timekeeping_shift_exceptions_authority_check"
-    t.check_constraint "capture_channel::text <> 'kiosk'::text OR (exception_type::text = ANY (ARRAY['long_break_review'::character varying::text, 'stale_shift_review'::character varying::text, 'late_delivery_review'::character varying::text])) AND kiosk_device_id IS NOT NULL AND kiosk_session_id IS NOT NULL AND actor_user_id IS NULL AND employee_account_link_id IS NULL", name: "timekeeping_shift_exceptions_kiosk_check"
+    t.check_constraint "capture_channel::text <> 'kiosk'::text OR (exception_type::text = ANY (ARRAY['long_break_review'::character varying, 'stale_shift_review'::character varying, 'late_delivery_review'::character varying, 'meal_interruption_report'::character varying]::text[])) AND kiosk_device_id IS NOT NULL AND kiosk_session_id IS NOT NULL AND actor_user_id IS NULL AND employee_account_link_id IS NULL", name: "timekeeping_shift_exceptions_kiosk_check"
     t.check_constraint "capture_channel::text <> 'phone'::text OR employee_account_link_id IS NOT NULL AND employee_id IS NOT NULL", name: "timekeeping_shift_exceptions_phone_link_check"
     t.check_constraint "capture_channel::text = 'kiosk'::text OR actor_user_id IS NOT NULL", name: "timekeeping_shift_exceptions_actor_check"
     t.check_constraint "capture_channel::text = 'kiosk'::text OR kiosk_device_id IS NULL AND kiosk_session_id IS NULL", name: "timekeeping_shift_exceptions_non_kiosk_ids_check"
@@ -10967,9 +11238,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_shift_exceptions_timezone_check"
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_shift_exceptions_link_employee_check"
     t.check_constraint "exception_type::text <> 'long_break_review'::text OR (capture_channel::text = ANY (ARRAY['kiosk'::character varying::text, 'phone'::character varying::text, 'manual_recovery'::character varying::text])) AND COALESCE(metadata ->> 'break_id'::text, ''::text) ~ '^[1-9][0-9]*$'::text", name: "timekeeping_shift_exceptions_long_break_check"
+    t.check_constraint "exception_type::text <> 'meal_interruption_report'::text OR authority_kind::text = 'worker_report'::text AND employee_id IS NOT NULL AND related_shift_id IS NULL AND worker_consented = false AND employer_consented = false AND extraordinary_emergency = false AND (capture_channel::text = ANY (ARRAY['phone'::character varying, 'kiosk'::character varying]::text[])) AND COALESCE(metadata ->> 'break_id'::text, ''::text) ~ '^[1-9][0-9]*$'::text", name: "timekeeping_shift_exceptions_meal_report_check"
     t.check_constraint "exception_type::text <> 'meal_waiver'::text OR related_shift_id IS NULL AND (authority_kind::text = 'worker_report'::text AND worker_consented = true AND employer_consented = false OR authority_kind::text = 'employer_attestation'::text AND employer_consented = true)", name: "timekeeping_shift_exceptions_meal_waiver_consent_check"
     t.check_constraint "exception_type::text <> 'split_shift_emergency'::text OR extraordinary_emergency = true AND related_shift_id IS NOT NULL AND related_shift_id <> shift_id", name: "timekeeping_shift_exceptions_split_emergency_check"
-    t.check_constraint "exception_type::text = ANY (ARRAY['meal_waiver'::character varying::text, 'split_shift_emergency'::character varying::text, 'long_break_review'::character varying::text, 'stale_shift_review'::character varying::text, 'late_delivery_review'::character varying::text])", name: "timekeeping_shift_exceptions_type_check"
+    t.check_constraint "exception_type::text = ANY (ARRAY['meal_waiver'::character varying, 'split_shift_emergency'::character varying, 'long_break_review'::character varying, 'stale_shift_review'::character varying, 'late_delivery_review'::character varying, 'meal_interruption_report'::character varying]::text[])", name: "timekeeping_shift_exceptions_type_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_shift_exceptions_metadata_check"
     t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_shift_exceptions_workweek_check"
   end
@@ -12112,6 +12384,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   add_foreign_key "aire_payroll_calendar_publications", "aire_payroll_calendar_periods", on_delete: :restrict
   add_foreign_key "aire_payroll_calendar_publications", "users", column: "created_by_id", on_delete: :nullify
   add_foreign_key "aire_payroll_cutoff_overrides", "aire_payroll_calendar_periods", on_delete: :restrict
+  add_foreign_key "aire_payroll_cutoff_overrides", "aire_payroll_events", column: "superseded_aire_payroll_event_id"
   add_foreign_key "aire_payroll_cutoff_overrides", "companies", on_delete: :restrict
   add_foreign_key "aire_payroll_cutoff_overrides", "pay_periods", on_delete: :restrict
   add_foreign_key "aire_payroll_cutoff_overrides", "users", column: "set_by_id", on_delete: :restrict
@@ -12452,6 +12725,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   add_foreign_key "employee_w4_assisted_sessions", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_w4_assisted_sessions_employee", on_delete: :restrict
   add_foreign_key "employee_w4_assisted_sessions", "users", column: "assisted_by_user_id", on_delete: :restrict
   add_foreign_key "employee_w4_drafts", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_w4_drafts_employee_link", on_delete: :cascade
+  add_foreign_key "employee_w4_drafts", "employee_w4_invites", column: ["employee_w4_invite_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_w4_drafts_w4_invite", on_delete: :cascade
   add_foreign_key "employee_w4_drafts", "users", name: "fk_w4_drafts_user", on_delete: :cascade
   add_foreign_key "employee_w4_elections", "companies", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employee_change_requests", column: ["employee_change_request_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_w4_elections_request", on_delete: :restrict
@@ -12460,9 +12734,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   add_foreign_key "employee_w4_elections", "employee_withholding_letters", column: ["employee_withholding_letter_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_w4_elections_withholding_letter", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "employees", on_delete: :restrict
   add_foreign_key "employee_w4_elections", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "employee_w4_invites", "companies", on_delete: :restrict
+  add_foreign_key "employee_w4_invites", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_w4_invites_employee", on_delete: :restrict
+  add_foreign_key "employee_w4_invites", "users", column: "invited_by_id", on_delete: :restrict
+  add_foreign_key "employee_w4_invites", "users", column: "revoked_by_id", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "companies", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_w4_signatures_employee_account_link", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "employee_w4_assisted_sessions", column: ["assisted_session_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_w4_signatures_assisted_session", on_delete: :restrict
+  add_foreign_key "employee_w4_signatures", "employee_w4_invites", column: ["employee_w4_invite_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_w4_signatures_w4_invite", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "users", column: "assisted_by_user_id", name: "fk_w4_signatures_assisted_by_user", on_delete: :restrict
   add_foreign_key "employee_w4_signatures", "users", on_delete: :restrict
@@ -12794,6 +13073,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   add_foreign_key "onboarding_form_requests", "users", column: "requested_by_id", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "companies", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_onboarding_form_sends_link", on_delete: :restrict
+  add_foreign_key "onboarding_form_sends", "employee_w4_invites", column: ["employee_w4_invite_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_onboarding_form_sends_w4_invite", on_delete: :restrict
+  add_foreign_key "onboarding_form_sends", "employee_w9_invites", column: ["employee_w9_invite_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_onboarding_form_sends_w9_invite", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_sends_employee", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "onboarding_form_batches", column: ["onboarding_form_batch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_onboarding_form_sends_batch", on_delete: :restrict
   add_foreign_key "onboarding_form_sends", "users", column: "sent_by_id", on_delete: :restrict
@@ -13184,12 +13465,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   add_foreign_key "tax_intake_submissions", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_intake_submissions_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_intake_submissions", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_intake_submissions_tax_return_client_tenant", on_delete: :restrict
   add_foreign_key "tax_intake_submissions", "users", column: "reviewed_by_id", name: "fk_tax_intake_submissions_reviewed_by", on_delete: :restrict
+  add_foreign_key "tax_portal_invite_batches", "organizations", on_delete: :restrict
+  add_foreign_key "tax_portal_invite_batches", "tax_client_account_links", column: ["tax_client_account_link_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_portal_invite_batches_link_tenant", on_delete: :restrict
+  add_foreign_key "tax_portal_invite_batches", "users", column: "started_by_id", name: "fk_tax_portal_invite_batches_started_by", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "organizations", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_practice_notifications_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_practice_notifications_tax_return_client", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "tax_transmittals", column: ["tax_transmittal_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_practice_notifications_tax_transmittal_client", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "users", column: ["created_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_practice_notifications_created_by_tenant", on_delete: :restrict
   add_foreign_key "tax_practice_settings", "organizations", on_delete: :restrict
+  add_foreign_key "tax_return_bulk_runs", "organizations", on_delete: :restrict
+  add_foreign_key "tax_return_bulk_runs", "users", column: ["requested_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_bulk_runs_requested_by_tenant", on_delete: :restrict
   add_foreign_key "tax_return_consents", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_consents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_consents_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_return_consents", "tax_return_documents", column: ["signature_evidence_document_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_return_consents_evidence_document_client_tenant", on_delete: :restrict
@@ -13229,6 +13515,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   add_foreign_key "tax_workflow_stages", "organizations", on_delete: :restrict
   add_foreign_key "tenant_domains", "organizations", on_delete: :restrict
   add_foreign_key "tenant_domains", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_domains_site_scope", on_delete: :restrict
+  add_foreign_key "tenant_site_media_assets", "companies"
+  add_foreign_key "tenant_site_media_assets", "organizations"
+  add_foreign_key "tenant_site_media_assets", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_website_media_scope", on_delete: :restrict
+  add_foreign_key "tenant_site_media_assets", "users", column: "uploaded_by_id"
   add_foreign_key "tenant_site_pages", "organizations", on_delete: :restrict
   add_foreign_key "tenant_site_pages", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_site_pages_site_scope", on_delete: :restrict
   add_foreign_key "tenant_site_releases", "organizations", on_delete: :restrict
@@ -13305,9 +13595,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   add_foreign_key "timecards", "employees", column: "applied_employee_id"
   add_foreign_key "timecards", "pay_periods"
   add_foreign_key "timecards", "payroll_items", column: "applied_payroll_item_id"
+  add_foreign_key "timekeeping_break_types", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_break_types", "users", column: "archived_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_break_types", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_break_types", "users", column: "updated_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_breaks", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_breaks", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_breaks_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_breaks", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_timekeeping_breaks_employee_account_link", on_delete: :restrict
+  add_foreign_key "timekeeping_breaks", "timekeeping_break_types", column: ["company_break_type_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_breaks_company_break_type", on_delete: :restrict
   add_foreign_key "timekeeping_breaks", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_timekeeping_breaks_subject_employee", on_delete: :restrict
   add_foreign_key "timekeeping_breaks", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_breaks_subject", on_delete: :restrict
   add_foreign_key "timekeeping_breaks", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_breaks_kiosk_device", on_delete: :restrict
@@ -13391,6 +13686,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_21_200000) do
   add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_action_intents", column: ["intent_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_leaving_intent", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_leaving_device", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_sessions", column: ["kiosk_session_id", "company_id", "kiosk_device_id", "clock_subject_id"], primary_key: ["id", "company_id", "kiosk_device_id", "clock_subject_id"], name: "fk_tk_kiosk_leaving_session", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_legacy_pins", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_legacy_pins", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_legacy_pins_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_legacy_pins", "users", column: "imported_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_lock_events_device", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "users", column: "actor_user_id", on_delete: :restrict

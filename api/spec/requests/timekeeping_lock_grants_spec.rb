@@ -19,7 +19,7 @@ RSpec.describe "Time-lock authority and grants", type: :request do
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "manager@lock-grants.example,viewer@lock-grants.example"
+    ENV[DemoOutbound::ENV_KEY] = "manager@lock-grants.example,viewer@lock-grants.example,colleague@lock-grants.example"
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 7, 14)) { example.run }
   ensure
     ENV[DemoOutbound::ENV_KEY] = saved
@@ -61,12 +61,12 @@ RSpec.describe "Time-lock authority and grants", type: :request do
     TenantScope.with_company(company.id) { create(:timekeeping_lock_grant, company: company, user: user, granted_by_user: org_admin, **attributes) }
   end
 
-  def lock_as(user, key: SecureRandom.hex(8), starts_on: "2026-12-01", ends_on: "2026-12-05", **options)
-    call(:post, "timekeeping_period_locks", { action_key: key, starts_on: starts_on, ends_on: ends_on, reason: "Reviewed" }, as: user, **options)
+  def lock_as(user, key: SecureRandom.hex(8), starts_on: "2026-12-01", ends_on: "2026-12-05", reason: "Reviewed", **options)
+    call(:post, "timekeeping_period_locks", { action_key: key, starts_on: starts_on, ends_on: ends_on, reason: reason }, as: user, **options)
   end
 
-  def unlock_as(user, id, **options)
-    call(:post, "timekeeping_period_locks/#{id}/unlock", { action_key: SecureRandom.hex(8), reason: "Late timesheet" }, as: user, **options)
+  def unlock_as(user, id, key: SecureRandom.hex(8), reason: "Late timesheet", **options)
+    call(:post, "timekeeping_period_locks/#{id}/unlock", { action_key: key, reason: reason }, as: user, **options)
   end
 
   def expect_refused(code = nil)
@@ -300,6 +300,122 @@ RSpec.describe "Time-lock authority and grants", type: :request do
       expect(response).to have_http_status(:created), response.body
       expect(audit("timekeeping_period_lock#authorized_override").metadata)
         .to include("override_of" => "decision", "authority" => { "source" => "grant", "grant_id" => grant.id })
+    end
+  end
+
+  # Client managers see "Cornerstone" for the firm's locks and unlocks, never a
+  # staff name or reason; their own team's entries keep names and reasons.
+  describe "what client managers see of locked dates" do
+    let(:staff_reason) { "Firm close for the Guam payroll run" }
+    let(:team_reason) { "Our timesheets are checked" }
+
+    before do
+      org_admin.update!(name: "Rina Firmstaff")
+      client_manager.update!(name: "Tomas Teamlead")
+      grant_to(client_manager, grantee_kind: "client")
+    end
+
+    def lock_row(body, starts_on) = body.fetch("locks").find { |row| row["starts_on"] == starts_on }
+
+    it "shows the client team's own entries in full and the firm's as Cornerstone, in the list and in every response" do
+      staff_lock = lock_as(org_admin, starts_on: "2026-12-01", ends_on: "2026-12-02", reason: staff_reason)["lock"]
+      team_lock = lock_as(client_manager, starts_on: "2026-12-03", ends_on: "2026-12-04", reason: team_reason)
+      expect(response).to have_http_status(:created), response.body
+      expect(team_lock["lock"]).to include("locked_by" => "Tomas Teamlead", "locked_by_kind" => "your_team", "lock_reason" => team_reason)
+
+      # The client unlocks the firm's lock: the answer names them, not the firm.
+      unlocked = unlock_as(client_manager, staff_lock["id"], reason: "Missed punch fixed")["lock"]
+      expect(response).to have_http_status(:ok), response.body
+      expect(unlocked).to include("locked_by" => "Cornerstone", "locked_by_kind" => "cornerstone", "lock_reason" => nil,
+        "unlocked_by" => "Tomas Teamlead", "unlocked_by_kind" => "your_team", "unlock_reason" => "Missed punch fixed")
+      # The firm unlocks the client's lock.
+      unlock_as(org_admin, team_lock.dig("lock", "id"), reason: "Firm correction for an audit")
+      expect(response).to have_http_status(:ok), response.body
+
+      body = call(:get, "timekeeping_period_locks", as: client_manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(lock_row(body, "2026-12-01")).to include("locked_by" => "Cornerstone", "lock_reason" => nil,
+        "unlocked_by" => "Tomas Teamlead", "unlock_reason" => "Missed punch fixed")
+      expect(lock_row(body, "2026-12-03")).to include("locked_by" => "Tomas Teamlead", "lock_reason" => team_reason,
+        "unlocked_by" => "Cornerstone", "unlocked_by_kind" => "cornerstone", "unlock_reason" => nil)
+      expect(lock_row(body, "2026-12-03")).to include("locked_at", "unlocked_at", "status" => "unlocked", "ends_on" => "2026-12-04")
+      expect(response.body).not_to include("Rina Firmstaff", staff_reason, "Firm correction for an audit", org_admin.email)
+
+      # A refusal carries the lock too: the firm's unlock stays hidden there.
+      unlock_as(client_manager, team_lock.dig("lock", "id"))
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.dig("lock")).to include("unlocked_by" => "Cornerstone", "unlock_reason" => nil)
+      expect(response.body).not_to include("Rina Firmstaff", "Firm correction for an audit")
+
+      # A lock the firm still holds, refused for overlapping: dates only.
+      held = lock_as(org_admin, starts_on: "2026-12-05", ends_on: "2026-12-05", reason: staff_reason)
+      lock_as(client_manager, starts_on: "2026-12-05", ends_on: "2026-12-05", reason: team_reason)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["locked_period"]).to eq("id" => held.dig("lock", "id"), "starts_on" => "2026-12-05", "ends_on" => "2026-12-05")
+      expect(response.body).not_to include("Rina Firmstaff", staff_reason)
+    end
+
+    it "keeps every name and reason for staff" do
+      staff_lock = lock_as(org_admin, starts_on: "2026-12-01", ends_on: "2026-12-02", reason: staff_reason)["lock"]
+      lock_as(client_manager, starts_on: "2026-12-03", ends_on: "2026-12-04", reason: team_reason)
+      unlock_as(client_manager, staff_lock["id"], reason: "Missed punch fixed")
+
+      body = call(:get, "timekeeping_period_locks", as: org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(lock_row(body, "2026-12-01")).to include("locked_by" => "Rina Firmstaff", "locked_by_kind" => "cornerstone", "lock_reason" => staff_reason,
+        "unlocked_by" => "Tomas Teamlead", "unlocked_by_kind" => "your_team", "unlock_reason" => "Missed punch fixed")
+      expect(lock_row(body, "2026-12-03")).to include("locked_by" => "Tomas Teamlead", "locked_by_kind" => "your_team", "lock_reason" => team_reason,
+        "unlocked_by" => nil, "unlocked_by_kind" => nil)
+    end
+
+    it "never treats another company's client login as this company's team, and keeps each company's list to itself" do
+      outsider = create(:user, organization: organization, company: other_company, role: :client, client_access_level: "manager",
+        name: "Odile Otherco", email: "viewer@lock-grants.example", clerk_id: "user_lock_other_manager")
+      CompanyAssignment.create!(user: outsider, company: other_company)
+      # A row with no recorded kind (as from before kinds were recorded) reads as the firm's.
+      TenantScope.with_company(company.id) do
+        TimekeepingPeriodLock.create!(company: company, starts_on: Date.new(2026, 11, 1), ends_on: Date.new(2026, 11, 2), status: "locked",
+          lock_reason: "Other company's note", locked_by_user: outsider, locked_at: 1.day.ago, action_key: "outsider-lock", request_fingerprint: "f" * 64)
+      end
+      lock_as(client_manager, starts_on: "2026-12-03", ends_on: "2026-12-04", reason: team_reason)
+
+      body = call(:get, "timekeeping_period_locks", as: client_manager)
+      expect(lock_row(body, "2026-11-01")).to include("locked_by" => "Cornerstone", "locked_by_kind" => "cornerstone", "lock_reason" => nil)
+      expect(response.body).not_to include("Odile Otherco", "Other company's note")
+
+      call(:get, "timekeeping_period_locks", as: outsider, target: company)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.body).not_to include("Tomas Teamlead", team_reason)
+    end
+
+    # Which side made a change is recorded when it is made, never read from
+    # the actor's role or assignments later.
+    it "keeps a firm lock hidden after the staff login that made it becomes one of the client's managers" do
+      accountant.update!(name: "Sam Formerstaff")
+      grant_to(accountant)
+      lock_as(accountant, starts_on: "2026-12-01", ends_on: "2026-12-02", reason: staff_reason)
+      expect(response).to have_http_status(:created), response.body
+      accountant.update_columns(role: User.roles[:client], client_access_level: "manager")
+
+      body = call(:get, "timekeeping_period_locks", as: client_manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(lock_row(body, "2026-12-01")).to include("locked_by" => "Cornerstone", "locked_by_kind" => "cornerstone", "lock_reason" => nil)
+      expect(response.body).not_to include("Sam Formerstaff", staff_reason)
+    end
+
+    it "keeps the client team's lock theirs after the manager who made it loses their assignment" do
+      colleague = create(:user, organization: organization, company: company, role: :client, client_access_level: "manager",
+        name: "Lena Colleague", email: "colleague@lock-grants.example", clerk_id: "user_lock_colleague")
+      CompanyAssignment.create!(user: colleague, company: company)
+      lock_as(client_manager, starts_on: "2026-12-03", ends_on: "2026-12-04", reason: team_reason)
+      expect(response).to have_http_status(:created), response.body
+      # Removed from the company (the row is deleted) and moved to another one.
+      client_manager.company_assignments.find_by!(company: company).destroy!
+      client_manager.update_columns(company_id: other_company.id)
+
+      body = call(:get, "timekeeping_period_locks", as: colleague)
+      expect(response).to have_http_status(:ok), response.body
+      expect(lock_row(body, "2026-12-03")).to include("locked_by" => "Tomas Teamlead", "locked_by_kind" => "your_team", "lock_reason" => team_reason)
     end
   end
 

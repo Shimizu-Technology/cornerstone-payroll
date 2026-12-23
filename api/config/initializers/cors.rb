@@ -146,7 +146,7 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
   allow do
     origins { |origin, env| PayrollCors.public_tax_intake_origin_allowed?(origin, env) }
 
-    resource "/api/v1/public/tax_intake/*", headers: %w[Content-Type X-Tax-Intake-Upload-Token],
+    resource "/api/v1/public/tax_intake/*", headers: %w[Content-Type X-Tax-Intake-Upload-Token X-Tax-Intake-Office-Token],
       methods: WebsiteHostRegistry::TAX_INTAKE_METHODS.map(&:downcase), expose: %w[Retry-After],
       credentials: false, max_age: 0
   end

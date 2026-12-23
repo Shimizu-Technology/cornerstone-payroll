@@ -783,6 +783,36 @@ RSpec.describe TimeTracking::Client do
       }
     end
 
+    it "spends one deadline across connecting and the response when the caller holds row locks" do
+      source = create(:time_tracking_source, source_type: "aire_services", base_url: "https://time.example.com")
+      external_id = SecureRandom.uuid
+      stub_request(:put, "https://time.example.com/api/v1/payroll/calendar_periods/#{external_id}")
+        .to_return(status: 200, body: { payroll_calendar_period: { external_pay_period_id: external_id } }.to_json,
+          headers: { "Content-Type" => "application/json" })
+      ticks = [ 0.0, 0.5, 1.0, 4.0 ]
+      clock = -> { ticks.length > 1 ? ticks.shift : ticks.first }
+      client = client_for(source, monotonic_clock: clock)
+      allow(client).to receive(:read_response).and_call_original
+
+      client.publish_payroll_calendar_period(external_pay_period_id: external_id, payload: {}, idempotency_key: SecureRandom.uuid,
+        deadline_seconds: 12)
+
+      # Four seconds went to connecting, so the response gets the other eight, not a fresh budget.
+      expect(client).to have_received(:read_response).with(anything, anything, total_response_timeout: be_within(0.001).of(8.0))
+    end
+
+    it "caps connecting at the call's deadline when it is shorter than the open timeout" do
+      source = create(:time_tracking_source, source_type: "aire_services", base_url: "https://time.example.com")
+      timeout_runner = instance_double(Proc)
+      allow(timeout_runner).to receive(:call).and_raise(Net::OpenTimeout)
+
+      expect do
+        client_for(source, timeout_runner: timeout_runner).publish_payroll_calendar_period(
+          external_pay_period_id: SecureRandom.uuid, payload: {}, idempotency_key: SecureRandom.uuid, deadline_seconds: 3)
+      end.to raise_error(TimeTracking::Client::Error, /Could not securely reach/)
+      expect(timeout_runner).to have_received(:call).with(be_within(0.1).of(3))
+    end
+
     it "keeps AIRE's reason when it refuses a calendar publication" do
       source = create(:time_tracking_source, source_type: "aire_services", base_url: "https://time.example.com", name: "AIRE")
       external_id = SecureRandom.uuid

@@ -193,7 +193,7 @@ RSpec.describe AirePayrollCalendar::CutoffChange do
 
       travel_to(guam.local(2026, 10, 17, 9))
       calendar = pay_period.aire_payroll_calendar_period
-      allow(calendar.payroll_events).to receive(:exists?).and_return(true)
+      allow(calendar).to receive(:live_payroll_events).and_return(double(exists?: true))
       allow_any_instance_of(PayPeriod).to receive(:aire_payroll_calendar_period).and_return(calendar)
       expect { change!(action: "lock_now") }.to raise_error(described_class::Error, "Time tracking already locked this period")
     end
@@ -284,8 +284,8 @@ RSpec.describe AirePayrollCalendar::CutoffChange do
         ActiveSupport::Notifications.unsubscribe(subscriber)
       end
 
-      pay_period_lock = statements.index { |sql| sql.match?(/FROM "pay_periods".*FOR UPDATE/m) }
-      source_lock = statements.index { |sql| sql.match?(/FROM "time_tracking_sources".*FOR UPDATE/m) }
+      pay_period_lock = statements.index { |sql| sql.match?(/FROM "pay_periods".*FOR NO KEY UPDATE/m) }
+      source_lock = statements.index { |sql| sql.match?(/FROM "time_tracking_sources".*FOR NO KEY UPDATE/m) }
       first_publication_read = statements.index { |sql| sql.include?(%(FROM "aire_payroll_calendar_publications")) }
       expect([ pay_period_lock, source_lock, first_publication_read ]).to all(be_present)
       expect(pay_period_lock).to be < source_lock

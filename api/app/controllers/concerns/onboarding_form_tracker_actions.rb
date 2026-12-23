@@ -43,11 +43,16 @@ module OnboardingFormTrackerActions
     # Viewers never see a batch, and their reads never write (spec v6 §3.5).
     latest = OnboardingForms::Batch.latest(current_company) unless viewer?
     OnboardingForms::Batch.nudge!(latest) if latest && !impersonated?
-    render json: { data: tracker_payload(tracker, latest&.reload) }
+    # A mixed send runs a W-4 batch, then a W-9 batch. Keep the other form's latest batch on the page too, so its
+    # failed, skipped and left-out rows stay visible after the next batch starts. One batch runs at a time, so
+    # this one is never the running one.
+    other = OnboardingForms::Batch.latest(current_company, form_kind: latest.form_kind == "w9" ? "w4" : "w9") if latest
+    render json: { data: tracker_payload(tracker, latest&.reload, other) }
   end
 
   def preview
-    plan = OnboardingForms::Batch.preview(company: current_company, actor: current_user, employee_ids: params[:employee_ids])
+    plan = OnboardingForms::Batch.preview(company: current_company, actor: current_user, employee_ids: params[:employee_ids],
+      form_kind: batch_form_kind)
     render json: { data: plan.merge(recipients: plan[:recipients].map(&:to_h), excluded: plan[:excluded].map(&:to_h)) }
   end
 
@@ -57,7 +62,8 @@ module OnboardingFormTrackerActions
 
     skip_default_audit_log!
     batch, replayed = OnboardingForms::Batch.start!(company: current_company, actor: current_user,
-      employee_ids: params[:employee_ids], request_key: key, request: request)
+      employee_ids: params[:employee_ids], request_key: key, request: request, form_kind: batch_form_kind,
+      email_binding_confirmed: params[:email_binding_confirmed], confirmation_key: params[:confirmation_key])
     render json: { data: OnboardingForms::Batch.payload(batch, for_staff: staff?) }, status: replayed ? :ok : :accepted
   end
 
@@ -107,6 +113,14 @@ module OnboardingFormTrackerActions
 
   private
 
+  # "w4" unless the request asks for a W-9 batch; anything else is refused.
+  def batch_form_kind
+    kind = params[:form_kind].presence || "w4"
+    raise OnboardingForms::Batch::Refused, "Choose W-4 or W-9 invites." unless %w[w4 w9].include?(kind)
+
+    kind
+  end
+
   def require_batch_step_up!
     require_direct_second_factor_verification!(
       impersonation_error: "Exit Sign in as before sending invites in bulk.",
@@ -149,38 +163,77 @@ module OnboardingFormTrackerActions
     current_user.client? && current_user.client_viewer?
   end
 
+  REVIEW_FORMS = {
+    w4: { switch: W4PaperEntryService::KEY, action: :review_w4 },
+    w9: { switch: W9Digital::KEY, action: :review_w9 }
+  }.freeze
+
+  # The same checks as the review controllers' index and show. Staff:
+  # Admin::W4ReviewsController / Admin::W9ReviewsController (the form's
+  # switch and payroll operations), never under Sign in as. Client managers:
+  # ClientFormReviewAccess (the form's switch, then ClientManagerPolicy, which
+  # covers the release gate, the client portal, practice copies, View As and
+  # the per-form manager setting). Viewers never review.
+  def can_review?(form)
+    rule = REVIEW_FORMS.fetch(form)
+    return false if viewer? || impersonated?
+    return false unless ModuleSwitch.on?(current_company, rule[:switch])
+    return ClientManagerPolicy.allowed?(current_user, rule[:action], company: current_company) if current_user.client?
+
+    StaffRolePolicy.allowed?(current_user, :payroll_operations)
+  end
+
   def can_send?
     !viewer? && !impersonated? && EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
   end
 
-  def tracker_payload(tracker, latest)
+  # Bulk W-9 invites: the same senders, who may also send a Form W-9 invite.
+  def can_send_w9?
+    can_send? && W9InviteService.inviter_allowed?(current_user, current_company)
+  end
+
+  def tracker_payload(tracker, latest, other = nil)
     rows = tracker.rows
     setting = tracker.setting
+    w4_link_enabled = OnboardingForms::W4Delivery.link_enabled?(current_company, setting: setting)
     {
       company_id: current_company.id,
-      rows: rows.map { |row| row_payload(row) },
+      rows: rows.map { |row| row_payload(row, tracker) },
       counts: viewer? ? viewer_counts(rows) : counts(rows),
       setting: setting_payload(setting),
       batch: latest && OnboardingForms::Batch.payload(latest, for_staff: staff?),
+      other_batch: other && OnboardingForms::Batch.payload(other, for_staff: staff?),
       app_enabled: tracker.app_enabled?,
-      online_w4_open: OnboardingForms::W4Request.online_open?(current_company),
+      # A worker can sign a W-4 online in the app, or on an emailed W-4 link
+      # (docs/design/LOGIN_FREE_W4_LINK_2026-12-22.md §3), which needs no app.
+      online_w4_open: OnboardingForms::W4Request.online_open?(current_company) || w4_link_enabled,
+      w4_link_enabled: w4_link_enabled,
       w4_form_year: OnboardingForms::W4Request.offered_year,
       max_batch_size: OnboardingForms::Batch::MAX_SIZE,
       # Viewers can't send, so they don't get the company's sending volume.
       daily_remaining: (OnboardingForms::Batch.daily_remaining(current_company) unless viewer?),
+      daily_remaining_w9: (OnboardingForms::W9Batch.daily_remaining(current_company) unless viewer?),
+      # Why W-9 invites can't go out from here now (digital W-9 off, or its
+      # wording not approved), or nil.
+      w9_unavailable: (OnboardingForms::W9Batch.unavailable_reason(current_company) unless viewer?),
       permissions: {
         view_only: viewer? || impersonated?,
         can_send: can_send?,
+        can_send_w9: can_send_w9?,
         can_record_search: can_send?,
         can_change_setting: can_send?,
         can_print_codes: !impersonated? && EmployeeLinks.staff_management_allowed?(current_user, current_company),
+        # Whether the W-4 and W-9 review screens will open for this person, so
+        # a row's Review button never leads to a 403 or 404.
+        can_review_w4: can_review?(:w4),
+        can_review_w9: can_review?(:w9),
         staff: staff?
       }
-    }.tap { |payload| payload.delete(:daily_remaining) if viewer? }
+    }.tap { |payload| payload.except!(:daily_remaining, :daily_remaining_w9, :w9_unavailable) if viewer? }
   end
 
   # Viewers get names, the form, its status and due date (spec v6 §3.5).
-  def row_payload(row)
+  def row_payload(row, tracker)
     base = { employee_id: row.employee.id, name: row.employee.display_name, form: row.form, status: row.status,
       status_label: row.status_label, due_on: row.due_on&.iso8601 }
     return base if viewer?
@@ -190,7 +243,9 @@ module OnboardingFormTrackerActions
       masked_email: (OnboardingForms::Batch.mask_email(row.employee.email) if row.has_email),
       app_state: row.app_state, no_email: row.no_email_pile, never_received: row.never_received,
       redo_needed: row.redo_needed, send_block: row.send_block, open_request_on: row.open_request&.iso8601,
-      default_selected: row.default_selected, wording: row.wording, search: row.search && search_payload(row.search)
+      awaiting_worker: row.awaiting_worker, review_id: row.review_id,
+      default_selected: row.default_selected, wording: row.wording, search: row.search && search_payload(row.search),
+      w4_route: (tracker.w4_route(row.employee) if row.form == "w4")
     )
   end
 
@@ -198,7 +253,7 @@ module OnboardingFormTrackerActions
   def viewer_counts(rows)
     { w4: rows.count { |row| row.form == "w4" }, w9: rows.count { |row| row.form == "w9" },
       by_status: rows.group_by(&:status).transform_values(&:size), missing: rows.count(&:missing?),
-      no_email: 0, never_received: 0, redo_needed: 0, open_request: 0 }
+      no_email: 0, never_received: 0, never_received_searched: 0, redo_needed: 0, open_request: 0 }
   end
 
   def counts(rows)
@@ -210,8 +265,12 @@ module OnboardingFormTrackerActions
       missing: rows.count(&:missing?),
       no_email: rows.count(&:no_email_pile),
       never_received: w4.count(&:never_received),
+      # Of those, the ones someone searched paper for and recorded "not found".
+      # The rest (new hires, mostly) were never looked for.
+      never_received_searched: w4.count { |row| row.never_received && row.search.present? },
       redo_needed: rows.count(&:redo_needed),
-      open_request: rows.count { |row| row.open_request || row.request_line.present? }
+      # Only requests still waiting on the worker: not ones answered, closed, or on file.
+      open_request: rows.count(&:awaiting_worker)
     }
   end
 

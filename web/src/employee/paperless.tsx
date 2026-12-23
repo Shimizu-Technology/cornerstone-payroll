@@ -14,7 +14,6 @@ import { EmployeeApiError } from './api';
 import type { DeliveryConsentItem, DeliveryConsentsState, DeliveryConsentKind } from './contracts';
 import { useEmployeeAuth, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
-import { DeliveryNotice } from './deliveryNotice';
 import { afterSignUpPath } from './signupState';
 import {
   deliveryCardHidden, hideDeliveryCard, inW2GuSeason, PAPERLESS_PATH, upcomingW2GuYear, type DeliveryCardKind,
@@ -285,15 +284,13 @@ function PaperlessQuestion(): ReactElement {
 
 // ---------- Home ----------
 
-/** The confirmation from the step, and the cards that ask until there's an answer. */
+/**
+ * The cards that ask until there's an answer. The step's confirmation shows at
+ * the top of Home instead (HomeTab), where the redirect lands.
+ */
 export function DeliveryHomeCards({ now }: { now?: Date } = {}): ReactElement | null {
   const canAsk = useCanAsk();
-  return (
-    <>
-      <DeliveryNotice />
-      {canAsk && <DeliveryAskCards now={now} />}
-    </>
-  );
+  return canAsk ? <DeliveryAskCards now={now} /> : null;
 }
 
 function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
@@ -323,7 +320,8 @@ function DeliveryAskCards({ now }: { now?: Date }): ReactElement | null {
   };
   const at = now ?? new Date();
   const showPay = unanswered('pay_statements');
-  const showW2 = unanswered('w2gu') && inW2GuSeason(at);
+  // A 1099 contractor gets no W-2GU.
+  const showW2 = session.info.workerType !== '1099' && unanswered('w2gu') && inW2GuSeason(at);
   if (!showPay && !showW2) return null;
 
   return (

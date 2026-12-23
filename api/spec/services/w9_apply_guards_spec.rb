@@ -63,7 +63,7 @@ RSpec.describe W9ApplyGuards do
         review = sign_via_invite!(synthetic_w9_entries)
 
         expect { W9ReviewDecision.new(review_request: review, actor: admin).apply! }
-          .to raise_error(W9ReviewDecision::Invalid, /Riley Other already has this taxpayer ID at this company/)
+          .to raise_error(W9ReviewDecision::Invalid, /Riley Other \(record #\d+\) already has this taxpayer ID at this company/)
         expect(review.reload).to be_pending
 
         other.update!(ssn_encrypted: "899-43-5050")

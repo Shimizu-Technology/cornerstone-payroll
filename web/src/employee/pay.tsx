@@ -2,7 +2,7 @@
 // Desktop (1024px+): Pay is the list on the left and the stub on the right,
 // with Older and Newer. Phone: Pay opens directly on the full list by year,
 // with the latest stub on top; a stub opens as its own screen.
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, CalendarDays, ChevronLeft, ChevronRight, Download, FileText, House, Mail } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { formatDateRange } from '@/lib/display-date';
@@ -10,7 +10,7 @@ import { formatGuamDateTime } from '@/lib/utils';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError } from './api';
 import { askManager } from './brand';
 import type { AmountLine, EarlierVersion, EmployeeContextInfo, EarningLine, StatementDetail, StatementPage, StatementSummary, TaxLine } from './contracts';
-import { useBrand, useHideAmounts, useReadySession } from './contexts';
+import { EmployeeSessionContext, useBrand, useHideAmounts, useReadySession } from './contexts';
 import { useDownload } from './download';
 import { guamDate } from './kiosk-pin';
 import { emailOwnStatement, statementEmailProblem } from './statement-email';
@@ -21,12 +21,32 @@ import {
 import { today } from './config';
 import { Amount, HideAmountsToggle } from './HideAmounts';
 import { JobLine } from './job';
+import { DeliveryNotice } from './deliveryNotice';
 import { DeliveryHomeCards } from './paperless';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData, type DataState } from './useEmployeeData';
 import { useMediaQuery } from './useMediaQuery';
 
 const WIDE_QUERY = '(min-width: 1024px)';
+
+/** A 1099 contractor (context worker_type). Safe outside a session, where it is false. */
+function useContractor(): boolean {
+  const session = useContext(EmployeeSessionContext);
+  return session?.state.status === 'ready' && session.state.info.workerType === '1099';
+}
+
+/** Contractors are paid with nothing withheld, so "before taxes" would mislead them. */
+function GrossLabel(): ReactElement {
+  return useContractor()
+    ? <>Total pay <span className="emp-term">(gross)</span></>
+    : <>Pay before taxes <span className="emp-term">(gross)</span></>;
+}
+
+/** On a contractor's pay screens: their pay has no taxes taken out (the 1099-NEC comes later). */
+function ContractorTaxNote(): ReactElement | null {
+  if (!useContractor()) return null;
+  return <p className="emp-hint" data-testid="contractor-tax-note">No taxes are withheld from contractor payments.</p>;
+}
 
 function Money({ value, fallback = '—' }: { value: string | null | undefined; fallback?: string }): ReactElement {
   const formatted = formatMoney(value);
@@ -233,6 +253,7 @@ function LatestPay({ statement, statements }: { statement: StatementSummary; sta
           {statement.notice && <p role="status">{statement.notice}</p>}
           {hours && <p className="text-neutral-700">{hours}</p>}
           <Comparison statement={statement} statements={statements} />
+          <ContractorTaxNote />
         </>}
       </div>
       <EmpButtonLink to={`/pay/${statement.id}`} block onClick={focusHeadingOnNextScreen}>
@@ -253,7 +274,7 @@ function YearSoFar({ latest }: { latest: StatementSummary }): ReactElement {
     <div className="space-y-2">
       <dl className="emp-totals">
         <div><dt>Take-home pay</dt><dd><Money value={detail.ytdNet} /></dd></div>
-        <div><dt>Pay before taxes <span className="emp-term">(gross)</span></dt><dd><Money value={detail.ytdGross} /></dd></div>
+        <div><dt><GrossLabel /></dt><dd><Money value={detail.ytdGross} /></dd></div>
       </dl>
       <p className="emp-hint">{detail.taxYear} through {shortDate(detail.payDate)}</p>
     </div>
@@ -317,6 +338,8 @@ export function HomeTab(): ReactElement {
   const stubsOn = session.info.features.stubs;
   return (
     <Page title={name ? `Hi, ${name}` : 'Welcome'}>
+      {/* Go paperless sends the worker to the top of Home: its confirmation shows here, in view. */}
+      <DeliveryNotice />
       <JobLine />
       <FormerNotice />
       <NextPayday />
@@ -326,7 +349,7 @@ export function HomeTab(): ReactElement {
           <ScheduleHomeCard key={`schedule:${session.link.id}`} />
         </Suspense>
       )}
-      {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info.w4Task} />}
+      {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
         <div className="emp-home-grid">
@@ -345,7 +368,7 @@ export function HomeTab(): ReactElement {
           <div className="emp-column">
             <Card title="This year so far" className="emp-home-ytd">
               <Placeholder icon={CalendarDays} title="Your totals for the year will show here">
-                <p>Take-home pay and pay before taxes, added up.</p>
+                <p>{session.info.workerType === '1099' ? 'Take-home pay and total pay, added up.' : 'Take-home pay and pay before taxes, added up.'}</p>
               </Placeholder>
             </Card>
             <div className="emp-wide-only"><QuestionsCard /></div>
@@ -356,11 +379,21 @@ export function HomeTab(): ReactElement {
   );
 }
 
-function W4HomeTask({ initial }: { initial: EmployeeContextInfo['w4Task'] }): ReactElement | null {
+// What the employer's W-4 request email said, in one line under the prompt.
+const W4_REQUEST_LINES: Record<NonNullable<EmployeeContextInfo['w4Request']>['wording'], string> = {
+  please_complete: 'It sets how much federal income tax comes out of your pay.',
+  optional_update: "If you don't, your current withholding stays the same.",
+  redo_requested: "If you don't, your current withholding stays the same.",
+  exempt_renewal: 'Your exemption from withholding ends soon. To stay exempt, complete a new one.',
+};
+
+type W4HomeState = Pick<EmployeeContextInfo, 'w4Task' | 'w4Request'>;
+
+function W4HomeTask({ initial }: { initial: W4HomeState }): ReactElement | null {
   const { api, state: session, reportError, memory } = useReadySession();
   const linkId = session.link.id;
   const info = session.info;
-  const [task, setTask] = useState<EmployeeContextInfo['w4Task']>(initial);
+  const [{ w4Task: task, w4Request: request }, setTask] = useState<W4HomeState>(() => ({ w4Task: initial.w4Task, w4Request: initial.w4Request }));
 
   useEffect(() => {
     // Home refreshes the task each time it opens (a W-4 sent meanwhile shows as
@@ -373,12 +406,25 @@ function W4HomeTask({ initial }: { initial: EmployeeContextInfo['w4Task'] }): Re
     }
     const controller = new AbortController();
     void api.context(linkId, controller.signal).then(
-      info => { if (!controller.signal.aborted) setTask(info.w4Task); },
+      info => { if (!controller.signal.aborted) setTask({ w4Task: info.w4Task, w4Request: info.w4Request }); },
       error => { if (!controller.signal.aborted && isSessionError(error)) reportError(error); },
     );
     return () => controller.abort();
   }, [api, linkId, reportError, memory, info]);
 
+  // A new hire's W-4 task comes first; otherwise the request the employer emailed.
+  if (!task && request) {
+    return (
+      <Card title="Your employer asked you to complete a new W-4">
+        {request.state === 'submitted' ? <p>Submitted. Cornerstone is reviewing your form.</p> : (
+          <>
+            <p>{W4_REQUEST_LINES[request.wording]}</p>
+            <EmpButtonLink to="/taxes/withholding/form">Open your W-4</EmpButtonLink>
+          </>
+        )}
+      </Card>
+    );
+  }
   if (!task) return null;
 
   return (
@@ -564,6 +610,7 @@ function PayDesktop(): ReactElement {
     <Page title="Pay stubs" actions={hasAmounts ? <HideAmountsToggle /> : undefined}>
       <div className="emp-pay-grid">
         <Card title="Your pay">
+          <ContractorTaxNote />
           {year === null
             ? (newest.state.status === 'error' ? <LoadProblem kind={newest.state.kind} onRetry={newest.reload} what="your pay stubs" /> : <PayListSkeleton />)
             : newest.state.status === 'ready' && newest.state.data.statements.length === 0 ? <NoPayYet />
@@ -626,7 +673,7 @@ function PayListPhone(): ReactElement {
   const hasAmounts = shown.state.status === 'ready' && shown.state.data.statements.some((statement) => !statement.withdrawn);
   return (
     <Page title="Pay stubs" actions={hasAmounts ? <HideAmountsToggle /> : undefined}>
-      <Card>{body}</Card>
+      <Card><ContractorTaxNote />{body}</Card>
     </Page>
   );
 }
@@ -847,6 +894,7 @@ export function StubDetailView({
   linkSuffix?: string;
   newScreen?: boolean;
 }): ReactElement {
+  const contractor = useContractor();
   if (state.status === 'loading') return <SkeletonRows rows={6} label="Loading the pay stub" />;
   if (state.status === 'error') return <LoadProblem kind={state.kind} onRetry={reload} what="this pay stub" />;
   const stub = state.data;
@@ -881,18 +929,19 @@ export function StubDetailView({
           <p className="emp-label-quiet">Take-home pay <span className="emp-term">(net pay)</span></p>
           <p className="emp-hero-amount"><Money value={stub.netPay} /></p>
           <Comparison statement={stub} statements={siblings} />
+          <ContractorTaxNote />
         </div>
 
         {stub.note && <p className="emp-hint"><MaskedText text={stub.note} /></p>}
 
         {hasOnlyYtdEarnings && <p className="emp-no-current-earnings emp-hint">No earnings this pay period.</p>}
         {stub.earnings.length > 0 && (
-          <StubTable caption="Pay before taxes" term="gross pay" total={stub.grossPay} ytdOnly={hasOnlyYtdEarnings}>
+          <StubTable caption={contractor ? 'Total pay' : 'Pay before taxes'} term="gross pay" total={stub.grossPay} ytdOnly={hasOnlyYtdEarnings}>
             {stub.earnings.map((line, index) => <EarningRow key={`${line.label}-${index}`} line={line} />)}
           </StubTable>
         )}
         {stub.earnings.length === 0 && stub.grossPay && (
-          <dl className="emp-totals"><div><dt>Pay before taxes <span className="emp-term">(gross)</span></dt><dd><Money value={stub.grossPay} /></dd></div></dl>
+          <dl className="emp-totals"><div><dt><GrossLabel /></dt><dd><Money value={stub.grossPay} /></dd></div></dl>
         )}
         {stub.taxes.length > 0 && (
           <StubTable caption="Taxes" total={sum(stub.taxes)}>
@@ -933,7 +982,7 @@ export function StubDetailView({
             <h3 className="emp-h3">This year so far</h3>
             <dl className="emp-totals">
               {stub.ytdNet && <div><dt>Take-home pay</dt><dd><Money value={stub.ytdNet} /></dd></div>}
-              {stub.ytdGross && <div><dt>Pay before taxes <span className="emp-term">(gross)</span></dt><dd><Money value={stub.ytdGross} /></dd></div>}
+              {stub.ytdGross && <div><dt><GrossLabel /></dt><dd><Money value={stub.ytdGross} /></dd></div>}
             </dl>
             {stub.ytdNote && <p role="status" className="emp-hint">{stub.ytdNote}</p>}
           </section>

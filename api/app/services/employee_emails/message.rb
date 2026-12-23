@@ -30,7 +30,10 @@ module EmployeeEmails
 
     # action: { label:, url: } draws the button. lead: an HTML-only sentence
     # just above it. text_line: the plain-text line, "<label>: <url>" if unset.
-    def initialize(brand:, subject:, heading:, paragraphs:, action: nil, note: nil, closing: [], preheader: nil, ignorable: false, footer_lines: nil)
+    # header_subtitle: the small line under the employer's name, for mail that
+    # isn't about the employee app (a contractor's W-9 mail says "Form W-9").
+    def initialize(brand:, subject:, heading:, paragraphs:, action: nil, note: nil, closing: [], preheader: nil, ignorable: false, footer_lines: nil,
+      header_subtitle: nil)
       @brand = brand
       @subject = self.class.header_text(subject, max: SUBJECT_MAX)
       @heading = heading
@@ -41,6 +44,7 @@ module EmployeeEmails
       @preheader = preheader
       @ignorable = ignorable
       @custom_footer_lines = footer_lines
+      @header_subtitle = header_subtitle
     end
 
     # "Harbor Finch Kitchen via Cornerstone Payroll" <payroll@example.com>.
@@ -133,7 +137,7 @@ module EmployeeEmails
                     </tr>
                     <tr>
                       <td style="padding:24px 28px 0 28px;font-family:#{FONT};">
-                        <h1 style="margin:0;font-family:#{FONT};font-size:22px;line-height:1.35;font-weight:700;color:#{INK};">#{h(heading)}</h1>
+                        <h1 style="margin:0;font-family:#{FONT};font-size:22px;line-height:1.35;font-weight:700;color:#{INK};">#{text_html(heading)}</h1>
                       </td>
                     </tr>
                     #{paragraphs_html(paragraphs, top: 12)}
@@ -159,6 +163,15 @@ module EmployeeEmails
 
     def h(value)
       CGI.escapeHTML(value.to_s)
+    end
+
+    # "W-4" and "W-9" never break at the hyphen ("Form W-" on one line, "4"
+    # on the next), as in the employee app (formNames.tsx). The text stays
+    # the same, so copying and screen readers still read "W-4".
+    FORM_NAME = /\bW-[49]\b/
+
+    def text_html(value)
+      h(value).gsub(FORM_NAME) { |name| %(<span style="white-space:nowrap;">#{name}</span>) }
     end
 
     # Inbox preview text; hidden in the opened email.
@@ -194,7 +207,7 @@ module EmployeeEmails
             <td valign="middle" style="padding-right:12px;">#{mark}</td>
             <td valign="middle" style="font-family:#{FONT};">
               <div style="font-size:16px;line-height:1.3;font-weight:700;color:#{INK};">#{h(brand.name)}</div>
-              <div style="font-size:13px;line-height:1.4;color:#{MUTED_TEXT};">#{h(brand.header_subtitle)}</div>
+              <div style="font-size:13px;line-height:1.4;color:#{MUTED_TEXT};">#{h(@header_subtitle || brand.header_subtitle)}</div>
             </td>
           </tr>
         </table>
@@ -204,7 +217,7 @@ module EmployeeEmails
     def paragraphs_html(lines, top:)
       lines.each_with_index.map do |line, index|
         <<~ROW.strip
-          <tr><td style="padding:#{index.zero? ? top : 12}px 28px 0 28px;font-family:#{FONT};font-size:16px;line-height:1.6;color:#{BODY_TEXT};">#{h(line)}</td></tr>
+          <tr><td style="padding:#{index.zero? ? top : 12}px 28px 0 28px;font-family:#{FONT};font-size:16px;line-height:1.6;color:#{BODY_TEXT};">#{text_html(line)}</td></tr>
         ROW
       end.join("\n")
     end

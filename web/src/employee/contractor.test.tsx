@@ -1,0 +1,259 @@
+// @vitest-environment jsdom
+// A 1099 contractor in the employee app (Leon, Dec 22 2026): set up like an
+// employee, but the app says they're a contractor, that nothing is withheld,
+// and that their 1099-NEC (not a W-2GU) will come later. Fictional people only.
+import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '');
+});
+
+import EmployeeApp from '../EmployeeApp';
+
+const STATEMENT = {
+  id: 701,
+  pay_period: { start_date: '2026-11-01', end_date: '2026-11-14', pay_date: '2026-11-20', run_purpose: 'regular' },
+  check_date: '2026-11-20',
+  gross_pay: '500.00',
+  net_pay: '500.00',
+  total_hours: null,
+  payment: { method: 'direct_deposit', status: 'issued', issued_on: '2026-11-20', check_number_last4: null },
+  pdf_available: true,
+  corrected: false,
+};
+
+// What PayStubGenerator gives a contractor: a Contract Fee line and no tax rows.
+const DETAIL = {
+  ...STATEMENT,
+  earnings: [{ label: 'Contract Fee', hours: null, rate: '500.00', amount: '500.00', ytd: '6000.00', kind: 'regular' }],
+  taxes: [],
+  deductions: [],
+  other_pay: [],
+  ytd: { gross: '6000.00', net: '6000.00' },
+  note: null,
+  earlier_versions: [],
+};
+
+function routes(workerType: 'w2' | '1099', overrides: Record<string, () => Response> = {}): ReturnType<typeof vi.fn<typeof fetch>> {
+  const table: Record<string, () => Response> = {
+    '/employee/links': () => Response.json({ links: [{ id: 42, company_name: 'Harbor Finch Kitchen', status: 'active' }] }),
+    '/employee/context': () => Response.json({
+      first_name: 'Casey', status: 'active', worker_type: workerType, w2_delivery: 'mailed',
+      features: { stubs: true, tax_forms: true, profile_requests: false, delivery_consent: true },
+    }),
+    '/employee/statements': () => Response.json({ statements: [STATEMENT], years: [2026], next_page: null }),
+    '/employee/statements/701': () => Response.json(DETAIL),
+    '/employee/tax_forms': () => Response.json({ tax_forms: [] }),
+    '/employee/delivery_consents': () => Response.json({ items: [] }),
+    '/employee/job': () => Response.json({
+      job: { employer_name: 'Harbor Finch Kitchen', role: 'Graphic design', department: null, worker_type: workerType,
+        pay_frequency: 'biweekly', start_date: '2026-01-05', payment_method: 'direct_deposit', pay: null },
+    }),
+    ...overrides,
+  };
+  return vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+    const handler = table[path];
+    return handler ? handler() : new Response(null, { status: 404 });
+  });
+}
+
+function calledPaths(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): string[] {
+  return fetchMock.mock.calls.map(([input]) => new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, ''));
+}
+
+beforeEach(() => {
+  sessionStorage.setItem('employee-dev-preview-signed-in', 'true');
+});
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
+
+describe('a contractor in the employee app', () => {
+  it('says on Home that they are a contractor and that no taxes are withheld', async () => {
+    window.history.pushState({}, '', '/');
+    vi.stubGlobal('fetch', routes('1099'));
+    render(<EmployeeApp />);
+    expect(await screen.findByText('Graphic design · Contractor (1099)')).toBeTruthy();
+    const latest = await screen.findByRole('region', { name: 'Latest pay' });
+    expect(await within(latest).findByText('No taxes are withheld from contractor payments.')).toBeTruthy();
+    expect(await screen.findByText('Total pay')).toBeTruthy();
+    expect(screen.queryByText(/Pay before taxes/)).toBeNull();
+  });
+
+  it('shows a pay stub with the contract fee, no tax table and the no-tax note', async () => {
+    window.history.pushState({}, '', '/pay/701');
+    vi.stubGlobal('fetch', routes('1099'));
+    render(<EmployeeApp />);
+    const stub = await screen.findByRole('article');
+    expect(await within(stub).findByText('Contract Fee')).toBeTruthy();
+    expect(within(stub).getByText('No taxes are withheld from contractor payments.')).toBeTruthy();
+    // The earnings table and This year so far both say Total pay.
+    expect(within(stub).getAllByText('Total pay')).toHaveLength(2);
+    expect(within(stub).queryByText('Taxes')).toBeNull();
+    expect(within(stub).queryByText(/Pay before taxes/)).toBeNull();
+  });
+
+  it('shows where the 1099-NEC will be in Tax forms, with no W-2GU, W-4 or W-2GU paperless choice', async () => {
+    window.history.pushState({}, '', '/taxes');
+    const fetchMock = routes('1099');
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
+    expect(await screen.findByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
+    expect(screen.queryByText(/W-2GU/)).toBeNull();
+    expect(screen.queryByText(/W-4/)).toBeNull();
+    // The list is read, so a posted 1099-NEC shows once it's issued.
+    expect(calledPaths(fetchMock)).toContain('/employee/tax_forms');
+  });
+
+  it('lists a posted 1099-NEC in place of the placeholder, and a withdrawn one as being corrected', async () => {
+    window.history.pushState({}, '', '/taxes');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/tax_forms': () => Response.json({ tax_forms: [
+        { id: '91', tax_year: 2026, kind: 'form_1099_nec', status: 'posted', corrected: false, pdf_available: true },
+        { id: '90', tax_year: 2025, kind: 'form_1099_nec', status: 'withdrawn', corrected: false, pdf_available: false },
+      ] }),
+    }));
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('heading', { name: '2026 1099-NEC' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Download 1099-NEC/ })).toBeTruthy();
+    expect(screen.getByText('Your 2026 Form 1099-NEC. It shows what you were paid as a contractor.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '2025 1099-NEC' })).toBeTruthy();
+    expect(screen.getByText('A corrected form is being prepared')).toBeTruthy();
+    // A withdrawn 1099-NEC isn't reposted in the app; the corrected one comes on paper.
+    expect(screen.getByText('Your corrected 1099-NEC will be sent to you on paper. It replaces the earlier one.')).toBeTruthy();
+    expect(screen.queryByText(/post it here/)).toBeNull();
+    expect(screen.queryByText("Your 1099-NEC will appear here after it's issued")).toBeNull();
+    expect(screen.queryByText(/W-2GU/)).toBeNull();
+  });
+
+  it('reads the list again on each visit, so a copy withdrawn since the last one shows as being corrected', async () => {
+    window.history.pushState({}, '', '/taxes');
+    let status = 'posted';
+    const fetchMock = routes('1099', {
+      '/employee/tax_forms': () => Response.json({ tax_forms: [
+        { id: '91', tax_year: 2026, kind: 'form_1099_nec', status, corrected: false, pdf_available: status === 'posted' },
+      ] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+    expect(await screen.findByRole('button', { name: /Download 1099-NEC/ })).toBeTruthy();
+
+    // Staff withdraw the copy while the contractor is elsewhere in the app.
+    status = 'withdrawn';
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    await userEvent.click(within(nav).getByRole('link', { name: 'Home' }));
+    await userEvent.click(within(nav).getByRole('link', { name: 'Tax forms' }));
+    expect(await screen.findByText('A corrected form is being prepared')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Download 1099-NEC/ })).toBeNull();
+    expect(calledPaths(fetchMock).filter((path) => path === '/employee/tax_forms')).toHaveLength(2);
+  });
+
+  it('shows the placeholder without asking for forms while the app\'s tax forms are off', async () => {
+    window.history.pushState({}, '', '/taxes');
+    const fetchMock = routes('1099', {
+      '/employee/context': () => Response.json({
+        first_name: 'Casey', status: 'active', worker_type: '1099', w2_delivery: 'mailed',
+        features: { stubs: true, tax_forms: false, profile_requests: false, delivery_consent: false },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+    expect(await screen.findByText("Your 1099-NEC will appear here after it's issued")).toBeTruthy();
+    expect(screen.getByText(/You'll also get a paper copy\./)).toBeTruthy();
+    expect(screen.queryByText(/No taxes are withheld/)).toBeNull();
+    expect(calledPaths(fetchMock)).not.toContain('/employee/tax_forms');
+  });
+
+  it('says My info uses the address for a 1099-NEC, not a W-2', async () => {
+    window.history.pushState({}, '', '/my-info');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/context': () => Response.json({
+        first_name: 'Casey', status: 'active', worker_type: '1099', w2_delivery: 'mailed',
+        features: { stubs: true, tax_forms: true, profile_requests: true, delivery_consent: true },
+      }),
+      '/employee/profile': () => Response.json({
+        legal_name: 'Casey Synthetic', email: 'casey@example.net', email_verified: true, phone: null, phone_confirmed: false,
+        address: { address_line1: '100 Example Rd', address_line2: null, city: 'Tamuning', state: 'GU', zip: '96913' },
+        payment_method: 'direct_deposit', emergency_contacts: [], address_request: null, other_request_pending: false,
+      }),
+    }));
+    render(<EmployeeApp />);
+    expect(await screen.findByText('Used for payments, your 1099-NEC and other tax and work documents.')).toBeTruthy();
+    expect(screen.queryByText(/W-2/)).toBeNull();
+  });
+
+  // A W-2GU consent from months as an employee (StatusPresenter.kinds_for
+  // lists it only then): its status and Withdraw show, never a consent or
+  // keep-paper form, which the API would refuse.
+  function consentItem(kind: 'pay_statements' | 'w2gu', status: 'not_consented' | 'consented' | 'withdrawn') {
+    const title = kind === 'w2gu' ? 'Electronic Form W-2GU Delivery Consent' : 'Electronic Pay Statement Delivery Consent';
+    return {
+      kind, status,
+      active_consent: status === 'consented'
+        ? { id: 12, disclosure_version: 'v1', disclosure_digest: 'b'.repeat(64), given_at: '2026-05-01T10:00:00Z',
+          method: 'employee_portal_pdf_verified', matches_current_disclosure: true }
+        : null,
+      last_withdrawn_at: status === 'withdrawn' ? '2026-11-25T11:15:00Z' : null,
+      disclosure: { version: 'v1', title, text: 'Paper copy unless you consent.', digest: 'b'.repeat(64),
+        published_at: '2026-01-01T00:00:00Z', draft_marker: false },
+      requires_access_proof: kind === 'w2gu', email_notice_locked_on: false, paper_continues: true, electronic_only_ready: false,
+    };
+  }
+
+  async function myInfoWithConsents(consents: unknown[]): Promise<void> {
+    window.history.pushState({}, '', '/my-info');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/delivery_consents': () => Response.json({ paper_delivery_continues: true, consents }),
+    }));
+    render(<EmployeeApp />);
+    await screen.findByRole('region', { name: 'Electronic pay statements' });
+  }
+
+  it('shows a leftover W-2GU consent with Withdraw, but no consent form', async () => {
+    await myInfoWithConsents([consentItem('pay_statements', 'not_consented'), consentItem('w2gu', 'consented')]);
+    const card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
+    expect(within(card).getByRole('button', { name: 'Switch back to paper (withdraw consent)' })).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'Consent to electronic Form W-2GU' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /Keep paper/ })).toBeNull();
+    // Pay statements still offer the form, as for anyone.
+    expect(within(screen.getByRole('region', { name: 'Electronic pay statements' })).getByRole('button', { name: /Keep paper/ })).toBeTruthy();
+  });
+
+  it('shows a withdrawn leftover W-2GU consent as withdrawn, with no form to consent again', async () => {
+    await myInfoWithConsents([consentItem('pay_statements', 'not_consented'), consentItem('w2gu', 'withdrawn')]);
+    const card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
+    expect(within(card).getByText(/You withdrew electronic consent on/)).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'Consent to electronic Form W-2GU' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /Keep paper/ })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Switch back to paper (withdraw consent)' })).toBeNull();
+  });
+
+  it('shows no W-2GU card to a contractor with no W-2GU record', async () => {
+    await myInfoWithConsents([consentItem('pay_statements', 'not_consented')]);
+    expect(screen.queryByRole('region', { name: 'Electronic Form W-2GU' })).toBeNull();
+  });
+
+  it('keeps the W-2 wording for an employee', async () => {
+    window.history.pushState({}, '', '/pay/701');
+    vi.stubGlobal('fetch', routes('w2', {
+      '/employee/statements/701': () => Response.json({ ...DETAIL, earnings: [{ label: 'Regular', hours: '40.00', rate: '12.50', amount: '500.00', ytd: '6000.00', kind: 'regular' }] }),
+    }));
+    render(<EmployeeApp />);
+    const stub = await screen.findByRole('article');
+    expect(await within(stub).findByText('Regular')).toBeTruthy();
+    expect(within(stub).queryByText('No taxes are withheld from contractor payments.')).toBeNull();
+    expect(within(stub).getAllByText(/Pay before taxes/).length).toBeGreaterThan(0);
+  });
+});

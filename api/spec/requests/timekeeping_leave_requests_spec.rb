@@ -206,6 +206,53 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: "timekeeping_leave_request#submit").count }).to eq(7)
     end
 
+    it "refuses a 1099 contractor's leave reads and writes but lets staff decide a request made before the change" do
+      existing = request_leave(worker_a, link_a, { leave_type: "vacation", start_date: "2026-12-28" })
+      existing_id = existing.dig("leave_request", "id")
+      expect(existing_id).to be_present
+      # A second request, cancelled while still W-2, so undo-cancel is in its window.
+      cancelled_id = request_leave(worker_a, link_a, { leave_type: "personal", start_date: "2027-01-04" }).dig("leave_request", "id")
+      post "/api/v1/employee/leave_requests/cancel", params: { id: cancelled_id, expected_version: 0 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("leave_request", "can_undo_cancel")).to be(true)
+      TenantScope.with_company(company.id) { employee_a.update_columns(employment_type: "contractor") }
+      status_of = ->(id) { TenantScope.with_company(company.id) { TimekeepingLeaveRequest.find(id).status } }
+      count = -> { TenantScope.with_company(company.id) { TimekeepingLeaveRequest.where(company_id: company.id).count } }
+
+      get "/api/v1/employee/leave_requests", headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:not_found)
+      request_leave(worker_a, link_a, { leave_type: "sick", start_date: "2026-12-29" })
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/leave_requests/cancel", params: { id: existing_id, expected_version: 0 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/leave_requests/undo_cancel", params: { id: cancelled_id, expected_version: 1 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:not_found)
+      expect(status_of.call(cancelled_id)).to eq("cancelled")
+      expect(count.call).to eq(2)
+
+      # The service refuses under lock too, even if a request got past the controller.
+      allow_any_instance_of(Api::V1::EmployeePortal::LeaveRequestsController).to receive(:require_leave_access!).and_return(nil)
+      allow(Timekeeping::LeaveRequests::NotFoundError).to receive(:new).and_call_original
+      request_leave(worker_a, link_a, { leave_type: "sick", start_date: "2026-12-29" })
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/leave_requests/cancel", params: { id: existing_id, expected_version: 0 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/leave_requests/undo_cancel", params: { id: cancelled_id, expected_version: 1 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:not_found)
+      expect(Timekeeping::LeaveRequests::NotFoundError).to have_received(:new).with("leave_unavailable", anything).exactly(3).times
+      expect(status_of.call(cancelled_id)).to eq("cancelled")
+      expect(status_of.call(existing_id)).to eq("pending")
+      expect(count.call).to eq(2)
+      # Restore the controller check, so the coworker below goes through it.
+      allow_any_instance_of(Api::V1::EmployeePortal::LeaveRequestsController).to receive(:require_leave_access!).and_call_original
+
+      # A W-2 coworker is unaffected, and staff can still clear the old request.
+      request_leave(worker_b, link_b, { leave_type: "sick", start_date: "2026-12-29" })
+      expect(response).to have_http_status(:created), response.body
+      staff_decide(org_admin, existing_id, "decline", { expected_version: 0, reason: "Contractor, no leave" })
+      expect(response).to have_http_status(:ok), response.body
+    end
+
     it "cancels a waiting request, undoes the cancellation inside the window and refuses it afterwards" do
       body = request_leave(worker_a, link_a, { leave_type: "vacation", start_date: "2026-12-21", end_date: "2026-12-22" })
       id = body.dig("leave_request", "id")
@@ -787,6 +834,15 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       get "/api/v1/employee/context", headers: worker_headers(worker_a, link_a)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["features"]).to include("phone_clock" => true, "leave_requests" => true)
+
+      # A 1099 contractor keeps the time clock but has no leave to request (Dec 23 walkthrough).
+      TenantScope.with_company(company.id) { employee_a.update_columns(employment_type: "contractor") }
+      get "/api/v1/employee/context", headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("worker_type" => "1099")
+      expect(response.parsed_body["features"]).to include("phone_clock" => true)
+      expect(response.parsed_body["features"]).not_to include("leave_requests")
+      TenantScope.with_company(company.id) { employee_a.update_columns(employment_type: "hourly") }
 
       get "/api/v1/supervisor/context", headers: headers_for(real_sup, target_company: real_company)
       expect(response).to have_http_status(:ok), response.body

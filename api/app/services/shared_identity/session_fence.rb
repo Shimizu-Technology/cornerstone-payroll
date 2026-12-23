@@ -22,7 +22,7 @@ module SharedIdentity
     def enforced_for?(user)
       return false unless user.present?
 
-      user.portal_employee? || user.tax_only? || user.tax_client? || user.time_supervisor? || user.demo_client?
+      user.portal_employee? || user.tax_only? || user.tax_client? || user.time_supervisor? || user.website_editor? || user.demo_client?
     end
 
     def evaluate(user, payload, clerk: nil)

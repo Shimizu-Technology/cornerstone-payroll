@@ -162,6 +162,67 @@ RSpec.describe Rack::Attack do
     end
   end
 
+  describe "W-4 link rate limits" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:client) { Rack::MockRequest.new(described_class.new(->(_env) { [ 200, {}, [ "ok" ] ] })) }
+
+    around do |example|
+      freeze_time do
+        described_class.cache.store.clear
+        example.run
+      ensure
+        described_class.cache.store.clear
+      end
+    end
+
+    def w4_post(action, ip:, link: "a" * 43, session: "b" * 43)
+      client.post("/api/v1/public/w4_invites/#{action}", "REMOTE_ADDR" => ip,
+        "HTTP_X_W4_LINK_SESSION" => link, "HTTP_X_W4_SESSION_TOKEN" => session)
+    end
+
+    %w[send_otp verify_otp].each do |action|
+      it "limits #{action} by link session across networks and by IP across sessions" do
+        session_limit = described_class.throttles.fetch("w4link/#{action}_session").limit
+        ip_limit = described_class.throttles.fetch("w4link/#{action}_ip").limit
+        session_limit.times { |i| expect(w4_post(action, ip: "203.0.113.#{i + 1}").status).to eq(200) }
+        expect(w4_post(action, ip: "198.51.100.1").status).to eq(429)
+        ip_limit.times do |i|
+          link = Digest::SHA256.base64digest("fixture-#{i}").tr("+/", "-_").delete("=")
+          expect(w4_post(action, ip: "192.0.2.12", link: link).status).to eq(200)
+        end
+        expect(w4_post(action, ip: "192.0.2.12", link: "c" * 43).status).to eq(429)
+      end
+    end
+
+    %w[exchange not_meant_for_me].each do |action|
+      it "limits #{action} by IP" do
+        described_class.throttles.fetch("w4link/#{action}_ip").limit.times do
+          expect(w4_post(action, ip: "192.0.2.12").status).to eq(200)
+        end
+        expect(w4_post(action, ip: "192.0.2.12").status).to eq(429)
+        expect(w4_post(action, ip: "192.0.2.13").status).to eq(200)
+      end
+    end
+
+    it "limits the form pages per signing session across networks, and per IP" do
+      session_limit = described_class.throttles.fetch("w4link/form_session").limit
+      session_limit.times { |i| expect(w4_post(%w[draft save_step confirm sign][i % 4], ip: "203.0.113.#{i + 1}").status).to eq(200) }
+      expect(w4_post("sign", ip: "198.51.100.1").status).to eq(429)
+      expect(w4_post("sign", ip: "198.51.100.1", session: "d" * 43).status).to eq(200)
+
+      described_class.cache.store.clear
+      ip_limit = described_class.throttles.fetch("w4link/form_ip").limit
+      ip_limit.times { |i| expect(w4_post("save_step", ip: "192.0.2.40", session: Digest::SHA256.hexdigest(i.to_s)[0, 43]).status).to eq(200) }
+      expect(w4_post("save_step", ip: "192.0.2.40", session: "e" * 43).status).to eq(429)
+    end
+
+    it "leaves the W-9 link's limits apart" do
+      described_class.throttles.fetch("w4link/exchange_ip").limit.times { w4_post("exchange", ip: "192.0.2.12") }
+      expect(client.post("/api/v1/public/w9_invites/exchange", "REMOTE_ADDR" => "192.0.2.12").status).to eq(200)
+    end
+  end
+
   describe "AIRE worker statement throttles" do
     let(:app) { described_class.new(lambda { |_env| [ 200, { "Content-Type" => "text/plain" }, [ "ok" ] ] }) }
     let(:worker) { "6f1c1d3e-9a4b-4c2d-8e7f-0a1b2c3d4e5f" }
@@ -619,6 +680,91 @@ RSpec.describe Rack::Attack do
       throttled = client.post(verify_path, "REMOTE_ADDR" => tax_server_ip)
       expect(throttled.status).to eq(429)
       expect(throttled["Retry-After"]).to eq("60")
+    end
+  end
+
+  describe "Tax intake front-desk tablet allowance" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:client) { Rack::MockRequest.new(described_class.new(->(_env) { [ 200, {}, [ "ok" ] ] })) }
+    let(:intake_path) { "/api/v1/public/tax_intake/submissions" }
+    let(:office_code) { TaxIntakeOfficeToken.issue(organization_id: 41).first }
+    # Every hosted request resolves to the same Cloudflare hop, so the
+    # tablet and anonymous visitors share an address here on purpose.
+    let(:shared_hop) { "203.0.113.10" }
+
+    around do |example|
+      # The start of an hour, so a minute's travel never crosses into the next hourly bucket.
+      travel_to(Time.utc(2027, 2, 8, 9, 0, 0)) do
+        described_class.cache.store.clear
+        example.run
+      ensure
+        described_class.cache.store.clear
+      end
+    end
+
+    def submit(code: nil, address: shared_hop)
+      headers = { "REMOTE_ADDR" => address, "CONTENT_TYPE" => "application/json", input: "{}" }
+      headers[TaxIntakeOfficeToken::RACK_HEADER] = code if code
+      client.post(intake_path, headers)
+    end
+
+    def discriminators(code: nil, path: intake_path)
+      env = Rack::MockRequest.env_for(path, method: "POST", "REMOTE_ADDR" => shared_hop)
+      env[TaxIntakeOfficeToken::RACK_HEADER] = code if code
+      request = Rack::Attack::Request.new(env)
+      %w[tax_intake/submissions_ip tax_intake/submissions_office].index_with do |name|
+        described_class.throttles.fetch(name).block.call(request)
+      end
+    end
+
+    it "moves a valid tablet code to the organization's 300 per hour bucket and keeps 30 per hour per IP for everyone else" do
+      expect(described_class.throttles.fetch("tax_intake/submissions_ip").limit).to eq(30)
+      expect(described_class.throttles.fetch("tax_intake/submissions_office").limit).to eq(300)
+      expect(described_class.throttles.fetch("tax_intake/submissions_office").period).to eq(1.hour)
+
+      expect(discriminators(code: office_code)).to eq("tax_intake/submissions_ip" => nil, "tax_intake/submissions_office" => "tax-intake-office:41")
+      expect(discriminators).to eq("tax_intake/submissions_ip" => shared_hop, "tax_intake/submissions_office" => nil)
+
+      30.times { expect(submit.status).to eq(200) }
+      response = submit
+      expect(response.status).to eq(429)
+      expect(response["Retry-After"]).to eq("3600")
+      # The anonymous bucket is full, but the tablet on the same address isn't in it.
+      60.times { expect(submit(code: office_code).status).to eq(200) }
+    end
+
+    it "throttles the organization's tablets after 300 submissions in an hour, across codes" do
+      second_code = TaxIntakeOfficeToken.issue(organization_id: 41).first
+      300.times do |i|
+        travel 1.minute if i == 200
+        expect(submit(code: i.even? ? office_code : second_code).status).to eq(200)
+      end
+      response = submit(code: office_code)
+      expect(response.status).to eq(429)
+      expect(response["Retry-After"]).to eq("3600")
+      expect(submit(code: TaxIntakeOfficeToken.issue(organization_id: 42).first).status).to eq(200)
+    end
+
+    it "keeps the per-IP limit for a tampered, expired or withdrawn code, and leaves uploads alone" do
+      expect(discriminators(code: "#{office_code}x")).to include("tax_intake/submissions_ip" => shared_hop, "tax_intake/submissions_office" => nil)
+      expired = TaxIntakeOfficeToken.issue(organization_id: 41, now: 2.years.ago).first
+      expect(discriminators(code: expired)).to include("tax_intake/submissions_ip" => shared_hop)
+
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(TaxIntakeOfficeToken::GENERATION_ENV).and_return("2")
+      expect(discriminators(code: office_code)).to include("tax_intake/submissions_ip" => shared_hop)
+
+      upload_path = "#{intake_path}/#{SecureRandom.uuid}/documents"
+      expect(discriminators(code: office_code, path: upload_path)).to eq("tax_intake/submissions_ip" => nil, "tax_intake/submissions_office" => nil)
+    end
+
+    it "applies the per-IP limit when checking the code fails" do
+      allow(TaxIntakeOfficeToken).to receive(:verify).and_raise(StandardError, "verifier failed")
+
+      expect(discriminators(code: office_code)).to eq("tax_intake/submissions_ip" => shared_hop, "tax_intake/submissions_office" => nil)
+      30.times { expect(submit(code: office_code).status).to eq(200) }
+      expect(submit(code: office_code).status).to eq(429)
     end
   end
 end

@@ -11,13 +11,11 @@ import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   boardDateLabel, DAILY_PRIORITY_LABELS, DAILY_STATUS_LABELS, featureUnavailable, formatCents, guamDueLabel, guamToday,
-  hasUnpaidBalance, isInReviewStage, isReadyForPickupStage, isReturnDueWithinDays, isReturnLate, isWaitingForReviewer,
-  resolveWorkflowStage, RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath,
+  isReturnLate, RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath,
   taxReturnPath,
 } from '@/lib/tax-practice';
-import { fetchTaxReturnsUpToCap } from '@/lib/tax-returns-loader';
 import { cn } from '@/lib/utils';
-import { taxPracticeApi, type TaxReturnSummary, type TaxWorkflowStage } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxReturnsSummary, type TaxReturnSummary, type TaxWorkflowStage } from '@/services/tax-practice';
 import { taxWorkApi, type DailyTask } from '@/services/tax-practice-work';
 
 function returnLabel(item: TaxReturnSummary): string {
@@ -66,9 +64,7 @@ export function TaxHome(): ReactElement {
   const context = useTaxPractice();
   const navigate = useNavigate();
   const today = guamToday();
-  const [returns, setReturns] = useState<TaxReturnSummary[]>();
-  const [totalReturns, setTotalReturns] = useState(0);
-  const [returnsCapped, setReturnsCapped] = useState(false);
+  const [summary, setSummary] = useState<TaxReturnsSummary>();
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
   const [activeClientsCount, setActiveClientsCount] = useState<number>();
   const [dailyTasks, setDailyTasks] = useState<DailyTask[]>();
@@ -87,7 +83,8 @@ export function TaxHome(): ReactElement {
     setDailyUnavailable(false);
     setDailyFailed(false);
 
-    const returnsReq = fetchTaxReturnsUpToCap({}, { signal: controller.signal });
+    // One request for every count, worked out on the server for the whole practice.
+    const returnsReq = taxPracticeApi.getReturnsSummary(controller.signal);
     const stagesReq = taxPracticeApi.listWorkflowStages(controller.signal).catch(() => [] as TaxWorkflowStage[]);
     const clientsReq = taxPracticeApi.listClients({ archived: 'active', per_page: 1 }, controller.signal)
       .then((page) => page.total)
@@ -101,11 +98,9 @@ export function TaxHome(): ReactElement {
       });
 
     Promise.all([returnsReq, stagesReq, clientsReq, dailyReq])
-      .then(([returnBatch, stageList, clientsTotal, dailyResult]) => {
+      .then(([returnsSummary, stageList, clientsTotal, dailyResult]) => {
         if (controller.signal.aborted) return;
-        setReturns(returnBatch.items);
-        setTotalReturns(returnBatch.total);
-        setReturnsCapped(returnBatch.capped);
+        setSummary(returnsSummary);
         setStages(stageList);
         setActiveClientsCount(clientsTotal);
         if (dailyResult.status === 'ok') setDailyTasks(dailyResult.tasks);
@@ -114,7 +109,7 @@ export function TaxHome(): ReactElement {
       })
       .catch(() => {
         if (controller.signal.aborted) return;
-        setReturns(undefined);
+        setSummary(undefined);
         setLoadError('Your Tax Practice overview couldn’t be loaded. Check your connection and try again.');
       })
       .finally(() => {
@@ -124,34 +119,25 @@ export function TaxHome(): ReactElement {
     return () => controller.abort();
   }, [today, attempt]);
 
-  const stagesById = useMemo(
-    () => new Map(stages.map((stage) => [stage.id, stage])),
-    [stages],
-  );
-
   const metrics = useMemo(() => {
-    const list = returns ?? [];
-    const late = list
-      .filter((item) => isReturnLate(item, today))
-      .sort((a, b) => (a.due_on ?? '').localeCompare(b.due_on ?? ''));
-    const dueSoon = list.filter((item) => isReturnDueWithinDays(item, 7, today));
-    const inReview = list.filter((item) => {
-      const stage = resolveWorkflowStage(item.stage, stagesById);
-      return !stage?.is_terminal && isInReviewStage(stage);
-    });
-    const readyForPickup = list.filter((item) => {
-      const stage = resolveWorkflowStage(item.stage, stagesById);
-      return !stage?.is_terminal && isReadyForPickupStage(stage);
-    });
-    const unpaid = list.filter((item) => hasUnpaidBalance(item));
-    const waitingForMyReview = list
-      .filter((item) => isWaitingForReviewer(item, context.user_id, stagesById))
-      .sort((a, b) => (a.due_on ?? '9999-12-31').localeCompare(b.due_on ?? '9999-12-31'));
+    const counts = summary?.counts;
+    return {
+      late: counts?.late ?? 0,
+      dueSoon: counts?.due_soon ?? 0,
+      inReview: counts?.in_review ?? 0,
+      readyForPickup: counts?.ready_for_pickup ?? 0,
+      unpaid: counts?.unpaid ?? 0,
+      waitingForMyReview: counts?.waiting_for_my_review ?? 0,
+      lateList: summary?.late_returns ?? [],
+      waitingList: summary?.waiting_for_my_review ?? [],
+    };
+  }, [summary]);
 
-    return { late, dueSoon, inReview, readyForPickup, unpaid, waitingForMyReview };
-  }, [returns, stagesById, today, context.user_id]);
-
-  const staffPeople = useTaxStaffPeople(context, { seedReturns: returns, skipReturnsFetch: true });
+  const seedReturns = useMemo(
+    () => (summary ? [...summary.late_returns, ...summary.waiting_for_my_review] : undefined),
+    [summary],
+  );
+  const staffPeople = useTaxStaffPeople(context, { seedReturns, skipReturnsFetch: true });
 
   const inReviewHref = `${TAX_RETURNS_PATH}?quick=in_review`;
   const readyPickupHref = `${TAX_RETURNS_PATH}?quick=ready_for_pickup`;
@@ -181,7 +167,7 @@ export function TaxHome(): ReactElement {
           <span>{loadError}</span>
           <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
         </Alert>
-      ) : loading && !returns ? (
+      ) : loading && !summary ? (
         <div className="space-y-4" role="status" aria-label="Loading Tax Home">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {[0, 1, 2, 3, 4].map((index) => <Skeleton key={index} className="h-28 w-full rounded-2xl" />)}
@@ -195,46 +181,41 @@ export function TaxHome(): ReactElement {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               <SummaryTile
                 label="Late"
-                count={metrics.late.length}
-                hint={metrics.late.length === 0 ? (returnsCapped ? 'None in the newest loaded returns' : 'All open returns on time') : 'Past due date'}
+                count={metrics.late}
+                hint={metrics.late === 0 ? 'All open returns on time' : 'Past due date'}
                 href={`${TAX_RETURNS_PATH}?due=late`}
-                alert={metrics.late.length > 0}
+                alert={metrics.late > 0}
                 icon={<AlertTriangle aria-hidden="true" className="h-4 w-4" />}
               />
               <SummaryTile
                 label="Due in 7 days"
-                count={metrics.dueSoon.length}
+                count={metrics.dueSoon}
                 hint="Open returns due soon"
                 href={`${TAX_RETURNS_PATH}?due=week`}
                 icon={<CalendarClock aria-hidden="true" className="h-4 w-4" />}
               />
               <SummaryTile
                 label="In review"
-                count={metrics.inReview.length}
+                count={metrics.inReview}
                 hint="Waiting for a check"
                 href={inReviewHref}
                 icon={<ClipboardCheck aria-hidden="true" className="h-4 w-4" />}
               />
               <SummaryTile
                 label="Ready for pickup"
-                count={metrics.readyForPickup.length}
+                count={metrics.readyForPickup}
                 hint="Ready for the client"
                 href={readyPickupHref}
                 icon={<PackageCheck aria-hidden="true" className="h-4 w-4" />}
               />
               <SummaryTile
                 label="Unpaid balance"
-                count={metrics.unpaid.length}
+                count={metrics.unpaid}
                 hint="Returns with balance due"
-                href={`${TAX_RETURNS_PATH}?balance=unpaid`}
+                href={`${TAX_RETURNS_PATH}?balance=unpaid&state=all`}
                 icon={<Wallet aria-hidden="true" className="h-4 w-4" />}
               />
             </div>
-            {returnsCapped && (
-              <p className="mt-2 text-xs text-neutral-600">
-                Counts and queues reflect the newest {returns?.length ?? 0} of {totalReturns} returns. Open <Link to={TAX_RETURNS_PATH} className="font-semibold text-primary-800 underline underline-offset-4">Returns</Link> and filter by tax year to check older returns.
-              </p>
-            )}
           </section>
 
           <div className="grid gap-6 lg:grid-cols-2">
@@ -242,21 +223,19 @@ export function TaxHome(): ReactElement {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h2 id="tax-home-review-title" className="text-base font-bold text-neutral-950">Waiting for my review</h2>
-                  <Badge variant={metrics.waitingForMyReview.length > 0 ? 'info' : 'default'}>{metrics.waitingForMyReview.length}</Badge>
+                  <Badge variant={metrics.waitingForMyReview > 0 ? 'info' : 'default'}>{metrics.waitingForMyReview}</Badge>
                 </div>
                 <Link to={`${TAX_RETURNS_PATH}?review=me`} className="inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-primary-800 underline-offset-4 hover:underline sm:min-h-0">
                   See queue<ArrowRight aria-hidden="true" className="h-4 w-4" />
                 </Link>
               </div>
-              {metrics.waitingForMyReview.length === 0 ? (
+              {metrics.waitingList.length === 0 ? (
                 <p className="mt-3 rounded-xl border border-dashed border-neutral-200 px-4 py-5 text-sm text-neutral-600">
-                  {returnsCapped
-                    ? `No returns waiting for your review in the newest ${returns?.length ?? 0} of ${totalReturns} returns.`
-                    : 'No returns are waiting for your review right now.'}
+                  No returns are waiting for your review right now.
                 </p>
               ) : (
                 <ul aria-label="Returns waiting for my review" className="mt-3 divide-y divide-neutral-200">
-                  {metrics.waitingForMyReview.slice(0, 6).map((item) => {
+                  {metrics.waitingList.slice(0, 6).map((item) => {
                     const late = isReturnLate(item, today);
                     return (
                       <li key={item.id} className="flex flex-col gap-2 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
@@ -344,7 +323,7 @@ export function TaxHome(): ReactElement {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 id="tax-home-late-title" className="text-base font-bold text-neutral-950">Late returns</h2>
-                <Badge variant={metrics.late.length > 0 ? 'danger' : 'success'}>{metrics.late.length}</Badge>
+                <Badge variant={metrics.late > 0 ? 'danger' : 'success'}>{metrics.late}</Badge>
               </div>
               <div className="flex items-center gap-4">
                 <Link to={TAX_CLIENTS_PATH} className="inline-flex min-h-11 items-center text-sm font-semibold text-neutral-700 underline-offset-4 hover:text-neutral-950 hover:underline sm:min-h-0">
@@ -355,18 +334,14 @@ export function TaxHome(): ReactElement {
                 </Link>
               </div>
             </div>
-            {metrics.late.length === 0 ? (
+            {metrics.lateList.length === 0 ? (
               <div className="mt-3 flex items-center gap-2 rounded-xl border border-dashed border-neutral-200 px-4 py-5 text-sm text-neutral-700">
                 <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-success-700" />
-                <span>
-                  {returnsCapped
-                    ? `No late returns in the newest ${returns?.length ?? 0} of ${totalReturns} returns. Open Returns to check older tax years.`
-                    : 'No late returns right now. Every open return is on track.'}
-                </span>
+                <span>No late returns right now. Every open return is on track.</span>
               </div>
             ) : (
               <ul aria-label="Late returns" className="mt-3 divide-y divide-neutral-200">
-                {metrics.late.map((item) => (
+                {metrics.lateList.map((item) => (
                   <li key={item.id} className="flex flex-col gap-3 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -391,6 +366,12 @@ export function TaxHome(): ReactElement {
                   </li>
                 ))}
               </ul>
+            )}
+            {metrics.late > metrics.lateList.length && (
+              <p className="mt-3 text-sm text-neutral-600">
+                Showing the {metrics.lateList.length} most overdue of {metrics.late}.{' '}
+                <Link to={`${TAX_RETURNS_PATH}?due=late`} className="font-semibold text-primary-800 underline underline-offset-4">See them all</Link>
+              </p>
             )}
           </section>
         </>

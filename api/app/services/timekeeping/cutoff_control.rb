@@ -135,6 +135,7 @@ module Timekeeping
         end
         event = TimekeepingCutoffEvent.create!(
           company_id: locked_company.id, timekeeping_cutoff: row, pay_period: pay_period, actor_user: @actor,
+          actor_kind: ActorVisibility.kind_for_write(audience: @audience, user: @actor),
           action: @action, previous_cutoff_at: previous, cutoff_at: target, policy_cutoff_at: resolved.policy_cutoff_at || target,
           reason: @reason, request_id: @request_id, notice_version: row.notice_version
         )

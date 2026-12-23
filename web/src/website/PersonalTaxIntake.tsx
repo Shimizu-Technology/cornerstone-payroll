@@ -9,6 +9,7 @@ import {
 } from './tax-intake-fields';
 import { clearIntakeStorage, intakeWasSent, markIntakeSent, readIntakeDraft, saveIntakeDraft } from './tax-intake-draft';
 import { submitTaxIntake, type IntakeReceipt } from './submit-tax-intake';
+import { readFrontDeskCode } from './front-desk-code';
 import { TaxIntakeDocuments } from './TaxIntakeDocuments';
 import { useKioskCountdown } from './useKioskCountdown';
 import type { WebsiteBranding } from './types';
@@ -164,7 +165,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
     submitController.current = request;
     setStatus('sending');
     try {
-      const result = await submitTaxIntake(intakePayload(values, kiosk ? 'kiosk' : 'public_intake'), request.signal);
+      const result = await submitTaxIntake(intakePayload(values, kiosk ? 'kiosk' : 'public_intake'), request.signal, undefined, kiosk ? readFrontDeskCode() : null);
       // Started over (or left) while it was sending: this answer belongs to nobody on screen now.
       if (request.signal.aborted || submitController.current !== request) return;
       if (result.kind === 'received') {

@@ -136,7 +136,7 @@ describe('entry change contracts (AP-6)', () => {
 
   it('labels every change request status in words', () => {
     const base = parseEntryChanges({ shifts: [entryShift({ change_request: changeRequest() })], withdrawn_entries: [] })!.shifts['801'].changeRequest!;
-    expect(changeRequestChip({ ...base, status: 'pending' }).label).toBe('Change requested');
+    expect(changeRequestChip({ ...base, status: 'pending' }).label).toBe('Sent for approval');
     expect(changeRequestChip({ ...base, status: 'approved' }).label).toBe('Change approved');
     expect(changeRequestChip({ ...base, status: 'rejected' }).label).toBe('Change not approved');
   });
@@ -210,7 +210,7 @@ describe('withdraw and request change on the clock page (AP-6)', () => {
     await user.clear(endTime);
     await user.type(endTime, '11:30');
     await user.type(within(form).getByLabelText('Reason'), 'Left at 11:30');
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
 
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({
@@ -222,7 +222,7 @@ describe('withdraw and request change on the clock page (AP-6)', () => {
       reason: 'Left at 11:30',
     });
     const status = await within(row).findByTestId('entry-change-status');
-    expect(status.textContent).toContain('Change requested');
+    expect(status.textContent).toContain('Sent for approval');
     expect(within(row).queryByRole('button', { name: 'Request change' })).toBeNull();
   });
 
@@ -243,9 +243,9 @@ describe('withdraw and request change on the clock page (AP-6)', () => {
     await user.click(within(row).getByRole('button', { name: 'Request change' }));
     const form = within(row).getByRole('form', { name: 'Request a change' });
     await user.type(within(form).getByLabelText('Reason'), 'Left early');
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     expect(await within(form).findByText('Those times overlap another shift.')).toBeTruthy();
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     await waitFor(() => expect(posts).toHaveLength(2));
     expect(posts[1]?.action_key).not.toBe(posts[0]?.action_key);
   });
@@ -309,11 +309,11 @@ describe('keyboard focus on the inline entry-change forms (AP-6)', () => {
     await user.click(within(row).getByRole('button', { name: 'Request change' }));
     const form = within(row).getByRole('form', { name: 'Request a change' });
     await user.type(within(form).getByLabelText('Reason'), 'Left at 11:30');
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
 
     const status = await screen.findByTestId('entry-change-status');
     await waitFor(() => expect(document.activeElement).toBe(status));
-    expect(status.textContent).toContain('Change requested');
+    expect(status.textContent).toContain('Sent for approval');
   });
 
   it('Withdraw: focus goes to the reason, Cancel returns it to Withdraw', async () => {
@@ -390,7 +390,7 @@ describe('keyboard focus on the inline entry-change forms (AP-6)', () => {
     await user.click(within(row).getByRole('button', { name: 'Request change' }));
     const form = within(row).getByRole('form', { name: 'Request a change' });
     await user.type(within(form).getByLabelText('Reason'), 'Left at 11:30');
-    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await user.click(within(form).getByRole('button', { name: 'Send for approval' }));
     await waitFor(() => expect(screen.queryByRole('form', { name: 'Request a change' })).toBeNull());
 
     // While the shifts reload, the person starts something else.
@@ -399,7 +399,7 @@ describe('keyboard focus on the inline entry-change forms (AP-6)', () => {
     release();
 
     const status = await screen.findByTestId('entry-change-status');
-    expect(status.textContent).toContain('Change requested');
+    expect(status.textContent).toContain('Sent for approval');
     expect(document.activeElement).toBe(elsewhere);
   });
 });

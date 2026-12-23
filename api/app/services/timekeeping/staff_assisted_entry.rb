@@ -316,14 +316,20 @@ module Timekeeping
     # Starts a break (rest, unpaid meal, or on-duty meal) on a worker's active
     # shift, authored by an authorized reviewer (staff or client portal manager)
     # with a required reason and idempotent action_key.
-    def start_break!(company:, actor:, employee_id:, shift_id:, action_key:, break_type:, reason:, started_at: nil,
-      notes: nil, impersonated: false)
+    def start_break!(company:, actor:, employee_id:, shift_id:, action_key:, reason:, break_type: nil, started_at: nil,
+      notes: nil, impersonated: false, company_break_type_id: nil)
       refuse_impersonation!(impersonated)
       key = normalize_action_key!(action_key)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
       parsed_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Choose the open shift.")
+      requested_type_id = if blank_input?(company_break_type_id)
+        nil
+      else
+        parse_positive_id!(company_break_type_id, code: "invalid_break_type", message: "Choose a break this company offers.")
+      end
       normalized_break_type = break_type.is_a?(String) ? break_type.strip : ""
-      unless TimekeepingBreak::BREAK_TYPES.include?(normalized_break_type)
+      normalized_break_type = nil if requested_type_id && normalized_break_type.empty?
+      unless normalized_break_type.nil? || TimekeepingBreak::BREAK_TYPES.include?(normalized_break_type)
         raise ValidationError.new("invalid_break_type", "Choose a valid break type: paid_rest, unpaid_meal, or on_duty_meal.")
       end
       parsed_started_at = blank_input?(started_at) ? nil : parse_instant!(started_at, code: "invalid_break_time", message: "Enter when the break started.")
@@ -352,6 +358,7 @@ module Timekeeping
           reason: normalized_reason
         }
         fp_params[:notes] = normalized_notes if normalized_notes
+        fp_params[:company_break_type_id] = requested_type_id if requested_type_id
         fingerprint = build_fingerprint(
           company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, actor_user_id: ctx[:actor].id,
           params: fp_params
@@ -385,9 +392,10 @@ module Timekeeping
         if occurred_at - shift.clocked_in_at > Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
           raise ValidationError.new("invalid_break_time", "A break can't start more than 24 hours after clock-in.")
         end
-        unless Timekeeping::PolicySettings.break_types_for(ctx[:company]).include?(normalized_break_type)
-          raise ValidationError.new("break_type_not_allowed", "This break type isn't offered for this company.")
-        end
+        start = Timekeeping::BreakTypes.resolve_start!(
+          company: ctx[:company], break_type: normalized_break_type, company_break_type_id: requested_type_id,
+          policy: Timekeeping::PolicySettings.for(ctx[:company]), error_class: ValidationError
+        )
 
         calendar = resolve_calendar(ctx[:company].id, occurred_at)
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: shift.clock_in_work_date, to: calendar[:work_date], error_class: ConflictError)
@@ -404,7 +412,7 @@ module Timekeeping
           shift: shift,
           key: key,
           fingerprint: fingerprint,
-          break_type: normalized_break_type,
+          start: start,
           started_at: occurred_at,
           calendar: calendar,
           reason: normalized_reason,
@@ -571,8 +579,8 @@ module Timekeeping
       raise ConflictError.new("overlapping_break", "This break conflicts with an existing break on this shift. Refresh and try again.")
     end
 
-    def create_break_start!(ctx, shift:, key:, fingerprint:, break_type:, started_at:, calendar:, reason:, notes:)
-      policy = Timekeeping::PolicySettings.for(ctx[:company])
+    def create_break_start!(ctx, shift:, key:, fingerprint:, start:, started_at:, calendar:, reason:, notes:)
+      break_type = start.break_type
       shift.update!(status: "on_break")
       brk = TimekeepingBreak.create!(
         company: ctx[:company],
@@ -583,7 +591,9 @@ module Timekeeping
         actor_user: ctx[:actor],
         employee_account_link: nil,
         break_type: break_type,
-        minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+        minimum_unpaid_meal_seconds: start.minimum_unpaid_meal_seconds,
+        company_break_type_id: start.company_break_type_id,
+        break_type_label: start.label,
         capture_channel: CHANNEL,
         status: "active",
         started_at: started_at,
@@ -623,21 +633,15 @@ module Timekeeping
 
     def complete_break_end!(ctx, shift:, brk:, key:, fingerprint:, ended_at:, calendar:, requested_relief:, reason:, now:)
       policy = Timekeeping::PolicySettings.for(ctx[:company])
-      rule = Timekeeping::LongBreakRule.apply(
+      rule, relief, comp = Timekeeping::MealReliefPolicy.evaluate(
+        policy: policy,
         break_type: brk.break_type,
         started_at: brk.started_at,
         ended_at: ended_at,
         requested_relief: requested_relief,
         worker_answer: nil,
-        policy: policy,
-        break_id: brk.id
-      )
-      comp = TimekeepingBreak.evaluate_compensation(
         minimum_unpaid_meal_seconds: brk.minimum_unpaid_meal_seconds,
-        break_type: brk.break_type,
-        started_at: brk.started_at,
-        ended_at: ended_at,
-        fully_relieved: rule[:fully_relieved]
+        break_id: brk.id
       )
       brk.update!(
         status: "completed",
@@ -648,7 +652,8 @@ module Timekeeping
         paid: comp[:paid],
         qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
         end_action_key: key,
-        end_capture_channel: CHANNEL
+        end_capture_channel: CHANNEL,
+        **relief.attributes
       )
       reviews = []
       if rule[:long]
@@ -994,12 +999,10 @@ module Timekeeping
       # the shift totals, as for a worker's recovered breaks.
       policy = Timekeeping::PolicySettings.for(company)
       break_plans = parsed_breaks.map do |item|
-        rule = Timekeeping::LongBreakRule.apply(break_type: item[:break_type], started_at: item[:started_at],
-          ended_at: item[:ended_at], requested_relief: item[:fully_relieved], worker_answer: nil, policy: policy)
-        comp = TimekeepingBreak.evaluate_compensation(break_type: item[:break_type],
-          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds, started_at: item[:started_at],
-          ended_at: item[:ended_at], fully_relieved: rule[:fully_relieved])
-        { item: item, rule: rule, comp: comp }
+        rule, relief, comp = Timekeeping::MealReliefPolicy.evaluate(policy: policy, break_type: item[:break_type],
+          started_at: item[:started_at], ended_at: item[:ended_at], requested_relief: item[:fully_relieved],
+          worker_answer: nil, minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds)
+        { item: item, rule: rule, relief: relief, comp: comp }
       end
       simulated_breaks = break_plans.map do |plan|
         TimekeepingBreak.new(break_type: plan[:item][:break_type], minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
@@ -1171,7 +1174,7 @@ module Timekeeping
           duration_seconds: plan[:comp][:duration_seconds], fully_relieved: plan[:comp][:fully_relieved],
           paid: plan[:comp][:paid], qualifying_unpaid_meal: plan[:comp][:qualifying_unpaid_meal], notes: item[:notes],
           start_action_key: derived_punch_key(key, "bs#{index}"), end_action_key: derived_punch_key(key, "be#{index}"),
-          end_capture_channel: CHANNEL, metadata: { "staff_assisted" => true }
+          end_capture_channel: CHANNEL, metadata: { "staff_assisted" => true }, **plan[:relief].attributes
         )
         if plan[:rule][:long]
           reviews << Timekeeping::LongBreakRule.record_review!(brk: brk, exception: plan[:rule][:exception], recorded_at: now,

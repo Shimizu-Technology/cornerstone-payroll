@@ -98,13 +98,15 @@ describe('ClientEmployeeOverview', () => {
       ['City', 'Hagatna'], ['State', 'GU'], ['ZIP', '96910'],
     ]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
     const appLoads = () => apiMocks.appGet.mock.calls.filter(([url]) => String(url).includes('employee_app')).length;
-    const before = appLoads();
     fireEvent.click(screen.getAllByRole('button', { name: 'Engage' }).at(-1)!);
 
     await waitFor(() => expect(screen.queryByTestId('w9-intake-panel')).toBeNull());
     expect(engage).toHaveBeenCalledWith(1, 'client', 2, expect.objectContaining({ tin: '900-55-1234', tin_type: 'ssn' }));
     expect(await screen.findByText('$500.00 / period')).toBeTruthy();
-    await waitFor(() => expect(appLoads()).toBeGreaterThan(before));
+    // A 1099 contractor: contractor wording, and an Employee app card like any employee's.
+    expect(screen.getByRole('link', { name: 'Edit contractor' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Edit employee' })).toBeNull();
+    await waitFor(() => expect(appLoads()).toBeGreaterThan(0));
     state.mockRestore();
   });
 

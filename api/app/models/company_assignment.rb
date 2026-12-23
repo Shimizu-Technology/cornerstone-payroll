@@ -11,7 +11,7 @@ class CompanyAssignment < ApplicationRecord
   validates :workspace_access_level, inclusion: { in: WORKSPACE_ACCESS_LEVELS }, allow_nil: true
   validate :company_must_belong_to_user_organization
   validate :user_cannot_be_tax_only
-  validate :time_supervisor_assignment_shape
+  validate :restricted_assignment_shape
   validate :time_supervisor_requires_phone_clock, on: :create
   validate :test_workspace_requires_staff_user
   before_validation :set_practice_client_grant
@@ -83,12 +83,12 @@ class CompanyAssignment < ApplicationRecord
     errors.add(:user, "with #{user.role} role cannot be assigned to payroll companies")
   end
 
-  # A time supervisor (#874) is granted only live or demo companies on its
+  # A supervisor or Website editor may be assigned only companies on its
   # own side of the demo boundary, never a practice copy.
-  def time_supervisor_assignment_shape
-    return unless user&.time_supervisor? && company
+  def restricted_assignment_shape
+    return unless company && (user&.time_supervisor? || user&.website_editor?)
 
-    errors.add(:company, "must be a live or demo company for a time supervisor") if company.practice_copy? || !company.operating?
+    errors.add(:company, "must be a live or demo company for a #{user.role.humanize.downcase}") if company.practice_copy? || !company.operating?
     errors.add(:company, "must belong to the same kind of client as the login") if company.demo? != (user.company&.demo? || false)
   end
 

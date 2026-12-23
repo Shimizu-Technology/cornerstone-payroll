@@ -47,7 +47,7 @@ RSpec.describe "Employee context and help", type: :request do
   describe "GET /api/v1/employee/context" do
     it "returns the employee's first name, link status, switches and no unsettled payday" do
       expect(context).to eq(
-        "first_name" => "Jordan", "status" => "active", "former_access_until" => nil, "next_payday" => nil, "next_payday_expected" => false,
+        "first_name" => "Jordan", "status" => "active", "worker_type" => "w2", "former_access_until" => nil, "next_payday" => nil, "next_payday_expected" => false,
         "w2_delivery" => nil, "demo" => false, "features" => { "stubs" => true, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false },
         # The terms in effect (spec/support/employee_terms_acceptance.rb counts them accepted).
         "terms" => { "version" => EmployeeLinkHelpers::TEST_TERMS_VERSION, "title" => "Employee App Terms",

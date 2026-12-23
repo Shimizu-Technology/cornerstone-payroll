@@ -2,7 +2,7 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 import { context, employeeBaseUrl, json, mockEmployeeApi, signIn, tenantQuery } from './employee-fixtures';
 
 // The phone clock UX pack (AP-3) at 390px and 1280px: the running worked
-// timer, the short/long shift check with "I stopped earlier", End break &
+// timer, the short/long shift check with "I stopped earlier", End lunch &
 // clock out, last-used job chips and Log completed work. Every clock call is
 // mocked with fictional data. Set E2E_SCREENSHOT_DIR to save screenshots.
 const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
@@ -82,7 +82,7 @@ async function mockClock(page: Page, now: string, state: ClockState): Promise<vo
     if (path === '/employee/clock') {
       return json(route, {
         can_clock: true, timezone: 'Pacific/Guam', server_now: now.replace('Z', '+00:00'), local_date: '2026-12-07',
-        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, meal_relief_question: true,
         work_choices: workChoices, recent_shifts: [yesterday], ...state,
       });
     }
@@ -137,13 +137,13 @@ for (const width of [390, 1280]) {
       await snap(page, 'clock-04-stopped-earlier');
     });
 
-    test('on lunch, End break & clock out sits beside End break with the relief question', async ({ page }) => {
+    test('on lunch, End lunch & clock out sits beside End lunch with the relief question', async ({ page }) => {
       const active = shift({ status: 'on_break', active_break: lunch, breaks: [lunch] });
       await mockClock(page, '2026-12-07T12:25:00+10:00', { status: 'on_break', active_shift: active, recent_shifts: [active, yesterday] });
       await page.goto(`/clock?${tenantQuery}`);
-      await expect(page.getByTestId('clock-worked-timer')).toContainText('25m on break');
-      await expect(page.getByRole('button', { name: 'End break', exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'End break & clock out' })).toBeVisible();
+      await expect(page.getByTestId('clock-worked-timer')).toContainText('25m on lunch');
+      await expect(page.getByRole('button', { name: 'End lunch', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'End lunch & clock out' })).toBeVisible();
       await expect(page.getByRole('checkbox', { name: /completely off duty/ })).toBeVisible();
       await expectNoSidewaysScroll(page);
       await snap(page, 'clock-05-end-break-clock-out');

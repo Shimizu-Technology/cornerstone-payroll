@@ -204,7 +204,7 @@ describe('Tax transmittals', () => {
 
 describe('Tax Practice settings', () => {
   const settings: Settings = {
-    transmittal_prefix: 'TR', firm_name: null, firm_address: null, firm_phone: null, firm_email: null, pdf_footer_text: null,
+    transmittal_prefix: 'TR', firm_name: null, firm_address: null, firm_phone: null, firm_hours: null, firm_email: null, pdf_footer_text: null,
     transmittal_instructions: null, default_tax_year: null, notify_on_transmittal_sent: false, notify_on_transmittal_acknowledged: false,
     hosting_region_policy: 'us_only', expected_storage_region: 'us-west-2', expected_backup_region: 'us-west-2',
     expected_scan_region: 'us-west-2', expected_database_region: 'aws-us-west-2', default_consent_expiry_days: 365,

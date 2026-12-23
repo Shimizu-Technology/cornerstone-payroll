@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { formatGuamDate } from '@/lib/utils';
-import { employeeTaxFormsApi, type EmployeeTaxFormCopy, type EmployeeTaxForms, type W2Delivery } from '@/services/employee-tax-forms-api';
+import { employeeTaxFormsApi, type EmployeeTaxFormCopy, type EmployeeTaxFormKind, type EmployeeTaxForms, type W2Delivery } from '@/services/employee-tax-forms-api';
 
 const skipReasons: ReadonlyMap<string, string> = new Map([
   ['document_unavailable', 'Copy unavailable'],
@@ -42,13 +42,35 @@ function noticeLabel(notice: EmployeeTaxFormCopy['notice']): string {
   }[notice.delivery_status];
 }
 
-export function EmployeeW2Copies({ companyId, companyName, year, canWrite, checklistLoading }: {
+const FORM_COPY = {
+  w2gu: {
+    title: 'Employee app W-2 copies',
+    noun: 'W-2',
+    worker: 'employee',
+    ready: 'The W-2s are ready. Posting adds any missing copies and schedules email notices for eligible employees.',
+    changed: 'W-2 figures changed since posting.',
+  },
+  form_1099_nec: {
+    title: 'Contractor app 1099-NEC copies',
+    noun: '1099-NEC',
+    worker: 'contractor',
+    ready: 'The 1099s are ready. Posting adds each contractor\'s Copy B and schedules email notices for eligible contractors.',
+    changed: '1099 figures changed since posting.',
+  },
+} as const;
+
+export function EmployeeW2Copies({ companyId, companyName, year, canWrite, checklistLoading, form = 'w2gu', hideWhenEmpty = false }: {
   companyId: number;
   companyName: string;
   year: number;
   canWrite: boolean;
   checklistLoading: boolean;
+  /** W-2GU employee copies (the default), or contractors' 1099-NEC Copy B. */
+  form?: EmployeeTaxFormKind;
+  /** Shows nothing once the list loads empty: copies posted earlier stay manageable. */
+  hideWhenEmpty?: boolean;
 }) {
+  const text = FORM_COPY[form];
   const [list, setList] = useState<EmployeeTaxForms | null>(null);
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
@@ -62,7 +84,7 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
   const [withdrawError, setWithdrawError] = useState('');
   const reasonId = useId();
   const historyTitle = useRef<HTMLHeadingElement>(null);
-  const api = employeeTaxFormsApi(companyId, year);
+  const api = employeeTaxFormsApi(companyId, year, form);
   const copiesPerEmployee = new Map<number, number>();
   for (const copy of list?.documents ?? []) {
     copiesPerEmployee.set(copy.employee_id, (copiesPerEmployee.get(copy.employee_id) ?? 0) + 1);
@@ -76,7 +98,7 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
     const controller = new AbortController();
     setLoading(true);
     setLoadError(false);
-    void employeeTaxFormsApi(companyId, year).list(controller.signal).then((result) => {
+    void employeeTaxFormsApi(companyId, year, form).list(controller.signal).then((result) => {
       if (!controller.signal.aborted) setList(result);
     }).catch(() => {
       if (!controller.signal.aborted) setLoadError(true);
@@ -84,7 +106,7 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [checklistLoading, companyId, refresh, year]);
+  }, [checklistLoading, companyId, form, refresh, year]);
 
   function reloadList() {
     setLoading(true);
@@ -148,18 +170,22 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
     }, 'Could not withdraw the copy. Try again.');
   }
 
+  // Hidden only once a list has loaded empty (or before the first load). A
+  // failed load keeps the card, so its error and Refresh list still show.
+  if (hideWhenEmpty && !loadError && (!list || list.documents.length === 0)) return null;
+
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Employee app W-2 copies</CardTitle>
+        <CardTitle className="text-base">{text.title}</CardTitle>
         <CardDescription className="break-words">{companyName} · {year} tax year. Continue sending paper copies as usual.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
-        {loading && !list && <p role="status" className="text-sm text-neutral-700">Loading W-2 copies…</p>}
-        {loadError && <p role="alert" className="text-sm text-danger-700">Could not load the latest W-2 copies. Refresh the list to try again.</p>}
+        {loading && !list && <p role="status" className="text-sm text-neutral-700">Loading {text.noun} copies…</p>}
+        {loadError && <p role="alert" className="text-sm text-danger-700">Could not load the latest {text.noun} copies. Refresh the list to try again.</p>}
         {list && (
           <>
-            <form onSubmit={saveDelivery} className="flex flex-wrap items-end gap-2">
+            {form === 'w2gu' && <form onSubmit={saveDelivery} className="flex flex-wrap items-end gap-2">
               <Select label="Paper W-2 delivery" value={delivery} disabled={!canChange}
                 onChange={(event) => setDeliveryDraft(event.target.value as W2Delivery | '')}>
                 <option value="">Not set</option>
@@ -167,11 +193,11 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
                 <option value="handed_out">Handed out at work</option>
               </Select>
               {canWrite && <Button type="submit" variant="outline" disabled={!canChange || delivery === (list.w2_delivery ?? '')}>Save delivery</Button>}
-            </form>
+            </form>}
             <div className="space-y-2">
               <p className="text-sm text-neutral-700">
                 {list.can_post
-                  ? 'The W-2s are ready. Posting adds any missing copies and schedules email notices for eligible employees.'
+                  ? text.ready
                   : list.blocker_message ?? 'Posting is unavailable for this tax year.'}
               </p>
               {list.blocker === 'feature_off' && (
@@ -196,7 +222,7 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
                 <li key={copy.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
                   <div className="min-w-0 space-y-1 text-sm [overflow-wrap:anywhere]">
                     <p className="font-semibold text-neutral-950">
-                      {copy.employee_name ?? `Employee #${copy.employee_id}`}
+                      {copy.employee_name ?? `${form === 'w2gu' ? 'Employee' : 'Contractor'} #${copy.employee_id}`}
                       {(copiesPerEmployee.get(copy.employee_id) ?? 0) > 1 && <span className="font-normal text-neutral-700"> · Revision {copy.revision}</span>}
                     </p>
                     <p className="text-neutral-700">{copyStatus(copy)} · Email notice: {noticeLabel(copy.notice)}</p>
@@ -208,16 +234,16 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
                         {' '}Notice undeliverable {formatGuamDate(copy.paper_follow_up.bounced_on)}.
                       </p>
                     )}
-                    {copy.inputs_changed_since_posting && <p className="font-medium text-warning-800">W-2 figures changed since posting.</p>}
+                    {copy.inputs_changed_since_posting && <p className="font-medium text-warning-800">{text.changed}</p>}
                     {copy.withdrawal_note && <p className="text-neutral-700">Withdrawal reason: {copy.withdrawal_note}</p>}
                   </div>
                   {canWrite && copy.paper_follow_up && copy.paper_follow_up.status !== 'mailed' && (
                     <Button type="button" variant="outline" disabled={!canChange}
-                      aria-label={`Mark paper copy mailed for ${copy.employee_name ?? `employee #${copy.employee_id}`}`}
+                      aria-label={`Mark paper copy mailed for ${copy.employee_name ?? `${text.worker} #${copy.employee_id}`}`}
                       onClick={() => markPaperMailed(copy)}>Mark mailed</Button>
                   )}
                   {canWrite && copy.status === 'posted' && <Button type="button" variant="outline" disabled={!canChange}
-                    aria-label={`Withdraw copy for ${copy.employee_name ?? `employee #${copy.employee_id}`}`}
+                    aria-label={`Withdraw copy for ${copy.employee_name ?? `${text.worker} #${copy.employee_id}`}`}
                     onClick={() => { setReason(''); setWithdrawError(''); setWithdrawing(copy); }}>Withdraw</Button>}
                 </li>
               ))}
@@ -232,7 +258,7 @@ export function EmployeeW2Copies({ companyId, companyName, year, canWrite, check
           <form onSubmit={withdrawCopy} className="space-y-4">
             <DialogHeader>
               <DialogTitle className="[overflow-wrap:anywhere]">Withdraw {withdrawing?.employee_name ? `the copy for ${withdrawing.employee_name}` : 'this copy'}?</DialogTitle>
-              <DialogDescription>The employee will see that a corrected form is being prepared and lose access to this PDF.</DialogDescription>
+              <DialogDescription>The {text.worker} will see that a corrected form is being prepared and lose access to this PDF.</DialogDescription>
             </DialogHeader>
             <div className="space-y-1">
               <label htmlFor={reasonId} className="text-sm font-medium text-neutral-900">Reason for withdrawal</label>

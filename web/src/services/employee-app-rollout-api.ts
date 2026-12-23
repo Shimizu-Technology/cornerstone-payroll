@@ -63,6 +63,8 @@ export interface PrintedInvite {
   expires_at: string;
   /** The company lets employees sign up with a phone number instead of an email. */
   phone_sign_in?: boolean;
+  /** What sign-up asks for: a business's EIN, or date of birth and SSN last 4. Older responses omit it. */
+  identity_check?: 'ein' | 'dob_ssn';
 }
 
 export interface InviteOutcome {
@@ -75,10 +77,10 @@ export interface WaveOutcome extends InviteOutcome {
   error?: string;
 }
 
-export type RolloutCount = 'ready_to_invite' | 'invited' | 'active' | 'needs_contact_details' | 'locked' | 'former';
+export type RolloutCount = 'ready_to_invite' | 'needs_info' | 'invited' | 'active' | 'needs_contact_details' | 'locked' | 'former';
 
 /** Where one active employee is with the app (EmployeeAppRollout#person). */
-export type PersonState = 'set_up' | 'invited' | 'not_invited' | 'missing_email' | 'locked' | 'turned_off';
+export type PersonState = 'set_up' | 'invited' | 'not_invited' | 'needs_info' | 'missing_email' | 'locked' | 'turned_off';
 export type EmailProblem = 'missing' | 'invalid' | 'shared_inbox' | 'placeholder' | 'placeholder_pattern' | 'shared_with_coworker';
 
 export interface RolloutPerson extends EmployeeName {
@@ -87,6 +89,8 @@ export interface RolloutPerson extends EmployeeName {
   state: PersonState;
   access_id: number | null;
   email_problem: EmailProblem | null;
+  /** needs_info: why an invite would be refused (the same rule the invite uses). Older responses omit it. */
+  needs_info_reason?: string | null;
   email_review_required: boolean;
   invite_expires_at: string | null;
   invite_expired: boolean;

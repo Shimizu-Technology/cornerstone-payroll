@@ -6,7 +6,7 @@ module Api
       # The organization's Tax Practice settings (#978): the transmittal
       # number prefix, the firm details printed on Tax PDFs, the default tax
       # year and which transmittal changes add a notification. Tax admins
-      # only, to read and to change.
+      # only, to read and to change. Also makes front-desk tablet codes.
       #
       # A read never writes: an organization without saved settings gets the
       # defaults (saved: false). An edit locks the organization's settings row
@@ -62,6 +62,17 @@ module Api
           render json: { settings: TaxTransmittalPayload.settings(setting, organization: tax_organization) }
         rescue ActiveRecord::RecordInvalid => error
           render_tax_refused(code: "tax_practice_settings_invalid", record: error.record)
+        end
+
+        # POST /api/v1/tax_practice/settings/front_desk_code
+        # A new front-desk tablet code (TaxIntakeOfficeToken). It is shown
+        # once and never stored or logged; the audit row records only that a
+        # code was made and when it expires.
+        def front_desk_code
+          token, expires_at = TaxIntakeOfficeToken.issue(organization_id: tax_organization.id)
+          record_tax_audit!("mutation", action: "tax_intake.front_desk_code_created", resource_type: "TaxIntakeOfficeToken",
+            metadata: { expires_at: expires_at.iso8601 })
+          render json: { front_desk_code: { code: token, expires_at: expires_at.iso8601 } }, status: :created
         end
 
         private

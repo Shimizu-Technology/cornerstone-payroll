@@ -37,7 +37,7 @@ export function settleEmployeeOverviewPrefetch(companyId: number, employeeId: nu
   const loaded = employee !== null && employee.id === employeeId && employee.company_id === companyId;
   try {
     forgetPrefetch(() => overviewReads(companyId, employeeId, {
-      app: employee === null,
+      app: !loaded,
       notes: !loaded,
       tipped: !loaded || employee.employment_type === 'contractor',
       timeClock: employee === null || employee.status !== 'active',

@@ -146,7 +146,7 @@ for (const vp of VIEWPORTS) {
       // End the meal: the question is in band Q, says the break hasn't ended, and "No" is fully relieved.
       await nextWorker(page, state, 'meal');
       await step(page, act('endBreak'), 'mealQuestion');
-      await expect(page.locator('main')).toContainText('Your break has NOT ended yet');
+      await expect(page.locator('main')).toContainText('Your lunch has NOT ended yet');
       await step(page, answer('no-work'), 'success');
       const end = punches(state).at(-1);
       expect([end?.path, end?.body?.fully_relieved, end?.body?.clock_out]).toEqual(['/breaks/end', true, undefined]);
@@ -417,7 +417,7 @@ for (const vp of VIEWPORTS) {
           // On the smallest phone at +40% text, the 3-line undone notice pushes band A and Exit
           // down into the safety scroll container without changing width, height, or horizontal alignment.
           expect(afterNotice.map(([x, , w, h]) => [x, w, h])).toEqual(before.map(([x, , w, h]) => [x, w, h]));
-          for (const [idx, name] of [[0, 'Clock out'], [1, 'Rest break'], [2, 'Meal break'], [3, 'Exit']] as const) {
+          for (const [idx, name] of [[0, 'Clock out'], [1, 'Short break'], [2, 'Lunch'], [3, 'Exit']] as const) {
             const shift = afterNotice[idx][1] - before[idx][1];
             expect(shift, `${name} never moves up`).toBeGreaterThanOrEqual(0);
           }

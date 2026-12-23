@@ -31,7 +31,7 @@ module Timekeeping
     ConflictError = Timekeeping::PhoneClock::ConflictError
 
     Value = Data.define(:early_clock_in_minutes, :schedule_required, :daily_alert_minutes, :weekly_alert_minutes,
-      :auto_approve_ordinary_shifts, :auto_approve_max_minutes,
+      :auto_approve_ordinary_shifts, :auto_approve_max_minutes, :auto_approve_clock_out_grace_minutes,
       :lock_version, :persisted, :updated_at, :updated_by_name) do
       def scheduled_rules_on?
         !early_clock_in_minutes.nil? || schedule_required
@@ -44,11 +44,17 @@ module Timekeeping
       def auto_approval_on?
         auto_approve_ordinary_shifts == true && auto_approve_max_minutes.is_a?(Integer) && auto_approve_max_minutes.positive?
       end
+
+      # Minutes either side of a scheduled end that still count as on time
+      # for auto-approval. Blank is 0: only the exact scheduled end.
+      def clock_out_grace_minutes
+        auto_approve_clock_out_grace_minutes.to_i.clamp(0, TimekeepingClockRule::MAX_CLOCK_OUT_GRACE_MINUTES)
+      end
     end
 
     DEFAULT = Value.new(
       early_clock_in_minutes: nil, schedule_required: false, daily_alert_minutes: nil, weekly_alert_minutes: nil,
-      auto_approve_ordinary_shifts: false, auto_approve_max_minutes: nil,
+      auto_approve_ordinary_shifts: false, auto_approve_max_minutes: nil, auto_approve_clock_out_grace_minutes: nil,
       lock_version: 0, persisted: false, updated_at: nil, updated_by_name: nil
     )
 
@@ -121,6 +127,7 @@ module Timekeeping
         weekly_alert_minutes: row.weekly_alert_minutes,
         auto_approve_ordinary_shifts: row.auto_approve_ordinary_shifts,
         auto_approve_max_minutes: row.auto_approve_max_minutes,
+        auto_approve_clock_out_grace_minutes: row.auto_approve_clock_out_grace_minutes,
         lock_version: row.lock_version,
         persisted: true,
         updated_at: row.updated_at,
@@ -136,6 +143,7 @@ module Timekeeping
         "weekly_alert_minutes" => value.weekly_alert_minutes,
         "auto_approve_ordinary_shifts" => value.auto_approve_ordinary_shifts,
         "auto_approve_max_minutes" => value.auto_approve_max_minutes,
+        "auto_approve_clock_out_grace_minutes" => value.auto_approve_clock_out_grace_minutes,
         "lock_version" => value.lock_version,
         "saved" => value.persisted,
         "updated_at" => value.updated_at&.in_time_zone(PayrollBusinessClock::TIME_ZONE)&.iso8601,
@@ -145,7 +153,8 @@ module Timekeeping
           "max_daily_alert_minutes" => TimekeepingClockRule::MAX_DAILY_ALERT_MINUTES,
           "max_weekly_alert_minutes" => TimekeepingClockRule::MAX_WEEKLY_ALERT_MINUTES,
           "max_auto_approve_minutes" => TimekeepingClockRule::MAX_AUTO_APPROVE_MINUTES,
-          "default_auto_approve_minutes" => TimekeepingClockRule::DEFAULT_AUTO_APPROVE_MINUTES
+          "default_auto_approve_minutes" => TimekeepingClockRule::DEFAULT_AUTO_APPROVE_MINUTES,
+          "max_clock_out_grace_minutes" => TimekeepingClockRule::MAX_CLOCK_OUT_GRACE_MINUTES
         }
       }
     end
@@ -184,6 +193,11 @@ module Timekeeping
         parse_minutes(params, "auto_approve_max_minutes", min: 1, max: TimekeepingClockRule::MAX_AUTO_APPROVE_MINUTES,
           message: "Enter a maximum shift length above 0 and up to 24 hours.")
       end
+      grace_provided = params.key?("auto_approve_clock_out_grace_minutes")
+      parsed_grace = if grace_provided
+        parse_minutes(params, "auto_approve_clock_out_grace_minutes", min: 0, max: TimekeepingClockRule::MAX_CLOCK_OUT_GRACE_MINUTES,
+          message: "Enter a clock-out grace from 0 to #{TimekeepingClockRule::MAX_CLOCK_OUT_GRACE_MINUTES} minutes, or leave it blank.")
+      end
       expected = parse_lock_version(params)
 
       TimekeepingClockRule.transaction do
@@ -199,6 +213,8 @@ module Timekeeping
             existing = TimekeepingClockRule.find_by(company_id: locked_company.id)
             auto_approve = auto_approve_provided ? parsed_auto_approve : (existing&.auto_approve_ordinary_shifts || DEFAULT.auto_approve_ordinary_shifts)
             auto_max = auto_max_provided ? parsed_auto_max : existing&.auto_approve_max_minutes
+            # Left out, the grace keeps its saved value, so an older screen never resets it.
+            grace = grace_provided ? parsed_grace : existing&.auto_approve_clock_out_grace_minutes
             if auto_approve && auto_max.nil?
               raise ValidationError.new(
                 "invalid_auto_approve_max_minutes",
@@ -211,7 +227,8 @@ module Timekeeping
             if expected.zero? && existing.nil? &&
                 early == DEFAULT.early_clock_in_minutes && required == DEFAULT.schedule_required &&
                 daily == DEFAULT.daily_alert_minutes && weekly == DEFAULT.weekly_alert_minutes &&
-                auto_approve == DEFAULT.auto_approve_ordinary_shifts && auto_max == DEFAULT.auto_approve_max_minutes
+                auto_approve == DEFAULT.auto_approve_ordinary_shifts && auto_max == DEFAULT.auto_approve_max_minutes &&
+                grace == DEFAULT.auto_approve_clock_out_grace_minutes
               next payload(DEFAULT)
             end
 
@@ -224,6 +241,7 @@ module Timekeeping
             # Re-evaluate against the locked row in case another commit raced before lock_row!.
             auto_approve = auto_approve_provided ? parsed_auto_approve : row.auto_approve_ordinary_shifts
             auto_max = auto_max_provided ? parsed_auto_max : row.auto_approve_max_minutes
+            grace = grace_provided ? parsed_grace : row.auto_approve_clock_out_grace_minutes
             if auto_approve && auto_max.nil?
               raise ValidationError.new(
                 "invalid_auto_approve_max_minutes",
@@ -239,6 +257,7 @@ module Timekeeping
               weekly_alert_minutes: weekly,
               auto_approve_ordinary_shifts: auto_approve,
               auto_approve_max_minutes: auto_max,
+              auto_approve_clock_out_grace_minutes: grace,
               updated_by_user: fresh_actor
             )
             after = snapshot(row)
@@ -290,7 +309,8 @@ module Timekeeping
         "daily_alert_minutes" => row.daily_alert_minutes,
         "weekly_alert_minutes" => row.weekly_alert_minutes,
         "auto_approve_ordinary_shifts" => row.auto_approve_ordinary_shifts,
-        "auto_approve_max_minutes" => row.auto_approve_max_minutes
+        "auto_approve_max_minutes" => row.auto_approve_max_minutes,
+        "auto_approve_clock_out_grace_minutes" => row.auto_approve_clock_out_grace_minutes
       }
     end
 

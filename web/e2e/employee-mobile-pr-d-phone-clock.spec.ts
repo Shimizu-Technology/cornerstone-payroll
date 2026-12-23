@@ -86,7 +86,7 @@ async function mockClock(page: Page, now: string, state: Record<string, unknown>
     if (path === '/employee/clock') {
       return json(route, {
         can_clock: true, timezone: 'Pacific/Guam', server_now: now, local_date: '2026-12-07',
-        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+        break_types: ['paid_rest', 'unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, meal_relief_question: true,
         work_choices: workChoices, recent_shifts: [], ...state,
       });
     }
@@ -138,14 +138,14 @@ for (const width of [390, 1280]) {
       const line = list.getByTestId('shift-work-line');
       await expect(line).toContainText('Main Line · Prep line → Dish station');
       await expect(line).toContainText('Changed work at 11:30 AM');
-      const note = list.getByRole('button', { name: 'Add a skipped-meal or long-day note' });
+      const note = list.getByRole('button', { name: 'Add a skipped-lunch or long-day note' });
       await expect(note).toBeVisible();
       await expect(page.getByText(/Document waiver|split-shift exception/)).toHaveCount(0);
       await expectTapTargets(page, 'ul[aria-label="Recent shifts"] button');
       await expectNoSidewaysScroll(page);
       await snap(page, 'pr-d-03-recent-shifts-switches');
       await note.click();
-      const form = page.getByRole('form', { name: 'Skipped meal or long-day note' });
+      const form = page.getByRole('form', { name: 'Skipped lunch or long-day note' });
       await expect(form.getByRole('button', { name: 'Save note' })).toBeVisible();
       await expectNoSidewaysScroll(page);
       await snap(page, 'pr-d-04-meal-note-form');

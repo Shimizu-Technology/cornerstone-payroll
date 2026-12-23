@@ -54,7 +54,7 @@ export function PinDots({
     live = ready ? t('live.ready', { n: value.length, of }) : t('live.digits', { n: value.length, of });
     const slots = mode.kind === 'pin' ? mode.length : value.length;
     if (mode.kind === 'pinRange' && value.length === 0) {
-      display = <span className="k-hint">{t('idle.pinRange')}</span>;
+      display = <span className="k-hint">{t('idle.pinRange', { min: mode.min, max: mode.max })}</span>;
     } else {
       display = (
         <>
