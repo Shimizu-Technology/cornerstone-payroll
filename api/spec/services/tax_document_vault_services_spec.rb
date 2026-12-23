@@ -101,6 +101,8 @@ RSpec.describe "Tax Documents Vault services" do
       expect { storage.with_tempfile(vault_key, prefix: described_class::VAULT_PREFIX, read_timeout: 0) { raise "yielded" } }
         .to raise_error(described_class::ReadTimedOut)
 
+      # The untimed call needs no slow download, only proof it isn't timed.
+      allow(client).to receive(:get_object).and_call_original
       expect(Timeout).not_to receive(:timeout)
       expect(storage.with_tempfile(vault_key, prefix: described_class::VAULT_PREFIX, &:read)).to eq("x" * 10)
     end
