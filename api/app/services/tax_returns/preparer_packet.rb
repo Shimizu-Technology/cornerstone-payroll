@@ -34,6 +34,10 @@ require "prawn/table"
 module TaxReturns
   class PreparerPacket
     class TooLarge < StandardError; end
+    # Raised by Timeout inside a pure-Ruby step (parse, merge, cover, render)
+    # that runs past the build budget; re-raised past every StandardError
+    # rescue below and turned into TooLarge by within_budget.
+    class BudgetExceeded < StandardError; end
 
     # Sized for one Puma process (no forked workers, three threads) and
     # Render's ~100 s request timeout. CombinePDF holds a parsed PDF as Ruby
@@ -41,9 +45,17 @@ module TaxReturns
     # hundred MB at peak; that still fits one full-size 50 MB upload.
     MAX_SOURCE_BYTES = 60.megabytes
     MAX_DOCUMENTS = 60
+    # Rows the cover may list (included, not included and firm work product
+    # together), so a return of hundreds of Word files can't make an
+    # unbounded cover.
+    MAX_COVER_ROWS = 200
     # Pages of the documents themselves; the cover doesn't count.
     MAX_PAGES = 300
-    # Leaves time for the cover, the final render and the transfer.
+    # Leaves time for the cover, the final render and the transfer. Checked
+    # between steps, and enforced with Timeout around the pure-Ruby steps
+    # (PDF parse, merge, cover, final render) so one slow file can't run past
+    # it. Vault reads and libvips aren't wrapped (interrupting I/O or a C
+    # extension mid-call isn't safe); their size caps bound them instead.
     BUILD_SECONDS = 45
     IMAGE_TYPES = %w[image/jpeg image/png image/webp].freeze
     IMAGE_MAX_EDGE = 2200
@@ -55,12 +67,16 @@ module TaxReturns
     IMAGE_LOADERS = %w[jpegload_buffer pngload_buffer webpload_buffer].freeze
     TIME_ZONE = "Pacific/Guam"
     # A nine-digit SSN or ITIN (123-45-6789, 123 45 6789, 123_45_6789,
-    # 123456789) or EIN (12-3456789, 12 3456789) anywhere in a file name,
-    # description or contact field, even against letters or hyphens
-    # ("W-2-123-45-6789.pdf", "ein-12-3456789"). Only another digit ends the
-    # match early, so a ZIP+4 (96910-0100), phone number (671-555-0100) or ISO
-    # date (2026-12-20) has a different shape and is left alone.
-    TAXPAYER_ID = /(?<!\d)(?:\d{3}[-\s_]\d{2}[-\s_](?<a>\d{4})|\d{5}(?<b>\d{4})|\d{2}[-\s]\d{3}(?<c>\d{4}))(?!\d)/
+    # 123456789) or EIN (12-3456789, 12 3456789, 12_3456789) anywhere in a
+    # file name, description or contact field, even against letters or
+    # hyphens ("W-2-123-45-6789.pdf", "ein-12-3456789"). A separator is an
+    # ASCII hyphen, whitespace or underscore, a no-break space, or a Unicode
+    # hyphen, dash or minus (U+2010 to U+2015, U+2212), as pasted from a word
+    # processor. Only another digit ends the match early, so a ZIP+4
+    # (96910-0100), phone number (671-555-0100) or ISO date (2026-12-20) has
+    # a different shape and is left alone.
+    TAXPAYER_ID_SEPARATOR = "[-\\s_\u00A0\u2010-\u2015\u2212]"
+    TAXPAYER_ID = /(?<!\d)(?:\d{3}#{TAXPAYER_ID_SEPARATOR}\d{2}#{TAXPAYER_ID_SEPARATOR}(?<a>\d{4})|\d{5}(?<b>\d{4})|\d{2}#{TAXPAYER_ID_SEPARATOR}\d{3}(?<c>\d{4}))(?!\d)/
     PAGE_WIDTH = 612
     PAGE_HEIGHT = 792
     MARGIN = 40
@@ -126,17 +142,21 @@ module TaxReturns
     def build
       entries = plan_entries
       check_source_size!(entries)
-      started = monotonic_now
+      @deadline = monotonic_now + BUILD_SECONDS
       documents_pdf = CombinePDF.new
       document_pages = 0
       entries.each do |entry|
         next unless entry.status == :pending
 
-        check_time!(started)
+        check_time!
         pdf = load_pdf(entry)
         next if pdf.nil?
 
-        append!(documents_pdf, entry, pdf)
+        # The page count is known once it's parsed, so an over-limit file is
+        # refused before it's merged.
+        raise TooLarge, "This packet would be over #{MAX_PAGES} pages" if document_pages + pdf.pages.size > MAX_PAGES
+
+        within_budget { append!(documents_pdf, entry, pdf) }
         next unless entry.included?
 
         document_pages += entry.page_count
@@ -144,10 +164,12 @@ module TaxReturns
       end
 
       missing = missing_items(entries)
-      cover, cover_pages = render_cover_fitting(entries, missing)
-      combined = assemble(cover, cover_pages, documents_pdf, entries)
+      bytes, cover_pages = within_budget do
+        cover, pages = render_cover_fitting(entries, missing)
+        [ assemble(cover, pages, documents_pdf, entries).to_pdf, pages ]
+      end
       included = entries.count(&:included?)
-      Result.new(pdf: combined.to_pdf, filename: filename, page_count: cover_pages + document_pages, included_count: included,
+      Result.new(pdf: bytes, filename: filename, page_count: cover_pages + document_pages, included_count: included,
         skipped_count: entries.count { |entry| entry.status == :skipped }, excluded_count: @excluded.size,
         missing_count: missing.size)
     end
@@ -163,23 +185,38 @@ module TaxReturns
     private
 
     # Defense in depth behind the controller's scope: a document from
-    # another organization or return, a deleted one, or one whose stored key
-    # is outside this organization's vault is dropped (never named on the
-    # cover, since it isn't this return's) and logged as a bug to look at.
-    # Dropping it rather than failing keeps one bad row from blocking every
-    # packet for the return, and nothing from elsewhere reaches the PDF.
+    # another organization or return, or a deleted one, is dropped (never
+    # named on the cover, since it isn't this return's). This return's own
+    # live row whose stored key is outside this organization's vault is never
+    # read but is listed as not included, so the cover still accounts for
+    # every document the app counts. Each case is reported as a bug to look
+    # at. Dropping or skipping rather than failing keeps one bad row from
+    # blocking every packet for the return.
     def belongs_to_return?(document)
       reason = if document.organization_id != @tax_return.organization_id then "organization"
       elsif document.tax_return_id != @tax_return.id then "tax_return"
       elsif document.deleted? then "deleted"
-      elsif document.storage_key.present? && !document.storage_key.start_with?(vault_prefix) then "storage_key"
+      elsif foreign_storage_key?(document) then "storage_key"
       end
       return true if reason.nil?
 
+      report_refused(document, reason)
+      reason == "storage_key"
+    end
+
+    def foreign_storage_key?(document)
+      document.storage_key.present? && !document.storage_key.start_with?(vault_prefix)
+    end
+
+    def report_refused(document, reason)
       PayrollTelemetry.log(:warn, "tax_preparer_packet_document_refused", tax_return_id: @tax_return.id,
         tax_return_document_id: document.id, reason: reason)
-      false
+      Rails.error.report(Error.new("Preparer packet refused a document (#{reason})"), handled: true,
+        context: { tax_return_id: @tax_return.id, tax_return_document_id: document.id, reason: reason })
     end
+
+    # Reported, not raised: carries the refusal to the error tracker.
+    class Error < StandardError; end
 
     def vault_prefix
       "#{TaxDocumentStorage::VAULT_PREFIX}org/#{Integer(@tax_return.organization_id)}/"
@@ -189,7 +226,9 @@ module TaxReturns
       @excluded = @documents.select { |document| PreparerPacketOrder.excluded?(document) }
       PreparerPacketOrder.sort(@documents).map do |document|
         group = PreparerPacketOrder.group(PreparerPacketOrder.group_key(document))
-        if !document.downloadable?
+        if foreign_storage_key?(document)
+          Entry.new(document: document, group: group, status: :skipped, reason: "The stored file couldn't be read")
+        elsif !document.downloadable?
           Entry.new(document: document, group: group, status: :skipped,
             reason: NOT_CLEAN_REASONS.fetch(document.scan_status, "Not available yet"))
         elsif document.content_type != "application/pdf" && !IMAGE_TYPES.include?(document.content_type)
@@ -201,6 +240,10 @@ module TaxReturns
     end
 
     def check_source_size!(entries)
+      if entries.size + @excluded.size > MAX_COVER_ROWS
+        raise TooLarge, "This return has #{entries.size + @excluded.size} files, over the #{MAX_COVER_ROWS}-file packet limit"
+      end
+
       pending = entries.select { |entry| entry.status == :pending }
       if pending.size > MAX_DOCUMENTS
         raise TooLarge, "This return has #{pending.size} files to add, over the #{MAX_DOCUMENTS}-file packet limit"
@@ -213,10 +256,22 @@ module TaxReturns
                       "#{MAX_SOURCE_BYTES / 1.megabyte} MB packet limit"
     end
 
-    def check_time!(started)
-      return if monotonic_now - started <= BUILD_SECONDS
+    TOO_SLOW = "This packet is taking too long to put together"
 
-      raise TooLarge, "This packet is taking too long to put together"
+    def check_time!
+      raise TooLarge, TOO_SLOW unless remaining_seconds.positive?
+    end
+
+    def remaining_seconds
+      @deadline - monotonic_now
+    end
+
+    # Runs a pure-Ruby step under the time left in the build budget.
+    def within_budget(&)
+      check_time!
+      Timeout.timeout(remaining_seconds, BudgetExceeded, &)
+    rescue BudgetExceeded
+      raise TooLarge, TOO_SLOW
     end
 
     def monotonic_now
@@ -232,7 +287,7 @@ module TaxReturns
         next :mismatch unless file.size == document.byte_size && TaxDocumentStorage.sha256_io(file) == document.checksum_sha256
 
         bytes = file.read
-        document.content_type == "application/pdf" ? parse_pdf(bytes) : image_pdf(bytes)
+        document.content_type == "application/pdf" ? within_budget { parse_pdf(bytes) } : image_pdf(bytes)
       end
       return skipped(entry, "The stored file no longer matches the upload") if pdf == :mismatch
       return skipped(entry, "The file has no pages") if pdf.pages.empty?
@@ -261,6 +316,8 @@ module TaxReturns
       before = documents_pdf.pages.size
       begin
         documents_pdf << pdf
+      rescue BudgetExceeded
+        raise
       rescue StandardError, SystemStackError
         raise unless documents_pdf.pages.size == before
 
@@ -282,7 +339,7 @@ module TaxReturns
       raise Unreadable if pdf.pages.empty?
 
       pdf
-    rescue Unreadable
+    rescue Unreadable, BudgetExceeded
       raise
     rescue StandardError, SystemStackError
       # SystemStackError: a deeply nested or self-referencing object tree.

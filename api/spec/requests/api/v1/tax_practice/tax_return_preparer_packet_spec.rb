@@ -285,6 +285,22 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
       text = "96910-0100 671-555-0100 1-671-555-0100 2026-12-20 6715550100"
       expect(TaxReturns::PreparerPacket.mask_taxpayer_ids(text)).to eq(text)
       expect(TaxReturns::PreparerPacket.mask_taxpayer_ids("EIN 12 3456789")).to eq("EIN ***-**-6789")
+      unicode = "671\u2013555\u20130100 96910\u20130100 2026\u201312\u201320 671_555_0100"
+      expect(TaxReturns::PreparerPacket.mask_taxpayer_ids(unicode)).to eq(unicode)
+    end
+
+    it "masks an underscored EIN and IDs pasted with Unicode dashes or no-break spaces" do
+      {
+        "EIN_12_3456789.pdf" => "EIN_***-**-6789.pdf",
+        "12_3456789" => "***-**-6789",
+        "123\u201345\u20136789" => "***-**-6789",
+        "123\u201145\u20116789" => "***-**-6789",
+        "123\u00A045\u00A06789" => "***-**-6789",
+        "12\u20133456789" => "***-**-6789",
+        "12\u22123456789" => "***-**-6789"
+      }.each do |text, masked|
+        expect(TaxReturns::PreparerPacket.mask_taxpayer_ids(text)).to eq(masked)
+      end
     end
   end
 
@@ -323,7 +339,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
     expect(tax_audit_entries.last.metadata).to include("document_count" => 1)
   end
 
-  it "drops and logs a document the service is handed from another return, a deleted one, or one outside the org's vault" do
+  it "drops a document from another return or a deleted one, lists one stored outside the org's vault unread, and reports each" do
     mine = vault_document!(pdf_with_pages("MINE"), category: "w2", filename: "mine.pdf")
     stray = vault_document!(pdf_with_pages("STRAY"), category: "w2", filename: "stray.pdf", minutes: 1)
     deleted = vault_document!(pdf_with_pages("GONE"), category: "w2", filename: "gone.pdf", minutes: 2)
@@ -333,6 +349,12 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
     documents[2].deleted_at = Time.current
     documents[3].storage_key = documents[3].storage_key.sub("org/#{organization.id}/", "org/#{organization.id + 1000}/")
     allow(PayrollTelemetry).to receive(:log).and_call_original
+    allow(Rails.error).to receive(:report).and_call_original
+    reads = []
+    allow_any_instance_of(TaxDocumentStorage).to receive(:with_tempfile).and_wrap_original do |original, key, **kwargs, &block|
+      reads << key
+      original.call(key, **kwargs, &block)
+    end
 
     result = as_tax_staff(organization) do
       TaxReturns::PreparerPacket.new(tax_return: tax_return, documents: documents, generated_by: preparer, firm_name: "Sample Tax Firm")
@@ -340,9 +362,13 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
 
     pages = packet_text(result.pdf)
     expect(pages.drop(1).map(&:squish)).to eq([ "MINE" ])
-    expect(pages.first).not_to include("stray.pdf", "gone.pdf", "foreign.pdf")
+    expect(pages.first).not_to include("stray.pdf", "gone.pdf")
+    expect(pages.first.squish).to include("foreign.pdf", "The stored file couldn't be read")
+    expect(reads).to eq([ documents[0].storage_key ])
     %w[tax_return deleted storage_key].each do |reason|
       expect(PayrollTelemetry).to have_received(:log).with(:warn, "tax_preparer_packet_document_refused", hash_including(reason: reason))
+      expect(Rails.error).to have_received(:report)
+        .with(an_instance_of(TaxReturns::PreparerPacket::Error), hash_including(context: hash_including(reason: reason)))
     end
   end
 
@@ -402,6 +428,35 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
       expect(response.parsed_body.fetch("error")).to include("taking too long", "Download the documents one at a time")
       expect(tax_audit_entries.last(2).map { |entry| [ entry.event_category, entry.outcome, entry.metadata["code"] ] })
         .to all(eq([ "export", "denied", "tax_preparer_packet_too_large" ]))
+    end
+
+    it "stops a single slow PDF parse at the time budget" do
+      vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+      stub_const("TaxReturns::PreparerPacket::BUILD_SECONDS", 0.3)
+      allow(CombinePDF).to receive(:parse).and_wrap_original do |original, *args, **kwargs|
+        sleep 2
+        original.call(*args, **kwargs)
+      end
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      get packet_path, headers: tax_sign_in(preparer)
+
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 1.8
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("taking too long")
+    end
+
+    it "refuses a return with more files than the cover can list" do
+      3.times do |index|
+        vault_document!("PK fake".b, category: "other", filename: "notes #{index}.docx", minutes: index,
+          content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+      end
+      stub_const("TaxReturns::PreparerPacket::MAX_COVER_ROWS", 2)
+
+      get packet_path, headers: tax_sign_in(preparer)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("3 files, over the 2-file packet limit")
     end
 
     it "lists a photo whose header claims too many pixels, or isn't a JPEG, PNG or WebP, without decoding it" do
