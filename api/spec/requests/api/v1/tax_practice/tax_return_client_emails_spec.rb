@@ -344,6 +344,21 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
       expect(results.compact.map(&:recipient_email)).to eq([ "avery.sample@example.test", "blair.example@example.test", "avery.sample@example.test" ])
     end
 
+    it "finds the organization from the first return present when the list starts with an empty entry" do
+      move_only([ tax_return ])
+      results = nil
+      expect { results = enqueue_many([ nil, tax_return ]) }.to have_enqueued_job(TaxStageNoticeDeliveryJob).once
+      expect(results.first).to be_nil
+      expect(results.last).to have_attributes(tax_return_id: tax_return.id, status: "pending")
+    end
+
+    it "answers a list of only empty entries with one empty answer each and no delivery jobs" do
+      expect(ActiveJob).not_to receive(:perform_all_later)
+      results = as_tax_staff(organization) { TaxReturns::StageNotice.enqueue_for_many([ [ nil, nil ], [ nil, nil ] ], to: to, actor: preparer) }
+      expect(results).to eq([ nil, nil ])
+      expect(stored_notices).to be_empty
+    end
+
     it "skips a waiting \"we need more from you\" email when a later bulk move takes the return elsewhere" do
       move(stages.fetch("documents_pending"))
       waiting = notices.sole

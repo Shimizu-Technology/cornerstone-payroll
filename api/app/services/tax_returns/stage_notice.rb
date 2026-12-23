@@ -88,7 +88,10 @@ module TaxReturns
     def enqueue_for_many(moves, to:, actor:, skip: false, now: Time.current)
       return [] if moves.empty?
 
-      organization_id = moves.first.first.organization_id
+      first_return = moves.find { |move| move&.first }&.first
+      return Array.new(moves.size) if first_return.nil?
+
+      organization_id = first_return.organization_id
       to_stage = to.is_a?(TaxWorkflowStage) ? to : TaxWorkflowStage.for_organization(organization_id).find_by(id: to)
       return Array.new(moves.size) if to_stage.nil?
 
@@ -325,7 +328,7 @@ module TaxReturns
     end
 
     def audit_hold!(organization, notices, actor)
-      recorded = notices.compact.uniq(&:id).select { |notice| notice.skip_reason == "email_on_hold" && notice.previously_new_record? }
+      recorded = notices.compact.select { |notice| notice.skip_reason == "email_on_hold" && notice.previously_new_record? }.uniq(&:id)
       return if recorded.empty? || organization.nil?
 
       TaxPortal::EmailHold.audit_held!(organization: organization, action: "tax_stage_notice#held", actor: actor,

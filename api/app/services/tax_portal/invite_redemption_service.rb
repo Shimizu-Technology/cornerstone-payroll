@@ -470,6 +470,10 @@ module TaxPortal
         client_portal_switch_active?(organization_id)
 
       replaced(organization_id)
+    rescue ActiveRecord::StatementInvalid => error
+      raise TaxAuditLog::AppendFailed, error.message if audit_append_statement_error?(error)
+
+      raise
     end
 
     def replaced(organization_id)

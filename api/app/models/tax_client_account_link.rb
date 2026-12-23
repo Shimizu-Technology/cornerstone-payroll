@@ -207,7 +207,7 @@ class TaxClientAccountLink < ApplicationRecord
   private
 
   def normalize_fields
-    %i[relationship status authorization_basis notification_preference invite_token_digest].each do |field|
+    %i[relationship status authorization_basis notification_preference invite_token_digest replaced_invite_token_digest].each do |field|
       self[field] = self[field].to_s.strip.downcase.presence
     end
     self.invited_email = invited_email.to_s.strip.downcase.presence
