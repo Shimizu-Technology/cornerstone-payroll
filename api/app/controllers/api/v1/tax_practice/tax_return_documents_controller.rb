@@ -25,8 +25,8 @@ module Api
         EDITABLE = %w[category description client_visible].freeze
         BOOLEANS = { true => true, false => false, "true" => true, "false" => false }.freeze
 
-        skip_around_action :with_tax_staff_scope, only: :rescan
-        before_action :set_tax_return, except: :rescan
+        skip_around_action :with_tax_staff_scope, only: %i[rescan preparer_packet]
+        before_action :set_tax_return, except: %i[rescan preparer_packet]
         before_action :set_document, only: %i[show update destroy download_url]
 
         # GET /api/v1/tax_practice/returns/:tax_return_id/documents
@@ -169,24 +169,44 @@ module Api
         # failure. Over the size or page cap it's a logged 422
         # (tax_preparer_packet_too_large) telling staff to download files one
         # by one. Every download writes an export entry with counts only.
+        # The database work (finding the return, reading its documents and
+        # everything the cover shows, the audit entry) runs inside the Tax
+        # scope; reading the files and merging them runs outside it, so a slow
+        # build doesn't hold a database connection with the scope's settings.
         def preparer_packet
-          scope = documents.includes(:uploaded_by).ordered.to_a
-          return refuse_packet("tax_preparer_packet_empty", "This return has no documents yet.", 0) if scope.empty?
+          packet = nil
+          document_count = 0
+          TenantScope.with_tax_staff(tax_organization.id) do
+            set_tax_return
+            next if performed?
+
+            scope = documents.ordered.to_a
+            document_count = scope.size
+            next refuse_packet("tax_preparer_packet_empty", "This return has no documents yet.", 0) if scope.empty?
+
+            packet = TaxReturns::PreparerPacket.new(tax_return: @tax_return, documents: scope, generated_by: current_user,
+              firm_name: TaxPracticeSetting.current_for(tax_organization).firm_display_name)
+          rescue TaxDocumentStorage::ConfigurationError => error
+            render_packet_storage_unavailable(error)
+          end
+          return if performed? || packet.nil?
 
           result = begin
-            TaxReturns::PreparerPacket.new(tax_return: @tax_return, documents: scope, generated_by: current_user,
-              firm_name: TaxPracticeSetting.current_for(tax_organization).firm_display_name).build
+            packet.build
           rescue TaxReturns::PreparerPacket::TooLarge => error
-            return refuse_packet("tax_preparer_packet_too_large",
-              "#{error.message}. Download the documents one at a time from the Documents tab.", scope.size)
+            return TenantScope.with_tax_staff(tax_organization.id) do
+              refuse_packet("tax_preparer_packet_too_large",
+                "#{error.message}. Download the documents one at a time from the Documents tab.", document_count)
+            end
           rescue TaxDocumentStorage::ConfigurationError => error
-            return render_tax_unavailable(code: "tax_document_storage_unavailable", category: "export",
-              error: "Tax document storage is unavailable. Try again shortly.", detail: error.class.name)
+            return TenantScope.with_tax_staff(tax_organization.id) { render_packet_storage_unavailable(error) }
           end
 
-          record_tax_audit!("export", resource: @tax_return, metadata: { tax_return_id: @tax_return.id, packet: "preparer",
-            document_count: scope.size, included_count: result.included_count, skipped_count: result.skipped_count,
-            excluded_count: result.excluded_count, missing_count: result.missing_count, page_count: result.page_count })
+          TenantScope.with_tax_staff(tax_organization.id) do
+            record_tax_audit!("export", resource: @tax_return, metadata: { tax_return_id: @tax_return.id, packet: "preparer",
+              document_count: document_count, included_count: result.included_count, skipped_count: result.skipped_count,
+              excluded_count: result.excluded_count, missing_count: result.missing_count, page_count: result.page_count })
+          end
           send_data result.pdf, filename: result.filename, type: "application/pdf", disposition: "attachment"
           response.headers["Cache-Control"] = "private, no-store"
         end
@@ -436,6 +456,11 @@ module Api
           record_tax_audit!("export", outcome: "denied", http_status: 422, resource: @tax_return, reason: message,
             metadata: { tax_return_id: @tax_return.id, packet: "preparer", code: code, document_count: document_count })
           render json: { error: message, code: code }, status: :unprocessable_content
+        end
+
+        def render_packet_storage_unavailable(error)
+          render_tax_unavailable(code: "tax_document_storage_unavailable", category: "export",
+            error: "Tax document storage is unavailable. Try again shortly.", detail: error.class.name)
         end
 
         def refuse_filter(key)

@@ -52,6 +52,24 @@ describe('Tax Documents Vault', () => {
     expect(screen.getByText('Checking for viruses')).toBeTruthy();
   });
 
+  it('tells the return page how many documents an upload added and a delete removed', async () => {
+    mocks.api.uploadDocument.mockResolvedValue(document({ id: 92, filename: 'sample-1099.pdf', category: '1099', scan_status: 'pending', downloadable: false }));
+    mocks.api.deleteDocument.mockResolvedValue(undefined);
+    const changed = vi.fn();
+    render(<TaxDocumentVault returnId={71} onDocumentsChanged={changed} />);
+    await screen.findByText('sample-w2.pdf');
+
+    await userEvent.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'sample-1099.pdf', { type: 'application/pdf' }));
+    await userEvent.selectOptions(screen.getByLabelText('What is sample-1099.pdf?'), '1099');
+    await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
+    await waitFor(() => expect(changed).toHaveBeenCalledWith(1));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete sample-w2.pdf' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Delete sample-w2.pdf?' })).getByRole('button', { name: 'Delete file' }));
+    await waitFor(() => expect(changed).toHaveBeenLastCalledWith(-1));
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it('explains a refused upload in plain English', async () => {
     mocks.api.uploadDocument.mockRejectedValue(new ApiError('Unavailable', 503, undefined, { code: 'tax_document_uploads_unavailable' }));
     render(<TaxDocumentVault returnId={71} />);

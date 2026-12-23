@@ -218,7 +218,15 @@ export function TaxReturnDetail(): ReactElement {
           <TaxInvoiceLinkPanel taxReturn={taxReturn} onReturnChanged={reload} />
         </div>
       )}
-      {tab === 'documents' && <TaxDocumentVault key={taxReturn.id} returnId={taxReturn.id} />}
+      {tab === 'documents' && (
+        <TaxDocumentVault
+          key={taxReturn.id}
+          returnId={taxReturn.id}
+          onDocumentsChanged={(delta) => setLoaded((current) => (current?.id === taxReturn.id
+            ? { ...current, document_count: Math.max(0, (current.document_count ?? 0) + delta) }
+            : current))}
+        />
+      )}
       {tab === 'consents' && (
         <TaxConsentManager key={taxReturn.id} clientId={taxReturn.tax_client_id} returnId={taxReturn.id} returnYear={taxReturn.tax_year} />
       )}

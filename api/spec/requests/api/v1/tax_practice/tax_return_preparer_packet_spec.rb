@@ -90,6 +90,26 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
     document
   end
 
+  def vault_path(document)
+    key = as_tax_staff(organization) { TaxReturnDocument.find(document.id).storage_key }
+    TaxDocumentStorage::LOCAL_ROOT.join("vault", key)
+  end
+
+  def outline(body)
+    combined = CombinePDF.parse(body)
+    items = []
+    node = combined.outlines[:First]
+    while node
+      item = node[:referenced_object] || node
+      title = item[:Title].to_s.b
+      title = title.byteslice(2..).force_encoding(Encoding::UTF_16BE).encode(Encoding::UTF_8) if title.start_with?("\xFE\xFF".b)
+      dest = item[:Dest].first
+      items << { title: title.force_encoding(Encoding::UTF_8), page: combined.pages.index { |page| page.equal?(dest[:referenced_object] || dest) } }
+      node = item[:Next]
+    end
+    items
+  end
+
   def packet_text(body)
     reader = PDF::Reader.new(StringIO.new(body))
     reader.pages.map(&:text)
@@ -114,7 +134,8 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
     expect(response).to have_http_status(:ok), response.body
     expect(response.media_type).to eq("application/pdf")
     expect(response.headers["Cache-Control"]).to eq("private, no-store")
-    expect(response.headers["Content-Disposition"]).to include("attachment", "sample-avery-2026-preparer-packet-return-#{tax_return.id}.pdf")
+    expect(response.headers["Content-Disposition"]).to include("attachment", "preparer-packet-2026-return-#{tax_return.id}.pdf")
+    expect(response.headers["Content-Disposition"]).not_to match(/avery|sample/i)
     pages = packet_text(response.body)
     cover = pages.first
     expect(cover).to include("Sample Tax Firm", "Preparer packet", "Avery Sample and Jordan Sample", "2026", "Guam (DRT)",
@@ -190,7 +211,7 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
     expect(response.parsed_body.fetch("code")).to eq("tax_preparer_packet_too_large")
     expect(response.parsed_body.fetch("error")).to include("Download the documents one at a time")
 
-    stub_const("TaxReturns::PreparerPacket::MAX_SOURCE_BYTES", 150.megabytes)
+    stub_const("TaxReturns::PreparerPacket::MAX_SOURCE_BYTES", 60.megabytes)
     stub_const("TaxReturns::PreparerPacket::MAX_PAGES", 0)
     get packet_path, headers: tax_sign_in(preparer)
     expect(response.parsed_body.fetch("code")).to eq("tax_preparer_packet_too_large")
@@ -223,5 +244,280 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
     get "/api/v1/tax_practice/returns/#{tax_return.id}", headers: tax_sign_in(preparer)
 
     expect(response.parsed_body.dig("return", "document_count")).to eq(2)
+  end
+
+  describe "taxpayer IDs" do
+    it "masks every SSN, ITIN and EIN shape in file names, descriptions, contacts, bookmarks and the heading" do
+      as_tax_staff(organization) do
+        client.update!(last_name: "Sample 123-45-6789", mailing_address: "EIN 12 3456789, PO Box 100, Hagatna, GU 96910-0100",
+          phone: "1-671-555-0100")
+      end
+      names = %w[W-2-123-45-6789.pdf 123-45-6789-W2.pdf w2-123456789.pdf ein-12-3456789.pdf 12-3456789-k1.pdf W2_123_45_6789.pdf]
+      names.each_with_index do |name, index|
+        vault_document!(pdf_with_pages("PAGE #{index}"), category: "w2", filename: name, minutes: index)
+      end
+      vault_document!("PK fake".b, category: "other", filename: "notes 123456789.docx", minutes: 7,
+        content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", description: "EIN 12 3456789")
+      vault_document!(pdf_with_pages("FINAL"), category: "final_return", filename: "final 123-45-6789.pdf", minutes: 8)
+      vault_document!(pdf_with_pages("DATED"), category: "other", filename: "receipt.pdf", minutes: 9,
+        description: "Paid 2026-12-20, call 671-555-0100 or 1-671-555-0100, ZIP 96910-0100")
+      as_tax_staff(organization) do
+        tax_return.income_sources.create!(organization: organization, source_type: "1099_nec", payer_name: "Client 98-7654321")
+      end
+
+      get packet_path, headers: tax_sign_in(preparer)
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Content-Disposition"]).not_to match(/\d{4}(?!-return)|6789|sample/i)
+      cover = packet_text(response.body).first(2).join("\n").squish
+      titles = outline(response.body).map { |item| item[:title] }.join("\n")
+      [ cover, titles ].each do |text|
+        expect(text).not_to match(/123-45-6789|123456789|12-3456789|12 3456789|123_45_6789|98-7654321/)
+      end
+      expect(cover).to include("Sample ***-**-6789", "EIN ***-**-6789", "W-2-***-**-6789.pdf", "***-**-6789-W2.pdf", "w2-***-**-6789.pdf",
+        "ein-***-**-6789.pdf", "***-**-6789-k1.pdf", "W2_***-**-6789.pdf", "notes ***-**-6789.docx", "final ***-**-6789.pdf",
+        "1099-NEC from Client ***-**-4321")
+      expect(titles).to include("W-2-***-**-6789.pdf", "W2_***-**-6789.pdf")
+      expect(cover).to include("2026-12-20", "671-555-0100", "1-671-555-0100", "96910-0100")
+    end
+
+    it "leaves ZIP+4 codes, phone numbers and ISO dates alone" do
+      text = "96910-0100 671-555-0100 1-671-555-0100 2026-12-20 6715550100"
+      expect(TaxReturns::PreparerPacket.mask_taxpayer_ids(text)).to eq(text)
+      expect(TaxReturns::PreparerPacket.mask_taxpayer_ids("EIN 12 3456789")).to eq("EIN ***-**-6789")
+    end
+  end
+
+  it "names a business client by its business name" do
+    as_tax_staff(organization) { client.update!(client_type: "business", business_name: "Example Trading LLC") }
+    vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    cover = packet_text(response.body).first.squish
+    expect(cover).to include("Example Trading LLC and Jordan Sample")
+  end
+
+  it "leaves out a document from another return in the organization and a deleted one" do
+    other_return = as_tax_staff(organization) do
+      TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2025, jurisdiction: "guam")
+    end
+    vault_document!(pdf_with_pages("MINE"), category: "w2", filename: "mine.pdf")
+    deleted = vault_document!(pdf_with_pages("DELETED"), category: "w2", filename: "deleted.pdf", minutes: 1)
+    as_tax_staff(organization) { TaxReturnDocument.find(deleted.id).update!(deleted_at: Time.current, deleted_by: preparer) }
+    elsewhere_bytes = pdf_with_pages("ELSEWHERE")
+    as_tax_staff(organization) do
+      TaxReturnDocument.create!(organization: organization, tax_return: other_return, tax_client: client, category: "w2",
+        filename: "elsewhere.pdf", content_type: "application/pdf", byte_size: elsewhere_bytes.bytesize,
+        checksum_sha256: Digest::SHA256.hexdigest(elsewhere_bytes), scan_status: "pending", upload_source: "staff", uploaded_by: preparer,
+        quarantine_key: TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX, organization_id: organization.id,
+          tax_return_id: other_return.id, filename: "elsewhere.pdf"))
+    end
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    expect(response).to have_http_status(:ok), response.body
+    pages = packet_text(response.body)
+    expect(pages.drop(1).map(&:squish)).to eq([ "MINE" ])
+    expect(pages.first).not_to include("deleted.pdf", "elsewhere.pdf")
+    expect(tax_audit_entries.last.metadata).to include("document_count" => 1)
+  end
+
+  it "drops and logs a document the service is handed from another return, a deleted one, or one outside the org's vault" do
+    mine = vault_document!(pdf_with_pages("MINE"), category: "w2", filename: "mine.pdf")
+    stray = vault_document!(pdf_with_pages("STRAY"), category: "w2", filename: "stray.pdf", minutes: 1)
+    deleted = vault_document!(pdf_with_pages("GONE"), category: "w2", filename: "gone.pdf", minutes: 2)
+    foreign = vault_document!(pdf_with_pages("FOREIGN"), category: "w2", filename: "foreign.pdf", minutes: 3)
+    documents = as_tax_staff(organization) { TaxReturnDocument.where(id: [ mine, stray, deleted, foreign ].map(&:id)).order(:id).to_a }
+    allow(documents[1]).to receive(:tax_return_id).and_return(tax_return.id + 1000)
+    documents[2].deleted_at = Time.current
+    documents[3].storage_key = documents[3].storage_key.sub("org/#{organization.id}/", "org/#{organization.id + 1000}/")
+    allow(PayrollTelemetry).to receive(:log).and_call_original
+
+    result = as_tax_staff(organization) do
+      TaxReturns::PreparerPacket.new(tax_return: tax_return, documents: documents, generated_by: preparer, firm_name: "Sample Tax Firm")
+    end.build
+
+    pages = packet_text(result.pdf)
+    expect(pages.drop(1).map(&:squish)).to eq([ "MINE" ])
+    expect(pages.first).not_to include("stray.pdf", "gone.pdf", "foreign.pdf")
+    %w[tax_return deleted storage_key].each do |reason|
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, "tax_preparer_packet_document_refused", hash_including(reason: reason))
+    end
+  end
+
+  it "builds outside the Tax scope without touching the database" do
+    vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+    as_tax_staff(organization) { tax_return.income_sources.create!(organization: organization, source_type: "w2", payer_name: "Sample Hotel") }
+    queries = []
+    scopes = []
+    allow_any_instance_of(TaxReturns::PreparerPacket).to receive(:build).and_wrap_original do |original|
+      scopes << TenantScope.current
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+        queries << payload[:sql] unless %w[SCHEMA TRANSACTION].include?(payload[:name])
+      end
+      begin
+        original.call
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+      end
+    end
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(scopes).to eq([ nil ])
+    expect(queries).to be_empty
+  end
+
+  describe "resource limits" do
+    it "stops reading files as soon as the page limit is passed" do
+      3.times { |index| vault_document!(pdf_with_pages("P#{index}"), category: "w2", filename: "w2 #{index}.pdf", minutes: index) }
+      stub_const("TaxReturns::PreparerPacket::MAX_PAGES", 1)
+      reads = 0
+      allow_any_instance_of(TaxDocumentStorage).to receive(:with_tempfile).and_wrap_original do |original, *args, **kwargs, &block|
+        reads += 1
+        original.call(*args, **kwargs, &block)
+      end
+
+      get packet_path, headers: tax_sign_in(preparer)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("over 1 pages", "Download the documents one at a time")
+      expect(reads).to eq(2)
+    end
+
+    it "refuses too many files, and a build over its time budget, with logged 422s" do
+      2.times { |index| vault_document!(pdf_with_pages("P#{index}"), category: "w2", filename: "w2 #{index}.pdf", minutes: index) }
+
+      stub_const("TaxReturns::PreparerPacket::MAX_DOCUMENTS", 1)
+      get packet_path, headers: tax_sign_in(preparer)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("2 files to add, over the 1-file packet limit")
+
+      stub_const("TaxReturns::PreparerPacket::MAX_DOCUMENTS", 60)
+      stub_const("TaxReturns::PreparerPacket::BUILD_SECONDS", -1)
+      get packet_path, headers: tax_sign_in(preparer)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("taking too long", "Download the documents one at a time")
+      expect(tax_audit_entries.last(2).map { |entry| [ entry.event_category, entry.outcome, entry.metadata["code"] ] })
+        .to all(eq([ "export", "denied", "tax_preparer_packet_too_large" ]))
+    end
+
+    it "lists a photo whose header claims too many pixels, or isn't a JPEG, PNG or WebP, without decoding it" do
+      vault_document!(png_bytes, category: "id", filename: "huge.png", content_type: "image/png")
+      vault_document!(Vips::Image.black(4, 4).gifsave_buffer, category: "id", filename: "animated.png", content_type: "image/png", minutes: 1)
+      vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf", minutes: 2)
+      stub_const("TaxReturns::PreparerPacket::IMAGE_MAX_SOURCE_PIXELS", 500)
+      expect(Vips::Image).not_to receive(:thumbnail_buffer)
+
+      get packet_path, headers: tax_sign_in(preparer)
+
+      expect(response).to have_http_status(:ok), response.body
+      pages = packet_text(response.body)
+      cover = pages.first.squish
+      expect(cover).to include("huge.png", "The photo is too large to add (40 by 20 pixels)", "animated.png", "This image type can't go in a PDF")
+      expect(pages.drop(1).map(&:squish)).to eq([ "W2" ])
+    end
+  end
+
+  it "turns an EXIF-rotated JPEG and a WebP into upright pages" do
+    rotated = Vips::Image.black(40, 20).add(128).cast(:uchar).mutate { |image| image.set_type!(GObject::GINT_TYPE, "orientation", 6) }
+    vault_document!(rotated.jpegsave_buffer, category: "id", filename: "license.jpg", content_type: "image/jpeg")
+    vault_document!(Vips::Image.black(30, 10).add(90).cast(:uchar).webpsave_buffer, category: "id", filename: "card.webp",
+      content_type: "image/webp", minutes: 1)
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    expect(response).to have_http_status(:ok), response.body
+    reader = PDF::Reader.new(StringIO.new(response.body))
+    sizes = reader.pages.drop(1).map do |page|
+      image = page.xobjects.values.find { |object| object.hash[:Subtype] == :Image }
+      [ image.hash[:Width], image.hash[:Height] ]
+    end
+    expect(sizes).to eq([ [ 20, 40 ], [ 30, 10 ] ])
+  end
+
+  it "lists encrypted, stack-overflowing, unmergeable, tampered and missing files as not included" do
+    encrypted = Prawn::Document.new.tap { |pdf| pdf.text "LOCKED" }.tap { |pdf| pdf.encrypt_document(user_password: "x", owner_password: "y") }.render
+    vault_document!(encrypted, category: "w2", filename: "locked.pdf")
+    vault_document!(Prawn::Document.new(info: { Title: "STACKBOMB" }).tap { |pdf| pdf.text "S" }.render, category: "w2", filename: "deep.pdf", minutes: 1)
+    vault_document!(Prawn::Document.new(info: { Title: "MERGEBOMB" }).tap { |pdf| pdf.text "M" }.render, category: "w2", filename: "merge.pdf", minutes: 2)
+    tampered = vault_document!(pdf_with_pages("TAMPERED"), category: "w2", filename: "tampered.pdf", minutes: 3)
+    missing = vault_document!(pdf_with_pages("MISSING"), category: "w2", filename: "missing.pdf", minutes: 4)
+    vault_document!(pdf_with_pages("GOOD"), category: "w2", filename: "good.pdf", minutes: 5)
+    File.binwrite(vault_path(tampered), pdf_with_pages("TAMPEREX"))
+    File.delete(vault_path(missing))
+    allow(CombinePDF).to receive(:parse).and_wrap_original do |original, bytes, *args, **kwargs|
+      raise SystemStackError, "stack level too deep" if bytes.include?("feff0053005400410043004b".b)
+
+      original.call(bytes, *args, **kwargs)
+    end
+    allow_any_instance_of(CombinePDF::PDF).to receive(:<<).and_wrap_original do |original, data|
+      raise ArgumentError, "unmergeable" if data.is_a?(CombinePDF::PDF) && data.info[:Title].to_s.b.include?("M\x00E\x00R\x00G\x00E".b)
+
+      original.call(data)
+    end
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    expect(response).to have_http_status(:ok), response.body
+    pages = packet_text(response.body)
+    cover = pages.first.squish
+    expect(cover).to include("locked.pdf", "deep.pdf", "couldn't be read", "merge.pdf", "couldn't be added to the packet",
+      "tampered.pdf", "no longer matches the upload", "missing.pdf", "The stored file couldn't be read")
+    expect(pages.drop(1).map(&:squish)).to eq([ "GOOD" ])
+    expect(outline(response.body).map { |item| [ item[:title], item[:page] ] }).to eq([ [ "Cover page", 0 ], [ "Wage statements (W-2, W-2GU): good.pdf", 1 ] ])
+  end
+
+  it "numbers documents after a multi-page cover and points each bookmark at its first page, in UTF-16 when needed" do
+    40.times { |index| vault_document!(pdf_with_pages("DOC #{index}"), category: "other", filename: "receipt #{index}.pdf", minutes: index) }
+    vault_document!(pdf_with_pages("CAFE ONE", "CAFE TWO"), category: "other", filename: "Café receipt.pdf", description: "Lunch", minutes: 50)
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    expect(response).to have_http_status(:ok), response.body
+    pages = packet_text(response.body)
+    cover_pages = pages.index { |text| text.squish == "DOC 0" }
+    expect(cover_pages).to be >= 2
+    cover = pages.first(cover_pages).join("\n")
+    expect(cover).to match(/^\s*#{cover_pages + 1}\s+Other documents\s+receipt 0\.pdf/)
+    last_first = cover_pages + 41
+    expect(cover).to match(/#{last_first}.#{last_first + 1}\s+Other documents\s+Café receipt\.pdf — Lunch/)
+
+    items = outline(response.body)
+    expect(items.size).to eq(42)
+    expect(items[1]).to eq(title: "Other documents: receipt 0.pdf", page: cover_pages)
+    expect(items.last).to eq(title: "Other documents: Café receipt.pdf — Lunch", page: last_first - 1)
+    expect(pages[last_first - 1].squish).to eq("CAFE ONE")
+  end
+
+  describe "expected but not uploaded" do
+    it "matches a 1099 by payer and type, and counts an infected upload as missing" do
+      vault_document!(pdf_with_pages("DIV"), category: "1099", filename: "1099-DIV Sample Bank.pdf")
+      vault_document!(pdf_with_pages("W2"), category: "w2", filename: "W-2 Sample Hotel.pdf", minutes: 1, scan_status: "infected")
+      as_tax_staff(organization) do
+        tax_return.income_sources.create!(organization: organization, source_type: "1099_int", payer_name: "Sample Bank")
+        tax_return.income_sources.create!(organization: organization, source_type: "1099_div", payer_name: "Sample Bank")
+        tax_return.income_sources.create!(organization: organization, source_type: "w2", payer_name: "Sample Hotel")
+      end
+
+      get packet_path, headers: tax_sign_in(preparer)
+
+      cover = packet_text(response.body).first.squish
+      expect(cover).to include("1099-INT from Sample Bank", "W-2 from Sample Hotel")
+      expect(cover).not_to include("1099-DIV from Sample Bank")
+    end
+  end
+
+  it "answers 503 with an audited export error when document storage isn't configured" do
+    vault_document!(pdf_with_pages("W2"), category: "w2", filename: "w2.pdf")
+    allow(TaxDocumentStorage).to receive(:new).and_raise(TaxDocumentStorage::ConfigurationError, "no bucket")
+
+    get packet_path, headers: tax_sign_in(preparer)
+
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body).to include("code" => "tax_document_storage_unavailable")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "export", outcome: "error", http_status: 503)
   end
 end

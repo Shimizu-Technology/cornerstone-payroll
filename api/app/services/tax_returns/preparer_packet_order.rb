@@ -66,12 +66,13 @@ module TaxReturns
     end
 
     # "INT", "SSA", ... for a 1099 document when its name or description says,
-    # otherwise nil.
+    # otherwise nil. Every mention counts, so a file named "1099.pdf"
+    # described as "1099-INT Sample Bank" is an INT.
     def form_1099_type(document)
       text = search_text(document)
       return "SSA" if text.match?(/\bSSA[\s_-]*1099\b/i)
 
-      text.match(FORM_1099)&.captures&.first&.upcase
+      text.scan(FORM_1099).flatten.compact.first&.upcase
     end
 
     def sort_key(document)

@@ -18,23 +18,49 @@ require "prawn/table"
 # waiting on its malware scan) is listed on the cover as "not included, open
 # it in the app" and never fails the packet. Each document gets a bookmark.
 #
-# Built synchronously and held in memory, so it refuses (TooLarge) above
-# MAX_SOURCE_BYTES of source files or MAX_PAGES pages; staff then download
-# documents one by one. Only the vault copy of a clean file is ever read, and
-# only if its SHA-256 still matches the upload.
+# Built synchronously and held in memory inside one web request, so it refuses
+# (TooLarge) above MAX_DOCUMENTS files, MAX_SOURCE_BYTES of source files,
+# MAX_PAGES document pages or BUILD_SECONDS of work; staff then download
+# documents one by one. The page and time limits are checked as each document
+# is added, so an oversized packet stops reading files as soon as it's over.
+#
+# Only the vault copy of a clean file is ever read, only if it belongs to this
+# return, sits under this organization's vault prefix, and its SHA-256 still
+# matches the upload. Every piece of client-supplied text drawn into the PDF
+# (cover, contents, lists, bookmarks) goes through mask_taxpayer_ids first.
+#
+# Everything it needs from the database is read in initialize, so build runs
+# no queries and can run outside the request's Tax scope.
 module TaxReturns
   class PreparerPacket
     class TooLarge < StandardError; end
 
-    MAX_SOURCE_BYTES = 150.megabytes
+    # Sized for one Puma process (no forked workers, three threads) and
+    # Render's ~100 s request timeout. CombinePDF holds a parsed PDF as Ruby
+    # objects several times the file's size, so 60 MB of sources is a few
+    # hundred MB at peak; that still fits one full-size 50 MB upload.
+    MAX_SOURCE_BYTES = 60.megabytes
+    MAX_DOCUMENTS = 60
+    # Pages of the documents themselves; the cover doesn't count.
     MAX_PAGES = 300
+    # Leaves time for the cover, the final render and the transfer.
+    BUILD_SECONDS = 45
     IMAGE_TYPES = %w[image/jpeg image/png image/webp].freeze
     IMAGE_MAX_EDGE = 2200
+    # A photo is refused (listed as not included) before it's decoded if its
+    # header claims more than this: well above a 48 MP phone camera, well
+    # below a decompression bomb.
+    IMAGE_MAX_SOURCE_EDGE = 12_000
+    IMAGE_MAX_SOURCE_PIXELS = 50_000_000
+    IMAGE_LOADERS = %w[jpegload_buffer pngload_buffer webpload_buffer].freeze
     TIME_ZONE = "Pacific/Guam"
-    # A nine-digit SSN or ITIN (123-45-6789, 123 45 6789, 123456789) or EIN
-    # (12-3456789) in a file name, description or contact field. A ZIP+4 or
-    # phone number has a different shape and is left alone.
-    TAXPAYER_ID = /(?<![\d-])(?:\d{3}(?<sep>[-\s])\d{2}\k<sep>(?<a>\d{4})|\d{5}(?<b>\d{4})|\d{2}-\d{3}(?<c>\d{4}))(?![\d-])/
+    # A nine-digit SSN or ITIN (123-45-6789, 123 45 6789, 123_45_6789,
+    # 123456789) or EIN (12-3456789, 12 3456789) anywhere in a file name,
+    # description or contact field, even against letters or hyphens
+    # ("W-2-123-45-6789.pdf", "ein-12-3456789"). Only another digit ends the
+    # match early, so a ZIP+4 (96910-0100), phone number (671-555-0100) or ISO
+    # date (2026-12-20) has a different shape and is left alone.
+    TAXPAYER_ID = /(?<!\d)(?:\d{3}[-\s_]\d{2}[-\s_](?<a>\d{4})|\d{5}(?<b>\d{4})|\d{2}[-\s]\d{3}(?<c>\d{4}))(?!\d)/
     PAGE_WIDTH = 612
     PAGE_HEIGHT = 792
     MARGIN = 40
@@ -66,19 +92,28 @@ module TaxReturns
       "infected" => "Its malware scan found a threat"
     }.freeze
 
-    Entry = Struct.new(:document, :group, :status, :reason, :first_page, :page_count, :pdf, keyword_init: true) do
+    Entry = Struct.new(:document, :group, :status, :reason, :first_page, :page_count, keyword_init: true) do
       def included? = status == :included
     end
     Result = Data.define(:pdf, :filename, :page_count, :included_count, :skipped_count, :excluded_count, :missing_count)
 
+    class Unreadable < StandardError; end
+    # A photo refused before decoding; the message is the cover's reason.
+    class ImageRefused < StandardError; end
+
     def initialize(tax_return:, documents:, generated_by:, firm_name:, storage: TaxDocumentStorage.new, now: Time.current)
       @tax_return = tax_return
       @client = tax_return.tax_client
-      @documents = documents.to_a
+      @documents = documents.to_a.select { |document| belongs_to_return?(document) }
       @generated_by = generated_by
       @firm_name = firm_name
       @storage = storage
       @now = now
+      # Read now, inside the caller's Tax scope, so build needs no queries.
+      @income_sources = tax_return.income_sources.ordered.to_a
+      @preparer = person(tax_return.assigned_to, tax_return.legacy_assigned_actor_name)
+      @reviewer = person(tax_return.reviewed_by, tax_return.legacy_reviewed_actor_name)
+      @stage_name = tax_return.stage&.name
     end
 
     def self.mask_taxpayer_ids(text)
@@ -91,26 +126,64 @@ module TaxReturns
     def build
       entries = plan_entries
       check_source_size!(entries)
-      entries.each { |entry| load_entry!(entry) if entry.status == :pending }
-      document_pages = entries.select(&:included?).sum(&:page_count)
-      raise TooLarge, "This packet would be #{document_pages} pages, over the #{MAX_PAGES}-page limit" if document_pages > MAX_PAGES
+      started = monotonic_now
+      documents_pdf = CombinePDF.new
+      document_pages = 0
+      entries.each do |entry|
+        next unless entry.status == :pending
+
+        check_time!(started)
+        pdf = load_pdf(entry)
+        next if pdf.nil?
+
+        append!(documents_pdf, entry, pdf)
+        next unless entry.included?
+
+        document_pages += entry.page_count
+        raise TooLarge, "This packet would be over #{MAX_PAGES} pages" if document_pages > MAX_PAGES
+      end
 
       missing = missing_items(entries)
       cover, cover_pages = render_cover_fitting(entries, missing)
-      combined = assemble(cover, cover_pages, entries)
+      combined = assemble(cover, cover_pages, documents_pdf, entries)
       included = entries.count(&:included?)
       Result.new(pdf: combined.to_pdf, filename: filename, page_count: cover_pages + document_pages, included_count: included,
         skipped_count: entries.count { |entry| entry.status == :skipped }, excluded_count: @excluded.size,
         missing_count: missing.size)
     end
 
+    # No client name: a download's file name lands in browser history, the
+    # Downloads folder and the tax software's import list, and a name typed
+    # by staff or a client could carry an ID. The year and return number are
+    # enough to find the return in the app.
     def filename
-      name = [ @client.display_name, @tax_return.tax_year.to_s, "preparer packet" ].join(" ")
-      safe = I18n.transliterate(name).gsub(/[^A-Za-z0-9 .-]/, "").squish.presence || "preparer packet"
-      "#{safe.tr(' ', '-').downcase.first(120)}-return-#{@tax_return.id}.pdf"
+      "preparer-packet-#{Integer(@tax_return.tax_year)}-return-#{Integer(@tax_return.id)}.pdf"
     end
 
     private
+
+    # Defense in depth behind the controller's scope: a document from
+    # another organization or return, a deleted one, or one whose stored key
+    # is outside this organization's vault is dropped (never named on the
+    # cover, since it isn't this return's) and logged as a bug to look at.
+    # Dropping it rather than failing keeps one bad row from blocking every
+    # packet for the return, and nothing from elsewhere reaches the PDF.
+    def belongs_to_return?(document)
+      reason = if document.organization_id != @tax_return.organization_id then "organization"
+      elsif document.tax_return_id != @tax_return.id then "tax_return"
+      elsif document.deleted? then "deleted"
+      elsif document.storage_key.present? && !document.storage_key.start_with?(vault_prefix) then "storage_key"
+      end
+      return true if reason.nil?
+
+      PayrollTelemetry.log(:warn, "tax_preparer_packet_document_refused", tax_return_id: @tax_return.id,
+        tax_return_document_id: document.id, reason: reason)
+      false
+    end
+
+    def vault_prefix
+      "#{TaxDocumentStorage::VAULT_PREFIX}org/#{Integer(@tax_return.organization_id)}/"
+    end
 
     def plan_entries
       @excluded = @documents.select { |document| PreparerPacketOrder.excluded?(document) }
@@ -128,37 +201,75 @@ module TaxReturns
     end
 
     def check_source_size!(entries)
-      bytes = entries.select { |entry| entry.status == :pending }.sum { |entry| entry.document.byte_size.to_i }
+      pending = entries.select { |entry| entry.status == :pending }
+      if pending.size > MAX_DOCUMENTS
+        raise TooLarge, "This return has #{pending.size} files to add, over the #{MAX_DOCUMENTS}-file packet limit"
+      end
+
+      bytes = pending.sum { |entry| entry.document.byte_size.to_i }
       return if bytes <= MAX_SOURCE_BYTES
 
       raise TooLarge, "This return's files add up to #{(bytes / 1.megabyte.to_f).round} MB, over the " \
                       "#{MAX_SOURCE_BYTES / 1.megabyte} MB packet limit"
     end
 
-    def load_entry!(entry)
+    def check_time!(started)
+      return if monotonic_now - started <= BUILD_SECONDS
+
+      raise TooLarge, "This packet is taking too long to put together"
+    end
+
+    def monotonic_now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    # The document parsed as a PDF with no bookmarks of its own, or nil once
+    # it's been marked skipped.
+    def load_pdf(entry)
       document = entry.document
       pdf = @storage.with_tempfile(document.storage_key, prefix: TaxDocumentStorage::VAULT_PREFIX,
         max_bytes: document.byte_size) do |file|
-        next nil unless file.size == document.byte_size && TaxDocumentStorage.sha256_io(file) == document.checksum_sha256
+        next :mismatch unless file.size == document.byte_size && TaxDocumentStorage.sha256_io(file) == document.checksum_sha256
 
         bytes = file.read
         document.content_type == "application/pdf" ? parse_pdf(bytes) : image_pdf(bytes)
       end
-      return skip(entry, "The stored file no longer matches the upload") if pdf.nil?
-      return skip(entry, "The file has no pages") if pdf.pages.empty?
+      return skipped(entry, "The stored file no longer matches the upload") if pdf == :mismatch
+      return skipped(entry, "The file has no pages") if pdf.pages.empty?
 
       # The packet carries its own bookmarks, one per document.
       pdf.outlines.clear
-      entry.pdf = pdf
-      entry.page_count = pdf.pages.size
-      entry.status = :included
+      pdf
+    rescue ImageRefused => error
+      skipped(entry, error.message)
     rescue Unreadable
-      skip(entry, "The file couldn't be read (it may be damaged or password-protected)")
+      skipped(entry, "The file couldn't be read (it may be damaged or password-protected)")
     rescue TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError
-      skip(entry, "The stored file couldn't be read")
+      skipped(entry, "The stored file couldn't be read")
     end
 
-    class Unreadable < StandardError; end
+    # Marks the entry skipped and returns nil, for load_pdf.
+    def skipped(entry, reason)
+      skip(entry, reason)
+      nil
+    end
+
+    # Adds one document's pages to the documents-only PDF. A file CombinePDF
+    # can't merge is listed as not included; CombinePDF inserts the pages as
+    # its last step, so a failure leaves the earlier documents as they were.
+    def append!(documents_pdf, entry, pdf)
+      before = documents_pdf.pages.size
+      begin
+        documents_pdf << pdf
+      rescue StandardError, SystemStackError
+        raise unless documents_pdf.pages.size == before
+
+        return skip(entry, "The file couldn't be added to the packet")
+      end
+      entry.page_count = documents_pdf.pages.size - before
+      entry.status = :included
+      entry
+    end
 
     def skip(entry, reason)
       entry.status = :skipped
@@ -173,7 +284,8 @@ module TaxReturns
       pdf
     rescue Unreadable
       raise
-    rescue StandardError
+    rescue StandardError, SystemStackError
+      # SystemStackError: a deeply nested or self-referencing object tree.
       raise Unreadable
     end
 
@@ -184,14 +296,17 @@ module TaxReturns
       document.image(StringIO.new(jpeg), fit: [ document.bounds.width, document.bounds.height ], position: :center,
         vposition: :center)
       CombinePDF.parse(document.render)
-    rescue Unreadable
+    rescue Unreadable, ImageRefused
       raise
     rescue StandardError
       raise Unreadable
     end
 
+    IMAGE_SIGNATURES = [ "\xFF\xD8\xFF".b, "\x89PNG\r\n\x1A\n".b ].freeze
+
     def upright_jpeg(bytes)
       require "vips"
+      check_image_header!(bytes)
       # thumbnail_buffer applies the photo's EXIF rotation and shrinks it
       # without decoding the full image first.
       image = Vips::Image.thumbnail_buffer(bytes, IMAGE_MAX_EDGE, height: IMAGE_MAX_EDGE, size: :down)
@@ -202,18 +317,43 @@ module TaxReturns
       raise Unreadable
     end
 
+    # Reads only the header (as WebsiteMediaStorage and
+    # TenantLogoVariantGenerator do) and refuses anything but a JPEG, PNG or
+    # WebP, or one whose stated size would stall the worker when decoded.
+    def check_image_header!(bytes)
+      webp = bytes.byteslice(0, 4) == "RIFF".b && bytes.byteslice(8, 4) == "WEBP".b
+      unless webp || IMAGE_SIGNATURES.any? { |signature| bytes.start_with?(signature) }
+        raise ImageRefused, "This image type can't go in a PDF"
+      end
+
+      header = Vips::Image.new_from_buffer(bytes, "", access: :sequential, fail_on: :error)
+      raise ImageRefused, "This image type can't go in a PDF" unless IMAGE_LOADERS.include?(header.get("vips-loader"))
+
+      width = header.width
+      height = header.height
+      return if width.positive? && height.positive? && width <= IMAGE_MAX_SOURCE_EDGE && height <= IMAGE_MAX_SOURCE_EDGE &&
+        width * height <= IMAGE_MAX_SOURCE_PIXELS
+
+      raise ImageRefused, "The photo is too large to add (#{width} by #{height} pixels)"
+    end
+
     # The return's income sources (and a prior-year return the client said
     # they have) with no upload of that kind. A source matches an upload in
-    # its group that names its payer first, then any other upload in the
-    # group; what's left over is missing.
+    # its group of the right kind that names its payer first, then any other
+    # upload of that kind; what's left over is missing. An infected upload
+    # doesn't count: the client has to send a clean copy.
     def missing_items(entries)
-      by_group = entries.group_by { |entry| entry.group.key }.transform_values { |list| list.map(&:document) }
+      usable = entries.reject { |entry| entry.document.scan_status == "infected" }
+      by_group = usable.group_by { |entry| entry.group.key }.transform_values { |list| list.map(&:document) }
       missing = []
-      sources = @tax_return.income_sources.ordered.to_a.select { |source| SOURCE_GROUPS.key?(source.source_type) }
+      sources = @income_sources.select { |source| SOURCE_GROUPS.key?(source.source_type) }
       sources.group_by { |source| SOURCE_GROUPS.fetch(source.source_type) }.each do |group, list|
         available = by_group.fetch(group, []).dup
         unmatched = list.reject do |source|
-          match = available.find { |document| PreparerPacketOrder.search_text(document).downcase.include?(source.payer_name.downcase) }
+          match = available.find do |document|
+            fits_source?(source, document) &&
+              PreparerPacketOrder.search_text(document).downcase.include?(source.payer_name.to_s.downcase)
+          end
           available.delete(match) if match
         end
         unmatched.reject! do |source|
@@ -274,9 +414,9 @@ module TaxReturns
     end
 
     def draw_heading(pdf)
-      pdf.font_size(9) { pdf.text(@firm_name.to_s, color: MUTED, style: :bold) }
+      pdf.font_size(9) { pdf.text(masked(@firm_name), color: MUTED, style: :bold) }
       pdf.font_size(20) { pdf.text("Preparer packet", style: :bold) }
-      pdf.font_size(12) { pdf.text("#{@client.display_name.presence || 'Tax client'} · #{@tax_return.tax_year}") }
+      pdf.font_size(12) { pdf.text("#{masked(@client.display_name).presence || 'Tax client'} · #{@tax_return.tax_year}") }
       pdf.move_down 8
       pdf.stroke_color RULE
       pdf.stroke_horizontal_rule
@@ -291,13 +431,13 @@ module TaxReturns
         [ "Filing with", JURISDICTION_LABELS.fetch(@tax_return.jurisdiction, "Not set") ],
         [ "Filing status", FILING_STATUS_LABELS.fetch(@client.filing_status.to_s) { @client.filing_status.to_s.humanize.presence || "Not on file" } ],
         [ "Status", status_label ],
-        [ "Preparer", person(@tax_return.assigned_to, @tax_return.legacy_assigned_actor_name) ],
-        [ "Reviewer", person(@tax_return.reviewed_by, @tax_return.legacy_reviewed_actor_name) ],
+        [ "Preparer", @preparer ],
+        [ "Reviewer", @reviewer ],
         [ "Taxpayer ID", "Not stored in the app; see the ID documents in this packet" ],
         [ "Email", @client.email.presence || "Not on file" ],
         [ "Phone", @client.phone.presence || "Not on file" ],
         [ "Mailing address", @client.mailing_address.presence || "Not on file" ]
-      ].map { |label, value| [ label, self.class.mask_taxpayer_ids(value) ] }
+      ].map { |label, value| [ label, masked(value) ] }
       pdf.table(rows, width: pdf.bounds.width, column_widths: { 0 => 110 },
         cell_style: { size: 9, borders: [], padding: [ 2, 4, 2, 0 ], inline_format: false }) do |table|
         table.column(0).font_style = :bold
@@ -338,13 +478,13 @@ module TaxReturns
     def draw_missing(pdf, missing)
       section(pdf, "Expected but not uploaded")
       text = missing.empty? ? "Nothing the return lists is missing." : missing.map { |item| "• #{item}" }.join("\n")
-      pdf.font_size(9) { pdf.text(self.class.mask_taxpayer_ids(text), color: missing.empty? ? MUTED : INK) }
+      pdf.font_size(9) { pdf.text(masked(text), color: missing.empty? ? MUTED : INK) }
       pdf.move_down 10
     end
 
     def draw_footer(pdf)
       generated = @now.in_time_zone(TIME_ZONE).strftime("%b %-d, %Y %-I:%M %p ChST")
-      by = @generated_by&.name.presence || "Tax staff"
+      by = masked(@generated_by&.name).presence || "Tax staff"
       text = "Generated #{generated} by #{by} · Confidential taxpayer information"
       pdf.repeat(:all) do
         pdf.bounding_box([ 0, -6 ], width: pdf.bounds.width, height: 14) do
@@ -368,16 +508,26 @@ module TaxReturns
     end
 
     def document_label(document)
-      label = [ document.filename, document.description ].compact_blank.join(" — ")
-      self.class.mask_taxpayer_ids(label)
+      masked([ document.filename, document.description ].compact_blank.join(" — "))
+    end
+
+    def masked(text)
+      self.class.mask_taxpayer_ids(text)
     end
 
     def uploaded_on(document)
       document.created_at.in_time_zone(TIME_ZONE).strftime("%b %-d, %Y")
     end
 
+    # A business client by its business name (as TaxClient#display_name),
+    # a person first name first.
     def client_names
-      names = [ [ @client.first_name, @client.last_name ].compact_blank.join(" ").presence || @client.display_name ]
+      primary = if @client.business? && @client.business_name.present?
+        @client.business_name
+      else
+        [ @client.first_name, @client.last_name ].compact_blank.join(" ").presence || @client.display_name
+      end
+      names = [ primary ]
       names << @client.spouse_name if @client.spouse_name.present?
       names.compact_blank.join(" and ").presence || "Not on file"
     end
@@ -389,7 +539,7 @@ module TaxReturns
     end
 
     def status_label
-      [ @tax_return.stage&.name || "No stage yet", RETURN_FILING_LABELS.fetch(@tax_return.filing_status, nil) ].compact.join(" · ")
+      [ @stage_name || "No stage yet", RETURN_FILING_LABELS.fetch(@tax_return.filing_status, nil) ].compact.join(" · ")
     end
 
     def person(user, legacy_name)
@@ -406,15 +556,13 @@ module TaxReturns
       end
     end
 
-    def assemble(cover_bytes, cover_pages, entries)
-      combined = CombinePDF.new
-      combined << CombinePDF.parse(cover_bytes)
-      bookmarks = [ [ "Cover page", 0 ] ]
-      entries.select(&:included?).each do |entry|
-        bookmarks << [ "#{entry.group.label}: #{document_label(entry.document)}", entry.first_page - 1 ]
-        combined << entry.pdf
-      end
-      raise TooLarge, "The packet came out with an unexpected page count" unless combined.pages.size == cover_pages + entries.select(&:included?).sum(&:page_count)
+    def assemble(cover_bytes, cover_pages, documents_pdf, entries)
+      combined = CombinePDF.parse(cover_bytes)
+      included = entries.select(&:included?)
+      combined << documents_pdf unless included.empty?
+      bookmarks = [ [ "Cover page", 0 ] ] +
+        included.map { |entry| [ "#{entry.group.label}: #{document_label(entry.document)}", entry.first_page - 1 ] }
+      raise TooLarge, "The packet came out with an unexpected page count" unless combined.pages.size == cover_pages + included.sum(&:page_count)
 
       add_outline(combined, bookmarks)
       combined.info[:Title] = "Preparer packet"
@@ -427,7 +575,7 @@ module TaxReturns
       root = combined.outlines
       root.clear
       items = bookmarks.map do |title, index|
-        { Title: title.first(200), Dest: [ { is_reference_only: true, referenced_object: pages.fetch(index) }, :Fit ] }
+        { Title: pdf_text_string(title.first(200)), Dest: [ { is_reference_only: true, referenced_object: pages.fetch(index) }, :Fit ] }
       end
       reference = ->(object) { { is_reference_only: true, referenced_object: object } }
       items.each_with_index do |item, index|
@@ -436,6 +584,15 @@ module TaxReturns
         item[:Next] = reference.call(items[index + 1]) if index < items.size - 1
       end
       root.update(Type: :Outlines, First: reference.call(items.first), Last: reference.call(items.last), Count: items.size)
+    end
+
+    # A PDF text string: ASCII as it is, anything else UTF-16BE behind a
+    # byte-order mark, so " — " and accented names read right in a viewer's
+    # bookmarks instead of as PDFDocEncoding mojibake.
+    def pdf_text_string(text)
+      return text if text.ascii_only?
+
+      "\uFEFF#{text}".encode(Encoding::UTF_16BE).b
     end
   end
 end

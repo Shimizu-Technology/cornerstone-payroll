@@ -31,6 +31,7 @@ RSpec.describe TaxReturns::PreparerPacketOrder do
     expect(described_class.form_1099_type(doc(4, "1099", "SSA-1099.pdf"))).to eq("SSA")
     expect(described_class.form_1099_type(doc(5, "1099", "1099-Bank statement.pdf"))).to be_nil
     expect(described_class.form_1099_type(doc(6, "1099", "brokerage.pdf"))).to be_nil
+    expect(described_class.form_1099_type(doc(7, "1099", "1099.pdf", description: "1099-INT Sample Bank"))).to eq("INT")
   end
 
   it "sorts IDs, wages, 1099s by type, 1098s, 1095s, prior-year, then other, oldest first in a group, without drafts" do

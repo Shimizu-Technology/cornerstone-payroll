@@ -1,4 +1,4 @@
-import { useId, useState, type ReactElement } from 'react';
+import { useEffect, useId, useState, type ReactElement } from 'react';
 import { FileStack } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { HelpTip } from '@/components/ui/help-tip';
@@ -20,6 +20,9 @@ export function TaxPreparerPacketButton({ returnId, documentCount }: { returnId:
   const reasonId = useId();
   const empty = documentCount === 0;
   const message = empty ? NO_DOCUMENTS_REASON : error;
+
+  // A refusal belongs to the return it was shown for.
+  useEffect(() => { setError(undefined); }, [returnId]);
 
   const download = async () => {
     setBusy(true);

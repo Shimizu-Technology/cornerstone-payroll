@@ -684,6 +684,8 @@ class ApiClient {
     const response = await fetchWithFeedback(this.buildUrl(endpoint, params), {
       method: 'GET',
       headers,
+      // Downloads (packets, exports, templates) can carry taxpayer or payroll data; never keep a copy in the HTTP cache.
+      cache: 'no-store',
     });
 
     if (!response.ok) throw await readApiError(response, { readOnly: true, notifyMaintenance: options.notifyMaintenance });

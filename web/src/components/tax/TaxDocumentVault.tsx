@@ -472,7 +472,11 @@ function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: Docu
  * opened only after the virus scan finds them clean; staff uploads stay
  * hidden from the client unless someone shows them.
  */
-export function TaxDocumentVault({ returnId }: { returnId: number }): ReactElement {
+/**
+ * onDocumentsChanged gets how many live documents an upload added (positive) or a delete removed (negative), so the
+ * return header (the Preparer packet button) can keep its document count current without reloading the page.
+ */
+export function TaxDocumentVault({ returnId, onDocumentsChanged }: { returnId: number; onDocumentsChanged?: (delta: number) => void }): ReactElement {
   const [documents, setDocuments] = useState<TaxDocument[]>();
   const [nextAfterId, setNextAfterId] = useState<number | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -540,6 +544,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
       try {
         await taxPracticeApi.deleteDocument(returnId, deleting.id);
         setDocuments((current) => current?.filter((item) => item.id !== deleting.id));
+        onDocumentsChanged?.(-1);
         setNotice({ tone: 'success', text: `${deleting.filename} was deleted.` });
         setDeleting(null);
       } catch (error) {
@@ -549,7 +554,10 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
           : error instanceof ApiError && error.status === 404
             ? 'This file was already deleted.'
             : `${validationMessage(error, 'The file couldn’t be deleted.')} Nothing was deleted.`);
-        if (error instanceof ApiError && error.status === 404) setDocuments((current) => current?.filter((item) => item.id !== deleting.id));
+        if (error instanceof ApiError && error.status === 404) {
+          setDocuments((current) => current?.filter((item) => item.id !== deleting.id));
+          onDocumentsChanged?.(-1);
+        }
       }
     });
   }
@@ -566,6 +574,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
       </div>
       <UploadForm returnId={returnId} onUploaded={(uploaded) => {
         setDocuments((current) => mergeDocuments(current, uploaded));
+        if (uploaded.length > 0) onDocumentsChanged?.(uploaded.length);
         setNotice({
           tone: 'success',
           text: uploaded.length === 1

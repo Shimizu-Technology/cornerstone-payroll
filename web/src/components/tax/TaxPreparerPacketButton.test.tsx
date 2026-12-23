@@ -28,14 +28,14 @@ describe('TaxPreparerPacketButton', () => {
 
   it('downloads the packet under the server’s file name', async () => {
     const blob = new Blob(['%PDF-1.7'], { type: 'application/pdf' });
-    mocks.download.mockResolvedValue({ blob, filename: 'sample-avery-2026-preparer-packet-return-71.pdf' });
+    mocks.download.mockResolvedValue({ blob, filename: 'preparer-packet-2026-return-71.pdf' });
     render(<TaxPreparerPacketButton returnId={71} documentCount={3} />);
 
     expect(button().disabled).toBe(false);
     await userEvent.click(button());
 
     expect(mocks.download).toHaveBeenCalledWith(71);
-    await waitFor(() => expect(mocks.saveBlob).toHaveBeenCalledWith(blob, 'sample-avery-2026-preparer-packet-return-71.pdf'));
+    await waitFor(() => expect(mocks.saveBlob).toHaveBeenCalledWith(blob, 'preparer-packet-2026-return-71.pdf'));
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -50,6 +50,17 @@ describe('TaxPreparerPacketButton', () => {
     mocks.download.mockRejectedValueOnce(new ApiError('Server error', 500));
     await userEvent.click(button());
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The packet couldn’t be made'));
+  });
+
+  it('drops a refusal shown for one return when the button moves to another', async () => {
+    mocks.download.mockRejectedValueOnce(new ApiError('This packet would be 412 pages, over the 300-page limit.', 422));
+    const { rerender } = render(<TaxPreparerPacketButton returnId={71} documentCount={3} />);
+
+    await userEvent.click(button());
+    expect((await screen.findByRole('alert')).textContent).toContain('300-page limit');
+
+    rerender(<TaxPreparerPacketButton returnId={72} documentCount={3} />);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
   it('stays enabled when the count is unknown and explains itself in a tip', async () => {
