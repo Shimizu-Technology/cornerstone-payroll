@@ -29,6 +29,7 @@ import { canWriteCompany, companyReadOnlyMessage, isTestWorkspaceCompany } from 
 import { RecordCheckDeliveryDialog } from './RecordCheckDeliveryDialog';
 import { RecordChecksIssuedDialog } from './RecordChecksIssuedDialog';
 import { CheckPrintingSetupLink } from '@/components/checks/CheckPrintingSetupLink';
+import { payrollSourceHoldCode, SOURCE_HOLD_ROW_NOTE } from '@/lib/payrollSourceHold';
 
 interface ChecksPanelProps {
   payPeriod: PayPeriod;
@@ -98,11 +99,20 @@ function CancellationSyncNotice({ state, reviewHref }: { state?: PaymentCancella
   </div>;
 }
 
+// A W-F hold (time an admin has to review, or a missing time record) reads
+// as one short line; the pay run note above the list explains it. Any other
+// blocker shows the server's words, as before.
+function blockerWords(item: { source_payment_blocker?: string | null; source_payment_hold_code?: string | null }): string | undefined {
+  const blocker = item.source_payment_blocker;
+  if (!blocker) return undefined;
+  return payrollSourceHoldCode(blocker, item.source_payment_hold_code) ? SOURCE_HOLD_ROW_NOTE : blocker;
+}
+
 function BankPaymentEvidence({ item, readOnly, onConfirm }: { item?: DirectDepositItem; readOnly: boolean; onConfirm: (item: DirectDepositItem) => void }): ReactElement | null {
   if (!item) return null;
   if (item.payment_confirmation) return <span className="col-span-2 min-w-0 break-words text-sm text-emerald-700">Bank paid {formatDate(item.payment_confirmation.settled_on)} · {item.payment_confirmation.bank_reference}</span>;
   if (readOnly) return <span className="text-sm text-neutral-500">Bank payment not recorded</span>;
-  return <Button size="sm" variant="outline" className="max-sm:min-h-[44px]" disabled={Boolean(item.source_payment_blocker)} title={item.source_payment_blocker || undefined} onClick={() => onConfirm(item)}>Confirm bank payment</Button>;
+  return <Button size="sm" variant="outline" className="max-sm:min-h-[44px]" disabled={Boolean(item.source_payment_blocker)} title={blockerWords(item)} onClick={() => onConfirm(item)}>Confirm bank payment</Button>;
 }
 
 export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onChecksChanged, onChangePaymentMethod, timeTrackingReviewHref }: ChecksPanelProps) {
@@ -631,7 +641,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
               {issuableChecks.length > MAX_CHECKS_PER_ISSUE && <p className="text-xs text-blue-900">Up to {MAX_CHECKS_PER_ISSUE} are recorded at a time; record the rest after.</p>}
               {heldChecks.length > 0 && (
                 <p className="text-xs text-amber-900">
-                  Not included: {heldChecks.map((item) => `#${item.check_number} ${item.employee_name} (${item.source_payment_blocker})`).join('; ')}.
+                  Not included: {heldChecks.map((item) => `#${item.check_number} ${item.employee_name} (${blockerWords(item)})`).join('; ')}.
                 </p>
               )}
             </div>
@@ -815,7 +825,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                       </Button>
                     )}
                     {!readOnly && !item.voided && (item.check_status === 'prepared' || item.check_status === 'printed') && (
-                      <Button size="sm" className="max-sm:min-h-[44px]" onClick={() => setDeliveryTarget(item)} disabled={Boolean(item.source_payment_blocker)} title={item.source_payment_blocker || undefined}>
+                      <Button size="sm" className="max-sm:min-h-[44px]" onClick={() => setDeliveryTarget(item)} disabled={Boolean(item.source_payment_blocker)} title={blockerWords(item)}>
                         Record Issued
                       </Button>
                     )}
@@ -943,7 +953,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
                           size="sm"
                           onClick={() => setDeliveryTarget(item)}
                           disabled={Boolean(item.source_payment_blocker)}
-                          title={item.source_payment_blocker || undefined}
+                          title={blockerWords(item)}
                           className="text-xs px-2 py-2"
                         >
                           Record Issued

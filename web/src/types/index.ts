@@ -2737,6 +2737,8 @@ export interface CheckItem {
   payroll_included?: boolean;
   payroll_reversed_at?: string | null;
   source_payment_blocker?: string | null;
+  // W-F: the code of the pay run's time hold behind source_payment_blocker, or null.
+  source_payment_hold_code?: string | null;
   payment_cancellation_sync?: PaymentCancellationSync | null;
   id: number;
   pay_period_id: number;
@@ -2797,6 +2799,8 @@ export interface CheckListMeta {
 
 export interface DirectDepositItem {
   source_payment_blocker?: string | null;
+  // W-F: the code of the pay run's time hold behind source_payment_blocker, or null.
+  source_payment_hold_code?: string | null;
   payment_cancellation_sync?: PaymentCancellationSync | null;
   id: number; employee_id: number; employee_name: string; net_pay: number;
   payment_confirmation?: { settled_on: string; bank_reference: string; confirmed_at: string } | null;
@@ -2826,6 +2830,8 @@ export interface CheckPrintQueueItem {
   prepared_at: string | null;
   eligible: boolean;
   disabled_reason: string | null;
+  // W-F: the code of the pay run's time hold behind disabled_reason, or null.
+  hold_code?: string | null;
   /** A standalone check's saved version, sent back with a check-number save. */
   version?: string;
 }
@@ -3621,7 +3627,29 @@ export type PayrollSourceFreshnessState =
   | 'fresh'
   | 'covered'
   | 'stale'
-  | 'unsealed';
+  | 'unsealed'
+  // A committed run whose time an Organization Admin confirmed, unchanged since (W-F).
+  | 'confirmed';
+
+// One worker with time clock hours on a committed run's dates (W-F confirm screen).
+export interface PayrollTimeConfirmationWorker {
+  employee_id: number;
+  employee_name: string | null;
+  work_dates: string[];
+  clocked_hours: string;
+  // Shift count by review status, such as { needs_review: 2, approved: 1 }.
+  shift_statuses: Record<string, number>;
+  on_this_payroll: boolean;
+  paid_hours: string;
+  entry_count: number;
+}
+
+export interface PayrollTimeConfirmation {
+  confirmed_at: string;
+  confirmed_by_name: string | null;
+  reason: string;
+  worker_decisions: { employee_id: number; decision: 'already_paid' | 'still_owed'; employee_name: string | null }[];
+}
 
 export interface PayrollSourceChange {
   key: string;
@@ -3682,11 +3710,18 @@ export interface PayrollSourceFreshness {
   state: PayrollSourceFreshnessState;
   code?: string | null;
   message?: string;
-  stage?: 'staff_approval' | 'client_approval' | 'commit';
+  stage?: 'staff_approval' | 'client_approval' | 'commit' | 'release_confirmation';
   stage_label?: string;
   commit_allowed?: boolean;
   release_allowed?: boolean;
   disposition_allowed?: boolean;
+  // W-F: which hold rule setting decided this payload. Absent from older APIs.
+  hold_rule?: 'off' | 'shadow' | 'on';
+  // W-F: an Organization Admin can say which of this run's time was already paid.
+  confirm_allowed?: boolean;
+  original_payday_passed?: boolean;
+  confirmation_workers?: PayrollTimeConfirmationWorker[];
+  confirmation?: PayrollTimeConfirmation | null;
   sealed_at?: string | null;
   sealed_by_name?: string | null;
   sealed_watermark_at?: string | null;

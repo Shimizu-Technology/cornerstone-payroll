@@ -456,6 +456,112 @@ describe('UnifiedCheckPrintDialog', () => {
       expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
     });
 
+    describe('with the W-F hold rule on', () => {
+      const UNCONFIRMED = "Time clock hours were recorded for dates this payroll covers, but they weren't part of it when it was committed. An Organization Admin needs to check whether those hours were already paid before payment is released.";
+      const MISSING_SEAL = "This payroll was paid from time clock hours, but its saved time record is missing. Contact support with this pay run's pay date. Admins can't clear this one.";
+      const UNCONFIRMED_BODY = /Someone needs to check whether those hours were already paid\. Nothing is wrong with the checks themselves, and no amounts have changed\./;
+      const TITLE = 'Printing is paused for this payroll';
+
+      afterEach(() => { authMocks.capabilities = new Set(); });
+
+      it('shows an Organization Admin the plain words and the review button, with no server note', async () => {
+        authMocks.capabilities = new Set(['confirm_payroll_time_source', 'approve_late_time_correction']);
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNCONFIRMED), paycheck(8, UNCONFIRMED), vendorCheck(21)]));
+        const onOpenChange = vi.fn();
+        renderDialog({ onOpenChange });
+        await screen.findByText('Demo Worker 8');
+
+        const banner = expectHeldButtons(UNCONFIRMED_BODY, TITLE, 'Select all checks (0 of 3 can print)');
+        expect(within(banner).getByText('Review the hours and mark each worker as already paid or still owed. It takes your second sign-in step.')).toBeTruthy();
+        expect(within(banner).getByText('Other checks on this pay run wait as well, because a print package covers the whole pay run.')).toBeTruthy();
+        expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
+        expect(within(banner).queryByText(/Ask an Organization Admin/)).toBeNull();
+        // The vendor check waits with the pay run and says why.
+        // Every row, the held paychecks too, reads the short note, never the server's sentence.
+        expect(screen.getAllByText("Waiting on this payroll's time review. See the note at the top.").length).toBeGreaterThanOrEqual(3);
+        expect(screen.queryByText(UNCONFIRMED)).toBeNull();
+
+        const review = within(banner).getByRole('link', { name: 'Review time for this payroll' });
+        expect(review.getAttribute('href')).toBe('/pay-periods/9');
+        fireEvent.click(review);
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+      });
+
+      it('tells other staff to ask an Organization Admin, with a button to open the pay run', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNCONFIRMED)]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+
+        const banner = screen.getByRole('alert', { name: TITLE });
+        expect(within(banner).getByText("Ask an Organization Admin to open this pay run and choose Review time for this payroll. Don't write replacement checks by hand: the hours could be paid twice.")).toBeTruthy();
+        expect(within(banner).getByRole('link', { name: 'Open the pay run' }).getAttribute('href')).toBe('/pay-periods/9');
+        expect(within(banner).queryByRole('link', { name: 'Review time for this payroll' })).toBeNull();
+      });
+
+      it('shows the missing record hold with no button, for any role', async () => {
+        authMocks.capabilities = new Set(['confirm_payroll_time_source']);
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, MISSING_SEAL), paycheck(8, MISSING_SEAL)]));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+
+        const banner = expectHeldButtons(/saved time record is missing\. Contact support with this pay run's pay date\. Admins can't clear this one\./, TITLE, 'Select all checks (0 of 2 can print)');
+        expect(within(banner).queryByRole('link')).toBeNull();
+        expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
+      });
+
+      it('chooses the words by hold_code, not the sentence', async () => {
+        const reworded = 'Payment waits for an Organization Admin to review this payroll’s time clock hours.';
+        apiMocks.printQueue.mockResolvedValue(queueOf([
+          paycheck(7, reworded, { hold_code: 'payroll_source_unconfirmed' }),
+          paycheck(8, reworded, { hold_code: 'payroll_source_unconfirmed' }),
+        ]));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+        expectHeldButtons(UNCONFIRMED_BODY, TITLE, 'Select all checks (0 of 2 can print)');
+        expect(screen.queryByText(reworded)).toBeNull();
+      });
+
+      it('trusts a null hold_code over matching words', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNCONFIRMED, { hold_code: null })]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+        expect(screen.queryByText(TITLE)).toBeNull();
+        expect(screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 1 paycheck' })).toBeTruthy();
+      });
+
+      it('keeps today’s words when the code is payroll_source_unsealed (rule off)', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([
+          paycheck(7, UNSEALED, { hold_code: 'payroll_source_unsealed' }),
+          paycheck(8, UNSEALED, { hold_code: 'payroll_source_unsealed' }),
+        ]));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+        const banner = expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
+        expect(within(banner).getByText(`Payroll's note: ${UNSEALED}`)).toBeTruthy();
+        expect(screen.queryByText(TITLE)).toBeNull();
+      });
+
+      it('keeps today’s words when the code is payroll_source_changed', async () => {
+        apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, STALE, { hold_code: 'payroll_source_changed' })]));
+        renderDialog();
+        await screen.findByText('Demo Worker 7');
+        const banner = screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 1 paycheck' });
+        expect(within(banner).getByText(`Payroll's note: ${STALE}`)).toBeTruthy();
+      });
+
+      it('keeps today’s words for the unsealed hold, which only exists with the rule off', async () => {
+        authMocks.capabilities = new Set(['confirm_payroll_time_source']);
+        apiMocks.printQueue.mockResolvedValue(heldQueue(UNSEALED));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+
+        const banner = expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
+        expect(within(banner).getByText(`Payroll's note: ${UNSEALED}`)).toBeTruthy();
+        expect(within(banner).queryByRole('link', { name: 'Review time for this payroll' })).toBeNull();
+        expect(screen.queryByText(TITLE)).toBeNull();
+      });
+    });
+
     it('shows no hold banner and keeps select-all and generate working for a normal pay run', async () => {
       const user = userEvent.setup();
       renderDialog();

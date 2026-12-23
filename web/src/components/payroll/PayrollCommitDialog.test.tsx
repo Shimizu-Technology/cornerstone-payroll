@@ -43,6 +43,50 @@ describe('Payroll commit confirmation', () => {
     }} />);
     expect(screen.getByRole('alert').textContent).toContain('More payroll actions → Roll Back Approval');
   });
+  describe('time recorded after approval (W-F)', () => {
+    const AFTER_APPROVAL = 'Time was recorded for this payroll after it was approved. Unapprove it, recalculate, and approve it again.';
+    const UNSEALED = 'Native time for this payroll has no approval record. Unapprove, recalculate and approve payroll again.';
+
+    it('shows the plain words from the time check when the rule is on', async () => {
+      render(<PayrollCommitDialog {...props()} sourceFreshness={{
+        applies: true, state: 'unsealed', code: 'payroll_source_time_after_approval', message: AFTER_APPROVAL, commit_allowed: false, hold_rule: 'on',
+      }} />);
+      await loaded();
+      expect((await screen.findByRole('alert')).textContent).toBe(AFTER_APPROVAL);
+      expect(screen.getByRole('button', { name: 'Confirm commit' })).toHaveProperty('disabled', true);
+    });
+
+    it('shows the plain words when commit is refused with the code', async () => {
+      const state = props();
+      // A different server sentence: the dialog's own words must come from the code.
+      state.onConfirm.mockRejectedValue(new ApiError('Commit refused: native time is newer than the approval.', 409, undefined, { code: 'payroll_source_time_after_approval' }));
+      render(<PayrollCommitDialog {...state} />);
+      await loaded();
+      const confirm = screen.getByRole('button', { name: 'Confirm commit' });
+      fireEvent.click(confirm);
+      expect((await screen.findByRole('alert')).textContent).toBe(AFTER_APPROVAL);
+      expect(screen.queryByText('Commit refused: native time is newer than the approval.')).toBeNull();
+      expect(confirm).toHaveProperty('disabled', true);
+    });
+
+    it.each(['off', 'shadow'] as const)('keeps today’s words for payroll_source_unsealed with the rule %s', async (mode) => {
+      render(<PayrollCommitDialog {...props()} sourceFreshness={{
+        applies: true, state: 'unsealed', code: 'payroll_source_unsealed', message: UNSEALED, commit_allowed: false, hold_rule: mode,
+      }} />);
+      await loaded();
+      expect((await screen.findByRole('alert')).textContent).toBe('Commit is on hold. Close this dialog and review the time notice on the Payroll tab.');
+      expect(screen.queryByText(AFTER_APPROVAL)).toBeNull();
+    });
+
+    it('keeps the server words when commit is refused with payroll_source_unsealed', async () => {
+      const state = props();
+      state.onConfirm.mockRejectedValue(new ApiError(UNSEALED, 409, undefined, { code: 'payroll_source_unsealed' }));
+      render(<PayrollCommitDialog {...state} />);
+      await loaded();
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
+      expect((await screen.findByRole('alert')).textContent).toBe(UNSEALED);
+    });
+  });
   it('loads current details on every opening and submits exactly what staff saw', async () => {
     const state = props({ ...period, check_number_summary: { ...period.check_number_summary!, next_check_number: 800 } });
     const view = render(<PayrollCommitDialog {...state} />);

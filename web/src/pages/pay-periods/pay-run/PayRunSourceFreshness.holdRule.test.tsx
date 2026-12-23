@@ -1,0 +1,498 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PayrollSourceFreshness, PayrollTimeConfirmationWorker } from '@/types';
+import { PayRunSourceFreshness } from './PayRunSourceFreshness';
+
+// W-F hold rule states on the pay run page (design section 4). Fictional data.
+
+const apiMocks = vi.hoisted(() => ({
+  sourceFreshness: vi.fn(),
+  recordLateCorrection: vi.fn(),
+  linkLateCorrectionPayroll: vi.fn(),
+  confirmPayrollTime: vi.fn(),
+}));
+const stepUpPost = vi.hoisted(() => vi.fn());
+
+vi.mock('@/services/api', () => ({ payPeriodsApi: apiMocks }));
+vi.mock('@/lib/useStepUpPost', () => ({ useStepUpPost: () => stepUpPost }));
+
+const committed = { id: 41, company_id: 7, status: 'committed' as const, updated_at: '2026-11-18T00:00:00Z' };
+
+const UNCONFIRMED_MESSAGE = "Time clock hours were recorded for dates this payroll covers, but they weren't part of it when it was committed. "
+  + 'An Organization Admin needs to check whether those hours were already paid before payment is released.';
+const MISSING_SEAL_MESSAGE = "This payroll was paid from time clock hours, but its saved time record is missing. Contact support with this pay run's pay date. Admins can't clear this one.";
+
+const base: PayrollSourceFreshness = {
+  applies: true,
+  state: 'unsealed',
+  stage: 'commit',
+  stage_label: 'commit',
+  commit_allowed: false,
+  release_allowed: false,
+  disposition_allowed: false,
+  confirm_allowed: false,
+  original_payday_passed: false,
+  expected_source_digest: 'b'.repeat(64),
+  today: '2026-11-20',
+  latest_deliver_by: '2026-12-04',
+  paying_paths: [{ key: 'next_regular_payroll', label: 'Next regular payroll' }],
+  eligible_target_pay_periods: [],
+  changes: [],
+  dispositions: [],
+  confirmation_workers: [],
+  confirmation: null,
+  accepted_corrections_awaiting_delivery: [],
+  awaiting_delivery_count: 0,
+};
+
+const workers: PayrollTimeConfirmationWorker[] = [
+  {
+    employee_id: 3, employee_name: 'Quill Moonfield', work_dates: ['2026-11-10', '2026-11-11'], clocked_hours: '15.5',
+    shift_statuses: { needs_review: 1, approved: 1 }, on_this_payroll: true, paid_hours: '40.0', entry_count: 4,
+  },
+  {
+    employee_id: 8, employee_name: 'Zephyr Ashgrove', work_dates: ['2026-11-12'], clocked_hours: '6.0',
+    shift_statuses: { pending: 1 }, on_this_payroll: false, paid_hours: '0.0', entry_count: 2,
+  },
+];
+
+const unconfirmed: PayrollSourceFreshness = {
+  ...base, code: 'payroll_source_unconfirmed', message: UNCONFIRMED_MESSAGE, confirm_allowed: true, confirmation_workers: workers,
+};
+const missingSeal: PayrollSourceFreshness = { ...base, code: 'payroll_source_missing_seal', message: MISSING_SEAL_MESSAGE };
+const confirmation = {
+  confirmed_at: '2026-11-20T02:00:00Z', confirmed_by_name: 'Orla Admin', reason: 'Checked the paper timesheets for both workers.',
+  worker_decisions: [],
+};
+const confirmed: PayrollSourceFreshness = {
+  ...base, state: 'confirmed', code: null, stage: 'release_confirmation', stage_label: 'time confirmation', release_allowed: true,
+  message: "Time for this payroll was confirmed and hasn't changed since.", confirmation,
+};
+const owedAfterConfirm: PayrollSourceFreshness = {
+  ...base, state: 'stale', code: 'payroll_source_changed', stage: 'release_confirmation', stage_label: 'time confirmation',
+  disposition_allowed: true, message: 'Time changed after this payroll was committed.', confirmation,
+  changes: [{ key: 'shift:9', kind: 'shift', label: 'Clock times', change: 'added', employee_id: 8, employee_name: 'Zephyr Ashgrove', work_date: '2026-11-12' }],
+};
+// Today's unsealed hold, unchanged with the rule off.
+const offUnsealed: PayrollSourceFreshness = {
+  ...base, code: 'payroll_source_unsealed',
+  message: 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.',
+};
+
+function renderPanel(props: Partial<Parameters<typeof PayRunSourceFreshness>[0]> = {}) {
+  return render(<PayRunSourceFreshness payPeriod={committed} canApprovePlan placement="release" {...props} />);
+}
+
+function text(element: HTMLElement): string {
+  return (element.textContent ?? '').replace(/\s+/g, ' ');
+}
+
+function apiError(message: string, status: number, code?: string) {
+  return Object.assign(new Error(message), { status, data: code ? { code, error: message } : { error: message } });
+}
+
+async function openDialog() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Review time for this payroll' }));
+  return screen.findByRole('dialog', { name: 'Were these hours already paid?' });
+}
+
+function answer(dialog: HTMLElement, worker: string, choice: 'Already paid in this payroll' | 'Still owed') {
+  fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: worker })).getByRole('radio', { name: choice }));
+}
+
+beforeEach(() => {
+  Object.values(apiMocks).forEach((mock) => mock.mockReset());
+  stepUpPost.mockReset();
+});
+afterEach(cleanup);
+
+describe('PayRunSourceFreshness with the hold rule', () => {
+  it('shows the unconfirmed hold and the review action to an Organization Admin', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    renderPanel({ canConfirmTime: true });
+
+    const alert = await screen.findByRole('alert');
+    expect(text(alert)).toContain('Printing is paused for this payroll');
+    expect(text(alert)).toContain('Someone needs to check whether those hours were already paid. Nothing is wrong with the checks themselves, and no amounts have changed.');
+    expect(text(alert)).toContain('Review the hours and mark each worker as already paid or still owed. It takes your second sign-in step.');
+    expect(within(alert).getByRole('button', { name: 'Review time for this payroll' })).toBeTruthy();
+  });
+
+  it('tells other staff who can clear the hold, with no action', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    renderPanel({ canConfirmTime: false });
+
+    const alert = await screen.findByRole('alert');
+    expect(text(alert)).toContain("Ask an Organization Admin to open this pay run and choose Review time for this payroll. Don't write replacement checks by hand: the hours could be paid twice.");
+    expect(within(alert).queryByRole('button')).toBeNull();
+  });
+
+  it('shows the missing record hold with no way to clear it in the app', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: missingSeal });
+    renderPanel({ canConfirmTime: true });
+
+    const alert = await screen.findByRole('alert');
+    expect(text(alert)).toContain('Printing is paused for this payroll');
+    expect(text(alert)).toContain("Contact support with this pay run's pay date. Admins can't clear this one.");
+    expect(within(alert).queryByRole('button')).toBeNull();
+  });
+
+  it('keeps the unsealed hold exactly as today when the rule is off', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: offUnsealed });
+    renderPanel({ canConfirmTime: true });
+
+    const alert = await screen.findByRole('alert');
+    expect(text(alert)).toContain('Payment release is on hold');
+    expect(text(alert)).toContain(offUnsealed.message as string);
+    expect(screen.queryByText('Printing is paused for this payroll')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review time for this payroll' })).toBeNull();
+  });
+
+  it('shows who confirmed the time, when, and why', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: confirmed });
+    renderPanel({ canConfirmTime: true });
+
+    expect(await screen.findByText(/Time confirmed by Orla Admin on Nov 20, 2026\. Reason: Checked the paper timesheets/)).toBeTruthy();
+    expect(text(screen.getByRole('status'))).toContain("Time for this payroll was confirmed and hasn't changed since. Payment can be released.");
+  });
+
+  it('uses the time-changed words for a confirmed run that changed again', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: owedAfterConfirm });
+    renderPanel({ canConfirmTime: true });
+
+    const alert = await screen.findByRole('alert');
+    expect(text(alert)).toContain('Someone changed time after this payroll was committed. The amounts on these checks stay the same. The change has to be assigned to a later payroll before these checks can be printed.');
+    expect(screen.getByRole('button', { name: 'Approve late-correction plan' })).toBeTruthy();
+  });
+
+  it('says the time is already late only when the server allows a later date', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { ...owedAfterConfirm, original_payday_passed: true } });
+    renderPanel({ canConfirmTime: true });
+    expect(await screen.findByText('This time is already late. Choose the earliest payroll you can.')).toBeTruthy();
+    cleanup();
+
+    // With the rule off the latest date is the payday that passed: no new words.
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+      ...owedAfterConfirm, stage: 'commit', original_payday_passed: true, latest_deliver_by: '2026-11-13',
+    } });
+    renderPanel({ canConfirmTime: true });
+    await screen.findByRole('button', { name: 'Approve late-correction plan' });
+    expect(screen.queryByText('This time is already late. Choose the earliest payroll you can.')).toBeNull();
+  });
+});
+
+describe('PayRunSourceFreshness reads hold_rule', () => {
+  const sealedStale: PayrollSourceFreshness = {
+    ...base, state: 'stale', code: 'payroll_source_changed', disposition_allowed: true,
+    message: 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.',
+    changes: owedAfterConfirm.changes,
+  };
+
+  it('uses the time-changed words for a sealed run only when the rule is on', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { ...sealedStale, hold_rule: 'on' } });
+    renderPanel({ canConfirmTime: true });
+    expect(text(await screen.findByRole('alert'))).toContain('The change has to be assigned to a later payroll before these checks can be printed.');
+  });
+
+  for (const mode of ['off', 'shadow', undefined] as const) {
+    it(`keeps today's time-changed words with the rule ${mode ?? 'absent'}`, async () => {
+      apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { ...sealedStale, hold_rule: mode } });
+      renderPanel({ canConfirmTime: true });
+      const alert = await screen.findByRole('alert');
+      expect(text(alert)).toContain('Payment release is on hold');
+      expect(text(alert)).toContain(sealedStale.message as string);
+      expect(screen.queryByText('Printing is paused for this payroll')).toBeNull();
+    });
+
+    it(`hides the already-late line with the rule ${mode ?? 'absent'}`, async () => {
+      apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { ...sealedStale, hold_rule: mode, original_payday_passed: true } });
+      renderPanel({ canConfirmTime: true });
+      await screen.findByRole('button', { name: 'Approve late-correction plan' });
+      expect(screen.queryByText('This time is already late. Choose the earliest payroll you can.')).toBeNull();
+    });
+  }
+
+  it('shows the already-late line for a sealed run when the rule is on', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { ...sealedStale, hold_rule: 'on', original_payday_passed: true } });
+    renderPanel({ canConfirmTime: true });
+    expect(await screen.findByText('This time is already late. Choose the earliest payroll you can.')).toBeTruthy();
+  });
+
+  it('shows the time-after-approval words on an approved run under the rule', async () => {
+    const message = 'Time was recorded for this payroll after it was approved. Unapprove it, recalculate, and approve it again.';
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+      ...base, hold_rule: 'on', stage: 'staff_approval', code: 'payroll_source_time_after_approval', message,
+    } });
+    renderPanel({ payPeriod: { ...committed, status: 'approved' }, placement: 'work' });
+    const alert = await screen.findByRole('alert');
+    expect(text(alert)).toContain('Commit is on hold');
+    expect(text(alert)).toContain(message);
+  });
+
+  it('shows nothing for a not-applicable payload in any mode', async () => {
+    for (const mode of ['off', 'shadow', 'on'] as const) {
+      apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { applies: false, state: 'not_applicable', hold_rule: mode, accepted_corrections_awaiting_delivery: [], awaiting_delivery_count: 0 } });
+      const view = renderPanel({ canConfirmTime: true });
+      await waitFor(() => expect(apiMocks.sourceFreshness).toHaveBeenCalled());
+      await waitFor(() => expect(view.container.textContent).toBe(''));
+      cleanup();
+      apiMocks.sourceFreshness.mockReset();
+    }
+  });
+});
+
+describe('Confirm time dialog', () => {
+  it('lists each worker with dates, hours, review status and what this payroll paid', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    expect(text(dialog)).toContain('Quill Moonfield');
+    expect(text(dialog)).toContain('Clocked: 15.5 hours');
+    expect(text(dialog)).toContain('Review status: Needs review, Approved');
+    expect(text(dialog)).toContain('This payroll paid: 40 hours');
+    expect(text(dialog)).toContain('Zephyr Ashgrove');
+    expect(text(dialog)).toContain('Review status: Pending');
+    expect(text(dialog)).toContain('This payroll paid: Not on this payroll');
+  });
+
+  it('asks for every worker and a reason before sending', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+
+    expect(within(dialog).getByText('Choose an answer for 1 more worker.')).toBeTruthy();
+    expect(within(dialog).getByText('Explain your answer in at least 10 characters.')).toBeTruthy();
+    expect(apiMocks.confirmPayrollTime).not.toHaveBeenCalled();
+  });
+
+  it('sends the decisions and shows that printing can resume', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    apiMocks.confirmPayrollTime.mockResolvedValue({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
+    const onChanged = vi.fn();
+    renderPanel({ canConfirmTime: true, onChanged });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets for both workers.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+
+    await waitFor(() => expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(1));
+    const [id, body, post] = apiMocks.confirmPayrollTime.mock.calls[0];
+    expect(id).toBe(41);
+    expect(post).toBe(stepUpPost);
+    expect(body).toMatchObject({
+      expected_source_digest: 'b'.repeat(64),
+      decisions: [{ employee_id: 3, decision: 'already_paid' }, { employee_id: 8, decision: 'already_paid' }],
+      reason: 'Checked the paper timesheets for both workers.',
+    });
+    expect(body.idempotency_key).toMatch(/^[A-Za-z0-9_:-]{8,128}$/);
+    expect(await screen.findByText('Time confirmed. You can print these checks.')).toBeTruthy();
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('says what comes next when some hours are still owed', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    apiMocks.confirmPayrollTime.mockResolvedValue({ confirmation_id: 1, replayed: false, source_freshness: owedAfterConfirm });
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Still owed');
+    expect(within(dialog).getByText('Next, choose the payroll that will pay them. Printing starts again after that.')).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Zephyr was left off this payroll.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+
+    expect(await screen.findByRole('button', { name: 'Approve late-correction plan' })).toBeTruthy();
+    expect(screen.getByText('Next, choose the payroll that will pay them. Printing starts again after that.')).toBeTruthy();
+  });
+
+  it('keeps the reason and the explanation, and asks again, when time changed while reviewing', async () => {
+    const changed = { ...unconfirmed, expected_source_digest: 'd'.repeat(64) };
+    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed }).mockResolvedValue({ source_freshness: changed });
+    apiMocks.confirmPayrollTime
+      .mockRejectedValueOnce(apiError('Time changed while you were reviewing. Reload the hours and review them again.', 409, 'payroll_source_changed_again'))
+      .mockResolvedValueOnce({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Still owed');
+    const reason = within(dialog).getByLabelText("Why you're sure") as HTMLTextAreaElement;
+    fireEvent.change(reason, { target: { value: 'Zephyr was left off this payroll.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+
+    // The reload brings a new digest: the answers reset, the rest stays.
+    await waitFor(() => expect(apiMocks.sourceFreshness).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(dialog).getAllByRole('radio').every((radio) => !(radio as HTMLInputElement).checked)).toBe(true));
+    expect(within(dialog).getByRole('alert').textContent).toBe('Time changed while you were reviewing. Reload the hours and review them again.');
+    expect(reason.value).toBe('Zephyr was left off this payroll.');
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Still owed');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    await waitFor(() => expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(2));
+    const [first, second] = apiMocks.confirmPayrollTime.mock.calls.map((call) => call[1]);
+    expect(second.expected_source_digest).toBe('d'.repeat(64));
+    expect(second.idempotency_key).not.toBe(first.idempotency_key);
+  });
+
+  it('says time changed when the hours reload with no error showing', async () => {
+    let resolveSecond!: (value: unknown) => void;
+    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+    const view = renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+
+    // Another part of the page reloads the time check (a refreshKey bump).
+    view.rerender(<PayRunSourceFreshness payPeriod={committed} canApprovePlan placement="release" canConfirmTime refreshKey={1} />);
+    resolveSecond({ source_freshness: { ...unconfirmed, expected_source_digest: 'e'.repeat(64) } });
+
+    expect(await within(dialog).findByText('Time changed. Review the updated hours and answer again.')).toBeTruthy();
+    expect(within(dialog).getAllByRole('radio').every((radio) => !(radio as HTMLInputElement).checked)).toBe(true);
+  });
+
+  it('closes, tells the page, and shows the record when someone else confirmed first', async () => {
+    // The reload waits, so the dialog has to close on the answer itself, not
+    // because the confirmed payload no longer allows confirming.
+    let finishReload!: (value: unknown) => void;
+    apiMocks.sourceFreshness.mockResolvedValueOnce({ source_freshness: unconfirmed })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishReload = resolve; }));
+    apiMocks.confirmPayrollTime.mockRejectedValue(apiError('Time for this payroll was already confirmed. Reload to see the decision.', 409, 'payroll_time_already_confirmed'));
+    const onChanged = vi.fn();
+    renderPanel({ canConfirmTime: true, onChanged });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Were these hours already paid?' })).toBeNull());
+    expect(apiMocks.sourceFreshness).toHaveBeenCalledTimes(2);
+    expect(finishReload).toBeTypeOf('function');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Time confirmed by Orla Admin/)).toBeNull();
+
+    finishReload({ source_freshness: confirmed });
+    expect(await screen.findByText(/Time confirmed by Orla Admin on Nov 20, 2026/)).toBeTruthy();
+  });
+
+  it('sends a new key after the server says the key was already used', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    apiMocks.confirmPayrollTime
+      .mockRejectedValueOnce(apiError('This request was already used for a different confirmation. Reload and review the hours again.', 409, 'idempotency_key_reused'))
+      .mockResolvedValueOnce({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    await within(dialog).findByText(/already used for a different confirmation/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+
+    await waitFor(() => expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(2));
+    const keys = apiMocks.confirmPayrollTime.mock.calls.map((call) => call[1].idempotency_key);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('sends once when Confirm is pressed twice while the request is in flight', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    let finish!: (value: unknown) => void;
+    apiMocks.confirmPayrollTime.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
+    const form = within(dialog).getByRole('button', { name: 'Confirm time' }).closest('form') as HTMLFormElement;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(1);
+    finish({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
+    expect(await screen.findByText('Time confirmed. You can print these checks.')).toBeTruthy();
+  });
+
+  it('announces field errors, focuses the first one, and clears the reason error on typing', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    const alerts = within(dialog).getAllByRole('alert').map((node) => node.textContent);
+    expect(alerts).toEqual(['Choose an answer for 1 more worker.', 'Explain your answer in at least 10 characters.']);
+    const zephyr = within(within(dialog).getByRole('radiogroup', { name: 'Zephyr Ashgrove' })).getAllByRole('radio')[0];
+    expect(document.activeElement).toBe(zephyr);
+
+    answer(dialog, 'Zephyr Ashgrove', 'Still owed');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Why you're sure"));
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Z' } });
+    expect(within(dialog).queryByText('Explain your answer in at least 10 characters.')).toBeNull();
+  });
+
+  it('shows the server answer for invalid decisions and sends a new key for a changed answer', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    apiMocks.confirmPayrollTime.mockRejectedValueOnce(apiError('Choose already paid or still owed once for each worker.', 422, 'invalid_decisions'));
+    apiMocks.confirmPayrollTime.mockResolvedValueOnce({ confirmation_id: 1, replayed: false, source_freshness: confirmed });
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Still owed');
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    expect(await within(dialog).findByText('Choose already paid or still owed once for each worker.')).toBeTruthy();
+
+    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    await waitFor(() => expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(2));
+    const keys = apiMocks.confirmPayrollTime.mock.calls.map((call) => call[1].idempotency_key);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('reuses the key when the same request is retried', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    apiMocks.confirmPayrollTime.mockRejectedValueOnce(new Error('The connection dropped. Check whether the change was saved.'));
+    apiMocks.confirmPayrollTime.mockResolvedValueOnce({ confirmation_id: 1, replayed: true, source_freshness: confirmed });
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+    await within(dialog).findByText('The connection dropped. Check whether the change was saved.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+
+    await waitFor(() => expect(apiMocks.confirmPayrollTime).toHaveBeenCalledTimes(2));
+    const keys = apiMocks.confirmPayrollTime.mock.calls.map((call) => call[1].idempotency_key);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it('says the action is unavailable when the endpoint answers 404', async () => {
+    apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: unconfirmed });
+    apiMocks.confirmPayrollTime.mockRejectedValue(apiError('Not Found', 404));
+    renderPanel({ canConfirmTime: true });
+    const dialog = await openDialog();
+
+    answer(dialog, 'Quill Moonfield', 'Already paid in this payroll');
+    answer(dialog, 'Zephyr Ashgrove', 'Already paid in this payroll');
+    fireEvent.change(within(dialog).getByLabelText("Why you're sure"), { target: { value: 'Checked the paper timesheets.' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm time' }));
+
+    expect(await within(dialog).findByText(/Confirming time isn't available for this payroll right now/)).toBeTruthy();
+  });
+});

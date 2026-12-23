@@ -138,6 +138,79 @@ describe('ChecksPanel recording many checks as issued', () => {
   });
 });
 
+describe('ChecksPanel with a W-F payment hold', () => {
+  afterEach(cleanup);
+
+  const UNCONFIRMED = "Time clock hours were recorded for dates this payroll covers, but they weren't part of it when it was committed. An Organization Admin needs to check whether those hours were already paid before payment is released.";
+  const UNSEALED = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
+
+  it('names a held check with one short line that points to the pay run note', async () => {
+    vi.clearAllMocks();
+    const held = { ...check, id: 2001, check_number: '9998', employee_name: 'Quill Moonfield', source_payment_blocker: UNCONFIRMED };
+    apiMocks.list.mockResolvedValue({ checks: [check, held], direct_deposit_items: [], meta: { ...meta, total: 2 } });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    expect(await screen.findByText("Not included: #9998 Quill Moonfield (Waiting on this payroll's time review. See the note at the top.).")).toBeTruthy();
+    const issued = screen.getAllByText('Record Issued', { selector: 'button' }).filter((button) => (button as HTMLButtonElement).disabled);
+    expect(issued.length).toBeGreaterThan(0);
+    expect(issued.every((button) => button.getAttribute('title') === "Waiting on this payroll's time review. See the note at the top.")).toBe(true);
+  });
+
+  const MISSING_SEAL = "This payroll was paid from time clock hours, but its saved time record is missing. Contact support with this pay run's pay date. Admins can't clear this one.";
+  const ROW_NOTE = "Waiting on this payroll's time review. See the note at the top.";
+
+  it('uses the short line for a missing time record, by its code', async () => {
+    vi.clearAllMocks();
+    const held = { ...check, id: 2003, check_number: '9996', employee_name: 'Juniper Tidewell', source_payment_blocker: MISSING_SEAL, source_payment_hold_code: 'payroll_source_missing_seal' };
+    apiMocks.list.mockResolvedValue({ checks: [check, held], direct_deposit_items: [], meta: { ...meta, total: 2 } });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    expect(await screen.findByText(`Not included: #9996 Juniper Tidewell (${ROW_NOTE}).`)).toBeTruthy();
+    expect(screen.queryByText(new RegExp(MISSING_SEAL.slice(0, 40)))).toBeNull();
+  });
+
+  it('prefers the code: a null code keeps the server words, even when they match', async () => {
+    vi.clearAllMocks();
+    const held = { ...check, id: 2004, check_number: '9995', employee_name: 'Quill Moonfield', source_payment_blocker: UNCONFIRMED, source_payment_hold_code: null };
+    apiMocks.list.mockResolvedValue({ checks: [check, held], direct_deposit_items: [], meta: { ...meta, total: 2 } });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    expect(await screen.findByText(`Not included: #9995 Quill Moonfield (${UNCONFIRMED}).`)).toBeTruthy();
+  });
+
+  it('puts the short line on a held direct deposit’s bank payment button', async () => {
+    vi.clearAllMocks();
+    const deposit = { id: 45, employee_id: 4, employee_name: 'Zephyr Ashgrove', net_pay: 900, payment_confirmation: null,
+      source_payment_blocker: UNCONFIRMED, source_payment_hold_code: 'payroll_source_unconfirmed' };
+    apiMocks.list.mockResolvedValue({ checks: [], direct_deposit_items: [deposit], earnings_statement_items: [{ ...depositStatement, id: 45, employee_id: 4, employee_name: 'Zephyr Ashgrove' }], meta });
+    render(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} /></FeedbackProvider>);
+
+    const button = await screen.findByRole('button', { name: 'Confirm bank payment' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('title')).toBe(ROW_NOTE);
+  });
+
+  it('keeps the server words on the bank payment button for today’s holds', async () => {
+    vi.clearAllMocks();
+    const deposit = { id: 46, employee_id: 5, employee_name: 'Orla Fernwood', net_pay: 700, payment_confirmation: null,
+      source_payment_blocker: UNSEALED, source_payment_hold_code: 'payroll_source_unsealed' };
+    apiMocks.list.mockResolvedValue({ checks: [], direct_deposit_items: [deposit], earnings_statement_items: [{ ...depositStatement, id: 46, employee_id: 5, employee_name: 'Orla Fernwood' }], meta });
+    render(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} /></FeedbackProvider>);
+
+    const button = await screen.findByRole('button', { name: 'Confirm bank payment' });
+    expect(button.getAttribute('title')).toBe(UNSEALED);
+  });
+
+  it('keeps the server words for today’s holds', async () => {
+    vi.clearAllMocks();
+    const held = { ...check, id: 2002, check_number: '9997', employee_name: 'Zephyr Ashgrove', source_payment_blocker: UNSEALED, source_payment_hold_code: 'payroll_source_unsealed' };
+    apiMocks.list.mockResolvedValue({ checks: [check, held], direct_deposit_items: [], meta: { ...meta, total: 2 } });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    expect(await screen.findByText(`Not included: #9997 Zephyr Ashgrove (${UNSEALED}).`)).toBeTruthy();
+  });
+});
+
 describe('ChecksPanel when a batch is refused because a check changed', () => {
   afterEach(cleanup);
 
