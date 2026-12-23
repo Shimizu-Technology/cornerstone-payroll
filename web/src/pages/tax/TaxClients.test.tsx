@@ -86,30 +86,29 @@ describe('Tax client list', () => {
     }
   });
 
-  it('links each client to its own page, uses the updated search placeholder, and shows the Latest return stage badge across pages', async () => {
-    mocks.listClients.mockResolvedValue({ items: [client({ archived: true }), client({ id: 13, display_name: 'Internal firm work', internal: true, client_type: 'business' })], page: 1, perPage: 50, total: 2 });
-    mocks.listReturns.mockImplementation(({ page }: { page?: number }) => Promise.resolve(
-      page === 2
-        ? {
-          items: [{
-            id: 71, tax_client_id: 11, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
-            due_on: '2027-04-15', stage: { id: 2, name: 'In Review', color: null, is_terminal: false }, filed_at: null,
-          }],
-          page: 2, perPage: 100, total: 101,
-        }
-        : {
-          items: Array.from({ length: 100 }, (_, index) => ({
-            id: 500 + index, tax_client_id: 900 + index, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
-            due_on: '2027-04-15', stage: { id: 1, name: 'In Preparation', color: null, is_terminal: false }, filed_at: null,
-          })),
-          page: 1, perPage: 100, total: 101,
-        },
-    ));
+  it('links each client to its own page, uses the updated search placeholder, and shows the Latest return stage badge from the server', async () => {
+    mocks.listClients.mockResolvedValue({
+      items: [
+        client({
+          archived: true,
+          latest_return: {
+            id: 71, tax_year: 2026, return_type: 'individual', due_on: '2026-04-15', late: true,
+            stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false, portal_action_kind: 'none' },
+          },
+        }),
+        client({ id: 13, display_name: 'Internal firm work', internal: true, client_type: 'business', latest_return: null }),
+      ],
+      page: 1, perPage: 50, total: 2,
+    });
     renderList();
     expect(screen.getByPlaceholderText('Search by name, business, email or phone')).toBeTruthy();
     const table = await screen.findByRole('table', { name: 'Tax clients' });
     expect(within(table).getByRole('columnheader', { name: 'Latest return' })).toBeTruthy();
     expect(await within(table).findByText('In Review')).toBeTruthy();
+    expect(within(table).getByText('Late')).toBeTruthy();
+    expect(within(table).getByRole('link', { name: /2026/ }).getAttribute('href')).toBe('/tax/returns/71');
+    // The list never loads returns to work out each client's status.
+    expect(mocks.listReturns).not.toHaveBeenCalled();
     expect(within(table).getByRole('link', { name: /Sample Taxpayer/ }).getAttribute('href')).toBe('/tax/clients/11');
     expect(within(table).getByText('Archived')).toBeTruthy();
     expect(within(table).getByText('Firm’s own work')).toBeTruthy();

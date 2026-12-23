@@ -1,0 +1,33 @@
+{
+  "schema_version": "2.0",
+  "start_date": "2026-12-01",
+  "end_date": "2026-12-15",
+  "pay_date": "2026-12-31",
+  "cutoff_at": "2026-12-26T12:00:00+10:00",
+  "time_zone": "Pacific/Guam",
+  "overtime_policy": {
+    "schema_version": "2.0",
+    "calculation": "weekly_only",
+    "weekly_threshold_hours": 40.0,
+    "workweek_start": "sunday",
+    "time_zone": "Pacific/Guam"
+  },
+  "cutoff_source": "override",
+  "policy_cutoff_at": "2026-12-22T17:00:00+10:00",
+  "cutoff_override": {
+    "override_id": "9a3c5e71-2b4d-4f6a-8c1e-3d5f7a9b1c2d",
+    "action": "reopen",
+    "reason": "Give managers more time to approve the pending shifts",
+    "set_at": "2026-12-23T09:00:00+10:00",
+    "set_by": { "name": "Alex Rivera", "system": "cornerstone_payroll", "role": "org_admin" },
+    "previous_cutoff_at": "2026-12-22T17:00:00+10:00",
+    "supersedes_payroll_batch_id": "AIRE-PAY-20261222-0F15A1B2C3D4"
+  },
+  "lock_mode": "scheduled",
+  "cutoff_enforcement_starts_on": "2026-10-16",
+  "cutoff_rule": "after_previous_regular_payday",
+  "cutoff_days": 7,
+  "previous_regular_pay_date": "2026-12-15",
+  "schedule_version": 2,
+  "publication_id": "4e8a2c6f-1d3b-4a5c-9e7f-2b4d6f8a0c1e"
+}

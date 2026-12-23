@@ -95,7 +95,9 @@ module EmployeeW9Actions
     skip_default_audit_log!
     payload = serialize_invite(result.invite)
     payload[:delivery_status] = result.delivery_status if result.invite.delivery_status == "unknown" && result.delivery_status.present?
-    payload[:invite_url] = W9Notifications::InviteEmail.invite_url(result.raw_token) if current_company.demo?
+    # The one-time link stays in the email. A demo company only says it is a
+    # demo, so the notice can say where that email goes (Demo access).
+    payload[:demo] = true if current_company.demo?
     render json: { data: payload }, status: :created
   end
 

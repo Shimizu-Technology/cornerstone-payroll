@@ -5,16 +5,18 @@
 # Request a W-9 first, list and cancel W-9 requests, and what the signed-in
 # person may do.
 #
-# Every route answers 404 module_switched_off while the company's
-# hr.form_requests gate is off, the same answer as before these routes
-# existed (test 20). The services ask OnboardingFormAccess again under the
+# Every route but onboarding_permissions answers 404 module_switched_off
+# while the company's hr.form_requests gate is off, the same answer as before
+# these routes existed (test 20). onboarding_permissions answers 200 with
+# available: false and every action false, so the Employees page, which asks
+# on every load, makes no failing call. The services ask OnboardingFormAccess again under the
 # company lock, after the controller's own write-access recheck.
 module W9IntakeActions
   extend ActiveSupport::Concern
 
   included do
     before_action :private_intake_response!
-    before_action :require_form_requests_gate!
+    before_action :require_form_requests_gate!, except: :permissions
 
     rescue_from OnboardingFormAccess::GateOff do |error|
       render json: { error: error.message, code: "module_switched_off" }, status: :not_found
@@ -51,7 +53,8 @@ module W9IntakeActions
 
   def permissions
     skip_default_audit_log!
-    render json: { data: OnboardingFormAccess.permissions(current_user, current_company) }
+    render json: { data: OnboardingFormAccess.permissions(current_user, current_company),
+                   available: OnboardingFormAccess.gate_open?(current_company) }
   end
 
   # The contractor's onboarding state on its own, for when digital W-9 is off

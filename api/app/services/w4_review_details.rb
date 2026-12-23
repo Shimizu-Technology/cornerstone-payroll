@@ -26,6 +26,7 @@ class W4ReviewDetails
       status: request.status, received_on: review.received_on, due_on: review.due_on,
       apply_by: W4PaperEntryService.serialize_target(review.timing.apply_by), attention: review.attention_needed?,
       signing_mode: signature ? signature.signing_mode : "paper",
+      emailed_link: signature&.emailed_link? || false,
       changes: comparison(default_date).select { |entry| entry[:before] != entry[:after] },
       flags: flags
     }

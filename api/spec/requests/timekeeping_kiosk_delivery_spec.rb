@@ -608,6 +608,7 @@ RSpec.describe "Kiosk delivery", type: :request do
 
   describe "refusals that survive a 4xx [R4-B1d]" do
     it "records meal_relief_required on the intent, and tells the worker only when nobody was there" do
+      BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(company) # the question is opt-in (W-B1)
       clock_in_at!("2026-12-07 07:00")
       at("2026-12-07 11:00") do
         sign_in!

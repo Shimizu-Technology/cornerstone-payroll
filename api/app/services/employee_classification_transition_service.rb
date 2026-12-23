@@ -26,6 +26,8 @@ class EmployeeClassificationTransitionService
       contact_result = validate_contact_details!(new_employee)
       apply_validated_contact_details!(new_employee, contact_result)
       EmployeeIntakePolicy.prepare!(new_employee, actor: actor) unless new_employee.readiness_gate_enforced?
+      # The 1099 successor's TIN must not be another contractor record's (F8).
+      new_employee.check_duplicate_contractor_tin = true
       new_employee.save!
       create_w4_election!(new_employee)
       create_primary_wage_rate!(new_employee)
@@ -38,6 +40,7 @@ class EmployeeClassificationTransitionService
       # The old record's link becomes former; the new record gets a new invite.
       EmployeeLinks::Retire.terminated!(employee, termination_date: employee.termination_date, actor: actor)
       W9Routes.close_others!(employee: employee, reason: "reclassified", actor: actor) if employee.contractor?
+      W4Routes.close_others!(employee: employee, reason: "reclassified", actor: actor) unless employee.contractor?
 
       audit_metadata = {
         previous_employee_id: employee.id,

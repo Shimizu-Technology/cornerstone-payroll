@@ -70,6 +70,7 @@ module Api
 
         def authenticate_employee_user!
           user = verified_employee_portal_user
+          return head :forbidden if @website_editor_forbidden
           if tax_portal_origin_forbidden?
             return render json: { error: "This sign-in is limited to the Tax Client Portal", code: "tax_portal_origin_forbidden" },
               status: :forbidden

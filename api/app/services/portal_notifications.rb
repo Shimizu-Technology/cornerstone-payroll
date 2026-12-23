@@ -165,6 +165,9 @@ module PortalNotifications
     "w9_link_reported" => { category: "employee_changes", scopes: {
       "account_team" => "employee_changes", "client_managers" => "payroll_updates"
     } },
+    "w4_link_reported" => { category: "employee_changes", scopes: {
+      "account_team" => "employee_changes", "client_managers" => "payroll_updates"
+    } },
     "w9_applied" => { category: "employee_address_decisions" },
     "w9_invalid" => { category: "employee_address_decisions" },
     "employee_address_decided" => { category: "employee_address_decisions" },
@@ -185,6 +188,8 @@ module PortalNotifications
     "credential_expiry_reminder_staff" => { category: "credential_reminders_staff" },
     "credential_expiry_reminder_client" => { category: "credential_reminders_client", client_managers_only: true },
     "timekeeping_kiosk_paused" => { category: "timekeeping_kiosk_alerts" },
+    "timekeeping_kiosk_pin_conflict" => { category: "timekeeping_kiosk_alerts" },
+    "timekeeping_kiosk_pin_probe" => { category: "timekeeping_kiosk_alerts" },
     "timekeeping_kiosk_renewal_due" => { category: "timekeeping_kiosk_alerts" }
   }.freeze
 
@@ -323,6 +328,21 @@ module PortalNotifications
       nil
     end
 
+    # The W-4 link's twin of w9_link_reported!: the reader said an emailed
+    # W-4 link reached the wrong person, so the people who can fix the
+    # address hear about it. Never fails the report that stopped the link.
+    def w4_link_reported!(invite)
+      ApplicationRecord.transaction(requires_new: true) do
+        %w[account_team client_managers].each do |scope|
+          record!(event_type: "w4_link_reported", company: invite.company, actor: nil, subject: invite,
+            dedupe_key: "w4_link_reported:#{invite.id}:#{scope}", metadata: { recipient_scope: scope, employee_id: invite.employee_id })
+        end
+      end
+    rescue StandardError => error
+      Rails.logger.error("W-4 link report notification failed: invite=#{invite.id} error=#{error.class}")
+      nil
+    end
+
     def employee_address_decided!(change_request, actor:)
       record!(event_type: "employee_address_decided", company: change_request.company, actor: actor,
         subject: change_request, dedupe_key: "employee_address_decided:#{change_request.id}:#{change_request.status}")
@@ -418,6 +438,37 @@ module PortalNotifications
       end
     rescue StandardError => error
       Rails.logger.error("Kiosk pause notification failed: lock_event=#{lock_event.id} error=#{error.class}")
+      nil
+    end
+
+    # A typed PIN matched both a Payroll worker and an AIRE worker whose PIN
+    # hasn't moved yet, so the time clock refuses it for both until staff
+    # give the AIRE worker a Payroll PIN. Once per AIRE row; names no worker.
+    def timekeeping_kiosk_pin_conflict!(company:, legacy_pin_id:, site_name:)
+      dedupe_key = "timekeeping_kiosk_pin_conflict:#{legacy_pin_id}"
+      ApplicationRecord.transaction(requires_new: true) do
+        next if PortalNotificationEvent.exists?(dedupe_key: dedupe_key)
+
+        record!(event_type: "timekeeping_kiosk_pin_conflict", company: company, actor: nil, subject: company,
+          dedupe_key: dedupe_key, occurred_at: Time.current, metadata: { site_name: site_name })
+      end
+    rescue StandardError => error
+      Rails.logger.error("Kiosk PIN conflict notification failed: company=#{company.id} error=#{error.class}")
+      nil
+    end
+
+    # Someone typed many PINs into Site kiosks or PIN help (an hourly or daily
+    # typed-PIN budget ran out, or many answers said "in use"): possible PIN
+    # hunting. Once per audit row (KioskTypedPinLimiter dedupes those per
+    # hour). Names no PIN; the audit row names the user.
+    def timekeeping_kiosk_pin_probe!(company:, audit_log:, kind:)
+      ApplicationRecord.transaction(requires_new: true) do
+        record!(event_type: "timekeeping_kiosk_pin_probe", company: company, actor: nil, subject: company,
+          dedupe_key: "timekeeping_kiosk_pin_probe:#{audit_log.id}", occurred_at: audit_log.created_at || Time.current,
+          metadata: { audit_log_id: audit_log.id, kind: kind })
+      end
+    rescue StandardError => error
+      Rails.logger.error("Kiosk PIN probe notification failed: company=#{company.id} error=#{error.class}")
       nil
     end
 

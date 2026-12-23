@@ -80,7 +80,7 @@ function ClockedInRow({ row }: { row: WhosWorkingShiftRow }) {
         </span>
       </div>
       {onBreak && row.on_break_since && (
-        <p className="text-neutral-700">{formatBreakLabel(row.break_type)} since {formatGuamTime(row.on_break_since)}</p>
+        <p className="text-neutral-700">{formatBreakLabel(row.break_type, row.break_type_label)} since {formatGuamTime(row.on_break_since)}</p>
       )}
       <p className="break-words text-neutral-600">
         In since {formatGuamTime(row.clocked_in_at)}

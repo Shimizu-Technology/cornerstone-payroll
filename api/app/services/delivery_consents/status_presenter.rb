@@ -22,7 +22,7 @@ module DeliveryConsents
         .where(company_id: @company.id, employee_id: @employee.id)
         .index_by(&:kind)
 
-      items = DeliveryDisclosure::KINDS.map do |kind|
+      items = self.class.kinds_for(@employee, consents_by_kind.keys).map do |kind|
         build_item(kind, consents_by_kind.fetch(kind, []), preferences[kind])
       end
 
@@ -30,6 +30,15 @@ module DeliveryConsents
         paper_delivery_continues: items.any? { |item| item[:paper_continues] },
         consents: items
       }
+    end
+
+    # A 1099 contractor gets no W-2GU, so only pay statements, unless they
+    # already have a W-2GU consent record (from months as an employee) that
+    # they must still be able to see and withdraw.
+    def self.kinds_for(employee, recorded_kinds = [])
+      return DeliveryDisclosure::KINDS unless employee.contractor?
+
+      DeliveryDisclosure::KINDS.select { |kind| kind == "pay_statements" || recorded_kinds.include?(kind) }
     end
 
     private

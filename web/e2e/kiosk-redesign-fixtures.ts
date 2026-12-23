@@ -273,6 +273,8 @@ export interface MockState {
   siteName: string | null;
   /** The sign-in carries a time cutoff notice (#879). */
   cutoffNotice: boolean;
+  /** PIN only while AIRE PINs can still sign in: the server sends pin_min and pin_max. */
+  pinRange: { min: number; max: number } | null;
   /** Every request the time clock sent, in order; `attended` is false once the worker has left (X-Kiosk-Attended). */
   calls: { method: string; path: string; body: Record<string, unknown> | null; attended: boolean }[];
 }
@@ -299,6 +301,8 @@ function sessionFor(state: MockState) {
       assignment_version: 3,
       allowed_work_categories: CATEGORIES,
       break_types: ['paid_rest', 'unpaid_meal'],
+      // These journeys were written with the after-lunch question on (W-B1 makes it opt-in).
+      meal_relief_question: true,
       hours_summary: {
         today_date: '2026-12-07',
         week_start_date: '2026-12-06',
@@ -380,7 +384,7 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       timezone: TZ,
       server_now: NOW,
       local_date: '2026-12-07',
-      identification: { mode: 'pin_only', pin_length: 6 },
+      identification: { mode: 'pin_only', pin_length: 6, ...(state.pinRange ? { pin_min: state.pinRange.min, pin_max: state.pinRange.max } : {}) },
       break_types: ['paid_rest', 'unpaid_meal'],
       lock: state.lock ?? { state: 'open' },
       renew_by: dev.expires_at,
@@ -480,6 +484,8 @@ export interface KioskOptions {
   siteName?: string;
   /** Show the time cutoff card after sign-in. */
   cutoffNotice?: boolean;
+  /** Send PIN only with a 4-to-8 style range (AIRE PIN carry-over). */
+  pinRange?: { min: number; max: number };
 }
 
 /** Answers every held punch (see `holdPunches`). */
@@ -557,6 +563,7 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
     pairError: options.pairError ?? null,
     siteName: options.siteName ?? null,
     cutoffNotice: Boolean(options.cutoffNotice),
+    pinRange: options.pinRange ?? null,
     calls: [],
   };
   const existing = mocks.get(page);

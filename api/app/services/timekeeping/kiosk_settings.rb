@@ -17,10 +17,17 @@ module Timekeeping
         identification_mode == "pin_only"
       end
 
-      # What the tablet needs to draw its keypad steps (spec 8.2).
-      def identification_payload
+      # What the tablet needs to draw its keypad steps (spec 8.2). PIN only
+      # adds pin_min and pin_max unless every PIN is exactly 6 digits
+      # (KioskPinLength#keypad_range); the tablet then waits for Continue
+      # instead of a fixed length. pin_length stays 6 for older tablets, which
+      # only know the fixed keypad.
+      def identification_payload(keypad_range: nil)
         if pin_only?
-          { "mode" => identification_mode, "pin_length" => pin_length }
+          payload = { "mode" => identification_mode, "pin_length" => KioskPinLength::FIXED }
+          return payload unless keypad_range
+
+          payload.merge(keypad_range)
         else
           {
             "mode" => identification_mode,
@@ -41,7 +48,7 @@ module Timekeeping
 
       Value.new(
         identification_mode: default_mode(company.id),
-        pin_length: TimekeepingKioskSetting::PIN_LENGTH,
+        pin_length: TimekeepingKioskSetting::DEFAULT_PIN_LENGTH,
         break_types: TimekeepingKioskSetting::BREAK_TYPES.dup,
         pairing_duration_days: TimekeepingKioskSetting::DEFAULT_PAIRING_DURATION_DAYS,
         persisted: false

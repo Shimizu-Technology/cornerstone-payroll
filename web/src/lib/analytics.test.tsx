@@ -54,6 +54,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('the W-9 link page is never tracked', () => {
+  it('does not initialize, capture a page view, or send an event for /w9', () => {
+    const init = vi.fn();
+    const env = { VITE_PUBLIC_POSTHOG_ENABLED: 'true', VITE_PUBLIC_POSTHOG_KEY: 'phc_synthetic_test_key', VITE_DEPLOYMENT_ENV: 'production', DEV: false };
+    expect(initAnalytics({ env, pathname: '/w9', client: { init } })).toBe(false);
+    expect(initAnalytics({ env, pathname: '/w9/', client: { init } })).toBe(false);
+    expect(init).not.toHaveBeenCalled();
+
+    const capture = vi.fn();
+    capturePageView({ capture }, '/w9#t=synthetic-token', 'staff');
+    expect(capture).not.toHaveBeenCalled();
+
+    const beforeSend = createBeforeSend({ projectKey: 'phc_live_key', surface: 'staff' });
+    const event = (properties: Record<string, unknown>): CaptureResult => ({
+      uuid: 'evt-w9', event: '$pageview', timestamp: new Date('2026-12-21T00:00:00Z'), properties: { token: 'phc_live_key', distinct_id: VALID_UUID_V7, ...properties },
+    }) as CaptureResult;
+    expect(beforeSend(event({ $current_url: 'https://payroll.example.test/w9#t=synthetic-token' }))).toBeNull();
+    expect(beforeSend(event({ $pathname: '/w9' }))).toBeNull();
+    // The same event anywhere else goes through.
+    expect(beforeSend(event({ $current_url: 'https://payroll.example.test/app', $pathname: '/app' }))).not.toBeNull();
+  });
+});
+
 describe('analytics strict allowlist before_send', () => {
   it('rebuilds properties from the explicit allowlist and drops every sensitive, URL/referrer, $set, $set_once, and free-text key', () => {
     const beforeSend = createBeforeSend({ projectKey: 'phc_live_key', surface: 'staff' });
@@ -1263,6 +1286,42 @@ describe('analytics initialization gating and config', () => {
   ])('isolates assisted route spelling %s', (pathname) => {
     expect(isAssistedW4Path(pathname)).toBe(true);
     expect(shouldEnableAnalytics({ env: enabledEnv, pathname })).toBe(false);
+  });
+
+  it.each(['/w9', '/w9/', '/w9?t=synthetic#token'])('keeps analytics off on the W-9 link page %s', (pathname) => {
+    expect(shouldEnableAnalytics({ env: enabledEnv, pathname })).toBe(false);
+  });
+
+  it('keeps analytics on for a route that only starts with /w9', () => {
+    expect(shouldEnableAnalytics({ env: enabledEnv, pathname: '/w9-help' })).toBe(true);
+  });
+
+  it('sends no product event from the W-9 link page', async () => {
+    vi.resetModules();
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_DEPLOYMENT_ENV', 'production');
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_ENABLED', 'true');
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_synthetic_w9_key');
+    const captureMock = vi.fn();
+    vi.doMock('posthog-js', () => ({ default: { init: vi.fn(), capture: captureMock, reset: vi.fn() } }));
+    const previousPath = window.location.pathname;
+    try {
+      const fresh = await import('./analytics');
+      expect(fresh.isPostHogEnabled).toBe(true);
+
+      window.history.pushState({}, '', '/w9');
+      fresh.analytics.payrollCalculated();
+      expect(captureMock).not.toHaveBeenCalled();
+
+      window.history.pushState({}, '', '/app');
+      fresh.analytics.payrollCalculated();
+      expect(captureMock).toHaveBeenCalledWith('payroll_calculated');
+    } finally {
+      window.history.pushState({}, '', previousPath);
+      vi.unstubAllEnvs();
+      vi.doUnmock('posthog-js');
+      vi.resetModules();
+    }
   });
 
   it.each([

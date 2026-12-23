@@ -1087,6 +1087,12 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 
   /* A notice and the cutoff card together: closer together, so "Got it" is never cut off. */
   .k-wk-actions > .k-info:has([data-kiosk-notice]):has([data-kiosk-cutoff]) .k-notice { margin-top: 6px; }
+  /* Make room for the approval count when both notices are present. */
+  .k-wk-actions > .k-info:has([data-kiosk-approval]):has([data-kiosk-notice]):has([data-kiosk-cutoff]) {
+    .k-status { margin-top: 4px; padding-block: 4px; }
+    .k-metrics { margin-top: 4px; }
+    .k-metric { padding-block: 4px; }
+  }
   /* With a notice or the cutoff card, the left column keeps its compact size so both always fit. */
   .k-wk-actions > .k-info:not(:has(.k-notice)) .k-hi { font-size: calc(var(--k-fs-title) * 1.2); }
   .k-wk-actions > .k-info:not(:has(.k-notice)) .k-detail { margin-top: 14px; font-size: var(--k-fs-btn); }
@@ -1102,3 +1108,9 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
     --k-roomy-act3: max(var(--k-btn-h), min(calc((var(--k-vh) - 640px) / 2), 132px));
   }
 }
+
+/* "Worked during lunch? Tell your manager" (W-B): quiet, optional, in the notice slot or under the
+   success detail, never in band A. Its sent line keeps the same height so nothing jumps. */
+.k-lunch-report { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 8px; }
+.k-lunch-report > .k-btn { max-width: 100%; text-align: left; }
+.k-lunch-report-done { display: flex; align-items: center; gap: 6px; min-height: var(--k-min-h); margin: 8px 0 0; }

@@ -8,17 +8,22 @@ import type { AireAppliedCutoffOverride, AireCutoffDelivery, AirePayrollCalendar
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { HelpTip } from '@/components/ui/help-tip';
+import { AireLockReopen } from './AireLockReopen';
 import { Textarea } from '@/components/ui/textarea';
 
 type LockAction = 'lock_now' | 'change' | 'reset';
+
+const liveClock = (): Date => new Date();
 
 type Props = {
   payPeriodId: number;
   calendar: AirePayrollCalendarState;
   /** Defaults to the active company when the caller has no scoped company. */
   companyId?: number | null;
-  /** Defaults to a clock that ticks each minute. */
+  /** What the card shows. Defaults to a clock that ticks each minute. */
   now?: Date;
+  /** The live clock a submit is checked against, never the minute-ticked display. Injectable for tests. */
+  clock?: () => Date;
   onChanged: () => Promise<void> | void;
 };
 
@@ -27,7 +32,7 @@ const TITLES: Record<LockAction, string> = { lock_now: 'Lock hours now?', change
 const CONFIRM: Record<LockAction, string> = { lock_now: 'Lock now', change: 'Save lock time', reset: 'Reset to default' };
 
 /** The AIRE lock time for one pay period. Cornerstone is the source of truth and republishes every change to AIRE. */
-export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: providedNow, onChanged }: Props): ReactElement | null {
+export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: providedNow, clock = liveClock, onChanged }: Props): ReactElement | null {
   const { activeCompanyId } = useCompany();
   const [scopeCompanyId] = useState(companyId ?? activeCompanyId);
   const canChangeLock = useSelectedCompanyCapability('manage_time_tracking_lock', scopeCompanyId);
@@ -43,6 +48,8 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
   // What AIRE runs on. A newer change counts only once AIRE confirms it.
   const appliedAt = calendar.applied_cutoff_at ?? calendar.cutoff_at;
   if (calendar.lock_mode === 'manual' || !appliedAt || !control) return null;
+  // Once hours are locked, the card stays only for reopening: admins, or anyone when a reopen is on record.
+  if (calendar.finalized_batch && !canChangeLock && !calendar.lock_reopen?.history.length) return null;
 
   const delivery = calendar.cutoff_delivery ?? null;
   const applied = appliedOverride(calendar);
@@ -61,7 +68,7 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
           <p className="mt-1 text-base font-semibold text-neutral-950">
             {due ? 'Lock time reached' : <>Locks {formatLockTime(appliedAt)} <span className="font-normal text-neutral-600">({lockDistance(appliedAt, now)})</span></>}
           </p>
-          {applied && (
+          {applied && applied.action !== 'reopen' && (
             <p className="mt-1 break-words text-sm text-neutral-700">
               Changed by {applied.set_by_name || 'an admin'}{applied.requested_via === 'aire_services' ? ' in AIRE' : ''}: {applied.reason}
             </p>
@@ -93,6 +100,17 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
       {canChangeLock && !control.available && control.unavailable_reason && !due && !delivery && (
         <p className="mt-2 text-xs text-neutral-600">{control.unavailable_reason}.</p>
       )}
+      {calendar.lock_reopen && (
+        <AireLockReopen
+          payPeriodId={payPeriodId}
+          reopen={calendar.lock_reopen}
+          lockedAt={calendar.lock_reopen.history.find((entry) => entry.state === 'pending')?.previous_cutoff_at ?? appliedAt}
+          canReopen={canChangeLock}
+          now={now}
+          currentTime={clock}
+          onChanged={onChanged}
+        />
+      )}
       {dialog && (
         <LockTimeDialog
           action={dialog}
@@ -100,7 +118,7 @@ export function AireLockTimeControl({ payPeriodId, calendar, companyId, now: pro
           calendar={calendar}
           appliedAt={appliedAt}
           now={now}
-          currentTime={() => providedNow ?? new Date()}
+          currentTime={clock}
           onClose={() => setDialog(null)}
           onDone={async () => { setDialog(null); await onChanged(); }}
         />

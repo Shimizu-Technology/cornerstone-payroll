@@ -26,9 +26,9 @@ import {
 } from './schedule-contracts';
 import { parseWorkerLeaveRequest, parseWorkerLeaveState, type LeaveRequestInput, type WorkerLeaveRequest, type WorkerLeaveState } from './leave-contracts';
 import {
-  accessDay, addressBody, identityBody, isoDate, locationBody, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
+  accessDay, addressBody, identityBody, isoDate, locationBody, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob, parseLunchReport,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
-  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockLocationReading, type ClockRecoveryKind,
+  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockLunchReport, type ClockLocationReading, type ClockRecoveryKind,
   type ClockRecoverySource, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
   type EmployeeJob, type EmployeeProfile, type HelpContact, type IdentityCheck, type PhoneClockActionResult, type PhoneClockState,
   type StatementDetail, type StatementPage, type TaxForm, type W2GuAccessProofChallenge,
@@ -75,7 +75,16 @@ export type EmployeeApiErrorKind =
   | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off'
   | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked'
   | 'entry_not_withdrawable' | 'change_not_allowed' | 'change_request_open' | 'entry_change_key_reused' | 'invalid_change_times'
-  | 'nothing_changed' | 'entry_in_saved_export' | 'overlapping_shift' | 'invalid_reason';
+  | 'nothing_changed' | 'entry_in_saved_export' | 'overlapping_shift' | 'invalid_reason'
+  | 'lunch_already_paid' | 'break_not_reportable' | 'break_not_found' | 'payroll_applied' | 'period_ownership_fence_blocked'
+  | 'invalid_break_id' | 'invalid_note';
+
+/**
+ * Refusals of "I worked during lunch" (W-B), shown with the server's own plain
+ * sentence ("Ask your manager to mark the lunch paid.").
+ */
+export const WORKED_LUNCH_CODES = new Set(['lunch_already_paid', 'break_not_reportable', 'break_not_found', 'payroll_applied',
+  'period_ownership_fence_blocked', 'period_locked', 'entry_in_saved_export', 'invalid_break_id', 'invalid_note']);
 
 /** Refusals of a worker's withdraw or change request (AP-6), shown with the server's own sentence. */
 export const ENTRY_CHANGE_CODES = new Set(['entry_not_withdrawable', 'change_not_allowed', 'change_request_open', 'entry_change_key_reused',
@@ -216,6 +225,9 @@ export function errorForStatus(
   }
   // The one answer for a phone sign-in's wrong number, wrong password, or no such login.
   if (status === 422 && code === 'phone_sign_in_failed') return new EmployeeApiError('phone_sign_in_failed', status);
+  if ((status === 409 || status === 422) && typeof code === 'string' && WORKED_LUNCH_CODES.has(code)) {
+    return new EmployeeApiError(code as EmployeeApiErrorKind, status, null, null, record(body));
+  }
   if ((status === 409 || status === 422) && typeof code === 'string' && ENTRY_CHANGE_CODES.has(code)) {
     return new EmployeeApiError(code as EmployeeApiErrorKind, status, null, null, record(body));
   }
@@ -839,12 +851,14 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     async startBreak(
       linkId: string,
       actionKey: string,
-      payload: { breakType: ClockBreakType; shiftId?: string | null; notes?: string | null },
+      payload: { breakType: ClockBreakType; companyBreakTypeId?: string | null; shiftId?: string | null; notes?: string | null },
     ): Promise<PhoneClockActionResult> {
       const body: Record<string, unknown> = {
         action_key: actionKey,
         break_type: payload.breakType,
       };
+      // A company-defined break (W-B) is named by its id; the kind stays as the older servers' fallback.
+      if (payload.companyBreakTypeId) body.company_break_type_id = payload.companyBreakTypeId;
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.notes?.trim()) body.notes = payload.notes.trim();
       const response = await send(
@@ -873,6 +887,27 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       );
       const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
       const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    /**
+     * "I worked during lunch" (W-B): an append-only report on a finished unpaid
+     * lunch that puts the shift back in front of a manager. Replaying the same
+     * key answers with the first report.
+     */
+    async reportWorkedLunch(
+      linkId: string,
+      actionKey: string,
+      payload: { breakId: string; note?: string | null },
+    ): Promise<ClockLunchReport> {
+      const body: Record<string, unknown> = { action_key: actionKey, break_id: payload.breakId };
+      if (payload.note?.trim()) body.note = payload.note.trim();
+      const response = await send(
+        employeeUrl(base, '/employee/clock/breaks/worked_lunch_reports'),
+        { linkId, method: 'POST', body },
+        'application/json',
+      );
+      const parsed = parseLunchReport(await readJson<unknown>(response));
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },

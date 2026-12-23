@@ -12,6 +12,7 @@ module Api
         # directly, and records mutations in isolated website_audit_logs.
         class BaseController < ActionController::API
           include ClerkAuthenticatable
+          include MediaActions
 
           ISOLATION_UNAVAILABLE = {
             error: "Website administration is temporarily unavailable. Try again shortly.",
@@ -64,11 +65,13 @@ module Api
                 company_id: website_company_id,
                 **attrs
               )
-            else
-              site.assign_attributes(attrs)
             end
 
             ApplicationRecord.transaction do
+              unless creating
+                site.lock!
+                site.assign_attributes(attrs)
+              end
               site.save!
               if creating && params[:seed_default_pages] != false
                 seed_default_pages!(site)
@@ -110,38 +113,12 @@ module Api
             site = require_scoped_site!
             return unless site
 
-            page_key = params[:page_key].to_s.strip.downcase
-            unless TenantSitePage::PAGE_KEYS.include?(page_key)
+            page_key = params[:page_key].to_s
+            unless TenantSitePage::PAGE_KEYS.include?(page_key) || WebsitePageSchema.custom_key?(page_key)
               return render json: { error: "Unknown page_key", code: "invalid_page_key" }, status: :unprocessable_content
             end
 
-            page = site.pages.find_by(page_key: page_key)
-            creating = page.nil?
-            attrs = permitted_page_params
-
-            if creating
-              page = site.pages.build(
-                organization_id: site.organization_id,
-                company_id: site.company_id,
-                page_key: page_key,
-                **attrs
-              )
-            else
-              page.assign_attributes(attrs)
-            end
-
-            ApplicationRecord.transaction do
-              page.save!
-              record_website_audit!(
-                event_category: "mutation",
-                action: creating ? "tenant_site_page#create" : "tenant_site_page#update",
-                record_type: "TenantSitePage",
-                record_id: page.id.to_s,
-                metadata: { page_key: page.page_key, slug: page.slug }
-              )
-            end
-
-            render json: { page: serialize_page(page) }, status: creating ? :created : :ok
+            site.with_lock { write_page(site, page_key) }
           rescue ActiveRecord::RecordInvalid => error
             render json: { error: "Validation failed", errors: error.record.errors.full_messages }, status: :unprocessable_content
           rescue ActiveRecord::RecordNotUnique
@@ -593,6 +570,10 @@ module Api
             attrs = {}
             attrs[:template_key] = source[:template_key] if source.key?(:template_key)
             attrs[:site_host_label] = source[:site_host_label] if source.key?(:site_host_label)
+            if source.key?(:notification_settings)
+              raw = source[:notification_settings]
+              attrs[:notification_settings] = raw.is_a?(ActionController::Parameters) ? raw.to_unsafe_h : raw
+            end
             if source.key?(:branding)
               raw = source[:branding]
               attrs[:branding] = raw.is_a?(ActionController::Parameters) ? raw.to_unsafe_h : raw
@@ -604,10 +585,53 @@ module Api
             attrs
           end
 
+          def write_page(site, page_key)
+            page = site.pages.find_by(page_key: page_key)
+            return delete_custom_page(page) if request.patch? && params[:delete_page] == true
+
+            creating = page.nil?
+            attrs = permitted_page_params
+
+            if creating
+              page = site.pages.build(
+                organization_id: site.organization_id,
+                company_id: site.company_id,
+                page_key: page_key,
+                **attrs
+              )
+            else
+              page.assign_attributes(attrs)
+            end
+
+            page.save!
+            record_website_audit!(
+              event_category: "mutation",
+              action: creating ? "tenant_site_page#create" : "tenant_site_page#update",
+              record_type: "TenantSitePage",
+              record_id: page.id.to_s,
+              metadata: { page_key: page.page_key, slug: page.slug }
+            )
+
+            render json: { page: serialize_page(page) }, status: creating ? :created : :ok
+          end
+
+          def delete_custom_page(page)
+            return head :not_found unless page
+            unless WebsitePageSchema.custom_key?(page.page_key)
+              return render json: { error: "Template pages cannot be deleted." }, status: :unprocessable_content
+            end
+
+            page.destroy!
+            record_website_audit!(event_category: "mutation", action: "tenant_site_page#delete",
+              record_type: "TenantSitePage", record_id: page.id.to_s,
+              metadata: { page_key: page.page_key, slug: page.slug })
+            head :no_content
+          end
+
           def permitted_page_params
             source = params[:page].is_a?(ActionController::Parameters) ? params[:page] : params
             attrs = {}
-            %i[title slug seo_title seo_description position visible].each do |key|
+            %i[title slug seo_title seo_description position visible show_in_nav].each do |key|
               attrs[key] = source[key] if source.key?(key)
             end
             if source.key?(:sections)
@@ -618,7 +642,7 @@ module Api
           end
 
           def seed_default_pages!(site)
-            WebsitePageSchema.default_pages_for(site.template_key).each do |page_attrs|
+            WebsitePageSchema.default_pages_for(site.template_key, layout_style: site.branding["layout_style"]).each do |page_attrs|
               site.pages.create!(
                 organization_id: site.organization_id,
                 company_id: site.company_id,
@@ -655,6 +679,7 @@ module Api
               template_key: site.template_key,
               status: site.status,
               branding: site.branding,
+              notification_settings: site.notification_settings,
               seo_metadata: site.seo_metadata,
               published_release_id: site.published_release_id,
               first_published_at: site.first_published_at&.iso8601,
@@ -674,6 +699,7 @@ module Api
               sections: page.sections,
               position: page.position,
               visible: page.visible,
+              show_in_nav: page.show_in_nav,
               updated_at: page.updated_at&.iso8601
             }
           end

@@ -1,4 +1,4 @@
-import type { BreakPolicy, BreakSettings, BreakType } from '@/components/timekeeping/BreakSettingsCard';
+import type { BreakOption, BreakPolicy, BreakSettings, BreakType, BreakTypeDraft } from '@/components/timekeeping/BreakSettingsCard';
 import api from './api';
 
 const PATH = '/admin/timekeeping_policy_settings';
@@ -27,6 +27,8 @@ export interface TimekeepingPolicyValues {
   unscheduled_long_shift_hours: number;
   late_delivery_review_seconds: number;
   meal_pay_reporting_mode: MealPayReportingMode;
+  // Ask "I did no work" after lunch (W-B). Off by default.
+  meal_relief_question?: boolean;
 }
 
 export interface PolicyBound {
@@ -64,6 +66,9 @@ export interface KioskWordingApproval {
 
 export interface TimekeepingPolicySettingsResponse {
   break_types?: BreakType[];
+  // The offered breaks, company types or built-ins (W-B).
+  break_options?: BreakOption[];
+  custom_break_types?: boolean;
   settings: TimekeepingPolicyValues;
   defaults: TimekeepingPolicyValues;
   bounds: Record<PolicyNumberField, PolicyBound>;
@@ -85,6 +90,10 @@ export const timekeepingPolicySettingsApi = {
   update: (settings: Partial<TimekeepingPolicyValues & BreakSettings>, expectedVersion: number, companyId?: number) =>
     api.put<TimekeepingPolicySettingsResponse>(PATH, { settings, expected_version: expectedVersion }, { companyId }),
 
+  // The company's own break types (W-B): the whole list, versioned with the policy.
+  updateBreakTypes: (breakTypes: BreakTypeDraft[], expectedVersion: number, companyId?: number) =>
+    api.put<TimekeepingPolicySettingsResponse>(`${PATH}/break_types`, { break_types: breakTypes, expected_version: expectedVersion }, { companyId }),
+
   // approved: false withdraws a recorded approval.
   recordWordingApproval: (payload: { approved: boolean; note?: string; expectedVersion: number; expectedWordingRevision?: string }, companyId?: number) =>
     api.post<TimekeepingPolicySettingsResponse>(`${PATH}/wording_approval`, {
@@ -101,4 +110,6 @@ export const clientBreakSettingsApi = {
   get: (companyId: number) => api.get<BreakPolicy>(CLIENT_BREAKS, undefined, { companyId }),
   update: (companyId: number, settings: Partial<BreakSettings>, expectedVersion: number) =>
     api.patch<BreakPolicy>(CLIENT_BREAKS, { settings, expected_version: expectedVersion }, { companyId }),
+  updateBreakTypes: (companyId: number, breakTypes: BreakTypeDraft[], expectedVersion: number) =>
+    api.put<BreakPolicy>(`${CLIENT_BREAKS}/break_types`, { break_types: breakTypes, expected_version: expectedVersion }, { companyId }),
 };

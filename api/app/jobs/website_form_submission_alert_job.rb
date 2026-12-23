@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-# Emails a site's office that a public Website form arrived (#988), without
-# any of the visitor's details. Enters its own Website and Payroll scopes.
+# Sends Website inquiry alerts using the site’s current privacy settings.
+# Enters its own Website and Payroll scopes.
 class WebsiteFormSubmissionAlertJob < ApplicationJob
   # Network trouble reaching the mail service. Each attempt rechecks that the
   # submission is still new and not purged before sending.

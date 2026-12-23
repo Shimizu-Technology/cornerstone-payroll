@@ -355,10 +355,14 @@ module Timekeeping
     end
 
     # PhoneClock's fenced worker write path, plus the rollout gate on the
-    # company row it locked.
+    # company row it locked. Time off is for employees: a 1099 contractor's
+    # locked employee row refuses every worker write, as if leave didn't
+    # exist for them (the controller already answers 404).
     def with_worker_locks(phone_clock, &block)
       phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, *rest|
         raise ModuleSwitch::Off, "Leave requests are off for this company" if locked_company.practice_copy?
+        _activation, fresh_employee = rest
+        raise NotFoundError.new("leave_unavailable", "Leave requests are not available.") if fresh_employee&.contractor?
 
         with_rollout_lock(locked_company) { block.call(locked_company, *rest) }
       end

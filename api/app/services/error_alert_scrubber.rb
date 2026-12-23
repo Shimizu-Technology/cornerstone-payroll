@@ -37,6 +37,7 @@ module ErrorAlertScrubber
     text = text.gsub(URI_CREDENTIALS_PATTERN, '\1[REDACTED_AUTH]@')
     text = text.gsub(URI_QUERY_PATTERN, '\1?[REDACTED_QUERY]')
     text = text.gsub(URI_FRAGMENT_PATTERN, '\1#[REDACTED_FRAGMENT]')
+    text = text.gsub(patterns::BCRYPT_HASH_PATTERN, "[REDACTED_SECRET]")
     text = text.gsub(patterns::EMAIL_PATTERN, "[REDACTED_EMAIL]")
     text = text.gsub(patterns::AUTH_SCHEME_PATTERN, "[REDACTED_TOKEN]")
     text = text.gsub(patterns::KEY_VALUE_SECRET_PATTERN, "[REDACTED_SECRET]")

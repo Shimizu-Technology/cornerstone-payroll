@@ -124,6 +124,7 @@ RSpec.describe "Timekeeping schedules and allowed work categories", type: :reque
     CompanyAssignment.create!(user: accountant, company: demo_company)
     CompanyAssignment.create!(user: delegated_accountant, company: demo_company, client_management: true, granted_by: org_admin)
     CompanyAssignment.create!(user: delegated_accountant, company: other_demo_company, client_management: false)
+    BreakPolicyHelpers.offer_rest_and_ask_meal_relief!(demo_company)
   end
 
   it "integrates work choices into real clock-in, binds immutable shift/punch evidence, handles replays and open shift clock-out, and rejects invalid/archived/stale choices" do

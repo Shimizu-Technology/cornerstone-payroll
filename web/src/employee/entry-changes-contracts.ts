@@ -148,7 +148,7 @@ export function guamIso(date: string, time: string): string | null {
 
 export function changeRequestChip(request: EntryChangeRequest): { label: string; tone: 'good' | 'warn' | 'bad' | 'neutral' } {
   switch (request.status) {
-    case 'pending': return { label: 'Change requested', tone: 'warn' };
+    case 'pending': return { label: 'Sent for approval', tone: 'warn' };
     case 'approved': return { label: 'Change approved', tone: 'good' };
     case 'rejected': return { label: 'Change not approved', tone: 'bad' };
     case 'cancelled': return { label: 'Change cancelled', tone: 'neutral' };

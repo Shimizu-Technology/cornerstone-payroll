@@ -19,13 +19,13 @@ module ApplicationCable
     def find_verified_user
       if auth_disabled?
         preferred = User.includes(:organization).where(role: %w[super_admin admin org_admin]).find(&:payroll_access_allowed?)
-        return preferred || User.includes(:organization).find(&:payroll_access_allowed?) || reject_unauthorized_connection
+        return preferred || User.where.not(role: :website_editor).includes(:organization).find(&:payroll_access_allowed?) || reject_unauthorized_connection
       end
 
       payload = cable_ticket_payload
       user = User.find_by(id: payload&.dig("user_id"))
       reject_unauthorized_connection unless user&.payroll_access_allowed?
-      reject_unauthorized_connection if user.tax_client?
+      reject_unauthorized_connection if user.tax_client? || user.website_editor?
       reject_unauthorized_connection unless StagingOutboundPolicy.tester?(user_id: user.id, email: user.email, id: user.clerk_id)
 
       session_ref_sha256 = payload&.dig("session_ref_sha256")

@@ -18,6 +18,7 @@ import { taxPracticeApi } from '@/services/tax-practice';
 import {
   taxPortalAccessApi, type StaffPortalInvitation, type StaffPortalInvitationInput, type StaffPortalLink, type TaxPortalEmailHold,
 } from '@/services/tax-portal-access';
+import { portalInvitesApi } from '@/services/tax-portal-invites';
 import type { TaxPortalAuthorizationBasis, TaxPortalRelationship } from '@/services/tax-portal';
 import { ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { loadEvidence, type EvidenceOption } from './vaultDocuments';
@@ -46,6 +47,7 @@ function inviteProblem(error: unknown): string {
     case 'tax_portal_disabled': return 'The tax portal is off for your firm, so no invitation was sent. An organization admin can turn it on in Tax Practice setup.';
     case 'portal_self_link_exists': return 'This client already has an active taxpayer link. End it first to invite someone else as the taxpayer.';
     case 'portal_invite_pending': return 'An invitation to this email is still waiting. End it first to send a new one.';
+    case 'portal_self_invite_pending': return 'This client’s invitation to another email is still waiting. End it first to send a new one.';
     case 'authority_document_required': return 'Choose the signed authority document from this client’s documents.';
     case 'authority_document_invalid': return 'That document can’t be used. Choose a clean file from this client’s documents.';
     case 'authorization_consent_required': return 'Choose the client’s active signed consent to share access.';
@@ -206,7 +208,38 @@ function InviteDialog({ open, client, onClose, onInvited }: {
   );
 }
 
+type EmailState = 'sending' | 'sent' | 'not_sent' | 'unknown';
+
+/** Follows a queued invitation email until the job reports it. */
+function useInvitationEmail(invitation: StaffPortalInvitation | null): EmailState | null {
+  const [state, setState] = useState<EmailState | null>(null);
+  const email = invitation?.email;
+  const batchId = email?.status === 'queued' ? email.batch_id : null;
+  useEffect(() => {
+    if (!email) { setState(null); return undefined; }
+    if (batchId === null) { setState('not_sent'); return undefined; }
+    setState('sending');
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let tries = 0;
+    const check = () => {
+      portalInvitesApi.show(batchId, {}, controller.signal)
+        .then(({ batch }) => {
+          if (controller.signal.aborted) return;
+          if (batch.done > 0) setState(batch.sent > 0 ? 'sent' : 'not_sent');
+          else if ((tries += 1) < 20) timer = setTimeout(check, 1500);
+          else setState('unknown');
+        })
+        .catch(() => { if (!controller.signal.aborted) setState('unknown'); });
+    };
+    check();
+    return () => { controller.abort(); if (timer) clearTimeout(timer); };
+  }, [email, batchId]);
+  return state;
+}
+
 function InvitationReady({ invitation, onClose }: { invitation: StaffPortalInvitation | null; onClose: () => void }): ReactElement {
+  const emailState = useInvitationEmail(invitation);
   const [copied, setCopied] = useState<'copied' | 'failed' | null>(null);
   const url = invitation ? safeExternalUrl(invitation.invite_url) : null;
   useEffect(() => { setCopied(null); }, [invitation]);
@@ -228,9 +261,17 @@ function InvitationReady({ invitation, onClose }: { invitation: StaffPortalInvit
     >
       {invitation && (
         <div className="space-y-3 text-sm leading-6 text-neutral-800">
-          {invitation.email_hold?.held && (
+          {invitation.email_hold?.held ? (
             <p className="font-semibold text-neutral-950">Client emails are on hold for this firm, so the portal didn’t email this invitation.</p>
-          )}
+          ) : emailState === 'sending' ? (
+            <p role="status" className="font-semibold text-neutral-950">Emailing the invitation now…</p>
+          ) : emailState === 'sent' ? (
+            <p role="status" className="font-semibold text-success-800">The portal emailed this invitation. You can also send the link below.</p>
+          ) : emailState === 'not_sent' || emailState === 'unknown' ? (
+            <p role="status" className="font-semibold text-neutral-950">
+              {emailState === 'unknown' ? 'We couldn’t confirm the email went out.' : 'The portal didn’t email this invitation.'} Send the link below yourself.
+            </p>
+          ) : null}
           {url ? (
             <>
               <p>
@@ -369,7 +410,9 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
         onClose={() => setInviting(false)}
         onInvited={(result) => {
           setInviting(false);
-          setLinks((current) => [...(current ?? []), result.link]);
+          // A self invitation can replace an expired one in place, so reload the list too.
+          setLinks((current) => [...(current ?? []).filter((item) => item.id !== result.link.id), result.link]);
+          setAttempt((value) => value + 1);
           if (result.email_hold) setEmailHold(result.email_hold);
           setInvitation(result);
         }}

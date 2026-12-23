@@ -48,7 +48,7 @@ RSpec.describe AllowRealCompanyNativeTimePayAuthorizations do
     authorization
   end
 
-  it "replaces the demo-only trigger with the operating-company guard, preserves retention triggers, and keeps RLS count at 328" do
+  it "replaces the demo-only trigger with the operating-company guard, preserves retention triggers, and keeps RLS count at 331" do
     expect(triggers_on_authorizations).to include(
       NativeTimePayGuards::OPERATING_COMPANY_TRIGGER,
       "native_time_pay_authorizations_revoke_only",
@@ -56,7 +56,7 @@ RSpec.describe AllowRealCompanyNativeTimePayAuthorizations do
     )
     expect(triggers_on_authorizations).not_to include(NativeTimePayGuards::DEMO_ONLY_TRIGGER)
     expect(DatabaseIntegrity.verify!(connection)).to be(true)
-    expect(RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size).to eq(328)
+    expect(RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size).to eq(331)
   end
 
   it "reversibly rolls back when only demo authorizations exist, then migrates back up cleanly" do

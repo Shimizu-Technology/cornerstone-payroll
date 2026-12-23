@@ -60,9 +60,9 @@ RSpec.describe "Time cutoff mode and the client cutoff", type: :request do
 
   def stored_mode = Timekeeping::CutoffMode.for(company)
 
-  def move_cutoff(as:, request_id: SecureRandom.uuid, version: 0, **options)
+  def move_cutoff(as:, request_id: SecureRandom.uuid, version: 0, at: guam.local(2026, 12, 18, 12, 0), reason: "Holiday", **options)
     call(:post, "timekeeping_cutoff/changes", {
-      pay_period_id: pay_period.id, lock_action: "change", cutoff_at: guam.local(2026, 12, 18, 12, 0).iso8601, reason: "Holiday",
+      pay_period_id: pay_period.id, lock_action: "change", cutoff_at: at.iso8601, reason: reason,
       request_id: request_id, expected_notice_version: version
     }, as: as, **options)
   end
@@ -153,21 +153,31 @@ RSpec.describe "Time cutoff mode and the client cutoff", type: :request do
       body = move_cutoff(as: client_manager)
       expect(response).to have_http_status(:created), response.body
       expect(body).to include("can_manage" => true)
-      # What changed and when, never who, why or any record ids.
-      expect(body["cutoff"]["history"].sole.keys).to contain_exactly("action", "cutoff_at", "previous_cutoff_at", "created_at")
+      # Their own change: who and why, never record ids.
+      expect(body["cutoff"]["history"].sole).to include("actor_kind" => "your_team", "actor_name" => client_manager.name, "reason" => "Holiday")
+      expect(body["cutoff"]["history"].sole).not_to have_key("id")
       event = TenantScope.with_company(company.id) { TimekeepingCutoffEvent.sole }
       seen = call(:get, "timekeeping_cutoff", as: client_manager)
       expect(seen["cutoff"]["history"]).to eq(body["cutoff"]["history"])
-      expect(seen.to_s).not_to include(event.reason)
       expect(call(:get, "timekeeping_cutoff", as: org_admin)["cutoff"]["history"].sole)
-        .to include("id" => event.id, "reason" => event.reason, "actor_name" => event.actor_name)
-      audit = TenantScope.with_company(company.id) { AuditLog.where(action: "timekeeping_cutoff#change").sole }
+        .to include("id" => event.id, "reason" => event.reason, "actor_name" => event.actor_name, "actor_kind" => "your_team")
+
+      # The firm's change: Cornerstone, what changed and when, never who or why.
+      org_admin.update!(name: "Rina Firmstaff")
+      move_cutoff(as: org_admin, version: 1, at: guam.local(2026, 12, 18, 10, 0), reason: "Firm schedule note")
+      expect(response).to have_http_status(:created), response.body
+      firm_change, own_change = call(:get, "timekeeping_cutoff", as: client_manager)["cutoff"]["history"]
+      expect(firm_change.keys).to contain_exactly("action", "cutoff_at", "previous_cutoff_at", "created_at", "actor_kind")
+      expect(firm_change["actor_kind"]).to eq("cornerstone")
+      expect(own_change).to include("actor_kind" => "your_team", "reason" => "Holiday")
+      expect(response.body).not_to include("Firm schedule note", "Rina Firmstaff")
+      audit = TenantScope.with_company(company.id) { AuditLog.where(action: "timekeeping_cutoff#change", user_id: client_manager.id).sole }
       expect(audit.metadata["authority"]).to eq("source" => "grant", "grant_id" => grant.id)
 
       TenantScope.with_company(company.id) do
         grant.update!(revoked_at: Time.current, revoked_by_user: org_admin, revocation_reason: "Left")
       end
-      expect(move_cutoff(as: client_manager, version: 1)["code"]).to eq("cutoff_forbidden")
+      expect(move_cutoff(as: client_manager, version: 2)["code"]).to eq("cutoff_forbidden")
     end
 
     it "have no way to read or change the mode" do

@@ -894,7 +894,7 @@ function AirePayrollCockpitWorkspace({
           }
         }}
       />}
-      {checkpoint && !calendar.finalized_batch && !(payPeriodStatus === 'committed' && aireRecord) && (
+      {checkpoint && (!calendar.finalized_batch || calendar.lock_reopen) && !(payPeriodStatus === 'committed' && aireRecord) && (
         <div className="border-t border-neutral-200">
           <AireLockTimeControl payPeriodId={payPeriodId} calendar={calendar} onChanged={async () => {
             if (await onRefresh() !== true) await load();
@@ -1027,6 +1027,12 @@ function AirePayrollCockpitWorkspace({
                   <p id="payroll-lock-policy" className="border-b border-neutral-200 px-5 py-3 text-sm text-neutral-700 sm:px-6">
                     {lockScheduleCopy(overview.payroll_period)}{manualLock ? '. Choose Lock when you have finished reviewing the hours.' : ''}
                   </p>
+                )}
+                {overview.payroll_period.status !== 'finalized' && overview.payroll_period.waiting_on_reopen && (
+                  <div role="status" className="flex items-start gap-3 border-b border-warning-200 bg-warning-50 px-5 py-4 text-sm text-warning-950 sm:px-6">
+                    <Clock3 className="mt-0.5 h-4 w-4 shrink-0" />
+                    <p>This period locks after {formatDateRange(overview.payroll_period.waiting_on_reopen.start_date, overview.payroll_period.waiting_on_reopen.end_date)}, whose lock was reopened. Finish locking that period first.</p>
+                  </div>
                 )}
                 {overview.payroll_period.status !== 'finalized' && !periodCanFinalize && (
                   <div className="flex items-start gap-3 border-b border-primary-100 bg-primary-50/60 px-5 py-4 text-sm text-primary-900 sm:px-6">

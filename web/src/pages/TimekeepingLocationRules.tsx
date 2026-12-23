@@ -70,26 +70,50 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
   const timekeepingLocationRulesApi = useLocationRulesApi();
   const [enforcement, setEnforcement] = useState<LocationEnforcement>(rules.policy.enforcement);
   const [unavailable, setUnavailable] = useState<LocationUnavailableAction>(rules.policy.unavailable_action);
+  const allowanceBounds = rules.accuracy_allowance_bounds ?? { min_meters: 0, max_meters: 250, default_meters: 100 };
+  const savedAllowance = rules.policy.accuracy_allowance_meters ?? allowanceBounds.default_meters;
+  const [allowance, setAllowance] = useState(String(savedAllowance));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const hasPin = rules.sites.some((site) => site.status === 'active' && site.pin);
-  const changed = enforcement !== rules.policy.enforcement || unavailable !== rules.policy.unavailable_action;
+  const allowanceText = allowance.trim();
+  const allowanceValue = /^\d{1,3}$/.test(allowanceText) ? Number(allowanceText) : null;
+  const allowanceInvalid = allowanceValue === null || allowanceValue < allowanceBounds.min_meters || allowanceValue > allowanceBounds.max_meters;
+  // The allowance shows, and counts, only while a location check is on: an
+  // edit left in the hidden field is neither a change nor sent.
+  const allowanceShown = enforcement !== 'off';
+  const allowanceChanged = allowanceShown && !allowanceInvalid && allowanceValue !== savedAllowance;
+  const changed = enforcement !== rules.policy.enforcement || unavailable !== rules.policy.unavailable_action || allowanceChanged;
   const needsPin = enforcement !== 'off' && !hasPin;
-  const selectionRef = useRef({ enforcement, unavailable });
-  selectionRef.current = { enforcement, unavailable };
+  const allowanceBlocks = allowanceShown && allowanceInvalid;
+  const selectionRef = useRef({ enforcement, unavailable, allowance: allowanceValue });
+  selectionRef.current = { enforcement, unavailable, allowance: allowanceValue };
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (saving) return;
+    if (allowanceBlocks) {
+      setError(`Enter a GPS accuracy allowance from ${allowanceBounds.min_meters} to ${allowanceBounds.max_meters} meters.`);
+      return;
+    }
     setSaving(true);
     setError(null);
     setSaved(false);
     try {
-      const { policy } = await timekeepingLocationRulesApi.updatePolicy({ enforcement, unavailable_action: unavailable });
+      // Sent only when it changed, so an unchanged allowance is never rewritten.
+      const { policy } = await timekeepingLocationRulesApi.updatePolicy({
+        enforcement,
+        unavailable_action: unavailable,
+        ...(allowanceChanged && allowanceValue !== null ? { accuracy_allowance_meters: allowanceValue } : {}),
+      });
       onApply(rules.company_id, (current) => ({ ...current, policy }));
       const latest = selectionRef.current;
-      if (policy.enforcement === latest.enforcement && policy.unavailable_action === latest.unavailable) {
+      // With the check off the allowance is hidden, so it can't disagree with what's shown.
+      const allowanceMatches = latest.enforcement === 'off'
+        || policy.accuracy_allowance_meters === undefined
+        || policy.accuracy_allowance_meters === latest.allowance;
+      if (policy.enforcement === latest.enforcement && policy.unavailable_action === latest.unavailable && allowanceMatches) {
         setSaved(true);
       }
     } catch (err) {
@@ -158,6 +182,22 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
           )}
 
           {enforcement !== 'off' && (
+            <div className="max-w-md">
+              <Input
+                id="location-accuracy-allowance"
+                label="GPS accuracy allowance (meters)"
+                className="w-32"
+                inputMode="numeric"
+                disabled={saving}
+                value={allowance}
+                onChange={(event) => { setAllowance(event.target.value); setSaved(false); }}
+                error={allowanceInvalid ? `Use a whole number from ${allowanceBounds.min_meters} to ${allowanceBounds.max_meters}.` : undefined}
+                helperText={`A phone's location can be off by a few meters. Each site's radius is widened by the accuracy the phone reports, up to this many meters (${allowanceBounds.min_meters} to ${allowanceBounds.max_meters}, ${allowanceBounds.default_meters} unless you change it).`}
+              />
+            </div>
+          )}
+
+          {enforcement !== 'off' && (
             <p className="rounded-lg bg-neutral-50 p-4 text-sm text-neutral-700">
               Workers see: &ldquo;{rules.worker_notice}&rdquo;
             </p>
@@ -165,8 +205,8 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
           {needsPin && <Alert tone="warning">Pin at least one active site below before turning location rules on.</Alert>}
 
           <div className="flex max-w-full flex-nowrap items-center gap-4 overflow-x-auto">
-            <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin} className="shrink-0">Save policy</Button>
-            <p role="status" className="min-h-5 shrink-0 text-sm text-success-700">{saved && !changed ? 'Policy saved.' : ''}</p>
+            <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin || allowanceBlocks} className="shrink-0">Save policy</Button>
+            <p role="status" className="min-h-5 shrink-0 text-sm text-success-700">{saved && !changed && !allowanceBlocks ? 'Policy saved.' : ''}</p>
           </div>
           {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
           {rules.policy.updated_by_name && rules.policy.updated_at && (

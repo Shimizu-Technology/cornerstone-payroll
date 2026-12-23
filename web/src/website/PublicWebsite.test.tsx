@@ -37,6 +37,22 @@ describe('curated public Website templates', () => {
     vi.restoreAllMocks();
   });
 
+  it('uses the employer schema fallback, omits blank details and keeps a white hero button on light brands', () => {
+    const data = structuredClone(DEMO_SITES.employer_business);
+    data.canonical_origin = 'https://example.com';
+    data.site.seo_metadata.schema_type = 'Unknown';
+    data.site.branding = { layout_style: 'training_and_tours', primary_color: '#ffffee', address: '  ', contact_phone: '' };
+    data.pages[0].sections = [{ type: 'hero', heading: 'Tours', cta_label: 'Book now', cta_url: '/contact' }];
+    render(<MemoryRouter><PublicWebsite data={data} basePath="" /></MemoryRouter>);
+    const schema = JSON.parse(document.head.querySelector('script[type="application/ld+json"]')!.textContent!);
+    expect(schema['@type']).toBe('LocalBusiness');
+    expect(schema).not.toHaveProperty('address');
+    expect(schema).not.toHaveProperty('telephone');
+    const button = screen.getByRole('link', { name: 'Book now' });
+    expect(button.style.color).toBe('rgb(17, 24, 39)');
+    expect(button.style.backgroundColor).toBe('rgb(255, 255, 255)');
+  });
+
   it.each([
     ['accounting_tax_firm', ['', '/about', '/services', '/resources', '/contact', '/intake/business']],
     ['employer_business', ['', '/about', '/services', '/resources', '/contact']],
@@ -71,11 +87,40 @@ describe('curated public Website templates', () => {
     expect(screen.queryByRole('form')).toBeNull();
   });
 
-  it('reminds visitors not to send SSNs, EINs, or bank numbers on every form', () => {
-    for (const [template, subPath] of [['accounting_tax_firm', '/contact'], ['accounting_tax_firm', '/services'], ['accounting_tax_firm', '/intake/business'], ['employer_business', '/services']] as const) {
+  it('reminds visitors not to send SSNs, EINs, or bank numbers only on tax forms', () => {
+    for (const [template, subPath] of [['accounting_tax_firm', '/contact'], ['accounting_tax_firm', '/services'], ['accounting_tax_firm', '/intake/business'], ['employer_business', '/services'], ['employer_business', '/contact']] as const) {
       renderSite(template, subPath);
-      expect(screen.getByText(SENSITIVE_REMINDER)).toBeTruthy();
+      expect(Boolean(screen.queryByText(SENSITIVE_REMINDER))).toBe(template === 'accounting_tax_firm');
       cleanup();
+    }
+  });
+
+  it('renders custom service prices, jobs and safe application links in both menus and content', () => {
+    const data = structuredClone(DEMO_SITES.employer_business);
+    data.pages.push({
+      page_key: 'custom-1', title: 'Workshops', slug: 'workshops', position: 5, visible: true, show_in_nav: true,
+      sections: [
+        { type: 'service_cards', items: [{ title: 'First aid', price: '$195', duration: '90 minutes' }, { title: 'Practice', price: '  ', duration: ' 2 days ' }] },
+        { type: 'jobs_list', items: [
+          { title: 'Trainer', summary: 'Teach workshops', apply_url: '/contact' },
+          { title: 'Coach', summary: 'Coach students', location: ' Campus ', department: ' ', apply_url: 'mailto:jobs@example.test', apply_label: '   ' },
+          { title: 'Assistant', summary: 'Support classes', apply_url: 'javascript:bad', apply_label: 'Invalid' },
+        ] },
+      ],
+    });
+    render(
+      <MemoryRouter initialEntries={['/x/workshops/']}>
+        <Routes><Route path="/x/*" element={<PublicWebsite data={data} basePath="/x" />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('$195 · 90 minutes')).toBeTruthy();
+    expect(screen.getByText('Teach workshops')).toBeTruthy();
+    expect(screen.getByText('2 days')).toBeTruthy();
+    expect(screen.getByText('Campus')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Apply' }).map((link) => link.getAttribute('href'))).toEqual(['/x/contact', 'mailto:jobs@example.test']);
+    expect(screen.queryByRole('link', { name: 'Invalid' })).toBeNull();
+    for (const name of ['Main', 'Footer']) {
+      expect(within(screen.getByRole('navigation', { name })).getByRole('link', { name: 'Workshops' })).toBeTruthy();
     }
   });
 

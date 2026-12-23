@@ -21,7 +21,7 @@ class TaxPracticeSetting < ApplicationRecord
     expected_storage_region expected_backup_region expected_scan_region expected_database_region
   ].freeze
   EDITABLE = %i[
-    transmittal_prefix firm_name firm_address firm_phone firm_email pdf_footer_text transmittal_instructions
+    transmittal_prefix firm_name firm_address firm_phone firm_hours firm_email pdf_footer_text transmittal_instructions
     default_tax_year notify_on_transmittal_sent notify_on_transmittal_acknowledged
     hosting_region_policy expected_storage_region expected_backup_region expected_scan_region expected_database_region
     default_consent_expiry_days return_retention_years archive_retention_years consent_retention_years
@@ -39,6 +39,7 @@ class TaxPracticeSetting < ApplicationRecord
   validates :firm_name, length: { maximum: 200 }
   validates :firm_address, length: { maximum: 500 }
   validates :firm_phone, length: { maximum: 40 }
+  validates :firm_hours, length: { maximum: 200 }
   validates :firm_email, length: { maximum: 320 }, format: { with: EMAIL_FORMAT }, allow_nil: true
   validates :pdf_footer_text, length: { maximum: MAX_FOOTER_LENGTH }
   validates :transmittal_instructions, length: { maximum: 2_000 }
@@ -126,7 +127,7 @@ class TaxPracticeSetting < ApplicationRecord
 
   def normalize_fields
     self.transmittal_prefix = transmittal_prefix.to_s.strip.upcase.presence || DEFAULT_PREFIX
-    %i[firm_name firm_phone pdf_footer_text].each { |field| self[field] = self[field].to_s.squish.presence }
+    %i[firm_name firm_phone firm_hours pdf_footer_text].each { |field| self[field] = self[field].to_s.squish.presence }
     %i[firm_address transmittal_instructions].each { |field| self[field] = self[field].to_s.strip.presence }
     self.firm_email = firm_email.to_s.strip.downcase.presence
     self.hosting_region_policy = hosting_region_policy.to_s.strip.downcase.presence || "us_only"

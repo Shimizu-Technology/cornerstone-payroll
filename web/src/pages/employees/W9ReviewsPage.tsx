@@ -7,6 +7,7 @@ import { FullCopyReasonForm } from '@/components/employees/FullCopyReasonForm';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -159,6 +160,14 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
   const [decision, setDecision] = useState<'apply' | 'invalid'>();
+  const [applied, setApplied] = useState('');
+  const appliedRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!applied) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    appliedRef.current?.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+  }, [applied]);
+  const { notify } = useFeedback();
   const [copyBusy, setCopyBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmingQuarantine, setConfirmingQuarantine] = useState(false);
@@ -188,11 +197,25 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
     };
   }, [paperScan]);
 
+  // The profile card beside the scan sticks just below the page's sticky header.
+  const [stickyTop, setStickyTop] = useState(16);
+  useEffect(() => {
+    if (!paperScan) return;
+    const header = document.querySelector<HTMLElement>('[data-page-header]');
+    if (!header) return;
+    const update = () => setStickyTop(Math.ceil(header.getBoundingClientRect().height) + 16);
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(header);
+    return () => observer?.disconnect();
+  }, [paperScan]);
+
   async function decide(action: 'apply' | 'invalid') {
     if (inFlight.current || !review) return;
     inFlight.current = true;
     setDecision(action);
     setError('');
+    setApplied('');
     try {
       const response = action === 'apply'
         ? await reviewsApi.apply(companyId, id, {
@@ -206,6 +229,13 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
         : await reviewsApi.invalid(companyId, id, reason, note.trim());
       setReview(response.data);
       setInvalidating(false);
+      if (action === 'apply') {
+        const text = response.data.status === 'applied_for_pending_tin'
+          ? `Applied For recorded for ${response.data.employee_name}. Follow up when they receive a taxpayer ID.`
+          : `W-9 applied to ${response.data.employee_name}'s record.`;
+        setApplied(text);
+        notify({ tone: 'success', message: text });
+      }
     } catch (err) {
       setError(msg(err));
     } finally {
@@ -392,7 +422,9 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
                       </Button>
                     </div>
                   )}
-                  <dl className="grid content-start gap-2 rounded-lg bg-neutral-50 p-3 text-sm">
+                  {/* Stays in view beside a long scan, so the TIN can be compared while scrolling. */}
+                  <dl className="grid content-start gap-2 rounded-lg bg-neutral-50 p-3 text-sm lg:sticky lg:self-start" style={{ top: stickyTop }}
+                    data-testid="w9-paper-profile">
                     <div><dt>Current payee name</dt><dd className="break-words font-medium">{review.paper_profile.name}</dd></div>
                     <div><dt>Current taxpayer ID (masked)</dt><dd className="font-medium">{review.paper_profile.masked_tin || 'Missing'}</dd></div>
                     <div><dt>Current mailing address</dt><dd className="whitespace-pre-line break-words font-medium">{review.paper_profile.address || 'Missing'}</dd></div>
@@ -535,6 +567,12 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
                       </div>
                     </div>
                   )}
+                </div>
+              )}
+              {/* Where Apply was, scrolled into view: the decision controls close once it's applied. */}
+              {applied && (
+                <div ref={appliedRef} className="scroll-mt-40 border-t border-neutral-200 pt-4">
+                  <Alert tone="success" role="status" data-testid="w9-applied">{applied}</Alert>
                 </div>
               )}
             </CardContent>

@@ -289,7 +289,7 @@ RSpec.describe "Client manager form reviews", type: :request do
 
       apply_paper_w9!(review, actor: manager)
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body.fetch("error")).to include("Riley Other already has this taxpayer ID")
+      expect(response.parsed_body.fetch("error")).to match(/Riley Other \(record #\d+\) already has this taxpayer ID/)
       get "/api/v1/admin/w9_reviews/#{review.id}", headers: headers(admin)
       version = response.parsed_body.dig("data", "paper_profile", "version")
       post "/api/v1/admin/w9_reviews/#{review.id}/apply", params: { profile_matches_scan: true, profile_version: version },

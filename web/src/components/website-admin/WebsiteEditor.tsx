@@ -1,27 +1,31 @@
-import { useEffect, useId, useMemo, useState, type ReactElement } from 'react';
+import { platformNames, validSocialLink } from '@/website/social';
+import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useSearchParams } from 'react-router';
 import { RotateCcw, Save } from 'lucide-react';
 import { Segmented, TaxDialog } from '@/components/tax/TaxFormParts';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
 import { cleanSections, httpsUrlProblem, sectionProblems } from '@/lib/website-sections';
 import {
-  compact, editorStateFrom, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_COLOR_DEFAULTS, TEMPLATE_LABELS,
+  ANALYTICS_ID_LIMIT, analyticsProblem, compact, editorStateFrom, MAX_PAGES_PER_SITE, slugProblem, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_LABELS,
   usableDraft, websiteDraftKey, websiteDraftStamp, websiteErrorMessage, type WebsiteDraft, type WebsiteEditorPage, type WebsiteEditorState,
 } from '@/lib/website-admin';
+import { ApiError } from '@/services/api';
 import { websiteAdminApi, type WebsiteAdminPage, type WebsiteAdminSite, type WebsiteScope } from '@/services/website-admin';
-import { contrastRatio } from '@/website/site-data';
+import { contrastRatio, SCHEMA_TYPES, websitePalette } from '@/website/site-data';
 import type { WebsiteBranding, WebsitePageKey, WebsiteSeoMetadata, WebsiteTemplateKey } from '@/website/types';
+import { MediaPicker } from './WebsiteMediaLibrary';
 import { SectionListEditor } from './SectionEditor';
 import { WebsitePreview, type PreviewWidth } from './WebsitePreview';
 
-function pageKeyFrom(value: string | null): WebsitePageKey {
-  return PAGE_KEYS.includes(value as WebsitePageKey) ? value as WebsitePageKey : 'home';
+function pageLabel(item: WebsiteEditorPage): string {
+  return PAGE_KEYS.includes(item.page_key) ? PAGE_LABELS[item.page_key] : item.title || 'New page';
 }
 
 interface WebsiteEditorProps {
@@ -31,6 +35,7 @@ interface WebsiteEditorProps {
   pages: WebsiteAdminPage[];
   readOnly: boolean;
   onSiteSaved: (site: WebsiteAdminSite) => void;
+  onPageDeleted: (key: string) => void;
   onPageSaved: (page: WebsiteAdminPage) => void;
 }
 
@@ -39,10 +44,10 @@ interface WebsiteEditorProps {
  * real template previewed beside them. Unsaved changes are kept for this
  * browser tab, so Back or a reload never loses them.
  */
-export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSaved, onPageSaved }: WebsiteEditorProps): ReactElement {
+export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSaved, onPageSaved, onPageDeleted }: WebsiteEditorProps): ReactElement {
   const ids = useId();
   const [params, setParams] = useSearchParams();
-  const pageKey = pageKeyFrom(params.get('page'));
+  const pageKey = params.get('page') || 'home';
   const previewWidth: PreviewWidth = params.get('view') === 'phone' ? 'phone' : 'desktop';
   const saved = useMemo(() => editorStateFrom(site, pages), [site, pages]);
   const draftKey = websiteDraftKey(scopeKey);
@@ -53,7 +58,10 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   const [restoredNotice, setRestoredNotice] = useState(() => Boolean(restored && !sameJson(restored.state, saved)));
   // Stale when anyone saved the site or any page after this draft began.
   const staleDraft = restoredNotice && restored?.base_stamp !== stamp;
-  const [previewPath, setPreviewPath] = useState('/');
+  const [previewPath, setPreviewPath] = useState(() => pathFor(state.pages, pageKey));
+  // A write can commit even if its response never reaches the editor.
+  const attemptedSaveKeys = useRef(new Set<string>());
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [failure, setFailure] = useState<string>();
   const [savedMessage, setSavedMessage] = useState<string>();
@@ -79,35 +87,111 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   };
 
   const page = state.pages.find((item) => item.page_key === pageKey) ?? state.pages[0];
+  const options = state.pages.map((item) => ({ value: item.page_key, label: pageLabel(item) }));
+  const selectPage = (key: string) => {
+    setParam('page', key);
+    setPreviewPath(pathFor(state.pages, key));
+  };
+  const custom = page && !PAGE_KEYS.includes(page.page_key);
+  const index = state.pages.indexOf(page);
+  const addPage = () => {
+    const key = `page-${crypto.randomUUID()}`;
+    let number = 1;
+    while (state.pages.some((item) => item.slug === `new-page-${number}`)) number++;
+    const slug = `new-page-${number}`;
+    const next = {
+      page_key: key, title: 'New page', slug, seo_title: '', seo_description: '', sections: [],
+      position: (state.pages.at(-1)?.position ?? -1) + 1, visible: true, show_in_nav: true,
+    };
+    setState({ ...state, pages: [...state.pages, next] });
+    setParam('page', key);
+    setPreviewPath(`/${slug}`);
+  };
+  const canMoveEarlier = index > 0 && state.pages[index - 1].page_key !== 'home';
+  const move = (delta: number) => {
+    if (delta < 0 && !canMoveEarlier) return;
+    const ordered = [...state.pages];
+    ordered.splice(index, 1);
+    ordered.splice(index + delta, 0, page);
+    setState({ ...state, pages: ordered.map((item, position) => ({ ...item, position })) });
+  };
+  const removePage = () => runSingle(async () => {
+    if (!custom) return;
+    setConfirmDelete(false);
+    try {
+      if (attemptedSaveKeys.current.has(page.page_key) || saved.pages.some((item) => item.page_key === page.page_key)) {
+        try {
+          await websiteAdminApi.deletePage(scope, page.page_key);
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 404)) throw error;
+        }
+        attemptedSaveKeys.current.delete(page.page_key);
+        onPageDeleted(page.page_key);
+      }
+      setState({ ...state, pages: state.pages.filter((item) => item !== page) });
+      setParam('page', null);
+      setPreviewPath('/');
+      setProblems([]);
+      setFailure(undefined);
+      setSavedMessage('Page removed. Publish to update your live site.');
+    } catch (error) {
+      setFailure(websiteErrorMessage(error, 'The page could not be deleted.'));
+    }
+  });
   const updatePage = (patch: Partial<WebsiteEditorPage>) =>
     setState((current) => ({ ...current, pages: current.pages.map((item) => (item.page_key === page?.page_key ? { ...item, ...patch } : item)) }));
   const setBranding = (patch: Partial<WebsiteBranding>) => setState((current) => ({ ...current, branding: { ...current.branding, ...patch } }));
   const setSeo = (patch: Partial<WebsiteSeoMetadata>) => setState((current) => ({ ...current, seo_metadata: { ...current.seo_metadata, ...patch } }));
+  const settings = state.notification_settings ?? {};
+  const emails = settings.alert_emails ?? [];
+  const links = state.branding.social_links ?? [];
+  const setSettings = (patch: typeof settings) => setState(current => ({ ...current, notification_settings: { ...current.notification_settings, ...patch } }));
   const primary = state.branding.primary_color ?? '';
   const accent = state.branding.accent_color ?? '';
-  const colorFeedback = primary ? primaryColorFeedback(primary, state.template_key) : null;
+  const colorFeedback = primary ? primaryColorFeedback(primary, state.template_key, state.branding.layout_style) : null;
   const accentProblem = accent && (!isHexColor(accent) || contrastRatio(accent, '#ffffff') < 3)
     ? 'This accent is too faint on white (3:1 needed), so the site uses the template’s accent instead.'
     : null;
 
+  const seo = state.seo_metadata;
+  const analyticsError = analyticsProblem(seo);
+  const faviconError = httpsUrlProblem(seo.favicon_url) ?? (/[?#]|r2\.cloudflarestorage\.com|\.r2\.dev|\/api\/v1\//i.test(seo.favicon_url ?? '') ? 'Enter a public HTTPS image address without a query or fragment.' : undefined);
+  const defaults = websitePalette(state.template_key, state.branding.layout_style);
+
   const save = () => runSingle(async () => {
     setFailure(undefined);
     setSavedMessage(undefined);
-    const found = state.pages.flatMap((item) => sectionProblems(item.sections, PAGE_LABELS[item.page_key]));
-    if (primary && !isHexColor(primary)) found.unshift('Brand color: enter a color like #1d3a5f, or leave it empty.');
-    if (accent && !isHexColor(accent)) found.unshift('Accent color: enter a color like #a16207, or leave it empty.');
+    const found = state.pages.flatMap((item) => sectionProblems(item.sections, pageLabel(item)));
+    if (analyticsError) found.push(analyticsError);
+    if (faviconError) found.push(faviconError);
+    if (links.some(link => !validSocialLink(link))) found.push('Enter a direct HTTPS address for each social link.');
+    if (emails.some(email => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) || new Set(emails.map(email => email.trim().toLowerCase())).size !== emails.length) {
+      found.push('Enter a different valid address for each alert recipient.');
+    }
+    if (primary && !isHexColor(primary)) found.unshift(`Brand color: enter a color like ${defaults.primary}, or leave it empty.`);
+    if (accent && !isHexColor(accent)) found.unshift(`Accent color: enter a color like ${defaults.accent}, or leave it empty.`);
     if (httpsUrlProblem(state.branding.logo_url)) found.unshift(`Logo web address: ${httpsUrlProblem(state.branding.logo_url)}`);
     if (httpsUrlProblem(state.seo_metadata.og_image_url)) found.unshift(`Picture for shared links: ${httpsUrlProblem(state.seo_metadata.og_image_url)}`);
-    state.pages.forEach((item) => { if (!item.title.trim()) found.push(`${PAGE_LABELS[item.page_key]}: enter a page title.`); });
+    state.pages.forEach((item) => { if (!item.title.trim()) found.push(`${pageLabel(item)}: enter a page title.`); });
+    for (const item of state.pages) {
+      if (PAGE_KEYS.includes(item.page_key)) continue;
+      const problem = slugProblem(item.slug, state.pages, item.page_key);
+      if (problem) found.push(`${pageLabel(item)}: ${problem}`);
+      // Each page saves separately. Detect address swaps before writing any pages.
+      else if (saved.pages.some((other) => other.page_key !== item.page_key && other.slug === item.slug)) {
+        found.push(`${pageLabel(item)}: /${item.slug} is still saved on another page. Give that page a temporary address and save it first.`);
+      }
+    }
     setProblems(found);
     if (found.length > 0) return;
 
     const changedPages = state.pages.filter((item) => !sameJson(item, saved.pages.find((original) => original.page_key === item.page_key)));
-    const siteChanged = state.template_key !== saved.template_key || !sameJson(state.branding, saved.branding) || !sameJson(state.seo_metadata, saved.seo_metadata);
+    const siteChanged = !sameJson(state.notification_settings, saved.notification_settings) || state.template_key !== saved.template_key || !sameJson(state.branding, saved.branding) || !sameJson(state.seo_metadata, saved.seo_metadata);
 
     const savePages = async (): Promise<boolean> => {
       for (const item of changedPages) {
         try {
+          if (!PAGE_KEYS.includes(item.page_key)) attemptedSaveKeys.current.add(item.page_key);
           const { page: next } = await websiteAdminApi.savePage(scope, item.page_key, {
             title: item.title.trim(),
             slug: item.slug,
@@ -116,11 +200,12 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             sections: cleanSections(item.sections),
             position: item.position,
             visible: item.visible,
+            show_in_nav: item.show_in_nav ?? true,
           });
           onPageSaved(next);
           setState((current) => ({ ...current, pages: current.pages.map((entry) => (entry.page_key === next.page_key ? editorStateFrom(site, [next]).pages[0] : entry)) }));
         } catch (error) {
-          setFailure(`${PAGE_LABELS[item.page_key]} page: ${websiteErrorMessage(error, 'The page couldn’t be saved.')} Your other changes are still here.`);
+          setFailure(`${pageLabel(item)} page: ${websiteErrorMessage(error, 'The page couldn’t be saved.')} Your other changes are still here.`);
           return false;
         }
       }
@@ -131,11 +216,15 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
       try {
         const result = await websiteAdminApi.saveSite(scope, {
           template_key: state.template_key,
+          notification_settings: state.notification_settings && {
+            ...state.notification_settings,
+            alert_emails: state.notification_settings.alert_emails?.map(email => email.trim()),
+          },
           branding: compact(state.branding),
-          seo_metadata: compact(state.seo_metadata),
+          seo_metadata: compact({ ...seo, favicon_url: seo.favicon_url?.trim() }),
         });
         onSiteSaved(result.site);
-        setState((current) => ({ ...current, branding: { ...result.site.branding }, seo_metadata: { ...result.site.seo_metadata } }));
+        setState((current) => ({ ...current, notification_settings: result.site.notification_settings, branding: { ...result.site.branding }, seo_metadata: { ...result.site.seo_metadata } }));
         return true;
       } catch (error) {
         setFailure(`Brand and search details: ${websiteErrorMessage(error, 'They couldn’t be saved.')} Your changes are still here.`);
@@ -155,6 +244,8 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
 
   const discard = () => {
     setState(saved);
+    setParam('page', null);
+    setPreviewPath('/');
     setProblems([]);
     setFailure(undefined);
     setRestoredNotice(false);
@@ -181,18 +272,24 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               label="Template"
               value={state.template_key}
               disabled={locked}
-              onChange={(template_key) => setState((current) => ({ ...current, template_key }))}
+              onChange={(template_key) => setState((current) => ({ ...current, template_key,
+                branding: template_key === 'accounting_tax_firm' ? { ...current.branding, layout_style: undefined } : current.branding,
+                notification_settings: template_key === 'accounting_tax_firm' ? { ...current.notification_settings, include_details_in_email: false } : current.notification_settings }))}
               options={(Object.keys(TEMPLATE_LABELS) as WebsiteTemplateKey[]).map((key) => ({ value: key, label: TEMPLATE_LABELS[key] }))}
             />
             <div className="grid gap-3 sm:grid-cols-2">
+              {state.template_key === 'employer_business' && <Select label="Layout" disabled={locked} value={state.branding.layout_style ?? 'standard'}
+                options={[{ value: 'standard', label: 'Standard' }, { value: 'training_and_tours', label: 'Training & tours' }]}
+                onChange={event => setBranding({ layout_style: event.target.value as WebsiteBranding['layout_style'] })} />}
               <Input label="Business name on the site" value={state.branding.display_name ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ display_name: event.target.value })} />
               <Input label="Tagline (optional)" value={state.branding.tagline ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ tagline: event.target.value })} />
               <div className="sm:col-span-2">
+                <MediaPicker label="Logo from library" disabled={locked} value={state.branding.logo_media_asset_id} onChange={(id) => setBranding({ logo_media_asset_id: id })} />
                 <Input label="Logo web address (optional, https://)" value={state.branding.logo_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setBranding({ logo_url: event.target.value })} />
               </div>
-              <ColorField label="Brand color (optional)" value={primary} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].primary} disabled={locked} onChange={(primary_color) => setBranding({ primary_color })}
+              <ColorField label="Brand color (optional)" value={primary} placeholder={defaults.primary} disabled={locked} onChange={(primary_color) => setBranding({ primary_color })}
                 feedback={colorFeedback} />
-              <ColorField label="Accent color (optional)" value={accent} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].accent} disabled={locked} onChange={(accent_color) => setBranding({ accent_color })}
+              <ColorField label="Accent color (optional)" value={accent} placeholder={defaults.accent} disabled={locked} onChange={(accent_color) => setBranding({ accent_color })}
                 feedback={accentProblem ? { tone: 'warn', text: accentProblem } : accent ? { tone: 'ok', text: 'Readable as lines and icons on white.' } : null} />
               <Input label="Office phone (optional)" type="tel" value={state.branding.contact_phone ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ contact_phone: event.target.value })} />
               <Input label="Office email (optional)" type="email" value={state.branding.contact_email ?? ''} maxLength={200} autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setBranding({ contact_email: event.target.value })} />
@@ -207,6 +304,38 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             </div>
           </section>
 
+          <section aria-label="Links and notifications" className="space-y-6 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+            <fieldset className="min-w-0 space-y-3" disabled={locked}>
+              <legend className="font-semibold">Social links</legend>
+              {links.map((link, i) => {
+                const patch = (fields: Partial<typeof link>) => setBranding({ social_links: links.map((entry, at) => at === i ? { ...entry, ...fields } : entry) });
+                return <div key={i} className="grid gap-3 sm:grid-cols-2">
+                  <Select label="Platform" options={Object.entries(platformNames).map(([value, label]) => ({ value, label }))}
+                    value={link.platform} onChange={e => patch({ platform: e.target.value })} />
+                  <Input label="Link label (optional)" maxLength={80} value={link.label ?? ''} onChange={e => patch({ label: e.target.value })} />
+                  <Input label="HTTPS address" value={link.url} error={link.url && !validSocialLink(link) ? 'Use a direct link to this platform.' : undefined} onChange={e => patch({ url: e.target.value })} />
+                  <Button type="button" variant="ghost" className="self-end justify-self-start" onClick={() => setBranding({ social_links: links.filter((_, at) => at !== i) })}>Remove link</Button>
+                </div>;
+              })}
+              <Button type="button" variant="outline" disabled={links.length >= 8} onClick={() => setBranding({ social_links: [...links, { platform: 'facebook', url: '' }] })}>Add social link</Button>
+            </fieldset>
+            <fieldset className="min-w-0 space-y-3" disabled={locked}>
+              <legend className="font-semibold">Inquiry alerts</legend>
+              <p className="text-sm text-neutral-600">Add up to five recipients. Leave the list empty to use the office email.</p>
+              {emails.map((email, i) => <div key={i} className="flex flex-col items-start gap-2 sm:flex-row sm:items-end">
+                <div className="w-full min-w-0 flex-1">
+                  <Input label={'Alert email ' + (i + 1)} type="email" value={email} onChange={e => setSettings({ alert_emails: emails.map((entry, at) => at === i ? e.target.value : entry) })} />
+                </div>
+                <Button type="button" variant="ghost" onClick={() => setSettings({ alert_emails: emails.filter((_, at) => at !== i) })}>Remove recipient</Button>
+              </div>)}
+              <Button type="button" variant="outline" disabled={emails.length >= 5} onClick={() => setSettings({ alert_emails: [...emails, ''] })}>Add recipient</Button>
+              {state.template_key === 'employer_business' && <label className="block text-sm font-medium">
+                <input type="checkbox" checked={!!settings.include_details_in_email} onChange={e => setSettings({ include_details_in_email: e.target.checked })} /> Include message details in alert emails
+                <span className="mt-1 block font-normal text-neutral-600">Each recipient will get the visitor’s contact information and message. Only use trusted inboxes. Leave this off to keep details in Leads.</span>
+              </label>}
+            </fieldset>
+          </section>
+
           <section aria-labelledby={`${ids}-seo`} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
             <div>
               <h3 id={`${ids}-seo`} className="text-base font-bold text-neutral-950">Search and sharing</h3>
@@ -217,6 +346,20 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               <label htmlFor={`${ids}-description`} className={FIELD_LABEL}>Site description (optional)</label>
               <Textarea id={`${ids}-description`} rows={2} maxLength={500} value={state.seo_metadata.default_description ?? ''} disabled={locked} onChange={(event) => setSeo({ default_description: event.target.value })} />
             </div>
+            <MediaPicker label="Favicon from library" disabled={locked} value={seo.favicon_media_asset_id} onChange={id => setSeo({ favicon_media_asset_id: id })} />
+            <Input label="Favicon URL (optional)" maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} helperText="Shown on browser tabs when no library icon is selected." disabled={locked} value={seo.favicon_url ?? ''}
+              error={faviconError} onChange={event => setSeo({ favicon_url: event.target.value })} />
+            <Select label="Schema type" disabled={locked} value={seo.schema_type ?? ''} onChange={event => setSeo({ schema_type: event.target.value })}
+              options={[{ value: '', label: state.template_key === 'employer_business' ? 'Automatic (local business)' : 'Automatic (accounting service)' },
+                ...Object.entries(SCHEMA_TYPES).map(([value, label]) => ({ value, label }))]} />
+            <Select label="Twitter card" disabled={locked} value={seo.twitter_card ?? ''} onChange={event => setSeo({ twitter_card: event.target.value as WebsiteSeoMetadata['twitter_card'] })}
+              options={[{ value: '', label: 'Automatic' }, { value: 'summary', label: 'Summary' }, { value: 'summary_large_image', label: 'Summary with large image' }]} />
+            <Select label="Analytics provider" disabled={locked} value={seo.analytics_provider ?? ''}
+              onChange={event => setSeo({ analytics_provider: event.target.value as WebsiteSeoMetadata['analytics_provider'], analytics_id: undefined })}
+              options={[{ value: '', label: 'Off' }, { value: 'plausible', label: 'Plausible' }, { value: 'cloudflare_web_analytics', label: 'Cloudflare Web Analytics' }, { value: 'ga4', label: 'Google Analytics 4' }]} />
+            {seo.analytics_provider && <Input label="Analytics ID" maxLength={ANALYTICS_ID_LIMIT[seo.analytics_provider]} helperText="Only published pages send visits to this provider." disabled={locked} autoCapitalize="none" spellCheck={false}
+              value={seo.analytics_id ?? ''} error={analyticsError} onChange={event => setSeo({ analytics_id: event.target.value })} />}
+            <MediaPicker label="Sharing photo from library" disabled={locked} value={state.seo_metadata.og_image_media_asset_id} onChange={(id) => setSeo({ og_image_media_asset_id: id })} />
             <Input label="Picture for shared links (optional, https://)" value={state.seo_metadata.og_image_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setSeo({ og_image_url: event.target.value })} />
             <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">
               <input type="checkbox" className="h-5 w-5 rounded border-neutral-300" checked={state.seo_metadata.robots_index !== false} disabled={locked} onChange={(event) => setSeo({ robots_index: event.target.checked })} />
@@ -224,21 +367,37 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             </label>
           </section>
 
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-neutral-700">{state.pages.length} of {MAX_PAGES_PER_SITE} pages{state.pages.length >= MAX_PAGES_PER_SITE && ' · Limit reached'}</p>
+            <Button type="button" variant="outline" disabled={locked || state.pages.length >= MAX_PAGES_PER_SITE} onClick={addPage}>Add page</Button>
+          </div>
           {page && (
-            <section aria-labelledby={`${ids}-pages`} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+            <section key={page.page_key} aria-labelledby={`${ids}-pages`} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
               <h3 id={`${ids}-pages`} className="text-base font-bold text-neutral-950">Pages</h3>
-              <Segmented<WebsitePageKey>
-                label="Page to edit"
-                value={page.page_key}
-                onChange={(key) => { setParam('page', key); setPreviewPath(pathFor(state.pages, key)); }}
-                options={state.pages.map((item) => ({ value: item.page_key, label: PAGE_LABELS[item.page_key] }))}
-              />
+              {state.pages.some((item) => !PAGE_KEYS.includes(item.page_key))
+                ? <Select label="Page to edit" value={page.page_key} onChange={(event) => selectPage(event.target.value)} options={options} />
+                : <Segmented label="Page to edit" value={page.page_key} onChange={selectPage} options={options} />}
               <div className="grid gap-3 sm:grid-cols-2">
                 <Input label="Page name in the menu" value={page.title} maxLength={200} disabled={locked} onChange={(event) => updatePage({ title: event.target.value })} />
-                <Input label="Page address" value={page.slug === '/' ? '/' : `/${page.slug}`} disabled readOnly helperText="Set by the template." />
+                {custom ? <Input label="Page address" value={page.slug} maxLength={60} disabled={locked}
+                  autoCapitalize="none" spellCheck={false}
+                  error={slugProblem(page.slug, state.pages, page.page_key)} helperText={`/${page.slug}/`}
+                  onChange={(event) => { updatePage({ slug: event.target.value }); setPreviewPath(`/${event.target.value}`); }} />
+                  : <Input label="Page address" value={page.slug === '/' ? '/' : `/${page.slug}`} disabled readOnly helperText="Set by the template." />}
                 <Input label="Search title for this page (optional)" value={page.seo_title} maxLength={200} disabled={locked} onChange={(event) => updatePage({ seo_title: event.target.value })} />
                 <Input label="Search description for this page (optional)" value={page.seo_description} maxLength={500} disabled={locked} onChange={(event) => updatePage({ seo_description: event.target.value })} />
               </div>
+              {custom && <>
+                <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
+                  <input type="checkbox" className="h-5 w-5" checked={page.show_in_nav !== false} disabled={locked || !page.visible} onChange={(event) => updatePage({ show_in_nav: event.target.checked })} />
+                  Show in navigation
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" disabled={locked || !canMoveEarlier} onClick={() => move(-1)}>Move earlier</Button>
+                  <Button type="button" variant="outline" disabled={locked || index === state.pages.length - 1} onClick={() => move(1)}>Move later</Button>
+                  <Button type="button" variant="ghost" disabled={locked} onClick={() => setConfirmDelete(true)}>Delete page</Button>
+                </div>
+              </>}
               {page.page_key !== 'home' && (
                 <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">
                   <input type="checkbox" className="h-5 w-5 rounded border-neutral-300" checked={page.visible} disabled={locked} onChange={(event) => updatePage({ visible: event.target.checked })} />
@@ -286,6 +445,14 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
         </div>
       )}
 
+      <TaxDialog open={confirmDelete} onOpenChange={setConfirmDelete} title="Delete this page?"
+        description="This removes the page from your saved draft immediately. You can’t undo it."
+        footer={<>
+          <Button type="button" variant="ghost" onClick={() => setConfirmDelete(false)}>Keep page</Button>
+          <Button type="button" variant="danger" disabled={locked} onClick={() => { void removePage(); }}>Confirm deletion</Button>
+        </>}>
+        <p className="break-words">{page?.title} will stay on the live site until you publish again.</p>
+      </TaxDialog>
       <TaxDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}

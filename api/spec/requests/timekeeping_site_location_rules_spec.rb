@@ -244,6 +244,26 @@ RSpec.describe "Timekeeping site location rules", type: :request do
       set_policy!("require", "flag")
       get rules_path, headers: headers_for(org_admin)
       expect(response.parsed_body["policy"]).to include("enforcement" => "require", "unavailable_action" => "flag", "updated_by_name" => "Rosa Admin")
+      # The GPS accuracy allowance starts at today's 100 m and can go from 0 to 250 m.
+      expect(response.parsed_body["policy"]).to include("accuracy_allowance_meters" => 100)
+      expect(response.parsed_body["accuracy_allowance_bounds"]).to eq("min_meters" => 0, "max_meters" => 250, "default_meters" => 100)
+      [ 251, -1, "75m", 1.5 ].each do |bad|
+        put rules_path("/policy"), params: { enforcement: "require", unavailable_action: "flag", accuracy_allowance_meters: bad }.to_json,
+          headers: headers_for(org_admin)
+        expect(response).to have_http_status(:unprocessable_content), bad.inspect
+        expect(response.parsed_body["code"]).to eq("invalid_accuracy_allowance")
+      end
+      put rules_path("/policy"), params: { enforcement: "require", unavailable_action: "flag", accuracy_allowance_meters: 250 }.to_json,
+        headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("policy", "accuracy_allowance_meters")).to eq(250)
+      allowance_audit = AuditLog.where(company_id: company.id, action: "timekeeping_location_policy#update").order(:id).last
+      expect(allowance_audit.metadata.dig("before", "accuracy_allowance_meters")).to eq(100)
+      expect(allowance_audit.metadata.dig("after", "accuracy_allowance_meters")).to eq(250)
+      # A save that leaves the allowance out keeps it.
+      set_policy!("require", "flag")
+      get rules_path, headers: headers_for(org_admin)
+      expect(response.parsed_body.dig("policy", "accuracy_allowance_meters")).to eq(250)
       expect(response.parsed_body["can_manage"]).to be(true)
 
       delete rules_path("/sites/#{ids[:site]}/pin"), headers: headers_for(org_admin)

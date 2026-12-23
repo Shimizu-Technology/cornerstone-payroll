@@ -73,10 +73,11 @@ function ContactCard({ contact }: { contact: HelpContact }): ReactElement {
   );
 }
 
-const QUESTIONS: ReadonlyArray<{ q: string; a: (company: string) => ReactElement | string }> = [
+// w2: only for W-2 employees; a 1099 contractor gets no W-2GU.
+const QUESTIONS: ReadonlyArray<{ q: string; a: (company: string) => ReactElement | string; w2?: true }> = [
   { q: 'Why is my pay different this time?', a: () => 'Open the pay stub and check the hours and each line. The line under take-home pay compares hours with your last check, and shows the dollar difference too when amounts are shown.' },
   { q: 'My address or phone number changed', a: (company) => `Update your phone, email and emergency contacts in My info. A new home address is sent to ${company} to approve.` },
-  { q: 'Where is my W-2GU?', a: () => 'In Tax forms, once it is posted. You also get a paper copy.' },
+  { q: 'Where is my W-2GU?', a: () => 'In Tax forms, once it is posted. You also get a paper copy.', w2: true },
   { q: 'Something on my pay stub looks wrong', a: (company) => `Ask your manager at ${company}. They can check it with payroll.` },
   {
     q: 'Add this app to your Home Screen',
@@ -128,6 +129,8 @@ export function HelpTab(): ReactElement {
   const { terms } = useEmployeeTerms();
   const brand = useBrand();
   const { state, reload } = useHelpContacts();
+  const { state: session } = useReadySession();
+  const contractor = session.info.workerType === '1099';
   const company = brand.isFallback ? 'your employer' : brand.name;
   return (
     <Page title="Help">
@@ -151,7 +154,7 @@ export function HelpTab(): ReactElement {
         </Card>
         <Card title="Common questions">
           <div className="emp-faq">
-            {QUESTIONS.map(({ q, a }) => {
+            {QUESTIONS.filter(({ w2 }) => !(w2 && contractor)).map(({ q, a }) => {
               const answer = a(company);
               return (
                 <details key={q} className="emp-details">

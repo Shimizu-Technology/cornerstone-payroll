@@ -79,6 +79,7 @@ RSpec.describe "Employee tax form notices", type: :request do
 
       audit = TenantScope.as_system(reason: "Spec reads audits") { AuditLog.where(action: "employee_tax_forms#notice_bounced").sole }
       expect(audit).to have_attributes(company_id: company.id, record_id: notice.id, event_category: "employee_portal")
+      expect(audit.metadata).to include("notice_kind" => "w2gu_available")
       expect(audit.to_json).not_to include("worker.own@example.net")
     end
 
