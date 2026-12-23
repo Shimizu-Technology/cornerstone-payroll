@@ -529,6 +529,15 @@ module Timekeeping
       active_break = shift.breaks.find(&:active?)
       employee = shift.clock_subject.employee
       worked = Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now, breaks: shift.breaks.to_a)
+      # Display only: during an open unpaid lunch, the worked time as of the lunch's start, so the
+      # Team page can hold it still while the lunch runs. Pay math reads none of this.
+      worked_before_break = if active_break&.unpaid_meal?
+        Timekeeping::PolicyEvaluator.worked_seconds_for(
+          clocked_in_at: shift.clocked_in_at,
+          clocked_out_at: [ active_break.started_at, shift.clocked_in_at ].max,
+          breaks: shift.breaks.to_a
+        )[:worked_seconds]
+      end
       elapsed_seconds = [ (now.to_r - shift.clocked_in_at.to_r).floor, 0 ].max
       break_elapsed_seconds = active_break ? [ (now.to_r - active_break.started_at.to_r).floor, 0 ].max : nil
       stale_flag, stale_reason = evaluate_open_clock_risk(shift: shift, now: now, elapsed_seconds: elapsed_seconds, policy: policy)
@@ -540,6 +549,7 @@ module Timekeeping
         "clocked_in_at" => shift.clocked_in_at.in_time_zone(shift.timezone).iso8601,
         "elapsed_seconds" => elapsed_seconds,
         "worked_seconds_so_far" => worked,
+        "worked_seconds_before_break" => worked_before_break,
         "on_break_since" => active_break&.started_at&.in_time_zone(shift.timezone)&.iso8601,
         "break_elapsed_seconds" => break_elapsed_seconds,
         "break_type" => active_break&.break_type,

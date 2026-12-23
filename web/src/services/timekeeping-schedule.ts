@@ -108,9 +108,13 @@ export interface WorkingRow {
   clocked_in_at: string;
   elapsed_seconds?: number;
   worked_seconds_so_far: number;
+  /** During an open unpaid lunch: worked time as of the lunch's start (display only). Null otherwise. */
+  worked_seconds_before_break?: number | null;
   on_break_since: string | null;
   break_elapsed_seconds?: number | null;
   break_type: string | null;
+  /** The company's name for the break, when it has one (W-B1). */
+  break_type_label?: string | null;
   /** The current category, after any mid-shift switch (p3.02). */
   work_category_id?: string | null;
   work_category_name: string | null;
