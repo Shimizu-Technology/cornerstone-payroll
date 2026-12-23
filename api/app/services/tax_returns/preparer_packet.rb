@@ -349,7 +349,7 @@ module TaxReturns
     # One letter page with the photo upright and fitted inside the margins.
     def image_pdf(bytes)
       jpeg = upright_jpeg(bytes)
-      document = Prawn::Document.new(page_size: "LETTER", margin: 24)
+      document = PdfUnicodeFont.document(cjk: false, page_size: "LETTER", margin: 24)
       document.image(StringIO.new(jpeg), fit: [ document.bounds.width, document.bounds.height ], position: :center,
         vposition: :center)
       CombinePDF.parse(document.render)
