@@ -268,6 +268,112 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnClientEmails", type: :request do
       expect(results.last).to have_attributes(skip_reason: "not_recorded", recipient_email: nil)
       expect(as_tax_staff(organization) { TaxReturn.find(other.id).tax_workflow_stage_id }).to eq(to.id)
     end
+
+    # The stage moves only, without recording any email.
+    def move_only(returns)
+      as_tax_staff(organization) do
+        returns.uniq(&:id).each do |item|
+          reloaded = TaxReturn.find(item.id)
+          reloaded.update!(stage: to)
+          TaxReturnWorkflowEvent.record_return_changes!(reloaded, actor: preparer)
+        end
+      end
+    end
+
+    def enqueue_many(entries)
+      as_tax_staff(organization) do
+        moves = entries.map { |item| item && [ TaxReturn.find(item.id), stages.fetch("in_preparation") ] }
+        TaxReturns::StageNotice.enqueue_for_many(moves.map { |move| move || [ nil, nil ] }, to: to, actor: preparer)
+      end
+    end
+
+    def stored_notices
+      as_tax_staff(organization) { TaxPracticeNotification.where(kind: TaxReturns::StageNotice::KIND).order(:id).to_a }
+    end
+
+    it "keeps the returns after a row whose database error aborted its savepoint" do
+      # Created last, so the bad row comes before it in id order.
+      later = as_tax_staff(organization) do
+        TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2025, stage: stages.fetch("in_preparation"))
+      end
+      allow(TaxPracticeNotification).to receive(:create!).and_wrap_original do |original, **attributes|
+        # A real database error: without its own savepoint, every later statement in the batch would fail.
+        TaxPracticeNotification.connection.execute("SELECT 1/0") if attributes[:tax_return].id == other.id && attributes[:status] == "pending"
+        original.call(**attributes)
+      end
+      expect(Rails.error).to receive(:report).with(an_instance_of(ActiveRecord::StatementInvalid), hash_including(handled: true)).once
+      move_only([ tax_return, other, later ])
+      results = nil
+      expect { results = enqueue_many([ tax_return, other, later ]) }.to have_enqueued_job(TaxStageNoticeDeliveryJob).exactly(2).times
+
+      expect(results.map(&:status)).to eq(%w[pending skipped pending])
+      expect(stored_notices.map { |notice| [ notice.tax_return_id, notice.status, notice.skip_reason ] }).to contain_exactly(
+        [ tax_return.id, "pending", nil ], [ other.id, "skipped", "not_recorded" ], [ later.id, "pending", nil ]
+      )
+    end
+
+    it "answers an empty list with no notices and no delivery jobs" do
+      expect(ActiveJob).not_to receive(:perform_all_later)
+      expect(as_tax_staff(organization) { TaxReturns::StageNotice.enqueue_for_many([], to: to, actor: preparer) }).to eq([])
+      expect(stored_notices).to be_empty
+    end
+
+    it "gives a return listed twice one notice at both places, one delivery job and no error report" do
+      move_only([ tax_return, other ])
+      expect(Rails.error).not_to receive(:report)
+      results = nil
+      expect { results = enqueue_many([ tax_return, other, tax_return ]) }.to have_enqueued_job(TaxStageNoticeDeliveryJob).exactly(2).times
+
+      expect(results.map(&:tax_return_id)).to eq([ tax_return.id, other.id, tax_return.id ])
+      expect(results.first.id).to eq(results.last.id)
+      expect(stored_notices.map(&:tax_return_id)).to contain_exactly(tax_return.id, other.id)
+    end
+
+    it "decides each return by its own client in a mixed batch, and leaves a missing entry empty" do
+      same_client = as_tax_staff(organization) do
+        TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2025, stage: stages.fetch("in_preparation"))
+      end
+      as_tax_staff(organization) { second_client.update!(notification_preference: "none") }
+      move_only([ tax_return, other, same_client ])
+      results = enqueue_many([ tax_return, other, nil, same_client ])
+
+      expect(results[2]).to be_nil
+      expect(results.compact.map { |notice| [ notice.tax_return_id, notice.status, notice.skip_reason ] }).to eq([
+        [ tax_return.id, "pending", nil ], [ other.id, "skipped", "client_emails_off" ], [ same_client.id, "pending", nil ]
+      ])
+      expect(results.compact.map(&:recipient_email)).to eq([ "avery.sample@example.test", "blair.example@example.test", "avery.sample@example.test" ])
+    end
+
+    it "finds the organization from the first return present when the list starts with an empty entry" do
+      move_only([ tax_return ])
+      results = nil
+      expect { results = enqueue_many([ nil, tax_return ]) }.to have_enqueued_job(TaxStageNoticeDeliveryJob).once
+      expect(results.first).to be_nil
+      expect(results.last).to have_attributes(tax_return_id: tax_return.id, status: "pending")
+    end
+
+    it "answers a list of only empty entries with one empty answer each and no delivery jobs" do
+      expect(ActiveJob).not_to receive(:perform_all_later)
+      results = as_tax_staff(organization) { TaxReturns::StageNotice.enqueue_for_many([ [ nil, nil ], [ nil, nil ] ], to: to, actor: preparer) }
+      expect(results).to eq([ nil, nil ])
+      expect(stored_notices).to be_empty
+    end
+
+    it "skips a waiting \"we need more from you\" email when a later bulk move takes the return elsewhere" do
+      move(stages.fetch("documents_pending"))
+      waiting = notices.sole
+      expect(waiting).to have_attributes(status: "pending", subject: "We need more information for your tax return")
+
+      as_tax_staff(organization) do
+        reloaded = TaxReturn.find(tax_return.id)
+        reloaded.update!(stage: stages.fetch("intake_received"))
+        TaxReturnWorkflowEvent.record_return_changes!(reloaded, actor: preparer)
+        TaxReturns::StageNotice.enqueue_for_many([ [ reloaded, stages.fetch("documents_pending") ] ],
+          to: stages.fetch("intake_received"), actor: preparer)
+      end
+      expect(as_tax_staff(organization) { waiting.reload }).to have_attributes(status: "skipped", skip_reason: "replaced_by_later_move")
+      expect(notices.last).to have_attributes(status: "pending", subject: "We received your documents")
+    end
   end
 
   it "still answers 200 for a move when the delivery job can't be queued after commit" do
