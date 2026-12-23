@@ -66,22 +66,31 @@ function activity(id: number, action: string, display: string, at: string) {
     actor_type: 'user', actor_id: 22, actor_name: 'Dana Staff', actor_role: 'org_admin', metadata: {}, created_at: at };
 }
 
-async function mockApi(page: Page) {
+async function mockApi(page: Page, role: 'staff' | 'client' = 'staff') {
+  const isClient = role === 'client';
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     let body: unknown = { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } };
     if (path.endsWith('/auth/me')) {
       const capabilities = ['staff_workspace', 'payroll_operations', 'manage_client_configuration', 'view_audit_history'];
-      body = { user: { id: 22, name: 'Dana Staff', role: 'org_admin', client_access_level: null, organization_id: 1,
-        company_id: companyId, assigned_company_ids: [companyId], capabilities, company_capabilities: { [companyId]: capabilities } },
-        roles: { staff: true, client: false, employee_links_count: 0 } };
+      body = isClient
+        ? { user: { id: 41, name: 'Pat Manager', role: 'client', client_access_level: 'manager', organization_id: 1,
+          company_id: companyId, assigned_company_ids: [companyId], capabilities: [], company_capabilities: { [companyId]: [] } },
+          roles: { staff: false, client: true, employee_links_count: 0 } }
+        : { user: { id: 22, name: 'Dana Staff', role: 'org_admin', client_access_level: null, organization_id: 1,
+          company_id: companyId, assigned_company_ids: [companyId], capabilities, company_capabilities: { [companyId]: capabilities } },
+          roles: { staff: true, client: false, employee_links_count: 0 } };
     } else if (path.endsWith('/companies')) {
       body = { companies: [{ id: companyId, organization_id: 1, name: 'Harbor Finch Synthetic Co', pay_frequency: 'biweekly', active: true,
         active_employees: 1, total_employees: 1, historical_payroll_enabled: false, payroll_environment: 'live', w4_summary_enabled: true,
         workspace_can_write: true }], current_company_id: companyId, can_switch_company: false, can_manage_clients: false };
     } else if (path.endsWith(`/employees/${employeeId}/w4_summary`)) {
-      body = { data: summary };
+      const clientElection = { ...election, w4_source_reference: undefined, reason: undefined,
+        entered_by_name: 'Cornerstone', approved_by_name: 'Cornerstone' };
+      body = { data: isClient
+        ? { ...summary, audience: 'client', effective_election: clientElection, elections: [clientElection] }
+        : summary };
     } else if (path.endsWith(`/employees/${employeeId}/hr_tasks`)) {
       body = hrTasks;
     } else if (path.endsWith(`/employees/${employeeId}/signed_forms`)) {
@@ -156,3 +165,25 @@ for (const width of [390, 1280]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
+
+// A client manager sees three metadata tiles (Entered by, Approval, How it came in) for an online-signed W-4:
+// the grid gives them three columns on a wide screen, so none is left alone on a second row.
+test('a client manager sees the online-signed W-4 details in one row at 1280px', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await mockApi(page, 'client');
+
+  await page.goto(`/companies/${companyId}/employees/${employeeId}/overview`);
+  await expect(page.getByRole('heading', { name: 'W-4 summary', exact: true })).toBeVisible();
+  const grid = page.locator('dl').filter({ hasText: 'How it came in' });
+  await expect(grid.getByText(CHANNEL)).toBeVisible();
+  await expect(page.getByText('Paper source reference')).toHaveCount(0);
+  const tops = await grid.locator('dt').evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().top)));
+  expect(tops).toHaveLength(3);
+  expect(new Set(tops).size).toBe(1);
+  await grid.scrollIntoViewIfNeeded();
+  if (process.env.CAPTURE_EVIDENCE === '1') {
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: '../docs/evidence/review-nits-1540-1541/1280-client-manager-w4-signed-online.png' });
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
+});
