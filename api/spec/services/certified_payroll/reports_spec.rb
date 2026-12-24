@@ -51,6 +51,13 @@ RSpec.describe CertifiedPayroll::Reports do
     expect(AuditLog.where(action: "certified_payroll_report#create").count).to eq(2)
   end
 
+  it "refuses a far-future week at once, before taking any lock" do
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    expect { build!(Date.new(9999, 12, 26)) }.to raise_error(CertifiedPayroll::Setup::Invalid, /hasn't started yet, and it has no certified work/)
+    expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 2
+    expect(CertifiedPayrollReport.count).to eq(0)
+  end
+
   it "won't let staff lower the next number to one a report already uses" do
     covered_run!(week1)
     build!(week1)
@@ -363,6 +370,15 @@ RSpec.describe CertifiedPayroll::Reports do
       expect(late).to have_attributes(payroll_sequence_number: 3, late_after_report_id: second.id, no_work_performed: true)
       expect(late.calculation_snapshot.fetch("notes")).to eq([ "Late report for the week of June 14, 2026, submitted after report #2." ])
       expect(states.values.uniq).to eq([ "reported" ])
+    end
+
+    it "never builds a late report as the Final report" do
+      covered_run!(week2)
+      build!(week2)
+      covered_run!(week1)
+      expect { build!(week1, final_report: true) }
+        .to raise_error(CertifiedPayroll::Setup::Conflict, "Report #1 covers a later week, so this one can't be the Final report.")
+      expect(build!(week1)).to have_attributes(payroll_sequence_number: 2, final_report: false, late_after_report_id: be_present)
     end
 
     it "moves the start earlier into unreported weeks as late reports, and records no late weeks for other changes" do

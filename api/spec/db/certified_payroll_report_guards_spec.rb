@@ -124,6 +124,16 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
     expect(revision.reload.late_after_report_id).to eq(later.id)
   end
 
+  it "never makes a late report the Final report" do
+    later = raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 6, 14), number: 2)
+    refused(/certified_reports_late_final_check/) do
+      raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 5, 31), number: 3, late_after_report: later,
+        final_report: true)
+    end
+    late = raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 5, 31), number: 3, late_after_report: later)
+    refused(/certified_reports_late_final_check/) { late.update!(final_report: true) }
+  end
+
   it "keeps the ready time and person set exactly when the report is past draft" do
     refused(/certified_reports_ready_pair_check/) do
       raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 6, 14), number: 2,

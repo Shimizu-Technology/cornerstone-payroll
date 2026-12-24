@@ -597,6 +597,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_24_160000) do
     t.index ["supersedes_report_id"], name: "idx_certified_reports_supersedes", unique: true, where: "(supersedes_report_id IS NOT NULL)"
     t.check_constraint "status::text = 'draft'::text AND ready_at IS NULL AND ready_by_user_id IS NULL OR status::text <> 'draft'::text AND ready_at IS NOT NULL AND ready_by_user_id IS NOT NULL", name: "certified_reports_ready_pair_check"
     t.check_constraint "jsonb_typeof(calculation_snapshot) = 'object'::text AND jsonb_typeof(wd_references_snapshot) = 'array'::text", name: "certified_reports_json_check"
+    t.check_constraint "NOT (final_report AND late_after_report_id IS NOT NULL)", name: "certified_reports_late_final_check"
     t.check_constraint "no_work_performed AND pay_period_id IS NULL AND cardinality(source_pay_period_ids) = 0 OR NOT no_work_performed AND pay_period_id IS NOT NULL AND (pay_period_id = ANY (source_pay_period_ids)) AND array_position(source_pay_period_ids, NULL::bigint) IS NULL", name: "certified_reports_pay_period_check"
     t.check_constraint "payroll_sequence_number >= 1 AND revision_number >= 0", name: "certified_reports_number_check"
     t.check_constraint "revision_number = 0 AND supersedes_report_id IS NULL AND revision_reason IS NULL OR revision_number > 0 AND supersedes_report_id IS NOT NULL AND btrim(COALESCE(revision_reason, ''::character varying)::text) <> ''::text", name: "certified_reports_revision_check"

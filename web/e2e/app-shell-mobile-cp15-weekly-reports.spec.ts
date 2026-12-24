@@ -107,7 +107,7 @@ async function mockScreen(page: Page): Promise<string[]> {
   await page.route('**/api/v1/companies', (route) => route.fulfill({ json: {
     companies: [company], current_company_id: 1, can_switch_company: false, can_manage_clients: true,
   } }));
-  await page.route('**/api/v1/admin/certified_payroll/reports/31', (route) => route.fulfill({ json: { can_manage: true, report: report1 } }));
+  await page.route('**/api/v1/admin/certified_payroll/reports/31', (route) => route.fulfill({ json: { can_manage: true, report: { ...report1, later_report_label: '#2' } } }));
   await page.route(/\/api\/v1\/admin\/certified_payroll\/reports(\?.*)?$/, (route) => {
     if (route.request().method() === 'POST') {
       builds.push(String((route.request().postDataJSON() as { week_starting_on: string }).week_starting_on));

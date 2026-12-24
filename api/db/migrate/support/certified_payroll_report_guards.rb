@@ -85,7 +85,7 @@ module CertifiedPayrollReportGuards
             END IF;
           ELSIF NEW.late_after_report_id IS NOT NULL THEN
             SELECT company_id, project_id, payroll_sequence_number, status INTO v_earlier
-              FROM #{target}.#{TABLE} WHERE id = NEW.late_after_report_id;
+              FROM #{target}.#{TABLE} WHERE id = NEW.late_after_report_id FOR SHARE;
             IF NOT FOUND OR v_earlier.company_id <> NEW.company_id OR v_earlier.project_id <> NEW.project_id
               OR v_earlier.payroll_sequence_number >= NEW.payroll_sequence_number OR v_earlier.status = 'superseded' THEN
               RAISE EXCEPTION 'certified_report_late: a late report names a live report of the same project with a lower number'

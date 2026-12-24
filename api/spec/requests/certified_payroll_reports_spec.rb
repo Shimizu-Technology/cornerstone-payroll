@@ -48,6 +48,33 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
     expect(CertifiedPayrollReport.count).to eq(0)
   end
 
+  describe "a late report and the Final box" do
+    before { open_certified_switch!(company, admin) }
+
+    it "refuses Final on a late report, and names the report that blocks the Final box by week, not by number" do
+      later_run = weekly_run!(company, "2026-06-14", "2026-06-20", "2026-06-26")
+      certified_entries!(later_run, worker, admin, [ [ "2026-06-15", "8", project, j2.fetch(:carpenter) ] ])
+      certified_calculate!(later_run, worker)
+      certified_commit!(later_run, admin)
+      post base, params: { project_id: project.id, week_starting_on: "2026-06-14" }, headers: headers, as: :json
+      first = response.parsed_body.fetch("report")
+
+      commit_j2_week!
+      post base, params: { project_id: project.id, week_starting_on: "2026-06-07", final_report: true }, headers: headers, as: :json
+      expect([ response.status, response.parsed_body["error"] ])
+        .to eq([ 409, "Report #1 covers a later week, so this one can't be the Final report." ])
+      post base, params: { project_id: project.id, week_starting_on: "2026-06-07" }, headers: headers, as: :json
+      late = response.parsed_body.fetch("report")
+      expect(late).to include("label" => "#2", "late_after_report_id" => first["id"],
+        "late_note" => "Late report for the week of June 7, 2026, submitted after report #1.")
+
+      get "#{base}/#{first['id']}", headers: headers
+      expect(response.parsed_body.fetch("report")).to include("later_report_label" => nil)
+      get "#{base}/#{late['id']}", headers: headers
+      expect(response.parsed_body.fetch("report")).to include("later_report_label" => "#1")
+    end
+  end
+
   describe "with the switch open on a demo company" do
     before do
       open_certified_switch!(company, admin)

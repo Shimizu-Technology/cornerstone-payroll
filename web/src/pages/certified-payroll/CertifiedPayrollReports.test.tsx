@@ -119,7 +119,7 @@ describe('CertifiedPayrollReports', () => {
   it('disables Mark as Final with the reason while a later report exists', async () => {
     const later = report({ id: 32, label: '#2', payroll_sequence_number: 2, week_starting_on: '2026-06-14', week_ending_on: '2026-06-20' });
     vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
-      ? { can_manage: true, report: report() }
+      ? { can_manage: true, report: report({ later_report_label: '#2' }) }
       : listing({ weeks: [], reports: [later, report()] })));
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /Report #1 ·/ }));
@@ -186,20 +186,55 @@ describe('CertifiedPayrollReports', () => {
     expect(select.value).toBe('6');
   });
 
-  it('shows a correction-blocked week with its reason and no Build action, and holds later weeks', async () => {
+  it('gates the Final box by week order from the server, so a late report with a higher number stays off Final', async () => {
+    // #1 covers June 14; #2 is a late report for June 7. #1 is the project's last week and can be Final; #2 can't.
+    const first = report({ week_starting_on: '2026-06-14', week_ending_on: '2026-06-20' });
+    const late = report({ id: 32, label: '#2', payroll_sequence_number: 2, late_after_report_id: 31,
+      late_note: 'Late report for the week of June 7, 2026, submitted after report #1.' });
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => {
+      if (path.endsWith('/reports/31')) return { can_manage: true, report: { ...first, later_report_label: null } };
+      if (path.endsWith('/reports/32')) return { can_manage: true, report: { ...late, later_report_label: '#1' } };
+      return listing({ weeks: [], reports: [late, first] });
+    });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1 ·/ }));
+    expect((await screen.findByRole('button', { name: 'Mark as Final report' }) as HTMLButtonElement).disabled).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: /Report #1 ·/ }));
+    await userEvent.click(screen.getByRole('button', { name: /Report #2 ·/ }));
+    expect((await screen.findByRole('button', { name: 'Mark as Final report' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Report #1 covers a later week, so only the project's last report can be marked Final/)).toBeTruthy();
+  });
+
+  it('shows a correction-blocked week with its reason and no Build action, and still offers Build on the later week', async () => {
     vi.mocked(api.get).mockResolvedValue(listing({
       weeks: [
-        { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', first_day: '2026-06-14', last_day: '2026-06-20', partial: false, held_ranges: [{ start: '2026-06-14', end: '2026-06-20' }], state: 'waiting_on_earlier',
-          message: 'Waiting on the report for the week of June 7, 2026, which needs correction support (a later release).', report_id: null, report_label: null },
-        { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-07', last_day: '2026-06-13', partial: false, held_ranges: [{ start: '2026-06-07', end: '2026-06-13' }], state: 'blocked_correction',
+        { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', first_day: '2026-06-14', last_day: '2026-06-20', partial: false,
+          held_ranges: [{ start: '2026-06-14', end: '2026-06-20' }], state: 'ready', message: null, report_id: null, report_label: null },
+        { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-07', last_day: '2026-06-13', partial: false,
+          held_ranges: [{ start: '2026-06-07', end: '2026-06-13' }], state: 'blocked_correction',
           message: "Joaquin Cruz's paycheck for this week has a supplemental correction.", report_id: null, report_label: null },
       ],
     }));
     renderPage();
     expect(await screen.findByText('Needs correction support')).toBeTruthy();
     expect(screen.getByText(/has a supplemental correction/)).toBeTruthy();
-    expect(screen.getByText(/Waiting on the report for the week of June 7, 2026, which needs correction support/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Build/ })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /Build/ })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Build report #1' })).toBeTruthy();
+  });
+
+  it('still offers Build on the later week while an earlier week waits for a payroll', async () => {
+    vi.mocked(api.get).mockResolvedValue(listing({
+      weeks: [
+        { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', first_day: '2026-06-14', last_day: '2026-06-20', partial: false,
+          held_ranges: [{ start: '2026-06-14', end: '2026-06-20' }], state: 'ready', message: null, report_id: null, report_label: null },
+        { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-07', last_day: '2026-06-13', partial: false,
+          held_ranges: [{ start: '2026-06-07', end: '2026-06-13' }], state: 'waiting',
+          message: 'Waiting for a payroll to be committed.', report_id: null, report_label: null },
+      ],
+    }));
+    renderPage();
+    expect(await screen.findByText('Waiting for a payroll to be committed.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Build report #1' })).toBeTruthy();
   });
 
   it('says which dates a workweek-change week holds, even when they are split around another week', async () => {

@@ -90,11 +90,11 @@ module Api
           end
 
           def find_report
-            CertifiedPayrollReport.where(company_id: current_company.id).includes(:project, :built_by, :ready_by).find(params[:id])
+            CertifiedPayrollReport.where(company_id: current_company.id).includes(:project, :built_by, :ready_by, :late_after_report).find(params[:id])
           end
 
           def reports_for(project)
-            CertifiedPayrollReport.where(company_id: current_company.id, project_id: project.id).includes(:project, :built_by, :ready_by)
+            CertifiedPayrollReport.where(company_id: current_company.id, project_id: project.id).includes(:project, :built_by, :ready_by, :late_after_report)
               .order(payroll_sequence_number: :desc, revision_number: :desc).to_a
           end
 
@@ -131,7 +131,9 @@ module Api
             }
             return json unless detail
 
-            json.merge(::CertifiedPayroll::Reports.freshness(report)).merge(snapshot: snapshot)
+            # The Final box is only for the project's last week: the page shows which report stands in the way.
+            later = report.live? ? ::CertifiedPayroll::Reports.later_report(report) : nil
+            json.merge(::CertifiedPayroll::Reports.freshness(report)).merge(snapshot: snapshot, later_report_label: later&.label)
           end
         end
       end

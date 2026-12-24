@@ -76,6 +76,8 @@ class CreateCertifiedPayrollReports < ActiveRecord::Migration[8.1]
         OR (revision_number > 0 AND supersedes_report_id IS NOT NULL AND btrim(coalesce(revision_reason, '')) <> '')
       SQL
       t.check_constraint "week_ending_on = week_starting_on + 6", name: "certified_reports_week_check"
+      # A late report covers an earlier week than the report it follows, so it is never the project's last (Final) week.
+      t.check_constraint "NOT (final_report AND late_after_report_id IS NOT NULL)", name: "certified_reports_late_final_check"
       t.check_constraint <<~SQL.squish, name: "certified_reports_pay_period_check"
         (no_work_performed AND pay_period_id IS NULL AND cardinality(source_pay_period_ids) = 0)
         OR (NOT no_work_performed AND pay_period_id IS NOT NULL AND pay_period_id = ANY (source_pay_period_ids)

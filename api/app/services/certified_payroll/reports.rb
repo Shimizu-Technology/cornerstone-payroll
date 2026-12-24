@@ -9,9 +9,11 @@ module CertifiedPayroll
   #
   # Numbering (29 CFR 5.5(a)(3)(ii)(A), WH-347 instructions: payrolls are
   # numbered in sequence from the first week of work): a new report takes the
-  # project's next_payroll_sequence_number, and reports are built in week
-  # order. A week can't be reported while an earlier week that needs a report
-  # has none, or once a later week or the project's Final report exists.
+  # project's next_payroll_sequence_number. Weeks buildable at the same time
+  # go in week order; a week that becomes reportable after a later week's
+  # report exists is never refused but built late, with the next number and
+  # late_after_report_id (see weeks). No week after the Final report is built,
+  # and a late report can't be the Final report.
   #
   # No Work reports (SPEC §6 item 1): when the project asks for them
   # (requires_no_work_reports), every ended week from the project's start (or
@@ -91,10 +93,18 @@ module CertifiedPayroll
       # that comes earlier has its first date before this week's, and a week
       # that hasn't ended has its first date no more than 6 days before today
       # (its dates fall in key..key + 6), so only those days can hold one.
+      # Lazy: stops at the first match. build! refuses implausible future
+      # weeks before it takes any lock (check_plausible_week!), so the range
+      # stays short.
       def earlier_unended(start, today, except: [], relevant: ->(_week) { true })
         this = week(start)
-        ((today - 6)...this.first).map { |date| week(week_start(date)) }.uniq
-          .find { |other| other < this && !other.ended?(today) && except.exclude?(other.start) && relevant.call(other) }
+        seen = Set.new
+        ((today - 6)...this.first).each do |date|
+          other = week(week_start(date))
+          next unless seen.add?(other.start)
+          return other if other < this && !other.ended?(today) && except.exclude?(other.start) && relevant.call(other)
+        end
+        nil
       end
     end
 
@@ -281,6 +291,7 @@ module CertifiedPayroll
       week = TimeEntries.iso_date(week_starting_on)
       raise Setup::Invalid, "Choose the week to report as YYYY-MM-DD." unless week
 
+      check_plausible_week!(project, week)
       Setup.with_open_switch!(project.company, revalidate: revalidate) do |locked, switch|
         project = lock_project!(locked, project.id)
         raise Setup::Invalid, "Restore this project before reporting on it." if project.archived?
@@ -289,7 +300,11 @@ module CertifiedPayroll
         end
 
         check_order!(project, week)
-        late_after = later_reports(project, week).max_by(&:payroll_sequence_number)
+        later = later_reports(project, week)
+        if later.any? && ActiveModel::Type::Boolean.new.cast(final_report) == true
+          raise Setup::Conflict, "Report #{later.first.label} covers a later week, so this one can't be the Final report."
+        end
+        late_after = later.max_by(&:payroll_sequence_number)
         notes = late_after ? [ late_note(week, late_after.payroll_sequence_number) ] : []
         result = ReportBuilder.new(project: project, week_starting_on: week, notes: notes).build!
         if result.no_work_performed
@@ -310,6 +325,22 @@ module CertifiedPayroll
           no_work_performed: report.no_work_performed, final_report: report.final_report, late_after_report_id: late_after&.id)
         report
       end
+    end
+
+    # A week that starts after today (Guam date) can be built only for
+    # committed or entered certified work (a payroll processed ahead); a No
+    # Work week must have ended. Checked before any lock, so a far-future
+    # date is refused at once instead of scanning the calendar under the
+    # project lock. build! re-checks everything under the lock.
+    def check_plausible_week!(project, week)
+      return if week <= guam_today || covered_weeks(project).include?(week)
+
+      raise Setup::Invalid, "The week of #{LongDate.call(week)} hasn't started yet, and it has no certified work to report."
+    end
+
+    # The live report for the earliest week after this one, for the Final box: only the project's last week can be Final.
+    def later_report(report)
+      later_reports(report.project, report.week_starting_on).first
     end
 
     # The WH-347 note on a late report: it keeps the next number, and says which report it follows.

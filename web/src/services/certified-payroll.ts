@@ -471,6 +471,8 @@ export interface CertifiedReportRecord {
   stale?: boolean;
   message?: string;
   snapshot?: CertifiedReportSnapshot;
+  /** Detail only: the live report on the next later week, which keeps this one from being Final (by week order). */
+  later_report_label?: string | null;
 }
 
 export interface CertifiedReportsResponse {

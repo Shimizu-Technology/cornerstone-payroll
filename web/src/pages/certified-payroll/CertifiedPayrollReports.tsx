@@ -48,7 +48,6 @@ const WEEK_STATE_LABELS: Record<CertifiedReportWeek['state'], string> = {
 };
 
 // Weeks that hold every later week back: reports are numbered in week order.
-const BLOCKING_STATES: CertifiedReportWeek['state'][] = ['waiting', 'blocked_correction', 'waiting_on_earlier'];
 
 type ReportSnapshot = NonNullable<CertifiedReportRecord['snapshot']>;
 type ReportWorker = ReportSnapshot['workers'][number];
@@ -127,9 +126,9 @@ export function CertifiedPayrollReports(): ReactElement {
   // While another project is loading (or failed to load), the page shows none of the old project's weeks or actions.
   const projectPending = project !== null && projectId !== null && project.id !== projectId;
   const openWeeks = (data?.weeks ?? []).filter((week) => week.state !== 'reported');
-  // Reports are numbered in week order, so only the oldest open week can be built next.
+  // The oldest buildable week gets Build. The server already marks a week that must wait as waiting_on_earlier;
+  // a week that can't be built (waiting on a payroll, blocked on a correction) never holds later weeks.
   const nextWeek = [...openWeeks].reverse().find((week) => week.state === 'ready' || week.state === 'no_work_needed');
-  const blockedEarlier = [...openWeeks].reverse().find((week) => BLOCKING_STATES.includes(week.state));
 
   async function build(week: CertifiedReportWeek): Promise<void> {
     if (!project) return;
@@ -197,7 +196,6 @@ export function CertifiedPayrollReports(): ReactElement {
                 project={project}
                 openWeeks={openWeeks}
                 nextWeek={nextWeek}
-                blockedEarlier={blockedEarlier}
                 building={building}
                 openReportId={openReportId}
                 onBuild={build}
@@ -214,14 +212,13 @@ export function CertifiedPayrollReports(): ReactElement {
 }
 
 function ProjectWeeks({
-  companyId, data, project, openWeeks, nextWeek, blockedEarlier, building, openReportId, onBuild, onToggleReport, onChanged, onStale,
+  companyId, data, project, openWeeks, nextWeek, building, openReportId, onBuild, onToggleReport, onChanged, onStale,
 }: {
   companyId: number;
   data: CertifiedReportsResponse;
   project: NonNullable<CertifiedReportsResponse['project']>;
   openWeeks: CertifiedReportWeek[];
   nextWeek: CertifiedReportWeek | undefined;
-  blockedEarlier: CertifiedReportWeek | undefined;
   building: string | null;
   openReportId: number | null;
   onBuild: (week: CertifiedReportWeek) => Promise<void>;
@@ -246,8 +243,6 @@ function ProjectWeeks({
             <ul className="divide-y divide-neutral-100">
               {openWeeks.map((week) => {
                 const isNext = nextWeek?.week_starting_on === week.week_starting_on;
-                // Weeks come newest first in the server's date order (a key can run backwards across a start-day change).
-                const blocked = isNext && blockedEarlier !== undefined && openWeeks.indexOf(blockedEarlier) > openWeeks.indexOf(week);
                 return (
                   <li key={week.week_starting_on} className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 space-y-2">
@@ -263,7 +258,7 @@ function ProjectWeeks({
                         {week.message && <span className="text-sm text-neutral-600">{week.message}</span>}
                       </div>
                     </div>
-                    {data.can_manage && isNext && !blocked && (
+                    {data.can_manage && isNext && (
                       <Button
                         onClick={() => { void onBuild(week); }}
                         loading={building === week.week_starting_on}
@@ -317,7 +312,6 @@ function ProjectWeeks({
                       companyId={companyId}
                       reportId={report.id}
                       canManage={data.can_manage}
-                      laterReportLabel={data.reports.find((other) => other.status !== 'superseded' && other.payroll_sequence_number > report.payroll_sequence_number)?.label ?? null}
                       onChanged={onChanged}
                       onStale={onStale}
                     />
@@ -332,12 +326,10 @@ function ProjectWeeks({
   );
 }
 
-function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChanged, onStale }: {
+function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
   companyId: number;
   reportId: number;
   canManage: boolean;
-  /** A live report on a later week: only the project's last report can be Final. */
-  laterReportLabel: string | null;
   onChanged: (done: string) => void;
   /** The report changed under the operator: reload the list too. */
   onStale: () => void;
@@ -380,6 +372,8 @@ function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChan
 
   const snapshot = report.snapshot;
   const isDraft = report.status === 'draft';
+  // From the server, by week order (a late report has a higher number but an earlier week).
+  const laterReportLabel = report.later_report_label ?? null;
   const finalBlocked = !report.final_report && laterReportLabel !== null;
   return (
     <div className="space-y-4 border-t border-neutral-100 p-4">
