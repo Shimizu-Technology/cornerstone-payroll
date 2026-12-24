@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AuditLogEntry } from '@/services/api';
-import { auditBusinessFacts, displayAuditGroupAction, groupAuditEntries, meaningfulAuditChanges } from './audit-display';
+import { auditBusinessFacts, displayAuditGroupAction, formatAuditAction, groupAuditEntries, meaningfulAuditChanges } from './audit-display';
 
 function audit(overrides: Partial<AuditLogEntry> = {}): AuditLogEntry {
   return {
@@ -94,5 +94,14 @@ describe('audit display', () => {
     }));
 
     expect(facts).toEqual([{ label: 'Gross payroll', value: 'not-a-number' }]);
+  });
+});
+
+describe('forms events without a server label', () => {
+  it('names the form instead of a raw key', () => {
+    expect(formatAuditAction('onboarding_form#w4_invite_sent')).toBe('Onboarding Form W-4 invite sent');
+    expect(formatAuditAction('onboarding_form#w9_invite_failed')).toBe('Onboarding Form W-9 invite failed');
+    expect(formatAuditAction('employee_w4#link_created')).toBe('Employee W-4 link created');
+    expect(formatAuditAction('employee_w9#masked_copy')).toBe('Employee W-9 masked copy');
   });
 });

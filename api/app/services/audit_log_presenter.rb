@@ -132,6 +132,53 @@ class AuditLogPresenter
     "reopen_unpaid" => "reopened unpaid payroll for",
     "payroll_item#fit_override" => "changed final Guam income tax withholding for"
   }.freeze
+  # Forms events (W-4, W-9 and the forms tracker), so Activity never shows a
+  # raw key like "w4 invite sent". Any forms action missing here still reads
+  # "W-4"/"W-9" through form_fallback_verb.
+  FORM_VERBS = {
+    "onboarding_form#w4_invite_sent" => "sent a W-4 invite to",
+    "onboarding_form#w4_invite_skipped" => "made a W-4 invite without emailing it for",
+    "onboarding_form#w4_invite_failed" => "couldn't email a W-4 invite to",
+    "onboarding_form#w9_invite_sent" => "sent a W-9 invite to",
+    "onboarding_form#w9_invite_skipped" => "made a W-9 invite without emailing it for",
+    "onboarding_form#w9_invite_failed" => "couldn't email a W-9 invite to",
+    "onboarding_form#batch_started" => "started sending forms for",
+    "onboarding_form#batch_finished" => "finished sending forms for",
+    "onboarding_form#batch_cancelled" => "cancelled a forms send for",
+    "onboarding_form#revoke_failed" => "couldn't close a cancelled form link for",
+    "onboarding_form#paper_not_found" => "recorded that no paper form was found for",
+    "onboarding_form#redo_all_on" => "asked everyone for new forms at",
+    "onboarding_form#redo_all_off" => "stopped asking everyone for new forms at",
+    "employee_w4#link_created" => "created a W-4 link for",
+    "employee_w4#links_closed" => "closed open W-4 links for",
+    "employee_w4#paper_recorded" => "recorded a paper W-4 for",
+    "employee_w4#paper_corrected" => "corrected a paper W-4 for",
+    "employee_w4#ssn_mismatch" => "flagged an SSN mismatch on a W-4 for",
+    "employee_w4#exempt_lapsed" => "ended an expired W-4 exemption for",
+    "employee_w4#agency_letter_recorded" => "recorded an agency withholding letter for",
+    "employee_w4#masked_copy" => "opened a masked W-4 copy for",
+    "employee_w4#agency_copy" => "opened an agency W-4 copy for",
+    "employee_w4#employee_copy" => "downloaded their W-4 copy",
+    "employee_w4#in_person_copy_issued" => "gave a W-4 copy in person to",
+    "employee_w4#assisted_launched" => "started an in-person W-4 for",
+    "employee_w4#assisted_redeemed" => "opened an in-person W-4 for",
+    "employee_w4#assisted_cancelled" => "cancelled an in-person W-4 for",
+    "employee_w4#assisted_aborted" => "stopped an in-person W-4 for",
+    "employee_w4#assisted_ssn_mismatch" => "flagged an SSN mismatch on an in-person W-4 for",
+    "employee_w4#assisted_signout_unverified" => "ended an in-person W-4 without verifying sign-out for",
+    "employee_w9#invite_created" => "created a W-9 invite for",
+    "employee_w9#invites_revoked_after_email_change" => "closed W-9 invites after an email change for",
+    "employee_w9#routes_closed" => "closed open W-9 routes for",
+    "employee_w9#quarantined" => "quarantined a W-9 for",
+    "employee_w9#quarantine_released" => "released a quarantined W-9 for",
+    "employee_w9#incident_access" => "opened a W-9 incident for",
+    "employee_w9#masked_copy" => "opened a masked W-9 copy for",
+    "employee_w9#agency_copy" => "opened an agency W-9 copy for",
+    "employee_w9#apply_tin_read" => "read the TIN to apply a W-9 for"
+  }.freeze
+  FORM_ACTION_AREAS = %w[onboarding_form employee_w4 employee_w9].freeze
+  # Headlines that are whole without a subject: "Jordan Kline downloaded their W-4 copy".
+  SUBJECTLESS_ACTIONS = %w[employee_w4#employee_copy].freeze
 
   def self.preload_pay_period_subjects(logs)
     return load_pay_period_subjects(logs) if TenantScope.current
@@ -222,6 +269,8 @@ class AuditLogPresenter
       report_headline
     elsif log.action.in?(RecordActivityQuery::EMPLOYEE_FORM_ACTIONS)
       form_headline
+    elsif log.action.in?(SUBJECTLESS_ACTIONS)
+      "#{actor_name} #{verb}"
     else
       [ actor_name, verb, subject ].compact_blank.join(" ")
     end
@@ -245,7 +294,28 @@ class AuditLogPresenter
   end
 
   def verb
-    VERBS[log.action] || fallback_verb
+    notice_outcome_verb || VERBS[log.action] || FORM_VERBS[log.action] || form_fallback_verb || fallback_verb
+  end
+
+  # W-9 notice rows are written for every attempt, so the label follows the
+  # recorded outcome: a failed or skipped attempt never reads "sent".
+  NOTICE_OUTCOME_VERBS = {
+    "employee_w9#quarantined_notice" => "the W-9 quarantine notice for",
+    "employee_w9#tin_replaced_notice" => "the W-9 TIN change notice for"
+  }.freeze
+  NOTICE_OUTCOME_PREFIXES = { "sent" => "sent", "captured" => "sent", "failed" => "couldn't send", "skipped" => "skipped" }.freeze
+
+  def notice_outcome_verb
+    notice = NOTICE_OUTCOME_VERBS[log.action] or return
+    outcome = (log.metadata || {}).with_indifferent_access[:outcome].to_s
+    "#{NOTICE_OUTCOME_PREFIXES.fetch(outcome, 'recorded')} #{notice}"
+  end
+
+  # An unlisted forms action: "w4 invite opened" reads "W-4 invite opened".
+  def form_fallback_verb
+    return unless log.action.to_s.split("#").first.in?(FORM_ACTION_AREAS)
+
+    fallback_verb.gsub(/\bw([49])\b/i) { "W-#{Regexp.last_match(1)}" }
   end
 
   # "Dana applied a Form W-4 for Jordan Kline"; a worker who signed their own
@@ -275,6 +345,7 @@ class AuditLogPresenter
 
   def fallback_subject
     type = log.record_type.to_s.sub(/^client_/, "").underscore.tr("_", " ").singularize
+    type = type.gsub(/\bw([49])\b/) { "W-#{Regexp.last_match(1)}" }
     return type if log.record_id.blank?
 
     "#{type} record"

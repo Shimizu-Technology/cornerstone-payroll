@@ -63,6 +63,7 @@ import {
   payrollItemPath,
   payRunPath,
   safeInternalReturnPath,
+  w4ReviewsPath,
   type EmployeeWorkspaceTab,
 } from '@/lib/routes';
 import { employeesApi, payStubsApi, reportsApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
@@ -560,10 +561,7 @@ function EmployeeOverview({
               <ContextRow label="Paid by" value={employeePaymentDelivery(employee).label} />
               <p className="mt-2 text-xs leading-5 text-neutral-600">{employeePaymentDelivery(employee).detail} Each pay run can use a different method.</p>
             </div>
-            <ContextRow
-              label="Tax filing"
-              value={filingStatusLabels[employee.current_w4_election?.filing_status || employee.filing_status] || employee.current_w4_election?.filing_status || employee.filing_status}
-            />
+            <TaxFilingRow companyId={companyId} employee={employee} />
           </CardContent>
         </Card>
       </div>
@@ -1017,6 +1015,33 @@ function Metric({ icon: Icon, label, value, detail }: MetricProps): ReactElement
 interface ContextRowProps {
   label: string;
   value: string;
+}
+
+/**
+ * The filing status payroll uses today (the current W-4 election), with what
+ * is coming: a W-4 the worker sent that isn't applied yet, or an applied one
+ * that starts later. Without the hint a just-sent W-4 looks ignored.
+ */
+function TaxFilingRow({ companyId, employee }: { companyId: number; employee: Employee }): ReactElement {
+  const current = employee.current_w4_election?.filing_status || employee.filing_status;
+  const label = (status: string): string => filingStatusLabels[status as keyof typeof filingStatusLabels] || status;
+  const pending = employee.pending_w4_review;
+  const upcoming = employee.upcoming_w4_election;
+  return (
+    <div>
+      <ContextRow label="Tax filing" value={label(current)} />
+      {pending ? (
+        <p className="mt-2 text-xs leading-5 text-amber-800" data-testid="tax-filing-pending-w4">
+          W-4 received {formatDate(pending.received_on)}, not yet applied. Payroll uses this status until it is.{' '}
+          <Link className="font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900" to={w4ReviewsPath(companyId, pending.id)}>Review the W-4</Link>
+        </p>
+      ) : upcoming && upcoming.filing_status !== current ? (
+        <p className="mt-2 text-xs leading-5 text-neutral-600" data-testid="tax-filing-upcoming-w4">
+          Changes to {label(upcoming.filing_status)} on {formatDate(upcoming.effective_on)}.
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 function ContextRow({ label, value }: ContextRowProps): ReactElement {

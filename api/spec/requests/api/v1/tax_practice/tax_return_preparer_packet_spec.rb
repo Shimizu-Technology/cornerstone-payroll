@@ -268,7 +268,11 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments#preparer_packet", type:
       get packet_path, headers: tax_sign_in(preparer)
 
       expect(response).to have_http_status(:ok), response.body
-      expect(response.headers["Content-Disposition"]).not_to match(/\d{4}(?!-return)|6789|sample/i)
+      disposition = response.headers["Content-Disposition"]
+      expect(disposition).to include("preparer-packet-#{tax_return.tax_year}-return-#{tax_return.id}.pdf")
+      # The return's own id is the one number allowed in the file name. Once the
+      # test database's ids reach four digits it would otherwise look like a TIN fragment.
+      expect(disposition.gsub("-return-#{tax_return.id}.pdf", "-return-ID.pdf")).not_to match(/\d{4}(?!-return)|6789|sample/i)
       cover = packet_text(response.body).first(2).join("\n").squish
       titles = outline(response.body).map { |item| item[:title] }.join("\n")
       [ cover, titles ].each do |text|

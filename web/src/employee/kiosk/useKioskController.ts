@@ -587,7 +587,9 @@ export function useKioskController({
   }, [handleDeviceError, send]);
 
   const kind = model.state.kind;
-  const onIdleScreen = kind === 'idle' || kind === 'checking';
+  // Not while a PIN is being checked: a failed heartbeat retry then would send
+  // the tablet offline in the middle of a slow sign-in.
+  const onIdleScreen = kind === 'idle';
   const [heartbeatTick, setHeartbeatTick] = useState(0);
 
   // The idle heartbeat: every 5 minutes and when the tab becomes visible; one
@@ -596,6 +598,9 @@ export function useKioskController({
     if (!onIdleScreen) return undefined;
     const delay = heartbeatFailuresRef.current === 1 ? HEARTBEAT_RETRY_MS : HEARTBEAT_MS;
     const run = () => checkStatus(() => {
+      // A check that was already on its way when a worker tapped Continue: its failure must
+      // not send the tablet offline in the middle of their sign-in. The idle screen checks again.
+      if (modelRef.current.state.kind !== 'idle') return;
       heartbeatFailuresRef.current += 1;
       if (heartbeatFailuresRef.current >= 2) {
         heartbeatFailuresRef.current = 0;
@@ -604,7 +609,9 @@ export function useKioskController({
       } else {
         setHeartbeatTick((n) => n + 1);
       }
-    }, () => setHeartbeatTick((n) => n + 1));
+    }, () => {
+      if (modelRef.current.state.kind === 'idle') setHeartbeatTick((n) => n + 1);
+    });
     const id = window.setTimeout(run, delay);
     const onVisible = () => {
       if (document.visibilityState === 'visible') run();

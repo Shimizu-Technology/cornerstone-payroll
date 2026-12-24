@@ -192,6 +192,50 @@ describe('EmployeeWorkspace imported setup certification', () => {
     expect(screen.queryByTestId('final-pay-rehearsal-slot')).toBeNull();
   });
 
+  it('shows the filing status payroll uses with a hint when a sent W-4 is not applied yet', async () => {
+    const single = { id: 31, filing_status: 'single', effective_on: '2026-01-01' };
+    apiMocks.get.mockResolvedValue({ data: {
+      ...employee, filing_status: 'single', current_w4_election: single,
+      pending_w4_review: { id: 41, received_on: '2026-12-20' },
+    } });
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    const hint = await screen.findByTestId('tax-filing-pending-w4');
+    expect(hint.textContent).toContain('W-4 received');
+    expect(hint.textContent).toContain('not yet applied');
+    expect(within(hint).getByRole('link', { name: 'Review the W-4' }).getAttribute('href')).toBe('/companies/1/employees/w4-reviews/41');
+    expect(screen.getByText('Tax filing').parentElement?.textContent).toContain('Single');
+  });
+
+  it('says when an applied W-4 changes the filing status later, and shows no hint otherwise', async () => {
+    apiMocks.get.mockResolvedValue({ data: {
+      ...employee, filing_status: 'married',
+      current_w4_election: { id: 31, filing_status: 'single', effective_on: '2026-01-01' },
+      upcoming_w4_election: { id: 32, filing_status: 'married', effective_on: '2027-01-01' },
+    } });
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect((await screen.findByTestId('tax-filing-upcoming-w4')).textContent).toMatch(/^Changes to Married Filing Jointly on /);
+    expect(screen.queryByTestId('tax-filing-pending-w4')).toBeNull();
+    unmount();
+
+    apiMocks.get.mockResolvedValue({ data: { ...employee, current_w4_election: { id: 33, filing_status: 'married', effective_on: '2026-01-01' } } });
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Tax filing')).toBeTruthy();
+    expect(screen.queryByTestId('tax-filing-pending-w4')).toBeNull();
+    expect(screen.queryByTestId('tax-filing-upcoming-w4')).toBeNull();
+  });
+
   it('shows direct deposit and its external transfer limitation on the overview', async () => {
     apiMocks.get.mockResolvedValue({ data: { ...employee, payment_delivery_method: 'direct_deposit' } });
     render(

@@ -30,6 +30,16 @@ export function hoursLabel(value: string | null | undefined): string | null {
   return `${hours} ${hours === '1' ? 'hour' : 'hours'}`;
 }
 
+/**
+ * The hours line on a pay stub. A 1099 contractor paid a flat amount has no
+ * hours, so it shows nothing rather than "0 hours"; a contractor paid by the
+ * hour keeps the line.
+ */
+export function stubHoursLabel(value: string | null | undefined, { contractor }: { contractor: boolean }): string | null {
+  if (contractor && (value === null || value === undefined || Number(value) === 0)) return null;
+  return hoursLabel(value);
+}
+
 export { formatDate as longDate, shortDate, weekdayDate } from '@/lib/display-date';
 
 /** Whole calendar days from `from` to `to` (both YYYY-MM-DD), or null if either isn't a date. */
