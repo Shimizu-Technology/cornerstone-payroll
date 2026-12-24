@@ -1649,6 +1649,13 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         targets = {entry["target"] for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]}
         for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]:
             self.assertRegex(entry["source"], r"@sha256:[0-9a-f]{64}$", "mirror sources must be digest-pinned")
+        # postgres is mirrored too (public.ecr.aws hit "Data limit exceeded" on Dec 24 2026);
+        # the tag names the exact upstream release it copies.
+        sources = {entry["target"]: entry["source"] for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]}
+        self.assertRegex(
+            sources.get("ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16", ""),
+            r"^docker\.io/library/postgres:16\.16@sha256:[0-9a-f]{64}$",
+        )
         for job_id, job in self._load_workflow()["jobs"].items():
             for svc in (job.get("services") or {}).values():
                 if svc["image"].startswith("ghcr.io/shimizu-technology/"):
