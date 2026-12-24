@@ -14,6 +14,14 @@ module Api
           rescue_from ::CertifiedPayroll::ReportBuilder::NotReady do |error|
             render json: { error: error.message }, status: :conflict
           end
+          rescue_from OfficialPdfOverlay::TemplateUnavailableError do |error|
+            render json: { error: error.message }, status: :service_unavailable
+          end
+          rescue_from PdfUnicodeFont::UnprintableName do |error|
+            render json: { error: error.message }, status: :unprocessable_entity
+          end
+
+          before_action :set_private_no_store_headers, only: :pdf
 
           def index
             ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY, required_keys: [ ::CertifiedPayroll::Setup::KEY ]) do
@@ -73,6 +81,28 @@ module Api
             render json: { report: report_json(report.reload, detail: true) }
           end
 
+          # The report drawn on the official Form WH-347 (CP-1.6), from its frozen
+          # snapshot. Anyone who can view the report can download it; until the
+          # report is signed (CP-1.7) every page is marked DRAFT. Each download is
+          # audit-logged with digests only: no worker data goes in the log.
+          def pdf
+            report = ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY,
+              required_keys: [ ::CertifiedPayroll::Setup::KEY ]) { find_report }
+            renderer = ::CertifiedPayroll::Wh347Pdf.new(report: report)
+            bytes = renderer.generate
+            AuditLog.record!(
+              user: current_user, company_id: current_company.id, organization_id: current_company.organization_id,
+              action: "#{::CertifiedPayroll::Reports::AUDIT_PREFIX}#download_pdf", record_type: "CertifiedPayrollReport",
+              record_id: report.id, subject_name: "#{report.project.code} #{report.label}", event_category: "compliance",
+              ip_address: request.remote_ip, user_agent: request.user_agent,
+              metadata: { format: renderer.report_format.key, renderer: ::CertifiedPayroll::Wh347Pdf::VERSION, draft: renderer.draft?,
+                          status: report.status, pages: renderer.page_count, snapshot_sha256: report.snapshot_sha256,
+                          pdf_sha256: Digest::SHA256.hexdigest(bytes), project_id: report.project_id }
+            )
+            skip_default_audit_log!
+            send_data bytes, filename: renderer.filename, type: "application/pdf", disposition: "attachment"
+          end
+
           def revise
             report = ::CertifiedPayroll::Reports.revise!(report: find_report, reason: params[:reason], actor: current_user,
               expected_version: expected_version!, revalidate: revalidate)
@@ -80,6 +110,12 @@ module Api
           end
 
           private
+
+          def set_private_no_store_headers
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+          end
 
           def can_build?
             StaffRolePolicy.allowed?(current_user, :payroll_operations, company: current_company)
@@ -127,7 +163,9 @@ module Api
               built_at: report.built_at.iso8601, built_by_name: report.built_by&.name,
               ready_at: report.ready_at&.iso8601, ready_by_name: report.ready_by&.name, version: report.version,
               # A late report (CertifiedPayroll::Reports.weeks): numbered after a later week's report, with the WH-347 note.
-              late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.report_notes(report).first
+              late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.report_notes(report).first,
+              # The form a PDF download is drawn on (CP-1.6); every download is a DRAFT until signing (CP-1.7).
+              pdf_format: ::CertifiedPayroll::ReportFormats::CURRENT_WH347
             }
             return json unless detail
 

@@ -1,0 +1,562 @@
+# frozen_string_literal: true
+
+module CertifiedPayroll
+  # Draws one weekly certified payroll report on the official Form WH-347
+  # (docs/certified-payroll/BUILD_PLAN.md CP-1.6, SPEC.md §6 item 1), format
+  # wh347_2025_01 in ReportFormats.
+  #
+  # Every figure comes from the report's frozen calculation_snapshot
+  # (ReportBuilder); nothing is recalculated. Only the worker's name parts are
+  # read from the employee record, because the snapshot keeps the full name in
+  # one string and the form has separate columns for them.
+  #
+  # Pages, in order:
+  #   1. Page 1 of the form, eight worker rows a sheet, repeated as needed
+  #      (each repeat carries the full header).
+  #   2. Page 2, the Statement of Compliance, with its boxes, the hourly
+  #      credit for fringe benefits table and the additional remarks.
+  #   3. Continuation pages, only when needed: itemized "Other" deductions
+  #      for workers with more items than the form's one "Other" column (the
+  #      row shows the total and names the note), fringe credit rows past the
+  #      table's eight, and remarks too long for their box.
+  #
+  # The worker identifier is the snapshot's: the last four SSN digits
+  # (XXX-XX-1234) or "Employee <id>". No worker address, phone, email or full
+  # SSN is read, so none can print.
+  #
+  # Until the report is signed (CP-1.7), every page carries a DRAFT
+  # watermark. Signing doesn't exist yet, so every download is a draft.
+  class Wh347Pdf < OfficialPdfOverlay
+    VERSION = "wh347-overlay-v1"
+    ROWS_PER_PAGE = 8
+    # The form has one "Other" deductions column; more items than this print on a continuation page.
+    OTHER_COLUMNS = 1
+    FRINGE_ROWS_PER_PAGE = 8
+    STATUS_NOTES = {
+      "superseded" => "SUPERSEDED — a later revision replaces this report. Not for submission."
+    }.freeze
+    DRAFT_NOTE = "DRAFT — not signed. The certifying official signs the Statement of Compliance before it is submitted."
+    CONTINUATION_TOP = 560.0
+    CONTINUATION_BOTTOM = 48.0
+    CONTINUATION_LEFT = 36.0
+    CONTINUATION_WIDTH = 720.0
+    ZERO = BigDecimal("0")
+
+    def initialize(report:, format_key: ReportFormats::CURRENT_WH347)
+      @report = report
+      @report_format = ReportFormats.fetch(format_key)
+      @snapshot = report.calculation_snapshot
+      super(template_path: @report_format.template_path, page_sizes: [ @report_format.page_size ])
+    end
+
+    attr_reader :report_format
+
+    def generate
+      verify_template!
+      template = load_template!
+      overlay = CombinePDF.parse(build_overlay_pdf(pages.length))
+      bases = {}
+      output = CombinePDF.new
+      pages.each_with_index do |page, index|
+        if page[:template_page]
+          output << share(bases[page[:template_page]] ||= compose(template, page[:template_page]))
+          output.pages[index] << overlay.pages[index]
+        else
+          output << overlay.pages[index]
+        end
+      end
+      output.to_pdf
+    rescue Errno::ENOENT
+      raise TemplateUnavailableError, "The registered Form WH-347 template is unavailable."
+    end
+
+    # Every value the form prints, page by page, as plain strings. Drawing
+    # reads only this, so a golden file of it pins what the PDF says.
+    def field_values
+      pages.map { |page| page.except(:template_page) }
+    end
+
+    def page_count
+      pages.length
+    end
+
+    def draft?
+      true # CP-1.7: false once a signature row exists for this report.
+    end
+
+    def filename
+      code = ActiveSupport::Inflector.transliterate(@report.project.code.to_s).gsub(/[^A-Za-z0-9-]+/, "_").gsub(/\A[_-]+|[_-]+\z/, "").first(40).presence || "Project"
+      revision = @report.revision_number.positive? ? "_Rev#{@report.revision_number}" : ""
+      "WH-347_#{code}_Payroll_#{@report.payroll_sequence_number}#{revision}_week_ending_#{@report.week_ending_on.iso8601}#{'_DRAFT' if draft?}.pdf"
+    end
+
+    private
+
+    attr_reader :report, :snapshot
+
+    def fields
+      report_format.field_map
+    end
+
+    def verify_template!
+      return if Digest::SHA256.file(template_path).hexdigest == report_format.template_sha256
+
+      raise TemplateUnavailableError, "The registered Form WH-347 template could not be verified."
+    end
+
+    # One page layout from the template; widgets and links are dropped
+    # because values are painted into the page content.
+    def compose(template, index)
+      page = template.pages.fetch(index).copy
+      page.delete(:Annots)
+      page.delete(:AA)
+      page.send(:insert_content, "q", 0)
+      page.send(:insert_content, "Q")
+      page
+    end
+
+    # A new page drawing the layout's own content streams and resources, so
+    # repeated sheets don't carry repeated copies of the form. Only the
+    # page's content list is its own, for the overlay.
+    def share(base)
+      page = base.clone
+      page[:Contents] = base[:Contents].dup
+      page
+    end
+
+    # ---- Layout -----------------------------------------------------------
+
+    def pages
+      @pages ||= begin
+        rows = snapshot.fetch("rows", []).map { |row| row_values(row) }
+        sheets = rows.empty? ? [ [] ] : rows.each_slice(ROWS_PER_PAGE).to_a
+        fringe = fringe_rows
+        notes = other_notes(rows)
+        remarks = remark_lines
+        remarks_fit = remarks_fit?(remarks.join(" "))
+        continuation = continuation_blocks(notes, fringe.drop(FRINGE_ROWS_PER_PAGE), remarks_fit ? [] : remarks)
+        continuation_pages = paginate_continuation(continuation)
+        first_continuation = sheets.length + 2
+        note_pages = note_page_numbers(continuation_pages, first_continuation)
+        total = sheets.length + 1 + continuation_pages.length
+
+        payroll = sheets.each_with_index.map do |sheet_rows, index|
+          {
+            kind: "payroll", template_page: 0, page: index + 1, page_count: total,
+            header: payroll_header, checks: payroll_checks, days: day_headers,
+            no_work: snapshot["no_work_performed"] == true,
+            rows: sheet_rows.map { |row| finish_other(row, note_pages) }
+          }
+        end
+        statement_remarks = remarks_fit ? remarks.join(" ") : "Continued on page #{note_pages.fetch(:remarks)}."
+        if fringe.length > FRINGE_ROWS_PER_PAGE
+          statement_remarks = [ "Hourly credit for fringe benefits continued on page #{note_pages.fetch(:fringe)}.", statement_remarks ].compact_blank.join(" ")
+        end
+        statement = {
+          kind: "statement", template_page: 1, page: sheets.length + 1, page_count: total,
+          header: statement_header, boxes: compliance_boxes,
+          fringe: fringe.first(FRINGE_ROWS_PER_PAGE),
+          remarks: statement_remarks.presence, certifying_official: nil, signature: nil, signed_on: nil
+        }
+        continued = continuation_pages.each_with_index.map do |blocks, index|
+          { kind: "continuation", template_page: nil, page: first_continuation + index, page_count: total,
+            title: continuation_title, blocks: blocks }
+        end
+        payroll + [ statement ] + continued
+      end
+    end
+
+    def payroll_header
+      project = snapshot.fetch("project", {})
+      {
+        project_name: project["name"].to_s,
+        project_number: project_number(project),
+        payroll_number: payroll_number,
+        business_name: snapshot["company_name"].to_s,
+        project_location: project["project_location"].to_s,
+        wd_number: wd_text,
+        week_ending: date_string(snapshot["week_ending_on"] || report.week_ending_on),
+        business_address: business_address
+      }.transform_values { |value| value.to_s }
+    end
+
+    def statement_header
+      payroll_header.slice(:project_name, :project_number, :payroll_number, :business_name, :project_location, :week_ending)
+    end
+
+    def payroll_checks
+      role = snapshot.dig("project", "contractor_role")
+      { final: report.final_report == true, prime: role == "prime", subcontractor: role == "subcontractor" }
+    end
+
+    def project_number(project)
+      contract = project["contract_number"].presence
+      sub = project["subcontract_number"].presence
+      [ contract, sub && "Sub #{sub}" ].compact.join(" / ")
+    end
+
+    def payroll_number
+      revision = report.revision_number.positive? ? " (Revision #{report.revision_number})" : ""
+      "#{report.payroll_sequence_number}#{revision}"
+    end
+
+    # "GU20260002 Mod 0, 1" for each WD, in the snapshot's order.
+    def wd_text
+      Array(snapshot["wd_references"]).group_by { |ref| ref["wd_number"] }.map do |number, refs|
+        mods = refs.map { |ref| ref["modification_number"].to_s }.uniq
+        "#{number} Mod #{mods.join(', ')}"
+      end.join("; ")
+    end
+
+    # The contractor's business address (the company), never a worker's.
+    def business_address
+      report.company.full_address.to_s.split("\n").compact_blank.join(", ")
+    end
+
+    def day_headers
+      Array(snapshot["days"]).map do |day|
+        date = Date.iso8601(day)
+        { name: date.strftime("%a")[0, 2], date: date.day.to_s }
+      end
+    end
+
+    def employees
+      @employees ||= Employee.where(company_id: report.company_id, id: snapshot.fetch("rows", []).map { |row| row["employee_id"] }.uniq)
+        .select(:id, :first_name, :middle_name, :last_name).index_by(&:id)
+    end
+
+    def workers
+      @workers ||= Array(snapshot["workers"]).index_by { |worker| worker["employee_id"] }
+    end
+
+    def row_values(row)
+      employee = employees[row["employee_id"]]
+      worker = workers[row["employee_id"]] || {}
+      first_row = !(@seen_workers ||= Set.new).include?(row["employee_id"])
+      @seen_workers << row["employee_id"]
+      daily = Array(row["daily"])
+      values = {
+        entry_number: row["entry_number"].to_s,
+        last_name: employee ? employee.last_name.to_s : row["worker_name"].to_s,
+        first_name: employee&.first_name.to_s,
+        middle_initial: employee&.middle_name.to_s.strip[0].to_s,
+        identifying_number: worker["worker_identifier"].to_s,
+        status: status_text(row),
+        classification: row["classification_name"].presence || row["classification_code"].to_s,
+        classification_code: row["classification_code"].to_s,
+        st_days: daily.map { |day| hours_text(day["st_hours"], blank_zero: true) },
+        ot_days: daily.map { |day| hours_text(day["ot_hours"], blank_zero: true) },
+        st_total: hours_text(row["st_hours"]),
+        ot_total: hours_text(row["ot_hours"]),
+        st_rate: row["basic_rate_display"].to_s,
+        ot_rate: row["ot_rate_display"].to_s,
+        fringe_credit: row["fringe_credit_total"].to_s,
+        cash_in_lieu: row["cash_in_lieu_total"].to_s,
+        project_gross: row["project_gross"].to_s
+      }
+      ensure_printable!(values)
+      values.merge(first_row ? all_work_values(worker) : blank_all_work)
+    end
+
+    def ensure_printable!(values)
+      %i[last_name first_name classification].each do |key|
+        PdfUnicodeFont.ensure_printable!(values[key], label: key == :classification ? "Classification" : "Worker", cjk: false)
+      end
+    end
+
+    def status_text(row)
+      return "J" unless row["apprentice"]
+
+      level = row["apprentice_level"].to_s.strip
+      level.empty? ? "RA" : "RA #{level}"
+    end
+
+    # 7B, 8 and 9 print once per worker, on the worker's first row: they are
+    # the whole paycheck, not this row's share.
+    def all_work_values(worker)
+      all_work = worker["all_work"]
+      return blank_all_work unless all_work
+
+      deductions = all_work.fetch("deductions", {})
+      fica = money(deductions["social_security_tax"]) + money(deductions["medicare_tax"])
+      other_items = Array(deductions["other"])
+      {
+        all_work_gross: all_work["gross"].to_s,
+        withholding: deductions["withholding_tax"].to_s,
+        fica: money_string(fica),
+        other: money_string(other_items.sum(ZERO) { |item| money(item["amount"]) }),
+        other_items: other_items.map { |item| { label: item["label"].to_s, amount: item["amount"].to_s } },
+        total_deductions: deductions["total"].to_s,
+        net: all_work["net"].to_s
+      }
+    end
+
+    def blank_all_work
+      { all_work_gross: "", withholding: "", fica: "", other: "", other_items: [], total_deductions: "", net: "" }
+    end
+
+    # The "Other" column must say what the deduction is: one item prints with
+    # its label; more than the form's columns print the total and name the
+    # continuation note that itemizes them.
+    def finish_other(row, note_pages)
+      items = row.delete(:other_items) || []
+      note = row.delete(:other_note_number)
+      row[:other_note] = if items.length > OTHER_COLUMNS
+        "Note #{note}, p. #{note_pages.fetch(:other)}"
+      elsif items.one?
+        items.first[:label]
+      else
+        ""
+      end
+      row
+    end
+
+    def other_notes(rows)
+      number = 0
+      rows.filter_map do |row|
+        next unless (row[:other_items] || []).length > OTHER_COLUMNS
+
+        number += 1
+        row[:other_note_number] = number
+        items = row[:other_items].map { |item| "#{item[:label]} #{item[:amount]}" }.join("; ")
+        name = [ row[:last_name], row[:first_name] ].compact_blank.join(", ")
+        "Note #{number}. Entry #{row[:entry_number]}, #{name} (#{row[:identifying_number]}): #{items}. Total Other #{row[:other]}."
+      end
+    end
+
+    # Workers with a plan credit in Column 6B. The hourly credit is the
+    # weekly total over the hours worked, for display; plan name, type and
+    # number arrive with fringe benefit plans (Phase 3), so those cells stay
+    # blank.
+    def fringe_rows
+      snapshot.fetch("rows", []).group_by { |row| row["employee_id"] }.filter_map do |employee_id, rows|
+        credit = rows.sum(ZERO) { |row| money(row["fringe_credit_total"]) }
+        next unless credit.positive?
+
+        hours = rows.sum(ZERO) { |row| BigDecimal(row["st_hours"].to_s) + BigDecimal(row["ot_hours"].to_s) }
+        employee = employees[employee_id]
+        name = employee ? [ employee.last_name, employee.first_name ].compact_blank.join(", ") : rows.first["worker_name"].to_s
+        hourly = hours.positive? ? money_string((credit / hours).round(2, BigDecimal::ROUND_HALF_UP)) : ""
+        { name: name, total_hourly_credit: hourly }
+      end
+    end
+
+    # Boxes 1, 2, 3 and 6 apply to every payroll; 4 when an apprentice is on
+    # it; 5 whenever the wage determination carries a fringe, including one
+    # paid wholly in cash (SPEC §6 item 2). The certifying official confirms
+    # them when signing (CP-1.7).
+    def compliance_boxes
+      rows = snapshot.fetch("rows", [])
+      apprentices = rows.any? { |row| row["apprentice"] }
+      fringe = rows.any? do |row|
+        money(row["cash_in_lieu_total"]).positive? || money(row["fringe_credit_total"]).positive? ||
+          money(row["applied_wd_fringe_credit_total"]).positive? || Array(row["cash_in_lieu_rates"]).any? { |rate| BigDecimal(rate.to_s).positive? }
+      end
+      [ true, true, true, apprentices, fringe, true ]
+    end
+
+    # The additional remarks: the snapshot's notes (a late report's note),
+    # the revision reason and the No Work statement.
+    def remark_lines
+      lines = Array(snapshot["notes"]).map(&:to_s)
+      lines << "No work performed on this project during this week." if snapshot["no_work_performed"] == true
+      lines << "Revision #{report.revision_number}: #{report.revision_reason}." if report.revision_number.positive? && report.revision_reason.present?
+      lines << "Final certified payroll for this project." if report.final_report
+      lines.compact_blank
+    end
+
+    def remarks_fit?(text)
+      return true if text.blank?
+
+      text_fits?(scratch_pdf, fields.dig(:statement, :remarks), text, size: 8, min_font_size: 6)
+    end
+
+    def continuation_title
+      "Form WH-347 continuation — Project #{snapshot.dig('project', 'code')}, payroll no. #{payroll_number}, " \
+        "week ending #{date_string(snapshot['week_ending_on'] || report.week_ending_on)}"
+    end
+
+    def continuation_blocks(notes, fringe, remarks)
+      blocks = []
+      notes.each_with_index { |note, index| blocks << { section: "other", heading: index.zero? ? "Other deductions itemized (Column 8)" : nil, text: note } }
+      fringe.each_with_index do |row, index|
+        blocks << { section: "fringe", heading: index.zero? ? "Hourly credit for fringe benefits (page 2), continued" : nil,
+                    text: "#{row[:name]}: total hourly credit $#{row[:total_hourly_credit]}" }
+      end
+      remarks.each_with_index { |line, index| blocks << { section: "remarks", heading: index.zero? ? "Additional remarks" : nil, text: line } }
+      blocks
+    end
+
+    # Packs blocks onto pages by measured height.
+    def paginate_continuation(blocks)
+      return [] if blocks.empty?
+
+      available = CONTINUATION_TOP - 24 - CONTINUATION_BOTTOM
+      pages = [ [] ]
+      used = 0.0
+      blocks.each do |block|
+        height = block_height(block)
+        if used.positive? && used + height > available
+          pages << []
+          used = 0.0
+        end
+        pages.last << block
+        used += height
+      end
+      pages
+    end
+
+    def block_height(block)
+      heading = block[:heading] ? scratch_pdf.height_of(block[:heading], width: CONTINUATION_WIDTH, size: 10, style: :bold) + 8 : 0
+      heading + scratch_pdf.height_of(block[:text], width: CONTINUATION_WIDTH, size: 9) + 4
+    end
+
+    def note_page_numbers(continuation_pages, first)
+      numbers = {}
+      continuation_pages.each_with_index do |blocks, index|
+        blocks.each { |block| numbers[block[:section].to_sym] ||= first + index }
+      end
+      numbers
+    end
+
+    def scratch_pdf
+      @scratch_pdf ||= PdfUnicodeFont.document(cjk: false, page_size: report_format.page_size, margin: 0).tap { |pdf| pdf.font("Helvetica") }
+    end
+
+    # ---- Drawing ----------------------------------------------------------
+
+    def draw_page(pdf, page_number)
+      page = pages.fetch(page_number - 1)
+      case page[:kind]
+      when "payroll" then draw_payroll(pdf, page)
+      when "statement" then draw_statement(pdf, page)
+      else draw_continuation(pdf, page)
+      end
+    end
+
+    def draw_document_status(pdf, page_number)
+      page = pages.fetch(page_number - 1)
+      draw_text_box(pdf, [ 400, 10, 767, 22 ], "Payroll no. #{payroll_number} · Page #{page[:page]} of #{page[:page_count]}", size: 7, align: :right)
+      DemoPdfFooter.draw_overlay_footer(pdf, company: report.company, y: 22)
+      return unless draft?
+
+      note = STATUS_NOTES.fetch(report.status, DRAFT_NOTE)
+      PdfPreviewWatermark.draw_page(pdf, label: "DRAFT", note: note)
+    end
+
+    def draw_payroll(pdf, page)
+      map = fields.fetch(:payroll)
+      header = page[:header]
+      draw_checkbox(pdf, map[:final_box], page.dig(:checks, :final))
+      draw_checkbox(pdf, map[:prime_box], page.dig(:checks, :prime))
+      draw_checkbox(pdf, map[:subcontractor_box], page.dig(:checks, :subcontractor))
+      %i[project_name project_number payroll_number business_name project_location wd_number week_ending business_address].each do |key|
+        draw_text_box(pdf, map.fetch(key), header[key], size: 8.5, min_font_size: 5)
+      end
+      edges = map[:day_edges]
+      page[:days].each_with_index do |day, index|
+        left, right = edges[index], edges[index + 1]
+        draw_line(pdf, [ left, map[:day_name_band][0], right, map[:day_name_band][1] ], day[:name], size: 6, align: :center, min_font_size: 4)
+        draw_line(pdf, [ left, map[:day_date_band][0], right, map[:day_date_band][1] ], day[:date], size: 6, align: :center, min_font_size: 4)
+      end
+      if page[:no_work]
+        draw_text_box(pdf, map[:rows_area], "NO WORK PERFORMED THIS WEEK", size: 20, align: :center)
+        return
+      end
+
+      page[:rows].each_with_index { |row, index| draw_row(pdf, map, index, row) }
+    end
+
+    def draw_row(pdf, map, index, row)
+      top = map[:row_tops][index]
+      split = map[:row_splits][index]
+      bottom = index + 1 < map[:row_tops].length ? map[:row_tops][index + 1] : map[:row_bottom]
+      cols = map[:columns]
+      cell = ->(key, low, high) { [ cols.fetch(key)[0], low, cols.fetch(key)[1], high ] }
+      whole = ->(key) { cell.call(key, bottom, top) }
+
+      draw_line(pdf, whole.call(:entry_number), row[:entry_number], size: 8, align: :center)
+      draw_text_box(pdf, whole.call(:last_name), row[:last_name], size: 7, min_font_size: 4.5)
+      draw_text_box(pdf, whole.call(:first_name), row[:first_name], size: 7, min_font_size: 4.5)
+      draw_line(pdf, whole.call(:middle_initial), row[:middle_initial], size: 7, align: :center)
+      draw_line(pdf, whole.call(:identifying_number), row[:identifying_number], size: 6.5, min_font_size: 4)
+      draw_line(pdf, whole.call(:status), row[:status], size: 7, align: :center, min_font_size: 5)
+      classification = text_fits?(pdf, whole.call(:classification), row[:classification], size: 6, min_font_size: 4.5) ? row[:classification] : row[:classification_code]
+      draw_text_box(pdf, whole.call(:classification), classification, size: 6, min_font_size: 4.5)
+
+      edges = map[:day_edges]
+      7.times do |day|
+        draw_line(pdf, [ edges[day], split, edges[day + 1], top ], row[:st_days][day], size: 6, align: :center, min_font_size: 4)
+        draw_line(pdf, [ edges[day], bottom, edges[day + 1], split ], row[:ot_days][day], size: 6, align: :center, min_font_size: 4)
+      end
+      draw_line(pdf, cell.call(:total_hours, split, top), row[:st_total], size: 7, align: :center, min_font_size: 5)
+      draw_line(pdf, cell.call(:total_hours, bottom, split), row[:ot_total], size: 7, align: :center, min_font_size: 5)
+      draw_line(pdf, cell.call(:rate, split, top), row[:st_rate], size: 7, align: :right, min_font_size: 5)
+      draw_line(pdf, cell.call(:rate, bottom, split), row[:ot_rate], size: 7, align: :right, min_font_size: 5)
+      %i[fringe_credit cash_in_lieu project_gross all_work_gross withholding fica total_deductions net].each do |key|
+        draw_line(pdf, whole.call(key), row[key], size: 7, align: :right, min_font_size: 4.5)
+      end
+      draw_line(pdf, cell.call(:other, split, top), row[:other], size: 7, align: :right, min_font_size: 4.5)
+      draw_line(pdf, cell.call(:other, bottom, split), row[:other_note], size: 5, min_font_size: 3.5)
+    end
+
+    # One line, at the largest size from size down to min_font_size that fits
+    # the box's width (a figure is never wrapped onto two lines unless it
+    # can't fit even at the smallest size).
+    def draw_line(pdf, rect, content, size:, min_font_size: size, align: :left)
+      return if blank_value?(content)
+
+      left, _bottom, right, _top = normalize_rect(rect)
+      width = (right - left) - 3
+      fitted = size
+      fitted -= 0.25 while fitted - 0.25 >= min_font_size && pdf.width_of(content.to_s, size: fitted) > width
+      draw_text_box(pdf, rect, content, size: fitted, min_font_size: fitted, align: align)
+    end
+
+    def draw_statement(pdf, page)
+      map = fields.fetch(:statement)
+      header = page[:header]
+      header.each { |key, value| draw_text_box(pdf, map.fetch(key), value, size: 8.5, min_font_size: 5) }
+      map[:boxes].each_with_index { |rect, index| draw_checkbox(pdf, rect, page[:boxes][index]) }
+      rows = map[:fringe_rows]
+      page[:fringe].each_with_index do |row, index|
+        low, high = rows[index + 1], rows[index]
+        draw_text_box(pdf, [ map[:fringe_name][0], low, map[:fringe_name][1], high ], row[:name], size: 6.5, min_font_size: 4.5)
+        draw_line(pdf, [ map[:fringe_total][0] + 8, low, map[:fringe_total][1], high ], row[:total_hourly_credit], size: 6.5, align: :right, min_font_size: 4.5)
+      end
+      draw_text_box(pdf, map[:remarks], page[:remarks], size: 8, min_font_size: 6, valign: :top)
+    end
+
+    def draw_continuation(pdf, page)
+      pdf.fill_color "000000"
+      pdf.bounding_box([ CONTINUATION_LEFT, CONTINUATION_TOP + 24 ], width: CONTINUATION_WIDTH, height: CONTINUATION_TOP + 24 - CONTINUATION_BOTTOM) do
+        pdf.text page[:title], size: 11, style: :bold
+        pdf.move_down 10
+        page[:blocks].each do |block|
+          if block[:heading]
+            pdf.move_down 4
+            pdf.text block[:heading], size: 10, style: :bold
+            pdf.move_down 4
+          end
+          pdf.text block[:text], size: 9
+          pdf.move_down 4
+        end
+      end
+    end
+
+    # ---- Values -----------------------------------------------------------
+
+    def hours_text(value, blank_zero: false)
+      return "" if value.nil?
+
+      number = BigDecimal(value.to_s)
+      return "" if blank_zero && number.zero?
+
+      number.to_s("F").sub(/\.0+\z/, "").sub(/(\.\d*?)0+\z/, '\1')
+    end
+
+    def money(value)
+      value.blank? ? ZERO : BigDecimal(value.to_s)
+    end
+  end
+end

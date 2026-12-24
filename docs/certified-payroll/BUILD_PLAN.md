@@ -247,6 +247,24 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
 - **Files:** `api/app/services/certified_payroll/wh347_pdf.rb`, `api/lib/assets/dol_wh347_2025_01.pdf`, format registry.
 - **Acceptance:** golden field-value files for J2 and J3 match; no full SSN, address, phone or email appears in extracted PDF text (test asserts it); a 30-worker week paginates; a worker with five "Other" deductions renders the overflow page.
 - **Depends on:** CP-1.5. **Blocked by:** nothing (B3 is a courtesy check).
+- **As built:**
+  - **Template.** `api/lib/assets/dol_wh347_2025_01.pdf`, downloaded on 2026-12-25 from `https://www.dol.gov/sites/dolgov/files/WHD/legacy/files/wh347.pdf` (the PDF the DOL forms page links), SHA-256 `fa28f033a8250dc3c209fe9c8e7f5cfcde70f8f0cb11a6ab2486eaebdd5db557`. It prints "Rev. January 2025, OMB No.: 1235-0008, Expires: 01/31/2028" and has 2 landscape pages with no fillable fields. A changed file is refused, never drawn on.
+  - **SR-15, by inspection.** Column 6B prints "TOTAL FRINGE BENEFIT CREDIT", 6C "PAYMENT IN LIEU OF FRINGE BENEFITS". Statement of Compliance box 5 starts "Fringe benefits have been paid in cash and/or to bona fide fringe benefit plans, funds, or programs." Page 1 holds 8 worker rows, each split ST/OT, and one "Other" deductions column.
+  - **Format registry.** `CertifiedPayroll::ReportFormats` registers `wh347_2025_01` with its source, digest and field map. The map's rectangles come from the template's own ruled borders and checkbox glyphs.
+  - **Renderer.** `CertifiedPayroll::Wh347Pdf` (on `OfficialPdfOverlay`) reads only the frozen `calculation_snapshot`, plus the worker's first, middle and last name from the employee record, because the form has separate name columns and the snapshot holds one string. It recalculates no pay. The pages are:
+    - Page 1 sheets of 8 rows, each with the full header.
+    - Page 2: boxes 1, 2, 3 and 6 always; 4 when an apprentice is on the payroll; 5 when any row has cash in lieu or a fringe credit. The certifying official confirms them in CP-1.7.
+    - Continuation pages only when needed.
+  - **Columns 7B, 8 and 9** print once per worker, on their first row.
+  - **"Other" deductions.** One item prints with its label. More than one prints the total and "Note N, p. X"; that note itemizes them on a continuation page.
+  - **Remarks.** The snapshot's notes (the late report note), the revision reason, "No work performed…" and "Final certified payroll…" go in Additional Remarks. Remarks too long for the box move to a continuation page.
+  - **DRAFT.** Every page carries the DRAFT watermark and "Page x of y". Signing is CP-1.7, so every download is a draft today.
+  - **Download.** `GET admin/certified_payroll/reports/:id/pdf` has the same access as viewing a report and stays dark with the module. It sends `Cache-Control: private, no-store`. Each download writes an audit entry, `certified_payroll_report#download_pdf`, holding only the format, status, page count and SHA-256 digests (no worker data). The reports page has a "Download WH-347 (PDF)" button for anyone who can open the report.
+  - **No migration.** The report doesn't store its format yet; `pdf_format` in the JSON is the current format, and CP-1.7 records it at signing.
+  - **Goldens.** `expected_wh347_fields.yml` for J2 and J3.
+  - **Follow-ups:**
+    - Page 2's plan name, type and number cells, and the apprenticeship program rows, stay blank until fringe plans and apprenticeship programs exist (plan credits are zero today). The table's hourly credit is the weekly 6B total divided by hours, for display.
+    - A classification name too long for its cell prints its code instead.
 
 #### CP-1.7 Statement of Compliance e-signature
 - **Scope:** Certifying-official designation per company (user, title, phone, email; MFA enrolled). `certified_payroll_signatures` on the `EmployeeW4Signature` pattern (ceremony version, payload/PDF/session SHA-256, `auth_level: second_factor`, typed name and title, IP, user agent). Signing requires a verified second factor within `MfaPolicy::STEP_UP_MAX_AGE_MINUTES` **with no first-factor fallback**, the same rule as `ModuleSwitch::SECOND_FACTOR_KEYS`, whatever `REQUIRE_MFA` says. Signing freezes the snapshot, stamps the verification footer, stores the signed PDF privately. Wet-signature path: download a DRAFT PDF, upload the signed scan, mark as wet-signed.

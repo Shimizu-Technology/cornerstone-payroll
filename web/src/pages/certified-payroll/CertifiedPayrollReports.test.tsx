@@ -16,8 +16,10 @@ vi.mock('@/components/layout/Header', () => ({
 }));
 vi.mock('@/services/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/api')>(),
-  default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn(), getBlobWithParams: vi.fn() },
 }));
+const saveBlob = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/save-blob', () => ({ saveBlob }));
 
 const days = ['2026-06-07', '2026-06-08', '2026-06-09', '2026-06-10', '2026-06-11', '2026-06-12', '2026-06-13'];
 const zero = '0.0000';
@@ -319,6 +321,34 @@ describe('CertifiedPayrollReports', () => {
     expect(within(strip).getAllByText('8.00')).toHaveLength(2);
     expect(within(strip).getByText('4.00')).toBeTruthy();
     expect(within(strip).getAllByText('–')).toHaveLength(4);
+  });
+
+  it('downloads the report as a DRAFT WH-347, also for someone who can only view it', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: false, report: report() }
+      : listing({ can_manage: false, weeks: [], reports: [report()] })));
+    const blob = new Blob(['%PDF-1.6'], { type: 'application/pdf' });
+    vi.mocked(api.getBlobWithParams).mockResolvedValue({ blob, filename: 'WH-347_PROJ-A_Payroll_1_week_ending_2026-06-13_DRAFT.pdf' });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    const button = await screen.findByRole('button', { name: 'Download WH-347 (PDF)' });
+    expect(screen.getByText('Every page is marked DRAFT until the report is signed.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark ready for signature' })).toBeNull();
+    await userEvent.click(button);
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(blob, 'WH-347_PROJ-A_Payroll_1_week_ending_2026-06-13_DRAFT.pdf'));
+    expect(api.getBlobWithParams).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/pdf', undefined, { companyId: 4 });
+  });
+
+  it('says when the WH-347 could not be downloaded', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: report() }
+      : listing({ weeks: [], reports: [report()] })));
+    vi.mocked(api.getBlobWithParams).mockRejectedValue(new ApiError('The registered Form WH-347 template could not be verified.', 503));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Download WH-347 (PDF)' }));
+    expect(await screen.findByText('The registered Form WH-347 template could not be verified.')).toBeTruthy();
+    expect(saveBlob).not.toHaveBeenCalled();
   });
 
   it('formats ISO dates without shifting the day', () => {
