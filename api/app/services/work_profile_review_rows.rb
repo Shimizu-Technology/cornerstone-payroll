@@ -82,8 +82,14 @@ class WorkProfileReviewRows
     @open_period&.end_date
   end
 
+  # Two passes so the usage read (committed payroll and approved shifts)
+  # runs once, and only for the workers whose row reaches the in-place
+  # check: none when a replacement clears every row.
   def rows
-    @employees.map { |employee| row_for(employee, profiles_by_employee.fetch(employee.id, [])) }
+    plans = @employees.map { |employee| plan_for(employee, profiles_by_employee.fetch(employee.id, [])) }
+    ids = plans.select { |plan| plan[:needs_usage] }.map { |plan| plan[:employee].id }
+    @usage = WorkProfileUsage.new(company: @company, employee_ids: ids, calendar: @calendar) if ids.any?
+    plans.map { |plan| row_from(plan) }
   end
 
   # Workers whose clocked time from the coverage start through `through`
@@ -115,20 +121,38 @@ class WorkProfileReviewRows
       .group_by(&:employee_id)
   end
 
+  # Set by rows for the workers that need it.
   def usage
-    @usage ||= WorkProfileUsage.new(company: @company, employee_ids: @employees.map(&:id), calendar: @calendar)
+    @usage || raise(ArgumentError, "usage was not loaded for this row")
   end
 
-  def row_for(employee, profiles)
+  # Everything about a row that needs no usage read, including the
+  # preferred action (replace) and whether the row still needs the
+  # in-place check after it.
+  def plan_for(employee, profiles)
     latest = profiles.last
     floor = earliest_start(employee, latest)
     required_from = [ @coverage_start, employee.hire_date ].compact.max
     covered_until = covered_until(employee, profiles, required_from)
     default_on = default_start(floor, latest)
     status, reason = status_for(employee, profiles, latest, required_from, covered_until)
+    held = held_back_note(employee, profiles)
+    open = !held && status != "confirmed"
+    replace = replace_candidate(employee, profiles, latest, default_on, covered_until) if open
+    blocking = blocking_profile(profiles, covered_until) if open && (replace.nil? || replace[:after])
+    {
+      employee: employee, profiles: profiles, latest: latest, floor: floor, covered_until: covered_until,
+      default_on: default_on, status: status, reason: reason, held: held, replace: replace,
+      needs_usage: blocking.present? && confirmable?(employee, blocking)
+    }
+  end
+
+  def row_from(plan)
+    employee, profiles, latest, floor, covered_until, default_on, status, reason, held, replace =
+      plan.values_at(:employee, :profiles, :latest, :floor, :covered_until, :default_on, :status, :reason, :held, :replace)
     target = nil
 
-    if (held = held_back_note(employee, profiles))
+    if held
       # A profile that only adds days at the end can't undo a handover
       # earlier in the history, so this row needs a date correction first.
       status = "needs_confirmation"
@@ -136,14 +160,17 @@ class WorkProfileReviewRows
       fixable = false
     elsif status == "confirmed"
       fixable = false
-    elsif (candidates = candidate_actions(employee, profiles, latest, default_on, covered_until)).any?
+    elsif replace && replace[:after].nil?
+      # The preferred action clears the row; nothing else is checked.
+      fixable = true
+    elsif (candidates = [ replace, in_place_candidate(employee, profiles, covered_until) ].compact).any?
       # The first action whose result payroll accepts; if none, the reason
       # for the preferred one.
       chosen = candidates.find { |candidate| candidate[:after].nil? }
       if chosen
         fixable = true
         target = chosen[:target]
-        reason = [ reason, "Confirm this profile to keep its start date of #{label(target.effective_on)}." ].compact.join(" ") if target
+        reason = [ reason, "Confirm this profile to keep its start date of #{label(target.effective_on)}." ].compact.join(" ")
       else
         fixable = false
         reason = [ reason, candidates.first[:refusal] ].compact.join(" ")
@@ -170,25 +197,28 @@ class WorkProfileReviewRows
     }
   end
 
-  # Every action that would cover the gap, in order of preference, each with
-  # the hold payroll would still apply afterwards (after: nil when none):
+  # The actions that would cover the gap, in order of preference, each with
+  # the hold payroll would still apply afterwards (after: nil when none).
+  # The second is checked only when the first is missing or held:
   # 1. replace from the suggested workweek boundary: a fresh profile from
   #    the employee record, with the history before it left as it is;
   # 2. confirm the blocking profile where it stands (a go-live copy that
   #    starts on the first day needing coverage, or when a replacement
   #    would itself be held, such as a second salary profile inside the
   #    open pay period's workweeks).
-  def candidate_actions(employee, profiles, latest, default_on, covered_until)
-    candidates = []
-    if default_on <= covered_until
-      after = held_back_note(employee, replaced(employee, profiles, latest, default_on))
-      candidates << { target: nil, after: after, refusal: "A new profile from #{label(default_on)} wouldn't clear this: #{after}" }
-    end
-    if (target = in_place_target(employee, profiles, covered_until))
-      after = held_back_note(employee, confirmed_in_place(profiles, target))
-      candidates << { target: target, after: after, refusal: "Confirming this profile as it stands wouldn't clear this: #{after}" }
-    end
-    candidates
+  def replace_candidate(employee, profiles, latest, default_on, covered_until)
+    return unless default_on <= covered_until
+
+    after = held_back_note(employee, replaced(employee, profiles, latest, default_on))
+    { target: nil, after: after, refusal: "A new profile from #{label(default_on)} wouldn't clear this: #{after}" }
+  end
+
+  def in_place_candidate(employee, profiles, covered_until)
+    target = in_place_target(employee, profiles, covered_until)
+    return unless target
+
+    after = held_back_note(employee, confirmed_in_place(profiles, target))
+    { target: target, after: after, refusal: "Confirming this profile as it stands wouldn't clear this: #{after}" }
   end
 
   # The profiles after a "replace" from `effective_on`: the open one closes

@@ -121,6 +121,43 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       expect(queries.size).to eq(1)
     end
 
+    def usage_queries
+      queries = []
+      counter = lambda do |*, payload|
+        # Column lookups on first load (SCHEMA) aren't history reads.
+        queries << payload[:sql] if payload[:name] != "SCHEMA" && payload[:sql].match?(/payroll_items|timekeeping_shift_review_decisions/)
+      end
+      ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { get "/api/v1/admin/employee_work_profile_reviews" }
+      expect(response).to have_http_status(:ok)
+      queries
+    end
+
+    it "reads no payroll or time-review history when a replacement clears every row" do
+      # Older unconfirmed profiles could be confirmed in place, but a
+      # replacement from Dec 13 already clears each row.
+      3.times do |index|
+        extra = create(:employee, company: company, department: nil, first_name: "Extra#{index}", hire_date: Date.new(2026, 1, 5))
+        create(:employee_work_profile, employee: extra, effective_on: Date.new(2026, 1, 5), confirmation_status: "needs_confirmation",
+          confirmed_by: nil, confirmed_at: nil)
+      end
+
+      expect(list_rows.values.map { |row| row["mode"] }.uniq).to eq([ "replace" ])
+      expect(usage_queries).to be_empty
+    end
+
+    it "reads payroll and time-review history once for every row that needs the in-place check" do
+      [ hourly, salaried ].each do |employee|
+        create(:employee_work_profile, employee: employee, effective_on: Date.new(2026, 12, 13), confirmation_status: "needs_confirmation",
+          confirmed_by: nil, confirmed_at: nil)
+      end
+
+      queries = usage_queries
+
+      expect(list_rows.values_at(hourly.id, salaried.id).map { |row| row["mode"] }).to eq(%w[confirm_existing confirm_existing])
+      expect(queries.count { |sql| sql.include?("timekeeping_shift_review_decisions") }).to eq(1)
+      expect(queries.count { |sql| sql.include?("payroll_items") }).to eq(1)
+    end
+
     it "saves nothing while listing" do
       expect { get "/api/v1/admin/employee_work_profile_reviews" }.not_to change(EmployeeWorkProfile, :count)
     end
