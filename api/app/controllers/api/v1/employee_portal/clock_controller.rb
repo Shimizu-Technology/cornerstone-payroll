@@ -96,7 +96,8 @@ module Api
             shift_id: input["shift_id"],
             break_id: input["break_id"],
             fully_relieved: input["fully_relieved"],
-            interrupted: input["interrupted"]
+            interrupted: input["interrupted"],
+            undo: input["undo"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed

@@ -117,6 +117,56 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
     expect(response.parsed_body.fetch("break")).to include("paid" => true, "minimum_unpaid_meal_seconds" => 2700)
   end
 
+  describe "Undo right after starting a break" do
+    let(:headers) { auth_headers("CONTENT_TYPE" => "application/json") }
+
+    before do
+      post "/api/v1/employee/clock/in", params: { action_key: "undo-in" }.to_json, headers: headers
+      expect(response).to have_http_status(:created), response.body
+      post "/api/v1/employee/clock/breaks/start", params: { action_key: "undo-lunch", break_type: "unpaid_meal" }.to_json,
+        headers: headers
+      expect(response).to have_http_status(:created).or have_http_status(:ok)
+    end
+
+    it "takes the break back, so it never shows as a break in the shift history" do
+      travel 6.seconds
+      break_id = TenantScope.with_company(company.id) { TimekeepingBreak.last.id }
+      post "/api/v1/employee/clock/breaks/end", params: { action_key: "undo-lunch-back", break_id: break_id.to_s, undo: true }.to_json,
+        headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("undone" => true, "status" => "working")
+      expect(response.parsed_body.dig("break", "status")).to eq("undone")
+      expect(response.parsed_body.dig("shift", "breaks")).to eq([])
+
+      TenantScope.with_company(company.id) do
+        brk = TimekeepingBreak.find(break_id)
+        expect(brk).to have_attributes(status: "undone", duration_seconds: 0, undone_action_key: "undo-lunch-back")
+        expect(brk.shift.reload).to have_attributes(status: "working", unpaid_break_seconds: 0, paid_break_seconds: 0)
+      end
+
+      get "/api/v1/employee/clock", headers: auth_headers
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      shifts = [ body["active_shift"], *Array(body["recent_shifts"]) ].compact
+      expect(shifts).not_to be_empty
+      expect(shifts.flat_map { |shift| shift["breaks"] }).to eq([])
+
+      # The same tap again replays; it doesn't end anything.
+      post "/api/v1/employee/clock/breaks/end", params: { action_key: "undo-lunch-back", break_id: break_id.to_s, undo: true }.to_json,
+        headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+    end
+
+    it "ends the break as usual once the undo window has passed" do
+      travel 40.seconds
+      post "/api/v1/employee/clock/breaks/end", params: { action_key: "late-undo", undo: true }.to_json, headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).not_to have_key("undone")
+      expect(response.parsed_body.dig("break", "status")).to eq("completed")
+    end
+  end
+
   it "applies the same threshold to recovered lunch records and simulated totals" do
     BreakPolicyHelpers.policy_settings!(company, minimum_unpaid_meal_minutes: 45)
     travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do

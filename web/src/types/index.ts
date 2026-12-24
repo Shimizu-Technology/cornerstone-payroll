@@ -656,6 +656,8 @@ export interface Employee {
   w4_effective_on?: string | null;
   current_w4_election?: EmployeeW4Election | null;
   upcoming_w4_election?: EmployeeW4Election | null;
+  /** A W-4 the worker sent that staff haven't applied yet. */
+  pending_w4_review?: { id: number; received_on: string } | null;
   w4_elections?: EmployeeW4Election[];
   w4_digital_enabled?: boolean;
   w4_assisted_signing_enabled?: boolean;

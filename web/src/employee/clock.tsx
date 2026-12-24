@@ -648,6 +648,11 @@ function confirmationText(result: PhoneClockActionResult): string {
       ? `${label} start already saved at ${when}. No duplicate break was created.`
       : `${label} started at ${when}.`;
   }
+  if (result.action === 'break_end' && result.undone) {
+    return result.replayed
+      ? 'That break was already taken back.'
+      : "Break taken back. You're on the clock, and it won't show as a break.";
+  }
   if (result.action === 'break_end' && result.breakEntry) {
     const label = breakName(result.breakEntry);
     const dur = formatDuration(result.breakEntry.durationSeconds);
@@ -710,6 +715,11 @@ function guamLocalToIso(dateStr: string, timeStr: string): string | null {
 const SHORT_LUNCH_SECONDS = 120;
 /** How long Undo stays on screen after the tap. */
 const UNDO_OFFER_MS = 60_000;
+/**
+ * Undo after a break start takes the break back (the server voids it within 25 s of its start),
+ * so that offer is shorter. Later, ending the break is the worker's own choice.
+ */
+const BREAK_START_UNDO_OFFER_MS = 20_000;
 
 type UndoOffer =
   | { kind: 'end_break'; shiftId: string; breakId: string; label: string; expiresAt: number }
@@ -721,7 +731,7 @@ function undoOfferFor(result: PhoneClockActionResult): UndoOffer | null {
   if (!brk) return null;
   const expiresAt = Date.now() + UNDO_OFFER_MS;
   if (result.action === 'break_start' && brk.status === 'active') {
-    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt };
+    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt: Date.now() + BREAK_START_UNDO_OFFER_MS };
   }
   if (result.action === 'break_end' && brk.breakType === 'unpaid_meal' && brk.durationSeconds !== null && brk.durationSeconds <= SHORT_LUNCH_SECONDS) {
     const choice: ClockBreakType | ClockBreakOption = brk.companyBreakTypeId
@@ -988,6 +998,7 @@ function usePhoneClock(refreshOnEntry = false) {
           shiftId: attempt.shiftId,
           breakId: attempt.breakId,
           ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
+          ...(attempt.fromUndo ? { undo: true } : {}),
         });
       }
 
@@ -1176,9 +1187,9 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [pending, submitAttempt]);
 
   /**
-   * Undo (W-B v3 mistake check). The phone has no server-side undo, so it saves the opposite
-   * punch at once: a break started by mistake ends now (a break of a few seconds is paid), and a
-   * lunch ended by mistake starts again as the same break. Nothing is ever removed.
+   * Undo (W-B v3 mistake check). A break started by mistake is taken back: the server voids it
+   * (status undone, as on the kiosk) so it never shows or counts as a break. A lunch ended by
+   * mistake starts again as the same break.
    */
   const undo = useCallback(() => {
     const offer = undoOffer;
@@ -2121,7 +2132,7 @@ function ClockActionControls({
           <div className="flex flex-wrap items-center justify-between gap-2" data-testid="clock-undo">
             <span>
               {undoOffer.kind === 'end_break'
-                ? `Started ${undoOffer.label.toLowerCase() === 'lunch' ? 'lunch' : 'a break'} by mistake? Undo ends it now. The few seconds count as paid time.`
+                ? `Started ${undoOffer.label.toLowerCase() === 'lunch' ? 'lunch' : 'a break'} by mistake? Undo takes it back, so it won't show as a break.`
                 : `That lunch was only ${formatShortSeconds(undoOffer.durationSeconds)}. Ended it by mistake? Undo puts you back on lunch.`}
             </span>
             <EmpButton variant="secondary" size="sm" onClick={undo}>

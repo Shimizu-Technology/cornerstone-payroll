@@ -11,6 +11,9 @@ module Timekeeping
     MAX_NOTES_LENGTH = 500
     MAX_REASON_LENGTH = 1000
     MAX_RECOVERY_SHIFT_SECONDS = 24 * 3600
+    # Undo right after a break start voids it. The database allows 30 s; this
+    # leaves room for a slow request (kiosk: Kiosk::UNDO_WINDOW_SECONDS).
+    BREAK_START_UNDO_SECONDS = 25
     COMPLETED_WORK_ENTRY = "completed_work"
     COMPLETED_WORK_DEFAULT_REASON = "Logged completed work after finishing."
     ACTION_KEY_PATTERN = /\A[A-Za-z0-9._:-]{1,128}\z/
@@ -808,11 +811,16 @@ module Timekeeping
       end
     end
 
-    def end_break!(action_key:, shift_id: nil, break_id: nil, fully_relieved: nil, interrupted: nil)
+    # undo: the worker tapped Undo right after starting this break. Within
+    # BREAK_START_UNDO_SECONDS of its start the break is voided ("undone", as
+    # the kiosk's Undo does), so it never shows or counts as a break; later,
+    # Undo ends it as usual.
+    def end_break!(action_key:, shift_id: nil, break_id: nil, fully_relieved: nil, interrupted: nil, undo: nil)
       key = normalize_action_key!(action_key)
       requested_shift_id = normalize_optional_shift_id!(shift_id)
       requested_break_id = normalize_optional_id!(break_id, code: "invalid_break_id", message: "Supply a valid break ID.")
       requested_relief = normalize_break_relief!(fully_relieved: fully_relieved, interrupted: interrupted)
+      requested_undo = parse_strict_boolean!(undo, code: "invalid_undo", message: "Supply true or false for undo.") == true
 
       with_fenced_write_locks(create_subject: true) do |locked_company, _activation, fresh_employee, fresh_link, fresh_user, subject|
         fp_params = {
@@ -820,6 +828,7 @@ module Timekeeping
           break_id: requested_break_id
         }
         fp_params[:fully_relieved] = requested_relief unless requested_relief.nil?
+        fp_params[:undo] = true if requested_undo
         fingerprint = build_extended_fingerprint(
           channel: "phone",
           action_type: "break_end",
@@ -948,6 +957,11 @@ module Timekeeping
           )
         end
 
+        if requested_undo && occurred_at - brk.started_at <= BREAK_START_UNDO_SECONDS
+          next undo_break_start!(brk: brk, shift: shift, occurred_at: occurred_at, key: key, fingerprint: fingerprint,
+            company: locked_company, subject: subject, employee: fresh_employee, user: fresh_user, link: fresh_link)
+        end
+
         if brk.on_duty_meal? && requested_relief == true
           raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
         end
@@ -1038,6 +1052,58 @@ module Timekeeping
         )
       end
     end
+
+    # The break voided as the kiosk's Undo does it (Kiosk#undo_action!): the
+    # database allows it only within 30 s of the start.
+    def undo_break_start!(brk:, shift:, occurred_at:, key:, fingerprint:, company:, subject:, employee:, user:, link:)
+      brk.update!(
+        status: "undone",
+        ended_at: brk.started_at,
+        end_work_date: brk.start_work_date,
+        duration_seconds: 0,
+        paid: false,
+        qualifying_unpaid_meal: false,
+        fully_relieved: nil,
+        undone_at: occurred_at,
+        undone_action_key: key
+      )
+      shift.update!(status: "working")
+      shift.association(:breaks).reset
+
+      payload = {
+        "action" => "break_end",
+        "action_key" => key,
+        "saved" => true,
+        "undone" => true,
+        "status" => shift.status,
+        "timezone" => shift.timezone,
+        "break" => serialize_break(brk),
+        "shift" => serialize_shift(shift, related_shifts: load_related_shifts(company, subject, shift, occurred_at), now: occurred_at),
+        "review_exceptions" => []
+      }
+      record_non_punch_action!(
+        action_type: "break_end",
+        capture_channel: "phone",
+        response_status: 200,
+        company: company,
+        subject: subject,
+        employee: employee,
+        shift: shift,
+        user: user,
+        link: link,
+        action_key: key,
+        fingerprint: fingerprint,
+        payload: payload,
+        audit_metadata: {
+          break_id: brk.id,
+          break_type: brk.break_type,
+          undone: true,
+          work_date: brk.start_work_date.iso8601,
+          timezone: brk.timezone
+        }
+      )
+    end
+    private :undo_break_start!
 
     def record_exception!(
       action_key:, shift_id:, exception_type:, reason:, evidence_summary:,

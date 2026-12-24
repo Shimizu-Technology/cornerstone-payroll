@@ -86,6 +86,21 @@ RSpec.describe "Staff page reads", type: :request do
     expect(queries.grep(/FROM "payroll_bridge_overlap_decisions"/)).to be_empty
   end
 
+  it "names a W-4 the worker sent that staff haven't applied, so the overview doesn't look stale" do
+    expect(read("employees/#{employee.id}").fetch("data")["pending_w4_review"]).to be_nil
+
+    request = EmployeeChangeRequest.new(company:, employee:, requested_by: actor, request_kind: "w4",
+      proposed_changes: { "filing_status" => "married", "received_on" => "2026-12-20" }, original_values: {})
+    request.save!(validate: false)
+
+    data = read("employees/#{employee.id}").fetch("data")
+    expect(data["pending_w4_review"]).to eq("id" => request.id, "received_on" => "2026-12-20")
+    expect(data.fetch("filing_status")).not_to eq("married")
+
+    request.update_columns(status: EmployeeChangeRequest.statuses.fetch("approved"))
+    expect(read("employees/#{employee.id}").fetch("data")["pending_w4_review"]).to be_nil
+  end
+
   it "loads status authors together and reuses the histories for current and upcoming elections" do
     events = 6.times.map do |i|
       author = create(:user, company:, organization: company.organization, role: "admin", name: "Operator #{i}")

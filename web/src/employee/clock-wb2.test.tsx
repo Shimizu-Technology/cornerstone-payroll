@@ -193,6 +193,34 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     expect(await screen.findByText('This lunch is already in payroll. Ask your manager.')).toBeTruthy();
   });
 
+  it('Undo right after a lunch start takes the lunch back instead of saving a short lunch', async () => {
+    const ends: Array<Record<string, unknown> | null> = [];
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ break_types: ['unpaid_meal'] })),
+      'POST /employee/clock/breaks/start': ({ body }) => breakResult('break_start', { ...lunch, started_at: '2026-12-06T10:14:00+10:00' }, 'on_break', body?.action_key),
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        ends.push(body);
+        return Response.json({
+          action: 'break_end', action_key: body?.action_key, saved: true, undone: true, status: 'working', timezone: 'Pacific/Guam',
+          break: { ...lunch, status: 'undone', started_at: '2026-12-06T10:14:00+10:00', ended_at: '2026-12-06T10:14:00+10:00', duration_seconds: 0 },
+          shift: shift({ status: 'working', breaks: [] }),
+        });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Lunch · unpaid' }));
+    const undo = await screen.findByTestId('clock-undo');
+    expect(undo.textContent).toContain("Undo takes it back, so it won't show as a break.");
+    expect(undo.textContent).not.toContain('paid time');
+    await user.click(within(undo).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(ends).toHaveLength(1));
+    expect(ends[0]).toMatchObject({ break_id: '61', undo: true });
+    expect(await screen.findByText("Break taken back. You're on the clock, and it won't show as a break.")).toBeTruthy();
+    expect(screen.queryByText(/Lunch.*< 1m/)).toBeNull();
+  });
+
   it('an Undo tapped after its window does nothing', async () => {
     const starts: Array<Record<string, unknown> | null> = [];
     const ends: Array<Record<string, unknown> | null> = [];
@@ -213,7 +241,7 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     await user.click(await screen.findByRole('button', { name: 'Lunch · unpaid' }));
     await waitFor(() => expect(starts).toHaveLength(1));
     const undo = await screen.findByTestId('clock-undo');
-    // The phone slept past the 60-second window before its timer fired.
+    // The phone slept past the window before its timer fired.
     const realNow = Date.now();
     const later = vi.spyOn(Date, 'now').mockReturnValue(realNow + 61_000);
     await user.click(within(undo).getByRole('button', { name: 'Undo' }));

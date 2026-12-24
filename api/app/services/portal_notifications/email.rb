@@ -352,10 +352,14 @@ module PortalNotifications
       elsif events.one? && event.event_type == "w4_renewal_reminder" && event.metadata["deadline"]
         date = Date.iso8601(event.metadata.fetch("deadline")).strftime("%b %-d, %Y")
         details = [ "Your exemption from withholding ends after #{date}. If your employer does not receive a new Form W-4 by #{date}, income tax withholding will be figured with the standard calculation, and the amount depends on your pay." ]
-      elsif events.one? && event.event_type == "w4_status_changed" && event.metadata["status"] == "pending"
-        name = safe_display_text(event.subject.employee.full_name)
-        name = nil if HrTaskEvidence.normalize_for_scan(name)&.match?(HrTaskEvidence::SSN_PATTERN)
-        details = [ "#{name.presence || 'An employee'} signed a new W-4. Cornerstone is reviewing it." ]
+      elsif events.one? && form_received?(event)
+        # A worker's new W-4 or W-9: who sent which form, and where to review
+        # it. Nothing from the form itself.
+        w4 = event.event_type == "w4_status_changed"
+        heading = w4 ? "W-4 received" : "W-9 received"
+        name = received_form_sender(event.subject.employee, w4: w4)
+        details = [ w4 ? "#{name} signed a new Form W-4. It's waiting for review and doesn't change withholding until it's applied." :
+          "#{name} sent a Form W-9. It's waiting for review." ]
       elsif events.one? && event.event_type == "w4_invalid"
         reason = W4ReviewDecision::INVALID_REASONS[event.metadata["invalid_reason"]]
         details = [ "#{reason}. Your withholding hasn't changed. #{details.first}" ] if reason
@@ -384,6 +388,17 @@ module PortalNotifications
         heading: heading, paragraphs: [ context, *details, SIGN_IN_LINE ],
         action: { label: "Open portal", url: scoped_url(audience, event) }, footer_lines: footer_lines
       )
+    end
+
+    def form_received?(event)
+      (event.event_type == "w4_status_changed" && event.metadata["status"] == "pending") ||
+        (event.event_type == "w9_status_changed" && event.metadata["status"] == "received")
+    end
+
+    def received_form_sender(employee, w4:)
+      name = safe_display_text(employee&.full_name)
+      name = nil if HrTaskEvidence.normalize_for_scan(name)&.match?(HrTaskEvidence::SSN_PATTERN)
+      name.presence || (w4 ? "An employee" : "A contractor")
     end
 
     def scoped_url(audience, event)
@@ -420,9 +435,9 @@ module PortalNotifications
       when :changes then audience == "staff" ? "client-change-requests" : "change-requests"
       when :w4_reviews then "employees/w4-reviews"
       when :w4_renewals then "employees/w4-exempt-renewals"
-      when :w4_status then "employees"
+      when :w4_status then form_received?(event) ? "employees/w4-reviews" : "employees"
       when :w9_reviews then "employees/w9-reviews"
-      when :w9_status then "employees"
+      when :w9_status then form_received?(event) ? "employees/w9-reviews" : "employees"
       when :contact_changes then "change-requests?view=contact"
       when :credentials then "credentials"
       when :timekeeping_kiosks then "timekeeping-kiosks"

@@ -874,12 +874,14 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     async endBreak(
       linkId: string,
       actionKey: string,
-      payload: { shiftId?: string | null; breakId?: string | null; fullyRelieved?: boolean | null } = {},
+      payload: { shiftId?: string | null; breakId?: string | null; fullyRelieved?: boolean | null; undo?: boolean } = {},
     ): Promise<PhoneClockActionResult> {
       const body: Record<string, unknown> = { action_key: actionKey };
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.breakId) body.break_id = payload.breakId;
       if (typeof payload.fullyRelieved === 'boolean') body.fully_relieved = payload.fullyRelieved;
+      // Undo right after a break start: the server voids the break instead of ending it.
+      if (payload.undo) body.undo = true;
       const response = await send(
         employeeUrl(base, '/employee/clock/breaks/end'),
         { linkId, method: 'POST', body },

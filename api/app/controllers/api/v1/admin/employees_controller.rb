@@ -875,6 +875,14 @@ module Api
             data["upcoming_w4_election"] = serialize_w4_election(
               elections.select { |election| election.effective_on > PayrollBusinessClock.today }.min_by { |election| [ election.effective_on, election.id ] }
             )
+            # A W-4 the worker sent that staff haven't applied: the overview
+            # shows the current election with "W-4 received, not yet applied".
+            pending_w4 = EmployeeChangeRequest.w4.pending.where(company_id: employee.company_id, employee_id: employee.id)
+              .order(created_at: :desc, id: :desc).first
+            data["pending_w4_review"] = pending_w4 && {
+              "id" => pending_w4.id,
+              "received_on" => (pending_w4.proposed_changes["received_on"].presence || pending_w4.created_at.to_date.iso8601)
+            }
             if ModuleSwitch.on?(employee.company, W4PaperEntryService::KEY)
               data["w4_digital_enabled"] = true
               data["w4_editions"] = W4PaperEntryService.editions_payload

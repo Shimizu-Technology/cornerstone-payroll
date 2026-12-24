@@ -16,7 +16,7 @@ import { guamDate } from './kiosk-pin';
 import { emailOwnStatement, statementEmailProblem } from './statement-email';
 import { focusHeadingOnNextScreen } from './focus';
 import {
-  comparisonLine, daysUntilLabel, formatHours, formatMoney, hoursLabel, longDate, paymentLine, paymentStatus, pdfDownloadLabel, shortDate, splitCurrencySegments, weekdayDate,
+  comparisonLine, daysUntilLabel, formatHours, formatMoney, longDate, paymentLine, paymentStatus, pdfDownloadLabel, shortDate, splitCurrencySegments, stubHoursLabel, weekdayDate,
 } from './format';
 import { today } from './config';
 import { Amount, HideAmountsToggle } from './HideAmounts';
@@ -165,7 +165,7 @@ function Comparison({ statement, statements }: { statement: StatementSummary; st
 }
 
 function StatementRow({ statement, selected, to, onSelect }: { statement: StatementSummary; selected?: boolean; to: string; onSelect?: () => void }): ReactElement {
-  const hours = hoursLabel(statement.totalHours);
+  const hours = stubHoursLabel(statement.totalHours, { contractor: useContractor() });
   const period = formatDateRange(statement.periodStart, statement.periodEnd);
   const status = paymentStatus(statement.payment);
   const details = [period, hours].filter(Boolean).join(' · ');
@@ -238,7 +238,7 @@ function PayComingSoon(): ReactElement {
 // ---------- Home ----------
 
 function LatestPay({ statement, statements }: { statement: StatementSummary; statements: StatementSummary[] }): ReactElement {
-  const hours = hoursLabel(statement.totalHours);
+  const hours = stubHoursLabel(statement.totalHours, { contractor: useContractor() });
   return (
     <div className="space-y-4">
       <div>
@@ -905,7 +905,7 @@ export function StubDetailView({
     </div>
   );
   const period = formatDateRange(stub.periodStart, stub.periodEnd);
-  const hours = hoursLabel(stub.totalHours);
+  const hours = stubHoursLabel(stub.totalHours, { contractor });
   const quickbooks = stub.source === 'quickbooks';
   const hasOnlyYtdEarnings = stub.earnings.length > 0 && stub.earnings.every(isYtdOnlyEarning);
   return (

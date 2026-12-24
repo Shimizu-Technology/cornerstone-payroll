@@ -47,10 +47,15 @@ export function humanizeAuditKey(value: string): string {
   return FIELD_LABELS[value] || value.replace(/[._]/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+// Form names in raw keys ("w4", "w9") read as the form: "W-4", "W-9".
+export function formatFormNames(text: string): string {
+  return text.replace(/\bw([49])\b/gi, 'W-$1');
+}
+
 export function formatAuditAction(action: string): string {
   const [area, verb] = action.split('#');
   const cleanedArea = area.replace(/^client_/, 'client ').replace(/^admin_/, 'admin ').replace(/\//g, ' ').replace(/_/g, ' ');
-  return `${humanizeAuditKey(cleanedArea)} ${verb ? verb.replace(/_/g, ' ') : ''}`.trim();
+  return formatFormNames(`${humanizeAuditKey(cleanedArea)} ${verb ? verb.replace(/_/g, ' ') : ''}`.trim());
 }
 
 export function displayAuditAction(log: AuditLogEntry): string {

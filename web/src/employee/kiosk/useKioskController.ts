@@ -587,7 +587,9 @@ export function useKioskController({
   }, [handleDeviceError, send]);
 
   const kind = model.state.kind;
-  const onIdleScreen = kind === 'idle' || kind === 'checking';
+  // Not while a PIN is being checked: a failed heartbeat retry then would send
+  // the tablet offline in the middle of a slow sign-in.
+  const onIdleScreen = kind === 'idle';
   const [heartbeatTick, setHeartbeatTick] = useState(0);
 
   // The idle heartbeat: every 5 minutes and when the tab becomes visible; one
