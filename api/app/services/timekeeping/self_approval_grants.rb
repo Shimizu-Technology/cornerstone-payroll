@@ -147,14 +147,25 @@ module Timekeeping
     def candidates(grants)
       held = grants.reject(&:revoked?).map(&:user_id)
       linked = EmployeeAccountLink.where(company_id: @company.id).select(:user_id)
-      # Narrow to people approver? could accept before the limit, so a company
-      # with many employee logins never crowds an approver out of the list.
+      # Narrow in SQL to people approver? could accept, then apply approver?
+      # before the limit: page through in name order until the list is full, so
+      # neither employee logins nor client managers without access to this
+      # company can crowd an eligible approver out.
       reviewers = TimekeepingReviewGroupReviewer.active.where(company_id: @company.id).select(:user_id)
       client_managers = User.where(role: :client, client_access_level: "manager", organization_id: @company.organization_id)
       potential = User.where(id: reviewers).or(client_managers)
-      User.active.where(id: linked).where(id: potential.select(:id)).where.not(id: held + [ @actor.id ])
-        .order(:name, :id).limit(CANDIDATE_LIMIT).filter_map do |user|
-        { id: user.id.to_s, name: user.name, email: user.email } if self.class.approver?(user, @company)
+      scope = User.active.where(id: linked).where(id: potential.select(:id)).where.not(id: held + [ @actor.id ]).order(:name, :id)
+      rows = []
+      offset = 0
+      loop do
+        page = scope.offset(offset).limit(CANDIDATE_LIMIT).to_a
+        page.each do |user|
+          rows << { id: user.id.to_s, name: user.name, email: user.email } if self.class.approver?(user, @company)
+          return rows if rows.size >= CANDIDATE_LIMIT
+        end
+        return rows if page.size < CANDIDATE_LIMIT
+
+        offset += CANDIDATE_LIMIT
       end
     end
 

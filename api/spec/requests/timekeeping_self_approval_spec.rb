@@ -300,6 +300,28 @@ RSpec.describe "Optional self-approval of time", type: :request do
     expect(response.parsed_body["candidates"].map { |row| row["id"] }).to eq([ manager_north.id.to_s ])
   end
 
+  it "lists an eligible approver even when ineligible client managers in the organization sort before them" do
+    setup_groups_and_shifts!
+    make_manager_north_own_employee_a!
+    stub_const("Timekeeping::SelfApprovalGrants::CANDIDATE_LIMIT", 2)
+    ENV[DemoOutbound::ENV_KEY] = [ ENV[DemoOutbound::ENV_KEY], *3.times.map { |index| "abel#{index}.rev@demo-clock.example" } ].join(",")
+    outsiders = TenantScope.with_company(company.id) do
+      3.times.map do |index|
+        employee = create(:employee, company: company, department: nil, first_name: "Abel#{index}", last_name: "Client", employment_type: "hourly")
+        # Same organization, client manager of another company only: no access to this one.
+        user = create(:user, role: :client, client_access_level: "manager", organization: organization, company: home_company,
+          name: "Abel Client #{index}", email: "abel#{index}.rev@demo-clock.example", clerk_id: "user_rev_abel_#{index}")
+        EmployeeAccountLink.create!(user: user, company: company, employee: employee, status: "active")
+        user
+      end
+    end
+    expect(outsiders.map { |user| Timekeeping::SelfApprovalGrants.approver?(user, company) }).to all(be(false))
+
+    get "/api/v1/admin/timekeeping_self_approval_grants", headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["candidates"].map { |row| row["id"] }).to eq([ manager_north.id.to_s ])
+  end
+
   it "keeps today's refusal while the setting is off" do
     ctx = setup_groups_and_shifts!
     make_manager_north_own_employee_a!
