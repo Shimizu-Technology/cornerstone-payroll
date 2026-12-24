@@ -375,6 +375,24 @@ describe('WorkProfilesPage', () => {
     expect(within(avery).getByTestId('backdate-warning').textContent).toMatch(/before the go-live date/);
   });
 
+  it('does not warn about a mid-workweek go-live suggestion that starts the go-live workweek', async () => {
+    const user = userEvent.setup();
+    const replacement = row({
+      status: 'needs_confirmation', earliest_effective_on: '2026-03-03', suggested_effective_on: '2026-09-27',
+      suggestion: { ...row({}).suggestion!, effective_on: '2026-09-27' },
+    });
+    api.list.mockResolvedValue({ data: list({ rows: [replacement], counts: { needs_confirmation: 1 }, go_live_effective_on: '2026-10-01', coverage_start: '2026-10-01' }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    const avery = rowFor('Avery Synthetic');
+    expect(within(avery).queryByTestId('backdate-warning')).toBeNull();
+    const start = within(avery).getByLabelText('Start date for Avery Synthetic');
+    await user.clear(start);
+    await user.type(start, '2026-09-20');
+    expect(within(avery).getByTestId('backdate-warning').textContent).toMatch(/before the go-live date/);
+  });
+
   it('sends a replacement row with mode replace', async () => {
     const user = userEvent.setup();
     api.list.mockResolvedValue({ data: list({ rows: [row({})], counts: { suggested: 1 } }) });

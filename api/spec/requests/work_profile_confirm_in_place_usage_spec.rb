@@ -3,9 +3,9 @@
 require "rails_helper"
 
 # Confirming a profile in place is refused once an approved shift falls on
-# one of its dates, read the way time review reads them: the latest
-# correction's work dates when there is one, from clock-in to clock-out (an
-# overnight shift touches both days). Checked on the bulk and the single
+# one of its dates, from clock-in to clock-out (an overnight shift touches
+# both days): the dates the decision approved (its own correction, or the
+# shift's original dates), or the shift's current corrected dates. Checked on the bulk and the single
 # confirm endpoints.
 RSpec.describe "Confirming in place after approved time", type: :request do
   include NativeTimePayFixture
@@ -66,8 +66,18 @@ RSpec.describe "Confirming in place after approved time", type: :request do
     end
   end
 
+  # Approves the shift as it stands now: decision 1 targets its latest
+  # correction (or revision 0), the way time review records it.
   def approve!(shift)
-    approve_native_shift!(company: company, shift: shift, admin: admin, group: setup[:group], activation: setup[:activation])
+    TenantScope.with_company(company.id) do
+      correction = TimekeepingShiftCorrection.where(shift_id: shift.id).order(:revision_number).last
+      TimekeepingShiftReviewDecision.create!(company: company, clock_subject: shift.clock_subject,
+        employee_id: shift.clock_subject.employee_id, shift: shift, module_switch: setup[:activation], review_group: setup[:group],
+        actor_user: admin, decision_number: 1, shift_correction: correction, target_source_revision: correction&.revision_number || 0,
+        review_status: "approved", overtime_authorization_status: "not_applicable", compensable_worked_seconds: shift.worked_seconds,
+        reason: "Approved for the usage check", action_key: "usage-#{shift.id}-#{SecureRandom.hex(4)}",
+        request_fingerprint: SecureRandom.hex(32), decided_at: Time.current, metadata: {})
+    end
   end
 
   def confirm_bulk!
@@ -108,15 +118,36 @@ RSpec.describe "Confirming in place after approved time", type: :request do
     expect_refused_on_both_endpoints
   end
 
-  it "is not refused by a shift whose correction moved it before the profile" do
-    moved_out = shift!(clock_in: guam(Date.new(2026, 12, 14), 8), clock_out: guam(Date.new(2026, 12, 14), 16))
-    correct_to!(moved_out, Date.new(2026, 12, 10))
-    approve!(moved_out)
+  context "when a correction moved the shift before the profile and that correction was approved" do
+    before do
+      moved_out = shift!(clock_in: guam(Date.new(2026, 12, 14), 8), clock_out: guam(Date.new(2026, 12, 14), 16))
+      correct_to!(moved_out, Date.new(2026, 12, 10))
+      approve!(moved_out)
+    end
 
-    confirm_single!
+    it "is not refused on the single endpoint" do
+      confirm_single!
 
-    expect(response).to have_http_status(:ok)
-    expect(profile.reload.confirmation_status).to eq("confirmed")
+      expect(response).to have_http_status(:ok)
+      expect(profile.reload.confirmation_status).to eq("confirmed")
+    end
+
+    it "is not refused on the bulk endpoint" do
+      confirm_bulk!
+
+      expect(response).to have_http_status(:ok)
+      expect(profile.reload.confirmation_status).to eq("confirmed")
+    end
+  end
+
+  it "is still refused when a shift approved on one of the profile's dates is later corrected away from them" do
+    # Approved on Monday Dec 14 (revision 0), then corrected to Thursday
+    # Dec 10, before the profile. The approval of Dec 14 still stands.
+    shift = shift!(clock_in: guam(Date.new(2026, 12, 14), 8), clock_out: guam(Date.new(2026, 12, 14), 16))
+    approve!(shift)
+    correct_to!(shift, Date.new(2026, 12, 10))
+
+    expect_refused_on_both_endpoints
   end
 
   it "is refused after an approved overnight shift that ends on one of the profile's dates" do

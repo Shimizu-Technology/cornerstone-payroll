@@ -28,6 +28,16 @@ class WorkProfileReviewRows
   }.freeze
   # Covered with no end: the open profile carries on.
   FOREVER = Date.new(9999, 12, 31)
+  # A profile as it would stand after a proposed action, for checking that
+  # the action leaves nothing payroll still refuses.
+  Proposed = Struct.new(:effective_on, :ends_on, :pay_basis, :overtime_status, :confirmed, keyword_init: true) do
+    def self.from(profile, **changes)
+      new(effective_on: profile.effective_on, ends_on: profile.ends_on, pay_basis: profile.pay_basis,
+        overtime_status: profile.overtime_status, confirmed: profile.confirmed?, **changes)
+    end
+
+    def confirmed? = confirmed
+  end
 
   attr_reader :coverage_start, :open_period_start, :go_live_effective_on
 
@@ -78,18 +88,20 @@ class WorkProfileReviewRows
 
   # Workers whose clocked time from the coverage start through `through`
   # (today, or the first open pay period's end when that is later) can't
-  # all be paid: a day no confirmed, reviewed profile covers, or a legal
-  # workweek split between profiles payroll can't price together. Returns
-  # [[employee, first problem date], ...]. Go-live readiness uses this with
-  # for_go_live, the same inputs the page uses, so they agree.
+  # all be paid: a day no confirmed, reviewed profile covers, or a hold the
+  # page shows too (held_back: a legal workweek split between profiles
+  # payroll can't price together, or a change inside the open pay period
+  # payroll refuses), so one rule decides both. Returns [[employee, first problem date],
+  # ...]. Go-live readiness uses this with for_go_live, the same inputs the
+  # page uses, so they agree.
   def coverage_gaps(through: [ @today, open_period_end ].compact.max)
     @employees.filter_map do |employee|
       start = [ @coverage_start, employee.hire_date ].compact.max
       finish = [ through, start ].max
       profiles = profiles_by_employee.fetch(employee.id, [])
       gap = covered_until(employee, profiles, start)
-      split = split_workweek(profiles, from: workweek_start(start), through: finish)
-      problem = [ (gap if gap <= finish), split&.last&.effective_on ].compact.min
+      held = held_back(employee, profiles)
+      problem = [ (gap if gap <= finish), held&.fetch(:on) ].compact.min
       [ employee, problem ] if problem
     end
   end
@@ -125,8 +137,17 @@ class WorkProfileReviewRows
     elsif status == "confirmed"
       fixable = false
     elsif default_on <= covered_until
-      fixable = true
-    elsif (target = in_place_target(employee, profiles, covered_until))
+      # Fixable only if the new profile leaves nothing payroll refuses.
+      after = held_back_note(employee, replaced(employee, profiles, latest, default_on))
+      fixable = after.nil?
+      reason = [ reason, "A new profile from #{label(default_on)} wouldn't clear this: #{after}" ].compact.join(" ") if after
+    elsif (target = in_place_target(employee, profiles, covered_until)) &&
+        (after = held_back_note(employee, confirmed_in_place(profiles, target)))
+      # Confirming it where it stands would still leave payroll refusing.
+      fixable = false
+      reason = [ reason, "Confirming this profile as it stands wouldn't clear this: #{after}" ].compact.join(" ")
+      target = nil
+    elsif target
       fixable = true
       reason = [ reason, "Confirm this profile to keep its start date of #{label(target.effective_on)}." ].compact.join(" ")
     else
@@ -151,6 +172,21 @@ class WorkProfileReviewRows
     }
   end
 
+  # The profiles after a "replace" from `effective_on`: the open one closes
+  # the day before (EmployeeWorkProfileChangeService), and a confirmed
+  # profile on the worker's current pay type follows.
+  def replaced(employee, profiles, latest, effective_on)
+    suggestion = suggestion_for(employee, latest, effective_on)
+    kept = profiles.map { |profile| Proposed.from(profile, **(profile.ends_on ? {} : { ends_on: effective_on - 1.day })) }
+    kept + [ Proposed.new(effective_on: effective_on, ends_on: nil, pay_basis: suggestion[:pay_basis],
+      overtime_status: suggestion[:overtime_status], confirmed: true) ]
+  end
+
+  # The profiles after `target` is confirmed where it stands.
+  def confirmed_in_place(profiles, target)
+    profiles.map { |profile| profile.equal?(target) ? Proposed.from(profile, confirmed: true) : Proposed.from(profile) }
+  end
+
   # The hard floor. A new profile must start after every existing one, open
   # or ended, so it never overlaps history. With no history, the hire date.
   def earliest_start(employee, latest)
@@ -162,10 +198,13 @@ class WorkProfileReviewRows
   # The open pay period's first workweek, but never before the floor. A
   # profile that follows another one, open or ended, starts on a workweek
   # boundary, so one legal workweek is never split between two profiles.
+  # With a mid-workweek go-live date, that is the go-live workweek's start
+  # (Sep 27 for a Thursday Oct 1), so an older profile is replaced cleanly;
+  # a copy starting on the go-live date itself is confirmed in place.
   def default_start(floor, latest)
-    start = [ floor, @coverage_start ].compact.max
-    return start unless latest
+    return [ floor, @coverage_start ].compact.max unless latest
 
+    start = [ floor, workweek_start(@coverage_start) ].compact.max
     week_start = workweek_start(start)
     week_start == start ? start : week_start + 7.days
   end
@@ -265,10 +304,17 @@ class WorkProfileReviewRows
   end
 
   def held_back_note(employee, profiles)
+    held_back(employee, profiles)&.fetch(:note)
+  end
+
+  # What holds a worker back however their coverage gaps are fixed, as
+  # { note:, on: (the first date it affects) }, or nil. The page and
+  # coverage_gaps (go-live readiness) both read this.
+  def held_back(employee, profiles)
     if (split = split_workweek(profiles, from: workweek_start(@coverage_start)))
-      split_note(*split)
-    else
-      open_period_note(employee, profiles)
+      { note: split_note(*split), on: split.last.effective_on }
+    elsif (hold = open_period_hold(employee, profiles))
+      { note: open_period_note(hold), on: hold[:changes_on] }
     end
   end
 
@@ -279,14 +325,14 @@ class WorkProfileReviewRows
   # The hours worksheet scans all 7 days of a workweek and blocks
   # mixed_pay_basis_workweek and mixed_exemption_workweek; salary time
   # allocation needs one profile per workweek.
-  def split_workweek(profiles, from:, through: FOREVER)
+  def split_workweek(profiles, from:)
     profiles.each_cons(2) do |before, after|
       next unless before.ends_on
 
       week = workweek_start(after.effective_on)
       next if week == after.effective_on
       next unless workweek_start(before.ends_on) == week
-      next if week < from || week > through
+      next if week < from
       next unless mixed?(before, after)
 
       return [ before, after ]
@@ -316,7 +362,9 @@ class WorkProfileReviewRows
   #   overlaps them, even when the change falls on a workweek boundary;
   # - the hours worksheet suppresses pay when hourly and contractor days
   #   meet in one pay period (unsupported_pay_basis).
-  def open_period_note(employee, profiles)
+  # Returns { salaried:, changes_on: (the first later profile's start),
+  # next_start: } or nil.
+  def open_period_hold(employee, profiles)
     return unless @open_period
 
     range = workweek_start(@open_period.start_date)..(workweek_start(@open_period.end_date) + 6.days)
@@ -329,9 +377,13 @@ class WorkProfileReviewRows
     hourly_and_contractor = bases.include?("hourly") && bases.include?("contractor")
     return unless salaried || hourly_and_contractor
 
+    { salaried: salaried, changes_on: overlapping.second.effective_on, next_start: range.end + 1.day }
+  end
+
+  def open_period_note(hold)
     "The work profile changes inside the open pay period (#{label(@open_period.start_date)} to #{label(@open_period.end_date)}), " \
-      "and payroll can't calculate #{salaried ? 'a salaried worker' : 'hourly and contractor time'} across that change. " \
-      "Start the change on or after the next pay period's first workweek (#{label(range.end + 1.day)}), or handle this pay period manually."
+      "and payroll can't calculate #{hold[:salaried] ? 'a salaried worker' : 'hourly and contractor time'} across that change. " \
+      "Start the change on or after the next pay period's first workweek (#{label(hold[:next_start])}), or handle this pay period manually."
   end
 
   # A starting point for the reviewer, never saved on its own. Hourly and

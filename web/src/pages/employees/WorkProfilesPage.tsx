@@ -97,6 +97,14 @@ function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInpu
 
 // What confirming the selection will do: new dated profiles, profiles
 // confirmed where they stand, or both.
+// The earliest start that needs no warning: the coverage start, or during a
+// go-live the suggested start when that is earlier (a mid-workweek go-live
+// suggests the go-live workweek's first day for a clean replacement).
+function backdateFrom(row: WorkProfileReviewRow, coverageStart: string, goLive: boolean): string {
+  const suggested = row.suggested_effective_on;
+  return goLive && suggested && suggested < coverageStart ? suggested : coverageStart;
+}
+
 function confirmDialogSummary(rows: WorkProfileReviewRow[]): string {
   const inPlace = rows.filter((row) => row.mode === 'confirm_existing').length;
   const replaced = rows.length - inPlace;
@@ -562,7 +570,7 @@ function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, goLive, draf
           Confirms the existing profile and keeps its start date of {formatDate(draft.effective_on)}. Only the overtime decision is recorded; to change hours or the schedule, add a new profile from the employee page.
         </p>
       )}
-      {editable && draft && row.mode !== 'confirm_existing' && draft.effective_on && draft.effective_on < coverageStart && (
+      {editable && draft && row.mode !== 'confirm_existing' && draft.effective_on && draft.effective_on < backdateFrom(row, coverageStart, goLive) && (
         <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900" data-testid="backdate-warning">
           This starts before {goLive ? 'the go-live date' : hasOpenPeriod ? "the open pay period's first workweek" : 'this workweek'} ({formatDate(coverageStart)}). Payroll already committed is not recalculated.
         </p>

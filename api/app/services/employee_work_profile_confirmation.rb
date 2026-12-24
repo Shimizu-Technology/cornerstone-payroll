@@ -29,11 +29,15 @@ class EmployeeWorkProfileConfirmation
 
   Result = Data.define(:profile, :before, :after)
 
-  def self.call!(employee:, actor:, profile_id:, attributes:, expected_latest_profile_id: EmployeeWorkProfileChangeService::UNCHECKED)
-    new(employee:, actor:, profile_id:, attributes:, expected_latest_profile_id:).call!
+  # usage: a WorkProfileUsage covering this employee, so a bulk confirm reads
+  # usage once for every worker it locked. Built for this one when omitted.
+  def self.call!(employee:, actor:, profile_id:, attributes:, expected_latest_profile_id: EmployeeWorkProfileChangeService::UNCHECKED,
+    usage: nil)
+    new(employee:, actor:, profile_id:, attributes:, expected_latest_profile_id:, usage:).call!
   end
 
-  def initialize(employee:, actor:, profile_id:, attributes:, expected_latest_profile_id:)
+  def initialize(employee:, actor:, profile_id:, attributes:, expected_latest_profile_id:, usage: nil)
+    @usage = usage
     @employee = employee
     @actor = actor
     @profile_id = profile_id
@@ -57,7 +61,8 @@ class EmployeeWorkProfileConfirmation
       if profile.ends_on.nil? && profile.pay_basis != @employee.employment_type
         raise Error, "The employee record now says #{@employee.employment_type}, so add a new profile instead"
       end
-      if WorkProfileUsage.new(company: @employee.company, employee_ids: [ @employee.id ]).used?(profile)
+      usage = @usage || WorkProfileUsage.new(company: @employee.company, employee_ids: [ @employee.id ])
+      if usage.used?(profile)
         raise Error, "Committed payroll or approved time already used this profile. Add a new profile instead"
       end
 

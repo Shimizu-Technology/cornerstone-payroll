@@ -8,8 +8,9 @@
 # - a committed paycheck for the worker, over its pay period's legal
 #   workweeks (salary time allocation and the hours worksheet both read the
 #   whole workweek);
-# - an approved shift for the worker, on any of its effective work dates
-#   (its review decision's metadata records the profile's classification).
+# - an approved shift for the worker, on the work dates its decision
+#   approved or its current corrected dates (the decision's metadata
+#   records the profile's classification).
 class WorkProfileUsage
   def initialize(company:, employee_ids:, calendar: CompanyWorkweekCalendar.new(company.id))
     @calendar = calendar
@@ -29,31 +30,52 @@ class WorkProfileUsage
 
   private
 
-  # Each approved shift's work dates, from its effective clock-in date to its
-  # effective clock-out date (an overnight shift touches both). Effective
-  # means the latest correction's dates when there is one, picked the way
-  # Timekeeping::TodayAttention does (highest revision), else the shift's
-  # own. Any approved decision counts, even one later superseded: its
-  # metadata still recorded the profile's classification.
+  # Each approved shift's work dates, from clock-in date to clock-out date
+  # (an overnight shift touches both), read two ways and both counted:
+  # - the dates the decision approved: its own correction
+  #   (shift_correction_id), or the shift's original dates when it approved
+  #   revision 0. A later correction doesn't erase what was approved; its
+  #   metadata still recorded the profile's classification;
+  # - the shift's current dates: its latest correction, picked the way
+  #   Timekeeping::TodayAttention does (highest revision), else its own.
+  # Any approved decision counts, even one later superseded.
   def approved_shift_ranges(company, employee_ids)
-    TimekeepingShiftReviewDecision
+    return {} if employee_ids.empty?
+
+    rows = TimekeepingShiftReviewDecision
       .joins("JOIN timekeeping_shifts s ON s.id = timekeeping_shift_review_decisions.shift_id " \
         "AND s.company_id = timekeeping_shift_review_decisions.company_id")
+      .joins("LEFT JOIN timekeeping_shift_corrections approved_correction " \
+        "ON approved_correction.id = timekeeping_shift_review_decisions.shift_correction_id " \
+        "AND approved_correction.company_id = s.company_id AND approved_correction.shift_id = s.id")
       .joins("LEFT JOIN LATERAL (" \
         "SELECT c.corrected_clock_in_work_date, c.corrected_clock_out_work_date FROM timekeeping_shift_corrections c " \
         "WHERE c.company_id = s.company_id AND c.shift_id = s.id ORDER BY c.revision_number DESC, c.id DESC LIMIT 1" \
         ") latest_correction ON TRUE")
-      .joins("JOIN timekeeping_clock_subjects cs ON cs.id = timekeeping_shift_review_decisions.clock_subject_id")
+      .joins("JOIN timekeeping_clock_subjects cs ON cs.id = timekeeping_shift_review_decisions.clock_subject_id " \
+        "AND cs.company_id = timekeeping_shift_review_decisions.company_id")
       .where(company_id: company.id, review_status: "approved")
-      .where("COALESCE(timekeeping_shift_review_decisions.employee_id, cs.employee_id) IN (?)", employee_ids.presence || [ 0 ])
+      # Spelled out rather than COALESCE so the employee_id index applies.
+      .where("timekeeping_shift_review_decisions.employee_id IN (:ids) OR " \
+        "(timekeeping_shift_review_decisions.employee_id IS NULL AND cs.employee_id IN (:ids))", ids: employee_ids)
       .distinct
       .pluck(
         Arel.sql("COALESCE(timekeeping_shift_review_decisions.employee_id, cs.employee_id)"),
-        Arel.sql("COALESCE(latest_correction.corrected_clock_in_work_date, s.clock_in_work_date)"),
-        Arel.sql("COALESCE(latest_correction.corrected_clock_out_work_date, s.clock_out_work_date, " \
-          "latest_correction.corrected_clock_in_work_date, s.clock_in_work_date)")
+        *work_date_columns("approved_correction"),
+        *work_date_columns("latest_correction")
       )
-      .group_by(&:first)
-      .transform_values { |rows| rows.map { |_id, from, to| from..[ from, to ].max } }
+    rows.group_by(&:first).transform_values do |entries|
+      entries.flat_map { |_id, *dates| dates.each_slice(2).map { |from, to| from..[ from, to ].max } }.uniq
+    end
+  end
+
+  # Clock-in and clock-out work dates from `correction` when present, else
+  # the shift's own.
+  def work_date_columns(correction)
+    [
+      Arel.sql("COALESCE(#{correction}.corrected_clock_in_work_date, s.clock_in_work_date)"),
+      Arel.sql("COALESCE(#{correction}.corrected_clock_out_work_date, s.clock_out_work_date, " \
+        "#{correction}.corrected_clock_in_work_date, s.clock_in_work_date)")
+    ]
   end
 end

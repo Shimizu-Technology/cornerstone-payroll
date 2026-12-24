@@ -49,6 +49,9 @@ module Api
             employees = reviewable_employees.where(id: rows.filter_map { |row| row[:employee_id].to_i if valid_id?(row[:employee_id]) }.uniq)
               .order(:id).lock.to_a.index_by(&:id)
             revalidate_current_company_write_access!(company: current_company, capability: :manage_client_configuration)
+            # Read once for every locked worker. Confirming a profile changes
+            # neither committed payroll nor approved time, so it stays current.
+            @usage = WorkProfileUsage.new(company: current_company, employee_ids: employees.keys) if rows.any? { |row| row[:mode] == "confirm_existing" }
 
             rows.sort_by { |row| row[:employee_id].to_i }.each do |row|
               profile, stale_row = confirm_row(row, employees, row_errors)
@@ -176,7 +179,7 @@ module Api
             if row[:mode] == "confirm_existing"
               result = EmployeeWorkProfileConfirmation.call!(
                 employee: employee, actor: current_user, profile_id: row[:profile_id], attributes: row[:attributes],
-                expected_latest_profile_id: row[:expected_latest_profile_id]
+                expected_latest_profile_id: row[:expected_latest_profile_id], usage: @usage
               )
               row[:changes] = { before: result.before, after: result.after }
               result.profile
