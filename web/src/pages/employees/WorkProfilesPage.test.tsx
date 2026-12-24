@@ -454,6 +454,31 @@ describe('WorkProfilesPage', () => {
     expect((screen.getByRole('checkbox', { name: 'Select Avery Synthetic' }) as HTMLInputElement).checked).toBe(false);
   });
 
+  it('rebuilds a replacement draft when a refresh changes the suggested pay type', async () => {
+    const user = userEvent.setup();
+    const contractor = row({ employment_type: 'contractor', suggestion: { ...row({}).suggestion!, pay_basis: 'contractor' } });
+    api.list.mockResolvedValueOnce({ data: list({ rows: [row({})], counts: { suggested: 1 } }) })
+      .mockResolvedValueOnce({ data: list({ rows: [contractor], counts: { suggested: 1 } }) });
+    api.confirm.mockRejectedValue(new ApiError('Someone else changed a work profile on this page since you opened it. Nothing was saved. Refresh the page and review again.', 409, undefined, {
+      code: 'stale_work_profile', row_errors: [{ employee_id: 1, error: "Someone else changed this worker's work profile." }],
+    }));
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    const start = within(rowFor('Avery Synthetic')).getByLabelText('Start date for Avery Synthetic');
+    await user.clear(start);
+    await user.type(start, '2026-12-27');
+    await user.click(screen.getByRole('checkbox', { name: 'Select Avery Synthetic' }));
+    await user.click(screen.getByRole('button', { name: /Confirm selected \(1\)/ }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm 1' }));
+    await user.click(await screen.findByRole('button', { name: 'Refresh' }));
+
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((within(rowFor('Avery Synthetic')).getByLabelText('Start date for Avery Synthetic') as HTMLInputElement).value)
+      .toBe('2026-12-13'));
+    expect((screen.getByRole('checkbox', { name: 'Select Avery Synthetic' }) as HTMLInputElement).checked).toBe(false);
+  });
+
   it('keeps a confirmed worker shown as confirmed even if the reload fails', async () => {
     const user = userEvent.setup();
     api.list.mockResolvedValueOnce({ data: list() }).mockRejectedValueOnce(new Error('Network down'));

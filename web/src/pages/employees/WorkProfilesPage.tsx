@@ -95,9 +95,10 @@ function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInpu
   return problems;
 }
 
-// What confirming a row does: a new profile, or which profile is confirmed.
+// What confirming a row does and what its draft was built from: the action,
+// the profile it acts on or replaces, and the suggested pay type.
 function rowTarget(row: WorkProfileReviewRow): string {
-  return `${row.mode}:${row.profile_id ?? ''}`;
+  return [row.mode, row.profile_id ?? '', row.current_profile?.id ?? '', row.suggestion?.pay_basis ?? ''].join(':');
 }
 
 // The earliest start that needs no warning: the coverage start, or during a

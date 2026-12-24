@@ -584,6 +584,14 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
           work_profile: { overtime_status: "nonexempt" } }.merge(overrides) ])
       end
 
+      it "audits the fields that actually changed, not the submitted keys" do
+        confirm_in_place!
+
+        audit = AuditLog.find_by!(action: "employee_work_profiles#confirm")
+        expect(audit.metadata["changed_fields"]).to include("confirmation_status", "confirmed_at", "confirmed_by_id", "overtime_status")
+        expect(audit.metadata["changed_fields"]).not_to include(a_string_starting_with("work_profile."))
+      end
+
       it "keeps note text out of the bulk audit, recording only that notes changed" do
         copy.update_columns(notes: "Restricted lifecycle note before")
 

@@ -184,7 +184,10 @@ module Api
                 employee: employee, actor: current_user, profile_id: row[:profile_id], attributes: row[:attributes],
                 expected_latest_profile_id: row[:expected_latest_profile_id], usage: @usage
               )
-              row[:changes] = { before: result.before, after: result.after, notes_changed: result.notes_changed }
+              # Merged over the row's audit metadata: what actually changed,
+              # as the single endpoint records it, not the submitted keys.
+              row[:changes] = { changed_fields: result.changed_fields, before: result.before, after: result.after,
+                notes_changed: result.notes_changed }
               result.profile
             else
               EmployeeWorkProfileChangeService.call!(

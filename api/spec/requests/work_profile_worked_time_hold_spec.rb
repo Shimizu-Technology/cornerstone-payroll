@@ -61,7 +61,10 @@ RSpec.describe "Work profile holds inside the open pay period", type: :request d
     let!(:worker) do
       employee = native_pay_employee!(company, admin, setup[:group], first_name: "Cato")
       TenantScope.with_company(company.id) do
-        employee.update_columns(employment_type: "contractor")
+        # A contractor paid by the hour, in the record and its compensation
+        # history (what NativePayApply reads at the period end).
+        employee.update_columns(employment_type: "contractor", contractor_pay_type: "hourly")
+        EmployeeCompensationChange.where(employee_id: employee.id).update_all(employment_type: "contractor", contractor_pay_type: "hourly")
         employee.employee_work_profiles.find_by!(ends_on: nil).update_columns(ends_on: Date.new(2026, 12, 19))
         EmployeeWorkProfile.create!(company: company, employee: employee.reload, effective_on: Date.new(2026, 12, 20),
           pay_basis: "contractor", overtime_status: "nonexempt", timekeeping_mode: "manual", source: "operator_confirmed",
@@ -72,7 +75,84 @@ RSpec.describe "Work profile holds inside the open pay period", type: :request d
     end
 
     def worked!(*dates)
-      dates.each { |date| native_pay_shift!(company: company, employee: worker, activation: setup[:activation], work_date: date) }
+      dates.map { |date| native_pay_shift!(company: company, employee: worker, activation: setup[:activation], work_date: date) }
+    end
+
+    def guam(date, hour)
+      Time.find_zone!("Pacific/Guam").local(date.year, date.month, date.day, hour)
+    end
+
+    # A completed shift from `in_at` to `out_at` (Guam times).
+    def clocked!(in_at, out_at)
+      TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: worker.id)
+        in_date = in_at.to_date
+        TimekeepingShift.create!(company: company, clock_subject: subject, module_switch: setup[:activation], status: "completed",
+          entry_source: "phone", timezone: "Pacific/Guam", clocked_in_at: in_at.utc, clocked_out_at: out_at.utc,
+          clock_in_work_date: in_date, clock_out_work_date: out_at.to_date, workweek_started_on: in_date - in_date.wday.days,
+          paid_break_seconds: 0, unpaid_break_seconds: 0, worked_seconds: (out_at - in_at).to_i)
+      end
+    end
+
+    def deny!(shift)
+      TenantScope.with_company(company.id) do
+        TimekeepingShiftReviewDecision.create!(company: company, clock_subject: shift.clock_subject, employee_id: worker.id,
+          shift: shift, module_switch: setup[:activation], review_group: setup[:group], actor_user: admin, decision_number: 1,
+          target_source_revision: 0, review_status: "denied", overtime_authorization_status: "not_applicable",
+          compensable_worked_seconds: 0, reason: "Not worked", action_key: "deny-#{shift.id}", request_fingerprint: SecureRandom.hex(32),
+          decided_at: Time.current, metadata: {})
+      end
+    end
+
+    def expect_held(bases)
+      row = row_for(worker)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => false)
+      expect(row["status_reason"]).to match(/can't calculate #{bases} time across that change/)
+      expect(gaps(review)).to eq(1)
+    end
+
+    def expect_payable
+      expect(row_for(worker)).to include("status" => "confirmed")
+      expect(gaps(review)).to eq(0)
+    end
+
+    # NativePayApply pays the period-end pay type (contractor) and refuses
+    # hourly time as pay_basis_changed.
+    it "holds the worker when every clocked day is hourly time (only Thu Dec 17)" do
+      worked!(Date.new(2026, 12, 17))
+
+      expect_held("hourly and contractor")
+    end
+
+    it "holds the worker when the clocked day falls under a salary profile" do
+      TenantScope.with_company(company.id) do
+        worker.employee_work_profiles.find_by!(ends_on: Date.new(2026, 12, 19))
+          .update_columns(pay_basis: "salary", overtime_status: "exempt", exemption_category: "administrative")
+      end
+      worked!(Date.new(2026, 12, 17))
+
+      expect_held("salary and contractor")
+    end
+
+    it "reads only workweeks with a clocked day in the period (Mon Dec 14 belongs to the previous period)" do
+      worked!(Date.new(2026, 12, 14), Date.new(2026, 12, 21))
+
+      expect_payable
+    end
+
+    it "doesn't count a shift whose current decision is a denial" do
+      deny!(worked!(Date.new(2026, 12, 17)).first)
+      worked!(Date.new(2026, 12, 21))
+
+      expect_payable
+    end
+
+    it "doesn't count the day a shift ends on exactly at midnight" do
+      # Tue Dec 15 4 PM to Wed Dec 16 midnight: all of it is Dec 15, before the period.
+      clocked!(guam(Date.new(2026, 12, 15), 16), guam(Date.new(2026, 12, 16), 0))
+      worked!(Date.new(2026, 12, 21))
+
+      expect_payable
     end
 
     it "doesn't hold the worker when every clocked day is contractor time (shifts only from Dec 21)" do
@@ -89,6 +169,38 @@ RSpec.describe "Work profile holds inside the open pay period", type: :request d
       row = row_for(worker)
       expect(row).to include("status" => "needs_confirmation", "fixable" => false)
       expect(row["status_reason"]).to match(/hourly and contractor time/)
+      expect(gaps(review)).to eq(1)
+    end
+  end
+
+  describe "an open shift that has crossed midnight" do
+    # Hourly through Dec 19, contractor Dec 20-26, hourly again from Dec 27;
+    # the employee record says hourly. A shift clocked in Sat Dec 19 at 10 PM
+    # and still open on Thu Dec 24 runs into the contractor week.
+    let(:setup) { native_pay_setup!(company, admin) }
+    let!(:review) { go_live_review! }
+    let!(:worker) do
+      employee = native_pay_employee!(company, admin, setup[:group], first_name: "Oren")
+      TenantScope.with_company(company.id) do
+        employee.employee_work_profiles.find_by!(ends_on: nil).update_columns(ends_on: Date.new(2026, 12, 19))
+        build(:employee_work_profile, employee: employee, effective_on: Date.new(2026, 12, 20), ends_on: Date.new(2026, 12, 26),
+          pay_basis: "contractor", overtime_status: "nonexempt", confirmed_by: admin)
+          .save!(context: EmployeeWorkProfile::CLOSE_FOR_REPLACEMENT)
+        create(:employee_work_profile, employee: employee, effective_on: Date.new(2026, 12, 27), confirmed_by: admin)
+        in_at = Time.find_zone!("Pacific/Guam").local(2026, 12, 19, 22)
+        TimekeepingShift.create!(company: company, clock_subject: TimekeepingClockSubject.find_by!(employee_id: employee.id),
+          module_switch: setup[:activation], status: "working", entry_source: "phone", timezone: "Pacific/Guam",
+          clocked_in_at: in_at.utc, clock_in_work_date: Date.new(2026, 12, 19), workweek_started_on: Date.new(2026, 12, 13),
+          paid_break_seconds: 0, unpaid_break_seconds: 0)
+      end
+      open_period!
+      employee
+    end
+
+    it "counts the days through today, not just the clock-in day" do
+      row = row_for(worker)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => false)
+      expect(row["status_reason"]).to match(/can't calculate hourly and contractor time/)
       expect(gaps(review)).to eq(1)
     end
   end

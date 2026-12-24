@@ -173,6 +173,26 @@ RSpec.describe "Confirming in place after approved time", type: :request do
     expect(profile.reload.confirmation_status).to eq("confirmed")
   end
 
+  it "reads committed payroll by its period's pinned workweek" do
+    # A Nov 29-Dec 12 run pinned to a Monday workweek covers Mon Nov 23 to
+    # Sun Dec 13, the profile's first day; by the Sunday calendar it ends
+    # Dec 12.
+    TenantScope.with_company(company.id) do
+      monday = CompanyWorkweek.create!(company: company, starts_on_weekday: 1, starts_at_minutes: 0, timezone: "Pacific/Guam",
+        effective_on: Date.new(2020, 1, 6), ends_on: Date.new(2020, 12, 27), source: "operator_confirmed",
+        confirmation_status: "confirmed", confirmed_by: admin, confirmed_at: Time.current, notes: "Old Monday workweek")
+      period = build(:pay_period, company: company, start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12),
+        pay_date: Date.new(2026, 12, 17), status: "committed", company_workweek: monday)
+      period.save!(validate: false)
+      create(:payroll_item, pay_period: period, employee: worker)
+    end
+
+    confirm_single!
+
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["error"]).to eq("Committed payroll already used this profile. Add a new profile instead")
+  end
+
   # Approving the copy's first day before confirming the copy would
   # otherwise leave no repair: a replacement can't start on Dec 13.
   context "when the profile is a go-live copy" do
@@ -195,6 +215,16 @@ RSpec.describe "Confirming in place after approved time", type: :request do
       confirm_single!
 
       expect(response).to have_http_status(:ok)
+    end
+
+    it "is still refused by an overnight approval that clocked in under the earlier profile" do
+      # Sat Dec 12 10 PM to Sun Dec 13 6 AM: ShiftReview fingerprinted the
+      # Dec 12 profile, not the copy, so confirming the copy wouldn't make
+      # this approval stale.
+      overnight = shift!(clock_in: guam(Date.new(2026, 12, 12), 22), clock_out: guam(Date.new(2026, 12, 13), 6))
+      approve!(overnight, metadata: { "work_profile_pay_basis" => "hourly" })
+
+      expect_refused_on_both_endpoints
     end
 
     it "is still refused by an approval that recorded a different pay basis" do

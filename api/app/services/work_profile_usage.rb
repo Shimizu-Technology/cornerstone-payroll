@@ -16,13 +16,25 @@
 #   longer counts, so undoing the approval reopens the profile.
 #
 # One exception, for a profile copied at go-live (source
-# "production_migration"): an approval that recorded the copy's own pay
-# basis doesn't count. Confirming the copy changes the approval's material
-# evidence (Timekeeping::ShiftReview fingerprints the work profile), so the
-# shift needs approving again before payroll can commit it
-# (PayrollSourceFreshness). Without this, approving time on the go-live day
-# before confirming its copy would leave no repair: a replacement can't
-# start on the copy's first day.
+# "production_migration"): an approval doesn't count when it recorded the
+# copy's own pay basis and its approved clock-in date falls inside the copy.
+# Why that is safe:
+# - Timekeeping::ShiftReview fingerprints the work profile on the shift's
+#   clock-in date (compute_pay_policy_facts), so confirming the copy
+#   changes that approval's material evidence. Timekeeping::NativeDayProjection
+#   then no longer treats the approval as current, so
+#   NativeHoursWorksheetPreview and NativePayApply hold the day until it is
+#   approved again. An approval whose clock-in falls on an earlier profile
+#   (an overnight shift into the copy's first day) was never fingerprinted
+#   against the copy, so it still counts;
+# - nothing was paid from it: while the copy is unconfirmed or needs an
+#   overtime review, the worksheet suppresses pay for its dates
+#   (unconfirmed_work_profile), so no Payroll time was applied under it;
+# - manual hours and salary allocation (including the AIRE backfill's
+#   production_migration profiles) never pay from approvals, so the
+#   exception changes nothing for them. Committed payroll always counts.
+# Without it, approving time on the go-live day before confirming its copy
+# would leave no repair: a replacement can't start on the copy's first day.
 class WorkProfileUsage
   GO_LIVE_COPY_SOURCE = "production_migration"
 
@@ -38,15 +50,21 @@ class WorkProfileUsage
       "latest_correction.corrected_clock_in_work_date, s.clock_in_work_date)"
   ].map { |column| Arel.sql(column) }.freeze
 
-  Approval = Data.define(:range, :pay_basis)
+  # range: the work dates counted; clock_in_on: the clock-in date the
+  # decision approved, the date ShiftReview fingerprinted the profile on.
+  Approval = Data.define(:range, :pay_basis, :clock_in_on)
 
   def initialize(company:, employee_ids:, calendar: CompanyWorkweekCalendar.new(company.id))
     @calendar = calendar
+    # Each committed period's legal workweeks by its pinned workweek, or
+    # the one in force on its first day (PayPeriod#resolved_company_workweek),
+    # as salary allocation reads them.
     @paid_ranges = PayrollItem.joins(:pay_period)
+      .joins("LEFT JOIN company_workweeks pinned ON pinned.id = pay_periods.company_workweek_id")
       .where(employee_id: employee_ids, pay_periods: { company_id: company.id, status: "committed" })
-      .distinct.pluck(:employee_id, "pay_periods.start_date", "pay_periods.end_date")
+      .distinct.pluck(:employee_id, "pay_periods.start_date", "pay_periods.end_date", Arel.sql("pinned.starts_on_weekday"))
       .group_by(&:first)
-      .transform_values { |rows| rows.map { |_id, start, finish| @calendar.start_of(start)..(@calendar.start_of(finish) + 6.days) } }
+      .transform_values { |rows| rows.map { |_id, start, finish, weekday| paid_range(start, finish, weekday) } }
     @approvals = current_approvals(company, employee_ids)
   end
 
@@ -63,7 +81,7 @@ class WorkProfileUsage
     go_live_copy = profile.source == GO_LIVE_COPY_SOURCE
     dates = @approvals.fetch(profile.employee_id, []).filter_map do |approval|
       next unless overlap?(approval.range, covered)
-      next if go_live_copy && approval.pay_basis == profile.pay_basis
+      next if go_live_copy && approval.pay_basis == profile.pay_basis && covered.cover?(approval.clock_in_on)
 
       [ approval.range.begin, covered.begin ].max
     end
@@ -81,6 +99,12 @@ class WorkProfileUsage
   end
 
   private
+
+  def paid_range(start, finish, weekday)
+    weekday ||= @calendar.workweek_on(start)&.starts_on_weekday || 0
+    snap = ->(date) { date - ((date.wday - weekday) % 7).days }
+    snap.call(start)..(snap.call(finish) + 6.days)
+  end
 
   def overlap?(range, covered)
     range.begin <= covered.end && range.end >= covered.begin
@@ -127,7 +151,8 @@ class WorkProfileUsage
       )
     rows.group_by(&:first).transform_values do |entries|
       entries.flat_map do |_id, pay_basis, *dates|
-        dates.each_slice(2).map { |from, to| Approval.new(range: from..[ from, to ].max, pay_basis: pay_basis) }
+        clock_in_on = dates.first
+        dates.each_slice(2).map { |from, to| Approval.new(range: from..[ from, to ].max, pay_basis: pay_basis, clock_in_on: clock_in_on) }
       end.uniq
     end
   end
