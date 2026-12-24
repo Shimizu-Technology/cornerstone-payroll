@@ -86,14 +86,15 @@ module CertifiedPayroll
       # June 9, Sunday weeks June 10-11, Monday weeks from June 12: week June 8
       # holds June 8-9 and 12-14, week June 7 holds June 10-11), so a week can
       # end after a week that comes later. Reports go in order, so the later
-      # week to end. A week that comes earlier has its first date before this
-      # week's, and a week that hasn't ended has its first date no more than 6
-      # days before today (its dates fall in key..key + 6), so only those days
-      # can hold one.
-      def earlier_unended(start, today, except: [])
+      # week to end. Only weeks the project could report count (relevant):
+      # a company week holding no project date never gets a report. A week
+      # that comes earlier has its first date before this week's, and a week
+      # that hasn't ended has its first date no more than 6 days before today
+      # (its dates fall in key..key + 6), so only those days can hold one.
+      def earlier_unended(start, today, except: [], relevant: ->(_week) { true })
         this = week(start)
         ((today - 6)...this.first).map { |date| week(week_start(date)) }.uniq
-          .find { |other| other < this && !other.ended?(today) && except.exclude?(other.start) }
+          .find { |other| other < this && !other.ended?(today) && except.exclude?(other.start) && relevant.call(other) }
       end
     end
 
@@ -113,6 +114,19 @@ module CertifiedPayroll
 
       # Ended once its last date is before today (Guam date).
       def ended?(today) = last < today
+
+      # Fewer than 7 dates: a week a workweek change cut short or split.
+      def partial? = dates.size < 7
+
+      # The dates held, as ranges of consecutive days: two for a week split by
+      # changes a few days apart, so overlap checks skip the gap.
+      def ranges
+        dates.slice_when { |previous, date| date != previous + 1 }.map { |run| run.first..run.last }
+      end
+
+      def overlaps?(from, through)
+        ranges.any? { |range| (from.nil? || from <= range.last) && (through.nil? || through >= range.first) }
+      end
     end
 
     # The weeks a No Work report can cover (SPEC §6 item 1): those holding at
@@ -125,23 +139,33 @@ module CertifiedPayroll
         week = calendar.week(start)
         return false if final_week && week >= calendar.week(final_week)
 
+        project_week?(week)
+      end
+
+      # The week holds a project date (first_day to last_day), Final aside.
+      def project_week?(week)
         week.dates.any? { |date| date >= first_day && (last_day.nil? || date <= last_day) }
       end
 
-      # The weeks in the window holding a date on or before stop, in date order.
+      # The weeks in the window holding a date on or before stop, in order.
+      # It scans every date include? can accept (first_day to last_day, up to
+      # stop), so the two can't disagree; the Final cutoff is include?'s alone,
+      # since an interleaved week before Final can hold dates after Final's.
       def weeks_through(stop)
-        last = [ stop, last_day, final_week && calendar.week(final_week).last ].compact.min
+        last = [ stop, last_day ].compact.min
         calendar.week_starts(first_day, last).select { |start| include?(start) }
       end
     end
 
     # week_ending_on is the WH-347 frame (start + 6, the report row's 7-day
-    # CHECK); first_day and last_day are the dates the week holds, which
-    # differ only for a transition week.
-    Week = Data.define(:week_starting_on, :week_ending_on, :first_day, :last_day, :state, :report, :message) do
+    # CHECK); first_day, last_day and held_ranges are the dates the week
+    # holds, which differ only for a transition week.
+    Week = Data.define(:week_starting_on, :week_ending_on, :first_day, :last_day, :held_ranges, :state, :report, :message) do
       def self.for(calendar_week, state, report: nil, message: nil)
-        new(calendar_week.start, calendar_week.start + 6, calendar_week.first, calendar_week.last, state, report, message)
+        new(calendar_week.start, calendar_week.start + 6, calendar_week.first, calendar_week.last, calendar_week.ranges, state, report, message)
       end
+
+      def partial? = held_ranges.sum(&:count) < 7
     end
 
     # Every week of the project that has, or needs, a report, in order.
@@ -157,9 +181,9 @@ module CertifiedPayroll
       calendar = WeekCalendar.new(company_id)
       covered = covered_weeks(project)
       candidates = covered | live.keys
-      if project.requires_no_work_reports
-        candidates |= idle_weeks(project, covered | live.keys, today: today, final_week: final_week, calendar: calendar)
-      end
+      window = no_work_window(project, candidates, final_week: final_week, calendar: calendar)
+      candidates |= idle_weeks(window, today: today, calendar: calendar) if project.requires_no_work_reports
+      relevant = relevant_week(window, candidates)
       blocked = nil
       calendar.sort(candidates).filter_map do |start|
         report = live[start]
@@ -167,7 +191,7 @@ module CertifiedPayroll
 
         week = open_week(project, start, today: today, final_week: final_week, calendar: calendar)
         if week && %w[ready no_work_needed].include?(week.state)
-          message = earlier_message(calendar, start, today: today, reported: live.keys, blocked: blocked)
+          message = earlier_message(calendar, start, today: today, reported: live.keys, blocked: blocked, relevant: relevant)
           week = Week.for(calendar.week(start), "waiting_on_earlier", message: message) if message
         end
         blocked ||= start if week&.state == "blocked_correction"
@@ -176,10 +200,10 @@ module CertifiedPayroll
     end
 
     # Why an earlier week holds this one back, or nil.
-    def earlier_message(calendar, start, today:, reported:, blocked:)
+    def earlier_message(calendar, start, today:, reported:, blocked:, relevant:)
       if blocked
         "Waiting on the report for the week of #{LongDate.call(blocked)}, which needs correction support (a later release)."
-      elsif (unended = calendar.earlier_unended(start, today, except: reported))
+      elsif (unended = calendar.earlier_unended(start, today, except: reported, relevant: relevant))
         "Waiting for the week of #{LongDate.call(unended.start)} to end. It comes first, so its report gets the earlier number."
       end
     end
@@ -223,11 +247,19 @@ module CertifiedPayroll
     # projects that file No Work reports. A contract that completes mid-week
     # keeps its last partial week; a week holding only dates after completion
     # is not reported.
-    def idle_weeks(project, known, today:, final_week:, calendar:)
-      window = no_work_window(project, known, final_week: final_week, calendar: calendar)
+    def idle_weeks(window, today:, calendar:)
       return [] unless window
 
       window.weeks_through(today - 1).select { |start| calendar.week(start).ended?(today) }
+    end
+
+    # The weeks an earlier unended week must be to hold a later one back:
+    # weeks with work or a report, and weeks holding a project date (whether
+    # or not the project files No Work, since work can still be entered). A
+    # project with no dates and nothing known has nothing to build, so every
+    # week counts.
+    def relevant_week(window, known)
+      ->(week) { window.nil? || known.include?(week.start) || window.project_week?(week) }
     end
 
     def no_work_window(project, known, final_week:, calendar:)
@@ -405,7 +437,9 @@ module CertifiedPayroll
       end
 
       calendar = WeekCalendar.new(project.company_id)
-      if (unended = calendar.earlier_unended(week, guam_today, except: live.pluck(:week_starting_on)))
+      known = covered_weeks(project) | live.pluck(:week_starting_on)
+      relevant = relevant_week(no_work_window(project, known, final_week: nil, calendar: calendar), known)
+      if (unended = calendar.earlier_unended(week, guam_today, except: live.pluck(:week_starting_on), relevant: relevant))
         raise Setup::Conflict, "The week of #{LongDate.call(unended.start)} comes first and hasn't ended yet. Report it first, " \
           "so report numbers stay in week order."
       end
@@ -415,10 +449,11 @@ module CertifiedPayroll
       end
       return unless earlier
 
-      if %w[blocked_correction waiting_on_earlier].include?(earlier.state)
+      if earlier.state == "blocked_correction"
         raise Setup::Conflict, "Waiting on the report for the week of #{LongDate.call(earlier.week_starting_on)}, which needs correction " \
           "support (a later release). Reports stay in week order, so later weeks wait for it."
       end
+      raise Setup::Conflict, "#{earlier.message} Reports stay in week order, so later weeks wait for it." if earlier.state == "waiting_on_earlier"
       raise Setup::Conflict, "Report the week of #{LongDate.call(earlier.week_starting_on)} first, so report numbers stay in week order."
     end
 

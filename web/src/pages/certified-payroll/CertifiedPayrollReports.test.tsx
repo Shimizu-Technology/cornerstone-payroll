@@ -57,8 +57,8 @@ function listing(overrides: Partial<CertifiedReportsResponse> = {}): CertifiedRe
     projects: [{ id: 5, code: 'PROJ-A', name: 'Project A', status: 'active', requires_no_work_reports: true }],
     project: { id: 5, code: 'PROJ-A', name: 'Project A', status: 'active', requires_no_work_reports: true, next_payroll_sequence_number: 1, starts_on: '2026-06-07' },
     weeks: [
-      { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', first_day: '2026-06-14', last_day: '2026-06-20', state: 'no_work_needed', message: null, report_id: null, report_label: null },
-      { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-07', last_day: '2026-06-13', state: 'ready', message: null, report_id: null, report_label: null },
+      { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', first_day: '2026-06-14', last_day: '2026-06-20', partial: false, held_ranges: [{ start: '2026-06-14', end: '2026-06-20' }], state: 'no_work_needed', message: null, report_id: null, report_label: null },
+      { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-07', last_day: '2026-06-13', partial: false, held_ranges: [{ start: '2026-06-07', end: '2026-06-13' }], state: 'ready', message: null, report_id: null, report_label: null },
     ],
     reports: [],
     ...overrides,
@@ -189,9 +189,9 @@ describe('CertifiedPayrollReports', () => {
   it('shows a correction-blocked week with its reason and no Build action, and holds later weeks', async () => {
     vi.mocked(api.get).mockResolvedValue(listing({
       weeks: [
-        { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', first_day: '2026-06-14', last_day: '2026-06-20', state: 'waiting_on_earlier',
+        { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', first_day: '2026-06-14', last_day: '2026-06-20', partial: false, held_ranges: [{ start: '2026-06-14', end: '2026-06-20' }], state: 'waiting_on_earlier',
           message: 'Waiting on the report for the week of June 7, 2026, which needs correction support (a later release).', report_id: null, report_label: null },
-        { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-07', last_day: '2026-06-13', state: 'blocked_correction',
+        { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-07', last_day: '2026-06-13', partial: false, held_ranges: [{ start: '2026-06-07', end: '2026-06-13' }], state: 'blocked_correction',
           message: "Joaquin Cruz's paycheck for this week has a supplemental correction.", report_id: null, report_label: null },
       ],
     }));
@@ -202,19 +202,23 @@ describe('CertifiedPayrollReports', () => {
     expect(screen.queryByRole('button', { name: /Build/ })).toBeNull();
   });
 
-  it('lists weeks in the server order and says which dates a workweek-change week holds', async () => {
+  it('says which dates a workweek-change week holds, even when they are split around another week', async () => {
+    // Monday weeks, then Sunday weeks for June 10-11, then Monday weeks again: week June 8 holds June 8-9 and 12-14, so its
+    // first and last dates match its 7-day frame; week June 7 holds June 10-11.
     vi.mocked(api.get).mockResolvedValue(listing({
       weeks: [
-        { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-10', last_day: '2026-06-13', state: 'not_ready',
-          message: "The week hasn't ended yet.", report_id: null, report_label: null },
-        { week_starting_on: '2026-06-08', week_ending_on: '2026-06-14', first_day: '2026-06-08', last_day: '2026-06-09', state: 'no_work_needed',
+        { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-10', last_day: '2026-06-11', partial: true,
+          held_ranges: [{ start: '2026-06-10', end: '2026-06-11' }], state: 'waiting_on_earlier',
+          message: 'Waiting for the week of June 8, 2026 to end.', report_id: null, report_label: null },
+        { week_starting_on: '2026-06-08', week_ending_on: '2026-06-14', first_day: '2026-06-08', last_day: '2026-06-14', partial: true,
+          held_ranges: [{ start: '2026-06-08', end: '2026-06-09' }, { start: '2026-06-12', end: '2026-06-14' }], state: 'no_work_needed',
           message: null, report_id: null, report_label: null },
       ],
     }));
     renderPage();
-    expect(await screen.findByText(/A workweek change leaves this week only .*Jun 8.*Jun 9/)).toBeTruthy();
-    expect(screen.getByText(/A workweek change leaves this week only .*Jun 10.*Jun 13/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Build No Work report/ })).toBeTruthy();
+    expect(await screen.findByText(/A workweek change leaves this week only .*Jun 8.*Jun 9.* and .*Jun 12.*Jun 14/)).toBeTruthy();
+    expect(screen.getByText(/A workweek change leaves this week only .*Jun 10.*Jun 11/)).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Build No Work report/ })).toHaveLength(1);
   });
 
   it('sends the version the operator saw, and reloads the report when the server says it changed', async () => {

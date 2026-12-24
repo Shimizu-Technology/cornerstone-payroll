@@ -247,9 +247,11 @@ function ProjectWeeks({
                   <li key={week.week_starting_on} className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 space-y-2">
                       <p className="font-medium text-neutral-950">Week of {weekLabel(week.week_starting_on, week.week_ending_on)}</p>
-                      {(week.first_day !== week.week_starting_on || week.last_day !== week.week_ending_on) && (
+                      {week.partial && (
                         <p className="text-sm text-neutral-600">
-                          A workweek change leaves this week only {week.first_day === week.last_day ? shortDate(week.first_day) : weekLabel(week.first_day, week.last_day)}.
+                          A workweek change leaves this week only {week.held_ranges
+                            .map((range) => (range.start === range.end ? shortDate(range.start) : weekLabel(range.start, range.end)))
+                            .join(' and ')}.
                         </p>
                       )}
                       <div className="flex flex-wrap items-center gap-2">

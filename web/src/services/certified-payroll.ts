@@ -373,6 +373,10 @@ export interface CertifiedReportWeek {
   /** The dates the week holds; narrower than the 7-day frame only for a workweek-change week. */
   first_day: string;
   last_day: string;
+  /** True when a workweek change left the week fewer than 7 dates, contiguous or not. */
+  partial: boolean;
+  /** The dates the week holds, as runs of consecutive days. */
+  held_ranges: { start: string; end: string }[];
   state: CertifiedReportWeekState;
   message: string | null;
   report_id: number | null;

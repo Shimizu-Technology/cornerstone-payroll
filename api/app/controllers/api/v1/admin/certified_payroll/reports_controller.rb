@@ -109,7 +109,8 @@ module Api
           def week_json(week)
             {
               week_starting_on: week.week_starting_on.iso8601, week_ending_on: week.week_ending_on.iso8601,
-              first_day: week.first_day.iso8601, last_day: week.last_day.iso8601, state: week.state,
+              first_day: week.first_day.iso8601, last_day: week.last_day.iso8601, partial: week.partial?,
+              held_ranges: week.held_ranges.map { |range| { start: range.first.iso8601, end: range.last.iso8601 } }, state: week.state,
               message: week.message, report_id: week.report&.id, report_label: week.report&.label
             }
           end

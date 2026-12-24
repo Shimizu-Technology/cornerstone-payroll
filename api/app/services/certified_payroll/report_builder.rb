@@ -80,7 +80,7 @@ module CertifiedPayroll
     # transition week) doesn't hold it.
     def open_runs_overlapping
       included_runs.where.not(status: "committed").where("start_date <= ? AND end_date >= ?", @week.last, @week.first)
-        .order(:start_date, :id).to_a
+        .order(:start_date, :id).to_a.select { |run| @week.overlaps?(run.start_date, run.end_date) }
     end
 
     def lines
@@ -205,8 +205,11 @@ module CertifiedPayroll
       regimes = CertifiedPayrollProjectRegime.where(company_id: @company.id, project_id: @project.id).index_by(&:id)
       references = CertifiedPayrollWageDetermination.where(company_id: @company.id, project_id: @project.id)
         .where("effective_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", @week.last, @week.first).filter_map do |wd|
+          # The SQL bound is first..last; a week split by two changes then skips the gap between its dates.
+          next unless @week.overlaps?(wd.effective_on, wd.ends_on)
+
           regime = regimes[wd.project_regime_id]
-          next unless regime && regime.effective_on <= @week.last && (regime.ends_on.nil? || regime.ends_on >= @week.first)
+          next unless regime && @week.overlaps?(regime.effective_on, regime.ends_on)
 
           { "regime_key" => regime.regime_key, "wd_number" => wd.wd_number, "modification_number" => wd.modification_number }
         end
