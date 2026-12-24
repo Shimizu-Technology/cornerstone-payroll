@@ -45,3 +45,18 @@ Gross 729.68 + 20.00 + 47.59 = 797.27. Approval allowed.
 
 - Any floor mode, any excess-cash treatment: as above, premium 47.59, gross 797.27.
   The floor mode doesn't reach private lines (SPEC §5.2 step 6: private lines use 0.5 x RR).
+
+## Weekly report (CP-1.5)
+
+Project A, week Sunday 2026-06-07 to Saturday 2026-06-13, report #1 (the project's first number).
+
+Rows are one per worker per classification per applied basic rate (SPEC §6 item 1):
+
+- Laborer at 15.00 (the employee's base beats the 11.45 floor): Mon 8, Tue 8, Wed 4 = 20 ST hours, no OT
+  (the week's 6 OT hours fall on the private Friday and Saturday lines). Project gross 20 × 15.00 = 300.00. No fringe.
+- Carpenter at 17.48: Wed 4, Thu 8, Fri 4 = 16 ST hours. Cash in lieu (Column 6C, weekly total) 16 × 1.25 = 20.00.
+  Project gross 16 × 17.48 + 20.00 = 279.68 + 20.00 = 299.68.
+
+Totals: 36 ST hours, 0 OT hours, cash 20.00, project gross 300.00 + 299.68 = 599.68 (the 10 private hours and
+47.59 OT premium stay off the project). All Work gross is the paycheck's 797.27; deductions and net are the
+paycheck's own figures. Header WD: GU20260010 Mod 1 only.

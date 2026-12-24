@@ -174,6 +174,7 @@ const CertifiedPayrollProject = lazyPage(() => import('@/pages/certified-payroll
 const CertifiedPayrollClassifications = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollClassifications').then(module => ({ default: module.CertifiedPayrollClassifications })));
 const CertifiedPayrollDeductions = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollDeductions').then(module => ({ default: module.CertifiedPayrollDeductions })));
 const CertifiedPayrollHours = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollHours').then(module => ({ default: module.CertifiedPayrollHours })));
+const CertifiedPayrollReports = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollReports').then(module => ({ default: module.CertifiedPayrollReports })));
 const WebsiteEditorWorkspace = lazyPage(() => import('@/components/website-admin/WebsiteEditorWorkspace').then(module => ({ default: module.WebsiteEditorWorkspace })));
 const WebsiteAdmin = lazyPage(() => import('@/pages/website/WebsiteAdmin').then((module) => ({ default: module.WebsiteAdmin })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
@@ -504,6 +505,7 @@ function AppRoutes() {
           <Route path="certified-payroll/classifications" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollClassifications /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/deductions" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollDeductions /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/hours" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollHours /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="certified-payroll/reports" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollReports /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-today" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingToday /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-assignments" element={<CompanyTimeRoute page={TimekeepingAssignments} capability="manage_client_administration" />} />
           <Route path="timekeeping-practice-choices" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingPracticeChoices /></CapabilityRoute></StaffOnlyRoute>} />

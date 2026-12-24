@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_24_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_24_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -555,6 +555,52 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_24_150000) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'completed'::character varying, 'archived'::character varying]::text[])", name: "certified_payroll_projects_status_check"
     t.check_constraint "submission_channel::text = ANY (ARRAY['wh347_pdf'::character varying, 'lcptracker_csv'::character varying, 'emars_csv'::character varying, 'custom_csv'::character varying, 'both_pdf_and_portal'::character varying, 'govguam_invoice_certification'::character varying]::text[])", name: "certified_payroll_projects_submission_channel_check"
     t.check_constraint "weighted_ot_floor_mode::text = ANY (ARRAY['per_classification_wd_floor'::character varying, 'weekly_weighted_only'::character varying]::text[])", name: "certified_payroll_projects_ot_floor_mode_check"
+  end
+
+  create_table "certified_payroll_reports", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "project_id", null: false
+    t.bigint "pay_period_id"
+    t.bigint "source_pay_period_ids", default: [], null: false, array: true
+    t.integer "payroll_sequence_number", null: false
+    t.integer "revision_number", default: 0, null: false
+    t.string "revision_reason", limit: 500
+    t.bigint "supersedes_report_id"
+    t.date "week_starting_on", null: false
+    t.date "week_ending_on", null: false
+    t.boolean "no_work_performed", default: false, null: false
+    t.boolean "final_report", default: false, null: false
+    t.string "status", limit: 30, default: "draft", null: false
+    t.jsonb "wd_references_snapshot", default: [], null: false
+    t.jsonb "calculation_snapshot", default: {}, null: false
+    t.string "snapshot_sha256", limit: 64, null: false
+    t.datetime "built_at", null: false
+    t.bigint "built_by_user_id", null: false
+    t.datetime "ready_at"
+    t.bigint "ready_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["built_by_user_id"], name: "idx_certified_reports_built_by"
+    t.index ["company_id", "project_id", "week_starting_on"], name: "idx_certified_reports_company_week"
+    t.index ["created_by_user_id"], name: "idx_certified_reports_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_reports_tenant_key", unique: true
+    t.index ["pay_period_id", "company_id"], name: "idx_certified_reports_pay_period", where: "(pay_period_id IS NOT NULL)"
+    t.index ["project_id", "company_id"], name: "idx_certified_reports_project"
+    t.index ["project_id", "payroll_sequence_number", "revision_number"], name: "idx_certified_reports_number_revision", unique: true
+    t.index ["project_id", "payroll_sequence_number"], name: "idx_certified_reports_live_number", unique: true, where: "((status)::text <> 'superseded'::text)"
+    t.index ["project_id", "week_starting_on"], name: "idx_certified_reports_live_week", unique: true, where: "((status)::text <> 'superseded'::text)"
+    t.index ["project_id"], name: "idx_certified_reports_live_final", unique: true, where: "(final_report AND ((status)::text <> 'superseded'::text))"
+    t.index ["ready_by_user_id"], name: "idx_certified_reports_ready_by", where: "(ready_by_user_id IS NOT NULL)"
+    t.index ["supersedes_report_id"], name: "idx_certified_reports_supersedes", unique: true, where: "(supersedes_report_id IS NOT NULL)"
+    t.check_constraint "(ready_at IS NULL) = (ready_by_user_id IS NULL)", name: "certified_reports_ready_pair_check"
+    t.check_constraint "jsonb_typeof(calculation_snapshot) = 'object'::text AND jsonb_typeof(wd_references_snapshot) = 'array'::text", name: "certified_reports_json_check"
+    t.check_constraint "no_work_performed AND pay_period_id IS NULL AND cardinality(source_pay_period_ids) = 0 OR NOT no_work_performed AND pay_period_id IS NOT NULL AND (pay_period_id = ANY (source_pay_period_ids)) AND array_position(source_pay_period_ids, NULL::bigint) IS NULL", name: "certified_reports_pay_period_check"
+    t.check_constraint "payroll_sequence_number >= 1 AND revision_number >= 0", name: "certified_reports_number_check"
+    t.check_constraint "revision_number = 0 AND supersedes_report_id IS NULL AND revision_reason IS NULL OR revision_number > 0 AND supersedes_report_id IS NOT NULL AND btrim(COALESCE(revision_reason, ''::character varying)::text) <> ''::text", name: "certified_reports_revision_check"
+    t.check_constraint "snapshot_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "certified_reports_sha_check"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'ready_for_signature'::character varying, 'signed'::character varying, 'submitted'::character varying, 'superseded'::character varying]::text[])", name: "certified_reports_status_check"
+    t.check_constraint "week_ending_on = (week_starting_on + 6)", name: "certified_reports_week_check"
   end
 
   create_table "certified_payroll_rule_sets", force: :cascade do |t|
@@ -12432,6 +12478,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_24_150000) do
   add_foreign_key "certified_payroll_projects", "timekeeping_sites", column: ["timekeeping_site_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_projects_site", on_delete: :restrict
   add_foreign_key "certified_payroll_projects", "users", column: "archived_by_user_id", name: "fk_certified_payroll_projects_archived_by", on_delete: :restrict
   add_foreign_key "certified_payroll_projects", "users", column: "created_by_user_id", name: "fk_certified_payroll_projects_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_reports", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_reports_project", on_delete: :restrict
+  add_foreign_key "certified_payroll_reports", "certified_payroll_reports", column: ["supersedes_report_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_reports_supersedes", on_delete: :restrict
+  add_foreign_key "certified_payroll_reports", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_reports", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_reports_pay_period", on_delete: :restrict
+  add_foreign_key "certified_payroll_reports", "users", column: "built_by_user_id", name: "fk_certified_reports_built_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_reports", "users", column: "created_by_user_id", name: "fk_certified_reports_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_reports", "users", column: "ready_by_user_id", name: "fk_certified_reports_ready_by", on_delete: :restrict
   add_foreign_key "certified_payroll_rule_sets", "users", column: "approved_by_id", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "certified_payroll_classifications", column: ["classification_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_classification", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_project", on_delete: :restrict

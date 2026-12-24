@@ -1,0 +1,14 @@
+# CP-1.5: Mod 0 -> Mod 1 at the same 18.03 rate keeps one row; the header lists both modifications.
+# Hand-computed in expected_workings.md ("Weekly report").
+reports:
+  - week_starting_on: "2026-05-17"
+    payroll_sequence_number: 1
+    no_work_performed: false
+    final_report: false
+    wd_references: ["federal_dbra GU20260002 Mod 0", "federal_dbra GU20260002 Mod 1"]
+    rows:
+      - [CARP, false, "18.0300", ["8.0000", "8.0000", "8.0000", "8.0000", "8.0000", "0.0000", "0.0000"],
+         ["0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000"], "40.0000", "0.0000", ~, "0.00", "0.00", "721.20",
+         ["federal_dbra GU20260002 Mod 0", "federal_dbra GU20260002 Mod 1"]]
+    totals: { workers: 1, rows: 1, st_hours: "40.0000", ot_hours: "0.0000", cash_in_lieu_total: "0.00", fringe_credit_total: "0.00", project_gross: "721.20" }
+    all_work_gross: ["721.20"]

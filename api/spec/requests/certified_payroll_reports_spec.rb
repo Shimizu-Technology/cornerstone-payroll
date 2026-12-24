@@ -1,0 +1,92 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# docs/certified-payroll/BUILD_PLAN.md CP-1.5: the weekly reports screen's API.
+# Dark: 403 module_off until the demo-only switch is open. With it open, the
+# J2 week is committed, listed as ready, built as report #1 and shown with its
+# snapshot. Synthetic data only.
+RSpec.describe "Certified payroll weekly reports", type: :request do
+  include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:setup) { certified_setup! }
+  let(:company) { setup.fetch(:company) }
+  let(:admin) do
+    create(:user, company: company, organization: setup.fetch(:organization), role: "super_admin", clerk_id: "user_reports_admin")
+  end
+  let(:worker) { joaquin!(company) }
+  let(:j2) { j2_setup!(company, admin) }
+  let(:project) { j2.fetch(:project) }
+  let(:base) { "/api/v1/admin/certified_payroll/reports" }
+
+  around { |example| travel_to(Time.find_zone("Pacific/Guam").parse("2026-07-01 09:00")) { example.run } }
+
+  def headers(user = admin)
+    bearer(user.clerk_id, fva: [ 1, 1 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s)
+  end
+
+  def commit_j2_week!
+    run = weekly_run!(company)
+    certified_entries!(run, worker, admin, [
+      [ "2026-06-08", "8", project, j2.fetch(:laborer) ], [ "2026-06-09", "8", project, j2.fetch(:laborer) ],
+      [ "2026-06-10", "4", project, j2.fetch(:laborer), { sequence_in_day: 1, start_time: "07:00" } ],
+      [ "2026-06-10", "4", project, j2.fetch(:carpenter), { sequence_in_day: 2, start_time: "11:00" } ],
+      [ "2026-06-11", "8", project, j2.fetch(:carpenter) ], [ "2026-06-12", "4", project, j2.fetch(:carpenter), { sequence_in_day: 1 } ],
+      [ "2026-06-12", "6", nil, nil, { sequence_in_day: 2 } ], [ "2026-06-13", "4", nil, nil ]
+    ])
+    certified_calculate!(run, worker)
+    certified_commit!(run, admin)
+  end
+
+  it "answers 403 module_off on every endpoint while the switch is off and writes nothing" do
+    project
+    [ [ :get, base, {} ], [ :post, base, { project_id: project.id, week_starting_on: "2026-06-07" } ] ].each do |verb, path, body|
+      send(verb, path, params: body, headers: headers, as: :json)
+      expect([ response.status, response.parsed_body["code"] ]).to eq([ 403, "module_off" ])
+    end
+    expect(CertifiedPayrollReport.count).to eq(0)
+  end
+
+  describe "with the switch open on a demo company" do
+    before do
+      open_certified_switch!(company, admin)
+      commit_j2_week!
+    end
+
+    it "lists the week as ready, builds report #1 with two rows for the split worker, and shows its snapshot" do
+      get base, params: { project_id: project.id }, headers: headers
+      expect(response).to have_http_status(:ok), -> { response.body }
+      expect(response.parsed_body["weeks"]).to eq([
+        { "week_starting_on" => "2026-06-07", "week_ending_on" => "2026-06-13", "state" => "ready", "message" => nil,
+          "report_id" => nil, "report_label" => nil }
+      ])
+      expect(response.parsed_body["project"]).to include("code" => "PROJ-A", "next_payroll_sequence_number" => 1)
+
+      post base, params: { project_id: project.id, week_starting_on: "2026-06-07" }, headers: headers, as: :json
+      expect(response).to have_http_status(:created), -> { response.body }
+      report = response.parsed_body.fetch("report")
+      expect(report).to include("label" => "#1", "status" => "draft", "no_work_performed" => false, "stale" => false)
+      expect(report.dig("snapshot", "rows").map { |row| [ row["classification_code"], row["st_hours"], row["project_gross"] ] })
+        .to eq([ [ "LAB", "20.0000", "300.00" ], [ "CARP", "16.0000", "299.68" ] ])
+      expect(report.dig("snapshot", "workers", 0, "all_work", "gross")).to eq("797.27")
+
+      post "#{base}/#{report['id']}/ready", headers: headers, as: :json
+      expect(response.parsed_body.dig("report", "status")).to eq("ready_for_signature")
+      patch "#{base}/#{report['id']}", params: { final_report: true }, headers: headers, as: :json
+      expect([ response.status, response.parsed_body["error"] ]).to eq([ 409, "Only a draft report can change its Final box." ])
+      post "#{base}/#{report['id']}/reopen", headers: headers, as: :json
+      patch "#{base}/#{report['id']}", params: { final_report: true }, headers: headers, as: :json
+      expect(response.parsed_body.dig("report", "final_report")).to be(true)
+
+      get "#{base}/#{report['id']}", headers: headers
+      expect(response.parsed_body.dig("report", "snapshot_sha256")).to eq(report["snapshot_sha256"])
+    end
+
+    it "explains a refusal in plain words" do
+      post base, params: { project_id: project.id, week_starting_on: "2026-06-14" }, headers: headers, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to eq("Report the week of June 7, 2026 first, so report numbers stay in week order.")
+    end
+  end
+end

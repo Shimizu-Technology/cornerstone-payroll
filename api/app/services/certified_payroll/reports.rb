@@ -1,0 +1,299 @@
+# frozen_string_literal: true
+
+module CertifiedPayroll
+  # Every write to weekly certified payroll reports (docs/certified-payroll/
+  # BUILD_PLAN.md CP-1.5, SPEC.md §4.4, §6 items 1 and 5). Each write takes the
+  # Setup lock chain (Organization -> Company -> the open switch), re-checks
+  # the switch and entitlement, then locks the project, so numbering is
+  # serialized per project. Each change writes an audit row.
+  #
+  # Numbering (29 CFR 5.5(a)(3)(ii)(A), WH-347 instructions: payrolls are
+  # numbered in sequence from the first week of work): a new report takes the
+  # project's next_payroll_sequence_number, and reports are built in week
+  # order. A week can't be reported while an earlier week that needs a report
+  # has none, or once a later week or the project's Final report exists.
+  #
+  # No Work reports (SPEC §6 item 1): when the project asks for them
+  # (requires_no_work_reports), every ended week from the project's start (or
+  # its first reported or worked week) to its completion or Final report that
+  # has no certified work needs one. A No Work report waits until no open
+  # payroll overlaps the week, since hours could still be entered.
+  #
+  # Revisions (SPEC §6 item 5): a draft is rebuilt in place. Once signed or
+  # submitted, a change is a new revision with a reason: the same number,
+  # revision + 1, the old revision superseded and still readable.
+  module Reports
+    TIME_ZONE = "Pacific/Guam"
+    AUDIT_PREFIX = "certified_payroll_report"
+
+    module_function
+
+    def guam_today
+      ActiveSupport::TimeZone[TIME_ZONE].today
+    end
+
+    # The first day of the company workweek containing date (Sunday when no
+    # workweek is set), the rule CP-1.1 entries use.
+    def week_start_for(company_id, date)
+      weekday = CompanyWorkweek.for_date(company_id, date)&.starts_on_weekday || 0
+      date - ((date.wday - weekday) % 7)
+    end
+
+    Week = Data.define(:week_starting_on, :week_ending_on, :state, :report, :message)
+
+    # Every week of the project that has, or needs, a report, oldest first.
+    # state: reported | ready | waiting | no_work_needed | not_ready
+    def weeks(project, today: guam_today)
+      company_id = project.company_id
+      live = CertifiedPayrollReport.where(company_id: company_id, project_id: project.id).live.index_by(&:week_starting_on)
+      final_week = live.values.find(&:final_report)&.week_starting_on
+      covered = covered_weeks(project)
+      candidates = covered | live.keys
+      candidates |= idle_weeks(project, covered | live.keys, today: today, final_week: final_week) if project.requires_no_work_reports
+      candidates.sort.map do |start|
+        report = live[start]
+        next Week.new(start, start + 6, "reported", report, nil) if report
+
+        builder = ReportBuilder.new(project: project, week_starting_on: start)
+        if final_week && start > final_week
+          Week.new(start, start + 6, "not_ready", nil, "This project's Final report covers an earlier week.")
+        elsif (pending = builder.pending_runs).any?
+          Week.new(start, start + 6, "waiting", nil, "Waiting for #{pending.size == 1 ? 'a payroll' : "#{pending.size} payrolls"} to be committed.")
+        elsif builder.work?
+          Week.new(start, start + 6, "ready", nil, nil)
+        elsif start + 6 >= today
+          Week.new(start, start + 6, "not_ready", nil, "The week hasn't ended yet.")
+        elsif builder.open_runs_overlapping.any?
+          Week.new(start, start + 6, "waiting", nil, "A payroll that covers this week isn't committed yet.")
+        else
+          Week.new(start, start + 6, "no_work_needed", nil, nil)
+        end
+      end
+    end
+
+    def covered_weeks(project)
+      runs = FinalGate.included_runs(project.company_id).select(:id)
+      line_weeks = PayrollItemCertifiedLine.where(company_id: project.company_id, project_id: project.id, pay_period_id: runs)
+        .where(payroll_item_id: PayrollItem.where(company_id: project.company_id).financially_reportable.reportable.select(:id))
+        .distinct.pluck(:workweek_started_on)
+      entry_weeks = CertifiedPayrollTimeEntry.where(company_id: project.company_id, project_id: project.id, pay_period_id: runs)
+        .distinct.pluck(:workweek_started_on)
+      (line_weeks | entry_weeks).sort
+    end
+
+    # Ended weeks from the project's start to its completion (or Final
+    # report) with no work, for projects that file No Work reports.
+    def idle_weeks(project, known, today:, final_week:)
+      first_day = project.starts_on || known.min
+      return [] unless first_day
+
+      last_day = [ today - 1, completion_date(project), final_week && final_week + 6 ].compact.min
+      weeks = []
+      start = week_start_for(project.company_id, first_day)
+      while start + 6 <= last_day
+        weeks << start
+        following = week_start_for(project.company_id, start + 7)
+        # A workweek change can make the next week start early; never step backwards.
+        start = following > start ? following : start + 7
+      end
+      weeks
+    end
+
+    # The date the company's work on the project ended: the subcontract's for
+    # a subcontractor, otherwise the prime contract's.
+    def completion_date(project)
+      project.contractor_role == "subcontractor" ? project.subcontract_completed_on : project.prime_contract_completed_on
+    end
+
+    def build!(project:, week_starting_on:, actor:, final_report: false, revalidate: nil)
+      week = TimeEntries.iso_date(week_starting_on)
+      raise Setup::Invalid, "Choose the week to report as YYYY-MM-DD." unless week
+
+      Setup.with_open_switch!(project.company, revalidate: revalidate) do |locked, switch|
+        project = lock_project!(locked, project.id)
+        raise Setup::Invalid, "Restore this project before reporting on it." if project.archived?
+        unless week_start_for(locked.id, week) == week
+          raise Setup::Invalid, "#{LongDate.call(week)} isn't the first day of this company's workweek."
+        end
+
+        check_order!(project, week, final_report: final_report)
+        result = ReportBuilder.new(project: project, week_starting_on: week).build!
+        check_no_work!(project, week, result) if result.no_work_performed
+
+        number = project.next_payroll_sequence_number
+        now = Time.current
+        report = CertifiedPayrollReport.new(company: locked, project: project, payroll_sequence_number: number, revision_number: 0,
+          week_starting_on: week, week_ending_on: week + 6, final_report: ActiveModel::Type::Boolean.new.cast(final_report) == true,
+          status: "draft", created_by: actor, built_by: actor, built_at: now, **result_attributes(result))
+        persist!(report)
+        project.update!(next_payroll_sequence_number: number + 1)
+        audit!(locked, actor, switch, "create", report, snapshot_sha256: report.snapshot_sha256,
+          no_work_performed: report.no_work_performed, final_report: report.final_report)
+        report
+      end
+    end
+
+    # Rebuild a draft from the committed data as it is now. Unchanged data
+    # leaves the report as it was.
+    def rebuild!(report:, actor:, revalidate: nil)
+      with_report!(report, revalidate: revalidate) do |locked, switch, project, report|
+        raise Setup::Conflict, "Only a draft report can be rebuilt. Reopen it first." unless report.draft?
+
+        result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
+        check_no_work!(project, report.week_starting_on, result) if result.no_work_performed && !report.no_work_performed
+        before = report.snapshot_sha256
+        next report if before == result.snapshot_sha256
+
+        report.assign_attributes(result_attributes(result).merge(built_at: Time.current, built_by: actor))
+        persist!(report)
+        audit!(locked, actor, switch, "rebuild", report, before_snapshot_sha256: before, after_snapshot_sha256: report.snapshot_sha256)
+        report
+      end
+    end
+
+    def mark_ready!(report:, actor:, revalidate: nil)
+      with_report!(report, revalidate: revalidate) do |locked, switch, project, report|
+        raise Setup::Conflict, "Only a draft report can be marked ready for signature." unless report.draft?
+
+        fresh = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
+        unless fresh.snapshot_sha256 == report.snapshot_sha256
+          raise Setup::Conflict, "Payroll data for this week changed since the report was built. Rebuild it, check it, then mark it ready."
+        end
+
+        report.assign_attributes(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
+        persist!(report)
+        audit!(locked, actor, switch, "mark_ready", report)
+        report
+      end
+    end
+
+    def reopen!(report:, actor:, revalidate: nil)
+      with_report!(report, revalidate: revalidate) do |locked, switch, _project, report|
+        raise Setup::Conflict, "Only a report waiting for signature can be reopened." unless report.status == "ready_for_signature"
+
+        report.assign_attributes(status: "draft", ready_at: nil, ready_by: nil)
+        persist!(report)
+        audit!(locked, actor, switch, "reopen", report)
+        report
+      end
+    end
+
+    # The Final box (WH-347 header): only the project's latest report can
+    # carry it, and only while it is a draft.
+    def set_final!(report:, final_report:, actor:, revalidate: nil)
+      final = ActiveModel::Type::Boolean.new.cast(final_report) == true
+      with_report!(report, revalidate: revalidate) do |locked, switch, project, report|
+        raise Setup::Conflict, "Only a draft report can change its Final box." unless report.draft?
+        next report if report.final_report == final
+
+        later = live_reports(project).where("week_starting_on > ?", report.week_starting_on).order(:week_starting_on).first
+        raise Setup::Conflict, "Report #{later.label} covers a later week, so this one can't be the Final report." if final && later
+
+        report.final_report = final
+        persist!(report)
+        audit!(locked, actor, switch, "set_final", report, final_report: final)
+        report
+      end
+    end
+
+    # A signed or submitted report changes only by a new revision.
+    def revise!(report:, reason:, actor:, revalidate: nil)
+      reason = reason.to_s.strip
+      raise Setup::Invalid, "Say why the report is being revised." if reason.blank?
+      raise Setup::Invalid, "Keep the reason under 500 characters." if reason.length > 500
+
+      with_report!(report, revalidate: revalidate) do |locked, switch, project, report|
+        unless %w[signed submitted].include?(report.status)
+          raise Setup::Conflict, "Only a signed or submitted report is revised. Rebuild a draft instead."
+        end
+
+        result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
+        report.update!(status: "superseded")
+        now = Time.current
+        revision = CertifiedPayrollReport.new(company: locked, project: project, payroll_sequence_number: report.payroll_sequence_number,
+          revision_number: report.revision_number + 1, revision_reason: reason, supersedes_report: report,
+          week_starting_on: report.week_starting_on, week_ending_on: report.week_ending_on, final_report: report.final_report,
+          status: "draft", created_by: actor, built_by: actor, built_at: now, **result_attributes(result))
+        persist!(revision)
+        audit!(locked, actor, switch, "revise", revision, supersedes_report_id: report.id, reason: reason,
+          before_snapshot_sha256: report.snapshot_sha256, after_snapshot_sha256: revision.snapshot_sha256)
+        revision
+      end
+    end
+
+    # The digest a rebuild would give now, or the reason it can't be built.
+    def freshness(report)
+      return { stale: false } unless report.live?
+
+      fresh = ReportBuilder.new(project: report.project, week_starting_on: report.week_starting_on).build!
+      { stale: fresh.snapshot_sha256 != report.snapshot_sha256 }
+    rescue ReportBuilder::NotReady => error
+      { stale: true, message: error.message }
+    end
+
+    def live_reports(project)
+      CertifiedPayrollReport.where(company_id: project.company_id, project_id: project.id).live
+    end
+
+    def check_order!(project, week, final_report:)
+      live = live_reports(project)
+      if (existing = live.find_by(week_starting_on: week))
+        raise Setup::Conflict, "Report #{existing.label} already covers this week. Rebuild or revise it instead."
+      end
+      if (final = live.find_by(final_report: true))
+        raise Setup::Conflict, "Report #{final.label} is this project's Final report, so no later week can be reported."
+      end
+      if (later = live.where("week_starting_on > ?", week).order(:week_starting_on).first)
+        raise Setup::Conflict, "Report #{later.label} already covers a later week. Reports are numbered in week order."
+      end
+
+      earlier = weeks(project).find { |entry| entry.week_starting_on < week && entry.state != "reported" && entry.state != "not_ready" }
+      return unless earlier
+
+      raise Setup::Conflict, "Report the week of #{LongDate.call(earlier.week_starting_on)} first, so report numbers stay in week order."
+    end
+
+    def check_no_work!(project, week, result)
+      raise Setup::Conflict, "The week of #{LongDate.call(week)} hasn't ended yet." if week + 6 >= guam_today
+
+      open = ReportBuilder.new(project: project, week_starting_on: week).open_runs_overlapping
+      return if open.empty?
+
+      raise Setup::Conflict, "A payroll that covers the week of #{LongDate.call(week)} isn't committed yet, so it can't be reported as " \
+        "No Work. Commit it first."
+    end
+
+    def result_attributes(result)
+      { pay_period_id: result.pay_period_id, source_pay_period_ids: result.source_pay_period_ids,
+        no_work_performed: result.no_work_performed, wd_references_snapshot: result.wd_references,
+        calculation_snapshot: result.snapshot, snapshot_sha256: result.snapshot_sha256 }
+    end
+
+    def with_report!(report, revalidate:)
+      Setup.with_open_switch!(report.company, revalidate: revalidate) do |locked, switch|
+        project = lock_project!(locked, report.project_id)
+        report = CertifiedPayrollReport.where(company_id: locked.id, project_id: project.id).lock.find(report.id)
+        yield locked, switch, project, report
+      end
+    end
+
+    def lock_project!(company, project_id)
+      CertifiedPayrollProject.where(company_id: company.id).lock.find(project_id)
+    end
+
+    def persist!(report)
+      Setup.persist!(report)
+    rescue Setup::Conflict => error
+      raise unless error.message.start_with?("Another record")
+
+      raise Setup::Conflict, "Another report already uses that number or week. Reload and try again."
+    end
+
+    def audit!(company, actor, switch, action, report, **metadata)
+      Setup.audit_record!(company, actor, switch, "#{AUDIT_PREFIX}##{action}", report,
+        metadata.merge(project_id: report.project_id, payroll_sequence_number: report.payroll_sequence_number,
+          revision_number: report.revision_number, week_starting_on: report.week_starting_on.iso8601, status: report.status),
+        subject: "#{report.project.code} #{report.label}")
+    end
+  end
+end

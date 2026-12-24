@@ -353,6 +353,121 @@ export interface CertifiedHoursRecoveryRow {
   /** none: no paycheck yet; certified: paid from certified hours, so it needs Reset; ordinary: paid ordinarily. */
   paycheck: 'none' | 'ordinary' | 'certified';
 }
+/** CP-1.5 weekly certified payroll reports. */
+export type CertifiedReportStatus = 'draft' | 'ready_for_signature' | 'signed' | 'submitted' | 'superseded';
+/** reported: has a live report; ready: committed work to report; waiting: a payroll isn't committed;
+ * no_work_needed: an ended idle week the project files No Work reports for; not_ready: can't be reported yet. */
+export type CertifiedReportWeekState = 'reported' | 'ready' | 'waiting' | 'no_work_needed' | 'not_ready';
+
+export interface CertifiedReportWdReference {
+  regime_key: CertifiedPayrollRegimeKey;
+  wd_number: string;
+  modification_number: string;
+}
+
+export interface CertifiedReportWeek {
+  week_starting_on: string;
+  week_ending_on: string;
+  state: CertifiedReportWeekState;
+  message: string | null;
+  report_id: number | null;
+  report_label: string | null;
+}
+
+export interface CertifiedReportTotals {
+  workers: number;
+  rows: number;
+  st_hours: string;
+  ot_hours: string;
+  fringe_credit_total: string;
+  cash_in_lieu_total: string;
+  project_gross: string;
+}
+
+export interface CertifiedReportRow {
+  entry_number: number;
+  employee_id: number;
+  worker_name: string;
+  classification_code: string;
+  classification_name: string;
+  apprentice: boolean;
+  apprentice_level: string | null;
+  daily: { date: string; st_hours: string; ot_hours: string }[];
+  st_hours: string;
+  ot_hours: string;
+  basic_rate: string;
+  basic_rate_display: string;
+  ot_rate: string | null;
+  ot_rate_display: string | null;
+  cash_in_lieu_total: string;
+  fringe_credit_total: string;
+  project_gross: string;
+  wd_references: CertifiedReportWdReference[];
+}
+
+export interface CertifiedReportWorker {
+  employee_id: number;
+  worker_name: string;
+  worker_identifier: string;
+  all_work: {
+    gross: string;
+    net: string;
+    other_net_additions: string;
+    deductions: {
+      withholding_tax: string;
+      social_security_tax: string;
+      medicare_tax: string;
+      other: { label: string; amount: string }[];
+      total: string;
+    };
+  };
+}
+
+export interface CertifiedReportSnapshot {
+  days: string[];
+  rows: CertifiedReportRow[];
+  workers: CertifiedReportWorker[];
+  totals: CertifiedReportTotals;
+}
+
+export interface CertifiedReportRecord {
+  id: number;
+  project_id: number;
+  project_code: string;
+  label: string;
+  payroll_sequence_number: number;
+  revision_number: number;
+  revision_reason: string | null;
+  supersedes_report_id: number | null;
+  week_starting_on: string;
+  week_ending_on: string;
+  no_work_performed: boolean;
+  final_report: boolean;
+  status: CertifiedReportStatus;
+  wd_references: CertifiedReportWdReference[];
+  totals: CertifiedReportTotals | null;
+  snapshot_sha256: string;
+  built_at: string;
+  built_by_name: string | null;
+  ready_at: string | null;
+  ready_by_name: string | null;
+  /** Detail only: whether a rebuild now would differ, and why it can't be built when it can't. */
+  stale?: boolean;
+  message?: string;
+  snapshot?: CertifiedReportSnapshot;
+}
+
+export interface CertifiedReportsResponse {
+  can_manage: boolean;
+  projects: { id: number; code: string; name: string; status: CertifiedPayrollProjectStatus; requires_no_work_reports: boolean }[];
+  project: {
+    id: number; code: string; name: string; status: CertifiedPayrollProjectStatus; requires_no_work_reports: boolean;
+    next_payroll_sequence_number: number; starts_on: string | null;
+  } | null;
+  weeks: CertifiedReportWeek[];
+  reports: CertifiedReportRecord[];
+}
+
 const wdPath = (projectId: number, wdId?: number): string => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
 
 /** The server answers 403 with this code on every endpoint while the module is off for the company. */
@@ -460,5 +575,21 @@ export const certifiedPayrollApi = {
     return api.post<CertifiedHoursResponse & { import: HoursImportPreview; committed: true }>(
       `${BASE}/time_entries/import`, { pay_period_id: payPeriodId, text, commit: true }, { companyId },
     );
+  },
+  listReports(companyId: number, projectId: number | null, signal?: AbortSignal): Promise<CertifiedReportsResponse> {
+    return api.get<CertifiedReportsResponse>(`${BASE}/reports`, projectId === null ? undefined : { project_id: projectId }, { companyId, signal });
+  },
+  getReport(companyId: number, reportId: number, signal?: AbortSignal): Promise<{ can_manage: boolean; report: CertifiedReportRecord }> {
+    return api.get<{ can_manage: boolean; report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}`, undefined, { companyId, signal });
+  },
+  /** Builds the next numbered report for the week (a No Work report when the week has no covered work). */
+  buildReport(companyId: number, projectId: number, weekStartingOn: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports`, { project_id: projectId, week_starting_on: weekStartingOn }, { companyId });
+  },
+  setReportFinal(companyId: number, reportId: number, finalReport: boolean): Promise<{ report: CertifiedReportRecord }> {
+    return api.patch<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}`, { final_report: finalReport }, { companyId });
+  },
+  reportAction(companyId: number, reportId: number, action: 'rebuild' | 'ready' | 'reopen'): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, {}, { companyId });
   },
 };

@@ -197,6 +197,42 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
 - **Migration / RLS:** one table, `RLS_PROTECTED_TABLES`; unique `(project_id, payroll_sequence_number, revision_number)` and a partial unique index on `(project_id, payroll_sequence_number) WHERE status <> 'superseded'`.
 - **Acceptance:** J2 report has two rows for the split worker; All Work figures equal the paycheck to the cent; No Work and Final reports number correctly (J3); a mid-week WD modification that changes the rate (synthetic fixture `synthetic_wd_rate_change_mid_week`) produces two rows, and the real `GU20260002` Mod 0 → Mod 1 week (same 18.03 rate) produces one row with both mods in the header; snapshot is identical when rebuilt from the same committed data.
 - **Depends on:** CP-1.3b, CP-1.4. **Blocked by:** nothing (Q16 only sets JMC's starting sequence numbers). **Defaults from:** SR-15.
+- **As built:**
+  - **Migration and table.** Migration `20261224160000` adds `certified_payroll_reports`, which is RLS-protected (EXPECT_RLS goes from 331 to 332).
+    - It has the two specified indexes, plus partial unique indexes so there is one live report per project and week, and one live Final report per project.
+    - CHECKs: a week is 7 days; a No Work report has no pay period and no source periods, and any other report's pay period is one of its sources; the SHA-256 is hex.
+    - Composite tenant foreign keys point to project, pay period and the superseded report.
+  - **Database trigger** (`protect_certified_payroll_reports`, in `db/migrate/support/certified_payroll_report_guards.rb`):
+    - refuses DELETE and TRUNCATE (records are kept, 29 CFR 5.5(a)(3)(i));
+    - a report is inserted as a draft only, and a revision above 0 must supersede revision − 1 of the same number;
+    - identity columns never change, and content changes only while the report stays a draft;
+    - status moves only draft ⇄ ready_for_signature → signed → submitted, and signed or submitted → superseded.
+    - The migration's `down` refuses while any report exists.
+  - **Numbering.** `CertifiedPayroll::Reports.build!` takes the project lock and the next number, then increments `next_payroll_sequence_number`. Numbers go strictly in week order (29 CFR 5.5(a)(3)(ii)(A)): an earlier unreported week that can be reported must be reported first, and nothing is built after a live Final report. Setup refuses to set the next number at or below one already used.
+  - **No Work reports** are offered only when the project has `requires_no_work_reports`. The week must have ended (Guam date), and no open payroll may overlap it. They run from `starts_on` up to the completion date or the Final week.
+  - **Snapshot** (`CertifiedPayroll::ReportBuilder`):
+    - It reads committed, included, financially reportable paychecks only. An uncommitted run with work that week blocks the build with "Commit … first".
+    - Each row is one worker × classification × applied basic rate × apprentice status and level × override, split again by overtime premium rate.
+    - All Work is the whole paycheck, not pro-rated, so a paycheck that spans two workweeks appears in full on both weeks' reports.
+    - Worker ID is `XXX-XX-####` from the last four of the SSN, or "Employee <id>".
+    - The snapshot carries tie-out hashes over the lines and money, and holds no clock time, so a rebuild from the same data is byte-identical (same `snapshot_sha256`).
+  - **Report lifecycle.**
+    - A draft can be rebuilt; a rebuild is a no-op when the digest is unchanged.
+    - Mark ready is refused when a rebuild would differ (stale); reopen returns a ready report to draft.
+    - Final can be set on a draft only, and only when no later live report exists.
+    - Revising is allowed from signed or submitted only: the old report becomes superseded, and revision + 1 is a new draft with a reason.
+  - **Pages and access.** Pages: `/companies/:id/certified-payroll/reports` (payroll_operations; linked from Projects). The API is `admin/certified_payroll/reports` with index, show, create, update (final), rebuild, ready, reopen and revise. Every write runs inside the module switch and is audit-logged.
+  - **Golden fixtures** keep their expectations in `expected_report.yml`, not `expected_snapshot.json`:
+    - `j2_split_trades_private_ot` gives two rows for the split worker;
+    - `j1_wd_revision_mid_period` gives one row with both mods in the header;
+    - `synthetic_wd_rate_change_mid_week` gives two rows;
+    - the new `j3_no_work_and_final` gives #1 work, #2 No Work, #3 Final.
+    - Each checks that All Work equals the paycheck to the cent and that a rebuild is identical.
+  - **Follow-ups:**
+    - Weeks touched by a supplemental correction refuse to build until CP-1.8b.
+    - The trigger allows ready → signed today, and CP-1.7 must require a signature row for it.
+    - Columns for the WH-347 PDF, Statement of Compliance boxes and format version are left for CP-1.6/CP-1.7, and `retention_locked_until` for CP-1.8a.
+    - No frozen file was touched.
 
 #### CP-1.6 WH-347 PDF (Jan 2025 edition)
 - **Scope:** Download the official DOL WH-347 (OMB 1235-0008, rev. Jan 2025, exp. 01/31/2028) into `api/lib/assets/` (a federal form, public domain) and verify headers against it (SR-15, done in this slice by inspection). Register format `wh347_2025_01` with a field map. Render with `OfficialPdfOverlay`: page 1 rows (last 4 of SSN or worker ID only), continuation pages, page 2 Statement of Compliance with boxes and the fringe credit table, an unsigned "DRAFT" watermark until signed (reuse `pdf_preview_watermark.rb`). When a worker has more itemized "Other" deductions than the form has columns, the form shows the total in "Other" and the itemization prints on a continuation page referenced from the row.
