@@ -1,10 +1,10 @@
 name: CI image mirror
 
-# Copies the Docker Hub images CI needs and that have no official non-Docker Hub
-# mirror into this repo's GHCR, so CI lanes never depend on Docker Hub's
-# anonymous pull limits (Dec 16 2026: "unauthorized" then "toomanyrequests"
-# failed every backend and browser lane). Official images such as postgres come
-# from public.ecr.aws/docker/library instead and need no copy here.
+# Copies the Docker Hub images CI needs into this repo's GHCR, so CI lanes never
+# depend on Docker Hub's anonymous pull limits (Dec 16 2026: "unauthorized" then
+# "toomanyrequests" failed every backend and browser lane). postgres was pulled
+# from public.ecr.aws/docker/library until its "Data limit exceeded" errors
+# (Dec 24 2026) failed backend and browser lanes too, so it is copied here as well.
 # Runs only when this file changes. Bump the tag and digest together, let this
 # run on the PR branch, then point quality.yml at the new tag.
 on:
@@ -32,6 +32,9 @@ jobs:
         include:
           - source: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:3db3d7223e93af52b4116f642951a1a5fa44702a88c2a59cf7562cac19320c9e
             target: ghcr.io/shimizu-technology/cornerstone-payroll-ci-pgbouncer:v1.24.1-p1
+          # Same index digest as public.ecr.aws/docker/library/postgres:16 on Dec 24 2026.
+          - source: docker.io/library/postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+            target: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16
     steps:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
