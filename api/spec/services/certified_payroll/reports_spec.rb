@@ -91,6 +91,53 @@ RSpec.describe CertifiedPayroll::Reports do
         end
       end
     end
+
+    # A run in a year without verified IRS tables can't be committed (PayPeriod#verified_tax_year_for_finalization),
+    # so the far week's builder is stubbed as committed work: Reports.weeks then finds it "ready" and reaches the
+    # earlier-unended wait and its bounded scan, which is what this times.
+    def far_committed!(far)
+      allow(CertifiedPayroll::ReportBuilder).to receive(:new).and_wrap_original do |original, **options|
+        original.call(**options).tap do |builder|
+          next unless options[:week_starting_on].to_s == far.iso8601
+
+          allow(builder).to receive_messages(pending_runs: [], work?: true, correction_problem: nil)
+        end
+      end
+      far_work!(far)
+    end
+
+    {
+      "no start date" => [ {}, "ready" ],
+      "a future start" => [ { starts_on: Date.new(2027, 1, 3) }, "waiting_on_earlier" ],
+      "a completion in the past" => [ { starts_on: Date.new(2026, 6, 7), prime_contract_completed_on: Date.new(2026, 6, 27) }, "ready" ]
+    }.each do |setting, (attrs, state)|
+      { "500 years ahead" => Date.new(2526, 6, 1), "in 9999" => Date.new(9999, 6, 1) }.each do |label, date|
+        it "lists a committed week #{label} at once, with #{setting}" do
+          project.update!({ requires_no_work_reports: true, starts_on: nil, prime_contract_completed_on: nil }.merge(attrs))
+          far = far_committed!(date - date.wday)
+
+          started = clock
+          weeks = described_class.weeks(project.reload)
+          expect(clock - started).to be < 5
+          expect(weeks.find { |week| week.week_starting_on == far }.state).to eq(state)
+        end
+      end
+    end
+
+    it "lists the weeks a setup change makes late at once, with a live report years ahead" do
+      far = Date.new(2526, 6, 7) - Date.new(2526, 6, 7).wday
+      project.update!(requires_no_work_reports: true, starts_on: far, prime_contract_completed_on: nil)
+      travel_to(Time.find_zone("Pacific/Guam").local(far.year, far.month, far.day) + 8.days)
+      expect(build!(far).payroll_sequence_number).to eq(1)
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-07-01 09:00"))
+
+      started = clock
+      CertifiedPayroll::Setup.update_project!(project: project.reload, actor: admin, attrs: { starts_on: Date.new(2026, 6, 7) })
+      expect(clock - started).to be < 5
+      audit = AuditLog.where(action: "certified_payroll_project#update").order(:id).last
+      # Compared as of Guam today + 14 (July 15, 2026), not the 2526 report's week: only weeks ended by then are listed.
+      expect(audit.metadata["late_report_weeks"]).to eq(%w[2026-06-07 2026-06-14 2026-06-21 2026-06-28 2026-07-05])
+    end
   end
 
   it "won't let staff lower the next number to one a report already uses" do

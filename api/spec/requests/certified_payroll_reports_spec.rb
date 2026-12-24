@@ -63,6 +63,29 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
       expect(response).to have_http_status(:ok), -> { response.body }
       expect(response.parsed_body["weeks"].map { |week| [ week["week_starting_on"], week["state"] ] }).to eq([ [ far.iso8601, "waiting" ] ])
     end
+
+    # A 9999 run can't be committed (no verified IRS tables for that pay year), so the far week's builder is stubbed
+    # as committed work: GET /reports then reaches the earlier-unended wait and its bounded scan.
+    it "lists a committed week in 9999 at once, waiting on the unended start week" do
+      project.update!(requires_no_work_reports: true, starts_on: Date.new(2027, 1, 3))
+      far = Date.new(9999, 6, 1) - Date.new(9999, 6, 1).wday
+      allow(CertifiedPayroll::ReportBuilder).to receive(:new).and_wrap_original do |original, **options|
+        original.call(**options).tap do |builder|
+          next unless options[:week_starting_on].to_s == far.iso8601
+
+          allow(builder).to receive_messages(pending_runs: [], work?: true, correction_problem: nil)
+        end
+      end
+      run = weekly_run!(company, far.iso8601, (far + 6).iso8601, (far + 11).iso8601)
+      certified_entries!(run, worker, admin, [ [ (far + 1).iso8601, 8, project, j2.fetch(:carpenter) ] ])
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      get base, params: { project_id: project.id }, headers: headers
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 5
+      expect(response).to have_http_status(:ok), -> { response.body }
+      expect(response.parsed_body["weeks"].find { |week| week["week_starting_on"] == far.iso8601 }).to include(
+        "state" => "waiting_on_earlier", "message" => a_string_including("January 3, 2027"))
+    end
   end
 
   describe "a late report and the Final box" do
