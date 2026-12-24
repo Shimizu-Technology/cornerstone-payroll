@@ -48,6 +48,23 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
     expect(CertifiedPayrollReport.count).to eq(0)
   end
 
+  describe "a far-future week with certified work" do
+    before { open_certified_switch!(company, admin) }
+
+    it "lists the weeks at once" do
+      project.update!(requires_no_work_reports: true, starts_on: nil)
+      far = Date.new(9999, 6, 1) - Date.new(9999, 6, 1).wday
+      run = weekly_run!(company, far.iso8601, (far + 6).iso8601, (far + 11).iso8601)
+      certified_entries!(run, worker, admin, [ [ (far + 1).iso8601, 8, project, j2.fetch(:carpenter) ] ])
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      get base, params: { project_id: project.id }, headers: headers
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 5
+      expect(response).to have_http_status(:ok), -> { response.body }
+      expect(response.parsed_body["weeks"].map { |week| [ week["week_starting_on"], week["state"] ] }).to eq([ [ far.iso8601, "waiting" ] ])
+    end
+  end
+
   describe "a late report and the Final box" do
     before { open_certified_switch!(company, admin) }
 

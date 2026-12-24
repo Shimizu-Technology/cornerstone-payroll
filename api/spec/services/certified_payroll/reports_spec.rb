@@ -58,6 +58,41 @@ RSpec.describe CertifiedPayroll::Reports do
     expect(CertifiedPayrollReport.count).to eq(0)
   end
 
+  describe "a far-future week with certified work" do
+    def clock
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    # An uncommitted entry is enough to make the week known (covered_weeks), so build! lets it past the plausibility check.
+    def far_work!(date)
+      far = date - date.wday
+      run = weekly_run!(company, far.iso8601, (far + 6).iso8601, (far + 11).iso8601)
+      certified_entries!(run, worker, admin, [ [ (far + 1).iso8601, 8, project, j2.fetch(:carpenter) ] ])
+      far
+    end
+
+    {
+      "no start date" => [ {}, [ CertifiedPayroll::ReportBuilder::NotReady, /Commit the .* payroll first/ ] ],
+      "a future start" => [ { starts_on: Date.new(2027, 1, 3) },
+        [ CertifiedPayroll::Setup::Conflict, /The week of January 3, 2027 comes first and hasn't ended yet/ ] ],
+      "a completion in the past" => [ { starts_on: Date.new(2026, 6, 7), prime_contract_completed_on: Date.new(2026, 6, 27) },
+        [ CertifiedPayroll::Setup::Conflict, /Report the week of June 7, 2026 first/ ] ]
+    }.each do |setting, (attrs, (error, message))|
+      { "500 years ahead" => Date.new(2526, 6, 1), "in 9999" => Date.new(9999, 6, 1) }.each do |label, date|
+        it "lists and refuses a week #{label} at once, with #{setting}" do
+          project.update!({ requires_no_work_reports: true, starts_on: nil, prime_contract_completed_on: nil }.merge(attrs))
+          far = far_work!(date)
+
+          started = clock
+          weeks = described_class.weeks(project.reload)
+          expect(weeks.find { |week| week.week_starting_on == far }.state).to eq("waiting")
+          expect { build!(far) }.to raise_error(error, message)
+          expect(clock - started).to be < 5
+        end
+      end
+    end
+  end
+
   it "won't let staff lower the next number to one a report already uses" do
     covered_run!(week1)
     build!(week1)

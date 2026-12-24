@@ -87,24 +87,29 @@ module CertifiedPayroll
       # changes a few days apart can interleave weeks (Monday weeks through
       # June 9, Sunday weeks June 10-11, Monday weeks from June 12: week June 8
       # holds June 8-9 and 12-14, week June 7 holds June 10-11), so a week can
-      # end after a week that comes later. Reports go in order, so the later
-      # week to end. Only weeks the project could report count (relevant):
-      # a company week holding no project date never gets a report. A week
-      # that comes earlier has its first date before this week's, and a week
-      # that hasn't ended has its first date no more than 6 days before today
-      # (its dates fall in key..key + 6), so only those days can hold one.
-      # Lazy: stops at the first match. build! refuses implausible future
-      # weeks before it takes any lock (check_plausible_week!), so the range
-      # stays short.
-      def earlier_unended(start, today, except: [], relevant: ->(_week) { true })
+      # end after a week that comes later, and reports go in order. Only weeks
+      # the project could report count: the known weeks (work or a report),
+      # checked directly, and weeks holding a project date (window; with no
+      # window, every week).
+      #
+      # Bounded however far ahead start is. A week that hasn't ended has its
+      # first date no earlier than today - 6, and a project week has it no
+      # earlier than first_day - 6 and no later than last_day, so only those
+      # days are scanned, in order, stopping at the first match. From
+      # max(today, first_day) on, every week the scan meets matches unless it
+      # is in except, so it reads at most about 12 + 7 * |except| days.
+      def earlier_unended(start, today, except: [], known: [], window: nil)
         this = week(start)
+        except = except.to_set
+        open = ->(other) { other < this && !other.ended?(today) && !except.include?(other.start) }
+        from_known = known.map { |key| week(key) }.select(&open).min
+
+        from = [ today - 6, window && window.first_day - 6 ].compact.max
+        through = [ this.first - 1, window&.last_day ].compact.min
         seen = Set.new
-        ((today - 6)...this.first).each do |date|
-          other = week(week_start(date))
-          next unless seen.add?(other.start)
-          return other if other < this && !other.ended?(today) && except.exclude?(other.start) && relevant.call(other)
-        end
-        nil
+        from_window = (from..through).lazy.map { |date| week(week_start(date)) }.select { |other| seen.add?(other.start) }
+          .find { |other| open.call(other) && (window.nil? || window.project_week?(other)) }
+        [ from_known, from_window ].compact.min
       end
     end
 
@@ -205,14 +210,13 @@ module CertifiedPayroll
       candidates = covered | live.keys
       window = no_work_window(project, candidates, final_week: final_week, calendar: calendar)
       candidates |= idle_weeks(window, today: today, calendar: calendar) if project.requires_no_work_reports
-      relevant = relevant_week(window, candidates)
       calendar.sort(candidates).filter_map do |start|
         report = live[start]
         next Week.for(calendar.week(start), "reported", report: report) if report
 
         week = open_week(project, start, today: today, final_week: final_week, calendar: calendar)
         if week && %w[ready no_work_needed].include?(week.state) &&
-            (unended = calendar.earlier_unended(start, today, except: live.keys, relevant: relevant))
+            (unended = calendar.earlier_unended(start, today, except: live.keys, known: candidates, window: window))
           week = Week.for(calendar.week(start), "waiting_on_earlier",
             message: "Waiting for the week of #{LongDate.call(unended.start)} to end. It comes first, so its report gets the earlier number.")
         end
@@ -263,15 +267,6 @@ module CertifiedPayroll
       return [] unless window
 
       window.weeks_through(today - 1).select { |start| calendar.week(start).ended?(today) }
-    end
-
-    # The weeks an earlier unended week must be to hold a later one back:
-    # weeks with work or a report, and weeks holding a project date (whether
-    # or not the project files No Work, since work can still be entered). A
-    # project with no dates and nothing known has nothing to build, so every
-    # week counts.
-    def relevant_week(window, known)
-      ->(week) { window.nil? || known.include?(week.start) || window.project_week?(week) }
     end
 
     def no_work_window(project, known, final_week:, calendar:)
@@ -490,8 +485,10 @@ module CertifiedPayroll
       # A later week's report never refuses this one: it is built late (see weeks). The refusals below are
       # temporary: an earlier week ends within 6 days, or can be built right now.
       known = covered_weeks(project) | live.pluck(:week_starting_on)
-      relevant = relevant_week(no_work_window(project, known, final_week: nil, calendar: calendar), known)
-      if (unended = calendar.earlier_unended(week, guam_today, except: live.pluck(:week_starting_on), relevant: relevant))
+      # Weeks with work or a report, and weeks holding a project date, whether or not the project files No Work
+      # (work can still be entered there).
+      window = no_work_window(project, known, final_week: nil, calendar: calendar)
+      if (unended = calendar.earlier_unended(week, guam_today, except: live.pluck(:week_starting_on), known: known, window: window))
         raise Setup::Conflict, "The week of #{LongDate.call(unended.start)} comes first and hasn't ended yet. Report it first, " \
           "so report numbers stay in week order."
       end
@@ -521,8 +518,8 @@ module CertifiedPayroll
     # change is never refused for them (refusing could leave a real earlier
     # start or a missed No Work week unreportable), and the audit log records
     # them. Weeks are compared as of the later of today and the latest
-    # report's first date + 7, when every week before it has ended, so a
-    # week that hasn't ended yet still counts.
+    # report's first date + 7 (at most two weeks ahead), when every week
+    # before it has ended, so a week that hasn't ended yet still counts.
     def weeks_made_late(project)
       return [] unless WINDOW_ATTRIBUTES.any? { |attribute| project.will_save_change_to_attribute?(attribute) }
 
@@ -530,7 +527,9 @@ module CertifiedPayroll
       latest = live_reports(project).to_a.max_by { |report| calendar.week(report.week_starting_on) }
       return [] unless latest
 
-      today = [ guam_today, calendar.week(latest.week_starting_on).first + 7 ].max
+      # Capped at two weeks ahead: a report built ahead for a far-future week would otherwise list every No Work
+      # week up to it; weeks further out than that haven't been revealed yet, and become late reports when they end.
+      today = [ guam_today, [ calendar.week(latest.week_starting_on).first + 7, guam_today + 14 ].min ].max
       saved = CertifiedPayrollProject.find(project.id)
       calendar.sort(required_before(project, latest.week_starting_on, today) - required_before(saved, latest.week_starting_on, today))
     end

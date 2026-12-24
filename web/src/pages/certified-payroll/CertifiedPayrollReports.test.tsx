@@ -105,6 +105,21 @@ describe('CertifiedPayrollReports', () => {
     expect(screen.getByRole('button', { name: 'Mark ready for signature' })).toBeTruthy();
   });
 
+  it('reloads the weeks when a build is refused because they changed', async () => {
+    let refused = false;
+    vi.mocked(api.get).mockImplementation(async (): Promise<unknown> => (refused
+      ? listing({ weeks: [{ ...listing().weeks[1], state: 'waiting', message: 'Waiting for a payroll to be committed.' }] })
+      : listing()));
+    vi.mocked(api.post).mockImplementation(async (): Promise<never> => {
+      refused = true;
+      throw new ApiError('A payroll that covers the week of June 7, 2026 isn\'t committed yet.', 409);
+    });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Build report #1' }));
+    expect(await screen.findByText('Waiting for a payroll to be committed.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Build/ })).toBeNull();
+  });
+
   it('warns about a stale draft and disables marking it ready', async () => {
     vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
       ? { can_manage: true, report: report({ stale: true }) }

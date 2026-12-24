@@ -47,8 +47,6 @@ const WEEK_STATE_LABELS: Record<CertifiedReportWeek['state'], string> = {
   waiting_on_earlier: 'Waiting on an earlier week',
 };
 
-// Weeks that hold every later week back: reports are numbered in week order.
-
 type ReportSnapshot = NonNullable<CertifiedReportRecord['snapshot']>;
 type ReportWorker = ReportSnapshot['workers'][number];
 type ReportRow = ReportSnapshot['rows'][number];
@@ -140,6 +138,8 @@ export function CertifiedPayrollReports(): ReactElement {
       setAttempt((value) => value + 1);
     } catch (problem) {
       notify({ tone: 'error', message: message(problem, 'The report could not be built.') });
+      // 409/422: the weeks changed under the operator (another build, a payroll, a setting); show them as they are now.
+      if (problem instanceof ApiError && (problem.status === 409 || problem.status === 422)) setAttempt((value) => value + 1);
     } finally {
       setBuilding(null);
     }
