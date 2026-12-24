@@ -210,6 +210,21 @@ RSpec.describe "Work profiles page during a go-live", type: :request do
     end
   end
 
+  it "ignores a split before a rehire date on the page, as readiness does" do
+    review = go_live_review!(Date.new(2026, 10, 1))
+    # Rehired Nov 15; an earlier stint left a salary split mid-workweek on
+    # Wed Oct 14 / Thu Oct 15, before anything this worker needs covered.
+    worker = create(:employee, :salary, company: company, department: nil, first_name: "Remy", last_name: "Synthetic",
+      hire_date: Date.new(2026, 11, 15))
+    create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 10, 1), ends_on: Date.new(2026, 10, 14))
+    create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 10, 15), notes: "Rehire terms")
+
+    expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(0)
+    row = list["rows"].find { |entry| entry["employee_id"] == worker.id }
+    expect(row).to include("status" => "confirmed")
+    expect(row["status_reason"].to_s).not_to match(/split the workweek/)
+  end
+
   it "goes back to the ordinary window once the go-live review is approved" do
     review = go_live_review!(Date.new(2026, 10, 1))
     review.update_columns(status: "approved", approved_at: Time.current)
