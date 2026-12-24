@@ -548,7 +548,10 @@ class WorkProfileReviewRows
         exempt: profile&.exempt? == true || profile&.pay_basis == "contractor" }
     end
     overtime = Timekeeping::LaterWorkweekDays.overtime_seconds_through(day_entries: entries, workweek_row: @calendar.workweek_on(week))
-    overtime.nil? || Timekeeping::LaterWorkweekDays.change_earlier_pay?(employee: employee, dates: week..week_end, overtime_seconds: overtime)
+    return true if overtime.nil?
+
+    load_compensation_history!
+    Timekeeping::LaterWorkweekDays.change_earlier_pay?(employee: employee, dates: week..week_end, overtime_seconds: overtime)
   end
 
   # The open pay period's workweeks, the days the projection is read over.
@@ -568,15 +571,25 @@ class WorkProfileReviewRows
     (@open_period.regular_run? || @open_period.correction_run?) && @open_period.includes_base_salary?
   end
 
-  # Employee#payroll_compensation_on, with every worker's compensation
-  # history loaded in one query the first time one is read.
+  # Employee#payroll_compensation_on, after load_compensation_history!.
   def compensation_on(employee, date)
-    @compensation_loaded ||= begin
-      unloaded = @employees.reject { |row| row.association(:employee_compensation_changes).loaded? }
-      ActiveRecord::Associations::Preloader.new(records: unloaded, associations: :employee_compensation_changes).call if unloaded.any?
+    load_compensation_history!
+    employee.payroll_compensation_on(date)
+  end
+
+  # Every worker's pay history (Employee.with_compensation_history: pay
+  # versions, wage rates and their versions), loaded together the first
+  # time any is read, so payroll_compensation_on and LaterWorkweekDays'
+  # wage_rates_on read memory, not one query per worker.
+  def load_compensation_history!
+    @compensation_history_loaded ||= begin
+      associations = %i[employee_compensation_changes employee_wage_rates employee_wage_rate_versions]
+      associations.each do |association|
+        unloaded = @employees.reject { |row| row.association(association).loaded? }
+        ActiveRecord::Associations::Preloader.new(records: unloaded, associations: association).call if unloaded.any?
+      end
       true
     end
-    employee.payroll_compensation_on(date)
   end
 
   def open_period_note(hold)

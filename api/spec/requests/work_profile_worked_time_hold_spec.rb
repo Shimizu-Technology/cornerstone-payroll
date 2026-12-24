@@ -465,13 +465,39 @@ RSpec.describe "Work profile holds inside the open pay period", type: :request d
       counter = lambda do |*, payload|
         next if payload[:name] == "SCHEMA"
 
-        sql << payload[:sql] if payload[:sql].match?(/timekeeping_|daily_time_records|employee_compensation_changes/)
+        sql << payload[:sql] if payload[:sql].match?(/timekeeping_|daily_time_records|employee_compensation_changes|employee_wage_rate/)
       end
       ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
         get "/api/v1/admin/employee_work_profile_reviews"
       end
       expect(response).to have_http_status(:ok)
       sql.size
+    end
+
+    # Nonexempt hourly workers whose profile changes on the Sun Dec 20
+    # boundary, with 42 hours (2 overtime) by the period end in the last
+    # workweek, Dec 27-29: each reaches LaterWorkweekDays, which reads their
+    # wage rates.
+    def overtime_worker!(name)
+      employee = native_pay_employee!(company, admin, setup[:group], first_name: name)
+      TenantScope.with_company(company.id) do
+        employee.employee_work_profiles.find_by!(ends_on: nil).update_columns(ends_on: Date.new(2026, 12, 19))
+        create(:employee_work_profile, employee: employee, effective_on: Date.new(2026, 12, 20), standard_weekly_hours: 32, confirmed_by: admin)
+      end
+      [ Date.new(2026, 12, 27), Date.new(2026, 12, 28), Date.new(2026, 12, 29) ].each do |date|
+        native_pay_shift!(company: company, employee: employee, activation: setup[:activation], work_date: date, hours: 14)
+      end
+      employee
+    end
+
+    it "doesn't grow with workers whose last workweek holds overtime" do
+      few = Array.new(2) { |index| overtime_worker!("Late#{index}") }
+      few_count = history_queries
+      expect(row_for(few.first)).to include("status" => "confirmed")
+
+      Array.new(6) { |index| overtime_worker!("Later#{index}") }
+
+      expect(history_queries).to eq(few_count)
     end
 
     it "doesn't grow with workers or shifts" do
@@ -484,7 +510,6 @@ RSpec.describe "Work profile holds inside the open pay period", type: :request d
       end
       many_count = history_queries
 
-      puts "worked-time history queries: #{few_count} for 3 workers x 2 shifts, #{many_count} for 12 workers x 2-4 shifts"
       expect(many_count).to eq(few_count)
     end
   end
