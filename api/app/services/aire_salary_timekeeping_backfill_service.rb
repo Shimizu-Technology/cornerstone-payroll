@@ -98,6 +98,7 @@ class AireSalaryTimekeepingBackfillService
     EmployeeWorkProfileChangeService.call!(
       employee: @employee,
       actor: @actor,
+      allow_needs_review: true,
       attributes: {
         effective_on: @effective_on,
         pay_basis: "salary",

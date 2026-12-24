@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import { Card } from '@/components/ui/card';
 import { formatCurrency } from '@/lib/utils';
+import { workProfilesPath } from '@/lib/routes';
 import { ApplyPayrollTime } from '@/components/payroll/ApplyPayrollTime';
 import {
   nativeHoursPreviewApi,
@@ -307,8 +309,13 @@ export function NativeHoursWorksheetPreview({
                             </span>
                           )
                         ) : (
-                          <span className="inline-flex items-center gap-1 rounded bg-warning-50 px-2 py-0.5 text-warning-900 border border-warning-200">
+                          <span className="inline-flex flex-wrap items-center gap-1 rounded bg-warning-50 px-2 py-0.5 text-warning-900 border border-warning-200">
                             Pay preview suppressed: {emp.pay_preview.suppression_reason}
+                            {emp.pay_preview.rate_profile_status === 'unconfirmed_work_profile' && data.company_id != null && (
+                              <Link to={workProfilesPath(data.company_id)} className="font-semibold text-primary-700 underline underline-offset-2">
+                                Confirm work profiles
+                              </Link>
+                            )}
                           </span>
                         )}
                       </div>

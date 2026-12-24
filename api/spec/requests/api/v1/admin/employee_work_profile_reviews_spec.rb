@@ -1,0 +1,433 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:company) { create(:company) }
+  let(:org_admin) { create(:user, company: company, organization: company.organization, role: :org_admin, name: "Olive Admin") }
+  let(:manager) { create(:user, company: company, organization: company.organization, role: :manager, name: "Mara Manager") }
+  let(:accountant) { create(:user, company: company, organization: company.organization, role: :accountant, name: "Abe Accountant") }
+  let(:current_user) { manager }
+
+  # Thursday Dec 24, 2026. The open pay period starts Wednesday Dec 16, so
+  # its first legal workweek (Sunday start) begins Dec 13.
+  let(:today) { Date.new(2026, 12, 24) }
+  let(:coverage_start) { "2026-12-13" }
+
+  let!(:hourly) do
+    create(:employee, company: company, department: nil, first_name: "Hana", last_name: "Hourly",
+      employment_type: "hourly", pay_rate: 18.5, hire_date: Date.new(2026, 3, 2))
+  end
+  let!(:salaried) do
+    create(:employee, :salary, company: company, department: nil, first_name: "Sam", last_name: "Salary",
+      hire_date: Date.new(2026, 1, 5))
+  end
+  let!(:confirmed) do
+    create(:employee, company: company, department: nil, first_name: "Cora", last_name: "Confirmed",
+      employment_type: "hourly", hire_date: Date.new(2025, 6, 1))
+  end
+  let!(:inactive) do
+    create(:employee, company: company, department: nil, first_name: "Ina", last_name: "Inactive", status: "inactive")
+  end
+
+  around { |example| travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 24, 10)) { example.run } }
+
+  before do
+    create(:pay_period, :committed, company: company, start_date: Date.new(2026, 12, 2), end_date: Date.new(2026, 12, 15), pay_date: Date.new(2026, 12, 18))
+    create(:pay_period, company: company, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 29), pay_date: Date.new(2027, 1, 1))
+    create(:employee_work_profile, employee: confirmed, confirmed_by: manager)
+    allow_any_instance_of(Api::V1::Admin::EmployeeWorkProfileReviewsController)
+      .to receive(:current_company_id).and_return(company.id)
+    allow_any_instance_of(Api::V1::Admin::EmployeeWorkProfileReviewsController)
+      .to receive(:current_user).and_return(current_user)
+  end
+
+  def hourly_fields(overrides = {})
+    {
+      effective_on: coverage_start, pay_basis: "hourly", overtime_status: "nonexempt",
+      timekeeping_mode: "manual", source: "operator_confirmed"
+    }.merge(overrides)
+  end
+
+  def exempt_salary_fields(overrides = {})
+    {
+      effective_on: coverage_start, pay_basis: "salary", overtime_status: "exempt",
+      exemption_category: "administrative",
+      exemption_reason: "Owner confirmed the administrative duties and salary tests.",
+      standard_weekly_hours: 40, timekeeping_mode: "schedule_with_exceptions", source: "operator_confirmed",
+      daily_schedule: { sunday: 0, monday: 8, tuesday: 8, wednesday: 8, thursday: 8, friday: 8, saturday: 0 }
+    }.merge(overrides)
+  end
+
+  def needs_review_salary_profile!(employee = salaried, effective_on: Date.new(2026, 1, 5), **attrs)
+    create(:employee_work_profile, employee: employee, overtime_status: "needs_review", exemption_category: nil,
+      exemption_reason: nil, effective_on: effective_on, **attrs)
+  end
+
+  # A contractor waiting on their W-9 (the database keeps them inactive with no pay).
+  def w9_intake_attributes
+    { employment_type: "contractor", status: "inactive", pay_rate: 0, w9_intake_pending: true }
+  end
+
+  def confirm!(rows)
+    post "/api/v1/admin/employee_work_profile_reviews/confirm", params: { rows: rows }, as: :json
+  end
+
+  def list_rows
+    get "/api/v1/admin/employee_work_profile_reviews"
+    response.parsed_body.dig("data", "rows").index_by { |row| row["employee_id"] }
+  end
+
+  describe "GET /api/v1/admin/employee_work_profile_reviews" do
+    it "lists active workers with their status and a suggestion starting at the open pay period's first workweek" do
+      create(:employee, company: company, department: nil, first_name: "Wren", last_name: "Intake", **w9_intake_attributes)
+
+      get "/api/v1/admin/employee_work_profile_reviews"
+
+      expect(response).to have_http_status(:ok)
+      data = response.parsed_body["data"]
+      rows = data["rows"].index_by { |row| row["employee_id"] }
+      expect(rows.keys).to contain_exactly(hourly.id, salaried.id, confirmed.id)
+      expect(data).to include("counts" => { "suggested" => 2, "confirmed" => 1 }, "can_confirm" => true, "max_rows" => 200,
+        "open_period_start" => "2026-12-16", "coverage_start" => coverage_start)
+
+      hourly_row = rows.fetch(hourly.id)
+      expect(hourly_row).to include("status" => "suggested", "fixable" => true, "current_profile" => nil,
+        "earliest_effective_on" => "2026-03-02", "suggested_effective_on" => coverage_start)
+      expect(hourly_row["pay_rate"].to_d).to eq(18.5.to_d)
+      expect(hourly_row["suggestion"]).to include("effective_on" => coverage_start, "pay_basis" => "hourly",
+        "overtime_status" => "nonexempt", "timekeeping_mode" => "manual", "salary_covers_weekly_hours" => nil)
+
+      salary_suggestion = rows.fetch(salaried.id)["suggestion"]
+      expect(salary_suggestion).to include("pay_basis" => "salary", "overtime_status" => "needs_review",
+        "timekeeping_mode" => "schedule_with_exceptions", "effective_on" => coverage_start, "exemption_category" => nil)
+      expect(salary_suggestion["standard_weekly_hours"]).to eq(40)
+      expect(salary_suggestion["daily_schedule"]["monday"]).to eq(8)
+
+      expect(rows.fetch(confirmed.id)).to include("status" => "confirmed", "suggestion" => nil, "fixable" => false)
+      expect(rows.fetch(confirmed.id).dig("current_profile", "confirmed_by_name")).to eq("Mara Manager")
+    end
+
+    it "saves nothing while listing" do
+      expect { get "/api/v1/admin/employee_work_profile_reviews" }.not_to change(EmployeeWorkProfile, :count)
+    end
+
+    it "needs action for a confirmed salary profile whose overtime status still needs review, without pre-filling exempt" do
+      needs_review_salary_profile!
+
+      row = list_rows.fetch(salaried.id)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => true,
+        "earliest_effective_on" => "2026-01-06", "suggested_effective_on" => coverage_start)
+      expect(row["status_reason"]).to match(/overtime status still needs review/i)
+      expect(row["suggestion"]).to include("overtime_status" => "needs_review", "exemption_category" => nil, "exemption_reason" => nil)
+    end
+
+    it "never pre-fills exempt from an unconfirmed profile" do
+      create(:employee_work_profile, employee: salaried, effective_on: Date.new(2026, 1, 5), confirmation_status: "needs_confirmation",
+        confirmed_by: nil, confirmed_at: nil)
+
+      row = list_rows.fetch(salaried.id)
+      expect(row["status_reason"]).to match(/never confirmed/)
+      expect(row["suggestion"]).to include("overtime_status" => "needs_review", "exemption_category" => nil, "exemption_reason" => nil)
+    end
+
+    it "always suggests eligible for overtime for an hourly worker, even from a needs-review profile" do
+      create(:employee_work_profile, employee: hourly, overtime_status: "needs_review", effective_on: Date.new(2026, 3, 2))
+
+      row = list_rows.fetch(hourly.id)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => true)
+      expect(row["suggestion"]).to include("overtime_status" => "nonexempt", "effective_on" => coverage_start)
+    end
+
+    it "does not call a profile confirmed when it starts after the open pay period's first workweek" do
+      mid_period = create(:employee, company: company, department: nil, first_name: "Mia", last_name: "Midperiod", hire_date: Date.new(2026, 1, 5))
+      future = create(:employee, company: company, department: nil, first_name: "Fia", last_name: "Future", hire_date: Date.new(2026, 1, 5))
+      on_time = create(:employee, company: company, department: nil, first_name: "Tia", last_name: "Ontime", hire_date: Date.new(2026, 1, 5))
+      create(:employee_work_profile, employee: mid_period, effective_on: today)
+      create(:employee_work_profile, employee: future, effective_on: Date.new(2027, 1, 4))
+      create(:employee_work_profile, employee: on_time, effective_on: Date.new(2026, 12, 13))
+
+      rows = list_rows
+      expect(rows.fetch(mid_period.id)).to include("status" => "needs_confirmation", "fixable" => false, "suggestion" => nil)
+      expect(rows.fetch(mid_period.id)["status_reason"]).to match(/starts on Dec 24, 2026, after the open pay period's first workweek \(Dec 13, 2026\)/)
+      expect(rows.fetch(mid_period.id)["status_reason"]).to match(/existing profile's dates need correcting/)
+      expect(rows.fetch(future.id)).to include("status" => "needs_confirmation", "fixable" => false)
+      expect(rows.fetch(on_time.id)["status"]).to eq("confirmed")
+    end
+
+    it "starts after ended history instead of the hire date" do
+      create(:employee_work_profile, employee: hourly, effective_on: Date.new(2026, 3, 2), ends_on: Date.new(2026, 11, 30))
+
+      row = list_rows.fetch(hourly.id)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => true,
+        "earliest_effective_on" => "2026-12-01", "suggested_effective_on" => coverage_start)
+      expect(row["status_reason"]).to match(/ended on Nov 30, 2026/)
+    end
+
+    it "starts at today's workweek when no pay period is open" do
+      PayPeriod.where(company: company, status: "draft").delete_all
+
+      get "/api/v1/admin/employee_work_profile_reviews"
+
+      expect(response.parsed_body["data"]).to include("open_period_start" => nil, "coverage_start" => "2026-12-20")
+      expect(response.parsed_body.dig("data", "rows").find { |row| row["employee_id"] == hourly.id }["suggested_effective_on"]).to eq("2026-12-20")
+    end
+
+    context "when signed in as an accountant without client management" do
+      let(:current_user) { accountant }
+
+      it "can read the list but is told it cannot confirm" do
+        get "/api/v1/admin/employee_work_profile_reviews"
+
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("data", "can_confirm")).to be(false)
+      end
+    end
+
+    it "says it cannot confirm in a read-only practice company" do
+      allow_any_instance_of(Company).to receive(:test_workspace?).and_return(true)
+      allow_any_instance_of(Company).to receive(:practice_copy?).and_return(true)
+      allow_any_instance_of(Company).to receive(:test_workspace_read_only?).and_return(true)
+      allow_any_instance_of(Company).to receive(:contained?).and_return(false)
+
+      get "/api/v1/admin/employee_work_profile_reviews"
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "can_confirm")).to be(false)
+    end
+  end
+
+  describe "POST /api/v1/admin/employee_work_profile_reviews/confirm" do
+    it "confirms every row in one go and audits each profile like the single endpoint" do
+      expect {
+        confirm!([
+          { employee_id: hourly.id, expected_current_profile_id: nil, work_profile: hourly_fields },
+          { employee_id: salaried.id, expected_current_profile_id: nil, work_profile: exempt_salary_fields }
+        ])
+      }.to change(EmployeeWorkProfile, :count).by(2)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "confirmed").map { |row| row["employee_id"] }).to contain_exactly(hourly.id, salaried.id)
+      [ hourly, salaried ].each do |employee|
+        expect(employee.employee_work_profiles.find_by!(ends_on: nil))
+          .to have_attributes(confirmation_status: "confirmed", confirmed_by_id: manager.id, source: "operator_confirmed")
+      end
+
+      audits = AuditLog.where(action: "employee_work_profiles#create").order(:id)
+      expect(audits.map(&:record_id)).to match_array(EmployeeWorkProfile.where(employee: [ hourly, salaried ]).ids)
+      expect(audits.map(&:subject_name)).to contain_exactly("Hana Hourly", "Sam Salary")
+      audits.each do |audit|
+        expect(audit).to have_attributes(record_type: "employee_work_profiles", company_id: company.id,
+          user_id: manager.id, actor_name: "Mara Manager")
+        expect(audit.metadata).to include("bulk_confirmation" => true, "bulk_row_count" => 2)
+        expect(audit.metadata["changed_fields"]).to include("work_profile.overtime_status", "work_profile.effective_on")
+      end
+      expect(AuditLog.where(action: "employee_work_profile_reviews#confirm")).to be_empty
+    end
+
+    it "closes a current unconfirmed profile the same way the single endpoint does" do
+      old = needs_review_salary_profile!
+
+      confirm!([ { employee_id: salaried.id, expected_current_profile_id: old.id, work_profile: exempt_salary_fields } ])
+
+      expect(response).to have_http_status(:ok)
+      expect(old.reload.ends_on).to eq(Date.new(2026, 12, 12))
+      expect(salaried.employee_work_profiles.find_by!(ends_on: nil).overtime_status).to eq("exempt")
+    end
+
+    it "replaces an hourly profile after the worker moves to salary" do
+      old = create(:employee_work_profile, employee: hourly, effective_on: Date.new(2026, 3, 2))
+      hourly.update_columns(employment_type: "salary", salary_type: "annual", pay_rate: 52_000)
+
+      confirm!([ { employee_id: hourly.id, expected_current_profile_id: old.id, work_profile: exempt_salary_fields } ])
+
+      expect(response).to have_http_status(:ok)
+      expect(old.reload).to have_attributes(ends_on: Date.new(2026, 12, 12), pay_basis: "hourly")
+      expect(hourly.employee_work_profiles.find_by!(ends_on: nil).pay_basis).to eq("salary")
+    end
+
+    it "saves nothing when one row fails, and returns that row's error" do
+      expect {
+        confirm!([
+          { employee_id: hourly.id, work_profile: hourly_fields },
+          { employee_id: salaried.id, work_profile: exempt_salary_fields(exemption_reason: "short") }
+        ])
+      }.not_to change(EmployeeWorkProfile, :count)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      body = response.parsed_body
+      expect(body["error"]).to match(/nothing was saved/i)
+      expect(body["row_errors"].map { |row| row["employee_id"] }).to eq([ salaried.id ])
+      expect(body["row_errors"].first.dig("details", "exemption_reason")).to be_present
+      expect(AuditLog.where(action: "employee_work_profiles#create")).to be_empty
+    end
+
+    it "rejects an overtime status that still needs review" do
+      confirm!([ { employee_id: salaried.id, work_profile: exempt_salary_fields(overtime_status: "needs_review", exemption_category: nil, exemption_reason: nil) } ])
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.dig("row_errors", 0, "error")).to match(/exempt from overtime or eligible/)
+      expect(EmployeeWorkProfile.where(employee: salaried)).to be_empty
+    end
+
+    it "rejects an exempt worker without a listed exemption category" do
+      confirm!([
+        { employee_id: salaried.id, work_profile: exempt_salary_fields(exemption_category: nil) },
+        { employee_id: hourly.id, work_profile: hourly_fields }
+      ])
+      expect(response.parsed_body["row_errors"].map { |row| row["error"] }).to eq([ "Choose the exemption category for an exempt worker" ])
+
+      confirm!([ { employee_id: salaried.id, work_profile: exempt_salary_fields(exemption_category: "seasonal") } ])
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.dig("row_errors", 0, "error")).to eq("Choose a listed exemption category")
+      expect(EmployeeWorkProfile.where(employee: [ salaried, hourly ])).to be_empty
+    end
+
+    it "rejects a salaried worker eligible for overtime without the covered hours and their basis" do
+      confirm!([ { employee_id: salaried.id, work_profile: exempt_salary_fields(overtime_status: "nonexempt", exemption_category: nil, exemption_reason: nil) } ])
+
+      expect(response).to have_http_status(:unprocessable_content)
+      details = response.parsed_body.dig("row_errors", 0, "details")
+      expect(details["salary_covers_weekly_hours"].join).to match(/must be confirmed/)
+      expect(details["salary_coverage_reason"]).to be_present
+    end
+
+    it "keeps the single path's exemption rules: an hourly worker cannot be exempt" do
+      confirm!([ { employee_id: hourly.id, work_profile: hourly_fields(overtime_status: "exempt", exemption_category: "administrative", exemption_reason: "Reviewed by the owner in December.") } ])
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.dig("row_errors", 0, "details", "overtime_status").join).to match(/cannot be exempt/)
+    end
+
+    it "keeps the single path's date rule and reports every failing row" do
+      w9_intake = create(:employee, company: company, department: nil, **w9_intake_attributes)
+
+      confirm!([
+        { employee_id: confirmed.id, work_profile: hourly_fields(effective_on: "2025-06-01") },
+        { employee_id: hourly.id, work_profile: hourly_fields(pay_basis: "salary") },
+        { employee_id: inactive.id, work_profile: hourly_fields },
+        { employee_id: w9_intake.id, work_profile: hourly_fields }
+      ])
+
+      expect(response).to have_http_status(:unprocessable_content)
+      errors = response.parsed_body["row_errors"].index_by { |row| row["employee_id"] }
+      expect(errors.keys).to contain_exactly(confirmed.id, hourly.id, inactive.id, w9_intake.id)
+      expect(errors[confirmed.id]["error"]).to match(/must begin after the current profile/)
+      expect(errors[hourly.id]["details"]["pay_basis"].join).to match(/must match/)
+      expect(errors[inactive.id]["error"]).to match(/no longer active/)
+      expect(errors[w9_intake.id]["error"]).to match(/no longer active/)
+    end
+
+    it "rejects a worker listed twice, a malformed row, an empty request and more than 200 rows" do
+      confirm!([ { employee_id: hourly.id, work_profile: hourly_fields }, { employee_id: hourly.id, work_profile: hourly_fields } ])
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["row_errors"].map { |row| row["error"] }.uniq).to eq([ "This worker is listed more than once." ])
+
+      confirm!([ { employee_id: hourly.id, work_profile: hourly_fields }, "bad" ])
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["row_errors"].map { |row| row["error"] }).to eq([ "This row does not name a worker." ])
+
+      confirm!([])
+      expect(response).to have_http_status(:unprocessable_content)
+
+      confirm!(Array.new(201) { |index| { employee_id: index + 1, work_profile: hourly_fields } })
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq("Confirm at most 200 workers at a time.")
+      expect(EmployeeWorkProfile.where(employee: hourly)).to be_empty
+    end
+
+    it "does not confirm a worker from another company" do
+      outsider = create(:employee, company: create(:company, organization: company.organization), department: nil)
+
+      confirm!([ { employee_id: outsider.id, work_profile: hourly_fields } ])
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(EmployeeWorkProfile.where(employee: outsider)).to be_empty
+    end
+
+    it "rolls back the whole batch with a refresh message when a profile changed since the page loaded" do
+      old = needs_review_salary_profile!
+      old.update_columns(ends_on: Date.new(2026, 12, 5))
+      create(:employee_work_profile, employee: salaried, effective_on: Date.new(2026, 12, 6), overtime_status: "exempt")
+
+      expect {
+        confirm!([
+          { employee_id: hourly.id, expected_current_profile_id: nil, work_profile: hourly_fields },
+          { employee_id: salaried.id, expected_current_profile_id: old.id, work_profile: exempt_salary_fields }
+        ])
+      }.not_to change(EmployeeWorkProfile, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "stale_work_profile")
+      expect(response.parsed_body["error"]).to match(/Refresh the page/)
+      expect(response.parsed_body["row_errors"].map { |row| row["employee_id"] }).to eq([ salaried.id ])
+    end
+
+    it "answers a double submit with the stale message instead of a date error" do
+      rows = [ { employee_id: hourly.id, expected_current_profile_id: nil, work_profile: hourly_fields } ]
+
+      confirm!(rows)
+      expect(response).to have_http_status(:ok)
+      confirm!(rows)
+
+      expect(response).to have_http_status(:conflict)
+      expect(hourly.employee_work_profiles.count).to eq(1)
+    end
+
+    context "when signed in as an accountant without client management" do
+      let(:current_user) { accountant }
+
+      it "is forbidden and saves nothing" do
+        expect { confirm!([ { employee_id: hourly.id, work_profile: hourly_fields } ]) }.not_to change(EmployeeWorkProfile, :count)
+        expect(response).to have_http_status(:forbidden)
+      end
+    end
+
+    %w[manager viewer].each do |level|
+      context "when signed in as a client #{level}" do
+        let(:current_user) { create(:user, :with_client_assignment, company: company, role: "client", client_access_level: level) }
+
+        it "is forbidden for both the list and confirm" do
+          get "/api/v1/admin/employee_work_profile_reviews"
+          expect(response).to have_http_status(:forbidden)
+
+          expect { confirm!([ { employee_id: hourly.id, work_profile: hourly_fields } ]) }.not_to change(EmployeeWorkProfile, :count)
+          expect(response).to have_http_status(:forbidden)
+        end
+      end
+    end
+
+    context "when signed in as a manager assigned only to another company" do
+      let(:other_company) { create(:company, organization: company.organization) }
+      let(:current_user) do
+        create(:user, company: other_company, organization: company.organization, role: :manager, explicit_company_assignments: true).tap do |user|
+          CompanyAssignment.create!(user: user, company: other_company, granted_by: org_admin)
+        end
+      end
+
+      it "is forbidden and saves nothing" do
+        expect { confirm!([ { employee_id: hourly.id, work_profile: hourly_fields } ]) }.not_to change(EmployeeWorkProfile, :count)
+        expect(response).to have_http_status(:forbidden)
+      end
+    end
+
+    context "when signed in as a client manager (accountant with client management for this company)" do
+      let(:current_user) { accountant }
+
+      before { CompanyAssignment.create!(user: accountant, company: company, granted_by: org_admin, client_management: true) }
+
+      it "can see it may confirm, and confirms" do
+        get "/api/v1/admin/employee_work_profile_reviews"
+        expect(response.parsed_body.dig("data", "can_confirm")).to be(true)
+
+        confirm!([ { employee_id: hourly.id, work_profile: hourly_fields } ])
+
+        expect(response).to have_http_status(:ok)
+        expect(hourly.employee_work_profiles.find_by!(ends_on: nil).confirmed_by_id).to eq(accountant.id)
+        expect(AuditLog.where(action: "employee_work_profiles#create").pluck(:user_id)).to eq([ accountant.id ])
+      end
+    end
+  end
+end

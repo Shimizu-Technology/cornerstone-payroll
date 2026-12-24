@@ -2427,7 +2427,8 @@ export function EmployeeForm() {
 
         {compensationHistory && <PayRateHistory history={compensationHistory} onCancel={compensationHistory.revision ? cancelScheduledPay : undefined} />}
 
-        {isEditing && form.employment_type === 'salary' && loadedEmployee && !isClient && (
+        {/* Every pay type gets a dated work profile; shown once the pay type in the form is the saved one. */}
+        {isEditing && loadedEmployee && form.employment_type === loadedEmployee.employment_type && !isClient && (
           <EmployeeWorkProfilePanel
             employee={loadedEmployee}
             canManage={canManageClientConfiguration}

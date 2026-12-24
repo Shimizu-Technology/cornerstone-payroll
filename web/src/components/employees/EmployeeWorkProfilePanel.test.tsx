@@ -47,4 +47,41 @@ describe('work profile workspace permissions', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(mocks.create).not.toHaveBeenCalled();
   });
+
+  it('gives an hourly worker a dated profile that is always eligible for overtime, with no salary fields', async () => {
+    const user = userEvent.setup();
+    const onUpdated = vi.fn();
+    mocks.create.mockResolvedValue({ data: { id: 9 } });
+    const hourly = { id: 6, employment_type: 'hourly', hire_date: '2026-01-01', current_work_profile: {
+      id: 8, effective_on: '2026-01-01', pay_basis: 'hourly', overtime_status: 'nonexempt', timekeeping_mode: 'manual', daily_schedule: {},
+    } } as unknown as Employee;
+    render(<EmployeeWorkProfilePanel employee={hourly} canManage onUpdated={onUpdated} />);
+
+    expect(screen.getByText('Timekeeping & overtime profile')).toBeTruthy();
+    expect(screen.getByText('Hourly · overtime eligible')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Change profile' }));
+    expect(screen.getByRole('heading', { name: 'Confirm a new work profile' })).toBeTruthy();
+    expect(screen.getByText('Eligible for overtime')).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Exempt from overtime' })).toBeNull();
+    expect(screen.queryByText(/Weekly hours covered by salary/)).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Confirm new profile' }));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+    const [, payload] = mocks.create.mock.calls[0];
+    expect(payload).toMatchObject({ pay_basis: 'hourly', overtime_status: 'nonexempt', timekeeping_mode: 'manual', daily_schedule: {} });
+    expect(payload).not.toHaveProperty('salary_covers_weekly_hours');
+    expect(payload).not.toHaveProperty('exemption_category');
+    expect(onUpdated).toHaveBeenCalled();
+  });
+
+  it('labels a contractor as paid straight time and lets their profile be set up', async () => {
+    const user = userEvent.setup();
+    const contractor = { id: 7, employment_type: 'contractor', hire_date: '2026-01-01' } as Employee;
+    render(<EmployeeWorkProfilePanel employee={contractor} canManage onUpdated={vi.fn()} />);
+
+    expect(screen.getByText('Work profile is not confirmed')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Set up profile' }));
+    expect(screen.getByText('Contractor · paid straight time')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Confirm new profile' }).hasAttribute('disabled')).toBe(false);
+  });
 });

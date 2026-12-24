@@ -1328,6 +1328,10 @@ Rails.application.routes.draw do
         delete "employee_bulk_imports/preview/:preview_id", to: "employee_bulk_imports#cancel_preview"
         post   "employee_bulk_imports/apply_json", to: "employee_bulk_imports#apply_json"
 
+        # Review and confirm many workers' work profiles at once
+        get  "employee_work_profile_reviews", to: "employee_work_profile_reviews#index"
+        post "employee_work_profile_reviews/confirm", to: "employee_work_profile_reviews#confirm"
+
         # Employee Contact Hygiene (shared & placeholder email cleanup)
         get    "employee_contact_hygiene/shared_emails", to: "employee_contact_hygiene#shared_emails"
         post   "employee_contact_hygiene/placeholder_emails", to: "employee_contact_hygiene#mark_placeholder_email"

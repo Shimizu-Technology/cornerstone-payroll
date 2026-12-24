@@ -2,29 +2,66 @@
 
 class EmployeeWorkProfileChangeService
   class Error < StandardError; end
+  # The worker's latest profile is not the one the caller reviewed: someone
+  # else changed it after the caller loaded the page.
+  class StaleProfile < Error; end
 
-  def self.call!(employee:, actor:, attributes:)
-    new(employee:, actor:, attributes:).call!
+  # The duties tests a person may record for an overtime exemption. Checked
+  # here, not in the model, so older rows keep loading and closing as before.
+  EXEMPTION_CATEGORIES = %w[executive administrative professional computer outside_sales highly_compensated other].freeze
+  UNCHECKED = Object.new.freeze
+
+  # The fields a person may set when confirming a profile, for both the
+  # single-profile and the bulk confirmation endpoints.
+  PERMITTED_ATTRIBUTES = [
+    :effective_on,
+    :pay_basis,
+    :overtime_status,
+    :exemption_category,
+    :exemption_reason,
+    :standard_weekly_hours,
+    :salary_covers_weekly_hours,
+    :salary_coverage_reason,
+    :timekeeping_mode,
+    :source,
+    :notes,
+    { daily_schedule: EmployeeWorkProfile::WEEKDAY_KEYS }
+  ].freeze
+
+  def self.call!(employee:, actor:, attributes:, allow_needs_review: false, expected_latest_profile_id: UNCHECKED)
+    new(employee:, actor:, attributes:, allow_needs_review:, expected_latest_profile_id:).call!
   end
 
-  def initialize(employee:, actor:, attributes:)
+  # allow_needs_review: only for callers that record an existing
+  # classification rather than a person's new choice (the AIRE salary
+  # backfill, and go-live copying a predecessor client's profile). A person
+  # confirming a profile must choose exempt or eligible for overtime.
+  #
+  # expected_latest_profile_id: the id of the worker's latest profile (open
+  # or ended) when the caller loaded it, or nil for none. Checked under the
+  # employee lock; leave it out to skip the check.
+  def initialize(employee:, actor:, attributes:, allow_needs_review: false, expected_latest_profile_id: UNCHECKED)
     @employee = employee
     @actor = actor
     @attributes = attributes.to_h.symbolize_keys
+    @allow_needs_review = allow_needs_review
+    @expected_latest_profile_id = expected_latest_profile_id
   end
 
   def call!
     effective_on = parse_date!(@attributes.fetch(:effective_on), "effective date")
+    check_classification!
 
     ApplicationRecord.transaction do
       @employee.lock!
       raise Error, "Client configuration access required" unless StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @employee.company)
+      check_expected_latest_profile!
       current = @employee.employee_work_profiles.find_by(ends_on: nil)
       if current && effective_on <= current.effective_on
         raise Error, "The new work profile must begin after the current profile's effective date"
       end
 
-      current&.update!(ends_on: effective_on - 1.day)
+      close_for_replacement!(current, effective_on) if current
 
       @employee.employee_work_profiles.create!(
         @attributes.except(:effective_on).merge(
@@ -41,6 +78,35 @@ class EmployeeWorkProfileChangeService
   end
 
   private
+
+  def check_classification!
+    status = @attributes[:overtime_status].to_s
+    if status == "needs_review" && !@allow_needs_review
+      raise Error, "Choose whether the worker is exempt from overtime or eligible for it"
+    end
+    return unless status == "exempt"
+
+    category = @attributes[:exemption_category].to_s
+    raise Error, "Choose the exemption category for an exempt worker" if category.blank?
+    raise Error, "Choose a listed exemption category" unless EXEMPTION_CATEGORIES.include?(category)
+  end
+
+  def check_expected_latest_profile!
+    return if @expected_latest_profile_id.equal?(UNCHECKED)
+
+    latest_id = @employee.employee_work_profiles.order(effective_on: :desc, id: :desc).pick(:id)
+    return if latest_id == @expected_latest_profile_id&.to_i
+
+    raise StaleProfile, "Someone else changed this worker's work profile. Refresh the page and review it again"
+  end
+
+  # Ending the old profile only sets its end date. The pay-type match is
+  # skipped for that save: the old profile records the pay type it had, and
+  # the new one is what must match the employee record now.
+  def close_for_replacement!(current, effective_on)
+    current.ends_on = effective_on - 1.day
+    current.save!(context: EmployeeWorkProfile::CLOSE_FOR_REPLACEMENT)
+  end
 
   def parse_date!(value, label)
     Date.parse(value.to_s)

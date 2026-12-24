@@ -8,6 +8,8 @@ class EmployeeWorkProfile < ApplicationRecord
   CONFIRMATION_STATUSES = %w[confirmed needs_confirmation].freeze
   MIXED_RATE_PAY_BASES = %w[weighted_average_778_115].freeze
   WEEKDAY_KEYS = %w[sunday monday tuesday wednesday thursday friday saturday].freeze
+  # Validation context for ending a profile because a newer one replaces it.
+  CLOSE_FOR_REPLACEMENT = :close_for_replacement
 
   belongs_to :company
   belongs_to :employee
@@ -30,7 +32,7 @@ class EmployeeWorkProfile < ApplicationRecord
   validates :salary_coverage_reason, presence: true, length: { minimum: 10 }, if: :nonexempt_salary?
   validates :confirmed_by, :confirmed_at, presence: true, if: :confirmed?
   validate :company_matches_employee
-  validate :pay_basis_matches_employee
+  validate :pay_basis_matches_employee, unless: -> { validation_context == CLOSE_FOR_REPLACEMENT }
   validate :ends_on_not_before_effective_on
   validate :schedule_is_valid
   validate :salary_schedule_requirements
