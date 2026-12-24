@@ -32,6 +32,30 @@ class EmployeeWorkProfileChangeService
     new(employee:, actor:, attributes:, allow_needs_review:, expected_latest_profile_id:, confirm:).call!
   end
 
+  # A person's overtime decision, shared with EmployeeWorkProfileConfirmation.
+  def self.check_classification!(attributes, allow_needs_review: false)
+    status = attributes[:overtime_status].to_s
+    if status == "needs_review" && !allow_needs_review
+      raise Error, "Choose whether the worker is exempt from overtime or eligible for it"
+    end
+    return unless status == "exempt"
+
+    category = attributes[:exemption_category].to_s
+    raise Error, "Choose the exemption category for an exempt worker" if category.blank?
+    raise Error, "Choose a listed exemption category" unless EXEMPTION_CATEGORIES.include?(category)
+  end
+
+  # Raises StaleProfile unless the worker's latest profile is still the one
+  # the caller reviewed. Call it under the employee lock.
+  def self.check_expected_latest_profile!(employee, expected_latest_profile_id)
+    return if expected_latest_profile_id.equal?(UNCHECKED)
+
+    latest_id = employee.employee_work_profiles.order(effective_on: :desc, id: :desc).pick(:id)
+    return if latest_id == expected_latest_profile_id&.to_i
+
+    raise StaleProfile, "Someone else changed this worker's work profile. Refresh the page and review it again"
+  end
+
   # allow_needs_review: only for callers that record an existing
   # classification rather than a person's new choice (the AIRE salary
   # backfill, and go-live copying a predecessor client's profile). A person
@@ -86,24 +110,11 @@ class EmployeeWorkProfileChangeService
   private
 
   def check_classification!
-    status = @attributes[:overtime_status].to_s
-    if status == "needs_review" && !@allow_needs_review
-      raise Error, "Choose whether the worker is exempt from overtime or eligible for it"
-    end
-    return unless status == "exempt"
-
-    category = @attributes[:exemption_category].to_s
-    raise Error, "Choose the exemption category for an exempt worker" if category.blank?
-    raise Error, "Choose a listed exemption category" unless EXEMPTION_CATEGORIES.include?(category)
+    self.class.check_classification!(@attributes, allow_needs_review: @allow_needs_review)
   end
 
   def check_expected_latest_profile!
-    return if @expected_latest_profile_id.equal?(UNCHECKED)
-
-    latest_id = @employee.employee_work_profiles.order(effective_on: :desc, id: :desc).pick(:id)
-    return if latest_id == @expected_latest_profile_id&.to_i
-
-    raise StaleProfile, "Someone else changed this worker's work profile. Refresh the page and review it again"
+    self.class.check_expected_latest_profile!(@employee, @expected_latest_profile_id)
   end
 
   # Ending the old profile only sets its end date. The pay-type match is

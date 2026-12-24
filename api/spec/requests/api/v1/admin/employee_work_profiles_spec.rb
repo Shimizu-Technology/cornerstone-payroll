@@ -119,4 +119,85 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfiles", type: :request do
       end
     end
   end
+
+  describe "POST /api/v1/admin/employees/:employee_id/work_profiles/:id/confirm" do
+    let(:org_admin) { create(:user, company: company, organization: company.organization, role: :org_admin) }
+    let!(:copy) do
+      create(:employee_work_profile, employee: employee, overtime_status: "needs_review", exemption_category: nil, exemption_reason: nil,
+        confirmation_status: "needs_confirmation", confirmed_by: nil, confirmed_at: nil, source: "production_migration")
+    end
+    let(:decision) do
+      { overtime_status: "exempt", exemption_category: "administrative",
+        exemption_reason: "Owner confirmed the administrative duties and salary tests." }
+    end
+
+    def confirm_in_place!(employee_id: employee.id, expected: copy.id, work_profile: decision)
+      post "/api/v1/admin/employees/#{employee_id}/work_profiles/#{copy.id}/confirm",
+        params: { work_profile: work_profile, expected_current_profile_id: expected }, as: :json
+    end
+
+    it "confirms the profile in place for a manager and audits before and after" do
+      confirm_in_place!
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "id")).to eq(copy.id)
+      expect(copy.reload).to have_attributes(effective_on: Date.new(2026, 1, 1), confirmation_status: "confirmed",
+        overtime_status: "exempt", exemption_category: "administrative", confirmed_by_id: manager.id)
+      audit = AuditLog.find_by!(action: "employee_work_profiles#confirm", record_id: copy.id)
+      expect(audit.metadata).to include("confirmed_in_place" => true, "effective_on" => "2026-01-01")
+      expect(audit.metadata["changed_fields"]).to include("confirmation_status", "overtime_status", "exemption_category")
+      expect(audit.metadata.dig("before", "overtime_status")).to eq("needs_review")
+      expect(audit.metadata.dig("after", "exemption_category")).to eq("administrative")
+    end
+
+    it "keeps the needs-review and exemption-category rules" do
+      confirm_in_place!(work_profile: { overtime_status: "needs_review" })
+      expect(response).to have_http_status(:unprocessable_content)
+
+      confirm_in_place!(work_profile: decision.merge(exemption_category: "manager"))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to match(/listed exemption category/)
+      expect(copy.reload.confirmation_status).to eq("needs_confirmation")
+    end
+
+    it "answers a stale current profile with 409" do
+      confirm_in_place!(expected: copy.id + 1000)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("stale_work_profile")
+      expect(copy.reload.confirmation_status).to eq("needs_confirmation")
+    end
+
+    it "answers a worker from another company with 404" do
+      outsider = create(:employee, company: create(:company, organization: company.organization), department: nil)
+
+      confirm_in_place!(employee_id: outsider.id)
+
+      expect(response).to have_http_status(:not_found)
+      expect(copy.reload.confirmation_status).to eq("needs_confirmation")
+    end
+
+    %w[manager viewer].each do |level|
+      context "when signed in as a client #{level == 'manager' ? 'admin' : level}" do
+        let(:current_user) { create(:user, :with_client_assignment, company: company, role: "client", client_access_level: level) }
+
+        it "is forbidden" do
+          confirm_in_place!
+
+          expect(response).to have_http_status(:forbidden)
+          expect(copy.reload.confirmation_status).to eq("needs_confirmation")
+        end
+      end
+    end
+
+    context "when signed in as an accountant without client management" do
+      let(:current_user) { accountant }
+
+      it "is forbidden" do
+        confirm_in_place!
+
+        expect(response).to have_http_status(:forbidden)
+      end
+    end
+  end
 end

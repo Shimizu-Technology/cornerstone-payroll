@@ -21,7 +21,7 @@ const json = (body: unknown) => ({ contentType: 'application/json', body: JSON.s
 const hourly = (id: number, over: Partial<WorkProfileReviewRow> = {}): WorkProfileReviewRow => ({
   employee_id: id, name: `Employee ${String(id).padStart(2, '0')}`, job_title: 'Line cook', department_name: 'Kitchen',
   employment_type: 'hourly', salary_type: null, pay_rate: '16.75', pay_frequency: 'biweekly', hire_date: '2026-02-02',
-  status: 'suggested', status_reason: 'No work profile yet.', fixable: true, current_profile: null, earliest_effective_on: '2026-02-02',
+  status: 'suggested', status_reason: 'No work profile yet.', fixable: true, mode: 'replace', profile_id: null, current_profile: null, earliest_effective_on: '2026-02-02',
   suggested_effective_on: '2026-12-13',
   suggestion: {
     effective_on: '2026-12-13', pay_basis: 'hourly', overtime_status: 'nonexempt', daily_schedule: {},
@@ -163,6 +163,57 @@ for (const viewport of VIEWPORTS) {
       await expect(dialog.getByTestId('schedule-total')).toHaveCount(0);
       await dialog.getByText(/Normal daily schedule/).scrollIntoViewIfNeeded();
       await capture(page, 'panel-hourly-schedule', viewport.width);
+    });
+
+    test('the employee panel confirms a profile in place, keeping its start date', async ({ page }) => {
+      await mockEmployeePage(page);
+      let confirmed: unknown = null;
+      await page.route('**/api/v1/admin/employees/31/work_profiles/70/confirm', async (route) => {
+        confirmed = route.request().postDataJSON();
+        await route.fulfill(json({ data: { id: 70 } }));
+      });
+      await page.goto('/companies/1/employees/31/edit');
+      await page.getByRole('button', { name: 'Confirm this profile' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Confirm this work profile' })).toBeVisible();
+      await expect(dialog.getByTestId('in-place-effective-date')).toContainText('(kept)');
+      await capture(page, 'panel-confirm-in-place', viewport.width);
+      await dialog.getByRole('button', { name: 'Confirm profile' }).click();
+      await expect.poll(() => (confirmed as { work_profile?: { overtime_status?: string } } | null)?.work_profile?.overtime_status).toBe('nonexempt');
+    });
+
+    test('a copied profile is confirmed in place on the Work profiles page', async ({ page }) => {
+      await mockPhoneLayoutApi(page);
+      const copy = hourly(8, {
+        status: 'needs_confirmation', mode: 'confirm_existing', profile_id: 80,
+        status_reason: 'This profile was set up but never confirmed. Confirm this profile to keep its start date of Dec 27, 2026.',
+        earliest_effective_on: '2026-12-27', suggested_effective_on: '2026-12-27',
+        current_profile: {
+          id: 80, employee_id: 8, company_id: 1, effective_on: '2026-12-27', pay_basis: 'hourly', overtime_status: 'nonexempt',
+          daily_schedule: {}, timekeeping_mode: 'manual', source: 'production_migration', confirmation_status: 'needs_confirmation',
+        },
+        suggestion: {
+          effective_on: '2026-12-27', pay_basis: 'hourly', overtime_status: 'nonexempt', daily_schedule: {},
+          timekeeping_mode: 'manual', source: 'production_migration',
+        },
+      });
+      let confirmed: unknown = null;
+      await page.route('**/api/v1/admin/employee_work_profile_reviews', (route) => route.fulfill(json({
+        data: { ...list, open_period_start: null, coverage_start: '2026-12-27', counts: { needs_confirmation: 1 }, rows: [copy] },
+      })));
+      await page.route('**/api/v1/admin/employee_work_profile_reviews/confirm', async (route) => {
+        confirmed = route.request().postDataJSON();
+        await route.fulfill(json({ data: { confirmed: [] } }));
+      });
+      await page.goto('/companies/1/employees/work-profiles');
+      const row = page.getByTestId('work-profile-row').filter({ hasText: 'Employee 08' });
+      await row.getByRole('checkbox').check();
+      await expect(row.getByTestId('confirm-in-place-note')).toContainText('keeps its start date');
+      await row.getByTestId('confirm-in-place-note').evaluate((element) => element.scrollIntoView({ block: 'center' }));
+      await capture(page, 'work-profiles-confirm-in-place', viewport.width);
+      await page.getByRole('button', { name: /Confirm selected \(1\)/ }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Confirm 1' }).click();
+      await expect.poll(() => (confirmed as { rows?: { mode?: string }[] } | null)?.rows?.[0]?.mode).toBe('confirm_existing');
     });
 
     test('the back-date warning says "this workweek" when no pay period is open', async ({ page }) => {

@@ -157,8 +157,8 @@ RSpec.describe PayrollGoLiveSetupTransferService do
     expect(copied.call(unconfirmed).notes).to match(/still needs confirmation/)
 
     readiness = PayrollGoLiveReadiness.new(review.reload)
-    expect(readiness.facts.fetch("unconfirmed_copied_work_profiles")).to eq(2)
-    expect(readiness.blockers).to include("Confirm every copied work profile on the Work profiles page")
+    expect(readiness.facts.fetch("work_profile_gaps")).to eq(2)
+    expect(readiness.blockers).to include("Confirm every active worker's work profile from the go-live date on the Work profiles page")
   end
 
   it "applies the predecessor's hourly contractor basis on a future cutover" do

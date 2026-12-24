@@ -110,6 +110,17 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       expect(rows.fetch(confirmed.id).dig("current_profile", "confirmed_by_name")).to eq("Mara Manager")
     end
 
+    it "reads the company's legal workweeks once, however many workers are listed" do
+      3.times { |index| create(:employee, company: company, department: nil, first_name: "Extra#{index}", hire_date: Date.new(2026, 1, 5)) }
+      queries = []
+      counter = ->(*, payload) { queries << payload[:sql] if payload[:sql].include?("company_workweeks") }
+
+      ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { get "/api/v1/admin/employee_work_profile_reviews" }
+
+      expect(response).to have_http_status(:ok)
+      expect(queries.size).to eq(1)
+    end
+
     it "saves nothing while listing" do
       expect { get "/api/v1/admin/employee_work_profile_reviews" }.not_to change(EmployeeWorkProfile, :count)
     end
@@ -186,9 +197,10 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       create(:employee_work_profile, employee: split, effective_on: Date.new(2026, 1, 5), ends_on: Date.new(2026, 12, 16))
       create(:employee_work_profile, employee: split, effective_on: Date.new(2026, 12, 17), overtime_status: "nonexempt",
         exemption_category: nil, exemption_reason: nil)
-      # The same change on a workweek boundary is fine.
-      create(:employee_work_profile, employee: aligned, effective_on: Date.new(2026, 1, 5), ends_on: Date.new(2026, 12, 19))
-      create(:employee_work_profile, employee: aligned, effective_on: Date.new(2026, 12, 20), overtime_status: "nonexempt",
+      # The same change on a workweek boundary after the open pay period's
+      # legal workweeks (Dec 13 to Jan 2) is fine.
+      create(:employee_work_profile, employee: aligned, effective_on: Date.new(2026, 1, 5), ends_on: Date.new(2027, 1, 2))
+      create(:employee_work_profile, employee: aligned, effective_on: Date.new(2027, 1, 3), overtime_status: "nonexempt",
         exemption_category: nil, exemption_reason: nil)
       # Two hourly profiles price the same way, so a mid-week change doesn't block.
       create(:employee_work_profile, employee: hourly_split, effective_on: Date.new(2026, 1, 5), ends_on: Date.new(2026, 12, 16))
@@ -201,6 +213,139 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       )
       expect(rows.fetch(aligned.id)["status"]).to eq("confirmed")
       expect(rows.fetch(hourly_split.id)["status"]).to eq("confirmed")
+    end
+
+    def worker!(trait = nil, name:)
+      create(:employee, *[ trait ].compact, company: company, department: nil, first_name: name, last_name: "Synthetic", hire_date: Date.new(2026, 1, 5))
+    end
+
+    def handover!(employee, ends_on:, starts_on:, before: {}, after: {})
+      # The ended profile records the pay type it had, which may differ from
+      # the employee record now (saved the way a replacement closes it).
+      first = build(:employee_work_profile, employee: employee, effective_on: Date.new(2026, 1, 5), ends_on: ends_on, **before)
+      first.save!(context: EmployeeWorkProfile::CLOSE_FOR_REPLACEMENT)
+      second = create(:employee_work_profile, employee: employee, effective_on: starts_on, **after)
+      [ first, second ]
+    end
+
+    def salary_nonexempt
+      { overtime_status: "nonexempt", exemption_category: nil, exemption_reason: nil }
+    end
+
+    it "holds back a salaried worker whose profile changes inside the open pay period, even on a workweek boundary" do
+      # Salary time allocation refuses more than one profile across the open
+      # period's legal workweeks (Dec 13 to Jan 2), boundary or not.
+      boundary = worker!(:salary, name: "Bo")
+      handover!(boundary, ends_on: Date.new(2026, 12, 19), starts_on: Date.new(2026, 12, 20), after: salary_nonexempt)
+
+      row = list_rows.fetch(boundary.id)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => false, "suggestion" => nil)
+      expect(row["status_reason"]).to match(/changes inside the open pay period \(Dec 16, 2026 to Dec 29, 2026\)/)
+      expect(row["status_reason"]).to match(/next pay period's first workweek \(Jan 3, 2027\), or handle this pay period manually/)
+    end
+
+    it "holds back an hourly-to-contractor change inside the open pay period, even on a workweek boundary" do
+      switched = worker!(:contractor, name: "Cam")
+      handover!(switched, ends_on: Date.new(2026, 12, 19), starts_on: Date.new(2026, 12, 20), before: { pay_basis: "hourly" })
+      later = worker!(:contractor, name: "Lee")
+      handover!(later, ends_on: Date.new(2027, 1, 2), starts_on: Date.new(2027, 1, 3), before: { pay_basis: "hourly" })
+
+      rows = list_rows
+      expect(rows.fetch(switched.id)).to include("status" => "needs_confirmation", "fixable" => false)
+      expect(rows.fetch(switched.id)["status_reason"]).to match(/hourly and contractor time/)
+      expect(rows.fetch(later.id)["status"]).to eq("confirmed")
+    end
+
+    it "holds back a split workweek with days between the two profiles" do
+      gap = worker!(:contractor, name: "Gia")
+      # Hourly through Monday Dec 14, contractor from Wednesday Dec 16: the
+      # worksheet scans the whole week of Dec 13 and blocks it.
+      handover!(gap, ends_on: Date.new(2026, 12, 14), starts_on: Date.new(2026, 12, 16), before: { pay_basis: "hourly" })
+
+      row = list_rows.fetch(gap.id)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => false)
+      expect(row["status_reason"]).to match(/split the workweek of Dec 13, 2026: one ends on Dec 14, 2026 and the next starts on Dec 16, 2026/)
+    end
+
+    it "holds back hourly-to-contractor and salary exempt-to-exempt splits in a later workweek" do
+      contractor = worker!(:contractor, name: "Kit")
+      handover!(contractor, ends_on: Date.new(2027, 1, 5), starts_on: Date.new(2027, 1, 6), before: { pay_basis: "hourly" })
+      exempt = worker!(:salary, name: "Eve")
+      handover!(exempt, ends_on: Date.new(2027, 1, 5), starts_on: Date.new(2027, 1, 6), after: { exemption_category: "executive" })
+
+      rows = list_rows
+      [ contractor, exempt ].each do |employee|
+        expect(rows.fetch(employee.id)).to include("status" => "needs_confirmation", "fixable" => false)
+        expect(rows.fetch(employee.id)["status_reason"]).to match(/split the workweek of Jan 3, 2027/)
+      end
+    end
+
+    context "with a Monday legal workweek" do
+      before do
+        company.company_workweeks.create!(starts_on_weekday: 1, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Employer confirmed workweek")
+      end
+
+      it "reads workweeks from Monday" do
+        # Open period Dec 16 to 29: legal workweeks Mon Dec 14 to Sun Jan 3.
+        on_boundary = worker!(:salary, name: "Mo")
+        handover!(on_boundary, ends_on: Date.new(2027, 1, 3), starts_on: Date.new(2027, 1, 4), after: { exemption_category: "executive" })
+        sunday = worker!(:salary, name: "Sun")
+        handover!(sunday, ends_on: Date.new(2027, 1, 9), starts_on: Date.new(2027, 1, 10), after: { exemption_category: "executive" })
+
+        get "/api/v1/admin/employee_work_profile_reviews"
+        expect(response.parsed_body.dig("data", "coverage_start")).to eq("2026-12-14")
+        rows = response.parsed_body.dig("data", "rows").index_by { |row| row["employee_id"] }
+        expect(rows.fetch(on_boundary.id)["status"]).to eq("confirmed")
+        # Sunday Jan 10 is the last day of the Monday Jan 4 workweek.
+        expect(rows.fetch(sunday.id)).to include("status" => "needs_confirmation", "fixable" => false)
+        expect(rows.fetch(sunday.id)["status_reason"]).to match(/split the workweek of Jan 4, 2027/)
+      end
+    end
+
+    context "with a Wednesday legal workweek" do
+      before do
+        company.company_workweeks.create!(starts_on_weekday: 3, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Employer confirmed workweek")
+      end
+
+      it "reads workweeks from Wednesday" do
+        # Open period Wed Dec 16 to Tue Dec 29: legal workweeks Dec 16 to Dec 29.
+        on_boundary = worker!(:contractor, name: "Wes")
+        handover!(on_boundary, ends_on: Date.new(2027, 1, 5), starts_on: Date.new(2027, 1, 6), before: { pay_basis: "hourly" })
+        monday = worker!(:contractor, name: "Mia")
+        handover!(monday, ends_on: Date.new(2027, 1, 3), starts_on: Date.new(2027, 1, 4), before: { pay_basis: "hourly" })
+
+        get "/api/v1/admin/employee_work_profile_reviews"
+        expect(response.parsed_body.dig("data", "coverage_start")).to eq("2026-12-16")
+        rows = response.parsed_body.dig("data", "rows").index_by { |row| row["employee_id"] }
+        expect(rows.fetch(on_boundary.id)["status"]).to eq("confirmed")
+        expect(rows.fetch(monday.id)["status_reason"]).to match(/split the workweek of Dec 30, 2026/)
+      end
+    end
+
+    it "offers to confirm an unconfirmed profile in place when a replacement can't cover its start" do
+      profile = create(:employee_work_profile, employee: hourly, effective_on: Date.new(2026, 12, 13),
+        confirmation_status: "needs_confirmation", confirmed_by: nil, confirmed_at: nil)
+
+      row = list_rows.fetch(hourly.id)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => true, "mode" => "confirm_existing",
+        "profile_id" => profile.id, "suggested_effective_on" => "2026-12-13")
+      expect(row["status_reason"]).to match(/keep its start date of Dec 13, 2026/)
+      expect(row["suggestion"]).to include("effective_on" => "2026-12-13", "pay_basis" => "hourly", "overtime_status" => "nonexempt")
+    end
+
+    it "does not offer to confirm in place a profile committed payroll already used" do
+      committed = PayPeriod.find_by!(company: company, status: "committed")
+      create(:payroll_item, pay_period: committed, employee: hourly)
+      create(:employee_work_profile, employee: hourly, effective_on: Date.new(2026, 12, 13),
+        confirmation_status: "needs_confirmation", confirmed_by: nil, confirmed_at: nil)
+
+      row = list_rows.fetch(hourly.id)
+      expect(row).to include("fixable" => false, "mode" => "replace", "suggestion" => nil)
+      expect(row["status_reason"]).to match(/Committed payroll or approved time already used this profile/)
     end
 
     it "does not suggest a mid-workweek start after a profile that ended mid-workweek" do
@@ -387,6 +532,83 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["error"]).to eq("Confirm at most 200 workers at a time.")
       expect(EmployeeWorkProfile.where(employee: hourly)).to be_empty
+    end
+
+    describe "confirming in place" do
+      let!(:copy) do
+        create(:employee_work_profile, employee: hourly, effective_on: Date.new(2026, 12, 13), overtime_status: "needs_review",
+          confirmation_status: "needs_confirmation", confirmed_by: nil, confirmed_at: nil, source: "production_migration")
+      end
+
+      def confirm_in_place!(overrides = {})
+        confirm!([ { employee_id: hourly.id, mode: "confirm_existing", profile_id: copy.id, expected_current_profile_id: copy.id,
+          work_profile: { overtime_status: "nonexempt" } }.merge(overrides) ])
+      end
+
+      it "confirms the profile where it stands, keeps its start date, and audits before and after" do
+        confirm_in_place!
+
+        expect(response).to have_http_status(:ok)
+        expect(copy.reload).to have_attributes(effective_on: Date.new(2026, 12, 13), confirmation_status: "confirmed",
+          overtime_status: "nonexempt", confirmed_by_id: manager.id, source: "production_migration")
+        expect(hourly.employee_work_profiles.count).to eq(1)
+        audit = AuditLog.find_by!(action: "employee_work_profiles#confirm")
+        expect(audit).to have_attributes(user_id: manager.id, record_id: copy.id)
+        expect(audit.metadata).to include("confirmed_in_place" => true, "bulk_confirmation" => true, "effective_on" => "2026-12-13")
+        expect(audit.metadata.dig("before", "confirmation_status")).to eq("needs_confirmation")
+        expect(audit.metadata.dig("before", "overtime_status")).to eq("needs_review")
+        expect(audit.metadata.dig("after", "confirmation_status")).to eq("confirmed")
+        expect(audit.metadata.dig("after", "overtime_status")).to eq("nonexempt")
+        expect(list_rows.fetch(hourly.id)["status"]).to eq("confirmed")
+      end
+
+      it "only records the overtime decision: a start date, hours or schedule in the row are ignored" do
+        confirm_in_place!(work_profile: { overtime_status: "nonexempt", effective_on: "2026-12-20", timekeeping_mode: "imported" })
+
+        expect(response).to have_http_status(:ok)
+        expect(copy.reload).to have_attributes(effective_on: Date.new(2026, 12, 13), timekeeping_mode: "manual")
+      end
+
+      it "keeps the same rules as a new profile" do
+        confirm_in_place!(work_profile: { overtime_status: "needs_review" })
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["row_errors"].first["error"]).to match(/exempt from overtime or eligible/)
+
+        confirm_in_place!(work_profile: { overtime_status: "exempt", exemption_reason: "Owner confirmed the duties test." })
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["row_errors"].first["error"]).to match(/exemption category/)
+        expect(copy.reload.confirmation_status).to eq("needs_confirmation")
+      end
+
+      it "is refused once committed payroll used the profile" do
+        committed = PayPeriod.find_by!(company: company, status: "committed")
+        create(:payroll_item, pay_period: committed, employee: hourly)
+
+        confirm_in_place!
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["row_errors"].first["error"]).to match(/Committed payroll or approved time already used this profile/)
+        expect(copy.reload.confirmation_status).to eq("needs_confirmation")
+      end
+
+      it "answers a stale current profile with 409 and saves nothing" do
+        confirm_in_place!(expected_current_profile_id: copy.id + 1000)
+
+        expect(response).to have_http_status(:conflict)
+        expect(copy.reload.confirmation_status).to eq("needs_confirmation")
+      end
+
+      it "refuses an unknown action or a profile of another worker" do
+        other = create(:employee_work_profile, employee: salaried, confirmation_status: "needs_confirmation", confirmed_by: nil, confirmed_at: nil)
+        confirm_in_place!(profile_id: other.id)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["row_errors"].first["error"]).to match(/could not be found/)
+
+        confirm_in_place!(mode: "rewrite")
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["row_errors"].first["error"]).to match(/action is not valid/)
+        expect(copy.reload.confirmation_status).to eq("needs_confirmation")
+      end
     end
 
     it "rejects a current profile id that is not a single id, without saving" do

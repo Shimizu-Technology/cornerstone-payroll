@@ -13,6 +13,7 @@ module Api
       # row's error comes back.
       class EmployeeWorkProfileReviewsController < BaseController
         MAX_ROWS = 200
+        ROW_MODES = %w[replace confirm_existing].freeze
         STALE_MESSAGE = "Someone else changed a work profile on this page since you opened it. Nothing was saved. Refresh the page and review again."
 
         before_action :require_manager_or_admin!, only: :confirm
@@ -110,11 +111,15 @@ module Api
             entry = ActionController::Parameters.new({}) unless entry.is_a?(ActionController::Parameters)
             fields = entry[:work_profile]
             expected = entry.key?(:expected_current_profile_id) ? entry[:expected_current_profile_id] : EmployeeWorkProfileChangeService::UNCHECKED
+            mode = entry[:mode].presence || "replace"
+            permitted = mode == "confirm_existing" ? EmployeeWorkProfileConfirmation::PERMITTED_ATTRIBUTES : EmployeeWorkProfileChangeService::PERMITTED_ATTRIBUTES
             {
               employee_id: entry[:employee_id].to_s,
+              mode: mode,
+              profile_id: entry[:profile_id],
               expected_latest_profile_id: expected,
               expected_valid: expected_id_valid?(expected),
-              attributes: fields.is_a?(ActionController::Parameters) ? fields.permit(*EmployeeWorkProfileChangeService::PERMITTED_ATTRIBUTES).to_h : nil
+              attributes: fields.is_a?(ActionController::Parameters) ? fields.permit(*permitted).to_h : nil
             }
           end
           @duplicate_employee_ids = rows.map { |row| row[:employee_id] }.tally.select { |id, count| count > 1 && valid_id?(id) }.keys
@@ -160,12 +165,25 @@ module Api
             add_error.call("This row's current profile is not valid. Refresh the page and try again.")
             return [ nil, false ]
           end
+          unless ROW_MODES.include?(row[:mode])
+            add_error.call("This row's action is not valid. Refresh the page and try again.")
+            return [ nil, false ]
+          end
 
           profile = ApplicationRecord.transaction(requires_new: true) do
-            EmployeeWorkProfileChangeService.call!(
-              employee: employee, actor: current_user, attributes: row[:attributes],
-              expected_latest_profile_id: row[:expected_latest_profile_id]
-            )
+            if row[:mode] == "confirm_existing"
+              result = EmployeeWorkProfileConfirmation.call!(
+                employee: employee, actor: current_user, profile_id: row[:profile_id], attributes: row[:attributes],
+                expected_latest_profile_id: row[:expected_latest_profile_id]
+              )
+              row[:changes] = { before: result.before, after: result.after }
+              result.profile
+            else
+              EmployeeWorkProfileChangeService.call!(
+                employee: employee, actor: current_user, attributes: row[:attributes],
+                expected_latest_profile_id: row[:expected_latest_profile_id]
+              )
+            end
           end
           [ profile, false ]
         rescue EmployeeWorkProfileChangeService::StaleProfile => e
@@ -191,10 +209,11 @@ module Api
         # endpoint writes, marked as part of a bulk confirmation. Writing it
         # also stops the generic request audit from logging the batch again.
         def record_audit!(row, profile, row_count)
+          confirm_existing = row[:mode] == "confirm_existing"
           AuditLog.record!(
             user: current_user,
             company_id: current_company_id,
-            action: "employee_work_profiles#create",
+            action: confirm_existing ? "employee_work_profiles#confirm" : "employee_work_profiles#create",
             record_type: "employee_work_profiles",
             record_id: profile.id,
             subject_name: profile.employee.full_name,
@@ -206,7 +225,7 @@ module Api
               bulk_confirmation: true,
               bulk_row_count: row_count,
               response_status: 200
-            },
+            }.merge(confirm_existing ? { confirmed_in_place: true, effective_on: profile.effective_on.iso8601 }.merge(row[:changes]) : {}),
             ip_address: request.remote_ip,
             user_agent: request.user_agent,
             request_id: request.request_id
@@ -228,6 +247,8 @@ module Api
             status: row[:status],
             status_reason: row[:status_reason],
             fixable: row[:fixable],
+            mode: row[:mode],
+            profile_id: row[:profile_id],
             current_profile: row[:latest] && serialize_profile(row[:latest]),
             earliest_effective_on: row[:earliest_effective_on]&.iso8601,
             suggested_effective_on: row[:suggested_effective_on]&.iso8601,

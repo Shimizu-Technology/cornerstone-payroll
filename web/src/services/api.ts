@@ -906,6 +906,11 @@ export const employeesApi = {
     api.get<{ data: import('@/types').EmployeeWorkProfile[] }>(`/admin/employees/${id}/work_profiles`),
   createWorkProfile: (id: number, work_profile: import('@/types').EmployeeWorkProfileInput) =>
     api.post<{ data: import('@/types').EmployeeWorkProfile }>(`/admin/employees/${id}/work_profiles`, { work_profile }),
+  // Confirms an existing profile where it stands, keeping its start date.
+  confirmWorkProfile: (id: number, profileId: number, work_profile: Partial<import('@/types').EmployeeWorkProfileInput>, expectedCurrentProfileId: number | null) =>
+    api.post<{ data: import('@/types').EmployeeWorkProfile }>(`/admin/employees/${id}/work_profiles/${profileId}/confirm`, {
+      work_profile, expected_current_profile_id: expectedCurrentProfileId,
+    }),
   retirementElections: (id: number) =>
     api.get<{ data: import('@/types').EmployeeRetirementElection[] }>(`/admin/employees/${id}/retirement_elections`),
   createRetirementElection: (id: number, retirement_election: import('@/types').EmployeeRetirementElectionInput) =>

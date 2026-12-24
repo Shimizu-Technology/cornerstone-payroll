@@ -25,7 +25,7 @@ function row(overrides: Partial<WorkProfileReviewRow>): WorkProfileReviewRow {
   return {
     employee_id: 1, name: 'Avery Synthetic', job_title: 'Cook', department_name: null, employment_type: 'hourly',
     salary_type: null, pay_rate: '18.5', pay_frequency: 'biweekly', hire_date: '2026-03-02', status: 'suggested',
-    status_reason: 'No work profile yet.', fixable: true, current_profile: null, earliest_effective_on: '2026-03-02',
+    status_reason: 'No work profile yet.', fixable: true, mode: 'replace', profile_id: null, current_profile: null, earliest_effective_on: '2026-03-02',
     suggested_effective_on: '2026-12-13',
     suggestion: {
       effective_on: '2026-12-13', pay_basis: 'hourly', overtime_status: 'nonexempt', daily_schedule: {},
@@ -147,8 +147,8 @@ describe('WorkProfilesPage', () => {
     const [companyId, rows] = api.confirm.mock.calls[0];
     expect(companyId).toBe(7);
     expect(rows).toEqual([
-      { employee_id: 1, expected_current_profile_id: null, work_profile: expect.objectContaining({ pay_basis: 'hourly', overtime_status: 'nonexempt', daily_schedule: {} }) },
-      { employee_id: 2, expected_current_profile_id: null, work_profile: expect.objectContaining({
+      { employee_id: 1, mode: 'replace', expected_current_profile_id: null, work_profile: expect.objectContaining({ pay_basis: 'hourly', overtime_status: 'nonexempt', daily_schedule: {} }) },
+      { employee_id: 2, mode: 'replace', expected_current_profile_id: null, work_profile: expect.objectContaining({
         pay_basis: 'salary', overtime_status: 'exempt', exemption_category: 'administrative',
         exemption_reason: 'Owner confirmed the duties test.', standard_weekly_hours: 40, daily_schedule: SCHEDULE,
         salary_covers_weekly_hours: undefined,
@@ -299,6 +299,62 @@ describe('WorkProfilesPage', () => {
     const warning = within(avery).getByTestId('backdate-warning').textContent;
     expect(warning).toMatch(/before this workweek/);
     expect(warning).not.toMatch(/open pay period/);
+  });
+
+  it('confirms an unconfirmed profile in place, keeping its start date and sending only the overtime decision', async () => {
+    const user = userEvent.setup();
+    const copy = row({
+      employee_id: 5, name: 'Emery Synthetic', status: 'needs_confirmation', mode: 'confirm_existing', profile_id: 55,
+      status_reason: 'This profile was set up but never confirmed. Confirm this profile to keep its start date of Dec 27, 2026.',
+      earliest_effective_on: '2026-12-27', suggested_effective_on: '2026-12-27',
+      current_profile: {
+        id: 55, employee_id: 5, company_id: 7, effective_on: '2026-12-27', pay_basis: 'hourly', overtime_status: 'needs_review',
+        daily_schedule: {}, timekeeping_mode: 'manual', source: 'production_migration', confirmation_status: 'needs_confirmation',
+      },
+      suggestion: {
+        effective_on: '2026-12-27', pay_basis: 'hourly', overtime_status: 'nonexempt', daily_schedule: {},
+        timekeeping_mode: 'manual', source: 'production_migration',
+      },
+    });
+    api.list.mockResolvedValue({ data: list({ rows: [copy], counts: { needs_confirmation: 1 }, coverage_start: '2026-12-27', open_period_start: null }) });
+    api.confirm.mockResolvedValue({ data: { confirmed: [] } });
+    renderPage();
+    await screen.findByText('Emery Synthetic');
+
+    const emery = rowFor('Emery Synthetic');
+    expect(within(emery).getByTestId('confirm-in-place-note').textContent).toMatch(/keeps its start date/);
+    expect(within(emery).queryByRole('textbox', { name: 'Start date for Emery Synthetic' })).toBeNull();
+    expect(within(emery).queryByLabelText('Timekeeping method for Emery Synthetic')).toBeNull();
+    expect(within(emery).queryByTestId('backdate-warning')).toBeNull();
+
+    await user.click(within(emery).getByRole('checkbox', { name: 'Select Emery Synthetic' }));
+    await user.click(screen.getByRole('button', { name: /Confirm selected \(1\)/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm 1' }));
+
+    await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(1));
+    const [, rows] = api.confirm.mock.calls[0];
+    expect(rows).toEqual([{
+      employee_id: 5, mode: 'confirm_existing', profile_id: 55, expected_current_profile_id: 55,
+      work_profile: {
+        overtime_status: 'nonexempt', exemption_category: undefined, exemption_reason: undefined,
+        salary_covers_weekly_hours: undefined, salary_coverage_reason: undefined,
+      },
+    }]);
+  });
+
+  it('sends a replacement row with mode replace', async () => {
+    const user = userEvent.setup();
+    api.list.mockResolvedValue({ data: list({ rows: [row({})], counts: { suggested: 1 } }) });
+    api.confirm.mockResolvedValue({ data: { confirmed: [] } });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select Avery Synthetic' }));
+    await user.click(screen.getByRole('button', { name: /Confirm selected \(1\)/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm 1' }));
+
+    await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(1));
+    expect(api.confirm.mock.calls[0][1][0]).toMatchObject({ employee_id: 1, mode: 'replace', work_profile: { effective_on: '2026-12-13' } });
   });
 
   it('asks for a refresh when someone else changed a profile', async () => {
