@@ -912,12 +912,18 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         TenantScope.with_company(company.id) do
           batch = TimekeepingReviewBatch.find_by!(company_id: company.id, action_key: "rev-batch")
           committed = TimekeepingShiftReviewDecision.find_by!(company_id: company.id, shift_id: first_id, review_batch_id: batch.id)
-          # The saved row's decision must not leak into the response. Compare decision ids only:
-          # a shift id in the response can share the same number.
+          # The saved row's decision must not leak into the response. Compare decision ids only
+          # (`*decision_id` values and the `id` of any nested `*decision` object): a shift id in
+          # the response can share the same number.
           leaked = []
           walk = lambda do |node|
             case node
-            when Hash then node.each { |key, value| leaked << value.to_s if key.to_s.end_with?("decision_id"); walk.call(value) }
+            when Hash
+              node.each do |key, value|
+                leaked << value.to_s if key.to_s.end_with?("decision_id")
+                leaked << value["id"].to_s if key.to_s.end_with?("decision") && value.is_a?(Hash) && value.key?("id")
+                walk.call(value)
+              end
             when Array then node.each { |value| walk.call(value) }
             end
           end
