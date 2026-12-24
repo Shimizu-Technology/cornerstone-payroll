@@ -24,7 +24,7 @@ const company = {
 const days = ['2026-06-07', '2026-06-08', '2026-06-09', '2026-06-10', '2026-06-11', '2026-06-12', '2026-06-13'];
 const zero = '0.0000';
 const wd = { regime_key: 'federal_dbra' as const, wd_number: 'GU20260010', modification_number: '1' };
-const totals = { workers: 2, rows: 3, st_hours: '76.0000', ot_hours: '4.0000', fringe_credit_total: '0.00', cash_in_lieu_total: '20.00', project_gross: '1291.18' };
+const totals = { workers: 2, rows: 3, st_hours: '76.0000', ot_hours: '4.0000', fringe_credit_total: '0.00', cash_in_lieu_total: '20.00', project_gross: '1403.76' };
 const hours = (pattern: number[], ot: number[] = []) => days.map((date, index) => ({
   date, st_hours: `${pattern[index] ?? 0}.0000`, ot_hours: `${ot[index] ?? 0}.0000`,
 }));
@@ -53,10 +53,13 @@ const report1: CertifiedReportRecord = {
     ],
     workers: [
       { employee_id: 9, worker_name: 'Joaquin Cruz', worker_identifier: 'XXX-XX-6789',
-        all_work: { gross: '797.27', net: '700.00', other_net_additions: '0.00',
+        all_work: { paycheck_covers: [{ start_date: '2026-06-07', end_date: '2026-06-13', pay_date: '2026-06-19' }],
+          gross: '797.27', net: '700.00', other_net_additions: '0.00',
           deductions: { withholding_tax: '40.00', social_security_tax: '49.43', medicare_tax: '7.84', other: [], total: '97.27' } } },
       { employee_id: 12, worker_name: 'Alexandrina Featherstonehaugh-Montgomery', worker_identifier: 'Employee 12',
-        all_work: { gross: '804.08', net: '690.41', other_net_additions: '0.00',
+        // A two-week paycheck: shown in full, with a note that it also appears on the other week's report.
+        all_work: { paycheck_covers: [{ start_date: '2026-06-07', end_date: '2026-06-20', pay_date: '2026-06-26' }],
+          gross: '804.08', net: '690.41', other_net_additions: '0.00',
           deductions: { withholding_tax: '38.15', social_security_tax: '49.85', medicare_tax: '11.66',
             other: [{ label: 'Medical premium', amount: '14.01' }], total: '113.67' } } },
     ],
@@ -133,7 +136,10 @@ for (const viewport of VIEWPORTS) {
 
       await page.getByRole('button', { name: /Report #1 · week of/ }).click();
       await expect(page.getByText('All work (the whole paycheck)')).toBeVisible();
-      await expect(page.getByText('XXX-XX-6789')).toBeVisible();
+      await expect(page.getByText('Joaquin Cruz · XXX-XX-6789')).toBeVisible();
+      await expect(page.getByText(/it also appears on the other week\(s\) it covers/)).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Mark as Final report' })).toBeDisabled();
+      await expect(page.getByText(/Report #2 covers a later week/)).toBeVisible();
       await expectNoSidewaysScroll(page);
       // The desktop shell scrolls an inner pane, so bring the frozen rows into the shot.
       if (viewport.width >= 1024) {

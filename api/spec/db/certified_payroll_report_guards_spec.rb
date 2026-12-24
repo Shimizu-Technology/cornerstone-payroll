@@ -87,12 +87,32 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
       raw_certified_report!(company: company, project: project, actor: actor, revision_number: 2, supersedes_report: report,
         revision_reason: "Skipped a number")
     end
+    refused(/certified_report_revision/) do
+      raw_certified_report!(company: company, project: project, actor: actor, revision_number: 1, supersedes_report: report,
+        revision_reason: "Moved to another week", week: Date.new(2026, 6, 14))
+    end
     refused(/certified_reports_revision_check/) do
       raw_certified_report!(company: company, project: project, actor: actor, revision_number: 1, supersedes_report: report)
     end
     revision = raw_certified_report!(company: company, project: project, actor: actor, revision_number: 1, supersedes_report: report,
       revision_reason: "Corrected paycheck")
     expect(revision.reload).to have_attributes(payroll_sequence_number: 1, revision_number: 1, status: "draft")
+  end
+
+  it "keeps the ready time and person set exactly when the report is past draft" do
+    refused(/certified_reports_ready_pair_check/) do
+      raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 6, 14), number: 2,
+        ready_at: Time.current, ready_by: actor)
+    end
+    refused(/certified_reports_ready_pair_check/) { report.update!(status: "ready_for_signature") }
+    refused(/certified_reports_ready_pair_check/) { report.reload.update!(status: "ready_for_signature", ready_at: Time.current) }
+    report.reload.update!(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
+    refused(/certified_reports_ready_pair_check|certified_report_ready/) { report.reload.update!(status: "draft") }
+    report.reload.update!(status: "signed")
+    report.update!(status: "submitted")
+    report.update!(status: "superseded")
+    expect(report.reload).to have_attributes(status: "superseded", ready_by_user_id: actor.id)
+    expect(report.ready_at).to be_present
   end
 
   it "ties a No Work report to no pay period and a work report to one" do

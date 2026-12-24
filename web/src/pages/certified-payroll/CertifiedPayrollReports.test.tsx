@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render as rtlRender, screen, within } from '@testing-library/react';
+import { act, cleanup, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,7 +42,8 @@ function report(overrides: Partial<CertifiedReportRecord> = {}): CertifiedReport
           cash_in_lieu_total: '20.00', fringe_credit_total: '0.00', project_gross: '299.68', wd_references: [] },
       ],
       workers: [{ employee_id: 9, worker_name: 'Joaquin Cruz', worker_identifier: 'XXX-XX-6789',
-        all_work: { gross: '797.27', net: '700.00', other_net_additions: '0.00',
+        all_work: { paycheck_covers: [{ start_date: '2026-06-07', end_date: '2026-06-13', pay_date: '2026-06-19' }],
+          gross: '797.27', net: '700.00', other_net_additions: '0.00',
           deductions: { withholding_tax: '40.00', social_security_tax: '49.43', medicare_tax: '7.84', other: [], total: '97.27' } } }],
     },
     ...overrides,
@@ -68,6 +69,7 @@ function renderPage() {
     { path: '/companies/:companyId/certified-payroll/reports', element: <CertifiedPayrollReports /> },
   ], { initialEntries: ['/companies/4/certified-payroll/reports'] });
   rtlRender(<RouterProvider router={router} />, { wrapper: FeedbackProvider });
+  return router;
 }
 
 describe('CertifiedPayrollReports', () => {
@@ -111,6 +113,49 @@ describe('CertifiedPayrollReports', () => {
     const warning = await screen.findByText(/Payroll data for this week changed/);
     expect(within(warning).queryByText(/Rebuild it before marking it ready/) ?? warning).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Mark ready for signature' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('disables Mark as Final with the reason while a later report exists', async () => {
+    const later = report({ id: 32, label: '#2', payroll_sequence_number: 2, week_starting_on: '2026-06-14', week_ending_on: '2026-06-20' });
+    vi.mocked(api.get).mockImplementation(async (path: string) => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: report() }
+      : listing({ weeks: [], reports: [later, report()] })));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1 ·/ }));
+    const button = await screen.findByRole('button', { name: 'Mark as Final report' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(/Report #2 covers a later week, so only the project's last report can be marked Final/)).toBeTruthy();
+  });
+
+  it('says when a paycheck covers dates outside the report week', async () => {
+    const base = report();
+    const snapshot = base.snapshot!;
+    const worker = { ...snapshot.workers[0], all_work: { ...snapshot.workers[0].all_work,
+      paycheck_covers: [{ start_date: '2026-06-07', end_date: '2026-06-20', pay_date: '2026-06-26' }] } };
+    vi.mocked(api.get).mockImplementation(async (path: string) => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: { ...base, snapshot: { ...snapshot, workers: [worker] } } }
+      : listing({ weeks: [], reports: [base] })));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    expect(await screen.findByText(/Paycheck for Jun 7, 2026 – Jun 20, 2026\. Full paycheck; it also appears on the other week\(s\) it covers\./)).toBeTruthy();
+  });
+
+  it('drops the old company\'s project and open report when the company changes', async () => {
+    const twoProjects = listing({
+      projects: [...listing().projects, { id: 6, code: 'PROJ-B', name: 'Project B', status: 'active', requires_no_work_reports: false }],
+    });
+    vi.mocked(api.get).mockImplementation(async (path: string, params?: unknown) => {
+      if (path.endsWith('/reports/31')) return { can_manage: true, report: report() };
+      return params ? { ...twoProjects, project: { ...twoProjects.project!, id: 6, code: 'PROJ-B', name: 'Project B' } } : twoProjects;
+    });
+    const router = renderPage();
+    await userEvent.selectOptions(await screen.findByLabelText('Project'), '6');
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/admin/certified_payroll/reports', { project_id: 6 }, expect.objectContaining({ companyId: 4 })));
+
+    vi.mocked(api.get).mockClear();
+    await act(() => router.navigate('/companies/9/certified-payroll/reports'));
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/admin/certified_payroll/reports', undefined, expect.objectContaining({ companyId: 9 })));
+    expect(api.get).not.toHaveBeenCalledWith('/admin/certified_payroll/reports', { project_id: 6 }, expect.objectContaining({ companyId: 9 }));
   });
 
   it('formats ISO dates without shifting the day', () => {

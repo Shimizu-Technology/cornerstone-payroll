@@ -72,6 +72,15 @@ export function CertifiedPayrollReports() {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [building, setBuilding] = useState<string | null>(null);
+  // Another company's project and report ids mean nothing here: start over when the company changes.
+  const [loadedCompanyId, setLoadedCompanyId] = useState(companyId);
+  if (loadedCompanyId !== companyId) {
+    setLoadedCompanyId(companyId);
+    setProjectId(null);
+    setOpenReportId(null);
+    setData(undefined);
+    setError('');
+  }
 
   useEffect(() => {
     if (!Number.isFinite(companyId) || companyId <= 0) return;
@@ -214,6 +223,7 @@ export function CertifiedPayrollReports() {
                             companyId={companyId}
                             reportId={report.id}
                             canManage={data.can_manage}
+                            laterReportLabel={data.reports.find((other) => other.status !== 'superseded' && other.week_starting_on > report.week_starting_on)?.label ?? null}
                             onChanged={(done) => { notify({ tone: 'success', message: done }); setAttempt((value) => value + 1); }}
                           />
                         )}
@@ -230,10 +240,12 @@ export function CertifiedPayrollReports() {
   );
 }
 
-function ReportDetail({ companyId, reportId, canManage, onChanged }: {
+function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChanged }: {
   companyId: number;
   reportId: number;
   canManage: boolean;
+  /** A live report on a later week: only the project's last report can be Final. */
+  laterReportLabel: string | null;
   onChanged: (done: string) => void;
 }) {
   const [report, setReport] = useState<CertifiedReportRecord | null>(null);
@@ -269,6 +281,7 @@ function ReportDetail({ companyId, reportId, canManage, onChanged }: {
 
   const snapshot = report.snapshot;
   const isDraft = report.status === 'draft';
+  const finalBlocked = !report.final_report && laterReportLabel !== null;
   return (
     <div className="space-y-4 border-t border-neutral-100 p-3">
       {error && <Alert tone="error">{error}</Alert>}
@@ -293,7 +306,8 @@ function ReportDetail({ companyId, reportId, canManage, onChanged }: {
                 onClick={() => run('rebuild', () => certifiedPayrollApi.reportAction(companyId, report.id, 'rebuild'), `Report ${report.label} rebuilt from committed payroll.`)}>
                 Rebuild from payroll
               </Button>
-              <Button variant="secondary" className="min-h-11" loading={busy === 'final'}
+              <Button variant="secondary" className="min-h-11" loading={busy === 'final'} disabled={finalBlocked}
+                aria-describedby={finalBlocked ? `final-blocked-${report.id}` : undefined}
                 onClick={() => run('final', () => certifiedPayrollApi.setReportFinal(companyId, report.id, !report.final_report),
                   report.final_report ? `Report ${report.label} is no longer marked Final.` : `Report ${report.label} is marked Final.`)}>
                 {report.final_report ? 'Unmark Final' : 'Mark as Final report'}
@@ -303,6 +317,11 @@ function ReportDetail({ companyId, reportId, canManage, onChanged }: {
                 Mark ready for signature
               </Button>
             </>
+          )}
+          {isDraft && finalBlocked && (
+            <p id={`final-blocked-${report.id}`} className="text-sm text-neutral-600 sm:basis-full">
+              Report {laterReportLabel} covers a later week, so only the project's last report can be marked Final.
+            </p>
           )}
           {report.status === 'ready_for_signature' && (
             <Button variant="secondary" className="min-h-11" loading={busy === 'reopen'}
@@ -322,7 +341,16 @@ function ReportDetail({ companyId, reportId, canManage, onChanged }: {
   );
 }
 
+type ReportWorker = NonNullable<CertifiedReportRecord['snapshot']>['workers'][number];
+
+// ISO dates compare as strings.
+function coversOtherWeeks(worker: ReportWorker, weekStart: string, weekEnd: string): boolean {
+  return (worker.all_work.paycheck_covers ?? []).some((cover) => cover.start_date < weekStart || cover.end_date > weekEnd);
+}
+
 function ReportRows({ snapshot }: { snapshot: NonNullable<CertifiedReportRecord['snapshot']> }) {
+  const weekStart = snapshot.days[0];
+  const weekEnd = snapshot.days[snapshot.days.length - 1];
   const days = snapshot.days.map((day) => {
     const [year, month, date] = day.split('-').map(Number);
     return new Date(year, month - 1, date).toLocaleDateString('en-US', { weekday: 'short' });
@@ -380,11 +408,17 @@ function ReportRows({ snapshot }: { snapshot: NonNullable<CertifiedReportRecord[
         <h3 className="text-sm font-semibold text-neutral-950">All work (the whole paycheck)</h3>
         <ul className="space-y-2 text-sm">
           {snapshot.workers.map((worker) => (
-            <li key={worker.employee_id} className="flex flex-col gap-1 rounded-lg bg-neutral-50 p-3 sm:flex-row sm:justify-between">
+            <li key={worker.employee_id} className="flex flex-col gap-1 rounded-lg bg-neutral-50 p-3 sm:flex-row sm:flex-wrap sm:justify-between">
               <span className="font-medium text-neutral-950 [overflow-wrap:anywhere]">{worker.worker_name} · {worker.worker_identifier}</span>
               <span className="tabular-nums text-neutral-700">
                 Gross ${worker.all_work.gross} · Deductions ${worker.all_work.deductions.total} · Net ${worker.all_work.net}
               </span>
+              {coversOtherWeeks(worker, weekStart, weekEnd) && (
+                <span className="text-neutral-600 sm:basis-full">
+                  Paycheck for {worker.all_work.paycheck_covers.map((cover) => weekLabel(cover.start_date, cover.end_date)).join(' and ')}.
+                  {' '}Full paycheck; it also appears on the other week(s) it covers.
+                </span>
+              )}
             </li>
           ))}
         </ul>

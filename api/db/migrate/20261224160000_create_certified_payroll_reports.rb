@@ -15,7 +15,7 @@ require_relative "support/certified_payroll_report_guards"
 # change only on drafts, limits status moves and refuses every delete.
 #
 # Additive: one new table under the standard company RLS policy
-# (EXPECT_RLS 331 -> 332). Nothing writes to it unless the demo-only
+# (EXPECT_RLS 332 -> 333). Nothing writes to it unless the demo-only
 # payroll.certified_payroll switch is open.
 class CreateCertifiedPayrollReports < ActiveRecord::Migration[8.1]
   TABLE = :certified_payroll_reports
@@ -79,7 +79,11 @@ class CreateCertifiedPayrollReports < ActiveRecord::Migration[8.1]
       t.check_constraint "snapshot_sha256 ~ '^[0-9a-f]{64}$'", name: "certified_reports_sha_check"
       t.check_constraint "jsonb_typeof(calculation_snapshot) = 'object' AND jsonb_typeof(wd_references_snapshot) = 'array'",
         name: "certified_reports_json_check"
-      t.check_constraint "(ready_at IS NULL) = (ready_by_user_id IS NULL)", name: "certified_reports_ready_pair_check"
+      # A draft has never been marked ready (reopen clears both); every later status passed through ready_for_signature.
+      t.check_constraint <<~SQL.squish, name: "certified_reports_ready_pair_check"
+        (status = 'draft' AND ready_at IS NULL AND ready_by_user_id IS NULL)
+        OR (status <> 'draft' AND ready_at IS NOT NULL AND ready_by_user_id IS NOT NULL)
+      SQL
     end
 
     add_foreign_key TABLE, :companies, on_delete: :restrict

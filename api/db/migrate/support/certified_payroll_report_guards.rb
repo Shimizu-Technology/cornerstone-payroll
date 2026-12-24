@@ -15,7 +15,7 @@ require "pg"
 #   signed or submitted -> superseded (a later revision replaces it)
 #
 # A new row is always a draft. A revision above 0 must name the revision just
-# below it, on the same project and sequence number, already superseded. A
+# below it, on the same project, sequence number and week, already superseded. A
 # report is never deleted or truncated: retention (29 CFR 5.5(a)(3)(i)) keeps
 # every revision, and CP-1.8a adds the dated retention lock.
 #
@@ -69,12 +69,13 @@ module CertifiedPayrollReportGuards
               USING ERRCODE = 'check_violation';
           END IF;
           IF NEW.revision_number > 0 THEN
-            SELECT company_id, project_id, payroll_sequence_number, revision_number, status INTO v_previous
+            SELECT company_id, project_id, payroll_sequence_number, revision_number, week_starting_on, status INTO v_previous
               FROM #{target}.#{TABLE} WHERE id = NEW.supersedes_report_id FOR UPDATE;
             IF NOT FOUND OR v_previous.company_id <> NEW.company_id OR v_previous.project_id <> NEW.project_id
               OR v_previous.payroll_sequence_number <> NEW.payroll_sequence_number
-              OR v_previous.revision_number <> NEW.revision_number - 1 OR v_previous.status <> 'superseded' THEN
-              RAISE EXCEPTION 'certified_report_revision: a revision replaces the superseded revision just below it on the same report number'
+              OR v_previous.revision_number <> NEW.revision_number - 1 OR v_previous.week_starting_on <> NEW.week_starting_on
+              OR v_previous.status <> 'superseded' THEN
+              RAISE EXCEPTION 'certified_report_revision: a revision replaces the superseded revision just below it on the same report number and week'
                 USING ERRCODE = 'check_violation';
             END IF;
           END IF;

@@ -198,22 +198,25 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
 - **Acceptance:** J2 report has two rows for the split worker; All Work figures equal the paycheck to the cent; No Work and Final reports number correctly (J3); a mid-week WD modification that changes the rate (synthetic fixture `synthetic_wd_rate_change_mid_week`) produces two rows, and the real `GU20260002` Mod 0 → Mod 1 week (same 18.03 rate) produces one row with both mods in the header; snapshot is identical when rebuilt from the same committed data.
 - **Depends on:** CP-1.3b, CP-1.4. **Blocked by:** nothing (Q16 only sets JMC's starting sequence numbers). **Defaults from:** SR-15.
 - **As built:**
-  - **Migration and table.** Migration `20261224160000` adds `certified_payroll_reports`, which is RLS-protected (EXPECT_RLS goes from 331 to 332).
+  - **Migration and table.** Migration `20261224160000` adds `certified_payroll_reports`, which is RLS-protected (EXPECT_RLS goes from 332 to 333).
     - It has the two specified indexes, plus partial unique indexes so there is one live report per project and week, and one live Final report per project.
     - CHECKs: a week is 7 days; a No Work report has no pay period and no source periods, and any other report's pay period is one of its sources; the SHA-256 is hex.
     - Composite tenant foreign keys point to project, pay period and the superseded report.
   - **Database trigger** (`protect_certified_payroll_reports`, in `db/migrate/support/certified_payroll_report_guards.rb`):
     - refuses DELETE and TRUNCATE (records are kept, 29 CFR 5.5(a)(3)(i));
-    - a report is inserted as a draft only, and a revision above 0 must supersede revision − 1 of the same number;
+    - a report is inserted as a draft only, and a revision above 0 must supersede revision − 1 of the same number and week;
     - identity columns never change, and content changes only while the report stays a draft;
     - status moves only draft ⇄ ready_for_signature → signed → submitted, and signed or submitted → superseded.
+    - A CHECK keeps `ready_at` and `ready_by_user_id` both empty on a draft and both set on every later status (reopen clears them).
     - The migration's `down` refuses while any report exists.
   - **Numbering.** `CertifiedPayroll::Reports.build!` takes the project lock and the next number, then increments `next_payroll_sequence_number`. Numbers go strictly in week order (29 CFR 5.5(a)(3)(ii)(A)): an earlier unreported week that can be reported must be reported first, and nothing is built after a live Final report. Setup refuses to set the next number at or below one already used.
-  - **No Work reports** are offered only when the project has `requires_no_work_reports`. The week must have ended (Guam date), and no open payroll may overlap it. They run from `starts_on` up to the completion date or the Final week.
+  - **No Work reports.** A new No Work report is built (and numbered for good) only when the project has `requires_no_work_reports` and the week is within the project's dates: from the workweek of `starts_on` or the first reported or worked week, whichever is earlier, through the completion date or the Final week. A contract that completes mid-week keeps that last partial week. The week must have ended (Guam date: 2026-06-20 15:00 UTC is already June 21 in Guam), and no open payroll may overlap it; mark-ready and revise check the same. An already-numbered draft whose payroll was voided can still rebuild into No Work, keeping its number.
+  - **Weeks list.** Uncommitted runs' entries mark a week as worked; committed runs count only through frozen, reportable lines, so a paycheck reversed on its own drops its week instead of leaving a phantom idle week. An empty week is listed as needing No Work only when the project files them.
   - **Snapshot** (`CertifiedPayroll::ReportBuilder`):
     - It reads committed, included, financially reportable paychecks only. An uncommitted run with work that week blocks the build with "Commit … first".
     - Each row is one worker × classification × applied basic rate × apprentice status and level × override, split again by overtime premium rate.
-    - All Work is the whole paycheck, not pro-rated, so a paycheck that spans two workweeks appears in full on both weeks' reports.
+    - All Work is the whole paycheck, not pro-rated, so a paycheck that spans two workweeks appears in full on both weeks' reports. The page shows the paycheck's period and says it also appears on the other week(s).
+    - Rows split by overtime premium compare premiums as numbers; an unitemized deduction remainder shows as one "Other deductions" line.
     - Worker ID is `XXX-XX-####` from the last four of the SSN, or "Employee <id>".
     - The snapshot carries tie-out hashes over the lines and money, and holds no clock time, so a rebuild from the same data is byte-identical (same `snapshot_sha256`).
   - **Report lifecycle.**

@@ -593,7 +593,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_24_160000) do
     t.index ["project_id"], name: "idx_certified_reports_live_final", unique: true, where: "(final_report AND ((status)::text <> 'superseded'::text))"
     t.index ["ready_by_user_id"], name: "idx_certified_reports_ready_by", where: "(ready_by_user_id IS NOT NULL)"
     t.index ["supersedes_report_id"], name: "idx_certified_reports_supersedes", unique: true, where: "(supersedes_report_id IS NOT NULL)"
-    t.check_constraint "(ready_at IS NULL) = (ready_by_user_id IS NULL)", name: "certified_reports_ready_pair_check"
+    t.check_constraint "status::text = 'draft'::text AND ready_at IS NULL AND ready_by_user_id IS NULL OR status::text <> 'draft'::text AND ready_at IS NOT NULL AND ready_by_user_id IS NOT NULL", name: "certified_reports_ready_pair_check"
     t.check_constraint "jsonb_typeof(calculation_snapshot) = 'object'::text AND jsonb_typeof(wd_references_snapshot) = 'array'::text", name: "certified_reports_json_check"
     t.check_constraint "no_work_performed AND pay_period_id IS NULL AND cardinality(source_pay_period_ids) = 0 OR NOT no_work_performed AND pay_period_id IS NOT NULL AND (pay_period_id = ANY (source_pay_period_ids)) AND array_position(source_pay_period_ids, NULL::bigint) IS NULL", name: "certified_reports_pay_period_check"
     t.check_constraint "payroll_sequence_number >= 1 AND revision_number >= 0", name: "certified_reports_number_check"

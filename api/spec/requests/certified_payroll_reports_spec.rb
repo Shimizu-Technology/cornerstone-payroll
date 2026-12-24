@@ -83,6 +83,43 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
       expect(response.parsed_body.dig("report", "snapshot_sha256")).to eq(report["snapshot_sha256"])
     end
 
+    it "answers 403 to staff without payroll operations and to client users, and writes nothing" do
+      # A time supervisor is staff without payroll operations; the role needs the phone clock on.
+      ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+      DemoEmailApproval.create!(company: company, email: "sam.supervisor@demo-clock.example", source: "admin_added", created_by: admin)
+      supervisor = create(:user, company: company, organization: setup.fetch(:organization), role: "time_supervisor",
+        email: "sam.supervisor@demo-clock.example", clerk_id: "user_reports_supervisor")
+      DemoEmailApproval.create!(company: company, email: "carla.client@demo-clock.example", source: "admin_added", created_by: admin)
+      client = create(:user, role: :client, client_access_level: "manager", organization: setup.fetch(:organization), company: company,
+        email: "carla.client@demo-clock.example", clerk_id: "user_reports_client")
+
+      [ supervisor, client ].each do |user|
+        get base, params: { project_id: project.id }, headers: headers(user)
+        expect(response.status).to be_in([ 401, 403 ]), -> { "#{user.role}: #{response.status}" }
+        expect(response.parsed_body).not_to have_key("weeks")
+        post base, params: { project_id: project.id, week_starting_on: "2026-06-07" }, headers: headers(user), as: :json
+        expect(response.status).to be_in([ 401, 403 ]), -> { "#{user.role}: #{response.status}" }
+      end
+      expect(CertifiedPayrollReport.count).to eq(0)
+    end
+
+    it "answers 404 for another company's project or report" do
+      other = create(:company, organization: setup.fetch(:organization), demo: true)
+      other_project = CertifiedPayrollProject.create!(company: other, code: "PROJ-X", name: "Other", contractor_role: "prime", created_by: admin)
+      other_report = raw_certified_report!(company: other, project: other_project, actor: admin)
+
+      get base, params: { project_id: other_project.id }, headers: headers
+      expect(response).to have_http_status(:not_found)
+      post base, params: { project_id: other_project.id, week_starting_on: "2026-06-07" }, headers: headers, as: :json
+      expect(response).to have_http_status(:not_found)
+      get "#{base}/#{other_report.id}", headers: headers
+      expect(response).to have_http_status(:not_found)
+      post "#{base}/#{other_report.id}/rebuild", headers: headers, as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(CertifiedPayrollReport.where(company_id: company.id).count).to eq(0)
+      expect(other_report.reload.snapshot_sha256).to eq("a" * 64)
+    end
+
     it "explains a refusal in plain words" do
       post base, params: { project_id: project.id, week_starting_on: "2026-06-14" }, headers: headers, as: :json
       expect(response).to have_http_status(:conflict)

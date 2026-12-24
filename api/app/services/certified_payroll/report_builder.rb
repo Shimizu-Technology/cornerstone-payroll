@@ -117,6 +117,13 @@ module CertifiedPayroll
       item_ids = lines.map(&:payroll_item_id).uniq
       return if item_ids.empty?
 
+      # Defensive: a line frozen on a supplemental paycheck itself is also a corrected week.
+      corrected = lines.find { |line| line.payroll_item.correction_for_payroll_item_id.present? }
+      if corrected
+        raise NotReady, "#{corrected.employee.full_name}'s paycheck for this week is a supplemental correction. " \
+          "Reports for corrected weeks arrive in a later release, so this week can't be reported yet."
+      end
+
       supplemental = PayrollItem.where(company_id: @company.id, correction_for_payroll_item_id: item_ids, payroll_reversed_at: nil,
         pay_period_id: included_runs.select(:id)).includes(:employee).first
       return unless supplemental
@@ -224,13 +231,16 @@ module CertifiedPayroll
         .sort_by { |group| employee_order(group.first.employee) + line_order(group.min_by { |line| line_order(line) }) }
     end
 
+    # Premiums compare as numbers (a string sort would put "10.0000" before
+    # "8.7400"); straight-time-only lines join the lowest premium's row.
     def split_by_premium(group)
-      premiums = group.select { |line| line.overtime_hours.positive? }.map { |line| self.class.rate(line.ot_premium_rate) }.uniq
+      premiums = group.select { |line| line.overtime_hours.positive? }.map { |line| BigDecimal(self.class.rate(line.ot_premium_rate)) }.uniq
       return [ group ] if premiums.size <= 1
 
       buckets = premiums.sort.index_with { [] }
+      lowest = premiums.min
       group.each do |line|
-        key = line.overtime_hours.positive? ? self.class.rate(line.ot_premium_rate) : premiums.min
+        key = line.overtime_hours.positive? ? BigDecimal(self.class.rate(line.ot_premium_rate)) : lowest
         buckets.fetch(key) << line
       end
       buckets.values
@@ -348,9 +358,11 @@ module CertifiedPayroll
           amounts[row.label] += row.amount.to_d
         end
       end
+      # reject returns a plain Hash (no default), so the remainder adds to an explicit zero.
       amounts = amounts.reject { |_, amount| amount.zero? }
       remainder = other_total - amounts.values.sum(ZERO)
-      amounts["Other deductions"] += remainder unless remainder.zero?
+      amounts["Other deductions"] = (amounts["Other deductions"] || ZERO) + remainder unless remainder.zero?
+      amounts = amounts.reject { |_, amount| amount.zero? }
       amounts.sort_by { |label, _| label }.map { |label, amount| { "label" => label, "amount" => self.class.money(amount) } }
     end
 

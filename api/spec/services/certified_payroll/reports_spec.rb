@@ -86,6 +86,85 @@ RSpec.describe CertifiedPayroll::Reports do
     expect(build!(week3).payroll_sequence_number).to eq(3)
   end
 
+  it "never numbers a No Work report for a project that skips idle weeks" do
+    covered_run!(week1)
+    covered_run!(week3)
+    build!(week1)
+    expect { build!(week2) }.to raise_error(CertifiedPayroll::Setup::Conflict, /doesn't file No Work reports/)
+    expect(project.reload.next_payroll_sequence_number).to eq(2)
+    expect(build!(week3).payroll_sequence_number).to eq(2)
+  end
+
+  it "keeps No Work reports within the project's dates, including a last partial week and work before the start date" do
+    # Work began before starts_on, and the prime contract completed on a Tuesday.
+    covered_run!(week1)
+    project.update!(requires_no_work_reports: true, starts_on: week3, contractor_role: "prime", prime_contract_completed_on: week3 + 2)
+    expect(states).to eq(week1 => "ready", week2 => "no_work_needed", week3 => "no_work_needed")
+
+    expect { build!(week1 - 7) }.to raise_error(CertifiedPayroll::Setup::Conflict, /outside PROJ-A's dates/)
+    build!(week1)
+    build!(week2)
+    expect(build!(week3)).to have_attributes(payroll_sequence_number: 3, no_work_performed: true)
+    expect { build!(week3 + 7) }.to raise_error(CertifiedPayroll::Setup::Conflict, /outside PROJ-A's dates/)
+    expect(project.reload.next_payroll_sequence_number).to eq(4)
+  end
+
+  it "uses the Guam date to decide a week has ended, not UTC" do
+    project.update!(requires_no_work_reports: true, starts_on: week2)
+    # Guam is UTC+10: 13:59:59 UTC on June 20 is 23:59:59 ChST, still the week's last day; 15:00 UTC is 01:00 ChST on June 21.
+    # Inside the example-wide travel_to block, so these move the clock without blocks.
+    travel_to(Time.utc(2026, 6, 20, 13, 59, 59))
+    expect(states).to eq({})
+    expect { build!(week2) }.to raise_error(CertifiedPayroll::Setup::Conflict, /hasn't ended yet/)
+    travel_to(Time.utc(2026, 6, 20, 15, 0))
+    expect(states).to eq(week2 => "no_work_needed")
+    expect(build!(week2)).to have_attributes(payroll_sequence_number: 1, no_work_performed: true)
+  end
+
+  it "drops a week whose only paycheck was reversed on a committed run, without blocking later weeks" do
+    run = covered_run!(week1)
+    covered_run!(week2)
+    ReversePaycheckService.call(payroll_item: PayrollItem.find_by!(pay_period: run, employee: worker), actor: admin, reason: "Paid in error")
+    expect(states).to eq(week2 => "ready")
+    expect(build!(week2).payroll_sequence_number).to eq(1)
+
+    # For a project that files No Work reports, the reversed week isn't a known week of work; later idle weeks are.
+    project.update!(requires_no_work_reports: true)
+    expect(states).to eq(week2 => "reported", week3 => "no_work_needed")
+  end
+
+  it "won't mark a No Work report ready while a payroll that overlaps its week is open" do
+    project.update!(requires_no_work_reports: true, starts_on: week1)
+    report = build!(week1)
+    open_run = weekly_run!(company, week1.iso8601, (week1 + 6).iso8601, (week1 + 12).iso8601)
+    expect { described_class.mark_ready!(report: report, actor: admin) }.to raise_error(CertifiedPayroll::Setup::Conflict, /isn't committed yet/)
+    open_run.destroy!
+    expect(described_class.mark_ready!(report: report.reload, actor: admin).status).to eq("ready_for_signature")
+  end
+
+  it "won't revise a report into No Work while a payroll that overlaps its week is open" do
+    run = covered_run!(week1)
+    report = build!(week1)
+    described_class.mark_ready!(report: report, actor: admin)
+    report.reload.update!(status: "signed")
+    PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: run.reload, actor: admin,
+      reason: "Synthetic void", acknowledge_later_runs: true)
+    open_run = weekly_run!(company, week1.iso8601, (week1 + 6).iso8601, (week1 + 13).iso8601)
+    expect { described_class.revise!(report: report.reload, reason: "Payroll voided", actor: admin) }
+      .to raise_error(CertifiedPayroll::Setup::Conflict, /isn't committed yet/)
+    expect(report.reload.status).to eq("signed")
+    open_run.destroy!
+    expect(described_class.revise!(report: report.reload, reason: "Payroll voided", actor: admin)).to have_attributes(no_work_performed: true, revision_number: 1)
+  end
+
+  it "reports overtime on its own rate column" do
+    covered_run!(week1, hours: 10, days: 1..5)
+    row = build!(week1).calculation_snapshot.fetch("rows").sole
+    expect(row).to include("st_hours" => "40.0000", "ot_hours" => "10.0000")
+    expect(BigDecimal(row.fetch("ot_rate"))).to eq(BigDecimal(row.fetch("basic_rate")) + BigDecimal(row.fetch("ot_premium_rate")))
+    expect(BigDecimal(row.fetch("ot_premium_amount"))).to be_positive
+  end
+
   it "refuses a No Work report for a week that hasn't ended" do
     project.update!(requires_no_work_reports: true, starts_on: Date.new(2026, 6, 28))
     # An idle week appears only once it has ended.

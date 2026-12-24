@@ -50,7 +50,7 @@ module CertifiedPayroll
       covered = covered_weeks(project)
       candidates = covered | live.keys
       candidates |= idle_weeks(project, covered | live.keys, today: today, final_week: final_week) if project.requires_no_work_reports
-      candidates.sort.map do |start|
+      candidates.sort.filter_map do |start|
         report = live[start]
         next Week.new(start, start + 6, "reported", report, nil) if report
 
@@ -63,6 +63,9 @@ module CertifiedPayroll
           Week.new(start, start + 6, "ready", nil, nil)
         elsif start + 6 >= today
           Week.new(start, start + 6, "not_ready", nil, "The week hasn't ended yet.")
+        elsif !project.requires_no_work_reports
+          # No covered work left (for example its only paycheck was reversed), and the project skips idle weeks.
+          nil
         elsif builder.open_runs_overlapping.any?
           Week.new(start, start + 6, "waiting", nil, "A payroll that covers this week isn't committed yet.")
         else
@@ -76,27 +79,43 @@ module CertifiedPayroll
       line_weeks = PayrollItemCertifiedLine.where(company_id: project.company_id, project_id: project.id, pay_period_id: runs)
         .where(payroll_item_id: PayrollItem.where(company_id: project.company_id).financially_reportable.reportable.select(:id))
         .distinct.pluck(:workweek_started_on)
-      entry_weeks = CertifiedPayrollTimeEntry.where(company_id: project.company_id, project_id: project.id, pay_period_id: runs)
+      # Entries count only on runs not committed yet; a committed run's work shows through its frozen lines, so a
+      # paycheck reversed on its own drops out instead of leaving an empty week behind.
+      entry_weeks = CertifiedPayrollTimeEntry.where(company_id: project.company_id, project_id: project.id,
+        pay_period_id: FinalGate.included_runs(project.company_id).where.not(status: "committed").select(:id))
         .distinct.pluck(:workweek_started_on)
       (line_weeks | entry_weeks).sort
     end
 
-    # Ended weeks from the project's start to its completion (or Final
-    # report) with no work, for projects that file No Work reports.
+    # Ended weeks from the project's start (or its first reported or worked
+    # week, when that is earlier) to its completion (or Final report), for
+    # projects that file No Work reports. A week has ended once its last day
+    # is before today (Guam date); it is within the contract when it starts on
+    # or before the completion date, so a contract that completes mid-week
+    # keeps its last partial week.
     def idle_weeks(project, known, today:, final_week:)
-      first_day = project.starts_on || known.min
-      return [] unless first_day
+      first_week, last_day = no_work_window(project, known, final_week: final_week)
+      return [] unless first_week
 
-      last_day = [ today - 1, completion_date(project), final_week && final_week + 6 ].compact.min
       weeks = []
-      start = week_start_for(project.company_id, first_day)
-      while start + 6 <= last_day
+      start = first_week
+      while start + 6 < today && (last_day.nil? || start <= last_day)
         weeks << start
         following = week_start_for(project.company_id, start + 7)
         # A workweek change can make the next week start early; never step backwards.
         start = following > start ? following : start + 7
       end
       weeks
+    end
+
+    # The weeks a No Work report can cover: [the first day's workweek, the
+    # completion date or the Final week], either end open when unknown.
+    def no_work_window(project, known, final_week:)
+      first_day = [ project.starts_on, known.min ].compact.min
+      return [ nil, nil ] unless first_day
+
+      last_day = [ completion_date(project), final_week ].compact.min
+      [ week_start_for(project.company_id, first_day), last_day ]
     end
 
     # The date the company's work on the project ended: the subcontract's for
@@ -116,9 +135,12 @@ module CertifiedPayroll
           raise Setup::Invalid, "#{LongDate.call(week)} isn't the first day of this company's workweek."
         end
 
-        check_order!(project, week, final_report: final_report)
+        check_order!(project, week)
         result = ReportBuilder.new(project: project, week_starting_on: week).build!
-        check_no_work!(project, week, result) if result.no_work_performed
+        if result.no_work_performed
+          check_no_work_wanted!(project, week)
+          check_no_work!(project, week)
+        end
 
         number = project.next_payroll_sequence_number
         now = Time.current
@@ -140,7 +162,8 @@ module CertifiedPayroll
         raise Setup::Conflict, "Only a draft report can be rebuilt. Reopen it first." unless report.draft?
 
         result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
-        check_no_work!(project, report.week_starting_on, result) if result.no_work_performed && !report.no_work_performed
+        # An already-numbered draft whose payroll was voided may become No Work; it keeps its number.
+        check_no_work!(project, report.week_starting_on) if result.no_work_performed && !report.no_work_performed
         before = report.snapshot_sha256
         next report if before == result.snapshot_sha256
 
@@ -159,6 +182,7 @@ module CertifiedPayroll
         unless fresh.snapshot_sha256 == report.snapshot_sha256
           raise Setup::Conflict, "Payroll data for this week changed since the report was built. Rebuild it, check it, then mark it ready."
         end
+        check_no_work!(project, report.week_starting_on) if report.no_work_performed
 
         report.assign_attributes(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
         persist!(report)
@@ -208,6 +232,7 @@ module CertifiedPayroll
         end
 
         result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
+        check_no_work!(project, report.week_starting_on) if result.no_work_performed
         report.update!(status: "superseded")
         now = Time.current
         revision = CertifiedPayrollReport.new(company: locked, project: project, payroll_sequence_number: report.payroll_sequence_number,
@@ -235,7 +260,7 @@ module CertifiedPayroll
       CertifiedPayrollReport.where(company_id: project.company_id, project_id: project.id).live
     end
 
-    def check_order!(project, week, final_report:)
+    def check_order!(project, week)
       live = live_reports(project)
       if (existing = live.find_by(week_starting_on: week))
         raise Setup::Conflict, "Report #{existing.label} already covers this week. Rebuild or revise it instead."
@@ -253,7 +278,24 @@ module CertifiedPayroll
       raise Setup::Conflict, "Report the week of #{LongDate.call(earlier.week_starting_on)} first, so report numbers stay in week order."
     end
 
-    def check_no_work!(project, week, result)
+    # A new No Work report is numbered for good, so it is built only when the
+    # project files them (SPEC §6 item 1) and the week is within the project's
+    # dates.
+    def check_no_work_wanted!(project, week)
+      unless project.requires_no_work_reports
+        raise Setup::Conflict, "#{project.code} has no certified work in the week of #{LongDate.call(week)}, and it doesn't file " \
+          "No Work reports, so there is nothing to report."
+      end
+
+      live = live_reports(project)
+      known = covered_weeks(project) | live.pluck(:week_starting_on)
+      first_week, last_day = no_work_window(project, known, final_week: live.find_by(final_report: true)&.week_starting_on)
+      return if first_week && week >= first_week && (last_day.nil? || week <= last_day)
+
+      raise Setup::Conflict, "The week of #{LongDate.call(week)} is outside #{project.code}'s dates, so it gets no No Work report."
+    end
+
+    def check_no_work!(project, week)
       raise Setup::Conflict, "The week of #{LongDate.call(week)} hasn't ended yet." if week + 6 >= guam_today
 
       open = ReportBuilder.new(project: project, week_starting_on: week).open_runs_overlapping

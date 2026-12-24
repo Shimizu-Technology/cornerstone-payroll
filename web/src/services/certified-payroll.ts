@@ -410,6 +410,8 @@ export interface CertifiedReportWorker {
   worker_name: string;
   worker_identifier: string;
   all_work: {
+    /** The pay period of each paycheck counted. A paycheck that spans two workweeks shows in full on both weeks' reports. */
+    paycheck_covers: { start_date: string; end_date: string; pay_date: string }[];
     gross: string;
     net: string;
     other_net_additions: string;
