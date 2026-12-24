@@ -241,7 +241,8 @@ function ProjectWeeks({
             <ul className="divide-y divide-neutral-100">
               {openWeeks.map((week) => {
                 const isNext = nextWeek?.week_starting_on === week.week_starting_on;
-                const blocked = isNext && blockedEarlier !== undefined && blockedEarlier.week_starting_on < week.week_starting_on;
+                // Weeks come newest first in the server's date order (a key can run backwards across a start-day change).
+                const blocked = isNext && blockedEarlier !== undefined && openWeeks.indexOf(blockedEarlier) > openWeeks.indexOf(week);
                 return (
                   <li key={week.week_starting_on} className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 space-y-2">
@@ -303,7 +304,7 @@ function ProjectWeeks({
                       companyId={companyId}
                       reportId={report.id}
                       canManage={data.can_manage}
-                      laterReportLabel={data.reports.find((other) => other.status !== 'superseded' && other.week_starting_on > report.week_starting_on)?.label ?? null}
+                      laterReportLabel={data.reports.find((other) => other.status !== 'superseded' && other.payroll_sequence_number > report.payroll_sequence_number)?.label ?? null}
                       onChanged={onChanged}
                       onStale={onStale}
                     />

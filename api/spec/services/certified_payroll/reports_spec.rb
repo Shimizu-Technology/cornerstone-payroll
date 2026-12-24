@@ -267,7 +267,7 @@ RSpec.describe CertifiedPayroll::Reports do
     let(:monday2) { Date.new(2026, 6, 15) }
     let(:monday3) { Date.new(2026, 6, 22) }
 
-    it "reports either side of a change effective on the new start day, with the transition week as a No Work report" do
+    it "reports either side of a change effective on a Sunday (the old start day), with the transition week as a No Work report" do
       # Sunday weeks through Saturday June 13, Monday weeks from Sunday June 14: June 14 is a one-day week keyed Monday June 8.
       workweeks!({ starts_on_weekday: 0, effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 6, 13) },
         { starts_on_weekday: 1, effective_on: Date.new(2026, 6, 14) })
@@ -298,6 +298,48 @@ RSpec.describe CertifiedPayroll::Reports do
       expect([ week1, monday1, monday2, monday3 ].map { |week| build!(week).payroll_sequence_number }).to eq([ 1, 2, 3, 4 ])
       expect(CertifiedPayrollReport.where(project_id: project.id).order(:payroll_sequence_number).pluck(:no_work_performed))
         .to eq([ true, true, true, false ])
+    end
+
+    it "orders weeks by the dates they hold when a change moves the start day earlier" do
+      # Monday weeks through Tuesday June 9, Sunday weeks from Wednesday June 10: week June 8 holds June 8-9, and
+      # week June 7 holds June 10-13, so June 8 comes first even though its key is later.
+      workweeks!({ starts_on_weekday: 1, effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 6, 9) },
+        { starts_on_weekday: 0, effective_on: Date.new(2026, 6, 10) })
+      project.update!(requires_no_work_reports: true, starts_on: monday1)
+      covered_run!(week3)
+
+      expect(described_class.weeks(project.reload).map { |week| [ week.week_starting_on, week.state ] })
+        .to eq([ [ monday1, "no_work_needed" ], [ week1, "no_work_needed" ], [ week2, "no_work_needed" ], [ week3, "ready" ] ])
+      expect { build!(week1) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Report the week of June 8, 2026 first/)
+      expect([ monday1, week1, week2, week3 ].map { |week| build!(week).payroll_sequence_number }).to eq([ 1, 2, 3, 4 ])
+      expect(CertifiedPayrollReport.where(project_id: project.id).order(:payroll_sequence_number).pluck(:no_work_performed))
+        .to eq([ true, true, true, false ])
+      expect(states.values.uniq).to eq([ "reported" ])
+    end
+
+    it "asks for no week after completion when a change effective the next Sunday leaves a week holding only later dates" do
+      # Sunday weeks through Saturday June 13, Monday weeks from Sunday June 14, contract complete June 13: week June 8
+      # holds only June 14, after completion.
+      workweeks!({ starts_on_weekday: 0, effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 6, 13) },
+        { starts_on_weekday: 1, effective_on: Date.new(2026, 6, 14) })
+      project.update!(requires_no_work_reports: true, starts_on: week1, prime_contract_completed_on: Date.new(2026, 6, 13))
+      covered_run!(week1)
+
+      expect(states).to eq(week1 => "ready")
+      build!(week1)
+      expect { build!(monday1) }.to raise_error(CertifiedPayroll::Setup::Conflict, /outside/)
+    end
+
+    it "asks for no week after completion when a change effective on a Tuesday starts a week after the last day" do
+      # Sunday weeks through Monday June 8, Monday weeks from Tuesday June 9, contract complete June 8: week June 8
+      # holds June 9-14, all after completion.
+      workweeks!({ starts_on_weekday: 0, effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 6, 8) },
+        { starts_on_weekday: 1, effective_on: Date.new(2026, 6, 9) })
+      project.update!(requires_no_work_reports: true, starts_on: week1, prime_contract_completed_on: Date.new(2026, 6, 8))
+
+      expect(states).to eq(week1 => "no_work_needed")
+      build!(week1)
+      expect { build!(monday1) }.to raise_error(CertifiedPayroll::Setup::Conflict, /outside/)
     end
   end
 
