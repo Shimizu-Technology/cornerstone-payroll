@@ -1324,6 +1324,15 @@ Rails.application.routes.draw do
               get :recovery
             end
           end
+          # Weekly certified payroll reports (CP-1.5): build, rebuild a draft, mark ready, reopen, Final box, revise.
+          resources :reports, only: [ :index, :show, :create, :update ] do
+            member do
+              post :rebuild
+              post :ready
+              post :reopen
+              post :revise
+            end
+          end
         end
         get    "employee_bulk_imports/template", to: "employee_bulk_imports#template"
         post   "employee_bulk_imports/preview",  to: "employee_bulk_imports#preview"

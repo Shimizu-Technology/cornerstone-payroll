@@ -1,0 +1,34 @@
+# CP-1.5 reports for PROJ-A, built in week order after each run is committed.
+# Hand-computed in expected_workings.md. "final" marks the report built with the Final box.
+reports:
+  - week_starting_on: "2026-06-07"
+    payroll_sequence_number: 1
+    no_work_performed: false
+    final_report: false
+    wd_references: ["federal_dbra GU20260010 Mod 1"]
+    rows:
+      - [CARP, false, "17.4800", ["0.0000", "8.0000", "8.0000", "8.0000", "8.0000", "0.0000", "0.0000"],
+         ["0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000"], "32.0000", "0.0000", ~, "40.00", "0.00", "599.36",
+         ["federal_dbra GU20260010 Mod 1"]]
+    totals: { workers: 1, rows: 1, st_hours: "32.0000", ot_hours: "0.0000", cash_in_lieu_total: "40.00", fringe_credit_total: "0.00", project_gross: "599.36" }
+    all_work_gross: ["599.36"]
+  - week_starting_on: "2026-06-14"
+    payroll_sequence_number: 2
+    no_work_performed: true
+    final_report: false
+    # A No Work report lists the determinations in effect that week.
+    wd_references: ["federal_dbra GU20260010 Mod 1"]
+    rows: []
+    totals: { workers: 0, rows: 0, st_hours: "0.0000", ot_hours: "0.0000", cash_in_lieu_total: "0.00", fringe_credit_total: "0.00", project_gross: "0.00" }
+    all_work_gross: []
+  - week_starting_on: "2026-06-21"
+    payroll_sequence_number: 3
+    no_work_performed: false
+    final_report: true
+    wd_references: ["federal_dbra GU20260010 Mod 1"]
+    rows:
+      - [LAB, false, "15.0000", ["0.0000", "8.0000", "8.0000", "8.0000", "8.0000", "8.0000", "0.0000"],
+         ["0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000", "0.0000"], "40.0000", "0.0000", ~, "0.00", "0.00", "600.00",
+         ["federal_dbra GU20260010 Mod 1"]]
+    totals: { workers: 1, rows: 1, st_hours: "40.0000", ot_hours: "0.0000", cash_in_lieu_total: "0.00", fringe_credit_total: "0.00", project_gross: "600.00" }
+    all_work_gross: ["600.00"]

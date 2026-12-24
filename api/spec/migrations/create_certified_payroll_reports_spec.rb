@@ -1,0 +1,66 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_reports.rb")].fetch(0)
+
+# Runs inside one transaction that is rolled back: PostgreSQL DDL is
+# transactional, so the schema is untouched afterwards.
+RSpec.describe CreateCertifiedPayrollReports, :ddl do
+  self.use_transactional_tests = false
+
+  let(:connection) { ApplicationRecord.connection }
+  let(:migration) { described_class.new.tap { |m| m.verbose = false } }
+  let(:table) { described_class::TABLE.to_s }
+
+  def rolled_back
+    ApplicationRecord.transaction do
+      TenantScope.as_system(reason: "Migration spec") do
+        connection.execute("SET LOCAL lock_timeout = '5s'")
+        connection.execute("LOCK TABLE #{described_class::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        yield
+      end
+      raise ActiveRecord::Rollback
+    end
+  ensure
+    DdlStatementCache.reset!
+    CertifiedPayrollReport.reset_column_information
+  end
+
+  def table_exists?
+    connection.select_value("SELECT to_regclass(#{connection.quote(table)}) IS NOT NULL")
+  end
+
+  it "rolls back cleanly and comes back with its table, company policy and guards" do
+    rolled_back do
+      migration.down
+      expect(table_exists?).to be(false)
+      expect(connection.select_value("SELECT to_regproc(#{connection.quote(CertifiedPayrollReportGuards::TRIGGER_FUNCTION_NAME)}) IS NOT NULL")).to be(false)
+
+      migration.up
+      expect(table_exists?).to be(true)
+      expect(connection.select_values("SELECT policyname FROM pg_policies WHERE schemaname = current_schema() AND tablename = #{connection.quote(table)}"))
+        .to eq([ "company_isolation" ])
+      expect(connection.select_values(<<~SQL)).to contain_exactly("certified_payroll_reports_guard", "certified_payroll_reports_no_truncate")
+        SELECT t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relname = #{connection.quote(table)} AND NOT t.tgisinternal
+      SQL
+      expect(DatabaseIntegrity.verify!(connection)).to be(true)
+    end
+  end
+
+  it "refuses to roll back once a report exists" do
+    rolled_back do
+      company = create(:company, demo: true)
+      actor = create(:user, company: company)
+      project = CertifiedPayrollProject.create!(company: company, code: "PROJ-A", name: "Project A", contractor_role: "prime", created_by: actor)
+      raw_certified_report!(company: company, project: project, actor: actor)
+
+      expect { connection.transaction(requires_new: true) { migration.down } }
+        .to raise_error(ActiveRecord::IrreversibleMigration, /must be retained/)
+    end
+  end
+
+  it "registers the table as directly company-protected (EXPECT_RLS 333)" do
+    expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(333)
+  end
+end

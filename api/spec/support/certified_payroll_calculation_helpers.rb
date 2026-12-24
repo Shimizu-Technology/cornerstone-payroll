@@ -118,6 +118,54 @@ module CertifiedPayrollCalculationHelpers
     run.reload
   end
 
+  # A golden case from spec/fixtures/certified_payroll/golden/<case>/input.yml
+  # (CALCULATION_DESIGN.md §7, BUILD_PLAN.md §6.3), built on a fresh demo
+  # company. overrides: { "PROJ-A" => { "weighted_ot_floor_mode" => ... } }.
+  def build_certified_golden_case(input, overrides: {})
+    setup = certified_setup!
+    company, admin = setup.values_at(:company, :admin)
+    open_certified_switch!(company, admin)
+    employee_input = input.fetch("employee")
+    employee = joaquin!(company, pay_rate: BigDecimal(employee_input.fetch("pay_rate")))
+    wage_rates = Array(employee_input["wage_rates"]).to_h do |rate|
+      [ rate.fetch("label"), employee.employee_wage_rates.create!(label: rate.fetch("label"), rate: BigDecimal(rate.fetch("rate")),
+        is_primary: rate["primary"] == true, active: true) ]
+    end
+    classifications = Array(input["classifications"]).to_h do |row|
+      [ row.fetch("code"), certified_classification!(company, admin, row.fetch("code"), row.fetch("name")) ]
+    end
+    projects = Array(input["projects"]).to_h do |row|
+      settings = row.fetch("settings", {}).merge(overrides.fetch(row.fetch("code"), {}))
+      project = CertifiedPayrollProject.create!(company: company, code: row.fetch("code"), name: "Project #{row.fetch('code')}",
+        contractor_role: "prime", created_by: admin, **settings.symbolize_keys)
+      row.fetch("layers").each do |layer_row|
+        layer = certified_layer!(project, admin, regime_key: layer_row.fetch("regime"), effective_on: Date.iso8601(layer_row.fetch("effective_on")))
+        layer_row.fetch("wds").sort_by { |wd| wd.fetch("effective_on") }.each do |wd_row|
+          wd = certified_wd!(layer, admin, number: wd_row.fetch("number"), modification: wd_row.fetch("modification"),
+            effective_on: Date.iso8601(wd_row.fetch("effective_on")), ends_on: wd_row["ends_on"] && Date.iso8601(wd_row["ends_on"]))
+          wd_row.fetch("rates").each do |rate|
+            certified_rate!(wd, classifications.fetch(rate.fetch("classification")), admin, basic: rate.fetch("basic"), fringe: rate.fetch("fringe"))
+          end
+        end
+      end
+      [ row.fetch("code"), project ]
+    end
+    runs = input.fetch("runs").to_h do |row|
+      [ row.fetch("key"), weekly_run!(company, row.fetch("start_date"), row.fetch("end_date"), row.fetch("pay_date")) ]
+    end
+    input.fetch("entries").group_by { |row| row.fetch("run") }.each do |key, rows|
+      lines = rows.map do |row|
+        [ row.fetch("date"), row.fetch("hours"), projects[row["project"]], classifications[row["classification"]],
+          { sequence_in_day: row.fetch("sequence", 1), start_time: row["start_time"], wage_rate: wage_rates[row["wage_rate"]] } ]
+      end
+      certified_entries!(runs.fetch(key), employee, admin, lines)
+    end
+    worksheets = input.fetch("runs").to_h do |row|
+      [ row.fetch("key"), input.fetch("worksheet", {}).merge(row.fetch("worksheet", {})).to_h { |key, value| [ key.to_sym, BigDecimal(value.to_s) ] } ]
+    end
+    { company: company, admin: admin, employee: employee, runs: runs, worksheets: worksheets, projects: projects }
+  end
+
   def earning_rows(item)
     item.reload.payroll_item_earnings.order(:id).map do |row|
       [ row.category, row.label, row.hours&.to_d&.to_s("F"), row.rate&.to_d&.to_s("F"), format("%.2f", row.amount) ]

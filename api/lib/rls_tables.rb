@@ -9,7 +9,7 @@ module RlsTables
     aire_history_operations aire_history_reviews aire_payroll_calendar_periods
     aire_payroll_cutoff_overrides aire_payroll_entry_acknowledgements
     aire_verified_history_rollout_receipts audit_logs certified_payroll_classifications
-    certified_payroll_project_regimes certified_payroll_projects certified_payroll_time_entries
+    certified_payroll_project_regimes certified_payroll_projects certified_payroll_reports certified_payroll_time_entries
     certified_payroll_wage_determinations certified_payroll_wd_rates
     check_catch_up_previews check_catch_ups check_events check_non_clearing_proofs check_payees
     check_payment_templates check_print_generations

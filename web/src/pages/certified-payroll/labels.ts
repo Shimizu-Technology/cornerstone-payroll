@@ -95,3 +95,9 @@ export function addRates(basic: string, fringe: string): string {
   const total = toTenThousandths(basic) + toTenThousandths(fringe);
   return (total / 10_000).toFixed(4).replace(/(\.\d\d)00$/, '$1').replace(/(\.\d\d\d)0$/, '$1');
 }
+
+/** "Jun 7, 2026" from an ISO date (YYYY-MM-DD), without a time-zone shift. */
+export function shortDate(iso: string): string {
+  const [year, month, day] = iso.split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}

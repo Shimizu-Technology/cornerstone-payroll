@@ -254,4 +254,28 @@ RSpec.describe "Certified payroll lock order (CP-1.3a §2.4)", :postgres_concurr
     expect(outcome.values.map(&:first)).to eq(%i[ok ok]) # A bonus adds no hours; both serialize on Company.
     expect(PayPeriod.find(ordinary.id)).to be_approved
   end
+
+  it "9: two builds of one week's report (CP-1.5) serialize on the project; one takes the number, the other is refused" do
+    TenantScope.as_system(reason: "Spec") { certified_commit!(PayPeriod.find(@run.id).tap { calculate }, @admin) }
+    project_id = @j2.fetch(:project).id
+    build = lambda do
+      CertifiedPayroll::Reports.build!(project: CertifiedPayrollProject.find(project_id), week_starting_on: "2026-06-07", actor: User.find(@admin.id))
+    end
+    ready, release = pause_first(CertifiedPayroll::ReportBuilder, :build!, any_instance: true)
+    results = Queue.new
+    first = worker(results, :first) { build.call.payroll_sequence_number }
+    Timeout.timeout(10) { ready.pop }
+    second = worker(results, :second) { build.call.payroll_sequence_number }
+    wait_until_blocked(second)
+    release << true
+    outcome = results_of([ first, second ], results)
+
+    expect(outcome.fetch(:first)).to eq([ :ok, 1 ])
+    expect(outcome.fetch(:second).first).to eq(:error)
+    expect(outcome.fetch(:second).last).to be_a(CertifiedPayroll::Setup::Conflict).and(have_attributes(message: /already covers this week/))
+    TenantScope.as_system(reason: "Spec") do
+      expect(CertifiedPayrollReport.where(project_id: project_id).count).to eq(1)
+      expect(CertifiedPayrollProject.find(project_id).next_payroll_sequence_number).to eq(2)
+    end
+  end
 end

@@ -52,6 +52,8 @@ module CertifiedPayroll
       @company = company
       @employee_id = employee_id
       @week = week_start
+      # The full 7 days is safe even for a workweek-change week: boundary_message checks @week - 6..@week_end and
+      # blocks certified hours in any week a change touches.
       @week_end = week_start + 6
       @switch_on = switch_on
     end

@@ -72,8 +72,11 @@ module CertifiedPayroll
 
         project.assign_attributes(changes)
         apply_status(project, status, actor) if status
+        check_sequence_number!(project)
+        late_weeks = Reports.weeks_made_late(project)
         persist!(project)
-        audit!(locked, actor, switch, "certified_payroll_project#update", project)
+        extra = late_weeks.any? ? { late_report_weeks: late_weeks.map(&:iso8601) } : {}
+        audit!(locked, actor, switch, "certified_payroll_project#update", project, **extra)
         project
       end
     end
@@ -168,6 +171,17 @@ module CertifiedPayroll
         audit!(locked, actor, switch, "certified_payroll_classification#update", classification)
         classification
       end
+    end
+
+    # Report numbers only go forward (CP-1.5): the next number can't fall to
+    # or below one a report already uses.
+    def check_sequence_number!(project)
+      return unless project.will_save_change_to_next_payroll_sequence_number?
+
+      used = CertifiedPayrollReport.where(company_id: project.company_id, project_id: project.id).maximum(:payroll_sequence_number)
+      return if used.nil? || project.next_payroll_sequence_number.to_i > used
+
+      raise Invalid, "Report ##{used} already exists, so the next report number must be #{used + 1} or more."
     end
 
     def normalize(attrs)
