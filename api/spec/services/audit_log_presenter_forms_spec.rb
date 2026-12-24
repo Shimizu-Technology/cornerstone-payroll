@@ -44,6 +44,12 @@ RSpec.describe AuditLogPresenter, "forms events" do
     expect(headline("onboarding_form#w4_invite_failed")).to eq("Dana Cruz couldn't email a W-4 invite to Jordan Kline")
   end
 
+  it "reads a worker's own W-4 copy download without a record name after it" do
+    log = AuditLog.new(action: "employee_w4#employee_copy", actor_name: "Jordan Kline",
+      record_type: "EmployeeW4Signature", record_id: 9, metadata: {})
+    expect(described_class.new(log).headline).to eq("Jordan Kline downloaded their W-4 copy")
+  end
+
   it "names the form in an unlisted forms action and record type" do
     log = AuditLog.new(action: "employee_w4#future_thing", actor_name: "Dana Cruz",
       record_type: "EmployeeW4Signature", record_id: 9, metadata: {})

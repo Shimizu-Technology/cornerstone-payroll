@@ -179,6 +179,8 @@ class AuditLogPresenter
     "employee_w9#apply_tin_read" => "read the TIN to apply a W-9 for"
   }.freeze
   FORM_ACTION_AREAS = %w[onboarding_form employee_w4 employee_w9].freeze
+  # Headlines that are whole without a subject: "Jordan Kline downloaded their W-4 copy".
+  SUBJECTLESS_ACTIONS = %w[employee_w4#employee_copy].freeze
 
   def self.preload_pay_period_subjects(logs)
     return load_pay_period_subjects(logs) if TenantScope.current
@@ -269,6 +271,8 @@ class AuditLogPresenter
       report_headline
     elsif log.action.in?(RecordActivityQuery::EMPLOYEE_FORM_ACTIONS)
       form_headline
+    elsif log.action.in?(SUBJECTLESS_ACTIONS)
+      "#{actor_name} #{verb}"
     else
       [ actor_name, verb, subject ].compact_blank.join(" ")
     end

@@ -193,6 +193,14 @@ module PortalNotifications
     # The dispatcher batches only events that share a destination, so every
     # email's link reaches all the work it mentions. Digest batches split per
     # client; immediate payroll review emails split per client and pay period.
+    # A worker's new W-4 or W-9 waiting for review. It batches apart from
+    # later status changes, so its email always says "received" and links to
+    # the reviews.
+    def self.form_received?(event)
+      (event.event_type == "w4_status_changed" && event.metadata["status"] == "pending") ||
+        (event.event_type == "w9_status_changed" && event.metadata["status"] == "received")
+    end
+
     def self.destination_group(event, delivery_mode: "immediate")
       return [ :admin_override, event.company_id, event.audience ] if event.event_type == "admin_override"
       if event.event_type.in?(%w[employee_verification_queued employee_verification_returned lifecycle_mode_activation_blocked])
@@ -236,6 +244,9 @@ module PortalNotifications
       return [ :w4_reviews, event.company_id ] if event.event_type.in?(%w[w4_submitted w4_review_due])
       if event.event_type.in?(%w[w4_renewal_client w4_renewal_staff w4_lapsed_client w4_lapsed_staff])
         return [ :w4_renewals, event.company_id ]
+      end
+      if form_received?(event)
+        return [ event.event_type == "w4_status_changed" ? :w4_received : :w9_received, event.company_id ]
       end
       return [ :w4_status, event.company_id ] if event.event_type.in?(%w[w4_status_changed w4_paper_status])
       return [ :w9_reviews, event.company_id ] if event.event_type == "w9_submitted"
@@ -352,14 +363,25 @@ module PortalNotifications
       elsif events.one? && event.event_type == "w4_renewal_reminder" && event.metadata["deadline"]
         date = Date.iso8601(event.metadata.fetch("deadline")).strftime("%b %-d, %Y")
         details = [ "Your exemption from withholding ends after #{date}. If your employer does not receive a new Form W-4 by #{date}, income tax withholding will be figured with the standard calculation, and the amount depends on your pay." ]
-      elsif events.one? && form_received?(event)
+      elsif received_forms_batch?(events)
         # A worker's new W-4 or W-9: who sent which form, and where to review
         # it. Nothing from the form itself.
         w4 = event.event_type == "w4_status_changed"
-        heading = w4 ? "W-4 received" : "W-9 received"
-        name = received_form_sender(event.subject.employee, w4: w4)
-        details = [ w4 ? "#{name} signed a new Form W-4. It's waiting for review and doesn't change withholding until it's applied." :
-          "#{name} sent a Form W-9. It's waiting for review." ]
+        count = events.map { |entry| [ entry.subject_type, entry.subject_id ] }.uniq.size
+        if count == 1
+          heading = w4 ? "W-4 received" : "W-9 received"
+          name = received_form_sender(event.subject&.employee, w4: w4)
+          details = [ w4 ? "#{name} signed a new Form W-4. It's waiting for review and doesn't change withholding until it's applied." :
+            "#{name} sent a Form W-9. It's waiting for review." ]
+        else
+          heading = w4 ? "#{count} W-4s waiting for review" : "#{count} W-9s waiting for review"
+          details = [ w4 ? "#{count} employees signed a new Form W-4. They're waiting for review and don't change withholding until they're applied." :
+            "#{count} contractors sent a Form W-9. They're waiting for review." ]
+        end
+      elsif events.any? { |entry| self.class.form_received?(entry) }
+        # Only an older batch mixes received forms with reviewed ones.
+        heading = "Tax form updates"
+        details = [ "Some tax forms were received and some were reviewed. Open the portal for each form's status." ]
       elsif events.one? && event.event_type == "w4_invalid"
         reason = W4ReviewDecision::INVALID_REASONS[event.metadata["invalid_reason"]]
         details = [ "#{reason}. Your withholding hasn't changed. #{details.first}" ] if reason
@@ -386,13 +408,30 @@ module PortalNotifications
       EmployeeEmails::Message.new(
         brand: brand, subject: subject, preheader: "#{heading} for #{context}.",
         heading: heading, paragraphs: [ context, *details, SIGN_IN_LINE ],
-        action: { label: "Open portal", url: scoped_url(audience, event) }, footer_lines: footer_lines
+        action: { label: "Open portal", url: portal_url(audience, events) }, footer_lines: footer_lines
       )
     end
 
-    def form_received?(event)
-      (event.event_type == "w4_status_changed" && event.metadata["status"] == "pending") ||
-        (event.event_type == "w9_status_changed" && event.metadata["status"] == "received")
+    # One kind of received form: all W-4s or all W-9s. The dispatcher batches
+    # them on their own (destination_group), so a mix only comes from an
+    # older batch, which reads as a general update.
+    def received_forms_batch?(events)
+      events.all? { |entry| self.class.form_received?(entry) } && events.map(&:event_type).uniq.one?
+    end
+
+    # A batch whose events point to different pages goes to the most general
+    # one they share, not wherever the first event points.
+    def portal_url(audience, events)
+      event = events.first
+      groups = events.map { |entry| self.class.destination_group(entry) }.uniq
+      return scoped_url(audience, event) if groups.one? || audience == "employee"
+
+      form_groups = %i[w4_received w9_received w4_status w9_status]
+      if groups.all? { |group| group.is_a?(Array) && group.first.in?(form_groups) && group.last == event.company_id }
+        return "#{self.class.frontend_url}/companies/#{event.company_id}/employees"
+      end
+
+      scoped_url(audience, event)
     end
 
     def received_form_sender(employee, w4:)
@@ -435,9 +474,11 @@ module PortalNotifications
       when :changes then audience == "staff" ? "client-change-requests" : "change-requests"
       when :w4_reviews then "employees/w4-reviews"
       when :w4_renewals then "employees/w4-exempt-renewals"
-      when :w4_status then form_received?(event) ? "employees/w4-reviews" : "employees"
+      when :w4_status then "employees"
+      when :w4_received then "employees/w4-reviews"
       when :w9_reviews then "employees/w9-reviews"
-      when :w9_status then form_received?(event) ? "employees/w9-reviews" : "employees"
+      when :w9_status then "employees"
+      when :w9_received then "employees/w9-reviews"
       when :contact_changes then "change-requests?view=contact"
       when :credentials then "credentials"
       when :timekeeping_kiosks then "timekeeping-kiosks"

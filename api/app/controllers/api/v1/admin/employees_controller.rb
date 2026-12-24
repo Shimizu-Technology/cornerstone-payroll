@@ -881,7 +881,7 @@ module Api
               .order(created_at: :desc, id: :desc).first
             data["pending_w4_review"] = pending_w4 && {
               "id" => pending_w4.id,
-              "received_on" => (pending_w4.proposed_changes["received_on"].presence || pending_w4.created_at.to_date.iso8601)
+              "received_on" => (pending_w4.proposed_changes["received_on"].presence || PayrollBusinessClock.date_for(pending_w4.created_at).iso8601)
             }
             if ModuleSwitch.on?(employee.company, W4PaperEntryService::KEY)
               data["w4_digital_enabled"] = true

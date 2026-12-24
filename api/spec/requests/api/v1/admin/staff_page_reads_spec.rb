@@ -101,6 +101,17 @@ RSpec.describe "Staff page reads", type: :request do
     expect(read("employees/#{employee.id}").fetch("data")["pending_w4_review"]).to be_nil
   end
 
+  it "dates a pending W-4 with no received date by its Guam day, even early in the morning" do
+    # 08:30 ChST on Dec 21 is still Dec 20 in UTC.
+    early = Time.find_zone("Pacific/Guam").local(2026, 12, 21, 8, 30)
+    request = EmployeeChangeRequest.new(company:, employee:, requested_by: actor, request_kind: "w4",
+      proposed_changes: { "filing_status" => "married" }, original_values: {}, created_at: early)
+    request.save!(validate: false)
+    expect(early.utc.to_date).to eq(Date.new(2026, 12, 20))
+
+    expect(read("employees/#{employee.id}").fetch("data")["pending_w4_review"]).to eq("id" => request.id, "received_on" => "2026-12-21")
+  end
+
   it "loads status authors together and reuses the histories for current and upcoming elections" do
     events = 6.times.map do |i|
       author = create(:user, company:, organization: company.organization, role: "admin", name: "Operator #{i}")

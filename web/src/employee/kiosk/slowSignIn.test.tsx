@@ -5,7 +5,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KioskScreen } from '../kiosk';
-import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, KIOSK_SIGN_IN_TIMEOUT_MS, kioskApi, type KioskSessionResponse } from '../kiosk-api';
+import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, KIOSK_SIGN_IN_TIMEOUT_MS, kioskApi, KioskNetworkError, type KioskSessionResponse, type KioskStatusResponse } from '../kiosk-api';
+import { HEARTBEAT_MS, HEARTBEAT_RETRY_MS } from './useKioskController';
 import { INPUT_LOCK_MS } from './tapGuard';
 
 const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] };
@@ -47,15 +48,21 @@ function slowSessions(delayMs: number): ReturnType<typeof vi.fn<typeof fetch>> {
   }));
 }
 
-async function typePinAndContinue() {
-  vi.spyOn(kioskApi, 'status').mockResolvedValue({
-    device, timezone: TZ, server_now: NOW, local_date: '2026-12-07',
-    identification: { mode: 'pin_only', pin_length: 6 }, break_types: ['paid_rest'], lock: { state: 'open' },
-    renew_by: device.expires_at, phone_clock_allowed: true,
-  });
+const STATUS = {
+  device, timezone: TZ, server_now: NOW, local_date: '2026-12-07',
+  identification: { mode: 'pin_only', pin_length: 6 }, break_types: ['paid_rest'], lock: { state: 'open' },
+  renew_by: device.expires_at, phone_clock_allowed: true,
+} as unknown as KioskStatusResponse;
+
+async function bootKiosk() {
+  if (!vi.isMockFunction(kioskApi.status)) vi.spyOn(kioskApi, 'status').mockResolvedValue(STATUS);
   vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
   render(<KioskScreen />);
   await flush();
+}
+
+async function typePinAndContinue(boot = true) {
+  if (boot) await bootKiosk();
   for (const digit of '246813') {
     fireEvent.click(screen.getByRole('button', { name: digit }));
     vi.advanceTimersByTime(200);
@@ -99,8 +106,38 @@ describe('a slow PIN sign-in', () => {
     vi.stubGlobal('fetch', slowSessions(KIOSK_SIGN_IN_TIMEOUT_MS * 2));
     await typePinAndContinue();
 
-    await flush(KIOSK_SIGN_IN_TIMEOUT_MS + 500);
+    await flush(KIOSK_SIGN_IN_TIMEOUT_MS - 2_000);
+    expect(document.querySelectorAll('[data-dot="on"]')).toHaveLength(6);
+    await flush(2_500);
     expect(screen.getByText("Can't connect right now.")).toBeTruthy();
     expect(screenKind()).not.toBe('worker');
+    // The PIN wasn't checked, so the keypad starts fresh.
+    expect(document.querySelectorAll('[data-dot="on"]')).toHaveLength(0);
+  });
+
+  it('keeps the sign-in when a heartbeat retry already on its way fails during it', async () => {
+    let failRetry: (error: unknown) => void = () => undefined;
+    let calls = 0;
+    vi.spyOn(kioskApi, 'status').mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve(STATUS);
+      if (calls === 2) return Promise.reject(new KioskNetworkError('Network request failed', false));
+      return new Promise((_resolve, reject) => { failRetry = reject; });
+    });
+    vi.stubGlobal('fetch', slowSessions(15_000));
+    await bootKiosk();
+    await flush(HEARTBEAT_MS + 100); // first heartbeat fails
+    await flush(HEARTBEAT_RETRY_MS + 100); // the retry leaves and hangs
+    expect(calls).toBe(3);
+
+    await typePinAndContinue(false);
+    await flush(1_000);
+    await act(async () => { failRetry(new KioskNetworkError('The operation was aborted.', true)); });
+    await flush(1_000);
+    expect(screenKind()).not.toBe('stop');
+    expect(screen.getByRole('button', { name: /Checking/ })).toBeTruthy();
+
+    await flush(14_000);
+    expect(screenKind()).toBe('worker');
   });
 });

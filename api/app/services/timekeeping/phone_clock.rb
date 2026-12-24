@@ -957,7 +957,7 @@ module Timekeeping
           )
         end
 
-        if requested_undo && occurred_at - brk.started_at <= BREAK_START_UNDO_SECONDS
+        if requested_undo && occurred_at - brk.started_at <= BREAK_START_UNDO_SECONDS && break_start_undoable?(shift, brk)
           next undo_break_start!(brk: brk, shift: shift, occurred_at: occurred_at, key: key, fingerprint: fingerprint,
             company: locked_company, subject: subject, employee: fresh_employee, user: fresh_user, link: fresh_link)
         end
@@ -1052,6 +1052,18 @@ module Timekeeping
         )
       end
     end
+
+    # The same lockouts as the kiosk's Undo (Kiosk#undo_action!): once a
+    # manager corrected or decided the shift, recovered time on it, or an
+    # exception was recorded since the break began, the break isn't voided;
+    # Undo ends it as usual and the record stays as reviewed.
+    def break_start_undoable?(shift, brk)
+      return false if shift.corrections.exists? || shift.review_decisions.exists? || shift.recovery_events.exists?
+
+      !TimekeepingShiftException.where(company_id: shift.company_id, shift_id: shift.id)
+        .where("recorded_at >= ?", brk.started_at).exists?
+    end
+    private :break_start_undoable?
 
     # The break voided as the kiosk's Undo does it (Kiosk#undo_action!): the
     # database allows it only within 30 s of the start.

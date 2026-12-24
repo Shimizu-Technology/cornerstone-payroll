@@ -158,6 +158,24 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
       expect(response.headers["X-Idempotent-Replay"]).to eq("true")
     end
 
+    it "ends the break as usual when a review was recorded on the shift after the break began, as the kiosk does" do
+      brk = TenantScope.with_company(company.id) { TimekeepingBreak.last }
+      TenantScope.with_company(company.id) do
+        Timekeeping::ReviewExceptions.record!(
+          company_id: brk.company_id, clock_subject_id: brk.clock_subject_id, employee_id: brk.employee_id, shift_id: brk.shift_id,
+          module_switch_id: brk.module_switch_id, exception_type: "long_break_review", authority_kind: "worker_report",
+          recorded_at: brk.started_at, work_date: brk.start_work_date, workweek_started_on: brk.workweek_started_on,
+          timezone: brk.timezone, reason: "Synthetic review", evidence_summary: "Synthetic evidence", client_action_key: "synthetic-review",
+          metadata: { "break_id" => brk.id.to_s }, capture_channel: "phone", actor_user: worker, employee_account_link: link
+        )
+      end
+      travel 5.seconds
+      post "/api/v1/employee/clock/breaks/end", params: { action_key: "locked-undo", undo: true }.to_json, headers: headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).not_to have_key("undone")
+      expect(response.parsed_body.dig("break", "status")).to eq("completed")
+    end
+
     it "ends the break as usual once the undo window has passed" do
       travel 40.seconds
       post "/api/v1/employee/clock/breaks/end", params: { action_key: "late-undo", undo: true }.to_json, headers: headers

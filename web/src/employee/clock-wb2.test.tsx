@@ -221,6 +221,61 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     expect(screen.queryByText(/Lunch.*< 1m/)).toBeNull();
   });
 
+  it('an Undo whose answer was lost still voids the break after a reload and Retry', async () => {
+    const ends: Array<Record<string, unknown> | null> = [];
+    let lose = true;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ break_types: ['unpaid_meal'] })),
+      'POST /employee/clock/breaks/start': ({ body }) => breakResult('break_start', { ...lunch, started_at: '2026-12-06T10:14:00+10:00' }, 'on_break', body?.action_key),
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        ends.push(body);
+        if (lose) throw new TypeError('Failed to fetch');
+        return Response.json({
+          action: 'break_end', action_key: body?.action_key, saved: true, undone: true, status: 'working', timezone: 'Pacific/Guam',
+          break: { ...lunch, status: 'undone', started_at: '2026-12-06T10:14:00+10:00', ended_at: '2026-12-06T10:14:00+10:00', duration_seconds: 0 },
+          shift: shift({ status: 'working', breaks: [] }),
+        }, { headers: { 'X-Idempotent-Replay': 'true' } });
+      },
+    }));
+    const first = render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Lunch · unpaid' }));
+    await user.click(within(await screen.findByTestId('clock-undo')).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(ends).toHaveLength(1));
+    expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
+    expect(JSON.parse(sessionStorage.getItem('emp-clock-pending:40') ?? '{}')).toMatchObject({ action: 'break_end', fromUndo: true });
+
+    first.unmount();
+    lose = false;
+    render(<EmployeeApp />);
+    await user.click(await screen.findByRole('button', { name: 'Retry break end' }));
+    await waitFor(() => expect(ends).toHaveLength(2));
+    expect(ends[1]).toMatchObject({ action_key: ends[0]?.action_key, break_id: '61', undo: true });
+    expect(await screen.findByText('That break was already taken back.')).toBeTruthy();
+  });
+
+  it('counts the break-start Undo offer from when the request left, not when a slow answer came', async () => {
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ break_types: ['unpaid_meal'] })),
+      'POST /employee/clock/breaks/start': ({ body }) => {
+        // The answer took 21 seconds: the server's undo window is nearly over.
+        offset += 21_000;
+        return breakResult('break_start', { ...lunch, started_at: '2026-12-06T10:14:00+10:00' }, 'on_break', body?.action_key);
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Lunch · unpaid' }));
+    expect(await screen.findByText(/Lunch started at/)).toBeTruthy();
+    expect(screen.queryByTestId('clock-undo')).toBeNull();
+    vi.mocked(Date.now).mockRestore();
+  });
+
   it('an Undo tapped after its window does nothing', async () => {
     const starts: Array<Record<string, unknown> | null> = [];
     const ends: Array<Record<string, unknown> | null> = [];

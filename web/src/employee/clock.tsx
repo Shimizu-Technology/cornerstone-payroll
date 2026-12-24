@@ -69,7 +69,10 @@ interface PendingClockAttempt {
   /** A company-defined break (W-B1); absent for a built-in, which is started by kind. */
   companyBreakTypeId?: string | null;
   fullyRelieved?: boolean | null;
-  /** Sent by Undo: its own result never offers another Undo. In memory only. */
+  /**
+   * Sent by Undo: its own result never offers another Undo. A break end sent by Undo is saved
+   * with a pending retry, so after a reload Retry still asks the server to void the break.
+   */
   fromUndo?: boolean;
   /** A clock-out that also ends the open break ("End break & clock out"). */
   endActiveBreak?: boolean;
@@ -175,6 +178,8 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         ...(typeof parsed.companyBreakTypeId === 'string' && parsed.companyBreakTypeId !== '' ? { companyBreakTypeId: parsed.companyBreakTypeId } : {}),
         ...(typeof parsed.fullyRelieved === 'boolean' ? { fullyRelieved: parsed.fullyRelieved } : {}),
         ...(action === 'clock_out' && parsed.endActiveBreak === true ? { endActiveBreak: true } : {}),
+        // An Undo's retry must send undo again: the same key without it is a different request.
+        ...(action === 'break_end' && parsed.fromUndo === true ? { fromUndo: true } : {}),
         siteId: typeof parsed.siteId === 'string' && parsed.siteId.trim() !== '' ? parsed.siteId : null,
         workCategoryId: typeof parsed.workCategoryId === 'string' && parsed.workCategoryId.trim() !== '' ? parsed.workCategoryId : null,
         assignmentVersion: typeof parsed.assignmentVersion === 'number' && Number.isInteger(parsed.assignmentVersion) ? parsed.assignmentVersion : null,
@@ -210,6 +215,7 @@ function writePendingAttempt(linkId: string, attempt: PendingClockAttempt | null
         ...(attempt.companyBreakTypeId ? { companyBreakTypeId: attempt.companyBreakTypeId } : {}),
         ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
         ...(attempt.endActiveBreak ? { endActiveBreak: true } : {}),
+        ...(attempt.action === 'break_end' && attempt.fromUndo ? { fromUndo: true } : {}),
         siteId: attempt.siteId,
         workCategoryId: attempt.workCategoryId,
         assignmentVersion: attempt.assignmentVersion,
@@ -725,13 +731,19 @@ type UndoOffer =
   | { kind: 'end_break'; shiftId: string; breakId: string; label: string; expiresAt: number }
   | { kind: 'restart_lunch'; shiftId: string; choice: ClockBreakType | ClockBreakOption; label: string; durationSeconds: number; expiresAt: number };
 
-/** What Undo would take back after this saved punch, if anything. */
-function undoOfferFor(result: PhoneClockActionResult): UndoOffer | null {
+/**
+ * What Undo would take back after this saved punch, if anything. `requestStartedAt` is when the
+ * request left: the server started the break after that, so a break-start offer counted from it
+ * always closes before the server's own cutoff, however slow the answer was.
+ */
+function undoOfferFor(result: PhoneClockActionResult, requestStartedAt: number = Date.now()): UndoOffer | null {
   const brk = result.breakEntry;
   if (!brk) return null;
   const expiresAt = Date.now() + UNDO_OFFER_MS;
   if (result.action === 'break_start' && brk.status === 'active') {
-    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt: Date.now() + BREAK_START_UNDO_OFFER_MS };
+    const breakUndoEndsAt = requestStartedAt + BREAK_START_UNDO_OFFER_MS;
+    if (breakUndoEndsAt <= Date.now()) return null;
+    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt: breakUndoEndsAt };
   }
   if (result.action === 'break_end' && brk.breakType === 'unpaid_meal' && brk.durationSeconds !== null && brk.durationSeconds <= SHORT_LUNCH_SECONDS) {
     const choice: ClockBreakType | ClockBreakOption = brk.companyBreakTypeId
@@ -965,6 +977,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setLocationBlock(null);
     setPending(attempt);
     writePendingAttempt(linkId, attempt);
+    const requestStartedAt = Date.now();
 
     try {
       let result: PhoneClockActionResult;
@@ -1005,7 +1018,7 @@ function usePhoneClock(refreshOnEntry = false) {
       if (!completionIsCurrent()) return;
       clearPending();
       notifyTimekeepingLiveChange(attempt.action);
-      setUndoOffer(attempt.fromUndo || result.replayed ? null : undoOfferFor(result));
+      setUndoOffer(attempt.fromUndo || result.replayed ? null : undoOfferFor(result, requestStartedAt));
       await applyOrRefresh(result, () => activeLinkRef.current === linkId);
     } catch (error: unknown) {
       if (!completionIsCurrent()) return;
