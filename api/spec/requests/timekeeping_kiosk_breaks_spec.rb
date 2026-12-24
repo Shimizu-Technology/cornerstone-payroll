@@ -568,6 +568,19 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
         expect_long_break_invariant!
       end
 
+      it "ends a kiosk-started break normally when the phone sends Undo within the window, never voiding it" do
+        clock_in_at("2026-12-08 07:00")
+        break_id = start_break_at("2026-12-08 11:00", "unpaid_meal", key: "k-meal")
+        at("2026-12-08 11:00:05") do
+          phone_post("breaks/end", { action_key: "p-undo", break_id: break_id, undo: true, fully_relieved: true })
+        end
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).not_to have_key("undone")
+        expect(response.parsed_body.dig("break", "status")).to eq("completed")
+        expect(break_row(break_id)).to have_attributes(status: "completed", capture_channel: "kiosk", end_capture_channel: "phone",
+          undone_at: nil, undone_action_key: nil, end_action_key: "p-undo")
+      end
+
       it "uses the company's meal limit on the phone too" do
         in_company { BreakPolicyHelpers.policy_settings!(company, long_meal_threshold_minutes: 180) }
         at("2026-12-08 07:00") { phone_post("in", { action_key: "c-in" }) }

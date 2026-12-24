@@ -69,7 +69,10 @@ interface PendingClockAttempt {
   /** A company-defined break (W-B1); absent for a built-in, which is started by kind. */
   companyBreakTypeId?: string | null;
   fullyRelieved?: boolean | null;
-  /** Sent by Undo: its own result never offers another Undo. In memory only. */
+  /**
+   * Sent by Undo: its own result never offers another Undo. A break end sent by Undo is saved
+   * with a pending retry, so after a reload Retry still asks the server to void the break.
+   */
   fromUndo?: boolean;
   /** A clock-out that also ends the open break ("End break & clock out"). */
   endActiveBreak?: boolean;
@@ -175,6 +178,8 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         ...(typeof parsed.companyBreakTypeId === 'string' && parsed.companyBreakTypeId !== '' ? { companyBreakTypeId: parsed.companyBreakTypeId } : {}),
         ...(typeof parsed.fullyRelieved === 'boolean' ? { fullyRelieved: parsed.fullyRelieved } : {}),
         ...(action === 'clock_out' && parsed.endActiveBreak === true ? { endActiveBreak: true } : {}),
+        // An Undo's retry must send undo again: the same key without it is a different request.
+        ...(action === 'break_end' && parsed.fromUndo === true ? { fromUndo: true } : {}),
         siteId: typeof parsed.siteId === 'string' && parsed.siteId.trim() !== '' ? parsed.siteId : null,
         workCategoryId: typeof parsed.workCategoryId === 'string' && parsed.workCategoryId.trim() !== '' ? parsed.workCategoryId : null,
         assignmentVersion: typeof parsed.assignmentVersion === 'number' && Number.isInteger(parsed.assignmentVersion) ? parsed.assignmentVersion : null,
@@ -210,6 +215,7 @@ function writePendingAttempt(linkId: string, attempt: PendingClockAttempt | null
         ...(attempt.companyBreakTypeId ? { companyBreakTypeId: attempt.companyBreakTypeId } : {}),
         ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
         ...(attempt.endActiveBreak ? { endActiveBreak: true } : {}),
+        ...(attempt.action === 'break_end' && attempt.fromUndo ? { fromUndo: true } : {}),
         siteId: attempt.siteId,
         workCategoryId: attempt.workCategoryId,
         assignmentVersion: attempt.assignmentVersion,
@@ -648,6 +654,11 @@ function confirmationText(result: PhoneClockActionResult): string {
       ? `${label} start already saved at ${when}. No duplicate break was created.`
       : `${label} started at ${when}.`;
   }
+  if (result.action === 'break_end' && result.undone) {
+    return result.replayed
+      ? 'That break was already taken back.'
+      : "Break taken back. You're on the clock, and it won't show as a break.";
+  }
   if (result.action === 'break_end' && result.breakEntry) {
     const label = breakName(result.breakEntry);
     const dur = formatDuration(result.breakEntry.durationSeconds);
@@ -710,18 +721,29 @@ function guamLocalToIso(dateStr: string, timeStr: string): string | null {
 const SHORT_LUNCH_SECONDS = 120;
 /** How long Undo stays on screen after the tap. */
 const UNDO_OFFER_MS = 60_000;
+/**
+ * Undo after a break start takes the break back (the server voids it within 25 s of its start),
+ * so that offer is shorter. Later, ending the break is the worker's own choice.
+ */
+const BREAK_START_UNDO_OFFER_MS = 20_000;
 
 type UndoOffer =
   | { kind: 'end_break'; shiftId: string; breakId: string; label: string; expiresAt: number }
   | { kind: 'restart_lunch'; shiftId: string; choice: ClockBreakType | ClockBreakOption; label: string; durationSeconds: number; expiresAt: number };
 
-/** What Undo would take back after this saved punch, if anything. */
-function undoOfferFor(result: PhoneClockActionResult): UndoOffer | null {
+/**
+ * What Undo would take back after this saved punch, if anything. `requestStartedAt` is when the
+ * request left: the server started the break after that, so a break-start offer counted from it
+ * always closes before the server's own cutoff, however slow the answer was.
+ */
+function undoOfferFor(result: PhoneClockActionResult, requestStartedAt: number = Date.now()): UndoOffer | null {
   const brk = result.breakEntry;
   if (!brk) return null;
   const expiresAt = Date.now() + UNDO_OFFER_MS;
   if (result.action === 'break_start' && brk.status === 'active') {
-    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt };
+    const breakUndoEndsAt = requestStartedAt + BREAK_START_UNDO_OFFER_MS;
+    if (breakUndoEndsAt <= Date.now()) return null;
+    return { kind: 'end_break', shiftId: result.shift.id, breakId: brk.id, label: breakName(brk), expiresAt: breakUndoEndsAt };
   }
   if (result.action === 'break_end' && brk.breakType === 'unpaid_meal' && brk.durationSeconds !== null && brk.durationSeconds <= SHORT_LUNCH_SECONDS) {
     const choice: ClockBreakType | ClockBreakOption = brk.companyBreakTypeId
@@ -955,6 +977,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setLocationBlock(null);
     setPending(attempt);
     writePendingAttempt(linkId, attempt);
+    const requestStartedAt = Date.now();
 
     try {
       let result: PhoneClockActionResult;
@@ -988,13 +1011,14 @@ function usePhoneClock(refreshOnEntry = false) {
           shiftId: attempt.shiftId,
           breakId: attempt.breakId,
           ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
+          ...(attempt.fromUndo ? { undo: true } : {}),
         });
       }
 
       if (!completionIsCurrent()) return;
       clearPending();
       notifyTimekeepingLiveChange(attempt.action);
-      setUndoOffer(attempt.fromUndo || result.replayed ? null : undoOfferFor(result));
+      setUndoOffer(attempt.fromUndo || result.replayed ? null : undoOfferFor(result, requestStartedAt));
       await applyOrRefresh(result, () => activeLinkRef.current === linkId);
     } catch (error: unknown) {
       if (!completionIsCurrent()) return;
@@ -1159,10 +1183,14 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [pending, submitAttempt]);
 
   const endBreak = useCallback((shiftId?: string | null, breakId?: string | null, fullyRelieved?: boolean | null, fromUndo = false) => {
+    // An ordinary end never reuses a pending Undo's key, and an Undo never reuses an ordinary end's:
+    // the key carries the undo flag. A fresh key is safe either way. If the earlier request did land,
+    // the server answers "not on break" with the current shift, and nothing is voided or ended twice.
     const attempt: PendingClockAttempt = pending?.action === 'break_end'
       && (pending.shiftId ?? null) === (shiftId ?? null)
       && (pending.breakId ?? null) === (breakId ?? null)
       && (pending.fullyRelieved ?? null) === (fullyRelieved ?? null)
+      && (pending.fromUndo === true) === fromUndo
       ? pending
       : {
         action: 'break_end',
@@ -1176,9 +1204,9 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [pending, submitAttempt]);
 
   /**
-   * Undo (W-B v3 mistake check). The phone has no server-side undo, so it saves the opposite
-   * punch at once: a break started by mistake ends now (a break of a few seconds is paid), and a
-   * lunch ended by mistake starts again as the same break. Nothing is ever removed.
+   * Undo (W-B v3 mistake check). A break started by mistake is taken back: the server voids it
+   * (status undone, as on the kiosk) so it never shows or counts as a break. A lunch ended by
+   * mistake starts again as the same break.
    */
   const undo = useCallback(() => {
     const offer = undoOffer;
@@ -2121,7 +2149,7 @@ function ClockActionControls({
           <div className="flex flex-wrap items-center justify-between gap-2" data-testid="clock-undo">
             <span>
               {undoOffer.kind === 'end_break'
-                ? `Started ${undoOffer.label.toLowerCase() === 'lunch' ? 'lunch' : 'a break'} by mistake? Undo ends it now. The few seconds count as paid time.`
+                ? `Started ${undoOffer.label.toLowerCase() === 'lunch' ? 'lunch' : 'a break'} by mistake? Undo takes it back, so it won't show as a break.`
                 : `That lunch was only ${formatShortSeconds(undoOffer.durationSeconds)}. Ended it by mistake? Undo puts you back on lunch.`}
             </span>
             <EmpButton variant="secondary" size="sm" onClick={undo}>

@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { formatGuamDateTime } from '@/lib/utils';
 import { presentUserAgent } from '@/lib/user-agent';
 import { AuditEventDetails } from '@/components/audit/AuditEventDetails';
-import { displayAuditGroupAction, groupAuditEntries, type AuditEntryGroup } from '@/lib/audit-display';
+import { displayAuditGroupAction, formatFormNames, groupAuditEntries, type AuditEntryGroup } from '@/lib/audit-display';
 
 interface UserActivityPanelProps {
   user: User;
@@ -30,7 +30,8 @@ type ActivityView = 'performed' | 'sign_ins' | 'account';
 const PAGE_SIZE = 25;
 
 function fallbackAction(action: string): string {
-  return action.split('#').at(-1)?.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) || action;
+  const verb = action.split('#').at(-1)?.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  return verb ? formatFormNames(verb) : action;
 }
 
 export function UserActivityPanel({ user, onClose }: UserActivityPanelProps): ReactElement {

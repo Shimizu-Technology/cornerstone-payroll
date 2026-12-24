@@ -104,6 +104,40 @@ describe('a contractor in the employee app', () => {
     expect(within(stub).queryByText(/Pay before taxes/)).toBeNull();
   });
 
+  it('shows no "0 hours" on a flat-fee payment, on Home, the list or the stub', async () => {
+    const flat = { ...STATEMENT, total_hours: '0.00' };
+    const overrides = {
+      '/employee/statements': () => Response.json({ statements: [flat], years: [2026], next_page: null }),
+      '/employee/statements/701': () => Response.json({ ...DETAIL, total_hours: '0.00' }),
+    };
+    window.history.pushState({}, '', '/');
+    vi.stubGlobal('fetch', routes('1099', overrides));
+    render(<EmployeeApp />);
+    const latest = await screen.findByRole('region', { name: 'Latest pay' });
+    expect(await within(latest).findByText('No taxes are withheld from contractor payments.')).toBeTruthy();
+    expect(screen.queryByText(/\b0 hours\b/)).toBeNull();
+    cleanup();
+
+    window.history.pushState({}, '', '/pay/701');
+    vi.stubGlobal('fetch', routes('1099', overrides));
+    render(<EmployeeApp />);
+    const stub = await screen.findByRole('article');
+    expect(await within(stub).findByText('Contract Fee')).toBeTruthy();
+    expect(screen.queryByText(/\b0 hours\b/)).toBeNull();
+  });
+
+  it('keeps the hours on a contractor payment that has hours', async () => {
+    const hourly = { ...STATEMENT, total_hours: '12.50' };
+    window.history.pushState({}, '', '/pay/701');
+    vi.stubGlobal('fetch', routes('1099', {
+      '/employee/statements': () => Response.json({ statements: [hourly], years: [2026], next_page: null }),
+      '/employee/statements/701': () => Response.json({ ...DETAIL, total_hours: '12.50' }),
+    }));
+    render(<EmployeeApp />);
+    const stub = await screen.findByRole('article');
+    expect(await within(stub).findByText('12.5 hours')).toBeTruthy();
+  });
+
   it('shows where the 1099-NEC will be in Tax forms, with no W-2GU, W-4 or W-2GU paperless choice', async () => {
     window.history.pushState({}, '', '/taxes');
     const fetchMock = routes('1099');

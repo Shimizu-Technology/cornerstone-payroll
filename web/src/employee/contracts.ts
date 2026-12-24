@@ -1521,6 +1521,8 @@ export interface PhoneClockActionResult {
   shift: ClockShift;
   reviewExceptions: ClockReviewExceptionRef[];
   replayed: boolean;
+  /** Undo right after a break start voided that break: it is not a break at all. */
+  undone?: boolean;
 }
 
 function isoInstant(value: unknown): string | null {
@@ -2096,6 +2098,7 @@ export function parseClockActionResult(data: unknown, replayed: boolean): PhoneC
     shift,
     reviewExceptions: parseReviewExceptionRefs(body.review_exceptions),
     replayed,
+    ...(body.undone === true ? { undone: true } : {}),
   };
 }
 

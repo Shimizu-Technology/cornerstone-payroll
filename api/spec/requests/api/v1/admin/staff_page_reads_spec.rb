@@ -86,6 +86,52 @@ RSpec.describe "Staff page reads", type: :request do
     expect(queries.grep(/FROM "payroll_bridge_overlap_decisions"/)).to be_empty
   end
 
+  it "names a W-4 the worker sent that staff haven't applied, so the overview doesn't look stale" do
+    expect(read("employees/#{employee.id}").fetch("data")["pending_w4_review"]).to be_nil
+
+    request = EmployeeChangeRequest.new(company:, employee:, requested_by: actor, request_kind: "w4",
+      proposed_changes: { "filing_status" => "married", "received_on" => "2026-12-20" }, original_values: {})
+    request.save!(validate: false)
+
+    data = read("employees/#{employee.id}").fetch("data")
+    expect(data["pending_w4_review"]).to eq("id" => request.id, "received_on" => "2026-12-20")
+    expect(data.fetch("filing_status")).not_to eq("married")
+
+    request.update_columns(status: EmployeeChangeRequest.statuses.fetch("approved"))
+    expect(read("employees/#{employee.id}").fetch("data")["pending_w4_review"]).to be_nil
+  end
+
+  it "dates a pending W-4 with no received date by its Guam day, even early in the morning" do
+    # 08:30 ChST on Dec 21 is still Dec 20 in UTC.
+    early = Time.find_zone("Pacific/Guam").local(2026, 12, 21, 8, 30)
+    request = EmployeeChangeRequest.new(company:, employee:, requested_by: actor, request_kind: "w4",
+      proposed_changes: { "filing_status" => "married" }, original_values: {}, created_at: early)
+    request.save!(validate: false)
+    expect(early.utc.to_date).to eq(Date.new(2026, 12, 20))
+
+    expect(read("employees/#{employee.id}").fetch("data")["pending_w4_review"]).to eq("id" => request.id, "received_on" => "2026-12-21")
+  end
+
+  it "announces the upcoming W-4 payroll will use when a same-date correction supersedes the scheduled one" do
+    today = PayrollBusinessClock.today
+    base = EmployeeW4Election::PROFILE_ATTRIBUTES.index_with { |attribute| employee.public_send(attribute) }
+    change = lambda do |reason, attributes|
+      EmployeeW4ElectionChangeService.new(employee:, actor:, source: "staff", reason:, attributes: base.merge(attributes)).call!
+    end
+    change.call("Initial W-4", filing_status: "single", w4_effective_on: Date.new(2024, 1, 1))
+    change.call("New W-4", filing_status: "married", w4_effective_on: today + 10)
+    change.call("Correct filing status", filing_status: "head_of_household", w4_effective_on: today + 10)
+    employee.reload
+    scheduled = employee.employee_w4_elections.find_by!(effective_on: today + 10, filing_status: "married")
+    expect(employee.employee_w4_elections.where(effective_on: today + 10).count).to eq(2)
+    expect(employee.w4_election_on(today + 10).filing_status).to eq("head_of_household")
+
+    upcoming = read("employees/#{employee.id}").fetch("data").fetch("upcoming_w4_election")
+
+    expect(upcoming).to include("filing_status" => "head_of_household", "effective_on" => (today + 10).iso8601)
+    expect(upcoming["id"]).not_to eq(scheduled.id)
+  end
+
   it "loads status authors together and reuses the histories for current and upcoming elections" do
     events = 6.times.map do |i|
       author = create(:user, company:, organization: company.organization, role: "admin", name: "Operator #{i}")
