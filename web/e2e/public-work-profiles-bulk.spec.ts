@@ -21,9 +21,10 @@ const json = (body: unknown) => ({ contentType: 'application/json', body: JSON.s
 const hourly = (id: number, over: Partial<WorkProfileReviewRow> = {}): WorkProfileReviewRow => ({
   employee_id: id, name: `Employee ${String(id).padStart(2, '0')}`, job_title: 'Line cook', department_name: 'Kitchen',
   employment_type: 'hourly', salary_type: null, pay_rate: '16.75', pay_frequency: 'biweekly', hire_date: '2026-02-02',
-  status: 'suggested', status_reason: 'No work profile yet.', current_profile: null, earliest_effective_on: '2026-02-02',
+  status: 'suggested', status_reason: 'No work profile yet.', fixable: true, current_profile: null, earliest_effective_on: '2026-02-02',
+  suggested_effective_on: '2026-12-13',
   suggestion: {
-    effective_on: '2026-02-02', pay_basis: 'hourly', overtime_status: 'nonexempt', daily_schedule: {},
+    effective_on: '2026-12-13', pay_basis: 'hourly', overtime_status: 'nonexempt', daily_schedule: {},
     timekeeping_mode: 'manual', source: 'operator_confirmed',
   },
   ...over,
@@ -33,14 +34,14 @@ const salaried = (id: number, over: Partial<WorkProfileReviewRow> = {}): WorkPro
   job_title: 'Office manager', department_name: 'Office', employment_type: 'salary', salary_type: 'annual', pay_rate: '52000',
   earliest_effective_on: '2026-01-05',
   suggestion: {
-    effective_on: '2026-01-05', pay_basis: 'salary', overtime_status: 'needs_review', standard_weekly_hours: 40,
+    effective_on: '2026-12-13', pay_basis: 'salary', overtime_status: 'needs_review', standard_weekly_hours: 40,
     salary_covers_weekly_hours: 40, daily_schedule: SCHEDULE, timekeeping_mode: 'schedule_with_exceptions', source: 'operator_confirmed',
   },
   ...over,
 });
 
 const list: WorkProfileReviewList = {
-  can_confirm: true,
+  can_confirm: true, max_rows: 200, open_period_start: '2026-12-16', coverage_start: '2026-12-13',
   counts: { needs_confirmation: 1, suggested: 4, confirmed: 1 },
   rows: [
     salaried(1, { status: 'needs_confirmation', status_reason: 'Overtime status still needs review.' }),
@@ -49,7 +50,7 @@ const list: WorkProfileReviewList = {
     salaried(4, { job_title: 'Kitchen manager', department_name: 'Kitchen', pay_rate: '61000' }),
     hourly(5, { job_title: 'Dishwasher' }),
     hourly(6, {
-      status: 'confirmed', status_reason: null, suggestion: null,
+      status: 'confirmed', status_reason: null, suggestion: null, fixable: false,
       current_profile: {
         id: 60, employee_id: 6, company_id: 1, effective_on: '2025-08-04', pay_basis: 'hourly', overtime_status: 'nonexempt',
         daily_schedule: {}, timekeeping_mode: 'manual', source: 'operator_confirmed', confirmation_status: 'confirmed',
@@ -83,6 +84,15 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByTestId('work-profile-row')).toHaveCount(5);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
       await capture(page, 'work-profiles', viewport.width);
+      // An hourly row: always eligible for overtime, no exempt choice or salary fields.
+      const hourlyRow = page.getByTestId('work-profile-row').filter({ hasText: 'Employee 02' });
+      await expect(hourlyRow.getByText('Eligible for overtime')).toBeVisible();
+      await expect(hourlyRow.locator('select', { hasText: 'Exempt from overtime' })).toHaveCount(0);
+      await hourlyRow.scrollIntoViewIfNeeded();
+      if (process.env.CAPTURE_EVIDENCE === '1') {
+        mkdirSync(EVIDENCE_DIR, { recursive: true });
+        await hourlyRow.screenshot({ path: `${EVIDENCE_DIR}/${viewport.width}-work-profiles-hourly-row.png` });
+      }
 
       await page.getByRole('checkbox', { name: /Select all shown/ }).check();
       const first = page.getByTestId('work-profile-row').filter({ hasText: 'Employee 01' });
@@ -90,6 +100,7 @@ for (const viewport of VIEWPORTS) {
       await first.getByLabel('Exemption category').selectOption('administrative');
       await first.getByLabel('Basis for exemption').fill('Owner confirmed the administrative duties test in writing.');
       await capture(page, 'work-profiles-editing', viewport.width, true);
+
 
       const confirm = page.getByRole('button', { name: /Confirm selected \(5\)/ });
       await expect(confirm).toBeDisabled();

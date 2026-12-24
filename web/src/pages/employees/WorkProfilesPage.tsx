@@ -12,11 +12,12 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { EXEMPT_REASON_PLACEHOLDER, NEEDS_REVIEW_NOTE, NONEXEMPT_SALARY_NOTE } from '@/components/employees/work-profile-notes';
 import { useCompany } from '@/contexts/CompanyContext';
-import { canWriteCompany } from '@/lib/company-write-access';
+import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { formatDate } from '@/lib/display-date';
 import { employeeEditPath, employeesPath } from '@/lib/routes';
 import { formatCurrency } from '@/lib/utils';
 import {
+  isStaleError,
   rowErrorsFrom,
   workProfileReviewsApi,
   type WorkProfileReviewList,
@@ -71,7 +72,7 @@ function isSalaryNonexempt(draft: EmployeeWorkProfileInput): boolean {
 function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInput): string[] {
   const problems: string[] = [];
   if (!draft.effective_on) problems.push('Choose a start date.');
-  else if (draft.effective_on < row.earliest_effective_on) problems.push(`Start on or after ${formatDate(row.earliest_effective_on)}.`);
+  else if (row.earliest_effective_on && draft.effective_on < row.earliest_effective_on) problems.push(`Start on or after ${formatDate(row.earliest_effective_on)}.`);
   if (draft.overtime_status === 'needs_review') problems.push('Choose an overtime status.');
   if (draft.overtime_status === 'exempt') {
     if (draft.pay_basis !== 'salary') problems.push('Only salaried workers can be exempt.');
@@ -154,11 +155,15 @@ function matchesFilter(row: WorkProfileReviewRow, filter: Filter): boolean {
 export function WorkProfilesPage(): ReactElement {
   const { activeCompany, activeCompanyId } = useCompany();
   if (!activeCompanyId) return <Header title="Work profiles" description="Choose a company first." />;
+  const canWrite = canWriteCompany(activeCompany, 'manage_client_configuration');
   return <CompanyWorkProfiles key={activeCompanyId} companyId={activeCompanyId}
-    companyName={activeCompany?.name ?? 'this company'} canWrite={canWriteCompany(activeCompany, 'manage_client_configuration')} />;
+    companyName={activeCompany?.name ?? 'this company'} canWrite={canWrite}
+    readOnlyMessage={canWrite ? null : companyReadOnlyMessage(activeCompany)} />;
 }
 
-function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: number; companyName: string; canWrite: boolean }): ReactElement {
+function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage }: {
+  companyId: number; companyName: string; canWrite: boolean; readOnlyMessage: string | null;
+}): ReactElement {
   const [list, setList] = useState<WorkProfileReviewList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<number, EmployeeWorkProfileInput>>({});
@@ -166,7 +171,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
   const [filter, setFilter] = useState<Filter>('needs');
   const [query, setQuery] = useState('');
   const [rowErrors, setRowErrors] = useState<Record<number, string[]>>({});
-  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string; refresh?: boolean } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const loadSeq = useRef(0);
@@ -183,11 +188,11 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
         const next: Record<number, EmployeeWorkProfileInput> = {};
         data.rows.forEach((row) => {
           const draft = current[row.employee_id] ?? draftFrom(row);
-          if (draft && row.status !== 'confirmed') next[row.employee_id] = draft;
+          if (draft && row.fixable) next[row.employee_id] = draft;
         });
         return next;
       });
-      setSelected((current) => new Set([...current].filter((id) => data.rows.some((row) => row.employee_id === id && row.status !== 'confirmed'))));
+      setSelected((current) => new Set([...current].filter((id) => data.rows.some((row) => row.employee_id === id && row.fixable))));
     } catch (error) {
       if (signal?.aborted || seq !== loadSeq.current) return;
       setLoadError(error instanceof Error ? error.message : 'Work profiles could not be loaded.');
@@ -206,13 +211,17 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
   const needle = query.trim().toLowerCase();
   const shown = rows.filter((row) => matchesFilter(row, filter)
     && (!needle || [row.name, row.job_title, row.department_name].some((value) => value?.toLowerCase().includes(needle))));
-  const selectableShown = canConfirm ? shown.filter((row) => row.status !== 'confirmed') : [];
+  const selectableShown = canConfirm ? shown.filter((row) => row.fixable) : [];
   const allShownSelected = selectableShown.length > 0 && selectableShown.every((row) => selected.has(row.employee_id));
   const selectedRows = rows.filter((row) => selected.has(row.employee_id) && drafts[row.employee_id]);
   const incomplete = selectedRows.filter((row) => draftProblems(row, drafts[row.employee_id]).length > 0);
   const hiddenSelected = selectedRows.filter((row) => !shown.includes(row)).length;
+  const maxRows = list?.max_rows ?? 200;
+  const overLimit = selectedRows.length > maxRows;
 
-  const counts = list?.counts ?? {};
+  // Counted from the rows on screen, so a confirmation applied locally moves
+  // its workers between filters straight away.
+  const counts = rows.reduce<Partial<Record<WorkProfileReviewStatus, number>>>((all, row) => ({ ...all, [row.status]: (all[row.status] ?? 0) + 1 }), {});
   const chips: Array<{ value: Filter; label: string; count: number }> = [
     { value: 'needs', label: 'Needs action', count: (counts.needs_confirmation ?? 0) + (counts.suggested ?? 0) },
     { value: 'needs_confirmation', label: 'Needs confirmation', count: counts.needs_confirmation ?? 0 },
@@ -245,32 +254,49 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
   });
 
   const submit = async () => {
-    if (saving || selectedRows.length === 0 || incomplete.length > 0) return;
+    if (saving || selectedRows.length === 0 || incomplete.length > 0 || overLimit) return;
     setSaving(true);
+    let saved = false;
     try {
       const { data } = await workProfileReviewsApi.confirm(companyId, selectedRows.map((row) => ({
         employee_id: row.employee_id,
+        expected_current_profile_id: row.current_profile?.id ?? null,
         work_profile: payloadFor(drafts[row.employee_id]),
       })));
       const count = data.confirmed.length;
+      // Show what was saved right away, so a failed reload can't leave
+      // confirmed workers looking unconfirmed (and confirmable again).
+      const savedIds = new Set(data.confirmed.map((entry) => entry.employee_id));
+      setList((current) => current && {
+        ...current,
+        rows: current.rows.map((row) => {
+          const entry = data.confirmed.find((item) => item.employee_id === row.employee_id);
+          return entry ? { ...row, status: 'confirmed', status_reason: null, fixable: false, suggestion: null, current_profile: entry.profile } : row;
+        }),
+      });
+      setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !savedIds.has(Number(id)))));
       setConfirming(false);
       setSelected(new Set());
       setRowErrors({});
       setNotice({ tone: 'success', text: `Confirmed ${count} work ${count === 1 ? 'profile' : 'profiles'}.` });
-      await load();
+      saved = true;
     } catch (error) {
       const errors = rowErrorsFrom(error);
+      const stale = isStaleError(error);
       setConfirming(false);
       setRowErrors(Object.fromEntries(errors.map((row) => [row.employee_id, [row.error]])));
       setNotice({
         tone: 'error',
-        text: errors.length > 0
-          ? `Nothing was saved. ${errors.length} ${errors.length === 1 ? 'row has a problem' : 'rows have problems'}; see the rows marked below.`
-          : error instanceof Error ? error.message : 'The work profiles could not be confirmed.',
+        refresh: stale,
+        text: stale && error instanceof Error ? error.message
+          : errors.length > 0
+            ? `Nothing was saved. ${errors.length} ${errors.length === 1 ? 'row has a problem' : 'rows have problems'}; see the rows marked below.`
+            : error instanceof Error ? error.message : 'The work profiles could not be confirmed.',
       });
     } finally {
       setSaving(false);
     }
+    if (saved) await load();
   };
 
   const selectedSummary = useMemo(() => {
@@ -306,12 +332,17 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
             {notice && (
               <Alert tone={notice.tone} className="flex items-start justify-between gap-3">
                 <span>{notice.text}</span>
-                <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={() => setNotice(null)}>Dismiss</button>
+                {notice.refresh ? (
+                  <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline"
+                    onClick={() => { setNotice(null); setRowErrors({}); void load(); }}>Refresh</button>
+                ) : (
+                  <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={() => setNotice(null)}>Dismiss</button>
+                )}
               </Alert>
             )}
             {!canConfirm && (
               <Alert tone="info">
-                You can review work profiles here. Confirming them needs client configuration access for this company.
+                {readOnlyMessage ?? 'You can review work profiles here. Confirming them needs client configuration access for this company.'}
               </Alert>
             )}
             {canConfirm && (counts.suggested ?? 0) > 0 && (
@@ -368,7 +399,9 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
               <CardContent className="p-0">
                 {shown.length === 0 ? (
                   <p className="p-6 text-sm text-neutral-600">
-                    {filter === 'needs' && rows.length > 0 ? 'Every active worker has a confirmed work profile.' : 'No one matches this filter.'}
+                    {needle
+                      ? 'No one matches your search.'
+                      : filter === 'needs' && rows.length > 0 ? 'Every active worker has a confirmed work profile.' : 'No one matches this filter.'}
                   </p>
                 ) : (
                   <>
@@ -389,7 +422,8 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
                           row={row}
                           companyId={companyId}
                           draft={drafts[row.employee_id]}
-                          editable={canConfirm && row.status !== 'confirmed'}
+                          editable={canConfirm && row.fixable}
+                          coverageStart={list.coverage_start}
                           selected={selected.has(row.employee_id)}
                           serverErrors={rowErrors[row.employee_id]}
                           onToggle={() => toggle(row.employee_id)}
@@ -407,6 +441,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
                 <p className="text-sm text-neutral-700" aria-live="polite">
                   {selectedRows.length} selected
                   {incomplete.length > 0 && <span className="font-medium text-danger-700"> · {incomplete.length} {incomplete.length === 1 ? 'needs' : 'need'} more details</span>}
+                  {overLimit && <span className="block font-medium text-danger-700">Confirm at most {maxRows} workers at a time. Clear some and confirm the rest after.</span>}
                   {hiddenSelected > 0 && (
                     <span className="block text-neutral-600">
                       {hiddenSelected} of them {hiddenSelected === 1 ? 'isn’t' : 'aren’t'} shown in this view.{' '}
@@ -417,7 +452,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear</Button>
-                  <Button size="sm" disabled={selectedRows.length === 0 || incomplete.length > 0 || saving} onClick={() => setConfirming(true)}>
+                  <Button size="sm" disabled={selectedRows.length === 0 || incomplete.length > 0 || overLimit || saving} onClick={() => setConfirming(true)}>
                     <CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" />Confirm selected ({selectedRows.length})
                   </Button>
                 </div>
@@ -452,9 +487,10 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite }: { companyId: 
   );
 }
 
-function ProfileRow({ row, companyId, draft, editable, selected, serverErrors, onToggle, onChange }: {
+function ProfileRow({ row, companyId, coverageStart, draft, editable, selected, serverErrors, onToggle, onChange }: {
   row: WorkProfileReviewRow;
   companyId: number;
+  coverageStart: string;
   draft: EmployeeWorkProfileInput | undefined;
   editable: boolean;
   selected: boolean;
@@ -491,6 +527,11 @@ function ProfileRow({ row, companyId, draft, editable, selected, serverErrors, o
         )}
       </div>
 
+      {editable && draft && draft.effective_on && draft.effective_on < coverageStart && (
+        <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900" data-testid="backdate-warning">
+          This starts before the open pay period&apos;s first workweek ({formatDate(coverageStart)}). Payroll already committed is not recalculated.
+        </p>
+      )}
       {editable && draft && <DetailFields row={row} draft={draft} onChange={onChange} />}
 
       {(problems.length > 0 || serverErrors) && (
@@ -526,7 +567,10 @@ function ProfileSummary({ row, companyId }: { row: WorkProfileReviewRow; company
       <SummaryField label="Overtime" value={overtimeLabel(profile)} />
       <SummaryField label="Timekeeping" value={TIMEKEEPING_LABELS[profile.timekeeping_mode]} />
       <SummaryField label="Hours / week" value={profile.standard_weekly_hours ? Number(profile.standard_weekly_hours) : '—'} />
-      {row.status === 'confirmed' && <div className="col-span-2 lg:col-span-4">{editLink}<span className="ml-1 text-xs text-neutral-600">to change a confirmed profile.</span></div>}
+      <div className="col-span-2 lg:col-span-4">
+        {editLink}
+        {row.status === 'confirmed' && <span className="ml-1 text-xs text-neutral-600">to change a confirmed profile.</span>}
+      </div>
     </div>
   );
 }
@@ -546,10 +590,10 @@ function EditableFields({ row, draft, onChange }: {
   const id = row.employee_id;
   const salary = draft.pay_basis === 'salary';
   return (
-    <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-3 lg:col-span-4 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)_minmax(0,1.5fr)_minmax(0,0.6fr)] lg:gap-4">
+    <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-end gap-3 lg:col-span-4 lg:items-start lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)_minmax(0,1.5fr)_minmax(0,0.6fr)] lg:gap-4">
       <div className="min-w-0 lg:col-start-1 lg:row-start-1">
         <label htmlFor={`wp-${id}-start`} className="mb-1 block text-xs font-semibold text-neutral-600 lg:sr-only">Starts on</label>
-        <Input id={`wp-${id}-start`} type="date" min={row.earliest_effective_on} value={draft.effective_on}
+        <Input id={`wp-${id}-start`} type="date" min={row.earliest_effective_on ?? undefined} value={draft.effective_on}
           aria-label={`Start date for ${row.name}`}
           onChange={(event) => onChange({ effective_on: event.target.value })} />
       </div>
@@ -603,11 +647,14 @@ function DetailFields({ row, draft, onChange }: {
       )}
       {draft.overtime_status === 'exempt' && (
         <div className="grid gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 sm:grid-cols-2">
-          <Select label="Exemption category" id={`wp-${id}-category`} value={draft.exemption_category || ''}
-            onChange={(event) => onChange({ exemption_category: event.target.value })}>
-            <option value="">Select the confirmed duties test</option>
-            {EXEMPTION_CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </Select>
+          <div>
+            <label htmlFor={`wp-${id}-category`} className="mb-1.5 block text-sm font-medium text-amber-950">Exemption category</label>
+            <Select id={`wp-${id}-category`} value={draft.exemption_category || ''}
+              onChange={(event) => onChange({ exemption_category: event.target.value })}>
+              <option value="">Select the confirmed duties test</option>
+              {EXEMPTION_CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </Select>
+          </div>
           <div>
             <label htmlFor={`wp-${id}-exempt-reason`} className="mb-1.5 block text-sm font-medium text-amber-950">Basis for exemption</label>
             <Textarea id={`wp-${id}-exempt-reason`} rows={2} value={draft.exemption_reason || ''} placeholder={EXEMPT_REASON_PLACEHOLDER}

@@ -337,6 +337,7 @@ class PayrollGoLiveSetupTransferService
     EmployeeWorkProfileChangeService.call!(
       employee: target,
       actor: actor,
+      allow_needs_review: true,
       attributes: profile.attributes.symbolize_keys.slice(
         :pay_basis, :overtime_status, :exemption_category, :exemption_reason,
         :standard_weekly_hours, :salary_covers_weekly_hours, :salary_coverage_reason,

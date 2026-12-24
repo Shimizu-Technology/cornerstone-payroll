@@ -5,35 +5,30 @@ module Api
     module Admin
       # Review and confirm many workers' work profiles at once.
       #
-      # The list shows each active worker's current profile and, for anyone
-      # without a confirmed one, a suggestion built from their employee record.
-      # A suggestion is never saved by itself. Confirming goes through
-      # EmployeeWorkProfileChangeService, row by row, inside one transaction:
-      # one failing row saves nothing, and every row's error comes back.
+      # The list shows each active worker's latest profile and, for anyone
+      # whose clocked hours can't be paid yet, a suggestion built from their
+      # employee record (WorkProfileReviewRows). A suggestion is never saved by
+      # itself. Confirming goes through EmployeeWorkProfileChangeService, row by
+      # row, inside one transaction: one failing row saves nothing, and every
+      # row's error comes back.
       class EmployeeWorkProfileReviewsController < BaseController
         MAX_ROWS = 200
-        STANDARD_SCHEDULE = {
-          "sunday" => 0, "monday" => 8, "tuesday" => 8, "wednesday" => 8,
-          "thursday" => 8, "friday" => 8, "saturday" => 0
-        }.freeze
+        STALE_MESSAGE = "Someone else changed a work profile on this page since you opened it. Nothing was saved. Refresh the page and review again."
 
         before_action :require_manager_or_admin!, only: :confirm
 
         def index
-          employees = Employee.where(company_id: current_company_id).active
-            .includes(:department)
-            .order(:last_name, :first_name, :id)
-            .to_a
-          profiles = EmployeeWorkProfile.where(employee_id: employees.map(&:id), ends_on: nil)
-            .includes(:confirmed_by)
-            .index_by(&:employee_id)
-          rows = employees.map { |employee| serialize_row(employee, profiles[employee.id]) }
+          review = WorkProfileReviewRows.new(company: current_company, employees: reviewable_employees.includes(:department).order(:last_name, :first_name, :id).to_a)
+          rows = review.rows.map { |row| serialize_row(row) }
 
           render json: {
             data: {
               rows: rows,
               counts: rows.group_by { |row| row[:status] }.transform_values(&:size),
-              can_confirm: StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: current_company)
+              can_confirm: confirm_allowed?,
+              max_rows: MAX_ROWS,
+              open_period_start: review.open_period_start&.iso8601,
+              coverage_start: review.coverage_start.iso8601
             }
           }
         end
@@ -44,31 +39,63 @@ module Api
 
           confirmed = []
           row_errors = []
+          stale = false
           ApplicationRecord.transaction do
-            rows.sort_by { |row| row[:employee_id] }.each do |row|
-              profile = confirm_row(row, row_errors)
+            # Lock every worker first, in id order, then the user's access
+            # (Employee before User), so two batches can't deadlock.
+            employees = reviewable_employees.where(id: rows.filter_map { |row| row[:employee_id].to_i if valid_id?(row[:employee_id]) }.uniq)
+              .order(:id).lock.to_a.index_by(&:id)
+            revalidate_current_company_write_access!(company: current_company, capability: :manage_client_configuration)
+
+            rows.sort_by { |row| row[:employee_id].to_i }.each do |row|
+              profile, stale_row = confirm_row(row, employees, row_errors)
+              stale ||= stale_row
               confirmed << [ row, profile ] if profile
             end
             raise ActiveRecord::Rollback if row_errors.any?
 
-            confirmed.each { |row, profile| record_audit!(row, profile) }
+            confirmed.each { |row, profile| record_audit!(row, profile, rows.size) }
           end
 
-          if row_errors.any?
-            render json: {
-              error: "Nothing was saved. Fix the rows below and confirm again.",
-              row_errors: row_errors.sort_by { |error| error[:employee_id].to_i }
-            }, status: :unprocessable_entity
+          if stale
+            render json: { error: STALE_MESSAGE, code: "stale_work_profile", row_errors: sorted(row_errors) }, status: :conflict
+          elsif row_errors.any?
+            render json: { error: "Nothing was saved. Fix the rows below and confirm again.", row_errors: sorted(row_errors) },
+              status: :unprocessable_entity
           else
             render json: {
               data: {
-                confirmed: confirmed.map { |row, profile| { employee_id: profile.employee_id, profile: serialize_profile(profile) } }
+                confirmed: confirmed.map { |_row, profile| { employee_id: profile.employee_id, profile: serialize_profile(profile) } }
               }
             }
           end
         end
 
         private
+
+        # Active workers, without anyone still only a W-9 intake.
+        def reviewable_employees
+          Employee.where(company_id: current_company_id).active.not_w9_intake
+        end
+
+        # The same access the confirm request will be checked against,
+        # including a practice company's own limits.
+        def confirm_allowed?
+          company = current_company
+          return false unless company && current_user&.payroll_access_allowed?
+          return false unless StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: company)
+          if company.test_workspace? && !TestWorkspaceAccessPolicy.allowed?(
+            user: current_user, company: company, request_method: "POST", capability: :manage_client_configuration,
+            controller_path: controller_path, action_name: "confirm"
+          )
+            return false
+          end
+          return true unless company.contained?
+          return false if company.test_workspace? && company.migration_rehearsal_status != "ready"
+
+          !TestWorkspaceSafetyPolicy.blocked?(controller_path: controller_path, action_name: "confirm", request_method: "POST",
+            demo: company.demo?, legacy_demo: company.legacy_demo?)
+        end
 
         def confirm_rows
           raw = params[:rows]
@@ -79,67 +106,80 @@ module Api
             return render json: { error: "Confirm at most #{MAX_ROWS} workers at a time." }, status: :unprocessable_entity
           end
 
-          raw.map do |entry|
-            entry = entry.is_a?(ActionController::Parameters) ? entry : ActionController::Parameters.new({})
+          rows = raw.map do |entry|
+            entry = ActionController::Parameters.new({}) unless entry.is_a?(ActionController::Parameters)
             fields = entry[:work_profile]
             {
               employee_id: entry[:employee_id].to_s,
+              expected_latest_profile_id: entry.key?(:expected_current_profile_id) ? entry[:expected_current_profile_id] : EmployeeWorkProfileChangeService::UNCHECKED,
               attributes: fields.is_a?(ActionController::Parameters) ? fields.permit(*EmployeeWorkProfileChangeService::PERMITTED_ATTRIBUTES).to_h : nil
             }
           end
+          @duplicate_employee_ids = rows.map { |row| row[:employee_id] }.tally.select { |id, count| count > 1 && valid_id?(id) }.keys
+          rows
         end
 
-        # Returns the saved profile, or nil after adding the row's error. Each
-        # row runs in a savepoint so a database error in one row still lets
-        # the rest be checked; the outer transaction rolls everything back.
-        def confirm_row(row, row_errors)
+        def valid_id?(value)
+          value.match?(/\A[1-9]\d*\z/)
+        end
+
+        # Returns [profile, stale]. A failed row adds its error. Each row runs
+        # in a savepoint so a database error in one row still lets the rest
+        # be checked; the outer transaction rolls everything back.
+        def confirm_row(row, employees, row_errors)
           employee_id = row[:employee_id]
           add_error = ->(message, details = nil) { row_errors << { employee_id: employee_id.to_i, error: message, details: details }.compact }
 
-          unless employee_id.match?(/\A[1-9]\d*\z/)
-            add_error.call("This worker could not be found.")
-            return nil
+          unless valid_id?(employee_id)
+            add_error.call("This row does not name a worker.")
+            return [ nil, false ]
           end
-          if duplicate_employee_ids.include?(employee_id)
+          if @duplicate_employee_ids.include?(employee_id)
             add_error.call("This worker is listed more than once.")
-            return nil
+            return [ nil, false ]
           end
-          employee = Employee.where(company_id: current_company_id).active.find_by(id: employee_id)
+          employee = employees[employee_id.to_i]
           unless employee
             add_error.call("This worker could not be found, or is no longer active.")
-            return nil
+            return [ nil, false ]
           end
           if row[:attributes].blank?
             add_error.call("Work profile details are required.")
-            return nil
+            return [ nil, false ]
           end
 
-          ApplicationRecord.transaction(requires_new: true) do
-            EmployeeWorkProfileChangeService.call!(employee: employee, actor: current_user, attributes: row[:attributes])
+          profile = ApplicationRecord.transaction(requires_new: true) do
+            EmployeeWorkProfileChangeService.call!(
+              employee: employee, actor: current_user, attributes: row[:attributes],
+              expected_latest_profile_id: row[:expected_latest_profile_id]
+            )
           end
+          [ profile, false ]
+        rescue EmployeeWorkProfileChangeService::StaleProfile => e
+          add_error.call(e.message)
+          [ nil, true ]
         rescue EmployeeWorkProfileChangeService::Error => e
           add_error.call(e.message)
-          nil
+          [ nil, false ]
         rescue ActiveRecord::RecordInvalid => e
           add_error.call(e.record.errors.full_messages.to_sentence.presence || "Validation failed", e.record.errors.messages)
-          nil
+          [ nil, false ]
         rescue ActiveRecord::StatementInvalid => e
           Rails.logger.warn("[WorkProfileReview] Row failed for employee #{employee_id}: #{e.class}")
           add_error.call("This profile could not be saved. Check the details and try again.")
-          nil
+          [ nil, false ]
         end
 
-        def duplicate_employee_ids
-          @duplicate_employee_ids ||= Array(params[:rows]).filter_map { |entry| entry[:employee_id].to_s if entry.respond_to?(:[]) }
-            .tally.select { |_id, count| count > 1 }.keys
+        def sorted(row_errors)
+          row_errors.sort_by { |error| error[:employee_id].to_i }
         end
 
         # Each confirmed profile gets the same audit entry the single-profile
         # endpoint writes, marked as part of a bulk confirmation. Writing it
         # also stops the generic request audit from logging the batch again.
-        def record_audit!(row, profile)
+        def record_audit!(row, profile, row_count)
           AuditLog.record!(
-            actor: current_audit_actor,
+            user: current_user,
             company_id: current_company_id,
             action: "employee_work_profiles#create",
             record_type: "employee_work_profiles",
@@ -151,7 +191,7 @@ module Api
               employee_id: profile.employee_id,
               changed_fields: row[:attributes].keys.map { |key| "work_profile.#{key}" }.sort,
               bulk_confirmation: true,
-              bulk_row_count: params[:rows].size,
+              bulk_row_count: row_count,
               response_status: 200
             },
             ip_address: request.remote_ip,
@@ -160,8 +200,8 @@ module Api
           )
         end
 
-        def serialize_row(employee, profile)
-          status, status_reason = row_status(employee, profile)
+        def serialize_row(row)
+          employee = row[:employee]
           {
             employee_id: employee.id,
             name: employee.display_name,
@@ -172,61 +212,13 @@ module Api
             pay_rate: employee.pay_rate,
             pay_frequency: employee.pay_frequency,
             hire_date: employee.hire_date,
-            status: status,
-            status_reason: status_reason,
-            current_profile: profile && serialize_profile(profile),
-            earliest_effective_on: earliest_effective_on(employee, profile),
-            suggestion: status == "confirmed" ? nil : suggestion_for(employee, profile)
-          }
-        end
-
-        # Confirmed means what the hours worksheet needs: a confirmed profile
-        # with a reviewed overtime status for the worker's current pay type.
-        def row_status(employee, profile)
-          return [ "suggested", "No work profile yet. The suggestion below comes from the employee record." ] unless profile
-          unless profile.confirmed?
-            return [ "needs_confirmation", "This profile was set up but never confirmed." ]
-          end
-          if profile.pay_basis != employee.employment_type
-            return [ "needs_confirmation", "The employee record now says #{employee.employment_type}, but this profile says #{profile.pay_basis}." ]
-          end
-          if profile.overtime_status == "needs_review"
-            return [ "needs_confirmation", "Overtime status still needs review." ]
-          end
-
-          [ "confirmed", nil ]
-        end
-
-        def earliest_effective_on(employee, profile)
-          return (profile.effective_on + 1.day).iso8601 if profile
-
-          (employee.hire_date || PayrollBusinessClock.today).iso8601
-        end
-
-        # A starting point for the reviewer, never saved on its own. It keeps
-        # anything a current profile already records and fills the rest from
-        # the employee's pay type. An overtime exemption is never guessed.
-        def suggestion_for(employee, profile)
-          pay_basis = employee.employment_type
-          same_basis = profile && profile.pay_basis == pay_basis
-          salary = pay_basis == "salary"
-          overtime_status = if same_basis
-            profile.overtime_status
-          else
-            salary ? "needs_review" : "nonexempt"
-          end
-          {
-            effective_on: earliest_effective_on(employee, profile),
-            pay_basis: pay_basis,
-            overtime_status: overtime_status,
-            exemption_category: (profile.exemption_category if same_basis),
-            exemption_reason: (profile.exemption_reason if same_basis),
-            standard_weekly_hours: same_basis ? profile.standard_weekly_hours : (salary ? 40 : nil),
-            salary_covers_weekly_hours: (same_basis && profile.salary_covers_weekly_hours) || (salary ? 40 : nil),
-            salary_coverage_reason: (profile.salary_coverage_reason if same_basis),
-            daily_schedule: same_basis ? profile.daily_schedule.to_h : (salary ? STANDARD_SCHEDULE : {}),
-            timekeeping_mode: same_basis ? profile.timekeeping_mode : (salary ? "schedule_with_exceptions" : "manual"),
-            source: "operator_confirmed"
+            status: row[:status],
+            status_reason: row[:status_reason],
+            fixable: row[:fixable],
+            current_profile: row[:latest] && serialize_profile(row[:latest]),
+            earliest_effective_on: row[:earliest_effective_on]&.iso8601,
+            suggested_effective_on: row[:suggested_effective_on]&.iso8601,
+            suggestion: row[:suggestion]
           }
         end
 
