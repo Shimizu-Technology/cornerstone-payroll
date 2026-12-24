@@ -26,8 +26,6 @@ class WorkProfileReviewRows
     "sunday" => 0, "monday" => 8, "tuesday" => 8, "wednesday" => 8,
     "thursday" => 8, "friday" => 8, "saturday" => 0
   }.freeze
-  # A shift's effective work dates: its latest correction's, else its own.
-  WORKED_FROM_SQL = "COALESCE(latest_correction.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
   PAY_BASIS_ORDER = %w[salary hourly contractor].freeze
   # Covered with no end: the open profile carries on.
   FOREVER = Date.new(9999, 12, 31)
@@ -40,6 +38,7 @@ class WorkProfileReviewRows
     end
 
     def confirmed? = confirmed
+    def exempt? = overtime_status == "exempt"
   end
 
   attr_reader :coverage_start, :open_period_start, :go_live_effective_on
@@ -414,23 +413,24 @@ class WorkProfileReviewRows
       "starts on a workweek boundary, then confirm."
   end
 
-  # The open pay period, as payroll reads it:
-  # - PayrollTimeAllocationService refuses a salaried worker (salary
+  # The open pay period, as payroll reads it. This is an early warning:
+  # NativePayApply and PayrollTimeAllocationService still refuse on their
+  # own, and this aims to say so before a profile is saved.
+  # - PayrollTimeAllocationService refuses a salaried worker (paid as salary
+  #   at the period end, Employee#payroll_compensation_on, and on a salary
   #   profile on the period's last day, once confirmed) when more than one
   #   profile overlaps the period's legal workweeks, even when the change
   #   falls on a workweek boundary. Those workweeks follow the period's
   #   pinned workweek (PayPeriod#resolved_company_workweek), as allocation
   #   does;
-  # - when the profile changes inside the period's workweeks, the clocked
-  #   days the hours worksheet reads (worksheet_dates) must all fall under
-  #   one pay basis (the worksheet's unsupported_pay_basis), and that basis
-  #   must be the one Timekeeping::NativePayApply pays at the period end
-  #   (Employee#payroll_compensation_on(end date).employment_type, its
-  #   pay_basis_changed check). Profiles with no clocked day don't count:
-  #   an hourly profile ending Dec 19 and a contractor one from Dec 20, with
-  #   time only from Dec 21, price as contractor time alone. A salary
-  #   profile on a clocked day is held the same way (the worksheet prices
-  #   hourly and hourly-contractor time only).
+  # - when the profile changes inside the period's workweeks, the days the
+  #   hours worksheet prices (worksheet_dates) must each pass its
+  #   hourly_pay_basis? check and share one pay basis (unsupported_pay_basis),
+  #   and that basis must be the one Timekeeping::NativePayApply pays at the
+  #   period end (unsupported_pay_basis, pay_basis_changed). See
+  #   worked_hold_bases. Profiles with no priced day don't count: an hourly
+  #   profile ending Dec 19 and a contractor one from Dec 20, with time only
+  #   from Dec 21, price as contractor time alone.
   # Returns { salaried:, bases:, changes_on: (the first later profile's
   # start), next_start: } or nil.
   def open_period_hold(employee, profiles, from:, through:)
@@ -445,7 +445,8 @@ class WorkProfileReviewRows
     # Confirmed or not: the period-end profile has to be confirmed before
     # payroll prices the time, and then the allocation refuses, so the hold
     # shows now rather than after a confirm.
-    salaried = salary_overlapping.size > 1 && employee.employment_type == "salary" && last_day&.pay_basis == "salary"
+    salaried = salary_overlapping.size > 1 && last_day&.pay_basis == "salary" &&
+      employee.payroll_compensation_on(@open_period.end_date).employment_type == "salary"
     bases = salaried ? [] : worked_hold_bases(employee, profiles, range)
     return unless salaried || bases.any?
 
@@ -471,81 +472,113 @@ class WorkProfileReviewRows
     profile.effective_on <= date && (profile.ends_on.nil? || profile.ends_on >= date)
   end
 
-  # The pay bases that keep a profile change from being paid as clocked
-  # time (the worked bases plus the period-end basis), or [] when the
-  # worksheet and NativePayApply would accept it.
+  # The pay types that keep a profile change from being paid as clocked
+  # time, or [] when the hours worksheet and NativePayApply would accept it.
+  # Each worksheet day must pass the worksheet's own hourly_pay_basis? check
+  # against that day's compensation and profile, the days must share one
+  # profile pay basis, and that basis must be the one NativePayApply pays at
+  # the period end (an hourly worker, or an hourly contractor). Salary and
+  # flat-fee time never pass. Returns the profile bases and compensation
+  # types involved, for the note.
   def worked_hold_bases(employee, profiles, range)
     return [] unless overlapping(profiles, range).size > 1
 
-    worked = worksheet_dates(employee).filter_map { |date| profiles.find { |profile| covers?(profile, date) }&.pay_basis }.uniq
-    return [] if worked.empty?
+    days = worksheet_dates(employee).filter_map do |date|
+      profile = profiles.find { |candidate| covers?(candidate, date) }
+      [ profile, employee.payroll_compensation_on(date) ] if profile
+    end
+    return [] if days.empty?
 
-    paid_as = employee.payroll_compensation_on(@open_period.end_date).employment_type
-    return [] if worked == [ paid_as ]
+    paid = employee.payroll_compensation_on(@open_period.end_date)
+    bases = days.map { |profile, _comp| profile.pay_basis }.uniq
+    refused = days.any? { |profile, comp| !hourly_pay_basis?(comp, profile) } || bases.size > 1 ||
+      !hourly_paid?(paid) || bases.first != paid.employment_type
+    return [] unless refused
 
-    PAY_BASIS_ORDER.select { |basis| (worked + [ paid_as ]).include?(basis) }
+    involved = bases + days.map { |_profile, comp| comp.employment_type } + [ paid.employment_type ]
+    PAY_BASIS_ORDER.select { |basis| involved.include?(basis) }
   end
 
-  # The clocked days the hours worksheet reads for a worker
-  # (Timekeeping::NativeHoursWorksheetPreview): only workweeks holding a
-  # clocked day inside the pay period, and in those, every clocked day from
-  # the workweek's start through the period's end.
+  # Timekeeping::NativeHoursWorksheetPreview#hourly_pay_basis? (private in
+  # that engine, so asked of it directly rather than copied): a nonexempt
+  # hourly worker on an hourly profile, or an hourly contractor on a
+  # contractor profile.
+  def hourly_pay_basis?(comp, profile)
+    (@worksheet ||= Timekeeping::NativeHoursWorksheetPreview.new).send(:hourly_pay_basis?, comp, profile)
+  end
+
+  # Timekeeping::NativePayApply#row_problem's unsupported_pay_basis check on
+  # the period-end compensation.
+  def hourly_paid?(comp)
+    comp.employment_type == "hourly" || (comp.employment_type == "contractor" && comp.contractor_pay_type == "hourly")
+  end
+
+  # The days the hours worksheet prices for a worker
+  # (Timekeeping::NativeHoursWorksheetPreview#build_employee_preview_row):
+  # the workweeks holding a day inside the pay period, and in those, every
+  # day from the workweek's start through the period's end.
   def worksheet_dates(employee)
-    dates = worked_dates.fetch(employee.id, [])
+    dates = projected_dates(employee)
     period = @open_period.start_date..@open_period.end_date
     weeks = dates.select { |date| period.cover?(date) }.to_set { |date| workweek_start(date) }
     dates.select { |date| date <= period.end && weeks.include?(workweek_start(date)) }
   end
 
-  # Each worker's clocked work dates from the open pay period's first
-  # workweek through its end, read once per page, as the day projection
-  # reads them (Timekeeping::NativeDayProjection,
-  # PolicyEvaluator.affected_work_dates): every shift not undone and not
-  # settled by a current denial, on its latest corrected dates; an open
-  # shift runs to today, and a shift ending exactly at midnight doesn't
-  # touch the next day.
-  def worked_dates
-    @worked_dates ||= begin
-      scan = workweek_start(@open_period.start_date)..@open_period.end_date
-      TimekeepingShift.not_undone
-        .joins("JOIN timekeeping_clock_subjects cs ON cs.id = timekeeping_shifts.clock_subject_id " \
-          "AND cs.company_id = timekeeping_shifts.company_id")
-        .joins("LEFT JOIN LATERAL (" \
-          "SELECT c.id, c.corrected_clock_in_work_date, c.corrected_clock_out_work_date, c.corrected_clocked_out_at " \
-          "FROM timekeeping_shift_corrections c " \
-          "WHERE c.company_id = timekeeping_shifts.company_id AND c.shift_id = timekeeping_shifts.id " \
-          "ORDER BY c.revision_number DESC, c.id DESC LIMIT 1) latest_correction ON TRUE")
-        .where(company_id: @company.id)
-        .where("cs.employee_id IN (:ids)", ids: @employees.map(&:id).presence || [ 0 ])
-        .where("COALESCE(latest_correction.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) <= :finish " \
-          "AND (timekeeping_shifts.clocked_out_at IS NULL OR COALESCE(latest_correction.corrected_clock_out_work_date, " \
-          "timekeeping_shifts.clock_out_work_date, latest_correction.corrected_clock_in_work_date, " \
-          "timekeeping_shifts.clock_in_work_date) >= :start)", start: scan.begin, finish: scan.end)
-        # Settled as unpaid: the shift's latest decision is a denial that
-        # still covers its latest correction.
-        .where("NOT EXISTS (SELECT 1 FROM timekeeping_shift_review_decisions d " \
-          "WHERE d.company_id = timekeeping_shifts.company_id AND d.shift_id = timekeeping_shifts.id " \
-          "AND d.review_status = 'denied' AND d.shift_correction_id IS NOT DISTINCT FROM latest_correction.id " \
-          "AND NOT EXISTS (SELECT 1 FROM timekeeping_shift_review_decisions later " \
-          "WHERE later.company_id = d.company_id AND later.shift_id = d.shift_id AND later.decision_number > d.decision_number))")
-        .pluck(Arel.sql("cs.employee_id"), Arel.sql(WORKED_FROM_SQL),
-          Arel.sql("COALESCE(latest_correction.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date)"),
-          Arel.sql("COALESCE(latest_correction.corrected_clocked_out_at, timekeeping_shifts.clocked_out_at)"),
-          Arel.sql("timekeeping_shifts.timezone"))
-        .group_by(&:first)
-        .transform_values do |rows|
-          rows.flat_map { |_id, from, out_date, out_at, zone| shift_dates(from, out_date, out_at, zone) }.uniq.sort
-        end
+  # The work dates Timekeeping::NativeDayProjection emits for a worker over
+  # the open pay period's workweeks, projected or held, built from the same
+  # read-only calls it makes: ShiftReview#effective_review_snapshot_for_shift
+  # and PolicyEvaluator.shift_compensable_time_on_day. Nothing is locked or
+  # written. A date counts when
+  # - a shift has compensable time on it (or it is the clock-in day of a
+  #   shift with none), unless every such shift is completed and settled
+  #   by a current denial. An open shift, or a denial its evidence has moved
+  #   past, holds the day, and a held day is priced once approved;
+  # - or a current native_clock DailyTimeRecord sits on it: the projection
+  #   supersedes it (with a 0h revision when its time was removed) or holds
+  #   it, and the worksheet reads it either way.
+  # Only workers whose profiles change inside the period get here.
+  def projected_dates(employee)
+    (@projected_dates ||= {})[employee.id] ||= begin
+      range = workweek_start(@open_period.start_date)..(workweek_start(@open_period.end_date) + 6.days)
+      ledger = DailyTimeRecord.current.where(company_id: @company.id, employee_id: employee.id, work_date: range,
+        ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY).distinct.pluck(:work_date).to_set
+      (shift_dates(employee, range, ledger) | ledger.to_a).sort
     end
   end
 
-  def shift_dates(from, out_date, out_at, zone)
-    to = if out_at.nil? then @today
-    else
-      last = out_date || from
-      last > from && out_at.in_time_zone(zone.presence || "Pacific/Guam").seconds_since_midnight.zero? ? last - 1.day : last
+  def shift_dates(employee, range, ledger)
+    window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(range.begin - 2.days)
+    _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(range.end + 2.days)
+    shifts = TimekeepingShift.not_undone
+      .where(company_id: @company.id, clock_subject_id: TimekeepingClockSubject.where(company_id: @company.id, employee_id: employee.id).select(:id))
+      .overlapping_raw_or_effective_interval(window_start, window_end)
+      .includes(:work_choice_record).order(:clocked_in_at, :id).to_a
+    return [] if shifts.empty?
+
+    review = Timekeeping::ShiftReview.new
+    now = Time.current.floor(6)
+    settled = Hash.new { |hash, date| hash[date] = true }
+    shifts.each do |shift|
+      snapshot = review.effective_review_snapshot_for_shift(company: @company, shift: shift, now: now)
+      denied = shift.completed? && snapshot[:decision_current] && snapshot[:latest_decision]&.review_status == "denied"
+      snapshot[:full_workday_eval][:dates].each do |date|
+        next unless range.cover?(date) && touches?(snapshot, date, now)
+
+        settled[date] &&= denied
+      end
     end
-    (from..[ from, to ].max).to_a
+    settled.filter_map { |date, denied_only| date if !denied_only || ledger.include?(date) }
+  rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+    # The projection can't place this worker's time either, so payroll
+    # refuses it: count every day of the period's workweeks.
+    range.to_a
+  end
+
+  def touches?(snapshot, date, now)
+    slice = Timekeeping::PolicyEvaluator.shift_compensable_time_on_day(snapshot[:effective_proxy], work_date: date, now: now,
+      breaks: snapshot[:breaks])
+    slice.exact_seconds.positive? || slice.reported_seconds.positive? ||
+      (date == snapshot[:effective_calendar][:clock_in_work_date] && snapshot[:effective_calendar][:worked_seconds].to_i.zero?)
   end
 
   def open_period_note(hold)

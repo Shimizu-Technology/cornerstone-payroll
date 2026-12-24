@@ -3,11 +3,12 @@
 require "rails_helper"
 
 # The open-period holds, read the way payroll reads them:
-# - hourly and contractor time is held only when worked days fall under both
-#   profiles (the hours worksheet's unsupported_pay_basis reads worked
-#   entries, not every profile in the period);
-# - the salary rule uses the period's pinned workweek, as salary time
-#   allocation does (PayPeriod#resolved_company_workweek).
+# - the days the hours worksheet prices (those NativeDayProjection emits)
+#   must each pass its hourly_pay_basis? check on that day's compensation
+#   and profile, share one pay basis, and match the pay type NativePayApply
+#   pays at the period end;
+# - the salary rule reads the period-end compensation and the period's
+#   pinned workweek, as salary time allocation does.
 # Each case goes through the Work profiles page and go-live readiness.
 RSpec.describe "Work profile holds inside the open pay period", type: :request do
   include NativeTimePayFixture
@@ -94,13 +95,15 @@ RSpec.describe "Work profile holds inside the open pay period", type: :request d
       end
     end
 
+    # A denial covering the shift's evidence as it stands now.
     def deny!(shift)
       TenantScope.with_company(company.id) do
+        snapshot = Timekeeping::ShiftReview.new.material_snapshot_for_shift(company: company, shift: shift, now: Time.current)
         TimekeepingShiftReviewDecision.create!(company: company, clock_subject: shift.clock_subject, employee_id: worker.id,
           shift: shift, module_switch: setup[:activation], review_group: setup[:group], actor_user: admin, decision_number: 1,
           target_source_revision: 0, review_status: "denied", overtime_authorization_status: "not_applicable",
           compensable_worked_seconds: 0, reason: "Not worked", action_key: "deny-#{shift.id}", request_fingerprint: SecureRandom.hex(32),
-          decided_at: Time.current, metadata: {})
+          decided_at: Time.current, metadata: { "material_evidence_fingerprint" => snapshot[:material_evidence_fingerprint] })
       end
     end
 
@@ -141,10 +144,48 @@ RSpec.describe "Work profile holds inside the open pay period", type: :request d
     end
 
     it "doesn't count a shift whose current decision is a denial" do
-      deny!(worked!(Date.new(2026, 12, 17)).first)
-      worked!(Date.new(2026, 12, 21))
+      denied, = worked!(Date.new(2026, 12, 17), Date.new(2026, 12, 21))
+      deny!(denied)
 
       expect_payable
+    end
+
+    it "still counts a denial the shift's evidence has moved past" do
+      denied, = worked!(Date.new(2026, 12, 17), Date.new(2026, 12, 21))
+      deny!(denied)
+      # The work profile on the clock-in day is part of the denial's evidence.
+      TenantScope.with_company(company.id) do
+        worker.employee_work_profiles.find_by!(ends_on: Date.new(2026, 12, 19)).update_columns(standard_weekly_hours: 30)
+      end
+
+      expect_held("hourly and contractor")
+    end
+
+    it "counts a day a current native_clock record covers, even with no shift on it" do
+      TenantScope.with_company(company.id) do
+        DailyTimeRecord.create!(company: company, employee: worker, work_date: Date.new(2026, 12, 17),
+          workweek_started_on: Date.new(2026, 12, 13), scheduled_hours: 0, actual_worked_hours: 8, source: "native_clock",
+          ledger_key: "native_clock", revision: 1, projection_fingerprint: "a" * 64, projection_evidence: { "worked_seconds" => 28_800 })
+      end
+      worked!(Date.new(2026, 12, 21))
+
+      expect_held("hourly and contractor")
+    end
+
+    it "checks each day's own compensation: contractor pay from Tue Dec 22, a contractor profile from Sun Dec 20" do
+      TenantScope.with_company(company.id) do
+        initial = EmployeeCompensationChange.find_by!(employee_id: worker.id)
+        initial.update_columns(employment_type: "hourly", contractor_pay_type: nil, ends_on: Date.new(2026, 12, 21))
+        EmployeeCompensationChangeService.writing_for(worker.id) do
+          initial.dup.tap do |change|
+            change.assign_attributes(employment_type: "contractor", contractor_pay_type: "hourly", effective_on: Date.new(2026, 12, 22), ends_on: nil)
+          end.save!
+        end
+      end
+      # Mon Dec 21 is a contractor profile day, but paid as hourly.
+      worked!(Date.new(2026, 12, 21))
+
+      expect_held("hourly and contractor")
     end
 
     it "doesn't count the day a shift ends on exactly at midnight" do
@@ -201,6 +242,57 @@ RSpec.describe "Work profile holds inside the open pay period", type: :request d
       row = row_for(worker)
       expect(row).to include("status" => "needs_confirmation", "fixable" => false)
       expect(row["status_reason"]).to match(/can't calculate hourly and contractor time/)
+      expect(gaps(review)).to eq(1)
+    end
+  end
+
+  describe "a worker paid as salary in the compensation history" do
+    let(:setup) { native_pay_setup!(company, admin) }
+    let!(:review) { go_live_review! }
+    let!(:worker) do
+      employee = native_pay_employee!(company, admin, setup[:group], first_name: "Sela")
+      TenantScope.with_company(company.id) do
+        EmployeeCompensationChange.where(employee_id: employee.id).update_all(employment_type: "salary", salary_type: "annual")
+        employee.employee_work_profiles.find_by!(ends_on: nil).update_columns(pay_basis: "salary", overtime_status: "exempt",
+          exemption_category: "administrative")
+      end
+      open_period!
+      employee
+    end
+
+    def split!(ends_on, later_basis)
+      TenantScope.with_company(company.id) do
+        worker.employee_work_profiles.find_by!(ends_on: nil).update_columns(ends_on: ends_on)
+        # The employee record says hourly, so skip the pay type validation.
+        EmployeeWorkProfile.new(company: company, employee: worker.reload, effective_on: ends_on + 1.day, pay_basis: later_basis,
+          overtime_status: later_basis == "salary" ? "exempt" : "nonexempt", exemption_category: later_basis == "salary" ? "administrative" : nil,
+          standard_weekly_hours: 40, timekeeping_mode: "manual", source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: admin, confirmed_at: Time.current).save!(validate: false)
+      end
+    end
+
+    # The employee record still says hourly; allocation reads the
+    # period-end compensation.
+    it "holds a salary change inside the period by the compensation, not the employee record" do
+      split!(Date.new(2026, 12, 19), "salary")
+
+      row = row_for(worker)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => false)
+      expect(row["status_reason"]).to match(/a salaried worker/)
+      expect(gaps(review)).to eq(1)
+    end
+
+    # Salary to Sat Dec 26, hourly from Sun Dec 27: paid as salary at the
+    # period end, time clocked Mon Dec 21 under the salary profile. The
+    # worksheet prices hourly time only, so the salary time is held even
+    # though the bases match.
+    it "holds salary time even when the period-end pay type is salary too" do
+      split!(Date.new(2026, 12, 26), "hourly")
+      native_pay_shift!(company: company, employee: worker, activation: setup[:activation], work_date: Date.new(2026, 12, 21))
+
+      row = row_for(worker)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => false)
+      expect(row["status_reason"]).to match(/can't calculate salary time across that change/)
       expect(gaps(review)).to eq(1)
     end
   end

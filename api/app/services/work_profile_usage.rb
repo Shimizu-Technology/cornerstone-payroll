@@ -15,29 +15,13 @@
 #   later superseded (undone, denied, sent back) or a shift undone no
 #   longer counts, so undoing the approval reopens the profile.
 #
-# One exception, for a profile copied at go-live (source
-# "production_migration"): an approval doesn't count when it recorded the
-# copy's own pay basis and its approved clock-in date falls inside the copy.
-# Why that is safe:
-# - Timekeeping::ShiftReview fingerprints the work profile on the shift's
-#   clock-in date (compute_pay_policy_facts), so confirming the copy
-#   changes that approval's material evidence. Timekeeping::NativeDayProjection
-#   then no longer treats the approval as current, so
-#   NativeHoursWorksheetPreview and NativePayApply hold the day until it is
-#   approved again. An approval whose clock-in falls on an earlier profile
-#   (an overnight shift into the copy's first day) was never fingerprinted
-#   against the copy, so it still counts;
-# - nothing was paid from it: while the copy is unconfirmed or needs an
-#   overtime review, the worksheet suppresses pay for its dates
-#   (unconfirmed_work_profile), so no Payroll time was applied under it;
-# - manual hours and salary allocation (including the AIRE backfill's
-#   production_migration profiles) never pay from approvals, so the
-#   exception changes nothing for them. Committed payroll always counts.
-# Without it, approving time on the go-live day before confirming its copy
-# would leave no repair: a replacement can't start on the copy's first day.
+# No exception for a profile copied at go-live: an overnight approval can
+# run from an ended copy into a confirmed profile, so its later slice is
+# priced and paid, and rewriting the copy afterwards would change what that
+# payroll was explained by. Approved time on a copy's dates is sent back for
+# a fix in time review first (that supersedes the approval, so the profile
+# reopens), then the copy is confirmed and the time approved again.
 class WorkProfileUsage
-  GO_LIVE_COPY_SOURCE = "production_migration"
-
   # Clock-in and clock-out work dates, first as the decision approved them
   # (its own correction, else the shift's own), then as the shift stands now
   # (its latest correction, else its own).
@@ -49,10 +33,6 @@ class WorkProfileUsage
     "COALESCE(latest_correction.corrected_clock_out_work_date, s.clock_out_work_date, " \
       "latest_correction.corrected_clock_in_work_date, s.clock_in_work_date)"
   ].map { |column| Arel.sql(column) }.freeze
-
-  # range: the work dates counted; clock_in_on: the clock-in date the
-  # decision approved, the date ShiftReview fingerprinted the profile on.
-  Approval = Data.define(:range, :pay_basis, :clock_in_on)
 
   def initialize(company:, employee_ids:, calendar: CompanyWorkweekCalendar.new(company.id))
     @calendar = calendar
@@ -78,12 +58,8 @@ class WorkProfileUsage
     covered = profile.effective_on..(profile.ends_on || WorkProfileReviewRows::FOREVER)
     return { kind: :paid } if @paid_ranges.fetch(profile.employee_id, []).any? { |range| overlap?(range, covered) }
 
-    go_live_copy = profile.source == GO_LIVE_COPY_SOURCE
-    dates = @approvals.fetch(profile.employee_id, []).filter_map do |approval|
-      next unless overlap?(approval.range, covered)
-      next if go_live_copy && approval.pay_basis == profile.pay_basis && covered.cover?(approval.clock_in_on)
-
-      [ approval.range.begin, covered.begin ].max
+    dates = @approvals.fetch(profile.employee_id, []).filter_map do |range|
+      [ range.begin, covered.begin ].max if overlap?(range, covered)
     end
     { kind: :approved, on: dates.min } if dates.any?
   end
@@ -91,8 +67,8 @@ class WorkProfileUsage
   # The refusal for a profile someone relied on, saying what to do.
   def self.refusal(use)
     if use[:kind] == :approved
-      "Approved time on #{use[:on].strftime('%b %-d, %Y')} already used this profile. Undo that approval in time review " \
-        "and confirm again, or add a new profile instead"
+      "Approved time on #{use[:on].strftime('%b %-d, %Y')} already used this profile. In time review, send that shift " \
+        "back for a fix, then confirm this profile again, or add a new profile instead"
     else
       "Committed payroll already used this profile. Add a new profile instead"
     end
@@ -146,14 +122,10 @@ class WorkProfileUsage
       .distinct
       .pluck(
         Arel.sql("COALESCE(timekeeping_shift_review_decisions.employee_id, cs.employee_id)"),
-        Arel.sql("timekeeping_shift_review_decisions.metadata ->> 'work_profile_pay_basis'"),
         *WORK_DATE_COLUMNS
       )
     rows.group_by(&:first).transform_values do |entries|
-      entries.flat_map do |_id, pay_basis, *dates|
-        clock_in_on = dates.first
-        dates.each_slice(2).map { |from, to| Approval.new(range: from..[ from, to ].max, pay_basis: pay_basis, clock_in_on: clock_in_on) }
-      end.uniq
+      entries.flat_map { |_id, *dates| dates.each_slice(2).map { |from, to| from..[ from, to ].max } }.uniq
     end
   end
 end
