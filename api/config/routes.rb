@@ -1261,7 +1261,9 @@ Rails.application.routes.draw do
             post :invites, action: :create_invite
             post :paper_upload
           end
-          resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles
+          resources :work_profiles, only: [ :index, :create ], controller: :employee_work_profiles do
+            post :confirm, on: :member
+          end
           resources :tipped_occupations, only: %i[index create update destroy], controller: :employee_tipped_occupations
           resources :retirement_elections, only: [ :index, :create ], controller: :employee_retirement_elections
           resources :retirement_year_inputs, only: [ :index, :create ], controller: :employee_retirement_year_inputs

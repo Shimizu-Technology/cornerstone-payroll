@@ -13,6 +13,7 @@ class PayrollGoLiveReadiness
     values << "Lock the verified historical import" unless review.historical_import_batch.locked?
     values << "Activate the latest historical YTD bridge" unless review.historical_import_batch.historical_ytd_bridge&.applied?
     values << "Resolve every imported employee setup item" if company.employees.active.where(configuration_review_status: "needs_review").exists?
+    values << "Confirm every active worker's work profile from the go-live date on the Work profiles page" if work_profile_gap_count.positive?
     if review.setup_applied?
       company_setup = PayrollCompanySetupReview.new(review)
       if company_setup.missing_required_fields.any?
@@ -38,6 +39,7 @@ class PayrollGoLiveReadiness
       "historical_import_locked" => review.historical_import_batch.locked?,
       "historical_ytd_active" => review.historical_import_batch.historical_ytd_bridge&.applied? || false,
       "employees_needing_review" => company.employees.active.where(configuration_review_status: "needs_review").count,
+      "work_profile_gaps" => work_profile_gap_count,
       "company_setup_reviewed" => PayrollCompanySetupReview.new(review).reviewed_current?,
       "company_setup_gaps" => PayrollCompanySetupReview.new(review).missing_required_fields.count,
       "employees_missing_w4" => missing_w4_count,
@@ -67,6 +69,19 @@ class PayrollGoLiveReadiness
 
   def current_workweek
     @current_workweek ||= CompanyWorkweek.for_date(company.id, review.effective_on)
+  end
+
+  # Active workers whose clocked time can't all be paid from the go-live
+  # date through today, or through the first open pay period when that ends
+  # later: a day no confirmed, reviewed work profile covers, or a workweek
+  # split payroll can't price. WorkProfileReviewRows.for_go_live is also what
+  # the Work profiles page uses during go-live, so a later replacement that
+  # leaves earlier days unconfirmed does not clear this, and the page offers
+  # the fix.
+  def work_profile_gap_count
+    @work_profile_gap_count ||= WorkProfileReviewRows
+      .for_go_live(review, employees: company.employees.active.not_w9_intake.to_a)
+      .coverage_gaps.size
   end
 
   def missing_w4_count

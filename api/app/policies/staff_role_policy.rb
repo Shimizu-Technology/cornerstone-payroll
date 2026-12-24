@@ -554,6 +554,7 @@ class StaffRolePolicy
     "api/v1/admin/employees#transition_tax_classification" => :manage_platform,
     "api/v1/admin/employee_notes#original" => :reveal_hidden_employee_notes,
     "api/v1/admin/employee_work_profiles#create" => :manage_client_configuration,
+    "api/v1/admin/employee_work_profiles#confirm" => :manage_client_configuration,
     "api/v1/admin/employee_work_profile_reviews#confirm" => :manage_client_configuration,
     "api/v1/admin/quickbooks_stub_uploads#view_page" => :manage_client_configuration,
     "api/v1/admin/quickbooks_stub_uploads#preview" => :manage_client_configuration,

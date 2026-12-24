@@ -6,10 +6,10 @@ import type { Employee } from '@/types';
 import type { CompanyListItem } from '@/services/api';
 import { EmployeeWorkProfilePanel } from './EmployeeWorkProfilePanel';
 
-const mocks = vi.hoisted(() => ({ activeCompany: null as CompanyListItem | null, create: vi.fn() }));
+const mocks = vi.hoisted(() => ({ activeCompany: null as CompanyListItem | null, create: vi.fn(), confirm: vi.fn() }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 1, client_capabilities: ['manage_client_configuration'], ...mocks.activeCompany }, activeCompanyId: 1 }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
-vi.mock('@/services/api', () => ({ employeesApi: { createWorkProfile: mocks.create } }));
+vi.mock('@/services/api', () => ({ employeesApi: { createWorkProfile: mocks.create, confirmWorkProfile: mocks.confirm } }));
 vi.mock('./EmployeeTimeRecordsDialog', () => ({ EmployeeTimeRecordsDialog: () => null }));
 const employee = { id: 5, employment_type: 'salary', hire_date: '2026-01-01' } as Employee;
 
@@ -83,5 +83,104 @@ describe('work profile workspace permissions', () => {
     await user.click(screen.getByRole('button', { name: 'Set up profile' }));
     expect(screen.getByText('Contractor · paid straight time')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Confirm new profile' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('shows an hourly profile that still needs review as needing review, not confirmed', () => {
+    const hourly = { id: 6, employment_type: 'hourly', hire_date: '2026-01-01', current_work_profile: {
+      id: 8, effective_on: '2026-01-01', pay_basis: 'hourly', overtime_status: 'needs_review', confirmation_status: 'confirmed',
+      timekeeping_mode: 'manual', daily_schedule: {},
+    } } as unknown as Employee;
+    render(<EmployeeWorkProfilePanel employee={hourly} canManage onUpdated={vi.fn()} />);
+
+    expect(screen.getByText('Overtime status needs review')).toBeTruthy();
+    expect(screen.queryByText('Hourly · overtime eligible')).toBeNull();
+    expect(screen.getByText('Needs review')).toBeTruthy();
+    expect(screen.queryByText('Confirmed')).toBeNull();
+    // An hourly worker is never exempt, so the tile doesn't ask to choose.
+    expect(screen.getByText(/Confirm this worker’s profile so their overtime status is recorded/)).toBeTruthy();
+    expect(screen.queryByText(/Choose exempt/)).toBeNull();
+  });
+
+  it('confirms an unconfirmed profile in place, keeping its start date', async () => {
+    const user = userEvent.setup();
+    const onUpdated = vi.fn();
+    mocks.confirm.mockResolvedValue({ data: { id: 9 } });
+    const copied = { id: 6, employment_type: 'hourly', hire_date: '2026-01-01', current_work_profile: {
+      id: 9, effective_on: '2026-12-27', pay_basis: 'hourly', overtime_status: 'needs_review', confirmation_status: 'needs_confirmation',
+      standard_weekly_hours: 30, timekeeping_mode: 'manual', daily_schedule: {}, source: 'production_migration',
+    } } as unknown as Employee;
+    render(<EmployeeWorkProfilePanel employee={copied} canManage onUpdated={onUpdated} />);
+
+    await user.click(screen.getByRole('button', { name: 'Confirm this profile' }));
+    expect(screen.getByRole('heading', { name: 'Confirm this work profile' })).toBeTruthy();
+    expect(screen.getByTestId('in-place-effective-date').textContent).toContain('(kept)');
+    expect(screen.queryByText('Timekeeping method')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Confirm profile' }));
+
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    const [employeeId, profileId, payload, expected] = mocks.confirm.mock.calls[0];
+    expect([employeeId, profileId, expected]).toEqual([6, 9, 9]);
+    expect(payload).toMatchObject({ overtime_status: 'nonexempt' });
+    expect(payload).not.toHaveProperty('effective_on');
+    expect(payload).not.toHaveProperty('timekeeping_mode');
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(onUpdated).toHaveBeenCalled();
+  });
+
+  it('does not offer to confirm in place a profile that is already confirmed or no longer matches the pay type', () => {
+    const confirmed = { id: 6, employment_type: 'hourly', hire_date: '2026-01-01', current_work_profile: {
+      id: 8, effective_on: '2026-01-01', pay_basis: 'hourly', overtime_status: 'nonexempt', confirmation_status: 'confirmed',
+      timekeeping_mode: 'manual', daily_schedule: {},
+    } } as unknown as Employee;
+    const view = render(<EmployeeWorkProfilePanel employee={confirmed} canManage onUpdated={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Confirm this profile' })).toBeNull();
+
+    const moved = { ...confirmed, employment_type: 'salary', current_work_profile: { ...confirmed.current_work_profile, confirmation_status: 'needs_confirmation' } } as unknown as Employee;
+    view.rerender(<EmployeeWorkProfilePanel employee={moved} canManage onUpdated={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Confirm this profile' })).toBeNull();
+  });
+
+  it('shows an unconfirmed profile as needing confirmation', () => {
+    const copied = { ...employee, current_work_profile: {
+      id: 9, effective_on: '2026-01-01', pay_basis: 'salary', overtime_status: 'exempt', confirmation_status: 'needs_confirmation',
+      standard_weekly_hours: 40, timekeeping_mode: 'schedule_with_exceptions', daily_schedule: {},
+    } } as unknown as Employee;
+    render(<EmployeeWorkProfilePanel employee={copied} canManage onUpdated={vi.fn()} />);
+
+    expect(screen.getByText('Needs confirmation')).toBeTruthy();
+    expect(screen.queryByText('Confirmed')).toBeNull();
+  });
+
+  it('keeps the daily schedule optional for an hourly worker, with no hours-mismatch badge', async () => {
+    const user = userEvent.setup();
+    const hourly = { id: 6, employment_type: 'hourly', hire_date: '2026-01-01', current_work_profile: {
+      id: 8, effective_on: '2026-01-01', pay_basis: 'hourly', overtime_status: 'nonexempt', confirmation_status: 'confirmed',
+      standard_weekly_hours: 30, timekeeping_mode: 'schedule_with_exceptions', daily_schedule: { monday: 8 },
+    } } as unknown as Employee;
+    render(<EmployeeWorkProfilePanel employee={hourly} canManage onUpdated={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Change profile' }));
+
+    const label = screen.getByText(/Normal daily schedule/);
+    expect(label.textContent).toContain('(optional)');
+    expect(label.textContent).not.toContain('*');
+    expect(screen.queryByTestId('schedule-total')).toBeNull();
+  });
+
+  it('defaults the effective date from the Guam calendar, not the browser clock', async () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 3:30 PM Dec 24 UTC is already 1:30 AM Dec 25 in Guam.
+    vi.setSystemTime(new Date('2026-12-24T15:30:00Z'));
+    try {
+      const user = userEvent.setup();
+      const hourly = { id: 6, employment_type: 'hourly', hire_date: '2026-01-01' } as Employee;
+      render(<EmployeeWorkProfilePanel employee={hourly} canManage onUpdated={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Set up profile' }));
+      expect(screen.getByDisplayValue('2026-12-25')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+      process.env.TZ = previousTz;
+    }
   });
 });
