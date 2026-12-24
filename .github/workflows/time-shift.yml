@@ -56,7 +56,7 @@ jobs:
     services:
       postgres:
         # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
-        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
