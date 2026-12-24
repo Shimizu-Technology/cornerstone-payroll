@@ -73,9 +73,10 @@ module CertifiedPayroll
         project.assign_attributes(changes)
         apply_status(project, status, actor) if status
         check_sequence_number!(project)
-        Reports.check_setup_change!(project)
+        late_weeks = Reports.weeks_made_late(project)
         persist!(project)
-        audit!(locked, actor, switch, "certified_payroll_project#update", project)
+        extra = late_weeks.any? ? { late_report_weeks: late_weeks.map(&:iso8601) } : {}
+        audit!(locked, actor, switch, "certified_payroll_project#update", project, **extra)
         project
       end
     end

@@ -566,6 +566,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_24_160000) do
     t.integer "revision_number", default: 0, null: false
     t.string "revision_reason", limit: 500
     t.bigint "supersedes_report_id"
+    t.bigint "late_after_report_id"
     t.date "week_starting_on", null: false
     t.date "week_ending_on", null: false
     t.boolean "no_work_performed", default: false, null: false
@@ -585,6 +586,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_24_160000) do
     t.index ["company_id", "project_id", "week_starting_on"], name: "idx_certified_reports_company_week"
     t.index ["created_by_user_id"], name: "idx_certified_reports_created_by"
     t.index ["id", "company_id"], name: "idx_certified_reports_tenant_key", unique: true
+    t.index ["late_after_report_id", "company_id"], name: "idx_certified_reports_late_after", where: "(late_after_report_id IS NOT NULL)"
     t.index ["pay_period_id", "company_id"], name: "idx_certified_reports_pay_period", where: "(pay_period_id IS NOT NULL)"
     t.index ["project_id", "company_id"], name: "idx_certified_reports_project"
     t.index ["project_id", "payroll_sequence_number", "revision_number"], name: "idx_certified_reports_number_revision", unique: true
@@ -12479,6 +12481,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_24_160000) do
   add_foreign_key "certified_payroll_projects", "users", column: "archived_by_user_id", name: "fk_certified_payroll_projects_archived_by", on_delete: :restrict
   add_foreign_key "certified_payroll_projects", "users", column: "created_by_user_id", name: "fk_certified_payroll_projects_created_by", on_delete: :restrict
   add_foreign_key "certified_payroll_reports", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_reports_project", on_delete: :restrict
+  add_foreign_key "certified_payroll_reports", "certified_payroll_reports", column: ["late_after_report_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_reports_late_after", on_delete: :restrict
   add_foreign_key "certified_payroll_reports", "certified_payroll_reports", column: ["supersedes_report_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_reports_supersedes", on_delete: :restrict
   add_foreign_key "certified_payroll_reports", "companies", on_delete: :restrict
   add_foreign_key "certified_payroll_reports", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_reports_pay_period", on_delete: :restrict

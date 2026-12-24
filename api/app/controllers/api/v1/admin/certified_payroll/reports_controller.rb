@@ -125,7 +125,9 @@ module Api
               no_work_performed: report.no_work_performed, final_report: report.final_report, status: report.status,
               wd_references: report.wd_references_snapshot, totals: snapshot["totals"], snapshot_sha256: report.snapshot_sha256,
               built_at: report.built_at.iso8601, built_by_name: report.built_by&.name,
-              ready_at: report.ready_at&.iso8601, ready_by_name: report.ready_by&.name, version: report.version
+              ready_at: report.ready_at&.iso8601, ready_by_name: report.ready_by&.name, version: report.version,
+              # A late report (CertifiedPayroll::Reports.weeks): numbered after a later week's report, with the WH-347 note.
+              late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.report_notes(report).first
             }
             return json unless detail
 

@@ -28,7 +28,7 @@ function report(overrides: Partial<CertifiedReportRecord> = {}): CertifiedReport
     id: 31, project_id: 5, project_code: 'PROJ-A', label: '#1', payroll_sequence_number: 1, revision_number: 0, revision_reason: null,
     supersedes_report_id: null, week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', no_work_performed: false, final_report: false,
     status: 'draft', wd_references: [{ regime_key: 'federal_dbra', wd_number: 'GU20260010', modification_number: '1' }], totals,
-    version: '2026-06-20T00:00:00.000000Z', snapshot_sha256: 'a'.repeat(64), built_at: '2026-06-20T00:00:00Z', built_by_name: 'Sample Admin', ready_at: null, ready_by_name: null,
+    version: '2026-06-20T00:00:00.000000Z', late_after_report_id: null, late_note: null, snapshot_sha256: 'a'.repeat(64), built_at: '2026-06-20T00:00:00Z', built_by_name: 'Sample Admin', ready_at: null, ready_by_name: null,
     stale: false,
     snapshot: {
       days, totals,
@@ -219,6 +219,28 @@ describe('CertifiedPayrollReports', () => {
     expect(await screen.findByText(/A workweek change leaves this week only .*Jun 8.*Jun 9.* and .*Jun 12.*Jun 14/)).toBeTruthy();
     expect(screen.getByText(/A workweek change leaves this week only .*Jun 10.*Jun 11/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /Build No Work report/ })).toHaveLength(1);
+  });
+
+  it('marks a late report and shows its WH-347 note', async () => {
+    const late = report({ id: 32, label: '#2', payroll_sequence_number: 2, late_after_report_id: 31,
+      late_note: 'Late report for the week of June 7, 2026, submitted after report #1.' });
+    const later = report({ week_starting_on: '2026-06-14', week_ending_on: '2026-06-20' });
+    vi.mocked(api.get).mockResolvedValue(listing({ weeks: [], reports: [late, later] }));
+    renderPage();
+    expect(await screen.findByText('Late report for the week of June 7, 2026, submitted after report #1.')).toBeTruthy();
+    expect(screen.getAllByText('Late')).toHaveLength(1);
+  });
+
+  it('joins three or more held date ranges as a list', async () => {
+    vi.mocked(api.get).mockResolvedValue(listing({
+      weeks: [
+        { week_starting_on: '2026-06-08', week_ending_on: '2026-06-14', first_day: '2026-06-08', last_day: '2026-06-14', partial: true,
+          held_ranges: [{ start: '2026-06-08', end: '2026-06-08' }, { start: '2026-06-10', end: '2026-06-11' }, { start: '2026-06-14', end: '2026-06-14' }],
+          state: 'no_work_needed', message: null, report_id: null, report_label: null },
+      ],
+    }));
+    renderPage();
+    expect(await screen.findByText(/only Jun 8, 2026, Jun 10, 2026 – Jun 11, 2026 and Jun 14, 2026\./)).toBeTruthy();
   });
 
   it('sends the version the operator saw, and reloads the report when the server says it changed', async () => {

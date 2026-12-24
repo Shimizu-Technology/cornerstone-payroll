@@ -464,6 +464,9 @@ export interface CertifiedReportRecord {
   ready_by_name: string | null;
   /** Changes with every write; actions send it back so the server acts only on the report the operator saw. */
   version: string;
+  /** Set on a late report: numbered after a later week's report (submitted late, not renumbered). */
+  late_after_report_id: number | null;
+  late_note: string | null;
   /** Detail only: whether a rebuild now would differ, and why it can't be built when it can't. */
   stale?: boolean;
   message?: string;

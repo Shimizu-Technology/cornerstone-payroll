@@ -62,6 +62,11 @@ function weekLabel(start: string, end: string): string {
   return `${shortDate(start)} – ${shortDate(end)}`;
 }
 
+// "A", "A and B", "A, B and C".
+function listText(items: string[]): string {
+  return items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
 function referenceText(reference: CertifiedReportWdReference): string {
   return `${reference.wd_number} Mod ${reference.modification_number}`;
 }
@@ -249,9 +254,8 @@ function ProjectWeeks({
                       <p className="font-medium text-neutral-950">Week of {weekLabel(week.week_starting_on, week.week_ending_on)}</p>
                       {week.partial && (
                         <p className="text-sm text-neutral-600">
-                          A workweek change leaves this week only {week.held_ranges
-                            .map((range) => (range.start === range.end ? shortDate(range.start) : weekLabel(range.start, range.end)))
-                            .join(' and ')}.
+                          A workweek change leaves this week only {listText(week.held_ranges
+                            .map((range) => (range.start === range.end ? shortDate(range.start) : weekLabel(range.start, range.end))))}.
                         </p>
                       )}
                       <div className="flex flex-wrap items-center gap-2">
@@ -299,11 +303,13 @@ function ProjectWeeks({
                           ? 'No work performed on this project this week.'
                           : `${report.totals?.workers ?? 0} worker${report.totals?.workers === 1 ? '' : 's'} · project gross $${report.totals?.project_gross ?? '0.00'}`}
                       </span>
+                      {report.late_note && <span className="block text-sm text-neutral-600">{report.late_note}</span>}
                     </span>
                     <span className="flex flex-wrap gap-2">
                       <Badge variant={STATUS_VARIANTS[report.status]}>{STATUS_LABELS[report.status]}</Badge>
                       {report.no_work_performed && <Badge variant="outline">No Work</Badge>}
                       {report.final_report && <Badge variant="info">Final</Badge>}
+                      {report.late_after_report_id !== null && <Badge variant="outline">Late</Badge>}
                     </span>
                   </button>
                   {openReportId === report.id && (
@@ -384,6 +390,7 @@ function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChan
           {isDraft ? 'Rebuild it before marking it ready.' : report.status === 'ready_for_signature' ? 'Reopen it and rebuild it.' : 'It needs a revision.'}
         </Alert>
       )}
+      {report.late_note && <p className="text-sm text-neutral-700">{report.late_note}</p>}
       {report.revision_reason && <p className="text-sm text-neutral-700">Revised: {report.revision_reason}</p>}
       <dl className="grid gap-2 text-sm sm:grid-cols-3">
         <div><dt className="text-neutral-600">Wage determinations</dt><dd className="font-medium text-neutral-950">{report.wd_references.map(referenceText).join(', ') || 'None'}</dd></div>

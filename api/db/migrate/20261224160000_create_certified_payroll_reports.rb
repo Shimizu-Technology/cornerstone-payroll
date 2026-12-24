@@ -11,7 +11,8 @@ require_relative "support/certified_payroll_report_guards"
 #
 # Exactly one revision of a report number is live (not superseded), one live
 # report covers a project's week, and a project has at most one live Final
-# report. CertifiedPayrollReportGuards keeps identity fixed, lets figures
+# report. A late report (late_after_report_id) names the later week's report
+# it was submitted after. CertifiedPayrollReportGuards keeps identity fixed, lets figures
 # change only on drafts, limits status moves and refuses every delete.
 #
 # Additive: one new table under the standard company RLS policy
@@ -35,6 +36,9 @@ class CreateCertifiedPayrollReports < ActiveRecord::Migration[8.1]
       t.integer :revision_number, null: false, default: 0
       t.string :revision_reason, limit: 500
       t.bigint :supersedes_report_id
+      # A late report: a week that became reportable after a report for a later week already existed. It takes the
+      # next number and names that report (the WH-347 notes say "submitted after report #N"); NULL otherwise.
+      t.bigint :late_after_report_id
       t.date :week_starting_on, null: false
       t.date :week_ending_on, null: false
       t.boolean :no_work_performed, null: false, default: false
@@ -57,6 +61,7 @@ class CreateCertifiedPayrollReports < ActiveRecord::Migration[8.1]
       t.index %i[project_id week_starting_on], unique: true, where: "status <> 'superseded'", name: "idx_certified_reports_live_week"
       t.index :project_id, unique: true, where: "final_report AND status <> 'superseded'", name: "idx_certified_reports_live_final"
       t.index :supersedes_report_id, unique: true, where: "supersedes_report_id IS NOT NULL", name: "idx_certified_reports_supersedes"
+      t.index %i[late_after_report_id company_id], where: "late_after_report_id IS NOT NULL", name: "idx_certified_reports_late_after"
       t.index %i[company_id project_id week_starting_on], name: "idx_certified_reports_company_week"
       t.index %i[project_id company_id], name: "idx_certified_reports_project"
       t.index %i[pay_period_id company_id], where: "pay_period_id IS NOT NULL", name: "idx_certified_reports_pay_period"
@@ -93,6 +98,8 @@ class CreateCertifiedPayrollReports < ActiveRecord::Migration[8.1]
       name: "fk_certified_reports_pay_period", on_delete: :restrict
     add_foreign_key TABLE, TABLE, column: %i[supersedes_report_id company_id], primary_key: %i[id company_id],
       name: "fk_certified_reports_supersedes", on_delete: :restrict
+    add_foreign_key TABLE, TABLE, column: %i[late_after_report_id company_id], primary_key: %i[id company_id],
+      name: "fk_certified_reports_late_after", on_delete: :restrict
     add_foreign_key TABLE, :users, column: :built_by_user_id, name: "fk_certified_reports_built_by", on_delete: :restrict
     add_foreign_key TABLE, :users, column: :ready_by_user_id, name: "fk_certified_reports_ready_by", on_delete: :restrict
     add_foreign_key TABLE, :users, column: :created_by_user_id, name: "fk_certified_reports_created_by", on_delete: :restrict

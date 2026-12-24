@@ -15,6 +15,8 @@ class CertifiedPayrollReport < ApplicationRecord
   belongs_to :project, class_name: "CertifiedPayrollProject"
   belongs_to :pay_period, optional: true
   belongs_to :supersedes_report, class_name: "CertifiedPayrollReport", optional: true
+  # Set on a late report: the later week's report it was numbered after (CertifiedPayroll::Reports.weeks).
+  belongs_to :late_after_report, class_name: "CertifiedPayrollReport", optional: true
   belongs_to :built_by, class_name: "User", foreign_key: :built_by_user_id
   belongs_to :ready_by, class_name: "User", foreign_key: :ready_by_user_id, optional: true
   belongs_to :created_by, class_name: "User", foreign_key: :created_by_user_id

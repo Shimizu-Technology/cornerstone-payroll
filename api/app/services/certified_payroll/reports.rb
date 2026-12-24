@@ -148,11 +148,14 @@ module CertifiedPayroll
       end
 
       # The weeks in the window holding a date on or before stop, in order.
-      # It scans every date include? can accept (first_day to last_day, up to
-      # stop), so the two can't disagree; the Final cutoff is include?'s alone,
-      # since an interleaved week before Final can hold dates after Final's.
+      # It scans every date include? can accept, so the two can't disagree:
+      # first_day to last_day, up to stop, and with a Final report up to
+      # Final's first date + 5. A week before Final has its first date before
+      # Final's, and every date of a week falls within 6 days of its first, so
+      # no week before Final holds a later date (an interleaved one can still
+      # hold dates after Final's first, which is why the bound isn't Final's last).
       def weeks_through(stop)
-        last = [ stop, last_day ].compact.min
+        last = [ stop, last_day, final_week && calendar.week(final_week).first + 5 ].compact.min
         calendar.week_starts(first_day, last).select { |start| include?(start) }
       end
     end
@@ -171,9 +174,18 @@ module CertifiedPayroll
     # Every week of the project that has, or needs, a report, in order.
     # state: reported | ready | waiting | no_work_needed | not_ready |
     # blocked_correction (its paycheck has a supplemental correction, which
-    # reports can't show until CP-1.8b) | waiting_on_earlier (an earlier
-    # blocked_correction week, or an earlier week that hasn't ended, holds it
-    # back, since reports go in order).
+    # reports can't show until CP-1.8b) | waiting_on_earlier (an earlier week
+    # the project could report hasn't ended yet; it waits at most 6 days).
+    #
+    # Numbering (29 CFR 5.5(a)(3)(ii)(A), SPEC §6 item 1): reports are
+    # numbered as they are built, and weeks buildable at the same time go in
+    # order. A week that becomes reportable only after a later week's report
+    # exists (late work, a setup change, a correction) is never refused: it
+    # takes the next number and is marked late (late_after_report_id), as a
+    # missed weekly payroll is submitted late rather than renumbered. Only a
+    # week that can be built right now, or one that ends within 6 days, holds
+    # a later week back; a week that can't be built (waiting on a payroll,
+    # blocked on a correction) doesn't, so it can never stop the project.
     def weeks(project, today: guam_today)
       company_id = project.company_id
       live = CertifiedPayrollReport.where(company_id: company_id, project_id: project.id).live.index_by(&:week_starting_on)
@@ -184,27 +196,17 @@ module CertifiedPayroll
       window = no_work_window(project, candidates, final_week: final_week, calendar: calendar)
       candidates |= idle_weeks(window, today: today, calendar: calendar) if project.requires_no_work_reports
       relevant = relevant_week(window, candidates)
-      blocked = nil
       calendar.sort(candidates).filter_map do |start|
         report = live[start]
         next Week.for(calendar.week(start), "reported", report: report) if report
 
         week = open_week(project, start, today: today, final_week: final_week, calendar: calendar)
-        if week && %w[ready no_work_needed].include?(week.state)
-          message = earlier_message(calendar, start, today: today, reported: live.keys, blocked: blocked, relevant: relevant)
-          week = Week.for(calendar.week(start), "waiting_on_earlier", message: message) if message
+        if week && %w[ready no_work_needed].include?(week.state) &&
+            (unended = calendar.earlier_unended(start, today, except: live.keys, relevant: relevant))
+          week = Week.for(calendar.week(start), "waiting_on_earlier",
+            message: "Waiting for the week of #{LongDate.call(unended.start)} to end. It comes first, so its report gets the earlier number.")
         end
-        blocked ||= start if week&.state == "blocked_correction"
         week
-      end
-    end
-
-    # Why an earlier week holds this one back, or nil.
-    def earlier_message(calendar, start, today:, reported:, blocked:, relevant:)
-      if blocked
-        "Waiting on the report for the week of #{LongDate.call(blocked)}, which needs correction support (a later release)."
-      elsif (unended = calendar.earlier_unended(start, today, except: reported, relevant: relevant))
-        "Waiting for the week of #{LongDate.call(unended.start)} to end. It comes first, so its report gets the earlier number."
       end
     end
 
@@ -287,7 +289,9 @@ module CertifiedPayroll
         end
 
         check_order!(project, week)
-        result = ReportBuilder.new(project: project, week_starting_on: week).build!
+        late_after = later_reports(project, week).max_by(&:payroll_sequence_number)
+        notes = late_after ? [ late_note(week, late_after.payroll_sequence_number) ] : []
+        result = ReportBuilder.new(project: project, week_starting_on: week, notes: notes).build!
         if result.no_work_performed
           check_no_work_wanted!(project, week)
           check_no_work!(project, week)
@@ -296,15 +300,31 @@ module CertifiedPayroll
         number = project.next_payroll_sequence_number
         now = Time.current
         report = CertifiedPayrollReport.new(company: locked, project: project, payroll_sequence_number: number, revision_number: 0,
+          late_after_report: late_after,
           # The WH-347 frame (the row's 7-day CHECK); the dates the week holds are CalendarWeek's.
           week_starting_on: week, week_ending_on: week + 6, final_report: ActiveModel::Type::Boolean.new.cast(final_report) == true,
           status: "draft", created_by: actor, built_by: actor, built_at: now, **result_attributes(result))
         persist!(report)
         project.update!(next_payroll_sequence_number: number + 1)
         audit!(locked, actor, switch, "create", report, snapshot_sha256: report.snapshot_sha256,
-          no_work_performed: report.no_work_performed, final_report: report.final_report)
+          no_work_performed: report.no_work_performed, final_report: report.final_report, late_after_report_id: late_after&.id)
         report
       end
+    end
+
+    # The WH-347 note on a late report: it keeps the next number, and says which report it follows.
+    def late_note(week, after_number)
+      "Late report for the week of #{LongDate.call(week)}, submitted after report ##{after_number}."
+    end
+
+    # The builder for an existing report's week, with its late note.
+    def builder_for(report, project = report.project)
+      ReportBuilder.new(project: project, week_starting_on: report.week_starting_on, notes: report_notes(report))
+    end
+
+    def report_notes(report)
+      after = report.late_after_report
+      after ? [ late_note(report.week_starting_on, after.payroll_sequence_number) ] : []
     end
 
     # Rebuild a draft from the committed data as it is now. Unchanged data
@@ -313,7 +333,7 @@ module CertifiedPayroll
       with_report!(report, revalidate: revalidate) do |locked, switch, project, report|
         raise Setup::Conflict, "Only a draft report can be rebuilt. Reopen it first." unless report.draft?
 
-        result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
+        result = builder_for(report, project).build!
         # An already-numbered draft whose payroll was voided may become No Work; it keeps its number.
         check_no_work!(project, report.week_starting_on) if result.no_work_performed && !report.no_work_performed
         before = report.snapshot_sha256
@@ -331,7 +351,7 @@ module CertifiedPayroll
         check_version!(report, expected_version)
         raise Setup::Conflict, "Only a draft report can be marked ready for signature." unless report.draft?
 
-        fresh = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
+        fresh = builder_for(report, project).build!
         unless fresh.snapshot_sha256 == report.snapshot_sha256
           raise Setup::Conflict, "Payroll data for this week changed since the report was built. Rebuild it, check it, then mark it ready."
         end
@@ -387,12 +407,13 @@ module CertifiedPayroll
           raise Setup::Conflict, "Only a signed or submitted report is revised. Rebuild a draft instead."
         end
 
-        result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
+        result = builder_for(report, project).build!
         check_no_work!(project, report.week_starting_on) if result.no_work_performed
         report.update!(status: "superseded")
         now = Time.current
         revision = CertifiedPayrollReport.new(company: locked, project: project, payroll_sequence_number: report.payroll_sequence_number,
           revision_number: report.revision_number + 1, revision_reason: reason, supersedes_report: report,
+          late_after_report_id: report.late_after_report_id,
           week_starting_on: report.week_starting_on, week_ending_on: report.week_ending_on, final_report: report.final_report,
           status: "draft", created_by: actor, built_by: actor, built_at: now, **result_attributes(result))
         persist!(revision)
@@ -406,7 +427,7 @@ module CertifiedPayroll
     def freshness(report)
       return { stale: false } unless report.live?
 
-      fresh = ReportBuilder.new(project: report.project, week_starting_on: report.week_starting_on).build!
+      fresh = builder_for(report).build!
       { stale: fresh.snapshot_sha256 != report.snapshot_sha256 }
     rescue ReportBuilder::NotReady => error
       { stale: true, message: error.message }
@@ -429,31 +450,25 @@ module CertifiedPayroll
       if (existing = live.find_by(week_starting_on: week))
         raise Setup::Conflict, "Report #{existing.label} already covers this week. Rebuild or revise it instead."
       end
-      if (final = live.find_by(final_report: true))
+      calendar = WeekCalendar.new(project.company_id)
+      this = calendar.week(week)
+      final = live.find_by(final_report: true)
+      if final && this > calendar.week(final.week_starting_on)
         raise Setup::Conflict, "Report #{final.label} is this project's Final report, so no later week can be reported."
       end
-      if (later = later_reports(project, week).first)
-        raise Setup::Conflict, "Report #{later.label} already covers a later week. Reports are numbered in week order."
-      end
-
-      calendar = WeekCalendar.new(project.company_id)
+      # A later week's report never refuses this one: it is built late (see weeks). The refusals below are
+      # temporary: an earlier week ends within 6 days, or can be built right now.
       known = covered_weeks(project) | live.pluck(:week_starting_on)
       relevant = relevant_week(no_work_window(project, known, final_week: nil, calendar: calendar), known)
       if (unended = calendar.earlier_unended(week, guam_today, except: live.pluck(:week_starting_on), relevant: relevant))
         raise Setup::Conflict, "The week of #{LongDate.call(unended.start)} comes first and hasn't ended yet. Report it first, " \
           "so report numbers stay in week order."
       end
-      this = calendar.week(week)
       earlier = weeks(project).find do |entry|
-        calendar.week(entry.week_starting_on) < this && entry.state != "reported" && entry.state != "not_ready"
+        calendar.week(entry.week_starting_on) < this && %w[ready no_work_needed].include?(entry.state)
       end
       return unless earlier
 
-      if earlier.state == "blocked_correction"
-        raise Setup::Conflict, "Waiting on the report for the week of #{LongDate.call(earlier.week_starting_on)}, which needs correction " \
-          "support (a later release). Reports stay in week order, so later weeks wait for it."
-      end
-      raise Setup::Conflict, "#{earlier.message} Reports stay in week order, so later weeks wait for it." if earlier.state == "waiting_on_earlier"
       raise Setup::Conflict, "Report the week of #{LongDate.call(earlier.week_starting_on)} first, so report numbers stay in week order."
     end
 
@@ -469,29 +484,30 @@ module CertifiedPayroll
     # Setup fields that move the weeks a project must report.
     WINDOW_ATTRIBUTES = %w[requires_no_work_reports starts_on prime_contract_completed_on subcontract_completed_on contractor_role].freeze
 
-    # A project change can't make an earlier week need a report once a later
-    # week is reported: numbers go in week order (29 CFR 5.5(a)(3)(ii)(A)),
-    # so that week could never be built. Called by Setup.update_project! with
-    # the change assigned but not saved.
-    def check_setup_change!(project)
-      return unless WINDOW_ATTRIBUTES.any? { |attribute| project.will_save_change_to_attribute?(attribute) }
+    # The weeks a project change makes reportable before the latest live
+    # report: they will be built as late reports (see weeks). Called by
+    # Setup.update_project! with the change assigned but not saved; the
+    # change is never refused for them (refusing could leave a real earlier
+    # start or a missed No Work week unreportable), and the audit log records
+    # them. Weeks are compared as of the later of today and the latest
+    # report's first date + 7, when every week before it has ended, so a
+    # week that hasn't ended yet still counts.
+    def weeks_made_late(project)
+      return [] unless WINDOW_ATTRIBUTES.any? { |attribute| project.will_save_change_to_attribute?(attribute) }
 
       calendar = WeekCalendar.new(project.company_id)
       latest = live_reports(project).to_a.max_by { |report| calendar.week(report.week_starting_on) }
-      return unless latest
+      return [] unless latest
 
+      today = [ guam_today, calendar.week(latest.week_starting_on).first + 7 ].max
       saved = CertifiedPayrollProject.find(project.id)
-      added = required_before(project, latest.week_starting_on) - required_before(saved, latest.week_starting_on)
-      return if added.empty?
-
-      raise Setup::Invalid, "That change would need a report for the week of #{LongDate.call(calendar.sort(added).first)}, before report " \
-        "#{latest.label}, which already exists. Reports are numbered in week order, so keep the current setting."
+      calendar.sort(required_before(project, latest.week_starting_on, today) - required_before(saved, latest.week_starting_on, today))
     end
 
-    def required_before(project, week)
+    def required_before(project, week, today)
       calendar = WeekCalendar.new(project.company_id)
       this = calendar.week(week)
-      weeks(project).select { |entry| calendar.week(entry.week_starting_on) < this && %w[reported not_ready].exclude?(entry.state) }
+      weeks(project, today: today).select { |entry| calendar.week(entry.week_starting_on) < this && %w[reported not_ready].exclude?(entry.state) }
         .map(&:week_starting_on)
     end
 

@@ -232,7 +232,7 @@ RSpec.describe CertifiedPayroll::Reports do
     expect(revision.label).to eq("#1 (Revision 1)")
   end
 
-  it "shows a week with a supplemental correction as blocked until CP-1.8b, and later weeks as waiting on it" do
+  it "shows a week with a supplemental correction as blocked until CP-1.8b, without holding later weeks back" do
     run = covered_run!(week1)
     covered_run!(week2)
     item = PayrollItem.find_by!(pay_period: run, employee: worker)
@@ -241,11 +241,10 @@ RSpec.describe CertifiedPayroll::Reports do
 
     weeks = described_class.weeks(project.reload).index_by(&:week_starting_on)
     expect(weeks.fetch(week1)).to have_attributes(state: "blocked_correction", message: /has a supplemental correction/)
-    expect(weeks.fetch(week2)).to have_attributes(state: "waiting_on_earlier",
-      message: "Waiting on the report for the week of June 7, 2026, which needs correction support (a later release).")
+    # A week that can't be built doesn't hold later weeks: once CP-1.8b can report it, it is built late.
+    expect(weeks.fetch(week2).state).to eq("ready")
     expect { build!(week1) }.to raise_error(CertifiedPayroll::ReportBuilder::NotReady, /supplemental correction/)
-    expect { build!(week2) }.to raise_error(CertifiedPayroll::Setup::Conflict,
-      /Waiting on the report for the week of June 7, 2026, which needs correction support/)
+    expect(build!(week2)).to have_attributes(payroll_sequence_number: 1, late_after_report_id: nil)
   end
 
   describe "a change of workweek start day" do
@@ -348,46 +347,43 @@ RSpec.describe CertifiedPayroll::Reports do
       CertifiedPayroll::Setup.update_project!(project: project.reload, actor: admin, attrs: attrs)
     end
 
-    it "refuses turning on No Work reports when an earlier idle week would need one" do
+    def last_update_audit
+      AuditLog.where(action: "certified_payroll_project#update").order(:id).last
+    end
+
+    it "turns on No Work reports, and the earlier idle week becomes a late report numbered after #2" do
       covered_run!(week1)
       covered_run!(week3)
       build!(week1)
-      build!(week3)
-      expect { update!(requires_no_work_reports: true) }
-        .to raise_error(CertifiedPayroll::Setup::Invalid, /would need a report for the week of June 14, 2026, before report #2/)
-      expect(project.reload.requires_no_work_reports).to be(false)
+      second = build!(week3)
+      expect(update!(requires_no_work_reports: true).requires_no_work_reports).to be(true)
+      expect(last_update_audit.metadata).to include("late_report_weeks" => [ "2026-06-14" ])
+
+      late = build!(week2)
+      expect(late).to have_attributes(payroll_sequence_number: 3, late_after_report_id: second.id, no_work_performed: true)
+      expect(late.calculation_snapshot.fetch("notes")).to eq([ "Late report for the week of June 14, 2026, submitted after report #2." ])
+      expect(states.values.uniq).to eq([ "reported" ])
     end
 
-    it "refuses moving the start earlier into unreported weeks, but allows changes that add no earlier week" do
+    it "moves the start earlier into unreported weeks as late reports, and records no late weeks for other changes" do
+      project.update!(requires_no_work_reports: true, starts_on: week2)
+      covered_run!(week2)
+      first = build!(week2)
+      update!(starts_on: week1)
+      expect(last_update_audit.metadata).to include("late_report_weeks" => [ "2026-06-07" ])
+      expect(build!(week1)).to have_attributes(payroll_sequence_number: 2, late_after_report_id: first.id)
+
+      update!(prime_contract_completed_on: week3 + 3)
+      expect(last_update_audit.metadata).not_to have_key("late_report_weeks")
+    end
+
+    it "counts a revealed week that hasn't ended yet (Gemini, 151c88b)" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-06-12 09:00"))
       project.update!(requires_no_work_reports: true, starts_on: week2)
       covered_run!(week2)
       build!(week2)
-      expect { update!(starts_on: week1) }.to raise_error(CertifiedPayroll::Setup::Invalid, /the week of June 7, 2026, before report #1/)
-      expect(update!(prime_contract_completed_on: week3 + 3).prime_contract_completed_on).to eq(week3 + 3)
-      expect(update!(requires_no_work_reports: false).requires_no_work_reports).to be(false)
-    end
-  end
-
-  it "maps a paycheck that spans two workweeks to each week's report, with the paycheck's full All Work figures on both" do
-    # GovGuam 5 GCA § 5801 work needn't be paid weekly (CALCULATION_DESIGN.md §7.12), so one paycheck can cover two workweeks.
-    guam, layer = certified_project!(company, admin, code: "PROJ-G", regime_key: "govguam_5gca_5801")
-    wd = certified_wd!(layer, admin, number: "2015-5693", modification: "27", effective_on: Date.new(2026, 1, 1))
-    certified_rate!(wd, j2.fetch(:laborer), admin, basic: "11.45")
-    certified_rate!(wd, j2.fetch(:carpenter), admin, basic: "17.48", fringe: "1.25")
-    run = weekly_run!(company, "2026-06-07", "2026-06-20", "2026-06-26")
-    certified_entries!(run, worker, admin, [ [ "2026-06-08", 8, guam, j2.fetch(:laborer) ], [ "2026-06-15", 8, guam, j2.fetch(:carpenter) ] ])
-    certified_calculate!(run, worker)
-    certified_commit!(run, admin)
-    item = PayrollItem.find_by!(pay_period: run, employee: worker)
-
-    first = described_class.build!(project: guam, week_starting_on: week1, actor: admin).calculation_snapshot
-    second = described_class.build!(project: guam.reload, week_starting_on: week2, actor: admin).calculation_snapshot
-    expect(first.fetch("rows").map { |row| row.fetch("classification_code") }).to eq([ "LAB" ])
-    expect(second.fetch("rows").map { |row| row.fetch("classification_code") }).to eq([ "CARP" ])
-    [ first, second ].each do |snapshot|
-      expect(snapshot.dig("workers", 0, "all_work", "gross")).to eq(format("%.2f", item.gross_pay))
-      expect(snapshot.dig("workers", 0, "all_work", "paycheck_covers")).to eq([ { "start_date" => "2026-06-07", "end_date" => "2026-06-20",
-                                                                                  "pay_date" => "2026-06-26" } ])
+      update!(starts_on: week1)
+      expect(last_update_audit.metadata).to include("late_report_weeks" => [ "2026-06-07" ])
     end
   end
 

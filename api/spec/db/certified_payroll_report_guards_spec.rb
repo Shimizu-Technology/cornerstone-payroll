@@ -99,6 +99,31 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
     expect(revision.reload).to have_attributes(payroll_sequence_number: 1, revision_number: 1, status: "draft")
   end
 
+  it "accepts a late report only after a live report of the same project with a lower number, and keeps it on revisions" do
+    later = raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 6, 14), number: 2)
+    other = CertifiedPayrollProject.create!(company: company, code: "PROJ-B", name: "Project B", contractor_role: "prime", created_by: actor)
+    elsewhere = raw_certified_report!(company: company, project: other, actor: actor, week: Date.new(2026, 6, 14), number: 1)
+    refused(/certified_report_late/) do
+      raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 5, 31), number: 2, late_after_report: later)
+    end
+    refused(/certified_report_late/) do
+      raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 5, 31), number: 3, late_after_report: elsewhere)
+    end
+    late = raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 5, 31), number: 3, late_after_report: later)
+    refused(/certified_report_identity/) { late.update!(late_after_report_id: nil) }
+
+    late.reload.update!(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
+    late.update!(status: "signed")
+    late.update!(status: "superseded")
+    refused(/certified_report_revision/) do
+      raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 5, 31), number: 3, revision_number: 1,
+        supersedes_report: late, revision_reason: "Dropped the late flag")
+    end
+    revision = raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 5, 31), number: 3, revision_number: 1,
+      supersedes_report: late, revision_reason: "Corrected", late_after_report: later)
+    expect(revision.reload.late_after_report_id).to eq(later.id)
+  end
+
   it "keeps the ready time and person set exactly when the report is past draft" do
     refused(/certified_reports_ready_pair_check/) do
       raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 6, 14), number: 2,

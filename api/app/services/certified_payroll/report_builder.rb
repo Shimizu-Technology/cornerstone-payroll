@@ -49,8 +49,11 @@ module CertifiedPayroll
     # are @week's (Reports::CalendarWeek): fewer for a transition week.
     # Entries and lines are found by workweek_started_on, so a transition
     # week only ever gets its own dates' work.
-    def initialize(project:, week_starting_on:, calendar: nil)
+    # notes: the WH-347 notes (remarks) area, such as a late report's note;
+    # the snapshot carries them only when there are any.
+    def initialize(project:, week_starting_on:, calendar: nil, notes: [])
       @project = project
+      @notes = notes
       @company = project.company
       @week_start = week_starting_on.to_date
       @week_end = @week_start + 6
@@ -125,6 +128,7 @@ module CertifiedPayroll
       check_no_supplementals!
 
       snapshot = work? ? work_snapshot : no_work_snapshot
+      snapshot = snapshot.merge("notes" => @notes) if @notes.any?
       runs = lines.map(&:pay_period).uniq.sort_by { |run| [ run.pay_date, run.id ] }
       Result.new(snapshot: snapshot, snapshot_sha256: self.class.digest(snapshot), pay_period_id: runs.first&.id,
         source_pay_period_ids: runs.map(&:id).sort, no_work_performed: !work?, wd_references: snapshot.fetch("wd_references"),

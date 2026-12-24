@@ -32,7 +32,7 @@ const hours = (pattern: number[], ot: number[] = []): CertifiedReportRow['daily'
 const report1: CertifiedReportRecord = {
   id: 31, project_id: 5, project_code: 'PROJ-A', label: '#1', payroll_sequence_number: 1, revision_number: 0, revision_reason: null,
   supersedes_report_id: null, week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', no_work_performed: false, final_report: false,
-  status: 'draft', wd_references: [wd], totals, version: '2026-06-20T00:00:00.000000Z', snapshot_sha256: 'a'.repeat(64), built_at: '2026-06-20T00:00:00Z',
+  status: 'draft', wd_references: [wd], totals, version: '2026-06-20T00:00:00.000000Z', late_after_report_id: null, late_note: null, snapshot_sha256: 'a'.repeat(64), built_at: '2026-06-20T00:00:00Z',
   built_by_name: 'Sample Admin', ready_at: null, ready_by_name: null, stale: false,
   snapshot: {
     days, totals,
