@@ -12,6 +12,18 @@
 #   approved or its current corrected dates (the decision's metadata
 #   records the profile's classification).
 class WorkProfileUsage
+  # Clock-in and clock-out work dates, first as the decision approved them
+  # (its own correction, else the shift's own), then as the shift stands now
+  # (its latest correction, else its own).
+  WORK_DATE_COLUMNS = [
+    "COALESCE(approved_correction.corrected_clock_in_work_date, s.clock_in_work_date)",
+    "COALESCE(approved_correction.corrected_clock_out_work_date, s.clock_out_work_date, " \
+      "approved_correction.corrected_clock_in_work_date, s.clock_in_work_date)",
+    "COALESCE(latest_correction.corrected_clock_in_work_date, s.clock_in_work_date)",
+    "COALESCE(latest_correction.corrected_clock_out_work_date, s.clock_out_work_date, " \
+      "latest_correction.corrected_clock_in_work_date, s.clock_in_work_date)"
+  ].map { |column| Arel.sql(column) }.freeze
+
   def initialize(company:, employee_ids:, calendar: CompanyWorkweekCalendar.new(company.id))
     @calendar = calendar
     @paid_ranges = PayrollItem.joins(:pay_period)
@@ -61,21 +73,10 @@ class WorkProfileUsage
       .distinct
       .pluck(
         Arel.sql("COALESCE(timekeeping_shift_review_decisions.employee_id, cs.employee_id)"),
-        *work_date_columns("approved_correction"),
-        *work_date_columns("latest_correction")
+        *WORK_DATE_COLUMNS
       )
     rows.group_by(&:first).transform_values do |entries|
       entries.flat_map { |_id, *dates| dates.each_slice(2).map { |from, to| from..[ from, to ].max } }.uniq
     end
-  end
-
-  # Clock-in and clock-out work dates from `correction` when present, else
-  # the shift's own.
-  def work_date_columns(correction)
-    [
-      Arel.sql("COALESCE(#{correction}.corrected_clock_in_work_date, s.clock_in_work_date)"),
-      Arel.sql("COALESCE(#{correction}.corrected_clock_out_work_date, s.clock_out_work_date, " \
-        "#{correction}.corrected_clock_in_work_date, s.clock_in_work_date)")
-    ]
   end
 end

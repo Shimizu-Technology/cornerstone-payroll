@@ -141,6 +141,75 @@ RSpec.describe "Work profiles page during a go-live", type: :request do
     expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(0)
   end
 
+  # A replacement from Sep 27 would put a second salary profile inside the
+  # open parallel run's workweeks, so the row falls back to confirming the
+  # older profile in place. Sep 16-29 ends before the Thursday Oct 1
+  # go-live; Sep 21-Oct 4 straddles it.
+  [
+    [ Date.new(2026, 9, 16), Date.new(2026, 9, 29) ],
+    [ Date.new(2026, 9, 21), Date.new(2026, 10, 4) ]
+  ].each do |period_start, period_end|
+  it "confirms an older salary profile in place when a replacement from Sep 27 would split the open #{period_start.strftime('%b %-d')}-#{period_end.strftime('%b %-d')} parallel run" do
+    review = go_live_review!(Date.new(2026, 10, 1)) # Thursday; its workweek starts Sep 27.
+    build(:pay_period, company: company, start_date: period_start, end_date: period_end,
+      pay_date: period_end + 3.days, status: "draft", parallel_run: true).tap { |pay_period| pay_period.save!(validate: false) }
+    worker = create(:employee, :salary, company: company, department: nil, first_name: "Saul", last_name: "Synthetic",
+      hire_date: Date.new(2026, 1, 5))
+    older = create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 1, 5), **unconfirmed)
+    expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)
+
+    row = list["rows"].find { |entry| entry["employee_id"] == worker.id }
+    expect(row).to include("fixable" => true, "mode" => "confirm_existing", "profile_id" => older.id,
+      "suggested_effective_on" => "2026-01-05")
+
+    post "/api/v1/admin/employee_work_profile_reviews/confirm", as: :json, params: {
+      rows: [ { employee_id: worker.id, mode: "confirm_existing", profile_id: older.id, expected_current_profile_id: older.id,
+        work_profile: { overtime_status: "exempt", exemption_category: "administrative",
+          exemption_reason: "Confirmed exempt administrative duties" } } ]
+    }
+
+    expect(response).to have_http_status(:ok), response.body
+    expect(worker.employee_work_profiles.count).to eq(1)
+    expect(older.reload).to have_attributes(effective_on: Date.new(2026, 1, 5), confirmation_status: "confirmed")
+    expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(0)
+  end
+  end
+
+  describe "readiness looks only at its own window" do
+    let!(:review) { go_live_review!(Date.new(2026, 10, 1)) } # Through today, Dec 24; no pay period is open.
+
+    def salaried_split!(name, ends_on)
+      worker = create(:employee, :salary, company: company, department: nil, first_name: name, last_name: "Synthetic",
+        hire_date: Date.new(2026, 1, 5))
+      create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 10, 1), ends_on: ends_on)
+      create(:employee_work_profile, employee: worker, effective_on: ends_on + 1.day, notes: "Raise mid-workweek")
+      worker
+    end
+
+    it "doesn't block on a salary change scheduled mid-workweek after the window, though the page still flags it" do
+      worker = salaried_split!("Fern", Date.new(2027, 3, 3)) # Wed Mar 3 to Thu Mar 4, 2027.
+
+      expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(0)
+      expect(readiness(review).blockers).not_to include(blocker)
+      row = list["rows"].find { |entry| entry["employee_id"] == worker.id }
+      expect(row).to include("fixable" => false)
+      expect(row["status_reason"]).to match(/split the workweek of Feb 28, 2027/)
+    end
+
+    it "still blocks on a mid-workweek salary change inside the window" do
+      salaried_split!("Gale", Date.new(2026, 12, 16)) # Wed Dec 16 to Thu Dec 17.
+
+      expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)
+      expect(readiness(review).blockers).to include(blocker)
+    end
+
+    it "counts a split workweek that only partly overlaps the window" do
+      salaried_split!("Hale", Date.new(2026, 12, 25)) # Fri Dec 25 to Sat Dec 26; the workweek starts Sun Dec 20.
+
+      expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)
+    end
+  end
+
   it "goes back to the ordinary window once the go-live review is approved" do
     review = go_live_review!(Date.new(2026, 10, 1))
     review.update_columns(status: "approved", approved_at: Time.current)
@@ -200,7 +269,7 @@ RSpec.describe "Work profiles page during a go-live", type: :request do
       expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)
     end
 
-    it "doesn't offer to confirm a salary profile in place when confirming it would leave payroll refusing" do
+    it "holds a salary profile change in the period up front instead of offering to confirm the later profile" do
       worker = salaried!("Iris")
       create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 10, 1), ends_on: Date.new(2026, 12, 19))
       pending_profile = create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 12, 20), **unconfirmed)
@@ -208,11 +277,29 @@ RSpec.describe "Work profiles page during a go-live", type: :request do
       row = row_for(worker)
       expect(row).to include("status" => "needs_confirmation", "fixable" => false, "mode" => "replace", "profile_id" => nil,
         "suggestion" => nil)
-      expect(row["status_reason"]).to match(/Confirming this profile as it stands wouldn't clear this:/).and match(hold)
+      expect(row["status_reason"]).to match(hold).and match(/a salaried worker/)
       expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)
 
       # What the page refused to offer: confirmed anyway, payroll still holds it.
       pending_profile.update!(confirmation_status: "confirmed", confirmed_by: manager, confirmed_at: Time.current)
+      expect(row_for(worker)).to include("fixable" => false)
+      expect(row_for(worker)["status_reason"]).to match(hold)
+      expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)
+    end
+
+    it "holds two unconfirmed salary profiles changing on a boundary, so confirming the first can't leave the second stuck" do
+      worker = salaried!("Juno")
+      first = create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 10, 1), ends_on: Date.new(2026, 12, 19),
+        **unconfirmed)
+      second = create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 12, 20), **unconfirmed)
+
+      row = row_for(worker)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => false, "mode" => "replace", "profile_id" => nil)
+      expect(row["status_reason"]).to match(hold).and match(/a salaried worker/)
+      expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)
+
+      # Confirming either one anyway still leaves the same hold, on both.
+      [ first, second ].each { |profile| profile.update!(confirmation_status: "confirmed", confirmed_by: manager, confirmed_at: Time.current) }
       expect(row_for(worker)).to include("fixable" => false)
       expect(row_for(worker)["status_reason"]).to match(hold)
       expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)

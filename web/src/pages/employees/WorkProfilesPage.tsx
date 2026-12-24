@@ -95,8 +95,6 @@ function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInpu
   return problems;
 }
 
-// What confirming the selection will do: new dated profiles, profiles
-// confirmed where they stand, or both.
 // The earliest start that needs no warning: the coverage start, or during a
 // go-live the suggested start when that is earlier (a mid-workweek go-live
 // suggests the go-live workweek's first day for a clean replacement).
@@ -105,6 +103,8 @@ function backdateFrom(row: WorkProfileReviewRow, coverageStart: string, goLive: 
   return goLive && suggested && suggested < coverageStart ? suggested : coverageStart;
 }
 
+// What confirming the selection will do: new dated profiles, profiles
+// confirmed where they stand, or both.
 function confirmDialogSummary(rows: WorkProfileReviewRow[]): string {
   const inPlace = rows.filter((row) => row.mode === 'confirm_existing').length;
   const replaced = rows.length - inPlace;
