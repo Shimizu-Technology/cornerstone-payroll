@@ -13,6 +13,7 @@ class PayrollGoLiveReadiness
     values << "Lock the verified historical import" unless review.historical_import_batch.locked?
     values << "Activate the latest historical YTD bridge" unless review.historical_import_batch.historical_ytd_bridge&.applied?
     values << "Resolve every imported employee setup item" if company.employees.active.where(configuration_review_status: "needs_review").exists?
+    values << "Confirm every copied work profile on the Work profiles page" if unconfirmed_copied_work_profile_count.positive?
     if review.setup_applied?
       company_setup = PayrollCompanySetupReview.new(review)
       if company_setup.missing_required_fields.any?
@@ -38,6 +39,7 @@ class PayrollGoLiveReadiness
       "historical_import_locked" => review.historical_import_batch.locked?,
       "historical_ytd_active" => review.historical_import_batch.historical_ytd_bridge&.applied? || false,
       "employees_needing_review" => company.employees.active.where(configuration_review_status: "needs_review").count,
+      "unconfirmed_copied_work_profiles" => unconfirmed_copied_work_profile_count,
       "company_setup_reviewed" => PayrollCompanySetupReview.new(review).reviewed_current?,
       "company_setup_gaps" => PayrollCompanySetupReview.new(review).missing_required_fields.count,
       "employees_missing_w4" => missing_w4_count,
@@ -67,6 +69,18 @@ class PayrollGoLiveReadiness
 
   def current_workweek
     @current_workweek ||= CompanyWorkweek.for_date(company.id, review.effective_on)
+  end
+
+  # Work profiles the setup transfer copied from the predecessor that are
+  # still open and not confirmed and reviewed. Confirming a new profile on
+  # the Work profiles page ends the copy, which clears this.
+  def unconfirmed_copied_work_profile_count
+    @unconfirmed_copied_work_profile_count ||= EmployeeWorkProfile
+      .joins(:employee)
+      .where(employees: { company_id: company.id, status: "active" })
+      .where(source: "production_migration", effective_on: review.effective_on, ends_on: nil)
+      .where("employee_work_profiles.confirmation_status <> 'confirmed' OR employee_work_profiles.overtime_status = 'needs_review'")
+      .count
   end
 
   def missing_w4_count

@@ -1,4 +1,5 @@
 import { formatDate } from '@/lib/display-date';
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CalendarRange, CheckCircle2, Clock3, History, Scale, Settings2 } from 'lucide-react';
@@ -33,8 +34,9 @@ const STANDARD_SCHEDULE: Record<string, number> = {
   sunday: 0, monday: 8, tuesday: 8, wednesday: 8, thursday: 8, friday: 8, saturday: 0,
 };
 
+// Payroll dates are Guam calendar dates, wherever the browser is.
 function todayIsoDate(): string {
-  return new Date().toLocaleDateString('en-CA');
+  return guamBusinessDate();
 }
 
 function nextDate(date: string): string {
@@ -68,9 +70,9 @@ function initialInput(employee: Employee): EmployeeWorkProfileInput {
 }
 
 function statusLabel(profile: EmployeeWorkProfile): string {
+  if (profile.overtime_status === 'needs_review') return 'Overtime status needs review';
   if (profile.pay_basis === 'contractor') return 'Contractor · paid straight time';
   if (profile.pay_basis === 'hourly') return 'Hourly · overtime eligible';
-  if (profile.overtime_status === 'needs_review') return 'Overtime status needs review';
   return profile.overtime_status === 'exempt' ? 'Salary · overtime exempt' : 'Salary · overtime eligible';
 }
 
@@ -187,8 +189,22 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
               </div>
               <div className="rounded-2xl border border-neutral-200 bg-white p-4">
                 <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Confirmation</p>
-                <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-emerald-800"><CheckCircle2 className="h-4 w-4" />Confirmed</p>
-                <p className="mt-1 text-xs text-neutral-600">New changes create a dated record; this one is never overwritten.</p>
+                {current.confirmation_status === 'needs_confirmation' ? (
+                  <>
+                    <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-amber-800"><AlertTriangle className="h-4 w-4" />Needs confirmation</p>
+                    <p className="mt-1 text-xs text-neutral-600">Clocked hours can’t be paid until a manager confirms a profile.</p>
+                  </>
+                ) : current.overtime_status === 'needs_review' ? (
+                  <>
+                    <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-amber-800"><AlertTriangle className="h-4 w-4" />Needs review</p>
+                    <p className="mt-1 text-xs text-neutral-600">Choose exempt or eligible for overtime before clocked hours can be paid.</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-emerald-800"><CheckCircle2 className="h-4 w-4" />Confirmed</p>
+                    <p className="mt-1 text-xs text-neutral-600">New changes create a dated record; this one is never overwritten.</p>
+                  </>
+                )}
               </div>
             </div>
           ) : (
@@ -300,7 +316,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
 
             {form.timekeeping_mode === 'schedule_with_exceptions' && (
               <div>
-                <div className="mb-2 flex items-center justify-between gap-3"><label className="text-sm font-medium text-neutral-800">Normal daily schedule <span className="text-danger-600">*</span></label><span className={`text-xs font-semibold ${scheduleMatches ? 'text-emerald-700' : 'text-danger-700'}`}>{scheduledTotal} / {Number(form.standard_weekly_hours || 0)} hours</span></div>
+                <div className="mb-2 flex items-center justify-between gap-3"><label className="text-sm font-medium text-neutral-800">Normal daily schedule {salary ? <span className="text-danger-600">*</span> : <span className="text-xs font-normal text-neutral-500">(optional)</span>}</label>{salary ? <span data-testid="schedule-total" className={`text-xs font-semibold ${scheduleMatches ? 'text-emerald-700' : 'text-danger-700'}`}>{scheduledTotal} / {Number(form.standard_weekly_hours || 0)} hours</span> : null}</div>
                 <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
                   {WEEKDAYS.map(([key, label]) => <div key={key}><label className="mb-1 block text-center text-xs font-medium text-neutral-600">{label}</label><NumericInput value={Number(form.daily_schedule[key] || 0)} min={0} max={24} onValueChange={(value) => setForm({ ...form, daily_schedule: { ...form.daily_schedule, [key]: value || 0 } })} className="text-center" /></div>)}
                 </div>

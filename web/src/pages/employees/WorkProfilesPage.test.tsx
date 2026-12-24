@@ -254,13 +254,23 @@ describe('WorkProfilesPage', () => {
 
   it('will not confirm more workers than one request allows', async () => {
     const user = userEvent.setup();
-    api.list.mockResolvedValue({ data: list({ max_rows: 1 }) });
+    // Two hourly rows with complete suggestions, so only the limit can
+    // disable Confirm.
+    const second = row({ employee_id: 4, name: 'Devon Synthetic' });
+    api.list.mockResolvedValue({ data: list({ max_rows: 1, rows: [row({}), second], counts: { suggested: 2 } }) });
     renderPage();
     await screen.findByText('Avery Synthetic');
 
-    await user.click(screen.getByRole('checkbox', { name: /Select all shown \(2\)/ }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Avery Synthetic' }));
+    expect(screen.getByRole('button', { name: /Confirm selected/ })).toHaveProperty('disabled', false);
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select Devon Synthetic' }));
     expect(screen.getByText(/Confirm at most 1 workers at a time/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Confirm selected/ })).toHaveProperty('disabled', true);
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select Devon Synthetic' }));
+    expect(screen.queryByText(/Confirm at most 1 workers at a time/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Confirm selected/ })).toHaveProperty('disabled', false);
   });
 
   it('warns when a start date is moved before the open pay period', async () => {
@@ -274,6 +284,21 @@ describe('WorkProfilesPage', () => {
     await user.clear(start);
     await user.type(start, '2026-12-01');
     expect(within(avery).getByTestId('backdate-warning').textContent).toMatch(/before the open pay period/);
+  });
+
+  it('says "before this workweek" when no pay period is open', async () => {
+    const user = userEvent.setup();
+    api.list.mockResolvedValue({ data: list({ open_period_start: null, coverage_start: '2026-12-20' }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    const avery = rowFor('Avery Synthetic');
+    const start = within(avery).getByLabelText('Start date for Avery Synthetic');
+    await user.clear(start);
+    await user.type(start, '2026-12-14');
+    const warning = within(avery).getByTestId('backdate-warning').textContent;
+    expect(warning).toMatch(/before this workweek/);
+    expect(warning).not.toMatch(/open pay period/);
   });
 
   it('asks for a refresh when someone else changed a profile', async () => {

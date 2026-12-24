@@ -424,6 +424,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
                           draft={drafts[row.employee_id]}
                           editable={canConfirm && row.fixable}
                           coverageStart={list.coverage_start}
+                          hasOpenPeriod={Boolean(list.open_period_start)}
                           selected={selected.has(row.employee_id)}
                           serverErrors={rowErrors[row.employee_id]}
                           onToggle={() => toggle(row.employee_id)}
@@ -487,10 +488,11 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
   );
 }
 
-function ProfileRow({ row, companyId, coverageStart, draft, editable, selected, serverErrors, onToggle, onChange }: {
+function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, draft, editable, selected, serverErrors, onToggle, onChange }: {
   row: WorkProfileReviewRow;
   companyId: number;
   coverageStart: string;
+  hasOpenPeriod: boolean;
   draft: EmployeeWorkProfileInput | undefined;
   editable: boolean;
   selected: boolean;
@@ -529,7 +531,7 @@ function ProfileRow({ row, companyId, coverageStart, draft, editable, selected, 
 
       {editable && draft && draft.effective_on && draft.effective_on < coverageStart && (
         <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900" data-testid="backdate-warning">
-          This starts before the open pay period&apos;s first workweek ({formatDate(coverageStart)}). Payroll already committed is not recalculated.
+          This starts before {hasOpenPeriod ? "the open pay period's first workweek" : 'this workweek'} ({formatDate(coverageStart)}). Payroll already committed is not recalculated.
         </p>
       )}
       {editable && draft && <DetailFields row={row} draft={draft} onChange={onChange} />}

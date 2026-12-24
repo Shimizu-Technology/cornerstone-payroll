@@ -153,6 +153,9 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       expect(rows.fetch(mid_period.id)).to include("status" => "needs_confirmation", "fixable" => false, "suggestion" => nil)
       expect(rows.fetch(mid_period.id)["status_reason"]).to match(/starts on Dec 24, 2026, after the open pay period's first workweek \(Dec 13, 2026\)/)
       expect(rows.fetch(mid_period.id)["status_reason"]).to match(/existing profile's dates need correcting/)
+      # The floor is Dec 25, but a new profile has to start on a workweek
+      # boundary, so the date that decides it is Dec 27.
+      expect(rows.fetch(mid_period.id)["status_reason"]).to match(/no earlier than Dec 27, 2026, so it can't cover Dec 13, 2026/)
       expect(rows.fetch(future.id)).to include("status" => "needs_confirmation", "fixable" => false)
       expect(rows.fetch(on_time.id)["status"]).to eq("confirmed")
     end
@@ -173,6 +176,54 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
 
       expect(response.parsed_body["data"]).to include("open_period_start" => nil, "coverage_start" => "2026-12-20")
       expect(response.parsed_body.dig("data", "rows").find { |row| row["employee_id"] == hourly.id }["suggested_effective_on"]).to eq("2026-12-20")
+    end
+
+    it "does not call a worker confirmed when two profiles split a workweek in a way payroll can't price" do
+      split = create(:employee, :salary, company: company, department: nil, first_name: "Sid", last_name: "Split", hire_date: Date.new(2026, 1, 5))
+      aligned = create(:employee, :salary, company: company, department: nil, first_name: "Al", last_name: "Aligned", hire_date: Date.new(2026, 1, 5))
+      hourly_split = create(:employee, company: company, department: nil, first_name: "Hal", last_name: "Hourlysplit", hire_date: Date.new(2026, 1, 5))
+      # Exempt through Wednesday Dec 16, eligible for overtime from Thursday Dec 17: one workweek, two treatments.
+      create(:employee_work_profile, employee: split, effective_on: Date.new(2026, 1, 5), ends_on: Date.new(2026, 12, 16))
+      create(:employee_work_profile, employee: split, effective_on: Date.new(2026, 12, 17), overtime_status: "nonexempt",
+        exemption_category: nil, exemption_reason: nil)
+      # The same change on a workweek boundary is fine.
+      create(:employee_work_profile, employee: aligned, effective_on: Date.new(2026, 1, 5), ends_on: Date.new(2026, 12, 19))
+      create(:employee_work_profile, employee: aligned, effective_on: Date.new(2026, 12, 20), overtime_status: "nonexempt",
+        exemption_category: nil, exemption_reason: nil)
+      # Two hourly profiles price the same way, so a mid-week change doesn't block.
+      create(:employee_work_profile, employee: hourly_split, effective_on: Date.new(2026, 1, 5), ends_on: Date.new(2026, 12, 16))
+      create(:employee_work_profile, employee: hourly_split, effective_on: Date.new(2026, 12, 17), timekeeping_mode: "imported")
+
+      rows = list_rows
+      expect(rows.fetch(split.id)).to include("status" => "needs_confirmation", "fixable" => false, "suggestion" => nil)
+      expect(rows.fetch(split.id)["status_reason"]).to match(
+        /split the workweek of Dec 13, 2026: one ends on Dec 16, 2026 and the next starts on Dec 17, 2026/
+      )
+      expect(rows.fetch(aligned.id)["status"]).to eq("confirmed")
+      expect(rows.fetch(hourly_split.id)["status"]).to eq("confirmed")
+    end
+
+    it "does not suggest a mid-workweek start after a profile that ended mid-workweek" do
+      create(:employee_work_profile, employee: hourly, effective_on: Date.new(2026, 3, 2), ends_on: Date.new(2026, 12, 16))
+
+      row = list_rows.fetch(hourly.id)
+      expect(row).to include("status" => "needs_confirmation", "fixable" => false, "suggestion" => nil,
+        "earliest_effective_on" => "2026-12-17", "suggested_effective_on" => "2026-12-20")
+      expect(row["status_reason"]).to match(/ended on Dec 16, 2026/)
+      expect(row["status_reason"]).to match(/no earlier than Dec 20, 2026, so it can't cover Dec 17, 2026/)
+    end
+
+    it "finds a practice copy's open pay period, which always runs in parallel" do
+      allow_any_instance_of(Company).to receive(:practice_copy?).and_return(true)
+      allow_any_instance_of(Company).to receive(:contained?).and_return(false)
+      PayPeriod.where(company: company, status: "draft").delete_all
+      rehearsal = create(:pay_period, company: company, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 29),
+        pay_date: Date.new(2027, 1, 1))
+      expect(rehearsal.reload.parallel_run).to be(true)
+
+      get "/api/v1/admin/employee_work_profile_reviews"
+
+      expect(response.parsed_body["data"]).to include("open_period_start" => "2026-12-16", "coverage_start" => coverage_start)
     end
 
     context "when signed in as an accountant without client management" do
@@ -335,6 +386,16 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       confirm!(Array.new(201) { |index| { employee_id: index + 1, work_profile: hourly_fields } })
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["error"]).to eq("Confirm at most 200 workers at a time.")
+      expect(EmployeeWorkProfile.where(employee: hourly)).to be_empty
+    end
+
+    it "rejects a current profile id that is not a single id, without saving" do
+      [ { "id" => 1 }, [ 1 ], "abc" ].each do |bad|
+        confirm!([ { employee_id: hourly.id, expected_current_profile_id: bad, work_profile: hourly_fields } ])
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["row_errors"].map { |row| row["error"] }).to eq([ "This row's current profile is not valid. Refresh the page and try again." ])
+      end
       expect(EmployeeWorkProfile.where(employee: hourly)).to be_empty
     end
 

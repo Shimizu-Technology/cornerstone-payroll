@@ -48,8 +48,17 @@ class WorkProfileReviewRows
     covered_until = covered_until(employee, profiles, required_from)
     default_on = default_start(floor, latest)
     status, reason = status_for(employee, profiles, latest, required_from, covered_until)
-    fixable = status != "confirmed" && default_on <= covered_until
-    reason = [ reason, unfixable_note(floor, covered_until) ].compact.join(" ") if status != "confirmed" && !fixable
+    split_on = split_workweek_on(profiles)
+    if split_on
+      # A profile that only adds days at the end can't undo a split
+      # earlier in the history, so this row needs a date correction first.
+      status = "needs_confirmation"
+      reason = [ reason, split_note(split_on) ].compact.join(" ")
+      fixable = false
+    else
+      fixable = status != "confirmed" && default_on <= covered_until
+      reason = [ reason, unfixable_note(floor, default_on, covered_until) ].compact.join(" ") if status != "confirmed" && !fixable
+    end
 
     {
       employee: employee,
@@ -72,11 +81,11 @@ class WorkProfileReviewRows
   end
 
   # The open pay period's first workweek, but never before the floor. A
-  # profile that replaces an open one starts on a workweek boundary, so one
-  # legal workweek is never split between two profiles.
+  # profile that follows another one, open or ended, starts on a workweek
+  # boundary, so one legal workweek is never split between two profiles.
   def default_start(floor, latest)
     start = [ floor, @coverage_start ].compact.max
-    return start unless latest && latest.ends_on.nil?
+    return start unless latest
 
     week_start = workweek_start(start)
     week_start == start ? start : week_start + 7.days
@@ -132,9 +141,50 @@ class WorkProfileReviewRows
     end
   end
 
-  def unfixable_note(floor, covered_until)
-    "A new profile here can only start on #{label(floor)} or later, so it can't cover #{label(covered_until)}. " \
+  # Cites the date that decides it: the floor, or the next workweek start
+  # when the floor falls mid-workweek.
+  def unfixable_note(floor, default_on, covered_until)
+    earliest = if default_on > floor
+      "on a workweek boundary, so no earlier than #{label(default_on)}"
+    else
+      "on #{label(floor)} or later"
+    end
+    "A new profile here can only start #{earliest}, so it can't cover #{label(covered_until)}. " \
       "The existing profile's dates need correcting first."
+  end
+
+  # The first day from the coverage start on where one profile takes over
+  # from another in the middle of a legal workweek, and the two differ in a
+  # way payroll can't price inside one workweek: pay basis, exempt or
+  # straight time against overtime, or any salaried split (the hours
+  # worksheet blocks mixed_pay_basis_workweek and mixed_exemption_workweek;
+  # salary time allocation needs one profile per workweek).
+  def split_workweek_on(profiles)
+    profiles.each_cons(2) do |before, after|
+      next unless before.ends_on && before.ends_on + 1.day == after.effective_on
+      next if after.effective_on <= @coverage_start
+      next if workweek_start(after.effective_on) == after.effective_on
+      next unless mixed?(before, after)
+
+      return after.effective_on
+    end
+    nil
+  end
+
+  def mixed?(before, after)
+    before.pay_basis != after.pay_basis || straight_time?(before) != straight_time?(after) ||
+      before.pay_basis == "salary"
+  end
+
+  def straight_time?(profile)
+    profile.overtime_status == "exempt" || profile.pay_basis == "contractor"
+  end
+
+  def split_note(split_on)
+    week = workweek_start(split_on)
+    "Two work profiles split the workweek of #{label(week)}: one ends on #{label(split_on - 1.day)} and the next starts on " \
+      "#{label(split_on)}. Payroll can't price a workweek split between them. Correct the profile dates so the change " \
+      "starts on a workweek boundary, then confirm."
   end
 
   # A starting point for the reviewer, never saved on its own. Hourly and
@@ -170,9 +220,11 @@ class WorkProfileReviewRows
   end
 
   def earliest_open_period
-    PayPeriod.where(company_id: @company.id, status: OPEN_STATUSES, cycle: "regular", run_purpose: "regular",
-      correction_status: nil, parallel_run: false)
-      .without_training_baselines
+    scope = PayPeriod.where(company_id: @company.id, status: OPEN_STATUSES, cycle: "regular", run_purpose: "regular",
+      correction_status: nil)
+    # A practice copy runs its rehearsal periods as parallel runs.
+    scope = scope.where(parallel_run: false) unless @company.practice_copy?
+    scope.without_training_baselines
       .order(:start_date, :id)
       .first
   end

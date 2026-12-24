@@ -28,8 +28,8 @@ class EmployeeWorkProfileChangeService
     { daily_schedule: EmployeeWorkProfile::WEEKDAY_KEYS }
   ].freeze
 
-  def self.call!(employee:, actor:, attributes:, allow_needs_review: false, expected_latest_profile_id: UNCHECKED)
-    new(employee:, actor:, attributes:, allow_needs_review:, expected_latest_profile_id:).call!
+  def self.call!(employee:, actor:, attributes:, allow_needs_review: false, expected_latest_profile_id: UNCHECKED, confirm: true)
+    new(employee:, actor:, attributes:, allow_needs_review:, expected_latest_profile_id:, confirm:).call!
   end
 
   # allow_needs_review: only for callers that record an existing
@@ -40,12 +40,18 @@ class EmployeeWorkProfileChangeService
   # expected_latest_profile_id: the id of the worker's latest profile (open
   # or ended) when the caller loaded it, or nil for none. Checked under the
   # employee lock; leave it out to skip the check.
-  def initialize(employee:, actor:, attributes:, allow_needs_review: false, expected_latest_profile_id: UNCHECKED)
+  #
+  # confirm: false saves the profile as needs_confirmation, for a caller that
+  # copies a classification nobody has confirmed yet (go-live copying an
+  # unconfirmed or needs-review predecessor profile). It then shows on the
+  # Work profiles page for a person to confirm.
+  def initialize(employee:, actor:, attributes:, allow_needs_review: false, expected_latest_profile_id: UNCHECKED, confirm: true)
     @employee = employee
     @actor = actor
     @attributes = attributes.to_h.symbolize_keys
     @allow_needs_review = allow_needs_review
     @expected_latest_profile_id = expected_latest_profile_id
+    @confirm = confirm
   end
 
   def call!
@@ -67,9 +73,9 @@ class EmployeeWorkProfileChangeService
         @attributes.except(:effective_on).merge(
           company: @employee.company,
           effective_on: effective_on,
-          confirmed_by: @actor,
-          confirmed_at: Time.current,
-          confirmation_status: "confirmed"
+          confirmed_by: (@actor if @confirm),
+          confirmed_at: (Time.current if @confirm),
+          confirmation_status: @confirm ? "confirmed" : "needs_confirmation"
         )
       )
     end

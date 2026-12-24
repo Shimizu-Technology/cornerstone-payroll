@@ -86,4 +86,36 @@ RSpec.describe PayrollGoLiveReadiness do
     expect(readiness.facts.fetch("employee_document_gaps")).to eq(0)
     expect(readiness.blockers).not_to include("Resolve every required employee document checklist")
   end
+
+  describe "copied work profiles" do
+    let(:blocker) { "Confirm every copied work profile on the Work profiles page" }
+
+    def copied_profile!(employee, **attrs)
+      create(:employee_work_profile, employee:, effective_on: review.effective_on, source: "production_migration", **attrs)
+    end
+
+    it "blocks cutover while a copied profile is unconfirmed or its overtime status needs review" do
+      copied_profile!(create(:employee, company:), confirmation_status: "needs_confirmation", confirmed_by: nil, confirmed_at: nil)
+      copied_profile!(create(:employee, company:), overtime_status: "needs_review")
+
+      readiness = described_class.new(review)
+
+      expect(readiness.blockers).to include(blocker)
+      expect(readiness.facts.fetch("unconfirmed_copied_work_profiles")).to eq(2)
+    end
+
+    it "clears once each copy is confirmed, replaced, or belongs to an inactive worker" do
+      copied_profile!(create(:employee, company:))
+      replaced = create(:employee, company:)
+      copied_profile!(replaced, overtime_status: "needs_review", ends_on: review.effective_on + 13)
+      create(:employee_work_profile, employee: replaced, effective_on: review.effective_on + 14)
+      copied_profile!(create(:employee, company:, status: "inactive"), overtime_status: "needs_review")
+      create(:employee_work_profile, employee: create(:employee, company:), overtime_status: "needs_review", effective_on: review.effective_on)
+
+      readiness = described_class.new(review)
+
+      expect(readiness.facts.fetch("unconfirmed_copied_work_profiles")).to eq(0)
+      expect(readiness.blockers).not_to include(blocker)
+    end
+  end
 end

@@ -115,3 +115,70 @@ for (const viewport of VIEWPORTS) {
     });
   });
 }
+
+// The single-worker panel on the employee page: an hourly profile that
+// still needs review says so, and an hourly schedule has no required mark
+// or hours-mismatch badge.
+async function mockEmployeePage(page: Page) {
+  const employee = {
+    id: 31, company_id: 1, first_name: 'Employee', last_name: '07', full_name: 'Employee 07',
+    employment_type: 'hourly', pay_rate: 16.75, status: 'active', pay_frequency: 'biweekly', filing_status: 'single',
+    allowances: 0, additional_withholding: 0, w4_dependent_credit: 0, w4_form_version: 2025, w4_step2_multiple_jobs: false,
+    w4_step4a_other_income: 0, w4_step4b_deductions: 0, hire_date: '2026-02-02', retirement_rate: 0, roth_retirement_rate: 0,
+    current_work_profile: {
+      id: 70, employee_id: 31, company_id: 1, effective_on: '2026-02-02', pay_basis: 'hourly', overtime_status: 'needs_review',
+      standard_weekly_hours: 30, daily_schedule: { monday: 8 }, timekeeping_mode: 'schedule_with_exceptions',
+      source: 'production_migration', confirmation_status: 'confirmed',
+    },
+  };
+  await page.route('**/api/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    let body: unknown = { data: [], meta: { total_pages: 1 } };
+    if (path.endsWith('/auth/me')) body = { user: { id: 1, email: 'review@example.test', name: 'Review Admin', role: 'admin', organization_id: 1, company_id: 1, assigned_company_ids: [1] } };
+    else if (path.endsWith('/companies')) body = { companies: [{ id: 1, name: 'Synthetic Client', active: true, payroll_environment: 'live', pay_frequency: 'biweekly', client_capabilities: ['manage_client_configuration'] }], can_manage_clients: true, can_switch_company: false, current_company_id: 1 };
+    else if (path.endsWith('/employees/31')) body = { data: employee };
+    else if (path.endsWith('/admin/payroll_fields')) body = { payroll_fields: [] };
+    else if (path.endsWith('/employee_payroll_fields') || path.endsWith('/payroll_fields')) body = { employee_payroll_fields: [] };
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  });
+}
+
+for (const viewport of VIEWPORTS) {
+  test.describe(`follow-ups at ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport });
+
+    test('the employee panel shows an hourly needs-review profile as needing review', async ({ page }) => {
+      await mockEmployeePage(page);
+      await page.goto('/companies/1/employees/31/edit');
+      const panel = page.locator('div.rounded-2xl', { hasText: 'Confirmation' }).last();
+      await expect(page.getByText('Overtime status needs review')).toBeVisible();
+      await expect(page.getByText('Hourly · overtime eligible')).toHaveCount(0);
+      await expect(panel.getByText('Needs review', { exact: true })).toBeVisible();
+      await panel.scrollIntoViewIfNeeded();
+      await capture(page, 'panel-needs-review', viewport.width);
+
+      await page.getByRole('button', { name: 'Change profile' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText(/Normal daily schedule/)).toContainText('(optional)');
+      await expect(dialog.getByTestId('schedule-total')).toHaveCount(0);
+      await dialog.getByText(/Normal daily schedule/).scrollIntoViewIfNeeded();
+      await capture(page, 'panel-hourly-schedule', viewport.width);
+    });
+
+    test('the back-date warning says "this workweek" when no pay period is open', async ({ page }) => {
+      await mockPhoneLayoutApi(page);
+      await page.route('**/api/v1/admin/employee_work_profile_reviews', (route) => route.fulfill(json({
+        data: { ...list, open_period_start: null, coverage_start: '2026-12-20' },
+      })));
+      await page.goto('/companies/1/employees/work-profiles');
+      const row = page.getByTestId('work-profile-row').filter({ hasText: 'Employee 02' });
+      await row.getByRole('checkbox').check();
+      await row.getByLabel('Start date for Employee 02').fill('2026-12-14');
+      await expect(row.getByTestId('backdate-warning')).toContainText('before this workweek');
+      // Centre the warning so the sticky selection bar doesn't cover it.
+      await row.getByTestId('backdate-warning').evaluate((element) => element.scrollIntoView({ block: 'center' }));
+      await capture(page, 'work-profiles-no-open-period', viewport.width);
+    });
+  });
+}
+

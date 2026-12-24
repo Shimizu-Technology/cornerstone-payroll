@@ -132,6 +132,35 @@ RSpec.describe PayrollGoLiveSetupTransferService do
     expect(target.compensation_on(cutover)).to have_attributes(salary_type: "annual", pay_frequency: "biweekly", pay_rate: 52_000)
   end
 
+  it "copies only a confirmed, reviewed work profile as confirmed and holds readiness for the rest" do
+    cutover = PayrollBusinessClock.today + 30
+    department = create(:department, company: source_company)
+    reviewed, needs_review, unconfirmed = Array.new(3) do
+      source = create(:employee, company: source_company, department:, hire_date: Date.new(2026, 1, 5))
+      target = create(:employee, company:, ssn_encrypted: source.ssn_digits, hire_date: Date.new(2026, 1, 5))
+      [ source, target ]
+    end
+    create(:employee_work_profile, employee: reviewed.first, confirmed_by: actor)
+    create(:employee_work_profile, employee: needs_review.first, confirmed_by: actor, overtime_status: "needs_review")
+    create(:employee_work_profile, employee: unconfirmed.first, confirmed_by: nil, confirmed_at: nil,
+      confirmation_status: "needs_confirmation")
+
+    review = described_class.preview!(company:, source_company:, batch:, effective_on: cutover, actor:)
+    expect(review.validation_errors).to be_empty
+    described_class.apply!(review:, actor:, acknowledgement: described_class::ACKNOWLEDGEMENT)
+
+    copied = ->(pair) { pair.last.employee_work_profiles.find_by!(effective_on: cutover) }
+    expect(copied.call(reviewed)).to have_attributes(confirmation_status: "confirmed", source: "production_migration")
+    expect(copied.call(needs_review)).to have_attributes(confirmation_status: "needs_confirmation", overtime_status: "needs_review",
+      confirmed_by_id: nil, confirmed_at: nil)
+    expect(copied.call(unconfirmed)).to have_attributes(confirmation_status: "needs_confirmation", confirmed_by_id: nil)
+    expect(copied.call(unconfirmed).notes).to match(/still needs confirmation/)
+
+    readiness = PayrollGoLiveReadiness.new(review.reload)
+    expect(readiness.facts.fetch("unconfirmed_copied_work_profiles")).to eq(2)
+    expect(readiness.blockers).to include("Confirm every copied work profile on the Work profiles page")
+  end
+
   it "applies the predecessor's hourly contractor basis on a future cutover" do
     cutover = PayrollBusinessClock.today + 30
     source = create(:employee, :contractor, company: source_company, department: create(:department, company: source_company),

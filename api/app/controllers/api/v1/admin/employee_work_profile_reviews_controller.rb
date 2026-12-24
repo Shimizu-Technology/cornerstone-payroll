@@ -109,9 +109,11 @@ module Api
           rows = raw.map do |entry|
             entry = ActionController::Parameters.new({}) unless entry.is_a?(ActionController::Parameters)
             fields = entry[:work_profile]
+            expected = entry.key?(:expected_current_profile_id) ? entry[:expected_current_profile_id] : EmployeeWorkProfileChangeService::UNCHECKED
             {
               employee_id: entry[:employee_id].to_s,
-              expected_latest_profile_id: entry.key?(:expected_current_profile_id) ? entry[:expected_current_profile_id] : EmployeeWorkProfileChangeService::UNCHECKED,
+              expected_latest_profile_id: expected,
+              expected_valid: expected_id_valid?(expected),
               attributes: fields.is_a?(ActionController::Parameters) ? fields.permit(*EmployeeWorkProfileChangeService::PERMITTED_ATTRIBUTES).to_h : nil
             }
           end
@@ -121,6 +123,13 @@ module Api
 
         def valid_id?(value)
           value.match?(/\A[1-9]\d*\z/)
+        end
+
+        # The page sends the worker's current profile id, or null when they
+        # have none. Anything else (a list, an object, text) is a bad row.
+        def expected_id_valid?(value)
+          value.equal?(EmployeeWorkProfileChangeService::UNCHECKED) || value.nil? ||
+            (value.is_a?(Integer) && value.positive?) || (value.is_a?(String) && valid_id?(value))
         end
 
         # Returns [profile, stale]. A failed row adds its error. Each row runs
@@ -145,6 +154,10 @@ module Api
           end
           if row[:attributes].blank?
             add_error.call("Work profile details are required.")
+            return [ nil, false ]
+          end
+          unless row[:expected_valid]
+            add_error.call("This row's current profile is not valid. Refresh the page and try again.")
             return [ nil, false ]
           end
 
