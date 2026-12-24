@@ -102,6 +102,13 @@ RSpec.describe "Pay period detail read", type: :request do
   end
 
   describe "response" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    # The lock controls report times relative to now (for example "earliest_at" is
+    # 15 minutes ahead, to the minute). Freeze the clock so the batched and
+    # unbatched reads can't fall on different sides of a minute boundary.
+    around { |example| freeze_time { example.run } }
+
     it "matches the unbatched read for every committed eligibility outcome" do
       period = build_detail_read_period(ordinary_rows: 4)
 
