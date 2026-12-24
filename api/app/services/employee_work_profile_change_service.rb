@@ -3,6 +3,23 @@
 class EmployeeWorkProfileChangeService
   class Error < StandardError; end
 
+  # The fields a person may set when confirming a profile, for both the
+  # single-profile and the bulk confirmation endpoints.
+  PERMITTED_ATTRIBUTES = [
+    :effective_on,
+    :pay_basis,
+    :overtime_status,
+    :exemption_category,
+    :exemption_reason,
+    :standard_weekly_hours,
+    :salary_covers_weekly_hours,
+    :salary_coverage_reason,
+    :timekeeping_mode,
+    :source,
+    :notes,
+    { daily_schedule: EmployeeWorkProfile::WEEKDAY_KEYS }
+  ].freeze
+
   def self.call!(employee:, actor:, attributes:)
     new(employee:, actor:, attributes:).call!
   end

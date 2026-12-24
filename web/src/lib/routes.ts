@@ -52,6 +52,10 @@ export function formsTrackerPath(companyId: number): string {
   return `${employeesPath(companyId)}/forms`;
 }
 
+export function workProfilesPath(companyId: number): string {
+  return `${employeesPath(companyId)}/work-profiles`;
+}
+
 export function newEmployeePath(companyId: number, context: ReturnContext = {}): string {
   return withReturnContext(`${employeesPath(companyId)}/new`, context);
 }

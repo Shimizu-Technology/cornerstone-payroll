@@ -33,20 +33,7 @@ module Api
         end
 
         def work_profile_params
-          params.require(:work_profile).permit(
-            :effective_on,
-            :pay_basis,
-            :overtime_status,
-            :exemption_category,
-            :exemption_reason,
-            :standard_weekly_hours,
-            :salary_covers_weekly_hours,
-            :salary_coverage_reason,
-            :timekeeping_mode,
-            :source,
-            :notes,
-            daily_schedule: EmployeeWorkProfile::WEEKDAY_KEYS
-          )
+          params.require(:work_profile).permit(*EmployeeWorkProfileChangeService::PERMITTED_ATTRIBUTES)
         end
 
         def serialize(profile)

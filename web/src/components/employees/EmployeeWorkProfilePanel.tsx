@@ -22,6 +22,7 @@ import { EmployeeTimeRecordsDialog } from '@/components/employees/EmployeeTimeRe
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
+import { EXEMPT_REASON_PLACEHOLDER, NEEDS_REVIEW_NOTE, NONEXEMPT_SALARY_NOTE } from '@/components/employees/work-profile-notes';
 
 const WEEKDAYS = [
   ['sunday', 'Sun'], ['monday', 'Mon'], ['tuesday', 'Tue'], ['wednesday', 'Wed'],
@@ -203,7 +204,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
                   <option value="exempt">Exempt from overtime</option>
                   <option value="nonexempt">Eligible for overtime</option>
                 </Select>
-                {form.overtime_status === 'needs_review' && <p className="mt-1 text-xs text-amber-700">Choose a confirmed status before saving. Salary alone does not establish an overtime exemption.</p>}
+                {form.overtime_status === 'needs_review' && <p className="mt-1 text-xs text-amber-700">{NEEDS_REVIEW_NOTE}</p>}
               </div>
             </div>
 
@@ -219,7 +220,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
                 </div>
                 <div>
                   <label className="mb-1 block text-sm font-medium text-amber-950">Basis for exemption <span className="text-danger-600">*</span></label>
-                  <Textarea rows={2} value={form.exemption_reason || ''} onChange={(event) => setForm({ ...form, exemption_reason: event.target.value })} placeholder="Record who confirmed the duties test and the supporting basis." />
+                  <Textarea rows={2} value={form.exemption_reason || ''} onChange={(event) => setForm({ ...form, exemption_reason: event.target.value })} placeholder={EXEMPT_REASON_PLACEHOLDER} />
                 </div>
               </div>
             )}
@@ -244,11 +245,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
                   onChange={(event) => setForm({ ...form, salary_coverage_reason: event.target.value })}
                   placeholder="Example: Employment agreement confirms the weekly salary covers 45 straight-time hours."
                 />
-                <p className="mt-2 text-xs leading-5 text-primary-900">
-                  Confirm this from the compensation agreement. It is separate from the employee&apos;s normal schedule:
-                  overtime already covered as straight time receives the additional half-time premium, while overtime
-                  beyond the covered hours receives time-and-a-half.
-                </p>
+                <p className="mt-2 text-xs leading-5 text-primary-900">{NONEXEMPT_SALARY_NOTE}</p>
                 {Number(form.salary_covers_weekly_hours || 0) < 40 && (
                   <p className="mt-2 text-xs font-medium text-danger-700">Enter at least 40 covered hours.</p>
                 )}

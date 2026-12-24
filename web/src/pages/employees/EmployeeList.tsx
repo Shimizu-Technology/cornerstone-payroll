@@ -14,7 +14,8 @@ import {
   Users,
   Mail,
   Upload,
-  FileCheck2
+  FileCheck2,
+  Clock3
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -44,7 +45,7 @@ import { EmployeeReadinessBadge } from './EmployeeReadinessCard';
 import { useAuth } from '@/contexts/AuthContext';
 import { canWriteClientEmployeeProfile, canWriteCompany } from '@/lib/company-write-access';
 import { useCompany } from '@/contexts/CompanyContext';
-import { currentAppPath, employeeContactDetailsPath, employeePath, formsTrackerPath, newEmployeePath, w4ExemptRenewalsPath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
+import { currentAppPath, employeeContactDetailsPath, employeePath, formsTrackerPath, newEmployeePath, w4ExemptRenewalsPath, w4ReviewsPath, w9ReviewsPath, workProfilesPath } from '@/lib/routes';
 import { EmployeeIntakeSettingsPanel } from '@/components/employees/EmployeeIntakeSettingsPanel';
 import { EmployeeBulkImportModal } from '@/components/employees/EmployeeBulkImportModal';
 import { AddW9ContractorDialog } from '@/components/employees/AddW9ContractorDialog';
@@ -375,6 +376,12 @@ export function EmployeeList() {
               <Button variant="outline" onClick={() => navigate(formsTrackerPath(companyId))}>
                 <FileCheck2 className="mr-2 h-4 w-4" />
                 W-4 and W-9 tracker
+              </Button>
+            )}
+            {!isClient && (
+              <Button variant="outline" onClick={() => navigate(workProfilesPath(companyId))}>
+                <Clock3 className="mr-2 h-4 w-4" />
+                Work profiles
               </Button>
             )}
             {!isClient && hasCapability?.('payroll_operations') && activeCompany?.w4_digital_enabled === true && (
