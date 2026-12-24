@@ -334,10 +334,15 @@ class PayrollGoLiveSetupTransferService
     profile = EmployeeWorkProfile.for_date(source.id, review.effective_on)
     return unless profile
 
+    # Only a confirmed, reviewed classification carries over as confirmed.
+    # Anything else lands as needs_confirmation, so it shows on the Work
+    # profiles page and holds go-live readiness until someone confirms it.
+    trusted = profile.confirmed? && profile.overtime_status != "needs_review"
     EmployeeWorkProfileChangeService.call!(
       employee: target,
       actor: actor,
       allow_needs_review: true,
+      confirm: trusted,
       attributes: profile.attributes.symbolize_keys.slice(
         :pay_basis, :overtime_status, :exemption_category, :exemption_reason,
         :standard_weekly_hours, :salary_covers_weekly_hours, :salary_coverage_reason,
@@ -345,7 +350,8 @@ class PayrollGoLiveSetupTransferService
       ).merge(
         effective_on: review.effective_on.iso8601,
         source: "production_migration",
-        notes: "Confirmed from reviewed predecessor client #{review.source_company.name}"
+        notes: trusted ? "Confirmed from reviewed predecessor client #{review.source_company.name}" :
+          "Copied from predecessor client #{review.source_company.name}; still needs confirmation"
       )
     )
   end

@@ -71,8 +71,9 @@ function isSalaryNonexempt(draft: EmployeeWorkProfileInput): boolean {
 // save. The server checks again and has the final word.
 function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInput): string[] {
   const problems: string[] = [];
-  if (!draft.effective_on) problems.push('Choose a start date.');
-  else if (row.earliest_effective_on && draft.effective_on < row.earliest_effective_on) problems.push(`Start on or after ${formatDate(row.earliest_effective_on)}.`);
+  const inPlace = row.mode === 'confirm_existing';
+  if (!inPlace && !draft.effective_on) problems.push('Choose a start date.');
+  else if (!inPlace && row.earliest_effective_on && draft.effective_on < row.earliest_effective_on) problems.push(`Start on or after ${formatDate(row.earliest_effective_on)}.`);
   if (draft.overtime_status === 'needs_review') problems.push('Choose an overtime status.');
   if (draft.overtime_status === 'exempt') {
     if (draft.pay_basis !== 'salary') problems.push('Only salaried workers can be exempt.');
@@ -83,7 +84,8 @@ function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInpu
     if (Number(draft.salary_covers_weekly_hours || 0) < 40) problems.push('Enter at least 40 hours covered by salary.');
     if ((draft.salary_coverage_reason ?? '').trim().length < 10) problems.push('Record where the covered hours come from.');
   }
-  if (draft.pay_basis === 'salary') {
+  // Confirming in place keeps the profile's hours and schedule as they are.
+  if (draft.pay_basis === 'salary' && !inPlace) {
     if (!(Number(draft.standard_weekly_hours) > 0)) problems.push('Enter standard weekly hours.');
     else if (draft.timekeeping_mode === 'schedule_with_exceptions'
       && Math.abs(scheduleTotal(draft.daily_schedule) - Number(draft.standard_weekly_hours)) > 0.001) {
@@ -91,6 +93,42 @@ function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInpu
     }
   }
   return problems;
+}
+
+// What confirming a row does and what its draft was built from: the action,
+// the profile it acts on or replaces, and the suggested pay type.
+function rowTarget(row: WorkProfileReviewRow): string {
+  return [row.mode, row.profile_id ?? '', row.current_profile?.id ?? '', row.suggestion?.pay_basis ?? ''].join(':');
+}
+
+// The earliest start that needs no warning: the coverage start, or during a
+// go-live the suggested start when that is earlier (a mid-workweek go-live
+// suggests the go-live workweek's first day for a clean replacement).
+function backdateFrom(row: WorkProfileReviewRow, coverageStart: string, goLive: boolean): string {
+  const suggested = row.suggested_effective_on;
+  return goLive && suggested && suggested < coverageStart ? suggested : coverageStart;
+}
+
+// What confirming the selection will do: new dated profiles, profiles
+// confirmed where they stand, or both.
+function confirmDialogSummary(rows: WorkProfileReviewRow[]): string {
+  const inPlace = rows.filter((row) => row.mode === 'confirm_existing').length;
+  const replaced = rows.length - inPlace;
+  if (inPlace === 0) return 'Each worker gets a new dated profile from the start date shown.';
+  if (replaced === 0) {
+    return inPlace === 1
+      ? 'The existing profile is confirmed as it stands, keeping its start date; only the overtime decision is recorded.'
+      : 'Each existing profile is confirmed as it stands, keeping its start date; only the overtime decision is recorded.';
+  }
+  return `${replaced} ${replaced === 1 ? 'worker gets' : 'workers get'} a new dated profile from the start date shown, and `
+    + `${inPlace} existing ${inPlace === 1 ? 'profile is' : 'profiles are'} confirmed as ${inPlace === 1 ? 'it stands' : 'they stand'}, keeping ${inPlace === 1 ? 'its' : 'their'} start ${inPlace === 1 ? 'date' : 'dates'}.`;
+}
+
+// Confirming in place sends only the overtime decision and its fields; the
+// server keeps the profile's start date, pay type, hours and schedule.
+function confirmPayloadFor(draft: EmployeeWorkProfileInput): Partial<EmployeeWorkProfileInput> {
+  const { overtime_status, exemption_category, exemption_reason, salary_covers_weekly_hours, salary_coverage_reason } = payloadFor(draft);
+  return { overtime_status, exemption_category, exemption_reason, salary_covers_weekly_hours, salary_coverage_reason };
 }
 
 // Only the fields that apply to the choice made, so a hidden field never
@@ -175,6 +213,9 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const loadSeq = useRef(0);
+  // Each draft's row action (mode and profile), so a refresh that changes
+  // what confirming does rebuilds the draft instead of keeping stale fields.
+  const draftTargets = useRef<Record<number, string>>({});
 
   const load = useCallback(async (signal?: AbortSignal) => {
     const seq = ++loadSeq.current;
@@ -183,16 +224,28 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
       if (signal?.aborted || seq !== loadSeq.current) return;
       setList(data);
       setLoadError(null);
-      // Keep what someone already typed for a row that still needs it.
+      // Keep what someone already typed for a row that still needs it and
+      // whose action didn't change; a changed action starts over, unselected.
+      const previousTargets = draftTargets.current;
+      const targets: Record<number, string> = {};
+      const changed = new Set<number>();
+      data.rows.forEach((row) => {
+        targets[row.employee_id] = rowTarget(row);
+        if (previousTargets[row.employee_id] !== undefined && previousTargets[row.employee_id] !== targets[row.employee_id]) {
+          changed.add(row.employee_id);
+        }
+      });
+      draftTargets.current = targets;
       setDrafts((current) => {
         const next: Record<number, EmployeeWorkProfileInput> = {};
         data.rows.forEach((row) => {
-          const draft = current[row.employee_id] ?? draftFrom(row);
+          const draft = (changed.has(row.employee_id) ? undefined : current[row.employee_id]) ?? draftFrom(row);
           if (draft && row.fixable) next[row.employee_id] = draft;
         });
         return next;
       });
-      setSelected((current) => new Set([...current].filter((id) => data.rows.some((row) => row.employee_id === id && row.fixable))));
+      setSelected((current) => new Set([...current].filter((id) => !changed.has(id)
+        && data.rows.some((row) => row.employee_id === id && row.fixable))));
     } catch (error) {
       if (signal?.aborted || seq !== loadSeq.current) return;
       setLoadError(error instanceof Error ? error.message : 'Work profiles could not be loaded.');
@@ -261,7 +314,9 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
       const { data } = await workProfileReviewsApi.confirm(companyId, selectedRows.map((row) => ({
         employee_id: row.employee_id,
         expected_current_profile_id: row.current_profile?.id ?? null,
-        work_profile: payloadFor(drafts[row.employee_id]),
+        ...(row.mode === 'confirm_existing' && row.profile_id
+          ? { mode: 'confirm_existing' as const, profile_id: row.profile_id, work_profile: confirmPayloadFor(drafts[row.employee_id]) }
+          : { mode: 'replace' as const, work_profile: payloadFor(drafts[row.employee_id]) }),
       })));
       const count = data.confirmed.length;
       // Show what was saved right away, so a failed reload can't leave
@@ -424,6 +479,8 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
                           draft={drafts[row.employee_id]}
                           editable={canConfirm && row.fixable}
                           coverageStart={list.coverage_start}
+                          hasOpenPeriod={Boolean(list.open_period_start)}
+                          goLive={Boolean(list.go_live_effective_on)}
                           selected={selected.has(row.employee_id)}
                           serverErrors={rowErrors[row.employee_id]}
                           onToggle={() => toggle(row.employee_id)}
@@ -467,7 +524,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
           <DialogHeader>
             <DialogTitle>Confirm {selectedRows.length} work {selectedRows.length === 1 ? 'profile' : 'profiles'}?</DialogTitle>
             <DialogDescription>
-              Each worker gets a new dated profile from the start date shown. Payroll already paid is not changed.
+              {confirmDialogSummary(selectedRows)} Payroll already paid is not changed.
               If any row has a problem, nothing is saved.
             </DialogDescription>
           </DialogHeader>
@@ -487,10 +544,12 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
   );
 }
 
-function ProfileRow({ row, companyId, coverageStart, draft, editable, selected, serverErrors, onToggle, onChange }: {
+function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, goLive, draft, editable, selected, serverErrors, onToggle, onChange }: {
   row: WorkProfileReviewRow;
   companyId: number;
   coverageStart: string;
+  hasOpenPeriod: boolean;
+  goLive: boolean;
   draft: EmployeeWorkProfileInput | undefined;
   editable: boolean;
   selected: boolean;
@@ -527,9 +586,14 @@ function ProfileRow({ row, companyId, coverageStart, draft, editable, selected, 
         )}
       </div>
 
-      {editable && draft && draft.effective_on && draft.effective_on < coverageStart && (
+      {editable && draft && row.mode === 'confirm_existing' && (
+        <p className="mt-3 rounded-xl border border-primary-200 bg-primary-50 px-3 py-2 text-xs leading-5 text-primary-900" data-testid="confirm-in-place-note">
+          Confirms the existing profile and keeps its start date of {formatDate(draft.effective_on)}. Only the overtime decision is recorded; to change hours or the schedule, add a new profile from the employee page.
+        </p>
+      )}
+      {editable && draft && row.mode !== 'confirm_existing' && draft.effective_on && draft.effective_on < backdateFrom(row, coverageStart, goLive) && (
         <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900" data-testid="backdate-warning">
-          This starts before the open pay period&apos;s first workweek ({formatDate(coverageStart)}). Payroll already committed is not recalculated.
+          This starts before {goLive ? 'the go-live date' : hasOpenPeriod ? "the open pay period's first workweek" : 'this workweek'} ({formatDate(coverageStart)}). Payroll already committed is not recalculated.
         </p>
       )}
       {editable && draft && <DetailFields row={row} draft={draft} onChange={onChange} />}
@@ -589,19 +653,30 @@ function EditableFields({ row, draft, onChange }: {
 }): ReactElement {
   const id = row.employee_id;
   const salary = draft.pay_basis === 'salary';
+  const inPlace = row.mode === 'confirm_existing';
   return (
     <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-end gap-3 lg:col-span-4 lg:items-start lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)_minmax(0,1.5fr)_minmax(0,0.6fr)] lg:gap-4">
       <div className="min-w-0 lg:col-start-1 lg:row-start-1">
         <label htmlFor={`wp-${id}-start`} className="mb-1 block text-xs font-semibold text-neutral-600 lg:sr-only">Starts on</label>
-        <Input id={`wp-${id}-start`} type="date" min={row.earliest_effective_on ?? undefined} value={draft.effective_on}
-          aria-label={`Start date for ${row.name}`}
-          onChange={(event) => onChange({ effective_on: event.target.value })} />
+        {inPlace ? (
+          <p id={`wp-${id}-start`} className="flex min-h-11 items-center text-sm text-neutral-800" aria-label={`Start date for ${row.name}`}>
+            {formatDate(draft.effective_on)} <span className="ml-1 text-xs text-neutral-500">(kept)</span>
+          </p>
+        ) : (
+          <Input id={`wp-${id}-start`} type="date" min={row.earliest_effective_on ?? undefined} value={draft.effective_on}
+            aria-label={`Start date for ${row.name}`}
+            onChange={(event) => onChange({ effective_on: event.target.value })} />
+        )}
       </div>
       <div className="min-w-0 lg:col-start-4 lg:row-start-1">
         <label htmlFor={`wp-${id}-hours`} className="mb-1 block text-xs font-semibold text-neutral-600 lg:sr-only">Hours / week{salary ? '' : ' (optional)'}</label>
-        <NumericInput id={`wp-${id}-hours`} aria-label={`Standard weekly hours for ${row.name}`}
-          value={draft.standard_weekly_hours ?? ''} min={0} max={168}
-          onValueChange={(value) => onChange({ standard_weekly_hours: value ?? undefined })} />
+        {inPlace ? (
+          <p id={`wp-${id}-hours`} className="flex min-h-11 items-center text-sm text-neutral-800">{draft.standard_weekly_hours ? Number(draft.standard_weekly_hours) : '—'}</p>
+        ) : (
+          <NumericInput id={`wp-${id}-hours`} aria-label={`Standard weekly hours for ${row.name}`}
+            value={draft.standard_weekly_hours ?? ''} min={0} max={168}
+            onValueChange={(value) => onChange({ standard_weekly_hours: value ?? undefined })} />
+        )}
       </div>
       <div className="col-span-2 min-w-0 lg:col-span-1 lg:col-start-2 lg:row-start-1">
         <label htmlFor={`wp-${id}-overtime`} className="mb-1 block text-xs font-semibold text-neutral-600 lg:sr-only">Overtime</label>
@@ -618,12 +693,16 @@ function EditableFields({ row, draft, onChange }: {
       </div>
       <div className="col-span-2 min-w-0 lg:col-span-1 lg:col-start-3 lg:row-start-1">
         <label htmlFor={`wp-${id}-mode`} className="mb-1 block text-xs font-semibold text-neutral-600 lg:sr-only">Timekeeping</label>
-        <Select id={`wp-${id}-mode`} aria-label={`Timekeeping method for ${row.name}`} value={draft.timekeeping_mode}
-          onChange={(event) => onChange({ timekeeping_mode: event.target.value as EmployeeTimekeepingMode })}>
-          {(Object.keys(TIMEKEEPING_LABELS) as EmployeeTimekeepingMode[]).map((mode) => (
-            <option key={mode} value={mode}>{TIMEKEEPING_LABELS[mode]}</option>
-          ))}
-        </Select>
+        {inPlace ? (
+          <p id={`wp-${id}-mode`} className="flex min-h-11 items-center text-sm text-neutral-800">{TIMEKEEPING_LABELS[draft.timekeeping_mode]}</p>
+        ) : (
+          <Select id={`wp-${id}-mode`} aria-label={`Timekeeping method for ${row.name}`} value={draft.timekeeping_mode}
+            onChange={(event) => onChange({ timekeeping_mode: event.target.value as EmployeeTimekeepingMode })}>
+            {(Object.keys(TIMEKEEPING_LABELS) as EmployeeTimekeepingMode[]).map((mode) => (
+              <option key={mode} value={mode}>{TIMEKEEPING_LABELS[mode]}</option>
+            ))}
+          </Select>
+        )}
       </div>
     </div>
   );
@@ -636,7 +715,8 @@ function DetailFields({ row, draft, onChange }: {
 }): ReactElement | null {
   const id = row.employee_id;
   const salary = draft.pay_basis === 'salary';
-  const showSchedule = salary && draft.timekeeping_mode === 'schedule_with_exceptions';
+  // Confirming in place keeps the schedule; only a new profile changes it.
+  const showSchedule = salary && draft.timekeeping_mode === 'schedule_with_exceptions' && row.mode !== 'confirm_existing';
   if (!salary) return null;
   const total = scheduleTotal(draft.daily_schedule);
   const weekly = Number(draft.standard_weekly_hours || 0);
