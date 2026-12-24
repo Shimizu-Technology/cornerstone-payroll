@@ -339,6 +339,17 @@ describe('CertifiedPayrollReports', () => {
     expect(api.getBlobWithParams).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/pdf', undefined, { companyId: 4 });
   });
 
+  it('says a superseded revision downloads marked SUPERSEDED', async () => {
+    const replaced = report({ status: 'superseded', revision_number: 1, label: '#1 (Revision 1)', revision_reason: 'Fixed a classification' });
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: replaced }
+      : listing({ weeks: [], reports: [replaced] })));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1 \(Revision 1\)/ }));
+    expect(await screen.findByText('Every page is marked SUPERSEDED: a later revision replaces this report.')).toBeTruthy();
+    expect(screen.queryByText('Every page is marked DRAFT until the report is signed.')).toBeNull();
+  });
+
   it('says when the WH-347 could not be downloaded', async () => {
     vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
       ? { can_manage: true, report: report() }

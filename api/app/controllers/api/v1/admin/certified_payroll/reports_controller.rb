@@ -17,6 +17,9 @@ module Api
           rescue_from OfficialPdfOverlay::TemplateUnavailableError do |error|
             render json: { error: error.message }, status: :service_unavailable
           end
+          rescue_from ::CertifiedPayroll::Wh347Pdf::DoesNotFit do |error|
+            render json: { error: error.message }, status: :unprocessable_entity
+          end
           rescue_from PdfUnicodeFont::UnprintableName do |error|
             render json: { error: error.message }, status: :unprocessable_entity
           end
@@ -82,8 +85,9 @@ module Api
           end
 
           # The report drawn on the official Form WH-347 (CP-1.6), from its frozen
-          # snapshot. Anyone who can view the report can download it; until the
-          # report is signed (CP-1.7) every page is marked DRAFT. Each download is
+          # snapshot. Anyone who can view the report can download it; a superseded
+          # revision is marked SUPERSEDED, and until the report is signed (CP-1.7)
+          # every other page is marked DRAFT. Each download is
           # audit-logged with digests only: no worker data goes in the log.
           def pdf
             report = ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY,
@@ -95,7 +99,7 @@ module Api
               action: "#{::CertifiedPayroll::Reports::AUDIT_PREFIX}#download_pdf", record_type: "CertifiedPayrollReport",
               record_id: report.id, subject_name: "#{report.project.code} #{report.label}", event_category: "compliance",
               ip_address: request.remote_ip, user_agent: request.user_agent,
-              metadata: { format: renderer.report_format.key, renderer: ::CertifiedPayroll::Wh347Pdf::VERSION, draft: renderer.draft?,
+              metadata: { format: renderer.report_format.key, renderer: ::CertifiedPayroll::Wh347Pdf::VERSION, watermark: renderer.watermark,
                           status: report.status, pages: renderer.page_count, snapshot_sha256: report.snapshot_sha256,
                           pdf_sha256: Digest::SHA256.hexdigest(bytes), project_id: report.project_id }
             )

@@ -221,7 +221,7 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
     - Each row is one worker × classification × applied basic rate × apprentice status and level × override, split again by overtime premium rate.
     - All Work is the whole paycheck, not pro-rated, so a paycheck that spans two workweeks appears in full on both weeks' reports. The page shows the paycheck's period and says it also appears on the other week(s).
     - Rows split by overtime premium compare premiums as numbers; an unitemized deduction remainder shows as one "Other deductions" line.
-    - Worker ID is `XXX-XX-####` from the last four of the SSN, or "Employee <id>".
+    - Worker ID is `XXX-XX-####` from the last four of the SSN. For a worker with no SSN it was "Employee <id>", which CP-1.6 replaced with a company-scoped worker ID (snapshot schema version 2).
     - The snapshot carries tie-out hashes over the lines and money, and holds no clock time, so a rebuild from the same data is byte-identical (same `snapshot_sha256`).
   - **Report lifecycle.**
     - A draft can be rebuilt; a rebuild is a no-op when the digest is unchanged.
@@ -258,13 +258,29 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
   - **Columns 7B, 8 and 9** print once per worker, on their first row.
   - **"Other" deductions.** One item prints with its label. More than one prints the total and "Note N, p. X"; that note itemizes them on a continuation page.
   - **Remarks.** The snapshot's notes (the late report note), the revision reason, "No work performed…" and "Final certified payroll…" go in Additional Remarks. Remarks too long for the box move to a continuation page.
-  - **DRAFT.** Every page carries the DRAFT watermark and "Page x of y". Signing is CP-1.7, so every download is a draft today.
+  - **Watermark.** Every page carries "Page x of y" and a diagonal watermark:
+    - SUPERSEDED on a replaced revision (`_SUPERSEDED.pdf`), checked first so it holds once CP-1.7 signs reports;
+    - otherwise DRAFT until the report is signed (`_DRAFT.pdf`). Signing is CP-1.7, so every live report downloads as a draft today.
+  - **Worker ID** (review round 1). A worker with no SSN on file is identified by `CertifiedPayroll::WorkerId`, never the global `employees.id`. The ID is "W-" plus 8 Crockford base32 characters, from an HMAC of (company, employee) with a key derived from `secret_key_base` under a dedicated salt, like `TaxIdDigest`.
+    - **Stability:** the same company and employee give the same ID for as long as `secret_key_base` is unchanged, which holds across restarts and deploys. A report keeps the ID it was built with in its frozen snapshot, so rotating the secret changes only reports built afterwards.
+    - **Scope:** different companies get unrelated IDs, and the primary key can't be read back from one.
+    - **Box 1E:** an ID too wide for one line (wide letters such as W and M) wraps inside the box instead of refusing the download.
+    - **Snapshot:** `ReportBuilder::SCHEMA_VERSION` went from 1 to 2. CP-1.5 is dark and off for every real company, so no live snapshot holds the old form. A demo draft built before this shows as stale and rebuilds.
+  - **Nothing cut short** (review round 1):
+    - Every string drawn is checked as printable first, so an unprintable character refuses the download and names the field.
+    - Continuation pages are laid out by measured height, title included, and drawn at fixed positions. A block taller than a page splits across pages; later pieces start "(continued)".
+    - Each "Other" note references its own page.
+    - The page-2 remarks fit check includes the fringe table pointer.
+    - Any box that still can't hold its value refuses the download (422, naming the value), and so does an overlay whose page count differs from the layout.
+  - **Data parity:** `wh347_pdf.rb` is a covered surface in the serializer coverage guard. `Parity::Extractors::Wh347PdfExtractor` reads the printed rows by cell position. `spec/parity/wh347_pdf_parity_spec.rb` ties every row figure to the frozen snapshot, and columns 7B, 8 and 9 to the committed paycheck (PayrollItem), for J2 and for two covered projects sharing one paycheck.
   - **Download.** `GET admin/certified_payroll/reports/:id/pdf` has the same access as viewing a report and stays dark with the module. It sends `Cache-Control: private, no-store`. Each download writes an audit entry, `certified_payroll_report#download_pdf`, holding only the format, status, page count and SHA-256 digests (no worker data). The reports page has a "Download WH-347 (PDF)" button for anyone who can open the report.
   - **No migration.** The report doesn't store its format yet; `pdf_format` in the JSON is the current format, and CP-1.7 records it at signing.
   - **Goldens.** `expected_wh347_fields.yml` for J2 and J3.
   - **Follow-ups:**
     - Page 2's plan name, type and number cells, and the apprenticeship program rows, stay blank until fringe plans and apprenticeship programs exist (plan credits are zero today). The table's hourly credit is the weekly 6B total divided by hours, for display.
     - A classification name too long for its cell prints its code instead.
+    - Review later: box 5 is marked when a row has cash in lieu or a plan credit. When excess basic cash fully offsets the WD fringe (DBRA), neither shows, so the draft leaves box 5 unmarked although the WD carries a fringe. That default stands for the draft; CP-1.7 must have the certifying official confirm box 5 before signing.
+    - A wage determination modification already labelled (such as "Rev 27") prints as it is; a bare number prints "Mod N".
 
 #### CP-1.7 Statement of Compliance e-signature
 - **Scope:** Certifying-official designation per company (user, title, phone, email; MFA enrolled). `certified_payroll_signatures` on the `EmployeeW4Signature` pattern (ceremony version, payload/PDF/session SHA-256, `auth_level: second_factor`, typed name and title, IP, user agent). Signing requires a verified second factor within `MfaPolicy::STEP_UP_MAX_AGE_MINUTES` **with no first-factor fallback**, the same rule as `ModuleSwitch::SECOND_FACTOR_KEYS`, whatever `REQUIRE_MFA` says. Signing freezes the snapshot, stamps the verification footer, stores the signed PDF privately. Wet-signature path: download a DRAFT PDF, upload the signed scan, mark as wet-signed.

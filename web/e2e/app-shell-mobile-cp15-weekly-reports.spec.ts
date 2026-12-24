@@ -56,7 +56,7 @@ const report1: CertifiedReportRecord = {
         all_work: { paycheck_covers: [{ start_date: '2026-06-07', end_date: '2026-06-13', pay_date: '2026-06-19' }],
           gross: '797.27', net: '700.00', other_net_additions: '0.00',
           deductions: { withholding_tax: '40.00', social_security_tax: '49.43', medicare_tax: '7.84', other: [], total: '97.27' } } },
-      { employee_id: 12, worker_name: 'Alexandrina Featherstonehaugh-Montgomery', worker_identifier: 'Employee 12',
+      { employee_id: 12, worker_name: 'Alexandrina Featherstonehaugh-Montgomery', worker_identifier: 'W-4F7K2M9Q',
         // A two-week paycheck: shown in full, with a note that it also appears on the other week's report.
         all_work: { paycheck_covers: [{ start_date: '2026-06-07', end_date: '2026-06-20', pay_date: '2026-06-26' }],
           gross: '804.08', net: '690.41', other_net_additions: '0.00',

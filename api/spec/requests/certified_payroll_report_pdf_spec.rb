@@ -67,7 +67,7 @@ RSpec.describe "Certified payroll report WH-347 download", type: :request do
 
       log = AuditLog.where(action: "certified_payroll_report#download_pdf").sole
       expect(log.record_id).to eq(report.id)
-      expect(log.metadata).to include("format" => "wh347_2025_01", "draft" => true, "pages" => 2,
+      expect(log.metadata).to include("format" => "wh347_2025_01", "watermark" => "DRAFT", "pages" => 2,
         "snapshot_sha256" => report.snapshot_sha256, "pdf_sha256" => Digest::SHA256.hexdigest(response.body))
       logged = log.attributes.to_json
       [ worker.first_name, worker.last_name, worker.ssn_last_four, "Quiet Lagoon", "555-0142", "worker.sample" ].each do |value|

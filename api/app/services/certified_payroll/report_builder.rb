@@ -25,7 +25,8 @@ module CertifiedPayroll
   # The same committed data always gives the same snapshot and digest: no
   # clock time, and every list is in a fixed order.
   class ReportBuilder
-    SCHEMA_VERSION = 1
+    # 2: a worker without an SSN is identified by WorkerId, not "Employee <id>" (CP-1.6 review).
+    SCHEMA_VERSION = 2
     ZERO = BigDecimal("0")
 
     class NotReady < StandardError; end
@@ -333,10 +334,11 @@ module CertifiedPayroll
     end
 
     # The form shows the last four SSN digits or a worker ID only (SPEC §6
-    # item 1); the full number never enters the snapshot.
+    # item 1); the full number never enters the snapshot. The worker ID is
+    # company-scoped and never the global employees.id (WorkerId).
     def worker_identifier(employee)
       last_four = employee.ssn_last_four
-      last_four ? "XXX-XX-#{last_four}" : "Employee #{employee.id}"
+      last_four ? "XXX-XX-#{last_four}" : WorkerId.call(company_id: @company.id, employee_id: employee.id)
     end
 
     def all_work(items)

@@ -21,25 +21,44 @@ module CertifiedPayroll
   #      table's eight, and remarks too long for their box.
   #
   # The worker identifier is the snapshot's: the last four SSN digits
-  # (XXX-XX-1234) or "Employee <id>". No worker address, phone, email or full
-  # SSN is read, so none can print.
+  # (XXX-XX-1234) or a company-scoped worker ID (WorkerId), never the global
+  # employees.id. No worker address, phone, email, date of birth or full SSN
+  # is read, so none can print.
   #
-  # Until the report is signed (CP-1.7), every page carries a DRAFT
-  # watermark. Signing doesn't exist yet, so every download is a draft.
+  # A superseded revision carries a SUPERSEDED watermark. Until a report is
+  # signed (CP-1.7), every other page carries a DRAFT watermark; signing
+  # doesn't exist yet, so every live report downloads as a draft.
+  #
+  # Nothing is cut short: every string drawn is checked as printable first,
+  # continuation pages are laid out by measured height (a block taller than a
+  # page splits across pages), and a value that still doesn't fit its box
+  # refuses the download (DoesNotFit) instead of printing part of it.
   class Wh347Pdf < OfficialPdfOverlay
-    VERSION = "wh347-overlay-v1"
+    # A value or layout that can't be printed whole. The message says what to shorten.
+    class DoesNotFit < StandardError; end
+
+    VERSION = "wh347-overlay-v2"
     ROWS_PER_PAGE = 8
     # The form has one "Other" deductions column; more items than this print on a continuation page.
     OTHER_COLUMNS = 1
     FRINGE_ROWS_PER_PAGE = 8
-    STATUS_NOTES = {
-      "superseded" => "SUPERSEDED — a later revision replaces this report. Not for submission."
+    WATERMARKS = {
+      superseded: [ "SUPERSEDED", "SUPERSEDED — a later revision replaces this report. Not for submission." ],
+      draft: [ "DRAFT", "DRAFT — not signed. The certifying official signs the Statement of Compliance before it is submitted." ]
     }.freeze
-    DRAFT_NOTE = "DRAFT — not signed. The certifying official signs the Statement of Compliance before it is submitted."
-    CONTINUATION_TOP = 560.0
+    # The continuation page's drawing area (points) and type sizes; layout and drawing share them.
+    CONTINUATION_TOP = 584.0
     CONTINUATION_BOTTOM = 48.0
     CONTINUATION_LEFT = 36.0
     CONTINUATION_WIDTH = 720.0
+    TITLE_SIZE = 11
+    TITLE_GAP = 10
+    HEADING_SIZE = 10
+    HEADING_GAP = 4
+    TEXT_SIZE = 9
+    BLOCK_GAP = 4
+    # Below this much room for blocks under the title, the title itself is the problem.
+    MIN_BODY_HEIGHT = 120.0
     ZERO = BigDecimal("0")
 
     def initialize(report:, format_key: ReportFormats::CURRENT_WH347)
@@ -55,6 +74,10 @@ module CertifiedPayroll
       verify_template!
       template = load_template!
       overlay = CombinePDF.parse(build_overlay_pdf(pages.length))
+      # Prawn adds a page when text runs off one; that would shift every later overlay and drop the last page.
+      unless overlay.pages.length == pages.length
+        raise DoesNotFit, "The WH-347 drew #{overlay.pages.length} pages for a #{pages.length}-page layout, so it was not sent. Contact Cornerstone."
+      end
       bases = {}
       output = CombinePDF.new
       pages.each_with_index do |page, index|
@@ -84,10 +107,24 @@ module CertifiedPayroll
       true # CP-1.7: false once a signature row exists for this report.
     end
 
+    def superseded?
+      report.status == "superseded"
+    end
+
+    # The diagonal mark every page carries: SUPERSEDED for a replaced
+    # revision (checked first, so it holds once CP-1.7 signs reports), DRAFT
+    # for an unsigned one, none for a signed live report.
+    def watermark
+      return "SUPERSEDED" if superseded?
+
+      "DRAFT" if draft?
+    end
+
     def filename
       code = ActiveSupport::Inflector.transliterate(@report.project.code.to_s).gsub(/[^A-Za-z0-9-]+/, "_").gsub(/\A[_-]+|[_-]+\z/, "").first(40).presence || "Project"
       revision = @report.revision_number.positive? ? "_Rev#{@report.revision_number}" : ""
-      "WH-347_#{code}_Payroll_#{@report.payroll_sequence_number}#{revision}_week_ending_#{@report.week_ending_on.iso8601}#{'_DRAFT' if draft?}.pdf"
+      suffix = watermark ? "_#{watermark}" : ""
+      "WH-347_#{code}_Payroll_#{@report.payroll_sequence_number}#{revision}_week_ending_#{@report.week_ending_on.iso8601}#{suffix}.pdf"
     end
 
     private
@@ -133,11 +170,13 @@ module CertifiedPayroll
         fringe = fringe_rows
         notes = other_notes(rows)
         remarks = remark_lines
-        remarks_fit = remarks_fit?(remarks.join(" "))
-        continuation = continuation_blocks(notes, fringe.drop(FRINGE_ROWS_PER_PAGE), remarks_fit ? [] : remarks)
-        continuation_pages = paginate_continuation(continuation)
+        fringe_overflow = fringe.length > FRINGE_ROWS_PER_PAGE
+        # Measured with the fringe pointer in place (page number at its widest), so the pointer never pushes remarks out of the box.
+        remarks_fit = remarks_fit?(statement_remarks(remarks, fringe_page: fringe_overflow ? 999 : nil))
+        blocks = continuation_blocks(notes, fringe.drop(FRINGE_ROWS_PER_PAGE), remarks_fit ? [] : remarks)
+        continuation_pages = paginate_continuation(blocks)
         first_continuation = sheets.length + 2
-        note_pages = note_page_numbers(continuation_pages, first_continuation)
+        refs = reference_pages(continuation_pages, first_continuation)
         total = sheets.length + 1 + continuation_pages.length
 
         payroll = sheets.each_with_index.map do |sheet_rows, index|
@@ -145,24 +184,21 @@ module CertifiedPayroll
             kind: "payroll", template_page: 0, page: index + 1, page_count: total,
             header: payroll_header, checks: payroll_checks, days: day_headers,
             no_work: snapshot["no_work_performed"] == true,
-            rows: sheet_rows.map { |row| finish_other(row, note_pages) }
+            rows: sheet_rows.map { |row| finish_other(row, refs) }
           }
-        end
-        statement_remarks = remarks_fit ? remarks.join(" ") : "Continued on page #{note_pages.fetch(:remarks)}."
-        if fringe.length > FRINGE_ROWS_PER_PAGE
-          statement_remarks = [ "Hourly credit for fringe benefits continued on page #{note_pages.fetch(:fringe)}.", statement_remarks ].compact_blank.join(" ")
         end
         statement = {
           kind: "statement", template_page: 1, page: sheets.length + 1, page_count: total,
           header: statement_header, boxes: compliance_boxes,
           fringe: fringe.first(FRINGE_ROWS_PER_PAGE),
-          remarks: statement_remarks.presence, certifying_official: nil, signature: nil, signed_on: nil
+          remarks: statement_remarks(remarks_fit ? remarks : [], fringe_page: refs["fringe"], remarks_page: refs["remarks"]),
+          certifying_official: nil, signature: nil, signed_on: nil
         }
-        continued = continuation_pages.each_with_index.map do |blocks, index|
+        continued = continuation_pages.each_with_index.map do |page_blocks, index|
           { kind: "continuation", template_page: nil, page: first_continuation + index, page_count: total,
-            title: continuation_title, blocks: blocks }
+            title: continuation_title, blocks: page_blocks.map { |block| block.except(:ref) } }
         end
-        payroll + [ statement ] + continued
+        (payroll + [ statement ] + continued).each { |page| ensure_printable_values!(page.except(:template_page)) }
       end
     end
 
@@ -200,12 +236,19 @@ module CertifiedPayroll
       "#{report.payroll_sequence_number}#{revision}"
     end
 
-    # "GU20260002 Mod 0, 1" for each WD, in the snapshot's order.
+    # "GU20260002 Mod 0, Mod 1" for each WD, in the snapshot's order. A bare
+    # number reads "Mod N"; a modification already labelled (such as "Rev 27")
+    # prints as it is.
     def wd_text
       Array(snapshot["wd_references"]).group_by { |ref| ref["wd_number"] }.map do |number, refs|
-        mods = refs.map { |ref| ref["modification_number"].to_s }.uniq
-        "#{number} Mod #{mods.join(', ')}"
+        labels = refs.map { |ref| modification_label(ref["modification_number"]) }.compact_blank.uniq
+        [ number, labels.join(", ") ].compact_blank.join(" ")
       end.join("; ")
+    end
+
+    def modification_label(value)
+      text = value.to_s.strip
+      text.match?(/\A\d+\z/) ? "Mod #{text}" : text
     end
 
     # The contractor's business address (the company), never a worker's.
@@ -254,13 +297,27 @@ module CertifiedPayroll
         cash_in_lieu: row["cash_in_lieu_total"].to_s,
         project_gross: row["project_gross"].to_s
       }
-      ensure_printable!(values)
       values.merge(first_row ? all_work_values(worker) : blank_all_work)
     end
 
-    def ensure_printable!(values)
-      %i[last_name first_name classification].each do |key|
-        PdfUnicodeFont.ensure_printable!(values[key], label: key == :classification ? "Classification" : "Worker", cjk: false)
+    PRINTABLE_LABELS = {
+      last_name: "Worker last name", first_name: "Worker first name", middle_initial: "Worker middle name",
+      identifying_number: "Worker ID", classification: "Classification", classification_code: "Classification code",
+      other_note: "Other deduction label", project_name: "Project name", project_number: "Contract number",
+      business_name: "Company name", project_location: "Project location", wd_number: "Wage determination number",
+      business_address: "Company address", remarks: "Additional remarks", title: "Project code", text: "Continuation text",
+      name: "Worker name"
+    }.freeze
+
+    # Every string the form draws, checked before any page is drawn, so an
+    # unprintable character refuses the download with the field named
+    # instead of printing as an empty box.
+    def ensure_printable_values!(value, key = nil)
+      case value
+      when Hash then value.each { |child_key, child| ensure_printable_values!(child, child_key) }
+      when Array then value.each { |child| ensure_printable_values!(child, key) }
+      when String
+        PdfUnicodeFont.ensure_printable!(value, label: PRINTABLE_LABELS.fetch(key&.to_sym, key.to_s.humanize.presence || "Text"), cjk: false)
       end
     end
 
@@ -298,11 +355,11 @@ module CertifiedPayroll
     # The "Other" column must say what the deduction is: one item prints with
     # its label; more than the form's columns print the total and name the
     # continuation note that itemizes them.
-    def finish_other(row, note_pages)
+    def finish_other(row, refs)
       items = row.delete(:other_items) || []
       note = row.delete(:other_note_number)
       row[:other_note] = if items.length > OTHER_COLUMNS
-        "Note #{note}, p. #{note_pages.fetch(:other)}"
+        "Note #{note}, p. #{refs.fetch("other:#{note}")}"
       elsif items.one?
         items.first[:label]
       else
@@ -320,7 +377,7 @@ module CertifiedPayroll
         row[:other_note_number] = number
         items = row[:other_items].map { |item| "#{item[:label]} #{item[:amount]}" }.join("; ")
         name = [ row[:last_name], row[:first_name] ].compact_blank.join(", ")
-        "Note #{number}. Entry #{row[:entry_number]}, #{name} (#{row[:identifying_number]}): #{items}. Total Other #{row[:other]}."
+        { number: number, text: "Note #{number}. Entry #{row[:entry_number]}, #{name} (#{row[:identifying_number]}): #{items}. Total Other #{row[:other]}." }
       end
     end
 
@@ -345,6 +402,12 @@ module CertifiedPayroll
     # it; 5 whenever the wage determination carries a fringe, including one
     # paid wholly in cash (SPEC §6 item 2). The certifying official confirms
     # them when signing (CP-1.7).
+    #
+    # Review later (BUILD_PLAN CP-1.6 follow-ups): when excess basic cash
+    # fully offsets the WD fringe (DBRA), a row can show no cash in lieu and
+    # no credit, so box 5 stays unmarked on this draft even though the WD
+    # carries a fringe. The draft default stands; CP-1.7 has the certifying
+    # official confirm box 5 before signing.
     def compliance_boxes
       rows = snapshot.fetch("rows", [])
       apprentices = rows.any? { |row| row["apprentice"] }
@@ -371,52 +434,108 @@ module CertifiedPayroll
       text_fits?(scratch_pdf, fields.dig(:statement, :remarks), text, size: 8, min_font_size: 6)
     end
 
+    # Page 2's remarks box: the fringe table pointer, then the remarks
+    # themselves or a pointer to the page they continue on.
+    def statement_remarks(lines, fringe_page: nil, remarks_page: nil)
+      parts = []
+      parts << "Hourly credit for fringe benefits continued on page #{fringe_page}." if fringe_page
+      if remarks_page
+        parts << "Additional remarks continued on page #{remarks_page}."
+      else
+        parts.concat(lines)
+      end
+      parts.join(" ").presence
+    end
+
     def continuation_title
       "Form WH-347 continuation — Project #{snapshot.dig('project', 'code')}, payroll no. #{payroll_number}, " \
         "week ending #{date_string(snapshot['week_ending_on'] || report.week_ending_on)}"
     end
 
+    # Blocks in print order. ref names what a page reference points at: one
+    # "other:N" per note, and "fringe" and "remarks" for those sections.
     def continuation_blocks(notes, fringe, remarks)
       blocks = []
-      notes.each_with_index { |note, index| blocks << { section: "other", heading: index.zero? ? "Other deductions itemized (Column 8)" : nil, text: note } }
+      notes.each_with_index do |note, index|
+        blocks << { ref: "other:#{note[:number]}", heading: index.zero? ? "Other deductions itemized (Column 8)" : nil, text: note[:text] }
+      end
       fringe.each_with_index do |row, index|
-        blocks << { section: "fringe", heading: index.zero? ? "Hourly credit for fringe benefits (page 2), continued" : nil,
+        blocks << { ref: "fringe", heading: index.zero? ? "Hourly credit for fringe benefits (page 2), continued" : nil,
                     text: "#{row[:name]}: total hourly credit $#{row[:total_hourly_credit]}" }
       end
-      remarks.each_with_index { |line, index| blocks << { section: "remarks", heading: index.zero? ? "Additional remarks" : nil, text: line } }
+      remarks.each_with_index { |line, index| blocks << { ref: "remarks", heading: index.zero? ? "Additional remarks" : nil, text: line } }
       blocks
     end
 
-    # Packs blocks onto pages by measured height.
+    # Packs blocks onto pages by measured height. A block taller than a
+    # whole page splits into pieces that each fit; later pieces start
+    # "(continued)".
     def paginate_continuation(blocks)
       return [] if blocks.empty?
 
-      available = CONTINUATION_TOP - 24 - CONTINUATION_BOTTOM
+      available = continuation_body_height
       pages = [ [] ]
       used = 0.0
-      blocks.each do |block|
-        height = block_height(block)
+      blocks.flat_map { |block| split_block(block, available) }.each do |piece|
+        height = block_height(piece)
         if used.positive? && used + height > available
           pages << []
           used = 0.0
         end
-        pages.last << block
+        pages.last << piece
         used += height
       end
       pages
     end
 
-    def block_height(block)
-      heading = block[:heading] ? scratch_pdf.height_of(block[:heading], width: CONTINUATION_WIDTH, size: 10, style: :bold) + 8 : 0
-      heading + scratch_pdf.height_of(block[:text], width: CONTINUATION_WIDTH, size: 9) + 4
+    def continuation_body_height
+      title = scratch_pdf.height_of(continuation_title, width: CONTINUATION_WIDTH, size: TITLE_SIZE, style: :bold)
+      available = CONTINUATION_TOP - CONTINUATION_BOTTOM - title - TITLE_GAP
+      return available if available >= MIN_BODY_HEIGHT
+
+      raise DoesNotFit, "The project code is too long for the WH-347 continuation page title. Shorten it in the project's setup."
     end
 
-    def note_page_numbers(continuation_pages, first)
-      numbers = {}
-      continuation_pages.each_with_index do |blocks, index|
-        blocks.each { |block| numbers[block[:section].to_sym] ||= first + index }
+    def split_block(block, available)
+      return [ block ] if block_height(block) <= available
+
+      pieces = []
+      current = block.merge(text: "")
+      tokens(block[:text], available).each do |token|
+        candidate = current.merge(text: current[:text] + token)
+        if current[:text].strip.present? && block_height(candidate) > available
+          pieces << current.merge(text: current[:text].rstrip)
+          current = block.merge(heading: nil, text: "(continued) #{token.lstrip}")
+        else
+          current = candidate
+        end
       end
-      numbers
+      pieces << current.merge(text: current[:text].rstrip) if current[:text].strip.present?
+      pieces
+    end
+
+    # Words with their trailing space; a single word too long to fit a page
+    # on its own is cut into pieces that do.
+    def tokens(text, available)
+      text.scan(/\S+\s*/).flat_map do |word|
+        next [ word ] if scratch_pdf.height_of(word, width: CONTINUATION_WIDTH, size: TEXT_SIZE) <= available / 2
+
+        word.scan(/.{1,400}/m)
+      end
+    end
+
+    def block_height(block)
+      heading = block[:heading] ? scratch_pdf.height_of(block[:heading], width: CONTINUATION_WIDTH, size: HEADING_SIZE, style: :bold) + (2 * HEADING_GAP) : 0
+      heading + scratch_pdf.height_of(block[:text], width: CONTINUATION_WIDTH, size: TEXT_SIZE) + BLOCK_GAP
+    end
+
+    # The page each reference starts on: a note's own page, and each section's first page.
+    def reference_pages(continuation_pages, first)
+      refs = {}
+      continuation_pages.each_with_index do |blocks, index|
+        blocks.each { |block| refs[block[:ref]] ||= first + index }
+      end
+      refs
     end
 
     def scratch_pdf
@@ -438,10 +557,18 @@ module CertifiedPayroll
       page = pages.fetch(page_number - 1)
       draw_text_box(pdf, [ 400, 10, 767, 22 ], "Payroll no. #{payroll_number} · Page #{page[:page]} of #{page[:page_count]}", size: 7, align: :right)
       DemoPdfFooter.draw_overlay_footer(pdf, company: report.company, y: 22)
-      return unless draft?
+      return unless watermark
 
-      note = STATUS_NOTES.fetch(report.status, DRAFT_NOTE)
-      PdfPreviewWatermark.draw_page(pdf, label: "DRAFT", note: note)
+      label, note = WATERMARKS.fetch(watermark.downcase.to_sym)
+      PdfPreviewWatermark.draw_page(pdf, label: label, note: note)
+    end
+
+    # The text that doesn't fit is never dropped: the download is refused, naming it.
+    def draw_text_box(pdf, rect, content, **options)
+      leftover = super
+      return leftover if leftover.to_s.empty?
+
+      raise DoesNotFit, "\"#{content.to_s.squish.truncate(80)}\" is too long to print in its box on the WH-347. Shorten it, then try again."
     end
 
     def draw_payroll(pdf, page)
@@ -479,7 +606,7 @@ module CertifiedPayroll
       draw_text_box(pdf, whole.call(:last_name), row[:last_name], size: 7, min_font_size: 4.5)
       draw_text_box(pdf, whole.call(:first_name), row[:first_name], size: 7, min_font_size: 4.5)
       draw_line(pdf, whole.call(:middle_initial), row[:middle_initial], size: 7, align: :center)
-      draw_line(pdf, whole.call(:identifying_number), row[:identifying_number], size: 6.5, min_font_size: 4)
+      draw_worker_id(pdf, whole.call(:identifying_number), row[:identifying_number])
       draw_line(pdf, whole.call(:status), row[:status], size: 7, align: :center, min_font_size: 5)
       classification = text_fits?(pdf, whole.call(:classification), row[:classification], size: 6, min_font_size: 4.5) ? row[:classification] : row[:classification_code]
       draw_text_box(pdf, whole.call(:classification), classification, size: 6, min_font_size: 4.5)
@@ -513,6 +640,21 @@ module CertifiedPayroll
       draw_text_box(pdf, rect, content, size: fitted, min_font_size: fitted, align: align)
     end
 
+    # Box 1E is ~27pt wide. "XXX-XX-1234" fits on one line, but a WorkerId
+    # heavy in wide letters ("W-WMWMWMWM") can't fit even at 4pt, so an ID
+    # that doesn't fit on one line wraps instead: it breaks after its fourth
+    # code character ("W-4F7K" / "2M9Q"), and the box may also break at the
+    # hyphen. The lines read in order and fit the row height at 6.5pt.
+    def draw_worker_id(pdf, rect, id)
+      return draw_line(pdf, rect, id, size: 6.5, min_font_size: 4) if blank_value?(id)
+
+      left, _bottom, right, _top = normalize_rect(rect)
+      return draw_line(pdf, rect, id, size: 6.5, min_font_size: 4) if pdf.width_of(id.to_s, size: 4) <= (right - left) - 3
+
+      two_lines = id.to_s.match(/\A(W-.{4})(.+)\z/) ? "#{Regexp.last_match(1)}\n#{Regexp.last_match(2)}" : id.to_s
+      draw_text_box(pdf, rect, two_lines, size: 6.5, min_font_size: 4)
+    end
+
     def draw_statement(pdf, page)
       map = fields.fetch(:statement)
       header = page[:header]
@@ -527,21 +669,28 @@ module CertifiedPayroll
       draw_text_box(pdf, map[:remarks], page[:remarks], size: 8, min_font_size: 6, valign: :top)
     end
 
+    # Drawn at fixed positions from the same measurements as the layout, so
+    # Prawn never flows onto a page of its own.
     def draw_continuation(pdf, page)
       pdf.fill_color "000000"
-      pdf.bounding_box([ CONTINUATION_LEFT, CONTINUATION_TOP + 24 ], width: CONTINUATION_WIDTH, height: CONTINUATION_TOP + 24 - CONTINUATION_BOTTOM) do
-        pdf.text page[:title], size: 11, style: :bold
-        pdf.move_down 10
-        page[:blocks].each do |block|
-          if block[:heading]
-            pdf.move_down 4
-            pdf.text block[:heading], size: 10, style: :bold
-            pdf.move_down 4
-          end
-          pdf.text block[:text], size: 9
-          pdf.move_down 4
-        end
+      y = draw_flow(pdf, page[:title], CONTINUATION_TOP, size: TITLE_SIZE, style: :bold) - TITLE_GAP
+      page[:blocks].each do |block|
+        y = draw_flow(pdf, block[:heading], y - HEADING_GAP, size: HEADING_SIZE, style: :bold) - HEADING_GAP if block[:heading]
+        y = draw_flow(pdf, block[:text], y, size: TEXT_SIZE) - BLOCK_GAP
       end
+    end
+
+    def draw_flow(pdf, text, top, size:, style: :normal)
+      height = pdf.height_of(text, width: CONTINUATION_WIDTH, size: size, style: style)
+      if top - height < CONTINUATION_BOTTOM - 0.5
+        raise DoesNotFit, "The WH-347 continuation page ran out of room, so it was not sent. Contact Cornerstone."
+      end
+
+      left = pdf.text_box(text, at: [ CONTINUATION_LEFT, top ], width: CONTINUATION_WIDTH, height: height + 1, size: size, style: style,
+        overflow: :truncate)
+      raise DoesNotFit, "The WH-347 continuation page could not print all of its text, so it was not sent. Contact Cornerstone." if left.present?
+
+      top - height
     end
 
     # ---- Values -----------------------------------------------------------

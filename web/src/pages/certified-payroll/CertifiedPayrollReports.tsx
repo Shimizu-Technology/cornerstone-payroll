@@ -413,7 +413,9 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
           Download WH-347 (PDF)
         </Button>
         <p id={`pdf-note-${report.id}`} className="text-sm text-neutral-600">
-          Every page is marked DRAFT until the report is signed.
+          {report.status === 'superseded'
+            ? 'Every page is marked SUPERSEDED: a later revision replaces this report.'
+            : 'Every page is marked DRAFT until the report is signed.'}
         </p>
       </div>
 
