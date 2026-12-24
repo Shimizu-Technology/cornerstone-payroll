@@ -432,6 +432,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const auth = useOptionalAuth();
   // A delegated accountant can hold Client management for this company only.
   const companyClientAdministration = useOptionalSelectedCompanyCapability('manage_client_administration', companyId);
+  // The company whose grants endpoint refused (403): its card and jump link stay hidden. Keyed by company, so it resets on a switch.
+  const [selfApprovalForbiddenFor, setSelfApprovalForbiddenFor] = useState<number | null>(null);
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
   const { refreshCompanies, activeCompany } = useCompany();
@@ -533,7 +535,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const practiceCopy = activeCompany?.id === companyId && isTestWorkspaceCompany(activeCompany) && activeCompany?.demo !== true;
   const showTimeLock = auth?.hasCapability('manage_time_tracking_lock') === true && !supportToken && !practiceCopy;
   // Who reviews time and whether approvers may approve their own: Client management.
-  const showSelfApproval = (auth?.hasCapability('manage_client_administration') === true || companyClientAdministration) && !supportToken && !practiceCopy;
+  const showSelfApproval = (auth?.hasCapability('manage_client_administration') === true || companyClientAdministration) && !supportToken && !practiceCopy && selfApprovalForbiddenFor !== companyId;
   const jumpLinks = [
     ...(layered ? [{ id: 'profile-firm-defaults', label: 'Firm defaults' }] : []),
     ...(profile.hours_sources ? [{ id: 'profile-hours-sources', label: 'Hours sources' }] : []),
@@ -757,7 +759,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         )}
         {showSelfApproval && (
           <div id="profile-self-approval" className="scroll-mt-24 lg:scroll-mt-44">
-            <SelfApprovalSettings key={companyId} />
+            <SelfApprovalSettings key={companyId} onForbidden={() => setSelfApprovalForbiddenFor(companyId)} />
           </div>
         )}
         {profile.history.length > 0 && (

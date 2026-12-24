@@ -5,7 +5,7 @@ require_relative "support/timekeeping_self_approval_grant_guards"
 # Optional self-approval of time, per named approver. Without an unrevoked
 # row here an approver still cannot review, send back or correct their own
 # shifts (today's rule). Additive: one new, empty company-scoped table under
-# the standard company RLS policy (EXPECT_RLS 329 -> 330).
+# the standard company RLS policy (EXPECT_RLS 331 -> 332).
 class CreateTimekeepingSelfApprovalGrants < ActiveRecord::Migration[8.1]
   TABLE = TimekeepingSelfApprovalGrantGuards::TABLE
 

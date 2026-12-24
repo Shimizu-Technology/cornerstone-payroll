@@ -280,6 +280,26 @@ RSpec.describe "Optional self-approval of time", type: :request do
     response.parsed_body
   end
 
+  it "lists an eligible approver even when more linked logins than the limit sort before them" do
+    setup_groups_and_shifts!
+    make_manager_north_own_employee_a!
+    stub_const("Timekeeping::SelfApprovalGrants::CANDIDATE_LIMIT", 2)
+    # The around hook restores the approved demo addresses after the example.
+    ENV[DemoOutbound::ENV_KEY] = [ ENV[DemoOutbound::ENV_KEY], *3.times.map { |index| "aaron#{index}.rev@demo-clock.example" } ].join(",")
+    TenantScope.with_company(company.id) do
+      3.times do |index|
+        employee = create(:employee, company: company, department: nil, first_name: "Aaron#{index}", last_name: "Early", employment_type: "hourly")
+        user = create(:user, role: :portal_employee, organization: organization, company: company,
+          name: "Aaron Early #{index}", email: "aaron#{index}.rev@demo-clock.example", clerk_id: "user_rev_early_#{index}")
+        EmployeeAccountLink.create!(user: user, company: company, employee: employee, status: "active")
+      end
+    end
+
+    get "/api/v1/admin/timekeeping_self_approval_grants", headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["candidates"].map { |row| row["id"] }).to eq([ manager_north.id.to_s ])
+  end
+
   it "keeps today's refusal while the setting is off" do
     ctx = setup_groups_and_shifts!
     make_manager_north_own_employee_a!

@@ -105,10 +105,44 @@ describe('SelfApprovalSettings', () => {
     expect((screen.getByRole('button', { name: 'Add approver' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('hides itself from someone without Client management', async () => {
+  it('hides itself from someone without Client management and tells the page', async () => {
     api.workspace.mockRejectedValue(new ApiError('Only staff with Client management for this company can change this.', 403));
-    const { container } = render(<SelfApprovalSettings />);
+    const onForbidden = vi.fn();
+    const { container } = render(<SelfApprovalSettings onForbidden={onForbidden} />);
     await vi.waitFor(() => expect(container.textContent).toBe(''));
+    expect(onForbidden).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not tell the page it is forbidden when a load fails for another reason', async () => {
+    api.workspace.mockRejectedValueOnce(new ApiError('Server error', 500));
+    const onForbidden = vi.fn();
+    render(<SelfApprovalSettings onForbidden={onForbidden} />);
+    expect(await screen.findByText('This setting couldn’t be loaded.')).toBeTruthy();
+    expect(onForbidden).not.toHaveBeenCalled();
+  });
+
+  it('Try again after a failed reload shows the loader, not the earlier status, while it reloads', async () => {
+    api.workspace.mockResolvedValueOnce({ enabled: true, grants: [grant()], candidates: [] });
+    api.revoke.mockResolvedValue({ grant: grant({ status: 'revoked' }) });
+    render(<SelfApprovalSettings />);
+    expect(await screen.findByText('On for some approvers')).toBeTruthy();
+
+    api.workspace.mockRejectedValueOnce(new ApiError('Server error', 500));
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off for Demo Owner' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Turn off for Demo Owner?' });
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), { target: { value: 'Second approver hired' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off' }));
+    expect(await screen.findByText('This setting couldn’t be loaded.')).toBeTruthy();
+
+    let finish: (value: Awaited<ReturnType<typeof api.workspace>>) => void = () => {};
+    api.workspace.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.queryByText('On for some approvers')).toBeNull();
+    expect(screen.queryByText('Demo Owner')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Add approver' }) as HTMLButtonElement).disabled).toBe(true);
+
+    finish({ enabled: false, grants: [], candidates: [] });
+    expect(await screen.findByText('Off')).toBeTruthy();
   });
 });
 

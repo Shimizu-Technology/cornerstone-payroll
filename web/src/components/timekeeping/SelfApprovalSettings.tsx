@@ -24,7 +24,7 @@ type PeopleDialog = { kind: 'add' } | { kind: 'remove'; grant: SelfApprovalGrant
  * approver. Each named approver can approve, send back and fix their own shifts; each of those is
  * marked "Approved own time" (or similar) in review history and reports. Every change asks to confirm it's you.
  */
-export function SelfApprovalSettings(): ReactElement {
+export function SelfApprovalSettings({ onForbidden }: { onForbidden?: () => void } = {}): ReactElement {
   const post = useStepUpPost();
   const [workspace, setWorkspace] = useState<SelfApprovalWorkspace | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -38,6 +38,8 @@ export function SelfApprovalSettings(): ReactElement {
   const [saved, setSaved] = useState('');
   const running = useRef(false);
   const headingId = useId();
+  const onForbiddenRef = useRef(onForbidden);
+  useEffect(() => { onForbiddenRef.current = onForbidden; }, [onForbidden]);
 
   useEffect(() => {
     let stale = false;
@@ -46,7 +48,7 @@ export function SelfApprovalSettings(): ReactElement {
       (problem) => {
         if (stale) return;
         // No Client management for this company: the setting isn't theirs to change, so it isn't shown.
-        if (problem instanceof ApiError && problem.status === 403) setForbidden(true);
+        if (problem instanceof ApiError && problem.status === 403) { setForbidden(true); onForbiddenRef.current?.(); }
         else setLoadFailed(true);
       },
     );
@@ -115,7 +117,7 @@ export function SelfApprovalSettings(): ReactElement {
           </div>
           {/* Only a loaded answer says On or Off: a failed load never claims Off. */}
           {workspace && !loadFailed && (
-            <Badge variant={workspace.enabled ? 'warning' : 'default'}>{workspace.enabled ? 'On for some approvers' : 'Off'}</Badge>
+            <Badge variant={workspace.enabled ? 'warning' : 'default'} className="self-start shrink-0">{workspace.enabled ? 'On for some approvers' : 'Off'}</Badge>
           )}
         </div>
       </CardHeader>
@@ -131,7 +133,7 @@ export function SelfApprovalSettings(): ReactElement {
         {loadFailed ? (
           <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <span>This setting couldn’t be loaded.</span>
-            <Button type="button" variant="outline" onClick={() => { setLoadFailed(false); setAttempt((value) => value + 1); }}>Try again</Button>
+            <Button type="button" variant="outline" onClick={() => { setWorkspace(null); setLoadFailed(false); setAttempt((value) => value + 1); }}>Try again</Button>
           </Alert>
         ) : !workspace ? <WorkspaceLoader label="Loading who can approve their own time" minHeightClassName="min-h-24" /> : current.length === 0 ? (
           <p className="text-sm text-neutral-600">Nobody can approve their own time here. Every approver’s shifts need someone else to approve them.</p>
