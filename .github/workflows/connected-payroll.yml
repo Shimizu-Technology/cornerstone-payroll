@@ -24,6 +24,8 @@ on:
 permissions:
   contents: read
   actions: read
+  # Pulls the CI postgres mirror from this repo's GHCR.
+  packages: read
 
 concurrency:
   group: connected-payroll-${{ inputs.payroll_sha }}-${{ inputs.aire_sha }}
@@ -61,7 +63,11 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
