@@ -410,7 +410,9 @@ api_call 200 "calculate payroll from the imported hours" POST \
   "$CORNERSTONE_BASE_URL/api/v1/admin/pay_periods/$PAY_PERIOD_ID/run_payroll" "$RUN_RESPONSE"
 ruby -rjson -e '
   data=JSON.parse(File.read(ARGV[0]))
-  abort "payroll calculation errors" unless data.dig("results", "errors") == []
+  errors=data.dig("results", "errors")
+  # Each error names a synthetic employee and the reason; responses carry no secrets.
+  abort "payroll calculation errors: #{JSON.generate(errors)}" unless errors == []
   item=data.dig("pay_period", "payroll_items")&.first or abort "missing calculated payroll item"
   abort "eligible regular hours were not 14.0" unless item.fetch("hours_worked").to_f == 14.0
   abort "a below-forty week generated overtime" unless item.fetch("overtime_hours").to_f.zero?
