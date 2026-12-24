@@ -251,12 +251,12 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
   - **Template.** `api/lib/assets/dol_wh347_2025_01.pdf`, downloaded on 2026-12-25 from `https://www.dol.gov/sites/dolgov/files/WHD/legacy/files/wh347.pdf` (the PDF the DOL forms page links), SHA-256 `fa28f033a8250dc3c209fe9c8e7f5cfcde70f8f0cb11a6ab2486eaebdd5db557`. It prints "Rev. January 2025, OMB No.: 1235-0008, Expires: 01/31/2028" and has 2 landscape pages with no fillable fields. A changed file is refused, never drawn on.
   - **SR-15, by inspection.** Column 6B prints "TOTAL FRINGE BENEFIT CREDIT", 6C "PAYMENT IN LIEU OF FRINGE BENEFITS". Statement of Compliance box 5 starts "Fringe benefits have been paid in cash and/or to bona fide fringe benefit plans, funds, or programs." Page 1 holds 8 worker rows, each split ST/OT, and one "Other" deductions column.
   - **Format registry.** `CertifiedPayroll::ReportFormats` registers `wh347_2025_01` with its source, digest and field map. The map's rectangles come from the template's own ruled borders and checkbox glyphs.
-  - **Renderer.** `CertifiedPayroll::Wh347Pdf` (on `OfficialPdfOverlay`) reads only the frozen `calculation_snapshot`, plus the worker's first, middle and last name from the employee record, because the form has separate name columns and the snapshot holds one string. It recalculates no pay. The pages are:
+  - **Renderer.** `CertifiedPayroll::Wh347Pdf` (on `OfficialPdfOverlay`) reads only the frozen `calculation_snapshot` and the report row (number, revision, status, Final). It reads no employee, company or project record, so editing a name or address later never changes a report already built; the report shows as stale until it is rebuilt. It recalculates no pay. The pages are:
     - Page 1 sheets of 8 rows, each with the full header.
     - Page 2: boxes 1, 2, 3 and 6 always; 4 when an apprentice is on the payroll; 5 when any row has cash in lieu or a fringe credit. The certifying official confirms them in CP-1.7.
     - Continuation pages only when needed.
   - **Columns 7B, 8 and 9** print once per worker, on their first row.
-  - **"Other" deductions.** One item prints with its label. More than one prints the total and "Note N, p. X"; that note itemizes them on a continuation page.
+  - **"Other" deductions.** One item prints with its label when the label is legible in the cell (4pt or larger). More items, or a longer label, print the total and "Note N, p. X"; that note itemizes them on a continuation page.
   - **Remarks.** The snapshot's notes (the late report note), the revision reason, "No work performed…" and "Final certified payroll…" go in Additional Remarks. Remarks too long for the box move to a continuation page.
   - **Watermark.** Every page carries "Page x of y" and a diagonal watermark:
     - SUPERSEDED on a replaced revision (`_SUPERSEDED.pdf`), checked first so it holds once CP-1.7 signs reports;
@@ -266,19 +266,20 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
     - **Scope:** different companies get unrelated IDs, and the primary key can't be read back from one.
     - **Box 1E:** an ID too wide for one line (wide letters such as W and M) wraps inside the box instead of refusing the download.
     - **Snapshot:** `ReportBuilder::SCHEMA_VERSION` went from 1 to 2. CP-1.5 is dark and off for every real company, so no live snapshot holds the old form. A demo draft built before this shows as stale and rebuilds.
-  - **Nothing cut short** (review round 1):
+  - **Frozen display fields** (CodeRabbit review, same snapshot v2). The snapshot also freezes everything the form prints to identify the report: `company_address`, and each worker's `last_name`, `first_name` and `middle_initial` (the initial only), next to the company name and project details already there.
+  - **Outdated snapshots.** A snapshot older than v2, or one missing those fields (it could hold "Employee <id>"), is refused before drawing (`SnapshotOutdated`, 422 `snapshot_outdated`, "Rebuild this report to download the WH-347"). Nothing is recalculated during a download. The report JSON carries `pdf_unavailable_reason`; the page disables the button and shows the reason.
+  - **Any accepted snapshot downloads** (review rounds 1 and 2). A text value too long for its box, at the box's smallest legible size, prints whole in a numbered note on a continuation page, and the box shows "Note X, p. N". This covers every header box on page 1 and page 2 (H notes), worker last and first name, the J/RA status and the fringe table name (W notes), the labor classification (C notes, the cell keeps the code when it fits), and Other deductions (numbered notes). One note serves every box that holds the same value. Specs cover every drawn free-text field at its model's maximum length (unlimited strings at 255).
     - Every string drawn is checked as printable first, so an unprintable character refuses the download and names the field.
-    - Continuation pages are laid out by measured height, title included, and drawn at fixed positions. A block taller than a page splits across pages; later pieces start "(continued)".
-    - Each "Other" note references its own page.
-    - The page-2 remarks fit check includes the fringe table pointer.
-    - Any box that still can't hold its value refuses the download (422, naming the value), and so does an overlay whose page count differs from the layout.
+    - Continuation pages are laid out by measured height, title included, and drawn at fixed positions. A block taller than a page splits across pages, found by galloping then binary search (a 2,700-word remark lays out in well under 2 seconds); later pieces start "(continued)".
+    - Each note references its own page. The page-2 remarks fit check includes the fringe table pointer.
+    - Day hours (column 4) stay on one line: thin padding, down to 3.5pt, then slightly tighter letter spacing.
+    - The only refusals left are for figures (a money amount wider than its cell, over $1M a week) and an overlay whose page count differs from the layout (422).
   - **Data parity:** `wh347_pdf.rb` is a covered surface in the serializer coverage guard. `Parity::Extractors::Wh347PdfExtractor` reads the printed rows by cell position. `spec/parity/wh347_pdf_parity_spec.rb` ties every row figure to the frozen snapshot, and columns 7B, 8 and 9 to the committed paycheck (PayrollItem), for J2 and for two covered projects sharing one paycheck.
   - **Download.** `GET admin/certified_payroll/reports/:id/pdf` has the same access as viewing a report and stays dark with the module. It sends `Cache-Control: private, no-store`. Each download writes an audit entry, `certified_payroll_report#download_pdf`, holding only the format, status, page count and SHA-256 digests (no worker data). The reports page has a "Download WH-347 (PDF)" button for anyone who can open the report.
   - **No migration.** The report doesn't store its format yet; `pdf_format` in the JSON is the current format, and CP-1.7 records it at signing.
   - **Goldens.** `expected_wh347_fields.yml` for J2 and J3.
   - **Follow-ups:**
     - Page 2's plan name, type and number cells, and the apprenticeship program rows, stay blank until fringe plans and apprenticeship programs exist (plan credits are zero today). The table's hourly credit is the weekly 6B total divided by hours, for display.
-    - A classification name too long for its cell prints its code instead.
     - Review later: box 5 is marked when a row has cash in lieu or a plan credit. When excess basic cash fully offsets the WD fringe (DBRA), neither shows, so the draft leaves box 5 unmarked although the WD carries a fringe. That default stands for the draft; CP-1.7 must have the certifying official confirm box 5 before signing.
     - A wage determination modification already labelled (such as "Rev 27") prints as it is; a bare number prints "Mod N".
 

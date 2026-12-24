@@ -5,17 +5,23 @@ module CertifiedPayroll
   # (docs/certified-payroll/BUILD_PLAN.md CP-1.6, SPEC.md §6 item 1), format
   # wh347_2025_01 in ReportFormats.
   #
-  # Every figure comes from the report's frozen calculation_snapshot
-  # (ReportBuilder); nothing is recalculated. Only the worker's name parts are
-  # read from the employee record, because the snapshot keeps the full name in
-  # one string and the form has separate columns for them.
+  # Everything printed comes from the report's frozen calculation_snapshot
+  # (ReportBuilder) and the report row itself (number, revision, status,
+  # Final); nothing is recalculated and no employee, company or project
+  # record is read, so a later edit to a name or address never changes a
+  # report already built. A snapshot older than schema version 2, or one
+  # missing the frozen display fields, is refused (SnapshotOutdated): the
+  # report has to be rebuilt first. The company is read only for the demo
+  # footer.
   #
   # Pages, in order:
   #   1. Page 1 of the form, eight worker rows a sheet, repeated as needed
   #      (each repeat carries the full header).
   #   2. Page 2, the Statement of Compliance, with its boxes, the hourly
   #      credit for fringe benefits table and the additional remarks.
-  #   3. Continuation pages, only when needed: itemized "Other" deductions
+  #   3. Continuation pages, only when needed: full labor classification
+  #      names too long for column 3 (the cell shows the code and names the
+  #      note), itemized "Other" deductions
   #      for workers with more items than the form's one "Other" column (the
   #      row shows the total and names the note), fringe credit rows past the
   #      table's eight, and remarks too long for their box.
@@ -36,6 +42,12 @@ module CertifiedPayroll
   class Wh347Pdf < OfficialPdfOverlay
     # A value or layout that can't be printed whole. The message says what to shorten.
     class DoesNotFit < StandardError; end
+    # A snapshot built before the WH-347's display fields were frozen into it.
+    class SnapshotOutdated < StandardError; end
+
+    MIN_SCHEMA_VERSION = 2
+    REBUILD_MESSAGE = "This report was built before the WH-347 download existed. Rebuild this report to download the WH-347 " \
+      "(reopen it first, or build a new revision if it was replaced)."
 
     VERSION = "wh347-overlay-v2"
     ROWS_PER_PAGE = 8
@@ -60,6 +72,16 @@ module CertifiedPayroll
     # Below this much room for blocks under the title, the title itself is the problem.
     MIN_BODY_HEIGHT = 120.0
     ZERO = BigDecimal("0")
+
+    # Why this report's snapshot can't be printed, or nil. Read-only: no rebuild here.
+    def self.unprintable_reason(report)
+      snapshot = report.calculation_snapshot
+      return REBUILD_MESSAGE unless snapshot.is_a?(Hash) && snapshot["schema_version"].to_i >= MIN_SCHEMA_VERSION
+      return REBUILD_MESSAGE unless snapshot.key?("company_address") && snapshot["project"].is_a?(Hash)
+      return REBUILD_MESSAGE unless Array(snapshot["workers"]).all? { |worker| %w[last_name first_name middle_initial worker_identifier].all? { |key| worker.key?(key) } }
+
+      nil
+    end
 
     def initialize(report:, format_key: ReportFormats::CURRENT_WH347)
       @report = report
@@ -121,7 +143,7 @@ module CertifiedPayroll
     end
 
     def filename
-      code = ActiveSupport::Inflector.transliterate(@report.project.code.to_s).gsub(/[^A-Za-z0-9-]+/, "_").gsub(/\A[_-]+|[_-]+\z/, "").first(40).presence || "Project"
+      code = ActiveSupport::Inflector.transliterate(snapshot.dig("project", "code").to_s).gsub(/[^A-Za-z0-9-]+/, "_").gsub(/\A[_-]+|[_-]+\z/, "").first(40).presence || "Project"
       revision = @report.revision_number.positive? ? "_Rev#{@report.revision_number}" : ""
       suffix = watermark ? "_#{watermark}" : ""
       "WH-347_#{code}_Payroll_#{@report.payroll_sequence_number}#{revision}_week_ending_#{@report.week_ending_on.iso8601}#{suffix}.pdf"
@@ -163,17 +185,25 @@ module CertifiedPayroll
 
     # ---- Layout -----------------------------------------------------------
 
+    def ensure_printable_snapshot!
+      reason = self.class.unprintable_reason(report)
+      raise SnapshotOutdated, reason if reason
+    end
+
     def pages
       @pages ||= begin
-        rows = snapshot.fetch("rows", []).map { |row| row_values(row) }
+        ensure_printable_snapshot!
+        # Header first, then rows in order, so notes number in reading order.
+        header = laid_out_header
+        rows = snapshot.fetch("rows", []).map { |row| lay_out_row(row_values(row)) }
         sheets = rows.empty? ? [ [] ] : rows.each_slice(ROWS_PER_PAGE).to_a
         fringe = fringe_rows
-        notes = other_notes(rows)
+        table = fringe.first(FRINGE_ROWS_PER_PAGE).map { |row| lay_out_fringe_row(row) }
         remarks = remark_lines
         fringe_overflow = fringe.length > FRINGE_ROWS_PER_PAGE
         # Measured with the fringe pointer in place (page number at its widest), so the pointer never pushes remarks out of the box.
         remarks_fit = remarks_fit?(statement_remarks(remarks, fringe_page: fringe_overflow ? 999 : nil))
-        blocks = continuation_blocks(notes, fringe.drop(FRINGE_ROWS_PER_PAGE), remarks_fit ? [] : remarks)
+        blocks = continuation_blocks(fringe.drop(FRINGE_ROWS_PER_PAGE), remarks_fit ? [] : remarks)
         continuation_pages = paginate_continuation(blocks)
         first_continuation = sheets.length + 2
         refs = reference_pages(continuation_pages, first_continuation)
@@ -182,15 +212,15 @@ module CertifiedPayroll
         payroll = sheets.each_with_index.map do |sheet_rows, index|
           {
             kind: "payroll", template_page: 0, page: index + 1, page_count: total,
-            header: payroll_header, checks: payroll_checks, days: day_headers,
+            header: resolve_spills(header, refs), checks: payroll_checks, days: day_headers,
             no_work: snapshot["no_work_performed"] == true,
-            rows: sheet_rows.map { |row| finish_other(row, refs) }
+            rows: resolve_spills(sheet_rows, refs)
           }
         end
         statement = {
           kind: "statement", template_page: 1, page: sheets.length + 1, page_count: total,
-          header: statement_header, boxes: compliance_boxes,
-          fringe: fringe.first(FRINGE_ROWS_PER_PAGE),
+          header: resolve_spills(header.slice(*STATEMENT_HEADER_KEYS), refs), boxes: compliance_boxes,
+          fringe: resolve_spills(table, refs),
           remarks: statement_remarks(remarks_fit ? remarks : [], fringe_page: refs["fringe"], remarks_page: refs["remarks"]),
           certifying_official: nil, signature: nil, signed_on: nil
         }
@@ -200,6 +230,153 @@ module CertifiedPayroll
         end
         (payroll + [ statement ] + continued).each { |page| ensure_printable_values!(page.except(:template_page)) }
       end
+    end
+
+    # ---- Spilling ---------------------------------------------------------
+    #
+    # Any snapshot ReportBuilder accepts must download. A text value too long
+    # for its box (at the box's smallest legible size) prints whole in a
+    # numbered note on a continuation page, and the box shows
+    # "Note <number>, p. <page>". Notes are grouped by section, each with its
+    # own prefix; one note serves every box that holds the same value.
+
+    SPILL_SECTIONS = {
+      header: { prefix: "H", heading: "Header entries in full" },
+      worker: { prefix: "W", heading: "Worker entries in full (Columns 1B, 1C and 2, and the fringe benefits table)" },
+      classification: { prefix: "C", heading: "Labor classifications in full (Column 3)" },
+      other: { prefix: "", heading: "Other deductions itemized (Column 8)" }
+    }.freeze
+    STATEMENT_HEADER_KEYS = %i[project_name project_number payroll_number business_name project_location week_ending].freeze
+    HEADER_LABELS = {
+      project_name: "Project name", project_number: "Project or contract no.", payroll_number: "Certified payroll no.",
+      business_name: "Contractor's business name", project_location: "Project location", wd_number: "Wage determination no.",
+      week_ending: "Week ending date", business_address: "Contractor's business address"
+    }.freeze
+    # Columns 1B, 1C and 2: label, size, smallest size, drawn as one line.
+    ROW_TEXT = {
+      last_name: [ "Worker last name", 7, 4.5, false ], first_name: [ "Worker first name", 7, 4.5, false ],
+      status: [ "Journeyworker or apprentice", 7, 5, true ]
+    }.freeze
+    # Below this a single "Other" label isn't legible; it goes to a note instead.
+    OTHER_LABEL_FLOOR = 4.0
+    # The widest pointer a box may have to hold, for measuring before page numbers exist.
+    WIDEST_POINTER = "Note W99, p. 999"
+
+    # A spilled value in a laid-out page; lead is text kept before the pointer (a classification's code).
+    Spilled = Data.define(:number, :lead)
+
+    def spill_notes
+      @spill_notes ||= SPILL_SECTIONS.keys.index_with { {} }
+    end
+
+    def spill!(section, key, text, lead: nil)
+      notes = spill_notes.fetch(section)
+      note = notes[key] ||= begin
+        number = "#{SPILL_SECTIONS.dig(section, :prefix)}#{notes.size + 1}"
+        { number: number, text: "Note #{number}. #{text}" }
+      end
+      Spilled.new(number: note[:number], lead: lead)
+    end
+
+    def pointer(number, refs)
+      "Note #{number}, p. #{refs.fetch("spill:#{number}")}"
+    end
+
+    def resolve_spills(value, refs)
+      case value
+      when Spilled then [ value.lead.presence, pointer(value.number, refs) ].compact.join(" · ")
+      when Hash then value.transform_values { |child| resolve_spills(child, refs) }
+      when Array then value.map { |child| resolve_spills(child, refs) }
+      else value
+      end
+    end
+
+    # Would the text draw whole in the box, the way draw_line (line: true)
+    # or draw_text_box would draw it? Text the font can't encode is left in
+    # place for ensure_printable_values! to name.
+    def fits?(rect, text, size:, min:, line: false)
+      return true if blank_value?(text)
+
+      if line
+        left, _bottom, right, _top = normalize_rect(rect)
+        fitted = size
+        fitted -= 0.25 while fitted - 0.25 >= min && scratch_pdf.width_of(text.to_s, size: fitted) > (right - left) - 3
+        size = min = fitted
+      end
+      text_fits?(scratch_pdf, rect, text, size: size, min_font_size: min)
+    rescue Prawn::Errors::IncompatibleStringEncoding
+      true
+    end
+
+    # A page-1 column's cell in its shortest row (half: :top or :bottom for an ST or OT line).
+    def shortest_cell(column, half: nil)
+      map = fields.fetch(:payroll)
+      tops = map[:row_tops]
+      low, high = tops.each_index.map do |index|
+        top, split, bottom = tops[index], map[:row_splits][index], tops[index + 1] || map[:row_bottom]
+        { top: [ split, top ], bottom: [ bottom, split ] }.fetch(half, [ bottom, top ])
+      end.min_by { |bottom, top| top - bottom }
+      left, right = map[:columns].fetch(column)
+      [ left, low, right, high ]
+    end
+
+    # Each header box, on page 1 and (if it's there) page 2.
+    def laid_out_header
+      @laid_out_header ||= payroll_header.to_h do |key, value|
+        rects = [ fields.dig(:payroll, key), (fields.dig(:statement, key) if STATEMENT_HEADER_KEYS.include?(key)) ].compact
+        fit = rects.all? { |rect| fits?(rect, value, size: 8.5, min: 5) }
+        [ key, fit ? value : spill!(:header, key, "#{HEADER_LABELS.fetch(key)}: #{value}") ]
+      end
+    end
+
+    def lay_out_row(row)
+      lay_out_other(row)
+      ROW_TEXT.each do |key, (label, size, min, line)|
+        next if fits?(shortest_cell(key), row[key], size: size, min: min, line: line)
+
+        row[key] = spill!(:worker, [ key, row[key] ], "#{label}: #{row[key]}")
+      end
+      lay_out_classification(row)
+      row
+    end
+
+    # Column 3 shows the code and the note when the name doesn't fit (the pointer alone if the code doesn't either).
+    def lay_out_classification(row)
+      cell = shortest_cell(:classification)
+      return if fits?(cell, row[:classification], size: 6, min: 4.5)
+
+      code = row[:classification_code].presence
+      lead = code if code && fits?(cell, "#{code} · #{WIDEST_POINTER}", size: 6, min: 4.5)
+      row[:classification] = spill!(:classification, [ code, row[:classification] ], [ code, row[:classification] ].compact.join(": "), lead: lead)
+    end
+
+    # The "Other" column must say what the deduction is: one item prints its
+    # label under the total when the label is legible there; more items, or a
+    # longer label, print the total and name the note that itemizes them.
+    def lay_out_other(row)
+      items = row.delete(:other_items) || []
+      row[:other_note] = ""
+      return if items.empty?
+
+      label = items.first[:label]
+      if items.length <= OTHER_COLUMNS && fits?(shortest_cell(:other, half: :bottom), label, size: 5, min: OTHER_LABEL_FLOOR, line: true)
+        row[:other_note] = label
+        return
+      end
+
+      list = items.map { |item| "#{item[:label]} #{item[:amount]}" }.join("; ")
+      name = [ row[:last_name], row[:first_name] ].compact_blank.join(", ")
+      row[:other_note] = spill!(:other, row[:entry_number],
+        "Entry #{row[:entry_number]}, #{name} (#{row[:identifying_number]}): #{list}. Total Other #{row[:other]}.")
+    end
+
+    def lay_out_fringe_row(row)
+      map = fields.fetch(:statement)
+      low, high = map[:fringe_rows].each_cons(2).map { |top, bottom| [ bottom, top ] }.min_by { |bottom, top| top - bottom }
+      rect = [ map[:fringe_name][0], low, map[:fringe_name][1], high ]
+      return row if fits?(rect, row[:name], size: 6.5, min: 4.5)
+
+      row.merge(name: spill!(:worker, [ :fringe_name, row[:name] ], "Worker name (fringe benefits table): #{row[:name]}"))
     end
 
     def payroll_header
@@ -214,10 +391,6 @@ module CertifiedPayroll
         week_ending: date_string(snapshot["week_ending_on"] || report.week_ending_on),
         business_address: business_address
       }.transform_values { |value| value.to_s }
-    end
-
-    def statement_header
-      payroll_header.slice(:project_name, :project_number, :payroll_number, :business_name, :project_location, :week_ending)
     end
 
     def payroll_checks
@@ -251,9 +424,9 @@ module CertifiedPayroll
       text.match?(/\A\d+\z/) ? "Mod #{text}" : text
     end
 
-    # The contractor's business address (the company), never a worker's.
+    # The contractor's business address (the company), never a worker's, as frozen at build.
     def business_address
-      report.company.full_address.to_s.split("\n").compact_blank.join(", ")
+      snapshot["company_address"].to_s
     end
 
     def day_headers
@@ -263,26 +436,20 @@ module CertifiedPayroll
       end
     end
 
-    def employees
-      @employees ||= Employee.where(company_id: report.company_id, id: snapshot.fetch("rows", []).map { |row| row["employee_id"] }.uniq)
-        .select(:id, :first_name, :middle_name, :last_name).index_by(&:id)
-    end
-
     def workers
       @workers ||= Array(snapshot["workers"]).index_by { |worker| worker["employee_id"] }
     end
 
     def row_values(row)
-      employee = employees[row["employee_id"]]
       worker = workers[row["employee_id"]] || {}
       first_row = !(@seen_workers ||= Set.new).include?(row["employee_id"])
       @seen_workers << row["employee_id"]
       daily = Array(row["daily"])
       values = {
         entry_number: row["entry_number"].to_s,
-        last_name: employee ? employee.last_name.to_s : row["worker_name"].to_s,
-        first_name: employee&.first_name.to_s,
-        middle_initial: employee&.middle_name.to_s.strip[0].to_s,
+        last_name: worker["last_name"].to_s,
+        first_name: worker["first_name"].to_s,
+        middle_initial: worker["middle_initial"].to_s,
         identifying_number: worker["worker_identifier"].to_s,
         status: status_text(row),
         classification: row["classification_name"].presence || row["classification_code"].to_s,
@@ -352,35 +519,6 @@ module CertifiedPayroll
       { all_work_gross: "", withholding: "", fica: "", other: "", other_items: [], total_deductions: "", net: "" }
     end
 
-    # The "Other" column must say what the deduction is: one item prints with
-    # its label; more than the form's columns print the total and name the
-    # continuation note that itemizes them.
-    def finish_other(row, refs)
-      items = row.delete(:other_items) || []
-      note = row.delete(:other_note_number)
-      row[:other_note] = if items.length > OTHER_COLUMNS
-        "Note #{note}, p. #{refs.fetch("other:#{note}")}"
-      elsif items.one?
-        items.first[:label]
-      else
-        ""
-      end
-      row
-    end
-
-    def other_notes(rows)
-      number = 0
-      rows.filter_map do |row|
-        next unless (row[:other_items] || []).length > OTHER_COLUMNS
-
-        number += 1
-        row[:other_note_number] = number
-        items = row[:other_items].map { |item| "#{item[:label]} #{item[:amount]}" }.join("; ")
-        name = [ row[:last_name], row[:first_name] ].compact_blank.join(", ")
-        { number: number, text: "Note #{number}. Entry #{row[:entry_number]}, #{name} (#{row[:identifying_number]}): #{items}. Total Other #{row[:other]}." }
-      end
-    end
-
     # Workers with a plan credit in Column 6B. The hourly credit is the
     # weekly total over the hours worked, for display; plan name, type and
     # number arrive with fringe benefit plans (Phase 3), so those cells stay
@@ -391,8 +529,8 @@ module CertifiedPayroll
         next unless credit.positive?
 
         hours = rows.sum(ZERO) { |row| BigDecimal(row["st_hours"].to_s) + BigDecimal(row["ot_hours"].to_s) }
-        employee = employees[employee_id]
-        name = employee ? [ employee.last_name, employee.first_name ].compact_blank.join(", ") : rows.first["worker_name"].to_s
+        worker = workers[employee_id] || {}
+        name = [ worker["last_name"], worker["first_name"] ].compact_blank.join(", ")
         hourly = hours.positive? ? money_string((credit / hours).round(2, BigDecimal::ROUND_HALF_UP)) : ""
         { name: name, total_hourly_credit: hourly }
       end
@@ -428,8 +566,12 @@ module CertifiedPayroll
       lines.compact_blank
     end
 
+    # The box holds a few hundred characters; anything far longer can't fit, so isn't measured.
+    REMARKS_MEASURE_LIMIT = 1_500
+
     def remarks_fit?(text)
       return true if text.blank?
+      return false if text.length > REMARKS_MEASURE_LIMIT
 
       text_fits?(scratch_pdf, fields.dig(:statement, :remarks), text, size: 8, min_font_size: 6)
     end
@@ -452,12 +594,14 @@ module CertifiedPayroll
         "week ending #{date_string(snapshot['week_ending_on'] || report.week_ending_on)}"
     end
 
-    # Blocks in print order. ref names what a page reference points at: one
-    # "other:N" per note, and "fringe" and "remarks" for those sections.
-    def continuation_blocks(notes, fringe, remarks)
+    # Blocks in print order. ref names what a page reference points at:
+    # "spill:<number>" for each note, and "fringe" and "remarks" for those sections.
+    def continuation_blocks(fringe, remarks)
       blocks = []
-      notes.each_with_index do |note, index|
-        blocks << { ref: "other:#{note[:number]}", heading: index.zero? ? "Other deductions itemized (Column 8)" : nil, text: note[:text] }
+      SPILL_SECTIONS.each do |section, config|
+        spill_notes.fetch(section).values.each_with_index do |note, index|
+          blocks << { ref: "spill:#{note[:number]}", heading: index.zero? ? config[:heading] : nil, text: note[:text] }
+        end
       end
       fringe.each_with_index do |row, index|
         blocks << { ref: "fringe", heading: index.zero? ? "Hourly credit for fringe benefits (page 2), continued" : nil,
@@ -496,32 +640,50 @@ module CertifiedPayroll
       raise DoesNotFit, "The project code is too long for the WH-347 continuation page title. Shorten it in the project's setup."
     end
 
+    # The most words that fit each piece, found by galloping then binary
+    # search, so a long remark measures O(log n) candidates per page instead
+    # of one per word.
     def split_block(block, available)
       return [ block ] if block_height(block) <= available
 
+      words = tokens(block[:text])
       pieces = []
-      current = block.merge(text: "")
-      tokens(block[:text], available).each do |token|
-        candidate = current.merge(text: current[:text] + token)
-        if current[:text].strip.present? && block_height(candidate) > available
-          pieces << current.merge(text: current[:text].rstrip)
-          current = block.merge(heading: nil, text: "(continued) #{token.lstrip}")
-        else
-          current = candidate
-        end
+      heading = block[:heading]
+      prefix = ""
+      until words.empty?
+        piece = ->(count) { block.merge(heading: heading, text: (prefix + words.first(count).join).rstrip) }
+        count = most_that_fit(words.length) { |candidate| block_height(piece.call(candidate)) <= available }
+        pieces << piece.call(count)
+        words = words.drop(count)
+        words[0] = words[0].lstrip if words.any?
+        heading = nil
+        prefix = "(continued) "
       end
-      pieces << current.merge(text: current[:text].rstrip) if current[:text].strip.present?
       pieces
     end
 
-    # Words with their trailing space; a single word too long to fit a page
-    # on its own is cut into pieces that do.
-    def tokens(text, available)
-      text.scan(/\S+\s*/).flat_map do |word|
-        next [ word ] if scratch_pdf.height_of(word, width: CONTINUATION_WIDTH, size: TEXT_SIZE) <= available / 2
+    # The largest count in 1..total for which the block fits (at least 1).
+    def most_that_fit(total)
+      return total if yield(total)
 
-        word.scan(/.{1,400}/m)
+      good = 0
+      probe = 1
+      while probe < total && yield(probe)
+        good = probe
+        probe *= 2
       end
+      bad = [ probe, total ].min
+      while bad - good > 1
+        middle = (good + bad) / 2
+        yield(middle) ? good = middle : bad = middle
+      end
+      [ good, 1 ].max
+    end
+
+    # Words with their trailing space; a word over 400 characters is cut into
+    # 400-character pieces, each far shorter than a page.
+    def tokens(text)
+      text.scan(/\S+\s*/).flat_map { |word| word.length <= 400 ? [ word ] : word.scan(/.{1,400}/m) }
     end
 
     def block_height(block)
@@ -608,13 +770,13 @@ module CertifiedPayroll
       draw_line(pdf, whole.call(:middle_initial), row[:middle_initial], size: 7, align: :center)
       draw_worker_id(pdf, whole.call(:identifying_number), row[:identifying_number])
       draw_line(pdf, whole.call(:status), row[:status], size: 7, align: :center, min_font_size: 5)
-      classification = text_fits?(pdf, whole.call(:classification), row[:classification], size: 6, min_font_size: 4.5) ? row[:classification] : row[:classification_code]
-      draw_text_box(pdf, whole.call(:classification), classification, size: 6, min_font_size: 4.5)
+      # Fits by construction: a name that didn't became a note pointer (lay_out_classification).
+      draw_text_box(pdf, whole.call(:classification), row[:classification], size: 6, min_font_size: 4.5)
 
       edges = map[:day_edges]
       7.times do |day|
-        draw_line(pdf, [ edges[day], split, edges[day + 1], top ], row[:st_days][day], size: 6, align: :center, min_font_size: 4)
-        draw_line(pdf, [ edges[day], bottom, edges[day + 1], split ], row[:ot_days][day], size: 6, align: :center, min_font_size: 4)
+        draw_day(pdf, [ edges[day], split, edges[day + 1], top ], row[:st_days][day])
+        draw_day(pdf, [ edges[day], bottom, edges[day + 1], split ], row[:ot_days][day])
       end
       draw_line(pdf, cell.call(:total_hours, split, top), row[:st_total], size: 7, align: :center, min_font_size: 5)
       draw_line(pdf, cell.call(:total_hours, bottom, split), row[:ot_total], size: 7, align: :center, min_font_size: 5)
@@ -638,6 +800,30 @@ module CertifiedPayroll
       fitted = size
       fitted -= 0.25 while fitted - 0.25 >= min_font_size && pdf.width_of(content.to_s, size: fitted) > width
       draw_text_box(pdf, rect, content, size: fitted, min_font_size: fitted, align: align)
+    end
+
+    # Column 4's day cells are ~12pt wide. Hours such as "10.25" or "8.3333"
+    # stay on one line: thin padding, down to 3.5pt, then slightly tighter
+    # letter spacing.
+    DAY_FLOOR = 3.5
+    DAY_PADDING = 0.3
+
+    def draw_day(pdf, rect, text)
+      return if blank_value?(text)
+
+      left, bottom, right, top = normalize_rect(rect)
+      width = (right - left) - (2 * DAY_PADDING)
+      size = 6.0
+      size -= 0.25 while size - 0.25 >= DAY_FLOOR && pdf.width_of(text, size: size) > width
+      gaps = [ text.length - 1, 1 ].max
+      spacing = 0.0
+      spacing -= 0.05 while spacing > -0.5 && pdf.width_of(text, size: size) + (spacing * gaps) > width - 0.1
+      leftover = nil
+      pdf.character_spacing(spacing) do
+        leftover = pdf.text_box(text, at: [ left + DAY_PADDING, top - 1 ], width: width, height: [ top - bottom - 1, 1 ].max, size: size,
+          align: :center, valign: :center, single_line: true, overflow: :truncate)
+      end
+      raise DoesNotFit, "The hours \"#{text}\" don't fit their day cell on the WH-347. Contact Cornerstone." if leftover.present?
     end
 
     # Box 1E is ~27pt wide. "XXX-XX-1234" fits on one line, but a WorkerId

@@ -20,6 +20,9 @@ module Api
           rescue_from ::CertifiedPayroll::Wh347Pdf::DoesNotFit do |error|
             render json: { error: error.message }, status: :unprocessable_entity
           end
+          rescue_from ::CertifiedPayroll::Wh347Pdf::SnapshotOutdated do |error|
+            render json: { error: error.message, code: "snapshot_outdated" }, status: :unprocessable_entity
+          end
           rescue_from PdfUnicodeFont::UnprintableName do |error|
             render json: { error: error.message }, status: :unprocessable_entity
           end
@@ -169,7 +172,9 @@ module Api
               # A late report (CertifiedPayroll::Reports.weeks): numbered after a later week's report, with the WH-347 note.
               late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.report_notes(report).first,
               # The form a PDF download is drawn on (CP-1.6); every download is a DRAFT until signing (CP-1.7).
-              pdf_format: ::CertifiedPayroll::ReportFormats::CURRENT_WH347
+              pdf_format: ::CertifiedPayroll::ReportFormats::CURRENT_WH347,
+              # Why the WH-347 can't be downloaded (a snapshot from before its display fields were frozen), or nil.
+              pdf_unavailable_reason: ::CertifiedPayroll::Wh347Pdf.unprintable_reason(report)
             }
             return json unless detail
 

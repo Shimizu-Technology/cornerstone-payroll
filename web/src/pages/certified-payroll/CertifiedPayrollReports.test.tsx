@@ -350,6 +350,22 @@ describe('CertifiedPayrollReports', () => {
     expect(screen.queryByText('Every page is marked DRAFT until the report is signed.')).toBeNull();
   });
 
+  it('disables the download for a report built before the WH-347 and says to rebuild it', async () => {
+    const reason = 'This report was built before the WH-347 download existed. Rebuild this report to download the WH-347 (reopen it first, or build a new revision if it was replaced).';
+    const old = report({ pdf_unavailable_reason: reason });
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: old }
+      : listing({ weeks: [], reports: [old] })));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    const button = await screen.findByRole('button', { name: 'Download WH-347 (PDF)' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.queryByText('Every page is marked DRAFT until the report is signed.')).toBeNull();
+    await userEvent.click(button);
+    expect(api.getBlobWithParams).not.toHaveBeenCalled();
+  });
+
   it('says when the WH-347 could not be downloaded', async () => {
     vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
       ? { can_manage: true, report: report() }

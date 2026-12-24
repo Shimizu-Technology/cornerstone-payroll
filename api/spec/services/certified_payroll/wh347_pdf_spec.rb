@@ -139,6 +139,64 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
     end
   end
 
+  it "prints the names and address frozen at build, not the employee or company as edited later" do
+    travel_to(Time.find_zone("Pacific/Guam").parse("2026-07-01 09:00")) do
+      reports, built = golden_reports("j2_split_trades_private_ot")
+      report = reports.first
+      before_values = described_class.new(report: report).field_values
+      before_text = pdf_text(described_class.new(report: report).generate)
+      digest = report.snapshot_sha256
+
+      built.fetch(:employee).update!(first_name: "Renamed", middle_name: "Zed", last_name: "Changedname")
+      built.fetch(:company).update!(address_line1: "999 Moved Ave", city: "Hagatna", zip: "96910")
+      built.fetch(:projects).values.first.update!(name: "Renamed Project", project_location: "Elsewhere")
+
+      fresh = CertifiedPayrollReport.find(report.id)
+      expect(fresh.snapshot_sha256).to eq(digest)
+      expect(described_class.new(report: fresh).field_values).to eq(before_values)
+      after_text = pdf_text(described_class.new(report: fresh).generate)
+      expect(after_text).to eq(before_text)
+      joined = after_text.join("\n")
+      expect(joined).to include("Cruz", "100 Sample Way")
+      %w[Changedname Renamed 999\ Moved Elsewhere].each { |edited| expect(joined).not_to include(edited) }
+      # The page flags it: a rebuild would freeze the new details.
+      expect(CertifiedPayroll::Reports.freshness(fresh)).to include(stale: true)
+    end
+  end
+
+  describe ".unprintable_reason" do
+    let(:report) { CertifiedPayrollReport.new(calculation_snapshot: snapshot) }
+    let(:good) do
+      { "schema_version" => 2, "company_address" => "100 Sample Way", "project" => { "code" => "P" },
+        "workers" => [ { "last_name" => "Cruz", "first_name" => "Joaquin", "middle_initial" => "", "worker_identifier" => "XXX-XX-0001" } ] }
+    end
+
+    context "with a version 2 snapshot holding the frozen fields" do
+      let(:snapshot) { good }
+
+      it { expect(described_class.unprintable_reason(report)).to be_nil }
+    end
+
+    {
+      "a version 1 snapshot (may hold \"Employee <id>\")" => ->(s) { s.merge("schema_version" => 1, "workers" => [ s["workers"].first.merge("worker_identifier" => "Employee 12") ]) },
+      "no schema version" => ->(s) { s.except("schema_version") },
+      "no frozen company address" => ->(s) { s.except("company_address") },
+      "a worker without frozen name parts" => ->(s) { s.merge("workers" => [ s["workers"].first.except("last_name", "first_name", "middle_initial") ]) }
+    }.each do |label, change|
+      context "with #{label}" do
+        let(:snapshot) { change.call(good) }
+
+        it "refuses to render, asking for a rebuild, without touching the database" do
+          expect(described_class.unprintable_reason(report)).to eq(described_class::REBUILD_MESSAGE)
+          expect(described_class::REBUILD_MESSAGE).to include("Rebuild this report to download the WH-347")
+          renderer = described_class.new(report: report)
+          expect { renderer.generate }.to raise_error(described_class::SnapshotOutdated, described_class::REBUILD_MESSAGE)
+          expect { renderer.field_values }.to raise_error(described_class::SnapshotOutdated)
+        end
+      end
+    end
+  end
+
   describe CertifiedPayroll::WorkerId do
     it "is stable for a company and employee, differs across companies, and doesn't carry the id" do
       first = described_class.call(company_id: 7, employee_id: 987_654_321)
@@ -180,6 +238,12 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       }
     end
 
+    # The frozen name columns, from the row's "Worker01 Sample" unless the worker sets its own.
+    def with_name_parts(worker, rows)
+      last, first = rows.find { |r| r["employee_id"] == worker["employee_id"] }&.fetch("worker_name").to_s.split(" ", 2)
+      worker.reverse_merge("last_name" => last.to_s, "first_name" => first.to_s, "middle_initial" => "")
+    end
+
     def report_for(rows:, workers:, notes: nil, no_work: false, code: "SAMPLE-1", status: "draft", revision: 0, reason: nil,
                    wd_references: [ { "regime_key" => "federal_dbra", "wd_number" => "GU20260010", "modification_number" => "1" } ])
       snapshot = {
@@ -189,7 +253,9 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
         "week_starting_on" => "2026-06-07", "week_ending_on" => "2026-06-13",
         "days" => (0..6).map { |day| (Date.new(2026, 6, 7) + day).iso8601 },
         "wd_references" => wd_references,
-        "rows" => rows.map { |r| r.except("other_count") }, "workers" => workers, "totals" => {}, "tie_out" => {}
+        "company_address" => "100 Sample Way, Tamuning, GU 96913",
+        "rows" => rows.map { |r| r.except("other_count") }, "workers" => workers.map { |w| with_name_parts(w, rows) },
+        "totals" => {}, "tie_out" => {}
       }
       snapshot["notes"] = notes if notes
       project.code = code
@@ -377,7 +443,8 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       other.update_columns(ssn_encrypted: nil)
       no_ssn_id = CertifiedPayroll::WorkerId.call(company_id: company.id, employee_id: other.id)
       rows = [ row(0, employee.id), row(1, other.id) ]
-      workers = [ worker(employee.id, five_others, identifier: "XXX-XX-4821"), worker(other.id, five_others, identifier: no_ssn_id) ]
+      workers = [ worker(employee.id, five_others, identifier: "XXX-XX-4821").merge("last_name" => "Quintanilla", "first_name" => "Rosa", "middle_initial" => "L"),
+                  worker(other.id, five_others, identifier: no_ssn_id).merge("last_name" => "Sample", "first_name" => "Ana", "middle_initial" => "") ]
       renderer = described_class.new(report: report_for(rows: rows, workers: workers))
       bytes = renderer.generate
       reader = PDF::Reader.new(StringIO.new(bytes))
@@ -410,9 +477,177 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       end
       revision = report_for(rows: [ row(0, 8002) ], workers: [ worker(8002, []) ], revision: 1, reason: "Fix \u{1F527}")
       expect { described_class.new(report: revision).field_values }.to raise_error(PdfUnicodeFont::UnprintableName, /\AAdditional remarks /)
-      employee = create(:employee, company: company, first_name: "Ana", middle_name: "\u{1F600}x", last_name: "Sample")
-      named = report_for(rows: [ row(0, employee.id) ], workers: [ worker(employee.id, []) ])
+      named = report_for(rows: [ row(0, 8004) ], workers: [ worker(8004, []).merge("middle_initial" => "\u{1F600}") ])
       expect { described_class.new(report: named).field_values }.to raise_error(PdfUnicodeFont::UnprintableName, /\AWorker middle name /)
+    end
+
+    # Realistic words, heavy in wide letters, cut to exactly length characters.
+    def wide_text(length, seed)
+      words = %w[Mwangi-Whitmore Wollomombi Westmoreland Maximilian Wawrzyniak McWhorter Wimmera Woomera Mumbwa Hamamatsu]
+      text = +"#{seed} "
+      index = 0
+      while text.length < length
+        text << words[index % words.length] << " "
+        index += 1
+      end
+      text.first(length).rstrip.ljust(length, "M")
+    end
+
+    def compact(text)
+      text.gsub(/\s+/, "")
+    end
+
+    def all_strings(value)
+      case value
+      when Hash then value.values.flat_map { |child| all_strings(child) }
+      when Array then value.flat_map { |child| all_strings(child) }
+      when String then [ value ]
+      else []
+      end
+    end
+
+    it "downloads every drawn free-text field at its model's maximum length, printing each in full" do
+      # Model limits: CertifiedPayrollProject (code 40, name 160, contract/subcontract 80, location 240),
+      # CertifiedPayrollClassification (code 40, name 160), CertifiedPayrollWageDetermination (number 80, mod 40),
+      # payroll_item_certified_lines.apprentice_level 40, certified_payroll_reports.revision_reason 500. Employee
+      # names, company name and address and deduction labels have no limit; 255 stands in for theirs.
+      values = {
+        project_name: wide_text(160, "Project"), contract: wide_text(80, "Contract"), subcontract: wide_text(80, "Sub"),
+        location: wide_text(240, "Location"), company: wide_text(255, "Company"), address: wide_text(255, "Address"),
+        class_code: wide_text(40, "CC"), class_name: wide_text(160, "Classification"), last: wide_text(255, "Last"),
+        first: wide_text(255, "First"), level: wide_text(40, "Level"), label: wide_text(255, "Deduction"),
+        reason: wide_text(500, "Reason"), note: wide_text(500, "Late")
+      }
+      refs = 10.times.map do |index|
+        { "regime_key" => "federal_dbra", "wd_number" => wide_text(80, "WD#{index}"), "modification_number" => wide_text(40, "Mod#{index}") }
+      end
+      code = wide_text(40, "P")
+      rows = [ row(0, 9201, fringe: "40.00"), row(1, 9201, fringe: "40.00") ]
+      rows.each do |r|
+        r.merge!("classification_code" => values[:class_code], "classification_name" => values[:class_name], "apprentice" => true,
+          "apprentice_level" => values[:level])
+      end
+      worker = worker(9201, [ { "label" => values[:label], "amount" => "25.00" } ])
+        .merge("last_name" => values[:last], "first_name" => values[:first], "middle_initial" => "W")
+      report = report_for(rows: rows, workers: [ worker ], notes: [ values[:note] ], code: code, revision: 1, reason: values[:reason],
+        wd_references: refs)
+      snapshot = report.calculation_snapshot
+      snapshot["project"].merge!("name" => values[:project_name], "contract_number" => values[:contract],
+        "subcontract_number" => values[:subcontract], "project_location" => values[:location])
+      snapshot.merge!("company_name" => values[:company], "company_address" => values[:address])
+
+      renderer = described_class.new(report: report)
+      bytes = renderer.generate # draw_text_box refuses leftover text, so every value drawn in a box is drawn whole
+      pages = renderer.field_values
+      # Each value prints whole: in its box (wrapped to fit) or in a continuation note.
+      printed = all_strings(pages).map { |str| compact(str) }
+      (values.values + refs.flat_map { |ref| ref.values_at("wd_number", "modification_number") } + [ code ]).each do |value|
+        expect(printed.any? { |str| str.include?(compact(value)) }).to be(true), "not printed in full: #{value.first(30)}…"
+      end
+      # Every note is in the PDF itself, whole.
+      # Body text only: the large watermark letters would interleave with it.
+      continuation_text = compact(PDF::Reader.new(StringIO.new(bytes)).pages.last(pages.count { |page| page[:kind] == "continuation" })
+        .flat_map { |page| page.runs(merge: true).select { |run| run.font_size < 14 }.map(&:text) }.join)
+      pages.select { |page| page[:kind] == "continuation" }.flat_map { |page| page[:blocks] }.each do |block|
+        expect(continuation_text).to include(compact(block[:text]))
+      end
+      notes = pages.select { |page| page[:kind] == "continuation" }.flat_map { |page| page[:blocks].map { |block| block[:text] } }
+      %i[contract location last first label class_name].each do |key|
+        expect(notes.grep(/\ANote [A-Z]*\d+\. .*#{Regexp.escape(values[key])}/)).not_to be_empty, "#{key} not in a note"
+      end
+      header = pages.first[:header]
+      expect(header.values_at(:project_number, :project_location, :wd_number)).to all(match(/\ANote H\d+, p\. \d+\z/))
+      expect(pages[1][:header].values_at(:project_number, :project_location)).to eq(header.values_at(:project_number, :project_location))
+    end
+
+    it "moves a single Other deduction label too long for its cell to a note instead of refusing" do
+      label = "Child Support Garnishment - Case #2026-00418"
+      rows = [ row(0, 9301) ]
+      renderer = described_class.new(report: report_for(rows: rows, workers: [ worker(9301, [ { "label" => label, "amount" => "125.00" } ]) ]))
+      values = renderer.field_values
+      expect(values.first[:rows].first).to include(other: "125.00", other_note: "Note 1, p. 3")
+      expect(values.last[:blocks].map { |block| block[:text] }).to include(a_string_including("#{label} 125.00. Total Other 125.00."))
+      expect(pdf_text(renderer.generate).length).to eq(3)
+      short = described_class.new(report: report_for(rows: rows, workers: [ worker(9301, [ { "label" => "Union dues", "amount" => "5.00" } ]) ]))
+      expect(short.field_values.first[:rows].first[:other_note]).to eq("Union dues")
+    end
+
+    it "spills a 240-character location, a long contract and subcontract number and ten WD references, pointing from page 1 and page 2" do
+      refs = 10.times.map { |index| { "regime_key" => "federal_dbra", "wd_number" => "GU2026#{format('%04d', index)}", "modification_number" => index.to_s } }
+      report = report_for(rows: [ row(0, 9401) ], workers: [ worker(9401, []) ], wd_references: refs)
+      report.calculation_snapshot["project"].merge!("project_location" => wide_text(240, "Location"),
+        "contract_number" => wide_text(80, "Contract"), "subcontract_number" => wide_text(80, "Sub"))
+      renderer = described_class.new(report: report)
+      values = renderer.field_values
+      page1, page2 = values.first[:header], values[1][:header]
+      # Numbered in reading order: the contract box comes before the location box.
+      expect(page1.values_at(:project_number, :project_location, :wd_number)).to eq([ "Note H1, p. 3", "Note H2, p. 3", "Note H3, p. 3" ])
+      expect(page2.values_at(:project_number, :project_location)).to eq([ "Note H1, p. 3", "Note H2, p. 3" ])
+      notes = values.last[:blocks].map { |block| block[:text] }
+      expect(notes.first).to start_with("Note H1. Project or contract no.: Contract ")
+      expect(notes.second).to start_with("Note H2. Project location: Location ")
+      expect(notes).to include(a_string_including("GU20260000 Mod 0; GU20260001 Mod 1"), a_string_including("GU20260009 Mod 9"))
+      expect(values.last[:blocks].first[:heading]).to eq("Header entries in full")
+      expect(pdf_text(renderer.generate).length).to eq(3)
+    end
+
+    it "keeps day hours such as 10.25 and 8.3333 on one line in their day cells" do
+      r = row(0, 9501)
+      r["daily"] = r["daily"].each_with_index.map do |day, index|
+        day.merge("st_hours" => [ "0", "10.25", "8.3333", "10.3333", "12.4167", "9.75", "0" ][index], "ot_hours" => [ "0", "0", "0", "0", "0", "0", "10.3333" ][index])
+      end
+      bytes = described_class.new(report: report_for(rows: [ r ], workers: [ worker(9501, []) ])).generate
+      map = CertifiedPayroll::ReportFormats::WH347_2025_01_FIELDS.fetch(:payroll)
+      runs = PDF::Reader.new(StringIO.new(bytes)).pages.first.runs(merge: false)
+        .select { |run| run.x >= map[:day_edges].first && run.x < map[:day_edges].last && run.y < map[:row_tops][0] && run.y > map[:row_tops][1] }
+      cells = runs.group_by { |run| [ map[:day_edges].rindex { |edge| run.x >= edge }, run.y > map[:row_splits][0] ] }
+      # One baseline per cell: each value on a single line, never wrapped mid-number.
+      expect(cells.values.map { |cell| cell.map { |run| run.y.round(2) }.uniq.size }).to all(eq(1))
+      expect(cells.values.map { |cell| cell.sort_by(&:x).map(&:text).join }).to contain_exactly("10.25", "8.3333", "10.3333", "12.4167", "9.75", "10.3333")
+    end
+
+    it "lays out a 2,700-word remark across continuation pages in under 2 seconds" do
+      words = %w[Overtime premium reconciled against the posted wage determination for this classification and week]
+      remark = Array.new(2_700) { |index| words[index % words.length] }.join(" ")
+      renderer = described_class.new(report: report_for(rows: [ row(0, 9601) ], workers: [ worker(9601, []) ], notes: [ remark ]))
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      bytes = renderer.generate
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      expect(elapsed).to be < 2.0
+      blocks = renderer.field_values.select { |page| page[:kind] == "continuation" }.flat_map { |page| page[:blocks] }
+      expect(compact(blocks.map { |block| block[:text].delete_prefix("(continued) ") }.join)).to eq(compact(remark))
+      expect(PDF::Reader.new(StringIO.new(bytes)).page_count).to eq(renderer.page_count)
+    end
+
+    it "prints a classification too long for column 3 in full on a continuation page, pointed to from the cell" do
+      long_name = "Power Equipment Operator (Mechanic/Welder/Wheel Excavator) - Group VII Heavy-Duty Mobile Hydraulic Crane, Wire Rope and Lattice Boom WWWW MMMM"
+      long_name += " W" * ((160 - long_name.length) / 2)
+      long_name = long_name.ljust(160, "M")
+      expect(long_name.length).to eq(160)
+      rows = [ row(0, 9001), row(1, 9002), row(2, 9003) ]
+      rows[0].merge!("classification_code" => "PEO7", "classification_name" => long_name)
+      rows[1].merge!("classification_code" => "PEO7", "classification_name" => long_name)
+      renderer = described_class.new(report: report_for(rows: rows, workers: rows.map { |r| worker(r["employee_id"], []) }))
+      values = renderer.field_values
+
+      cells = values.first[:rows].map { |r| r[:classification] }
+      expect(cells.first(2)).to all(eq("PEO7 · Note C1, p. 3"))
+      expect(cells.last).to eq("Laborer")
+      continuation = values.find { |page| page[:kind] == "continuation" }
+      expect(continuation[:page]).to eq(3)
+      expect(continuation[:blocks].map { |block| block[:text] }).to eq([ "Note C1. PEO7: #{long_name}" ])
+      expect(continuation[:blocks].first[:heading]).to eq("Labor classifications in full (Column 3)")
+
+      text = pdf_text(renderer.generate)
+      expect(text.length).to eq(3)
+      expect(text[2].gsub(/\s+/, " ")).to include("Note C1. PEO7: #{long_name}")
+    end
+
+    it "points at the note alone when the code and pointer together don't fit the cell" do
+      rows = [ row(0, 9101) ]
+      rows[0].merge!("classification_code" => "W" * 40, "classification_name" => "W" * 160)
+      values = described_class.new(report: report_for(rows: rows, workers: [ worker(9101, []) ])).field_values
+      expect(values.first[:rows].first[:classification]).to eq("Note C1, p. 3")
     end
 
     it "prints a modification already labelled Rev as it is, and a bare number as Mod" do

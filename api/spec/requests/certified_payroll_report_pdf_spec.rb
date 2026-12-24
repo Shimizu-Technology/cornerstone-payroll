@@ -99,6 +99,31 @@ RSpec.describe "Certified payroll report WH-347 download", type: :request do
       expect(AuditLog.where(action: "certified_payroll_report#download_pdf").count).to eq(0)
     end
 
+    it "refuses a report built before the WH-347's fields were frozen, asking for a rebuild, and says so in the report JSON" do
+      old_snapshot = { "schema_version" => 1, "no_work_performed" => false, "company_name" => company.name,
+                       "project" => { "code" => project.code, "name" => project.name }, "week_starting_on" => "2026-06-07",
+                       "week_ending_on" => "2026-06-13", "rows" => [],
+                       "workers" => [ { "employee_id" => worker.id, "worker_name" => "Sample", "worker_identifier" => "Employee #{worker.id}" } ] }
+      report = raw_certified_report!(company: company, project: project, actor: admin, week: Date.new(2026, 5, 31), number: 9,
+        calculation_snapshot: old_snapshot)
+
+      get "#{base}/#{report.id}/pdf", headers: headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.media_type).to eq("application/json")
+      expect(response.parsed_body).to include("code" => "snapshot_outdated")
+      expect(response.parsed_body["error"]).to include("Rebuild this report to download the WH-347")
+      expect(response.body).not_to include("Employee #{worker.id}")
+      expect(AuditLog.where(action: "certified_payroll_report#download_pdf").count).to eq(0)
+      expect(report.reload.calculation_snapshot).to eq(old_snapshot) # nothing was recalculated
+
+      get "#{base}/#{report.id}", headers: headers
+      expect(response.parsed_body.dig("report", "pdf_unavailable_reason")).to include("Rebuild this report to download the WH-347")
+
+      current = build_j2_report!
+      get "#{base}/#{current.id}", headers: headers
+      expect(response.parsed_body.dig("report", "pdf_unavailable_reason")).to be_nil
+    end
+
     it "answers 404 for another company's report" do
       other = create(:company, organization: setup.fetch(:organization), demo: true)
       other_project = CertifiedPayrollProject.create!(company: other, code: "PROJ-X", name: "Other", contractor_role: "prime", created_by: admin)

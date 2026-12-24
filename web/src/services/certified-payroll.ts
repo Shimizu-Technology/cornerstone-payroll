@@ -469,6 +469,8 @@ export interface CertifiedReportRecord {
   late_note: string | null;
   /** The form a PDF download is drawn on (CP-1.6), e.g. wh347_2025_01. */
   pdf_format?: string;
+  /** Why the WH-347 can't be downloaded (built before its display fields were frozen: rebuild it), or null. */
+  pdf_unavailable_reason?: string | null;
   /** Detail only: whether a rebuild now would differ, and why it can't be built when it can't. */
   stale?: boolean;
   message?: string;

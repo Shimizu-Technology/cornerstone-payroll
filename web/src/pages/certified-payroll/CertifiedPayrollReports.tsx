@@ -20,7 +20,7 @@ import {
   type CertifiedReportWeek,
 } from '@/services/certified-payroll';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
-import { shortDate } from './labels';
+import { shortDate, wh347Filename } from './labels';
 
 const STATUS_LABELS: Record<CertifiedReportStatus, string> = {
   draft: 'Draft',
@@ -374,7 +374,7 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
     setError('');
     try {
       const { blob, filename } = await certifiedPayrollApi.downloadReportPdf(companyId, target.id);
-      saveBlob(blob, filename || `WH-347_${target.project_code}_Payroll_${target.payroll_sequence_number}_DRAFT.pdf`);
+      saveBlob(blob, filename || wh347Filename(target));
     } catch (problem) {
       setError(message(problem, 'The WH-347 could not be downloaded.'));
     } finally {
@@ -409,13 +409,15 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
 
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <Button variant="secondary" className="min-h-11" loading={busy === 'pdf'} loadingLabel="Preparing PDF…"
+          disabled={Boolean(report.pdf_unavailable_reason)}
           aria-describedby={`pdf-note-${report.id}`} onClick={() => { void downloadPdf(report); }}>
           Download WH-347 (PDF)
         </Button>
         <p id={`pdf-note-${report.id}`} className="text-sm text-neutral-600">
-          {report.status === 'superseded'
-            ? 'Every page is marked SUPERSEDED: a later revision replaces this report.'
-            : 'Every page is marked DRAFT until the report is signed.'}
+          {report.pdf_unavailable_reason
+            ?? (report.status === 'superseded'
+              ? 'Every page is marked SUPERSEDED: a later revision replaces this report.'
+              : 'Every page is marked DRAFT until the report is signed.')}
         </p>
       </div>
 
