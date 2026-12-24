@@ -58,7 +58,8 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
       get base, params: { project_id: project.id }, headers: headers
       expect(response).to have_http_status(:ok), -> { response.body }
       expect(response.parsed_body["weeks"]).to eq([
-        { "week_starting_on" => "2026-06-07", "week_ending_on" => "2026-06-13", "state" => "ready", "message" => nil,
+        { "week_starting_on" => "2026-06-07", "week_ending_on" => "2026-06-13", "first_day" => "2026-06-07", "last_day" => "2026-06-13",
+          "state" => "ready", "message" => nil,
           "report_id" => nil, "report_label" => nil }
       ])
       expect(response.parsed_body["project"]).to include("code" => "PROJ-A", "next_payroll_sequence_number" => 1)

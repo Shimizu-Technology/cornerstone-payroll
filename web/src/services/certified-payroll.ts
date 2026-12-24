@@ -370,6 +370,9 @@ export interface CertifiedReportWdReference {
 export interface CertifiedReportWeek {
   week_starting_on: string;
   week_ending_on: string;
+  /** The dates the week holds; narrower than the 7-day frame only for a workweek-change week. */
+  first_day: string;
+  last_day: string;
   state: CertifiedReportWeekState;
   message: string | null;
   report_id: number | null;

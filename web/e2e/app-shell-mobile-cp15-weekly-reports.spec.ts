@@ -83,10 +83,10 @@ const listing: CertifiedReportsResponse = {
     next_payroll_sequence_number: 3, starts_on: '2026-06-07',
   },
   weeks: [
-    { week_starting_on: '2026-06-28', week_ending_on: '2026-07-04', state: 'waiting', message: 'Commit the June 28, 2026 to July 4, 2026 payroll first.', report_id: null, report_label: null },
-    { week_starting_on: '2026-06-21', week_ending_on: '2026-06-27', state: 'ready', message: null, report_id: null, report_label: null },
-    { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', state: 'reported', message: null, report_id: 32, report_label: '#2' },
-    { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', state: 'reported', message: null, report_id: 31, report_label: '#1' },
+    { week_starting_on: '2026-06-28', week_ending_on: '2026-07-04', first_day: '2026-06-28', last_day: '2026-07-04', state: 'waiting', message: 'Commit the June 28, 2026 to July 4, 2026 payroll first.', report_id: null, report_label: null },
+    { week_starting_on: '2026-06-21', week_ending_on: '2026-06-27', first_day: '2026-06-21', last_day: '2026-06-27', state: 'ready', message: null, report_id: null, report_label: null },
+    { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', first_day: '2026-06-14', last_day: '2026-06-20', state: 'reported', message: null, report_id: 32, report_label: '#2' },
+    { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', first_day: '2026-06-07', last_day: '2026-06-13', state: 'reported', message: null, report_id: 31, report_label: '#1' },
   ],
   reports: [{ ...report2 }, { ...report1, snapshot: undefined }],
 };

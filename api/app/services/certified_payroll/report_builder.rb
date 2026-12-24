@@ -45,11 +45,16 @@ module CertifiedPayroll
       Line.decimal4(value)
     end
 
-    def initialize(project:, week_starting_on:)
+    # week_end is the WH-347 frame (week_start + 6). The dates the week holds
+    # are @week's (Reports::CalendarWeek): fewer for a transition week.
+    # Entries and lines are found by workweek_started_on, so a transition
+    # week only ever gets its own dates' work.
+    def initialize(project:, week_starting_on:, calendar: nil)
       @project = project
       @company = project.company
       @week_start = week_starting_on.to_date
       @week_end = @week_start + 6
+      @week = (calendar || Reports::WeekCalendar.new(@company.id)).week(@week_start)
     end
 
     attr_reader :week_start, :week_end
@@ -69,10 +74,12 @@ module CertifiedPayroll
       PayPeriod.where(id: entry_runs).or(PayPeriod.where(id: line_runs)).order(:start_date, :id).to_a
     end
 
-    # Open pay periods that overlap the week at all: a No Work report waits
-    # for them, because hours can still be entered on them.
+    # Open pay periods that overlap a date the week holds: a No Work report
+    # waits for them, because hours can still be entered on them. A run that
+    # covers only another week's dates inside this week's 7-day frame (a
+    # transition week) doesn't hold it.
     def open_runs_overlapping
-      included_runs.where.not(status: "committed").where("start_date <= ? AND end_date >= ?", @week_end, @week_start)
+      included_runs.where.not(status: "committed").where("start_date <= ? AND end_date >= ?", @week.last, @week.first)
         .order(:start_date, :id).to_a
     end
 
@@ -153,6 +160,7 @@ module CertifiedPayroll
       }
     end
 
+    # The WH-347's 7 day columns. Lines come by workweek_started_on, so a date the week doesn't hold shows no hours.
     def week_days
       (@week_start..@week_end).to_a
     end
@@ -191,14 +199,14 @@ module CertifiedPayroll
       )
     end
 
-    # The wage determinations whose dates overlap the week, for a No Work
-    # report's header.
+    # The wage determinations whose dates overlap a date the week holds, for
+    # a No Work report's header.
     def wd_references_in_effect
       regimes = CertifiedPayrollProjectRegime.where(company_id: @company.id, project_id: @project.id).index_by(&:id)
       references = CertifiedPayrollWageDetermination.where(company_id: @company.id, project_id: @project.id)
-        .where("effective_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", @week_end, @week_start).filter_map do |wd|
+        .where("effective_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", @week.last, @week.first).filter_map do |wd|
           regime = regimes[wd.project_regime_id]
-          next unless regime && regime.effective_on <= @week_end && (regime.ends_on.nil? || regime.ends_on >= @week_start)
+          next unless regime && regime.effective_on <= @week.last && (regime.ends_on.nil? || regime.ends_on >= @week.first)
 
           { "regime_key" => regime.regime_key, "wd_number" => wd.wd_number, "modification_number" => wd.modification_number }
         end
