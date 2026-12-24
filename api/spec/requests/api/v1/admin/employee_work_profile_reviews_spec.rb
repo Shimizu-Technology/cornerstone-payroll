@@ -281,15 +281,17 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
       expect(row["status_reason"]).to match(/next pay period's first workweek \(Jan 3, 2027\), or handle this pay period manually/)
     end
 
-    it "holds back an hourly-to-contractor change inside the open pay period, even on a workweek boundary" do
+    # The worksheet only mixes pay types from worked days, so a boundary
+    # handover with no clocked time is payable; with clocked days on both
+    # sides it is held (spec/requests/work_profile_worked_time_hold_spec.rb).
+    it "doesn't hold an hourly-to-contractor change on a workweek boundary when no clocked time uses both" do
       switched = worker!(:contractor, name: "Cam")
       handover!(switched, ends_on: Date.new(2026, 12, 19), starts_on: Date.new(2026, 12, 20), before: { pay_basis: "hourly" })
       later = worker!(:contractor, name: "Lee")
       handover!(later, ends_on: Date.new(2027, 1, 2), starts_on: Date.new(2027, 1, 3), before: { pay_basis: "hourly" })
 
       rows = list_rows
-      expect(rows.fetch(switched.id)).to include("status" => "needs_confirmation", "fixable" => false)
-      expect(rows.fetch(switched.id)["status_reason"]).to match(/hourly and contractor time/)
+      expect(rows.fetch(switched.id)["status"]).to eq("confirmed")
       expect(rows.fetch(later.id)["status"]).to eq("confirmed")
     end
 
@@ -382,7 +384,7 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
 
       row = list_rows.fetch(hourly.id)
       expect(row).to include("fixable" => false, "mode" => "replace", "suggestion" => nil)
-      expect(row["status_reason"]).to match(/Committed payroll or approved time already used this profile/)
+      expect(row["status_reason"]).to match(/Committed payroll already used this profile/)
     end
 
     it "does not suggest a mid-workweek start after a profile that ended mid-workweek" do
@@ -582,6 +584,33 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
           work_profile: { overtime_status: "nonexempt" } }.merge(overrides) ])
       end
 
+      it "keeps note text out of the bulk audit, recording only that notes changed" do
+        copy.update_columns(notes: "Restricted lifecycle note before")
+
+        confirm_in_place!(work_profile: { overtime_status: "nonexempt", notes: "Restricted lifecycle note after" })
+
+        expect(response).to have_http_status(:ok)
+        audit = AuditLog.find_by!(action: "employee_work_profiles#confirm")
+        expect(audit.metadata.to_json).not_to include("Restricted lifecycle note")
+        expect(audit.metadata).to include("notes_changed" => true)
+      end
+
+      it "takes the payroll commit lock order (organization, then company) before the workers and the usage read" do
+        sql = []
+        counter = ->(*, payload) { sql << payload[:sql] unless payload[:name] == "SCHEMA" }
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { confirm_in_place! }
+
+        expect(response).to have_http_status(:ok)
+        order = [
+          sql.index { |q| q.match?(/FROM "organizations".*FOR SHARE/m) },
+          sql.index { |q| q.match?(/FROM "companies".*FOR SHARE/m) },
+          sql.index { |q| q.match?(/FROM "employees".*FOR UPDATE/m) },
+          sql.index { |q| q.include?(%(FROM "payroll_items")) }
+        ]
+        expect(order).to all(be_an(Integer))
+        expect(order).to eq(order.sort)
+      end
+
       it "confirms the profile where it stands, keeps its start date, and audits before and after" do
         confirm_in_place!
 
@@ -624,7 +653,7 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfileReviews", type: :request do
         confirm_in_place!
 
         expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body["row_errors"].first["error"]).to match(/Committed payroll or approved time already used this profile/)
+        expect(response.parsed_body["row_errors"].first["error"]).to match(/Committed payroll already used this profile/)
         expect(copy.reload.confirmation_status).to eq("needs_confirmation")
       end
 

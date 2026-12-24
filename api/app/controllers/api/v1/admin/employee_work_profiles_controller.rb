@@ -26,11 +26,13 @@ module Api
         end
 
         # Confirms an existing profile where it stands, keeping its start date
-        # (EmployeeWorkProfileConfirmation). Locks the worker, then rechecks
-        # the user's access, the same order as the bulk confirmation.
+        # (EmployeeWorkProfileConfirmation). Takes the payroll commit lock
+        # order first, then locks the worker and rechecks the user's access,
+        # the same order as the bulk confirmation.
         def confirm
           result = nil
           ApplicationRecord.transaction do
+            EmployeeWorkProfileConfirmation.lock_against_payroll_commit!(current_company)
             @employee.lock!
             revalidate_current_company_write_access!(company: current_company, capability: :manage_client_configuration)
             result = EmployeeWorkProfileConfirmation.call!(
@@ -75,7 +77,8 @@ module Api
               employee_id: @employee.id,
               effective_on: result.profile.effective_on.iso8601,
               confirmed_in_place: true,
-              changed_fields: result.after.keys.reject { |key| result.before[key] == result.after[key] }.sort,
+              changed_fields: result.changed_fields,
+              notes_changed: result.notes_changed,
               before: result.before,
               after: result.after,
               response_status: 200

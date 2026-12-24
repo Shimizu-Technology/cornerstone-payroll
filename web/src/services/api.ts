@@ -907,7 +907,7 @@ export const employeesApi = {
   createWorkProfile: (id: number, work_profile: import('@/types').EmployeeWorkProfileInput) =>
     api.post<{ data: import('@/types').EmployeeWorkProfile }>(`/admin/employees/${id}/work_profiles`, { work_profile }),
   // Confirms an existing profile where it stands, keeping its start date.
-  confirmWorkProfile: (id: number, profileId: number, work_profile: Partial<import('@/types').EmployeeWorkProfileInput>, expectedCurrentProfileId: number | null) =>
+  confirmWorkProfile: (id: number, profileId: number, work_profile: Partial<import('@/types').EmployeeWorkProfileInput>, expectedCurrentProfileId: number | null): Promise<{ data: import('@/types').EmployeeWorkProfile }> =>
     api.post<{ data: import('@/types').EmployeeWorkProfile }>(`/admin/employees/${id}/work_profiles/${profileId}/confirm`, {
       work_profile, expected_current_profile_id: expectedCurrentProfileId,
     }),

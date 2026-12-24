@@ -26,7 +26,7 @@ RSpec.describe "Confirming in place after approved time", type: :request do
         confirmed_by: nil, confirmed_at: nil)
     end
   end
-  let(:refusal) { /Committed payroll or approved time already used this profile/ }
+  let(:refusal) { /Approved time on .* already used this profile. Undo that approval in time review/ }
 
   before do
     travel_to Time.find_zone!("Pacific/Guam").local(2026, 12, 20, 9)
@@ -68,15 +68,18 @@ RSpec.describe "Confirming in place after approved time", type: :request do
 
   # Approves the shift as it stands now: decision 1 targets its latest
   # correction (or revision 0), the way time review records it.
-  def approve!(shift)
+  def approve!(shift, status: "approved", metadata: {})
     TenantScope.with_company(company.id) do
       correction = TimekeepingShiftCorrection.where(shift_id: shift.id).order(:revision_number).last
+      previous = TimekeepingShiftReviewDecision.where(shift_id: shift.id).order(:decision_number).last
       TimekeepingShiftReviewDecision.create!(company: company, clock_subject: shift.clock_subject,
         employee_id: shift.clock_subject.employee_id, shift: shift, module_switch: setup[:activation], review_group: setup[:group],
-        actor_user: admin, decision_number: 1, shift_correction: correction, target_source_revision: correction&.revision_number || 0,
-        review_status: "approved", overtime_authorization_status: "not_applicable", compensable_worked_seconds: shift.worked_seconds,
-        reason: "Approved for the usage check", action_key: "usage-#{shift.id}-#{SecureRandom.hex(4)}",
-        request_fingerprint: SecureRandom.hex(32), decided_at: Time.current, metadata: {})
+        actor_user: admin, decision_number: previous ? previous.decision_number + 1 : 1, supersedes_decision: previous,
+        shift_correction: correction, target_source_revision: correction&.revision_number || 0,
+        review_status: status, overtime_authorization_status: "not_applicable", compensable_worked_seconds: shift.worked_seconds,
+        reason: status == "approved" ? "Approved for the usage check" : "Sent back for the usage check",
+        action_key: "usage-#{shift.id}-#{SecureRandom.hex(4)}", request_fingerprint: SecureRandom.hex(32), decided_at: Time.current,
+        metadata: metadata)
     end
   end
 
@@ -148,6 +151,57 @@ RSpec.describe "Confirming in place after approved time", type: :request do
     correct_to!(shift, Date.new(2026, 12, 10))
 
     expect_refused_on_both_endpoints
+  end
+
+  it "names the approved date and says to undo it in time review" do
+    approve!(shift!(clock_in: guam(Date.new(2026, 12, 15), 8), clock_out: guam(Date.new(2026, 12, 15), 16)))
+
+    confirm_single!
+
+    expect(response.parsed_body["error"]).to eq("Approved time on Dec 15, 2026 already used this profile. Undo that approval in " \
+      "time review and confirm again, or add a new profile instead")
+  end
+
+  it "reopens the profile once a later decision supersedes the approval" do
+    shift = shift!(clock_in: guam(Date.new(2026, 12, 14), 8), clock_out: guam(Date.new(2026, 12, 14), 16))
+    approve!(shift)
+    approve!(shift, status: "needs_correction")
+
+    confirm_single!
+
+    expect(response).to have_http_status(:ok)
+    expect(profile.reload.confirmation_status).to eq("confirmed")
+  end
+
+  # Approving the copy's first day before confirming the copy would
+  # otherwise leave no repair: a replacement can't start on Dec 13.
+  context "when the profile is a go-live copy" do
+    before { TenantScope.with_company(company.id) { profile.update_columns(source: "production_migration") } }
+
+    let(:first_day_shift) { shift!(clock_in: guam(Date.new(2026, 12, 13), 8), clock_out: guam(Date.new(2026, 12, 13), 16)) }
+
+    it "is not refused by an approval that recorded the copy's own pay basis, on either endpoint" do
+      approve!(first_day_shift, metadata: { "work_profile_pay_basis" => "hourly", "work_profile_overtime_status" => "nonexempt" })
+
+      confirm_bulk!
+
+      expect(response).to have_http_status(:ok)
+      expect(profile.reload.confirmation_status).to eq("confirmed")
+    end
+
+    it "is not refused on the single endpoint either" do
+      approve!(first_day_shift, metadata: { "work_profile_pay_basis" => "hourly" })
+
+      confirm_single!
+
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "is still refused by an approval that recorded a different pay basis" do
+      approve!(first_day_shift, metadata: { "work_profile_pay_basis" => "contractor" })
+
+      expect_refused_on_both_endpoints
+    end
   end
 
   it "is refused after an approved overnight shift that ends on one of the profile's dates" do

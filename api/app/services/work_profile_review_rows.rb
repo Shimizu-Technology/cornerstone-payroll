@@ -26,6 +26,10 @@ class WorkProfileReviewRows
     "sunday" => 0, "monday" => 8, "tuesday" => 8, "wednesday" => 8,
     "thursday" => 8, "friday" => 8, "saturday" => 0
   }.freeze
+  # A shift's effective work dates: its latest correction's, else its own.
+  WORKED_FROM_SQL = "COALESCE(latest_correction.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
+  WORKED_TO_SQL = "COALESCE(latest_correction.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
+    "latest_correction.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
   # Covered with no end: the open profile carries on.
   FOREVER = Date.new(9999, 12, 31)
   # A profile as it would stand after a proposed action, for checking that
@@ -303,9 +307,9 @@ class WorkProfileReviewRows
 
   def used_note(employee, profiles, covered_until)
     profile = blocking_profile(profiles, covered_until)
-    return unless profile && confirmable?(employee, profile) && usage.used?(profile)
+    return unless profile && confirmable?(employee, profile) && (use = usage.use_of(profile))
 
-    "Committed payroll or approved time already used this profile, so it can't be confirmed where it stands."
+    "This profile can't be confirmed where it stands: #{WorkProfileUsage.refusal(use)}."
   end
 
   def status_for(employee, profiles, latest, required_from, covered_until)
@@ -411,32 +415,95 @@ class WorkProfileReviewRows
       "starts on a workweek boundary, then confirm."
   end
 
-  # The open pay period's legal workweeks, as payroll reads them:
+  # The open pay period, as payroll reads it:
   # - PayrollTimeAllocationService refuses a salaried worker (salary
-  #   profile on the period's last day, once confirmed) when more than one profile
-  #   overlaps them, even when the change falls on a workweek boundary;
-  # - the hours worksheet suppresses pay when hourly and contractor days
-  #   meet in one pay period (unsupported_pay_basis).
+  #   profile on the period's last day, once confirmed) when more than one
+  #   profile overlaps the period's legal workweeks, even when the change
+  #   falls on a workweek boundary. Those workweeks follow the period's
+  #   pinned workweek (PayPeriod#resolved_company_workweek), as allocation
+  #   does;
+  # - the hours worksheet suppresses pay when the worked days it reads (the
+  #   period's workweeks) fall under both hourly and contractor profiles
+  #   (unsupported_pay_basis). Profiles with no worked day don't count:
+  #   an hourly profile ending Dec 19 and a contractor one from Dec 20, with
+  #   time only from Dec 21, price as contractor time alone.
   # Returns { salaried:, changes_on: (the first later profile's start),
   # next_start: } or nil.
   def open_period_hold(employee, profiles, from:, through:)
     return unless @open_period
 
     range = workweek_start(@open_period.start_date)..(workweek_start(@open_period.end_date) + 6.days)
-    return if range.end < from || range.begin > through
-    overlapping = profiles.select { |profile| profile.effective_on <= range.end && (profile.ends_on.nil? || profile.ends_on >= range.begin) }
-    return if overlapping.size < 2
+    salary_range = allocation_range
+    return if [ range.end, salary_range.end ].max < from || [ range.begin, salary_range.begin ].min > through
 
-    last_day = overlapping.find { |profile| profile.effective_on <= @open_period.end_date && (profile.ends_on.nil? || profile.ends_on >= @open_period.end_date) }
+    salary_overlapping = overlapping(profiles, salary_range)
+    last_day = salary_overlapping.find { |profile| covers?(profile, @open_period.end_date) }
     # Confirmed or not: the period-end profile has to be confirmed before
     # payroll prices the time, and then the allocation refuses, so the hold
-    # shows now (as hourly and contractor does) rather than after a confirm.
-    salaried = employee.employment_type == "salary" && last_day&.pay_basis == "salary"
-    bases = overlapping.map(&:pay_basis)
-    hourly_and_contractor = bases.include?("hourly") && bases.include?("contractor")
+    # shows now rather than after a confirm.
+    salaried = salary_overlapping.size > 1 && employee.employment_type == "salary" && last_day&.pay_basis == "salary"
+    worked_bases = hourly_and_contractor_candidate?(profiles, range) ? worked_pay_bases(employee, profiles, range) : []
+    hourly_and_contractor = worked_bases.include?("hourly") && worked_bases.include?("contractor")
     return unless salaried || hourly_and_contractor
 
-    { salaried: salaried, changes_on: overlapping.second.effective_on, next_start: range.end + 1.day }
+    changed = (salaried ? salary_overlapping : overlapping(profiles, range)).second
+    { salaried: salaried, changes_on: changed.effective_on, next_start: (salaried ? salary_range : range).end + 1.day }
+  end
+
+  # PayrollTimeAllocationService#full_range: the period's workweeks by the
+  # weekday of its pinned workweek, or the one in force on its first day.
+  def allocation_range
+    @allocation_range ||= begin
+      weekday = (@open_period.company_workweek || @calendar.workweek_on(@open_period.start_date))&.starts_on_weekday || 0
+      snap = ->(date) { date - ((date.wday - weekday) % 7).days }
+      snap.call(@open_period.start_date)..(snap.call(@open_period.end_date) + 6.days)
+    end
+  end
+
+  def overlapping(profiles, range)
+    profiles.select { |profile| profile.effective_on <= range.end && (profile.ends_on.nil? || profile.ends_on >= range.begin) }
+  end
+
+  def covers?(profile, date)
+    profile.effective_on <= date && (profile.ends_on.nil? || profile.ends_on >= date)
+  end
+
+  def hourly_and_contractor_candidate?(profiles, range)
+    bases = overlapping(profiles, range).map(&:pay_basis)
+    bases.include?("hourly") && bases.include?("contractor")
+  end
+
+  # The pay bases of the profiles covering the worker's clocked days in
+  # `range`.
+  def worked_pay_bases(employee, profiles, range)
+    worked_dates.fetch(employee.id, []).select { |date| range.cover?(date) }
+      .filter_map { |date| profiles.find { |profile| covers?(profile, date) }&.pay_basis }.uniq
+  end
+
+  # Each worker's clocked work dates in the open pay period's workweeks,
+  # read once per page: every shift not undone, approved or still pending
+  # (pending time can still be approved), on its latest corrected dates from
+  # clock-in to clock-out, as the worksheet's day projection reads them.
+  def worked_dates
+    @worked_dates ||= begin
+      range = workweek_start(@open_period.start_date)..(workweek_start(@open_period.end_date) + 6.days)
+      TimekeepingShift.not_undone
+        .joins("JOIN timekeeping_clock_subjects cs ON cs.id = timekeeping_shifts.clock_subject_id " \
+          "AND cs.company_id = timekeeping_shifts.company_id")
+        .joins("LEFT JOIN LATERAL (" \
+          "SELECT c.corrected_clock_in_work_date, c.corrected_clock_out_work_date FROM timekeeping_shift_corrections c " \
+          "WHERE c.company_id = timekeeping_shifts.company_id AND c.shift_id = timekeeping_shifts.id " \
+          "ORDER BY c.revision_number DESC, c.id DESC LIMIT 1) latest_correction ON TRUE")
+        .where(company_id: @company.id)
+        .where("cs.employee_id IN (:ids)", ids: @employees.map(&:id).presence || [ 0 ])
+        .where("COALESCE(latest_correction.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) <= :finish " \
+          "AND COALESCE(latest_correction.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
+          "latest_correction.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) >= :start",
+          start: range.begin, finish: range.end)
+        .pluck(Arel.sql("cs.employee_id"), Arel.sql(WORKED_FROM_SQL), Arel.sql(WORKED_TO_SQL))
+        .group_by(&:first)
+        .transform_values { |rows| rows.flat_map { |_id, from, to| (from..[ from, to ].max).to_a }.uniq }
+    end
   end
 
   def open_period_note(hold)

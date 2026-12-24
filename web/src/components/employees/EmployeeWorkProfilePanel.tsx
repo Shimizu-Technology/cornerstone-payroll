@@ -136,7 +136,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
     setError(null);
   }, [employee, open, inPlace, setError]);
 
-  const openDialog = (confirmExisting: boolean) => {
+  const openDialog = (confirmExisting: boolean): void => {
     setInPlace(confirmExisting);
     setOpen(true);
   };

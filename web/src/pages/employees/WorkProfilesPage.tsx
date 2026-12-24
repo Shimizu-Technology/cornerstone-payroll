@@ -95,6 +95,11 @@ function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInpu
   return problems;
 }
 
+// What confirming a row does: a new profile, or which profile is confirmed.
+function rowTarget(row: WorkProfileReviewRow): string {
+  return `${row.mode}:${row.profile_id ?? ''}`;
+}
+
 // The earliest start that needs no warning: the coverage start, or during a
 // go-live the suggested start when that is earlier (a mid-workweek go-live
 // suggests the go-live workweek's first day for a clean replacement).
@@ -207,6 +212,9 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const loadSeq = useRef(0);
+  // Each draft's row action (mode and profile), so a refresh that changes
+  // what confirming does rebuilds the draft instead of keeping stale fields.
+  const draftTargets = useRef<Record<number, string>>({});
 
   const load = useCallback(async (signal?: AbortSignal) => {
     const seq = ++loadSeq.current;
@@ -215,16 +223,28 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
       if (signal?.aborted || seq !== loadSeq.current) return;
       setList(data);
       setLoadError(null);
-      // Keep what someone already typed for a row that still needs it.
+      // Keep what someone already typed for a row that still needs it and
+      // whose action didn't change; a changed action starts over, unselected.
+      const previousTargets = draftTargets.current;
+      const targets: Record<number, string> = {};
+      const changed = new Set<number>();
+      data.rows.forEach((row) => {
+        targets[row.employee_id] = rowTarget(row);
+        if (previousTargets[row.employee_id] !== undefined && previousTargets[row.employee_id] !== targets[row.employee_id]) {
+          changed.add(row.employee_id);
+        }
+      });
+      draftTargets.current = targets;
       setDrafts((current) => {
         const next: Record<number, EmployeeWorkProfileInput> = {};
         data.rows.forEach((row) => {
-          const draft = current[row.employee_id] ?? draftFrom(row);
+          const draft = (changed.has(row.employee_id) ? undefined : current[row.employee_id]) ?? draftFrom(row);
           if (draft && row.fixable) next[row.employee_id] = draft;
         });
         return next;
       });
-      setSelected((current) => new Set([...current].filter((id) => data.rows.some((row) => row.employee_id === id && row.fixable))));
+      setSelected((current) => new Set([...current].filter((id) => !changed.has(id)
+        && data.rows.some((row) => row.employee_id === id && row.fixable))));
     } catch (error) {
       if (signal?.aborted || seq !== loadSeq.current) return;
       setLoadError(error instanceof Error ? error.message : 'Work profiles could not be loaded.');

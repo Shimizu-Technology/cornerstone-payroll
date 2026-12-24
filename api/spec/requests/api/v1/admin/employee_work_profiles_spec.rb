@@ -150,6 +150,35 @@ RSpec.describe "Api::V1::Admin::EmployeeWorkProfiles", type: :request do
       expect(audit.metadata.dig("after", "exemption_category")).to eq("administrative")
     end
 
+    it "keeps note text out of the audit, recording only that notes changed" do
+      copy.update_columns(notes: "Restricted lifecycle note before")
+
+      confirm_in_place!(work_profile: decision.merge(notes: "Restricted lifecycle note after"))
+
+      expect(response).to have_http_status(:ok)
+      audit = AuditLog.find_by!(action: "employee_work_profiles#confirm", record_id: copy.id)
+      expect(audit.metadata.to_json).not_to include("Restricted lifecycle note")
+      expect(audit.metadata).to include("notes_changed" => true)
+      expect(audit.metadata["changed_fields"]).to include("notes")
+      expect(audit.metadata["before"].keys + audit.metadata["after"].keys).not_to include("notes")
+    end
+
+    it "takes the payroll commit lock order (organization, then company) before the worker and the usage read" do
+      sql = []
+      counter = ->(*, payload) { sql << payload[:sql] unless payload[:name] == "SCHEMA" }
+      ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { confirm_in_place! }
+
+      expect(response).to have_http_status(:ok)
+      order = [
+        sql.index { |q| q.match?(/FROM "organizations".*FOR SHARE/m) },
+        sql.index { |q| q.match?(/FROM "companies".*FOR SHARE/m) },
+        sql.index { |q| q.match?(/FROM "employees".*FOR UPDATE/m) },
+        sql.index { |q| q.include?(%(FROM "payroll_items")) }
+      ]
+      expect(order).to all(be_an(Integer))
+      expect(order).to eq(order.sort)
+    end
+
     it "keeps the needs-review and exemption-category rules" do
       confirm_in_place!(work_profile: { overtime_status: "needs_review" })
       expect(response).to have_http_status(:unprocessable_content)

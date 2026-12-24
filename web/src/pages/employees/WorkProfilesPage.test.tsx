@@ -323,7 +323,7 @@ describe('WorkProfilesPage', () => {
 
     const emery = rowFor('Emery Synthetic');
     expect(within(emery).getByTestId('confirm-in-place-note').textContent).toMatch(/keeps its start date/);
-    expect(within(emery).queryByRole('textbox', { name: 'Start date for Emery Synthetic' })).toBeNull();
+    expect(within(emery).queryByLabelText('Start date for Emery Synthetic', { selector: 'input' })).toBeNull();
     expect(within(emery).queryByLabelText('Timekeeping method for Emery Synthetic')).toBeNull();
     expect(within(emery).queryByTestId('backdate-warning')).toBeNull();
 
@@ -423,6 +423,35 @@ describe('WorkProfilesPage', () => {
     expect(await screen.findByText(/Someone else changed a work profile/)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+  });
+
+  it('rebuilds a draft when a refresh changes the row from a new profile to confirming in place', async () => {
+    const user = userEvent.setup();
+    const inPlace = row({
+      status: 'needs_confirmation', mode: 'confirm_existing', profile_id: 55, suggested_effective_on: '2026-12-13',
+      suggestion: { ...row({}).suggestion!, effective_on: '2026-12-13' },
+    });
+    api.list.mockResolvedValueOnce({ data: list({ rows: [row({})], counts: { suggested: 1 } }) })
+      .mockResolvedValueOnce({ data: list({ rows: [inPlace], counts: { needs_confirmation: 1 } }) });
+    api.confirm.mockRejectedValue(new ApiError('Someone else changed a work profile on this page since you opened it. Nothing was saved. Refresh the page and review again.', 409, undefined, {
+      code: 'stale_work_profile', row_errors: [{ employee_id: 1, error: "Someone else changed this worker's work profile." }],
+    }));
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    const start = within(rowFor('Avery Synthetic')).getByLabelText('Start date for Avery Synthetic');
+    await user.clear(start);
+    await user.type(start, '2026-12-27');
+    await user.click(screen.getByRole('checkbox', { name: 'Select Avery Synthetic' }));
+    await user.click(screen.getByRole('button', { name: /Confirm selected \(1\)/ }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm 1' }));
+    await user.click(await screen.findByRole('button', { name: 'Refresh' }));
+
+    await waitFor(() => expect(within(rowFor('Avery Synthetic')).queryByTestId('confirm-in-place-note')).not.toBeNull());
+    const avery = rowFor('Avery Synthetic');
+    expect(within(avery).getByTestId('confirm-in-place-note').textContent).toMatch(/Dec 13, 2026/);
+    expect(within(avery).queryByLabelText('Start date for Avery Synthetic', { selector: 'input' })).toBeNull();
+    expect((screen.getByRole('checkbox', { name: 'Select Avery Synthetic' }) as HTMLInputElement).checked).toBe(false);
   });
 
   it('keeps a confirmed worker shown as confirmed even if the reload fails', async () => {

@@ -272,16 +272,17 @@ RSpec.describe "Work profiles page during a go-live", type: :request do
         .to raise_error(PayrollTimeAllocationService::Error, /More than one salary work profile/)
     end
 
-    it "counts an hourly-to-contractor change on a workweek boundary" do
+    # With clocked time on both sides it is held:
+    # spec/requests/work_profile_worked_time_hold_spec.rb.
+    it "doesn't hold an hourly-to-contractor change on a workweek boundary with no clocked time in the period" do
       worker = create(:employee, company: company, department: nil, first_name: "Cato", last_name: "Synthetic",
         employment_type: "contractor", hire_date: Date.new(2026, 1, 5))
       build(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 10, 1), ends_on: Date.new(2026, 12, 19),
         pay_basis: "hourly", overtime_status: "nonexempt").save!(context: EmployeeWorkProfile::CLOSE_FOR_REPLACEMENT)
       create(:employee_work_profile, employee: worker, effective_on: Date.new(2026, 12, 20))
 
-      expect(row_for(worker)).to include("status" => "needs_confirmation", "fixable" => false)
-      expect(row_for(worker)["status_reason"]).to match(hold).and match(/hourly and contractor time/)
-      expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(1)
+      expect(row_for(worker)).to include("status" => "confirmed")
+      expect(readiness(review).facts.fetch("work_profile_gaps")).to eq(0)
     end
 
     it "holds a salary profile change in the period up front instead of offering to confirm the later profile" do

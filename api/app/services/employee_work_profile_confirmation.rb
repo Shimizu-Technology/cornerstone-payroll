@@ -15,6 +15,16 @@
 # replacement on the same date would need a migration. Rewriting in place is
 # refused once committed payroll or an approved shift review relied on the
 # profile (WorkProfileUsage); those dates need a replacement instead.
+#
+# Against payroll commit: commit holds the organization (FOR SHARE) and the
+# company row (FOR UPDATE) until its status change commits
+# (PayPeriodLifecycleService#with_financial_pay_period_lock). Confirmation
+# takes the same organization lock and a share lock on the company row, in
+# that order and before any employee row, so the usage read waits for an
+# in-flight commit and a commit can't start once the read has run.
+#
+# The audit keeps note text out: accountants read audit history but not
+# restricted lifecycle notes, so the audit only says whether notes changed.
 class EmployeeWorkProfileConfirmation
   Error = EmployeeWorkProfileChangeService::Error
   StaleProfile = EmployeeWorkProfileChangeService::StaleProfile
@@ -24,10 +34,22 @@ class EmployeeWorkProfileConfirmation
   ].freeze
   AUDITED_FIELDS = %w[
     confirmation_status confirmed_by_id confirmed_at overtime_status exemption_category exemption_reason
-    salary_covers_weekly_hours salary_coverage_reason notes
+    salary_covers_weekly_hours salary_coverage_reason
   ].freeze
 
-  Result = Data.define(:profile, :before, :after)
+  Result = Data.define(:profile, :before, :after, :notes_changed) do
+    def changed_fields
+      fields = after.keys.reject { |key| before[key] == after[key] }
+      (notes_changed ? fields + [ "notes" ] : fields).sort
+    end
+  end
+
+  # The payroll commit lock order, held to the end of the caller's
+  # transaction. Call it before locking any employee row.
+  def self.lock_against_payroll_commit!(company)
+    OrganizationLock.lock_all!([ company.organization_id ], mode: "FOR SHARE", return_records: false) if company.organization_id
+    Company.lock("FOR SHARE").find(company.id)
+  end
 
   # usage: a WorkProfileUsage covering this employee, so a bulk confirm reads
   # usage once for every worker it locked. Built for this one when omitted.
@@ -49,6 +71,7 @@ class EmployeeWorkProfileConfirmation
     EmployeeWorkProfileChangeService.check_classification!(@attributes)
 
     ApplicationRecord.transaction do
+      self.class.lock_against_payroll_commit!(@employee.company)
       @employee.lock!
       raise Error, "Client configuration access required" unless StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @employee.company)
       EmployeeWorkProfileChangeService.check_expected_latest_profile!(@employee, @expected_latest_profile_id)
@@ -62,14 +85,16 @@ class EmployeeWorkProfileConfirmation
         raise Error, "The employee record now says #{@employee.employment_type}, so add a new profile instead"
       end
       usage = @usage || WorkProfileUsage.new(company: @employee.company, employee_ids: [ @employee.id ])
-      if usage.used?(profile)
-        raise Error, "Committed payroll or approved time already used this profile. Add a new profile instead"
+      if (use = usage.use_of(profile))
+        raise Error, WorkProfileUsage.refusal(use)
       end
 
       before = profile.attributes.slice(*AUDITED_FIELDS)
+      notes_before = profile.notes
       apply!(profile)
       profile.save!(context: profile.ends_on ? EmployeeWorkProfile::CONFIRM_ENDED : nil)
-      Result.new(profile: profile, before: before, after: profile.attributes.slice(*AUDITED_FIELDS))
+      Result.new(profile: profile, before: before, after: profile.attributes.slice(*AUDITED_FIELDS),
+        notes_changed: profile.notes != notes_before)
     end
   end
 

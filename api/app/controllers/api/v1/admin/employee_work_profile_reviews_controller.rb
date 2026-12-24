@@ -44,8 +44,11 @@ module Api
           row_errors = []
           stale = false
           ApplicationRecord.transaction do
-            # Lock every worker first, in id order, then the user's access
-            # (Employee before User), so two batches can't deadlock.
+            # The payroll commit lock order first (organization, then
+            # company), so the usage read below can't race a commit; then
+            # every worker in id order, then the user's access (Employee
+            # before User), so two batches can't deadlock.
+            EmployeeWorkProfileConfirmation.lock_against_payroll_commit!(current_company)
             employees = reviewable_employees.where(id: rows.filter_map { |row| row[:employee_id].to_i if valid_id?(row[:employee_id]) }.uniq)
               .order(:id).lock.to_a.index_by(&:id)
             revalidate_current_company_write_access!(company: current_company, capability: :manage_client_configuration)
@@ -181,7 +184,7 @@ module Api
                 employee: employee, actor: current_user, profile_id: row[:profile_id], attributes: row[:attributes],
                 expected_latest_profile_id: row[:expected_latest_profile_id], usage: @usage
               )
-              row[:changes] = { before: result.before, after: result.after }
+              row[:changes] = { before: result.before, after: result.after, notes_changed: result.notes_changed }
               result.profile
             else
               EmployeeWorkProfileChangeService.call!(

@@ -119,17 +119,19 @@ for (const viewport of VIEWPORTS) {
 // The single-worker panel on the employee page: an hourly profile that
 // still needs review says so, and an hourly schedule has no required mark
 // or hours-mismatch badge.
-async function mockEmployeePage(page: Page) {
+const PANEL_PROFILE = {
+  id: 70, employee_id: 31, company_id: 1, effective_on: '2026-02-02', pay_basis: 'hourly', overtime_status: 'needs_review',
+  standard_weekly_hours: 30, daily_schedule: { monday: 8 }, timekeeping_mode: 'schedule_with_exceptions',
+  source: 'production_migration', confirmation_status: 'confirmed',
+};
+
+async function mockEmployeePage(page: Page): Promise<void> {
   const employee = {
     id: 31, company_id: 1, first_name: 'Employee', last_name: '07', full_name: 'Employee 07',
     employment_type: 'hourly', pay_rate: 16.75, status: 'active', pay_frequency: 'biweekly', filing_status: 'single',
     allowances: 0, additional_withholding: 0, w4_dependent_credit: 0, w4_form_version: 2025, w4_step2_multiple_jobs: false,
     w4_step4a_other_income: 0, w4_step4b_deductions: 0, hire_date: '2026-02-02', retirement_rate: 0, roth_retirement_rate: 0,
-    current_work_profile: {
-      id: 70, employee_id: 31, company_id: 1, effective_on: '2026-02-02', pay_basis: 'hourly', overtime_status: 'needs_review',
-      standard_weekly_hours: 30, daily_schedule: { monday: 8 }, timekeeping_mode: 'schedule_with_exceptions',
-      source: 'production_migration', confirmation_status: 'confirmed',
-    },
+    current_work_profile: PANEL_PROFILE,
   };
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -170,7 +172,8 @@ for (const viewport of VIEWPORTS) {
       let confirmed: unknown = null;
       await page.route('**/api/v1/admin/employees/31/work_profiles/70/confirm', async (route) => {
         confirmed = route.request().postDataJSON();
-        await route.fulfill(json({ data: { id: 70 } }));
+        // The full saved profile, as the endpoint returns it.
+        await route.fulfill(json({ data: { ...PANEL_PROFILE, overtime_status: 'nonexempt', confirmation_status: 'confirmed', confirmed_at: '2026-12-24T00:00:00Z' } }));
       });
       await page.goto('/companies/1/employees/31/edit');
       await page.getByRole('button', { name: 'Confirm this profile' }).click();
@@ -180,6 +183,9 @@ for (const viewport of VIEWPORTS) {
       await capture(page, 'panel-confirm-in-place', viewport.width);
       await dialog.getByRole('button', { name: 'Confirm profile' }).click();
       await expect.poll(() => (confirmed as { work_profile?: { overtime_status?: string } } | null)?.work_profile?.overtime_status).toBe('nonexempt');
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText('Confirmed', { exact: true })).toBeVisible();
+      await expect(page.getByText('Hourly · overtime eligible')).toBeVisible();
     });
 
     test('a copied profile is confirmed in place on the Work profiles page', async ({ page }) => {

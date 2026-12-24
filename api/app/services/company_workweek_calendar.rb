@@ -14,8 +14,6 @@ class CompanyWorkweekCalendar
     date - ((date.wday - start_weekday) % 7).days
   end
 
-  private
-
   def workweek_on(date)
     @workweeks.find { |workweek| workweek.effective_on <= date && (workweek.ends_on.nil? || workweek.ends_on >= date) }
   end
