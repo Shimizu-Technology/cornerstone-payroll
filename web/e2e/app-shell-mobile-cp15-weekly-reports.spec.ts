@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockPhoneLayoutApi } from './helpers/phone-layout-fixtures';
-import type { CertifiedReportRecord, CertifiedReportsResponse } from '../src/services/certified-payroll';
+import type { CertifiedReportRecord, CertifiedReportRow, CertifiedReportsResponse } from '../src/services/certified-payroll';
 
 // CP-1.5: weekly certified reports (numbering, No Work, Final, snapshot) on a
 // demo company (the module is dark for real companies). Phone (390px) and
@@ -25,14 +25,14 @@ const days = ['2026-06-07', '2026-06-08', '2026-06-09', '2026-06-10', '2026-06-1
 const zero = '0.0000';
 const wd = { regime_key: 'federal_dbra' as const, wd_number: 'GU20260010', modification_number: '1' };
 const totals = { workers: 2, rows: 3, st_hours: '76.0000', ot_hours: '4.0000', fringe_credit_total: '0.00', cash_in_lieu_total: '20.00', project_gross: '1403.76' };
-const hours = (pattern: number[], ot: number[] = []) => days.map((date, index) => ({
+const hours = (pattern: number[], ot: number[] = []): CertifiedReportRow['daily'] => days.map((date, index) => ({
   date, st_hours: `${pattern[index] ?? 0}.0000`, ot_hours: `${ot[index] ?? 0}.0000`,
 }));
 
 const report1: CertifiedReportRecord = {
   id: 31, project_id: 5, project_code: 'PROJ-A', label: '#1', payroll_sequence_number: 1, revision_number: 0, revision_reason: null,
   supersedes_report_id: null, week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', no_work_performed: false, final_report: false,
-  status: 'draft', wd_references: [wd], totals, snapshot_sha256: 'a'.repeat(64), built_at: '2026-06-20T00:00:00Z',
+  status: 'draft', wd_references: [wd], totals, version: '2026-06-20T00:00:00.000000Z', snapshot_sha256: 'a'.repeat(64), built_at: '2026-06-20T00:00:00Z',
   built_by_name: 'Sample Admin', ready_at: null, ready_by_name: null, stale: false,
   snapshot: {
     days, totals,
@@ -140,6 +140,10 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText(/it also appears on the other week\(s\) it covers/)).toBeVisible();
       await expect(page.getByRole('button', { name: 'Mark as Final report' })).toBeDisabled();
       await expect(page.getByText(/Report #2 covers a later week/)).toBeVisible();
+      if (viewport.width < 1024) {
+        // Phones show each day's hours in the row card.
+        await expect(page.getByLabel('Daily hours for Alexandrina Featherstonehaugh-Montgomery, Carpenter (Form Work Only)')).toBeVisible();
+      }
       await expectNoSidewaysScroll(page);
       // The desktop shell scrolls an inner pane, so bring the frozen rows into the shot.
       if (viewport.width >= 1024) {

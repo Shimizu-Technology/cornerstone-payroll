@@ -232,12 +232,98 @@ RSpec.describe CertifiedPayroll::Reports do
     expect(revision.label).to eq("#1 (Revision 1)")
   end
 
-  it "refuses a week whose paycheck has a supplemental correction until CP-1.8b" do
+  it "shows a week with a supplemental correction as blocked until CP-1.8b, and later weeks as waiting on it" do
     run = covered_run!(week1)
+    covered_run!(week2)
     item = PayrollItem.find_by!(pay_period: run, employee: worker)
     supplemental_run = weekly_run!(company, week1.iso8601, (week1 + 6).iso8601, "2026-06-26", run_purpose: "bonus")
     create(:payroll_item, company: company, pay_period: supplemental_run, employee: worker, correction_for_payroll_item_id: item.id)
+
+    weeks = described_class.weeks(project.reload).index_by(&:week_starting_on)
+    expect(weeks.fetch(week1)).to have_attributes(state: "blocked_correction", message: /has a supplemental correction/)
+    expect(weeks.fetch(week2)).to have_attributes(state: "waiting_on_earlier",
+      message: "Waiting on the report for the week of June 7, 2026, which needs correction support (a later release).")
     expect { build!(week1) }.to raise_error(CertifiedPayroll::ReportBuilder::NotReady, /supplemental correction/)
+    expect { build!(week2) }.to raise_error(CertifiedPayroll::Setup::Conflict,
+      /Waiting on the report for the week of June 7, 2026, which needs correction support/)
+  end
+
+  describe "a change of workweek start day" do
+    def workweeks!(*rows)
+      CompanyWorkweek.where(company: company).delete_all
+      base = { company: company, starts_at_minutes: 0, source: CompanyWorkweek::SOURCES.first, confirmation_status: "needs_confirmation",
+        timezone: "Pacific/Guam" }
+      rows.each { |row| CompanyWorkweek.create!(base.merge(row)) }
+    end
+
+    def monday_run!(start)
+      run = weekly_run!(company, start.iso8601, (start + 6).iso8601, (start + 11).iso8601)
+      certified_entries!(run, worker, admin, (1..4).map { |offset| [ (start + offset).iso8601, 8, project, j2.fetch(:carpenter) ] })
+      certified_calculate!(run, worker)
+      certified_commit!(run, admin)
+    end
+
+    let(:monday1) { Date.new(2026, 6, 8) }
+    let(:monday2) { Date.new(2026, 6, 15) }
+    let(:monday3) { Date.new(2026, 6, 22) }
+
+    it "reports either side of a change effective on the new start day, with the transition week as a No Work report" do
+      # Sunday weeks through Saturday June 13, Monday weeks from Sunday June 14: June 14 is a one-day week keyed Monday June 8.
+      workweeks!({ starts_on_weekday: 0, effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 6, 13) },
+        { starts_on_weekday: 1, effective_on: Date.new(2026, 6, 14) })
+      project.update!(requires_no_work_reports: true, starts_on: week1)
+      covered_run!(week1)
+      monday_run!(monday3)
+
+      expect(states).to eq(week1 => "ready", monday1 => "no_work_needed", monday2 => "no_work_needed", monday3 => "ready")
+      expect { build!(Date.new(2026, 6, 9)) }.to raise_error(CertifiedPayroll::Setup::Invalid, /isn't the first day/)
+      expect(build!(week1)).to have_attributes(payroll_sequence_number: 1, no_work_performed: false)
+      transition = build!(monday1)
+      expect(transition).to have_attributes(payroll_sequence_number: 2, no_work_performed: true, week_ending_on: Date.new(2026, 6, 14))
+      expect(build!(monday2)).to have_attributes(payroll_sequence_number: 3, no_work_performed: true)
+      after = build!(monday3)
+      expect(after).to have_attributes(payroll_sequence_number: 4, no_work_performed: false)
+      expect(after.calculation_snapshot.fetch("rows").sole.fetch("st_hours")).to eq("32.0000")
+      expect(states.values.uniq).to eq([ "reported" ])
+    end
+
+    it "handles Monday weeks that a schedule change makes effective on a Tuesday" do
+      # Sunday weeks through Monday June 8, Monday weeks from Tuesday June 9: June 7-8 keep week June 7, June 9-14 are week June 8.
+      workweeks!({ starts_on_weekday: 0, effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 6, 8) },
+        { starts_on_weekday: 1, effective_on: Date.new(2026, 6, 9) })
+      project.update!(requires_no_work_reports: true, starts_on: week1)
+      monday_run!(monday3)
+
+      expect(states).to eq(week1 => "no_work_needed", monday1 => "no_work_needed", monday2 => "no_work_needed", monday3 => "ready")
+      expect([ week1, monday1, monday2, monday3 ].map { |week| build!(week).payroll_sequence_number }).to eq([ 1, 2, 3, 4 ])
+      expect(CertifiedPayrollReport.where(project_id: project.id).order(:payroll_sequence_number).pluck(:no_work_performed))
+        .to eq([ true, true, true, false ])
+    end
+  end
+
+  describe "project setup changes after a later week is reported" do
+    def update!(attrs)
+      CertifiedPayroll::Setup.update_project!(project: project.reload, actor: admin, attrs: attrs)
+    end
+
+    it "refuses turning on No Work reports when an earlier idle week would need one" do
+      covered_run!(week1)
+      covered_run!(week3)
+      build!(week1)
+      build!(week3)
+      expect { update!(requires_no_work_reports: true) }
+        .to raise_error(CertifiedPayroll::Setup::Invalid, /would need a report for the week of June 14, 2026, before report #2/)
+      expect(project.reload.requires_no_work_reports).to be(false)
+    end
+
+    it "refuses moving the start earlier into unreported weeks, but allows changes that add no earlier week" do
+      project.update!(requires_no_work_reports: true, starts_on: week2)
+      covered_run!(week2)
+      build!(week2)
+      expect { update!(starts_on: week1) }.to raise_error(CertifiedPayroll::Setup::Invalid, /the week of June 7, 2026, before report #1/)
+      expect(update!(prime_contract_completed_on: week3 + 3).prime_contract_completed_on).to eq(week3 + 3)
+      expect(update!(requires_no_work_reports: false).requires_no_work_reports).to be(false)
+    end
   end
 
   it "maps a paycheck that spans two workweeks to each week's report, with the paycheck's full All Work figures on both" do

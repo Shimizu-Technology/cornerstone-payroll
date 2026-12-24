@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { Alert } from '@/components/ui/alert';
@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { useAuth } from '@/contexts/AuthContext';
+import { ApiError } from '@/services/api';
 import {
   certifiedPayrollApi,
   isCertifiedPayrollOff,
@@ -42,7 +43,16 @@ const WEEK_STATE_LABELS: Record<CertifiedReportWeek['state'], string> = {
   waiting: 'Waiting for payroll',
   no_work_needed: 'No Work report needed',
   not_ready: 'Not ready',
+  blocked_correction: 'Needs correction support',
+  waiting_on_earlier: 'Waiting on an earlier week',
 };
+
+// Weeks that hold every later week back: reports are numbered in week order.
+const BLOCKING_STATES: CertifiedReportWeek['state'][] = ['waiting', 'blocked_correction', 'waiting_on_earlier'];
+
+type ReportSnapshot = NonNullable<CertifiedReportRecord['snapshot']>;
+type ReportWorker = ReportSnapshot['workers'][number];
+type ReportRow = ReportSnapshot['rows'][number];
 
 function message(problem: unknown, fallback: string): string {
   return problem instanceof Error && problem.message ? problem.message : fallback;
@@ -60,13 +70,26 @@ function hours(value: string): string {
   return Number(value).toFixed(2);
 }
 
-export function CertifiedPayrollReports() {
+function weekdayLabels(snapshot: ReportSnapshot): string[] {
+  return snapshot.days.map((day) => {
+    const [year, month, date] = day.split('-').map(Number);
+    return new Date(year, month - 1, date).toLocaleDateString('en-US', { weekday: 'short' });
+  });
+}
+
+// ISO dates compare as strings.
+function coversOtherWeeks(worker: ReportWorker, weekStart: string, weekEnd: string): boolean {
+  return (worker.all_work.paycheck_covers ?? []).some((cover) => cover.start_date < weekStart || cover.end_date > weekEnd);
+}
+
+export function CertifiedPayrollReports(): ReactElement {
   const { companyId: rawCompanyId } = useParams();
   const companyId = Number(rawCompanyId);
   const { isClient } = useAuth();
   const { notify } = useFeedback();
   // undefined while loading, null when the module is off.
   const [data, setData] = useState<CertifiedReportsResponse | null | undefined>();
+  // The project the operator asked for; null means the server's default.
   const [projectId, setProjectId] = useState<number | null>(null);
   const [openReportId, setOpenReportId] = useState<number | null>(null);
   const [error, setError] = useState('');
@@ -96,12 +119,14 @@ export function CertifiedPayrollReports() {
   }, [companyId, projectId, attempt]);
 
   const project = data?.project ?? null;
+  // While another project is loading (or failed to load), the page shows none of the old project's weeks or actions.
+  const projectPending = project !== null && projectId !== null && project.id !== projectId;
   const openWeeks = (data?.weeks ?? []).filter((week) => week.state !== 'reported');
   // Reports are numbered in week order, so only the oldest open week can be built next.
   const nextWeek = [...openWeeks].reverse().find((week) => week.state === 'ready' || week.state === 'no_work_needed');
-  const blockedEarlier = [...openWeeks].reverse().find((week) => week.state === 'waiting');
+  const blockedEarlier = [...openWeeks].reverse().find((week) => BLOCKING_STATES.includes(week.state));
 
-  async function build(week: CertifiedReportWeek) {
+  async function build(week: CertifiedReportWeek): Promise<void> {
     if (!project) return;
     setBuilding(week.week_starting_on);
     try {
@@ -116,6 +141,11 @@ export function CertifiedPayrollReports() {
     }
   }
 
+  function retry(): void {
+    setError('');
+    setAttempt((value) => value + 1);
+  }
+
   return (
     <div className="min-w-0 space-y-6">
       <Header
@@ -126,7 +156,14 @@ export function CertifiedPayrollReports() {
         <Link to={`/companies/${companyId}/certified-payroll/projects`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
           Back to projects
         </Link>
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && (
+          <Alert tone="error">
+            <span className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>{error}</span>
+              <Button variant="secondary" className="min-h-11" onClick={retry}>Try again</Button>
+            </span>
+          </Alert>
+        )}
         {data === undefined && !error && <p role="status" className="text-sm text-neutral-600">Loading weekly reports…</p>}
         {data === null && <CertifiedPayrollOffState companyId={companyId} canOpenModules={!isClient} />}
 
@@ -140,99 +177,30 @@ export function CertifiedPayrollReports() {
               <div className="max-w-md">
                 <Select
                   label="Project"
-                  value={String(project.id)}
-                  onChange={(event) => { setOpenReportId(null); setProjectId(Number(event.target.value)); }}
+                  value={String(projectId ?? project.id)}
+                  onChange={(event) => { setOpenReportId(null); setError(''); setProjectId(Number(event.target.value)); }}
                   options={data.projects.map((row) => ({ value: String(row.id), label: `${row.code} · ${row.name}` }))}
                 />
               </div>
             )}
-            <p className="text-sm text-neutral-700">
-              <span className="font-medium text-neutral-950">{project.code}</span> · {project.name}. Next report number:{' '}
-              <span className="font-medium text-neutral-950">#{project.next_payroll_sequence_number}</span>.{' '}
-              {project.requires_no_work_reports ? 'Idle weeks get a No Work report.' : 'Idle weeks are skipped.'}
-            </p>
-
-            <Card>
-              <CardHeader><CardTitle>Weeks to report</CardTitle></CardHeader>
-              <CardContent className="space-y-3">
-                {openWeeks.length === 0 ? (
-                  <p className="text-sm text-neutral-600">Every week with committed covered work has a report.</p>
-                ) : (
-                  <ul className="divide-y divide-neutral-100">
-                    {openWeeks.map((week) => {
-                      const isNext = nextWeek?.week_starting_on === week.week_starting_on;
-                      const blocked = isNext && blockedEarlier && blockedEarlier.week_starting_on < week.week_starting_on;
-                      return (
-                        <li key={week.week_starting_on} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="min-w-0 space-y-1">
-                            <p className="font-medium text-neutral-950">Week of {weekLabel(week.week_starting_on, week.week_ending_on)}</p>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Badge variant={week.state === 'waiting' || week.state === 'not_ready' ? 'outline' : 'info'}>{WEEK_STATE_LABELS[week.state]}</Badge>
-                              {week.message && <span className="text-sm text-neutral-600">{week.message}</span>}
-                            </div>
-                          </div>
-                          {data.can_manage && isNext && !blocked && (
-                            <Button
-                              onClick={() => build(week)}
-                              loading={building === week.week_starting_on}
-                              loadingLabel="Building…"
-                              className="min-h-11 w-full sm:w-auto"
-                            >
-                              {week.state === 'no_work_needed' ? 'Build No Work report' : 'Build report'} #{project.next_payroll_sequence_number}
-                            </Button>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader><CardTitle>Reports</CardTitle></CardHeader>
-              <CardContent>
-                {data.reports.length === 0 ? (
-                  <p className="text-sm text-neutral-600">No reports yet.</p>
-                ) : (
-                  <ul className="space-y-3">
-                    {data.reports.map((report) => (
-                      <li key={report.id} className="rounded-xl border border-neutral-200">
-                        <button
-                          type="button"
-                          aria-expanded={openReportId === report.id}
-                          onClick={() => setOpenReportId(openReportId === report.id ? null : report.id)}
-                          className="flex min-h-11 w-full flex-col gap-2 rounded-xl p-3 text-left hover:bg-neutral-50 sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <span className="min-w-0">
-                            <span className="block font-medium text-neutral-950">Report {report.label} · week of {weekLabel(report.week_starting_on, report.week_ending_on)}</span>
-                            <span className="block text-sm text-neutral-600">
-                              {report.no_work_performed
-                                ? 'No work performed on this project this week.'
-                                : `${report.totals?.workers ?? 0} worker${report.totals?.workers === 1 ? '' : 's'} · project gross $${report.totals?.project_gross ?? '0.00'}`}
-                            </span>
-                          </span>
-                          <span className="flex flex-wrap gap-2">
-                            <Badge variant={STATUS_VARIANTS[report.status]}>{STATUS_LABELS[report.status]}</Badge>
-                            {report.no_work_performed && <Badge variant="outline">No Work</Badge>}
-                            {report.final_report && <Badge variant="info">Final</Badge>}
-                          </span>
-                        </button>
-                        {openReportId === report.id && (
-                          <ReportDetail
-                            companyId={companyId}
-                            reportId={report.id}
-                            canManage={data.can_manage}
-                            laterReportLabel={data.reports.find((other) => other.status !== 'superseded' && other.week_starting_on > report.week_starting_on)?.label ?? null}
-                            onChanged={(done) => { notify({ tone: 'success', message: done }); setAttempt((value) => value + 1); }}
-                          />
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </CardContent>
-            </Card>
+            {projectPending ? (
+              !error && <p role="status" className="text-sm text-neutral-600">Loading the project's weekly reports…</p>
+            ) : (
+              <ProjectWeeks
+                companyId={companyId}
+                data={data}
+                project={project}
+                openWeeks={openWeeks}
+                nextWeek={nextWeek}
+                blockedEarlier={blockedEarlier}
+                building={building}
+                openReportId={openReportId}
+                onBuild={build}
+                onToggleReport={(reportId) => setOpenReportId(openReportId === reportId ? null : reportId)}
+                onChanged={(done) => { notify({ tone: 'success', message: done }); setAttempt((value) => value + 1); }}
+                onStale={() => setAttempt((value) => value + 1)}
+              />
+            )}
           </>
         )}
       </div>
@@ -240,14 +208,126 @@ export function CertifiedPayrollReports() {
   );
 }
 
-function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChanged }: {
+function ProjectWeeks({
+  companyId, data, project, openWeeks, nextWeek, blockedEarlier, building, openReportId, onBuild, onToggleReport, onChanged, onStale,
+}: {
+  companyId: number;
+  data: CertifiedReportsResponse;
+  project: NonNullable<CertifiedReportsResponse['project']>;
+  openWeeks: CertifiedReportWeek[];
+  nextWeek: CertifiedReportWeek | undefined;
+  blockedEarlier: CertifiedReportWeek | undefined;
+  building: string | null;
+  openReportId: number | null;
+  onBuild: (week: CertifiedReportWeek) => Promise<void>;
+  onToggleReport: (reportId: number) => void;
+  onChanged: (done: string) => void;
+  onStale: () => void;
+}): ReactElement {
+  return (
+    <>
+      <p className="text-sm text-neutral-700">
+        <span className="font-medium text-neutral-950">{project.code}</span> · {project.name}. Next report number:{' '}
+        <span className="font-medium text-neutral-950">#{project.next_payroll_sequence_number}</span>.{' '}
+        {project.requires_no_work_reports ? 'Idle weeks get a No Work report.' : 'Idle weeks are skipped.'}
+      </p>
+
+      <Card>
+        <CardHeader><CardTitle>Weeks to report</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          {openWeeks.length === 0 ? (
+            <p className="text-sm text-neutral-600">Every week with committed covered work has a report.</p>
+          ) : (
+            <ul className="divide-y divide-neutral-100">
+              {openWeeks.map((week) => {
+                const isNext = nextWeek?.week_starting_on === week.week_starting_on;
+                const blocked = isNext && blockedEarlier !== undefined && blockedEarlier.week_starting_on < week.week_starting_on;
+                return (
+                  <li key={week.week_starting_on} className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-2">
+                      <p className="font-medium text-neutral-950">Week of {weekLabel(week.week_starting_on, week.week_ending_on)}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={week.state === 'ready' || week.state === 'no_work_needed' ? 'info' : 'outline'}>{WEEK_STATE_LABELS[week.state]}</Badge>
+                        {week.message && <span className="text-sm text-neutral-600">{week.message}</span>}
+                      </div>
+                    </div>
+                    {data.can_manage && isNext && !blocked && (
+                      <Button
+                        onClick={() => { void onBuild(week); }}
+                        loading={building === week.week_starting_on}
+                        loadingLabel="Building…"
+                        className="min-h-11 w-full sm:w-auto"
+                      >
+                        {week.state === 'no_work_needed' ? 'Build No Work report' : 'Build report'} #{project.next_payroll_sequence_number}
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Reports</CardTitle></CardHeader>
+        <CardContent>
+          {data.reports.length === 0 ? (
+            <p className="text-sm text-neutral-600">No reports yet.</p>
+          ) : (
+            <ul className="space-y-4">
+              {data.reports.map((report) => (
+                <li key={report.id} className="rounded-xl border border-neutral-200">
+                  <button
+                    type="button"
+                    aria-expanded={openReportId === report.id}
+                    onClick={() => onToggleReport(report.id)}
+                    className="flex min-h-11 w-full flex-col gap-2 rounded-xl p-4 text-left hover:bg-neutral-50 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <span className="min-w-0">
+                      <span className="block font-medium text-neutral-950">Report {report.label} · week of {weekLabel(report.week_starting_on, report.week_ending_on)}</span>
+                      <span className="block text-sm text-neutral-600">
+                        {report.no_work_performed
+                          ? 'No work performed on this project this week.'
+                          : `${report.totals?.workers ?? 0} worker${report.totals?.workers === 1 ? '' : 's'} · project gross $${report.totals?.project_gross ?? '0.00'}`}
+                      </span>
+                    </span>
+                    <span className="flex flex-wrap gap-2">
+                      <Badge variant={STATUS_VARIANTS[report.status]}>{STATUS_LABELS[report.status]}</Badge>
+                      {report.no_work_performed && <Badge variant="outline">No Work</Badge>}
+                      {report.final_report && <Badge variant="info">Final</Badge>}
+                    </span>
+                  </button>
+                  {openReportId === report.id && (
+                    <ReportDetail
+                      companyId={companyId}
+                      reportId={report.id}
+                      canManage={data.can_manage}
+                      laterReportLabel={data.reports.find((other) => other.status !== 'superseded' && other.week_starting_on > report.week_starting_on)?.label ?? null}
+                      onChanged={onChanged}
+                      onStale={onStale}
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </>
+  );
+}
+
+function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChanged, onStale }: {
   companyId: number;
   reportId: number;
   canManage: boolean;
   /** A live report on a later week: only the project's last report can be Final. */
   laterReportLabel: string | null;
   onChanged: (done: string) => void;
-}) {
+  /** The report changed under the operator: reload the list too. */
+  onStale: () => void;
+}): ReactElement {
   const [report, setReport] = useState<CertifiedReportRecord | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -256,12 +336,12 @@ function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChan
   useEffect(() => {
     const controller = new AbortController();
     certifiedPayrollApi.getReport(companyId, reportId, controller.signal)
-      .then((result) => { if (!controller.signal.aborted) { setError(''); setReport(result.report); } })
+      .then((result) => { if (!controller.signal.aborted) { setReport(result.report); } })
       .catch((problem: unknown) => { if (!controller.signal.aborted) setError(message(problem, 'The report could not be loaded.')); });
     return () => controller.abort();
   }, [companyId, reportId, attempt]);
 
-  async function run(key: string, action: () => Promise<{ report: CertifiedReportRecord }>, done: string) {
+  async function run(key: string, action: () => Promise<{ report: CertifiedReportRecord }>, done: string): Promise<void> {
     setBusy(key);
     setError('');
     try {
@@ -271,19 +351,24 @@ function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChan
       onChanged(done);
     } catch (problem) {
       setError(message(problem, 'That change could not be saved.'));
+      // 409: the report changed (or can't take this step); show it as it is now so the operator reviews it again.
+      if (problem instanceof ApiError && problem.status === 409) {
+        setAttempt((value) => value + 1);
+        onStale();
+      }
     } finally {
       setBusy(null);
     }
   }
 
-  if (error && !report) return <div className="border-t border-neutral-100 p-3"><Alert tone="error">{error}</Alert></div>;
-  if (!report?.snapshot) return <p role="status" className="border-t border-neutral-100 p-3 text-sm text-neutral-600">Loading the report…</p>;
+  if (error && !report) return <div className="border-t border-neutral-100 p-4"><Alert tone="error">{error}</Alert></div>;
+  if (!report?.snapshot) return <p role="status" className="border-t border-neutral-100 p-4 text-sm text-neutral-600">Loading the report…</p>;
 
   const snapshot = report.snapshot;
   const isDraft = report.status === 'draft';
   const finalBlocked = !report.final_report && laterReportLabel !== null;
   return (
-    <div className="space-y-4 border-t border-neutral-100 p-3">
+    <div className="space-y-4 border-t border-neutral-100 p-4">
       {error && <Alert tone="error">{error}</Alert>}
       {report.stale && (
         <Alert tone="warning">
@@ -303,17 +388,17 @@ function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChan
           {isDraft && (
             <>
               <Button variant="secondary" className="min-h-11" loading={busy === 'rebuild'} loadingLabel="Rebuilding…"
-                onClick={() => run('rebuild', () => certifiedPayrollApi.reportAction(companyId, report.id, 'rebuild'), `Report ${report.label} rebuilt from committed payroll.`)}>
+                onClick={() => { void run('rebuild', () => certifiedPayrollApi.reportAction(companyId, report.id, 'rebuild', report.version), `Report ${report.label} rebuilt from committed payroll.`); }}>
                 Rebuild from payroll
               </Button>
               <Button variant="secondary" className="min-h-11" loading={busy === 'final'} disabled={finalBlocked}
                 aria-describedby={finalBlocked ? `final-blocked-${report.id}` : undefined}
-                onClick={() => run('final', () => certifiedPayrollApi.setReportFinal(companyId, report.id, !report.final_report),
-                  report.final_report ? `Report ${report.label} is no longer marked Final.` : `Report ${report.label} is marked Final.`)}>
+                onClick={() => { void run('final', () => certifiedPayrollApi.setReportFinal(companyId, report.id, !report.final_report, report.version),
+                  report.final_report ? `Report ${report.label} is no longer marked Final.` : `Report ${report.label} is marked Final.`); }}>
                 {report.final_report ? 'Unmark Final' : 'Mark as Final report'}
               </Button>
               <Button className="min-h-11" loading={busy === 'ready'} loadingLabel="Checking…" disabled={report.stale}
-                onClick={() => run('ready', () => certifiedPayrollApi.reportAction(companyId, report.id, 'ready'), `Report ${report.label} is ready for signature.`)}>
+                onClick={() => { void run('ready', () => certifiedPayrollApi.reportAction(companyId, report.id, 'ready', report.version), `Report ${report.label} is ready for signature.`); }}>
                 Mark ready for signature
               </Button>
             </>
@@ -325,7 +410,7 @@ function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChan
           )}
           {report.status === 'ready_for_signature' && (
             <Button variant="secondary" className="min-h-11" loading={busy === 'reopen'}
-              onClick={() => run('reopen', () => certifiedPayrollApi.reportAction(companyId, report.id, 'reopen'), `Report ${report.label} is a draft again.`)}>
+              onClick={() => { void run('reopen', () => certifiedPayrollApi.reportAction(companyId, report.id, 'reopen', report.version), `Report ${report.label} is a draft again.`); }}>
               Reopen as draft
             </Button>
           )}
@@ -341,28 +426,39 @@ function ReportDetail({ companyId, reportId, canManage, laterReportLabel, onChan
   );
 }
 
-type ReportWorker = NonNullable<CertifiedReportRecord['snapshot']>['workers'][number];
-
-// ISO dates compare as strings.
-function coversOtherWeeks(worker: ReportWorker, weekStart: string, weekEnd: string): boolean {
-  return (worker.all_work.paycheck_covers ?? []).some((cover) => cover.start_date < weekStart || cover.end_date > weekEnd);
+// Phones: each day's straight-time (and overtime) hours in a 7-column strip.
+function DailyStrip({ row, labels }: { row: ReportRow; labels: string[] }): ReactElement {
+  return (
+    <dl className="grid grid-cols-7 gap-2 text-center text-xs" aria-label={`Daily hours for ${row.worker_name}, ${row.classification_name}`}>
+      {row.daily.map((day, index) => {
+        const worked = Number(day.st_hours) + Number(day.ot_hours) > 0;
+        return (
+          <div key={day.date} className="min-w-0">
+            <dt className="text-neutral-600">{labels[index]}</dt>
+            <dd className={`tabular-nums ${worked ? 'font-medium text-neutral-950' : 'text-neutral-500'}`}>
+              {worked ? hours(day.st_hours) : '–'}
+              {Number(day.ot_hours) > 0 && <span className="block text-amber-800">+{hours(day.ot_hours)} OT</span>}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
 }
 
-function ReportRows({ snapshot }: { snapshot: NonNullable<CertifiedReportRecord['snapshot']> }) {
+function ReportRows({ snapshot }: { snapshot: ReportSnapshot }): ReactElement {
+  const days = weekdayLabels(snapshot);
   const weekStart = snapshot.days[0];
   const weekEnd = snapshot.days[snapshot.days.length - 1];
-  const days = snapshot.days.map((day) => {
-    const [year, month, date] = day.split('-').map(Number);
-    return new Date(year, month - 1, date).toLocaleDateString('en-US', { weekday: 'short' });
-  });
   return (
     <div className="space-y-4">
-      {/* Phones: one card per row. */}
-      <ul className="space-y-3 lg:hidden">
+      {/* Phones: one card per row, with the week's days. */}
+      <ul className="space-y-4 lg:hidden">
         {snapshot.rows.map((row) => (
-          <li key={row.entry_number} className="rounded-lg bg-neutral-50 p-3 text-sm">
+          <li key={row.entry_number} className="space-y-2 rounded-lg bg-neutral-50 p-4 text-sm">
             <p className="font-medium text-neutral-950 [overflow-wrap:anywhere]">{row.worker_name}</p>
             <p className="text-neutral-700">{row.classification_name}{row.apprentice ? ' (apprentice)' : ''} · ${row.basic_rate_display}/hr</p>
+            <DailyStrip row={row} labels={days} />
             <p className="text-neutral-700">
               {hours(row.st_hours)} h straight{Number(row.ot_hours) > 0 ? `, ${hours(row.ot_hours)} h overtime at $${row.ot_rate_display}/hr` : ''}
             </p>
@@ -376,9 +472,9 @@ function ReportRows({ snapshot }: { snapshot: NonNullable<CertifiedReportRecord[
           <caption className="sr-only">Worker rows</caption>
           <thead className="text-xs text-neutral-600">
             <tr>
-              <th scope="col" className="py-2 pr-3">Worker</th>
-              <th scope="col" className="py-2 pr-3">Classification</th>
-              {days.map((day, index) => <th key={snapshot.days[index]} scope="col" className="px-1 py-2 text-right">{day}</th>)}
+              <th scope="col" className="py-2 pr-4">Worker</th>
+              <th scope="col" className="py-2 pr-4">Classification</th>
+              {days.map((day, index) => <th key={snapshot.days[index]} scope="col" className="px-2 py-2 text-right">{day}</th>)}
               <th scope="col" className="px-2 py-2 text-right">ST / OT</th>
               <th scope="col" className="px-2 py-2 text-right">Rate (ST / OT)</th>
               <th scope="col" className="px-2 py-2 text-right">Cash in lieu</th>
@@ -388,10 +484,10 @@ function ReportRows({ snapshot }: { snapshot: NonNullable<CertifiedReportRecord[
           <tbody className="divide-y divide-neutral-100">
             {snapshot.rows.map((row) => (
               <tr key={row.entry_number}>
-                <td className="py-2 pr-3 font-medium text-neutral-950">{row.worker_name}</td>
-                <td className="py-2 pr-3">{row.classification_name}{row.apprentice ? ' (apprentice)' : ''}</td>
+                <td className="py-2 pr-4 font-medium text-neutral-950">{row.worker_name}</td>
+                <td className="py-2 pr-4">{row.classification_name}{row.apprentice ? ' (apprentice)' : ''}</td>
                 {row.daily.map((day) => (
-                  <td key={day.date} className="px-1 py-2 text-right tabular-nums">
+                  <td key={day.date} className="px-2 py-2 text-right tabular-nums">
                     {Number(day.st_hours) + Number(day.ot_hours) > 0 ? `${hours(day.st_hours)}${Number(day.ot_hours) > 0 ? ` +${hours(day.ot_hours)}` : ''}` : '–'}
                   </td>
                 ))}
@@ -408,7 +504,7 @@ function ReportRows({ snapshot }: { snapshot: NonNullable<CertifiedReportRecord[
         <h3 className="text-sm font-semibold text-neutral-950">All work (the whole paycheck)</h3>
         <ul className="space-y-2 text-sm">
           {snapshot.workers.map((worker) => (
-            <li key={worker.employee_id} className="flex flex-col gap-1 rounded-lg bg-neutral-50 p-3 sm:flex-row sm:flex-wrap sm:justify-between">
+            <li key={worker.employee_id} className="flex flex-col gap-2 rounded-lg bg-neutral-50 p-4 sm:flex-row sm:flex-wrap sm:justify-between">
               <span className="font-medium text-neutral-950 [overflow-wrap:anywhere]">{worker.worker_name} · {worker.worker_identifier}</span>
               <span className="tabular-nums text-neutral-700">
                 Gross ${worker.all_work.gross} · Deductions ${worker.all_work.deductions.total} · Net ${worker.all_work.net}

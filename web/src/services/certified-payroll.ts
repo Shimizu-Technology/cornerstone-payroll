@@ -356,8 +356,10 @@ export interface CertifiedHoursRecoveryRow {
 /** CP-1.5 weekly certified payroll reports. */
 export type CertifiedReportStatus = 'draft' | 'ready_for_signature' | 'signed' | 'submitted' | 'superseded';
 /** reported: has a live report; ready: committed work to report; waiting: a payroll isn't committed;
- * no_work_needed: an ended idle week the project files No Work reports for; not_ready: can't be reported yet. */
-export type CertifiedReportWeekState = 'reported' | 'ready' | 'waiting' | 'no_work_needed' | 'not_ready';
+ * no_work_needed: an ended idle week the project files No Work reports for; not_ready: can't be reported yet;
+ * blocked_correction: its paycheck has a supplemental correction (reports for it arrive with CP-1.8b);
+ * waiting_on_earlier: an earlier blocked_correction week holds it back, since reports go in week order. */
+export type CertifiedReportWeekState = 'reported' | 'ready' | 'waiting' | 'no_work_needed' | 'not_ready' | 'blocked_correction' | 'waiting_on_earlier';
 
 export interface CertifiedReportWdReference {
   regime_key: CertifiedPayrollRegimeKey;
@@ -453,6 +455,8 @@ export interface CertifiedReportRecord {
   built_by_name: string | null;
   ready_at: string | null;
   ready_by_name: string | null;
+  /** Changes with every write; actions send it back so the server acts only on the report the operator saw. */
+  version: string;
   /** Detail only: whether a rebuild now would differ, and why it can't be built when it can't. */
   stale?: boolean;
   message?: string;
@@ -588,10 +592,10 @@ export const certifiedPayrollApi = {
   buildReport(companyId: number, projectId: number, weekStartingOn: string): Promise<{ report: CertifiedReportRecord }> {
     return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports`, { project_id: projectId, week_starting_on: weekStartingOn }, { companyId });
   },
-  setReportFinal(companyId: number, reportId: number, finalReport: boolean): Promise<{ report: CertifiedReportRecord }> {
-    return api.patch<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}`, { final_report: finalReport }, { companyId });
+  setReportFinal(companyId: number, reportId: number, finalReport: boolean, version: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.patch<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}`, { final_report: finalReport, version }, { companyId });
   },
-  reportAction(companyId: number, reportId: number, action: 'rebuild' | 'ready' | 'reopen'): Promise<{ report: CertifiedReportRecord }> {
-    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, {}, { companyId });
+  reportAction(companyId: number, reportId: number, action: 'rebuild' | 'ready' | 'reopen', version: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, { version }, { companyId });
   },
 };

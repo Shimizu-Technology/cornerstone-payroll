@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactElement } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
@@ -11,7 +12,7 @@ import { shortDate } from './labels';
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isClient: false }) }));
 vi.mock('@/components/layout/Header', () => ({
-  Header: ({ title }: { title: string }) => <header><h1>{title}</h1></header>,
+  Header: ({ title }: { title: string }): ReactElement => <header><h1>{title}</h1></header>,
 }));
 vi.mock('@/services/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/api')>(),
@@ -27,7 +28,7 @@ function report(overrides: Partial<CertifiedReportRecord> = {}): CertifiedReport
     id: 31, project_id: 5, project_code: 'PROJ-A', label: '#1', payroll_sequence_number: 1, revision_number: 0, revision_reason: null,
     supersedes_report_id: null, week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', no_work_performed: false, final_report: false,
     status: 'draft', wd_references: [{ regime_key: 'federal_dbra', wd_number: 'GU20260010', modification_number: '1' }], totals,
-    snapshot_sha256: 'a'.repeat(64), built_at: '2026-06-20T00:00:00Z', built_by_name: 'Sample Admin', ready_at: null, ready_by_name: null,
+    version: '2026-06-20T00:00:00.000000Z', snapshot_sha256: 'a'.repeat(64), built_at: '2026-06-20T00:00:00Z', built_by_name: 'Sample Admin', ready_at: null, ready_by_name: null,
     stale: false,
     snapshot: {
       days, totals,
@@ -64,7 +65,7 @@ function listing(overrides: Partial<CertifiedReportsResponse> = {}): CertifiedRe
   };
 }
 
-function renderPage() {
+function renderPage(): ReturnType<typeof createMemoryRouter> {
   const router = createMemoryRouter([
     { path: '/companies/:companyId/certified-payroll/reports', element: <CertifiedPayrollReports /> },
   ], { initialEntries: ['/companies/4/certified-payroll/reports'] });
@@ -83,7 +84,7 @@ describe('CertifiedPayrollReports', () => {
   });
 
   it('offers to build only the oldest open week, then opens the new report', async () => {
-    vi.mocked(api.get).mockImplementation(async (path: string) => {
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => {
       if (path.endsWith('/reports/31')) return { can_manage: true, report: report() };
       return vi.mocked(api.post).mock.calls.length ? listing({ weeks: listing().weeks.slice(0, 1), reports: [report()] }) : listing();
     });
@@ -105,7 +106,7 @@ describe('CertifiedPayrollReports', () => {
   });
 
   it('warns about a stale draft and disables marking it ready', async () => {
-    vi.mocked(api.get).mockImplementation(async (path: string) => (path.endsWith('/reports/31')
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
       ? { can_manage: true, report: report({ stale: true }) }
       : listing({ weeks: [], reports: [report()] })));
     renderPage();
@@ -117,7 +118,7 @@ describe('CertifiedPayrollReports', () => {
 
   it('disables Mark as Final with the reason while a later report exists', async () => {
     const later = report({ id: 32, label: '#2', payroll_sequence_number: 2, week_starting_on: '2026-06-14', week_ending_on: '2026-06-20' });
-    vi.mocked(api.get).mockImplementation(async (path: string) => (path.endsWith('/reports/31')
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
       ? { can_manage: true, report: report() }
       : listing({ weeks: [], reports: [later, report()] })));
     renderPage();
@@ -132,7 +133,7 @@ describe('CertifiedPayrollReports', () => {
     const snapshot = base.snapshot!;
     const worker = { ...snapshot.workers[0], all_work: { ...snapshot.workers[0].all_work,
       paycheck_covers: [{ start_date: '2026-06-07', end_date: '2026-06-20', pay_date: '2026-06-26' }] } };
-    vi.mocked(api.get).mockImplementation(async (path: string) => (path.endsWith('/reports/31')
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
       ? { can_manage: true, report: { ...base, snapshot: { ...snapshot, workers: [worker] } } }
       : listing({ weeks: [], reports: [base] })));
     renderPage();
@@ -144,7 +145,7 @@ describe('CertifiedPayrollReports', () => {
     const twoProjects = listing({
       projects: [...listing().projects, { id: 6, code: 'PROJ-B', name: 'Project B', status: 'active', requires_no_work_reports: false }],
     });
-    vi.mocked(api.get).mockImplementation(async (path: string, params?: unknown) => {
+    vi.mocked(api.get).mockImplementation(async (path: string, params?: unknown): Promise<unknown> => {
       if (path.endsWith('/reports/31')) return { can_manage: true, report: report() };
       return params ? { ...twoProjects, project: { ...twoProjects.project!, id: 6, code: 'PROJ-B', name: 'Project B' } } : twoProjects;
     });
@@ -156,6 +157,77 @@ describe('CertifiedPayrollReports', () => {
     await act(() => router.navigate('/companies/9/certified-payroll/reports'));
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/admin/certified_payroll/reports', undefined, expect.objectContaining({ companyId: 9 })));
     expect(api.get).not.toHaveBeenCalledWith('/admin/certified_payroll/reports', { project_id: 6 }, expect.objectContaining({ companyId: 9 }));
+  });
+
+  it('keeps the requested project selected while it loads, hides the old project\'s actions, and retries a failed load', async () => {
+    const twoProjects = listing({
+      projects: [...listing().projects, { id: 6, code: 'PROJ-B', name: 'Project B', status: 'active', requires_no_work_reports: false }],
+    });
+    let failProjectB = true;
+    vi.mocked(api.get).mockImplementation(async (_path: string, params?: unknown): Promise<unknown> => {
+      if (!params) return twoProjects;
+      if (failProjectB) throw new Error('Weekly reports could not be loaded.');
+      return { ...twoProjects, project: { ...twoProjects.project!, id: 6, code: 'PROJ-B', name: 'Project B' }, weeks: [] };
+    });
+    renderPage();
+    const select = await screen.findByLabelText('Project') as HTMLSelectElement;
+    expect(screen.getAllByRole('button', { name: /Build/ })).toHaveLength(1);
+
+    await userEvent.selectOptions(select, '6');
+    expect(await screen.findByText('Weekly reports could not be loaded.')).toBeTruthy();
+    expect(select.value).toBe('6');
+    expect(screen.queryByRole('button', { name: /Build/ })).toBeNull();
+    expect(screen.queryByText('Weeks to report')).toBeNull();
+
+    failProjectB = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/PROJ-B/, { selector: 'span' })).toBeTruthy();
+    expect(screen.getByText('Every week with committed covered work has a report.')).toBeTruthy();
+    expect(select.value).toBe('6');
+  });
+
+  it('shows a correction-blocked week with its reason and no Build action, and holds later weeks', async () => {
+    vi.mocked(api.get).mockResolvedValue(listing({
+      weeks: [
+        { week_starting_on: '2026-06-14', week_ending_on: '2026-06-20', state: 'waiting_on_earlier',
+          message: 'Waiting on the report for the week of June 7, 2026, which needs correction support (a later release).', report_id: null, report_label: null },
+        { week_starting_on: '2026-06-07', week_ending_on: '2026-06-13', state: 'blocked_correction',
+          message: "Joaquin Cruz's paycheck for this week has a supplemental correction.", report_id: null, report_label: null },
+      ],
+    }));
+    renderPage();
+    expect(await screen.findByText('Needs correction support')).toBeTruthy();
+    expect(screen.getByText(/has a supplemental correction/)).toBeTruthy();
+    expect(screen.getByText(/Waiting on the report for the week of June 7, 2026, which needs correction support/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Build/ })).toBeNull();
+  });
+
+  it('sends the version the operator saw, and reloads the report when the server says it changed', async () => {
+    let loads = 0;
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => {
+      if (!path.endsWith('/reports/31')) return listing({ weeks: [], reports: [report()] });
+      loads += 1;
+      return { can_manage: true, report: report({ version: loads === 1 ? 'v1' : 'v2', final_report: loads > 1 }) };
+    });
+    vi.mocked(api.post).mockRejectedValue(new ApiError('This report changed since you opened it. Review it again.', 409));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark ready for signature' }));
+    expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/ready', { version: 'v1' }, { companyId: 4 });
+    expect(await screen.findByText('This report changed since you opened it. Review it again.')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Unmark Final' })).toBeTruthy();
+  });
+
+  it('shows each day\'s hours on the phone cards', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: report() }
+      : listing({ weeks: [], reports: [report()] })));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    const strip = await screen.findByLabelText('Daily hours for Joaquin Cruz, Laborer: Common or General');
+    expect(within(strip).getAllByText('8.00')).toHaveLength(2);
+    expect(within(strip).getByText('4.00')).toBeTruthy();
+    expect(within(strip).getAllByText('–')).toHaveLength(4);
   });
 
   it('formats ISO dates without shifting the day', () => {

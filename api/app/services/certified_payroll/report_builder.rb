@@ -89,6 +89,26 @@ module CertifiedPayroll
       lines.any?
     end
 
+    # Why the week can't be reported until CP-1.8b, or nil: its paycheck has
+    # an active supplemental correction, or a line is frozen on one.
+    def correction_problem
+      corrected = lines.find { |line| line.payroll_item.correction_for_payroll_item_id.present? }
+      if corrected
+        return "#{corrected.employee.full_name}'s paycheck for this week is a supplemental correction. " \
+          "Reports for corrected weeks arrive in a later release, so this week can't be reported yet."
+      end
+
+      item_ids = lines.map(&:payroll_item_id).uniq
+      return if item_ids.empty?
+
+      supplemental = PayrollItem.where(company_id: @company.id, correction_for_payroll_item_id: item_ids, payroll_reversed_at: nil,
+        pay_period_id: included_runs.select(:id)).includes(:employee).first
+      return unless supplemental
+
+      "#{supplemental.employee.full_name}'s paycheck for this week has a supplemental correction. " \
+        "Reports for corrected weeks arrive in a later release, so this week can't be reported yet."
+    end
+
     def build!
       pending = pending_runs
       if pending.any?
@@ -114,22 +134,8 @@ module CertifiedPayroll
     # corrections (SPEC §6 item 5). Until then a week with an active
     # supplemental correction can't be reported, rather than reported wrong.
     def check_no_supplementals!
-      item_ids = lines.map(&:payroll_item_id).uniq
-      return if item_ids.empty?
-
-      # Defensive: a line frozen on a supplemental paycheck itself is also a corrected week.
-      corrected = lines.find { |line| line.payroll_item.correction_for_payroll_item_id.present? }
-      if corrected
-        raise NotReady, "#{corrected.employee.full_name}'s paycheck for this week is a supplemental correction. " \
-          "Reports for corrected weeks arrive in a later release, so this week can't be reported yet."
-      end
-
-      supplemental = PayrollItem.where(company_id: @company.id, correction_for_payroll_item_id: item_ids, payroll_reversed_at: nil,
-        pay_period_id: included_runs.select(:id)).includes(:employee).first
-      return unless supplemental
-
-      raise NotReady, "#{supplemental.employee.full_name}'s paycheck for this week has a supplemental correction. " \
-        "Reports for corrected weeks arrive in a later release, so this week can't be reported yet."
+      problem = correction_problem
+      raise NotReady, problem if problem
     end
 
     def header

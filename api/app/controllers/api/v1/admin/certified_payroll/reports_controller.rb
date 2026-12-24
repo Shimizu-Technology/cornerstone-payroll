@@ -49,10 +49,10 @@ module Api
             render json: { report: report_json(report.reload, detail: true) }, status: :created
           end
 
-          # final_report: the Final box, on a draft.
+          # final_report: the Final box, on a draft. version: the report as the operator saw it (every action below needs it).
           def update
             report = ::CertifiedPayroll::Reports.set_final!(report: find_report, final_report: params[:final_report], actor: current_user,
-              revalidate: revalidate)
+              expected_version: expected_version!, revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }
           end
 
@@ -62,18 +62,20 @@ module Api
           end
 
           def ready
-            report = ::CertifiedPayroll::Reports.mark_ready!(report: find_report, actor: current_user, revalidate: revalidate)
+            report = ::CertifiedPayroll::Reports.mark_ready!(report: find_report, actor: current_user, expected_version: expected_version!,
+              revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }
           end
 
           def reopen
-            report = ::CertifiedPayroll::Reports.reopen!(report: find_report, actor: current_user, revalidate: revalidate)
+            report = ::CertifiedPayroll::Reports.reopen!(report: find_report, actor: current_user, expected_version: expected_version!,
+              revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }
           end
 
           def revise
             report = ::CertifiedPayroll::Reports.revise!(report: find_report, reason: params[:reason], actor: current_user,
-              revalidate: revalidate)
+              expected_version: expected_version!, revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }, status: :created
           end
 
@@ -81,6 +83,10 @@ module Api
 
           def can_build?
             StaffRolePolicy.allowed?(current_user, :payroll_operations, company: current_company)
+          end
+
+          def expected_version!
+            params[:version].presence&.to_s || raise(::CertifiedPayroll::Setup::Invalid, "Reload the report and try again.")
           end
 
           def find_report
@@ -117,7 +123,7 @@ module Api
               no_work_performed: report.no_work_performed, final_report: report.final_report, status: report.status,
               wd_references: report.wd_references_snapshot, totals: snapshot["totals"], snapshot_sha256: report.snapshot_sha256,
               built_at: report.built_at.iso8601, built_by_name: report.built_by&.name,
-              ready_at: report.ready_at&.iso8601, ready_by_name: report.ready_by&.name
+              ready_at: report.ready_at&.iso8601, ready_by_name: report.ready_by&.name, version: report.version
             }
             return json unless detail
 

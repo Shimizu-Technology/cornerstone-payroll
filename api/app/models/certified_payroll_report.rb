@@ -40,4 +40,13 @@ class CertifiedPayrollReport < ApplicationRecord
     base = "##{payroll_sequence_number}"
     revision_number.positive? ? "#{base} (Revision #{revision_number})" : base
   end
+
+  # Changes with every write: a digest of the fields an action can change and
+  # the microsecond updated_at, so two writes in one clock tick still differ.
+  # The page sends it back with an action so the server acts only on the
+  # report the operator saw.
+  def version
+    Digest::SHA256.hexdigest([ status, final_report, snapshot_sha256, built_at&.utc&.iso8601(6), ready_at&.utc&.iso8601(6),
+      updated_at&.utc&.iso8601(6) ].join("|"))[0, 32]
+  end
 end

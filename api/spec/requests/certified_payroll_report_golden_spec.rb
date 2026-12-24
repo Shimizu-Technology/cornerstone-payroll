@@ -76,7 +76,12 @@ RSpec.describe "Certified payroll weekly report golden cases (CP-1.5)" do
           again = CertifiedPayroll::ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).build!
           expect(again.snapshot).to eq(snapshot)
           expect(again.snapshot_sha256).to eq(report.snapshot_sha256)
-          expect(CertifiedPayroll::Reports.rebuild!(report: report, actor: admin).reload.updated_at).to eq(report.updated_at)
+          # An unchanged rebuild writes nothing: an hour later the row and its timestamps stay as saved, with no audit entry.
+          saved = report.reload.attributes.slice("updated_at", "built_at", "snapshot_sha256")
+          audits = AuditLog.count
+          travel 1.hour
+          expect(CertifiedPayroll::Reports.rebuild!(report: report, actor: admin).reload.attributes.slice(*saved.keys)).to eq(saved)
+          expect(AuditLog.count).to eq(audits)
         end
       end
     end

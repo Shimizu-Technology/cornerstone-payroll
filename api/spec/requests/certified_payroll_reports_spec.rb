@@ -72,11 +72,15 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
       expect(report.dig("snapshot", "workers", 0, "all_work", "gross")).to eq("797.27")
 
       post "#{base}/#{report['id']}/ready", headers: headers, as: :json
-      expect(response.parsed_body.dig("report", "status")).to eq("ready_for_signature")
-      patch "#{base}/#{report['id']}", params: { final_report: true }, headers: headers, as: :json
+      expect([ response.status, response.parsed_body["error"] ]).to eq([ 422, "Reload the report and try again." ])
+      post "#{base}/#{report['id']}/ready", params: { version: report["version"] }, headers: headers, as: :json
+      ready = response.parsed_body.fetch("report")
+      expect(ready["status"]).to eq("ready_for_signature")
+      patch "#{base}/#{report['id']}", params: { final_report: true, version: ready["version"] }, headers: headers, as: :json
       expect([ response.status, response.parsed_body["error"] ]).to eq([ 409, "Only a draft report can change its Final box." ])
-      post "#{base}/#{report['id']}/reopen", headers: headers, as: :json
-      patch "#{base}/#{report['id']}", params: { final_report: true }, headers: headers, as: :json
+      post "#{base}/#{report['id']}/reopen", params: { version: ready["version"] }, headers: headers, as: :json
+      reopened = response.parsed_body.fetch("report")
+      patch "#{base}/#{report['id']}", params: { final_report: true, version: reopened["version"] }, headers: headers, as: :json
       expect(response.parsed_body.dig("report", "final_report")).to be(true)
 
       get "#{base}/#{report['id']}", headers: headers
@@ -118,6 +122,19 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
       expect(response).to have_http_status(:not_found)
       expect(CertifiedPayrollReport.where(company_id: company.id).count).to eq(0)
       expect(other_report.reload.snapshot_sha256).to eq("a" * 64)
+    end
+
+    it "refuses an action on a report that changed since the operator opened it" do
+      post base, params: { project_id: project.id, week_starting_on: "2026-06-07" }, headers: headers, as: :json
+      seen = response.parsed_body.fetch("report")
+      # Someone else marks it Final in between.
+      CertifiedPayroll::Reports.set_final!(report: CertifiedPayrollReport.find(seen["id"]), final_report: true, actor: admin)
+
+      [ [ :post, "#{base}/#{seen['id']}/ready", {} ], [ :patch, "#{base}/#{seen['id']}", { final_report: false } ] ].each do |verb, path, body|
+        send(verb, path, params: body.merge(version: seen["version"]), headers: headers, as: :json)
+        expect([ response.status, response.parsed_body["error"] ]).to eq([ 409, "This report changed since you opened it. Review it again." ])
+      end
+      expect(CertifiedPayrollReport.find(seen["id"])).to have_attributes(status: "draft", final_report: true)
     end
 
     it "explains a refusal in plain words" do
