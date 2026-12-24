@@ -108,7 +108,10 @@ module PortalNotifications
       events.any? && events.all? { |event| PAYROLL_REVIEW_EVENTS.include?(event.event_type) }
     end
 
-    def initialize(audience:, delivery_mode:, events:, app_user: true, legacy_renderer: false)
+    # recipient: the user the email goes to, when there is one. A received
+    # form links to its review page only for a recipient who can open it.
+    def initialize(audience:, delivery_mode:, events:, app_user: true, legacy_renderer: false, recipient: nil)
+      @recipient = recipient
       @footer = if audience == "employee" then EMPLOYEE_FOOTER_LINE
       elsif app_user then FOOTER_LINE
       else EXTRA_ADDRESS_FOOTER_LINE
@@ -366,11 +369,16 @@ module PortalNotifications
       elsif received_forms_batch?(events)
         # A worker's new W-4 or W-9: who sent which form, and where to review
         # it. Nothing from the form itself.
+        # A form reviewed before this email went out isn't waiting any more.
         w4 = event.event_type == "w4_status_changed"
-        count = events.map { |entry| [ entry.subject_type, entry.subject_id ] }.uniq.size
-        if count == 1
+        waiting = events.select { |entry| form_still_waiting?(entry) }
+        count = waiting.map { |entry| [ entry.subject_type, entry.subject_id ] }.uniq.size
+        if count.zero?
+          heading = w4 ? "Form W-4 update" : "Form W-9 update"
+          details = [ "#{w4 ? 'A Form W-4' : 'A Form W-9'} you would have been told about has since been reviewed. Open Employees for its status." ]
+        elsif count == 1
           heading = w4 ? "W-4 received" : "W-9 received"
-          name = received_form_sender(event.subject&.employee, w4: w4)
+          name = received_form_sender(waiting.first.subject&.employee, w4: w4)
           details = [ w4 ? "#{name} signed a new Form W-4. It's waiting for review and doesn't change withholding until it's applied." :
             "#{name} sent a Form W-9. It's waiting for review." ]
         else
@@ -419,10 +427,39 @@ module PortalNotifications
       events.all? { |entry| self.class.form_received?(entry) } && events.map(&:event_type).uniq.one?
     end
 
+    def form_still_waiting?(event)
+      subject = event.subject
+      case event.event_type
+      when "w4_status_changed" then subject.is_a?(EmployeeChangeRequest) && subject.pending?
+      when "w9_status_changed" then subject.is_a?(EmployeeW9ReviewRequest) && subject.pending?
+      else false
+      end
+    end
+
+    # The review page, only for a recipient its controller would let in
+    # (ClientFormReviewAccess): the form switch and hr.form_requests gate on,
+    # and ClientManagerPolicy allowing this manager to review. Anyone else,
+    # or a batch with nothing left to review, gets Employees.
+    def received_review_link?(events)
+      event = events.first
+      return false unless @recipient && events.any? { |entry| form_still_waiting?(entry) }
+
+      w4 = event.event_type == "w4_status_changed"
+      action = w4 ? :review_w4 : :review_w9
+      company = event.company
+      ModuleSwitch.on?(company, w4 ? W4PaperEntryService::KEY : W9Digital::KEY) &&
+        ClientManagerPolicy.gate_open?(company, action) &&
+        ClientManagerPolicy.denial_reason(@recipient, action, company: company).nil?
+    end
+
     # A batch whose events point to different pages goes to the most general
     # one they share, not wherever the first event points.
     def portal_url(audience, events)
       event = events.first
+      if audience != "employee" && received_forms_batch?(events) && !received_review_link?(events)
+        return "#{self.class.frontend_url}/companies/#{event.company_id}/employees"
+      end
+
       groups = events.map { |entry| self.class.destination_group(entry) }.uniq
       return scoped_url(audience, event) if groups.one? || audience == "employee"
 

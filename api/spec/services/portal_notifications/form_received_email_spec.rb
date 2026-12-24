@@ -7,14 +7,29 @@ require "rails_helper"
 RSpec.describe PortalNotifications::Email, "form received" do
   let(:company) { create(:company, name: "Harbor Finch Kitchen") }
   let(:employee) { create(:employee, company: company, first_name: "Rowan", last_name: "Synthetic") }
+  let(:manager) { build_stubbed(:user, role: :client, company: company) }
+
+  # The review page's own gates (ClientFormReviewAccess): open unless a test closes one.
+  before do
+    allow(ModuleSwitch).to receive(:on?).and_call_original
+    [ W4PaperEntryService::KEY, W9Digital::KEY ].each do |key|
+      allow(ModuleSwitch).to receive(:on?).with(company, key).and_return(true)
+    end
+    allow(ClientManagerPolicy).to receive(:gate_open?).and_return(true)
+    allow(ClientManagerPolicy).to receive(:denial_reason).and_return(nil)
+  end
 
   def event_for(event_type, subject, status)
     PortalNotificationEvent.new(company: company, organization_id: company.organization_id, event_type: event_type,
       category: "payroll_updates", subject: subject, metadata: { "status" => status }, occurred_at: Time.current)
   end
 
-  def email_for(event_type, subject, status)
-    described_class.new(audience: "client", delivery_mode: "immediate", events: [ event_for(event_type, subject, status) ])
+  def email_for(event_type, subject, status, recipient: manager)
+    described_class.new(audience: "client", delivery_mode: "immediate", events: [ event_for(event_type, subject, status) ], recipient: recipient)
+  end
+
+  def digest(events, recipient: manager)
+    described_class.new(audience: "client", delivery_mode: "digest", events: events, recipient: recipient)
   end
 
   def w4_request(id, worker = employee)
@@ -61,7 +76,7 @@ RSpec.describe PortalNotifications::Email, "form received" do
   it "counts several received W-4s in a digest and links to the reviews" do
     other = create(:employee, company: company, first_name: "Avery", last_name: "Sample")
     events = [ event_for("w4_status_changed", w4_request(101), "pending"), event_for("w4_status_changed", w4_request(102, other), "pending") ]
-    email = described_class.new(audience: "client", delivery_mode: "digest", events: events)
+    email = digest(events)
 
     expect(email.subject).to eq("2 W-4s waiting for review — Harbor Finch Kitchen")
     expect(email.text).to include("2 employees signed a new Form W-4.")
@@ -71,7 +86,7 @@ RSpec.describe PortalNotifications::Email, "form received" do
   end
 
   it "reads a single received W-4 in a digest the same as an immediate one" do
-    email = described_class.new(audience: "client", delivery_mode: "digest", events: [ event_for("w4_status_changed", w4_request(101), "pending") ])
+    email = digest([ event_for("w4_status_changed", w4_request(101), "pending") ])
     expect(email.subject).to eq("W-4 received — Harbor Finch Kitchen")
     expect_no_form_data(email)
   end
@@ -80,12 +95,85 @@ RSpec.describe PortalNotifications::Email, "form received" do
     received = event_for("w4_status_changed", w4_request(101), "pending")
     reviewed = event_for("w4_status_changed", w4_request(102), "approved")
     [ [ received, reviewed ], [ reviewed, received ] ].each do |events|
-      email = described_class.new(audience: "client", delivery_mode: "digest", events: events)
+      email = digest(events)
       expect(email.subject).to eq("Tax form updates — Harbor Finch Kitchen")
       expect(email.text).not_to include("Cornerstone reviewed a Form W-4", "W-4 received")
       expect(email.html).to include("/companies/#{company.id}/employees\"")
       expect(email.html).not_to include("w4-reviews")
       expect_no_form_data(email)
+    end
+  end
+
+  describe "a form reviewed before the email went out" do
+    it "doesn't call a reviewed W-9 waiting, and links to Employees" do
+      employee.update_columns(employment_type: "contractor", contractor_type: "individual")
+      review = EmployeeW9ReviewRequest.new(company: company, employee: employee, status: "applied")
+      email = email_for("w9_status_changed", review, "received")
+
+      expect(email.subject).to eq("Form W-9 update — Harbor Finch Kitchen")
+      expect(email.text).to include("has since been reviewed")
+      expect("#{email.subject}\n#{email.text}").not_to include("waiting for review")
+      expect(email.html).to include("/companies/#{company.id}/employees\"")
+      expect(email.html).not_to include("w9-reviews")
+    end
+
+    it "treats a W-9 quarantined, rejected or superseded before the first render the same way" do
+      employee.update_columns(employment_type: "contractor", contractor_type: "individual")
+      %w[quarantined rejected superseded applied_for_pending_tin].each do |status|
+        review = EmployeeW9ReviewRequest.new(company: company, employee: employee, status: status)
+        email = email_for("w9_status_changed", review, "received")
+
+        expect(email.subject).to eq("Form W-9 update — Harbor Finch Kitchen"), status
+        expect("#{email.subject}\n#{email.text}").not_to include("waiting for review", "sent a Form W-9")
+        expect(email.html).to include("/companies/#{company.id}/employees\"")
+        expect(email.html).not_to include("w9-reviews")
+      end
+    end
+
+    it "does the same for a W-4 applied before the digest" do
+      applied = w4_request(101).tap { |request| request.status = "approved" }
+      email = digest([ event_for("w4_status_changed", applied, "pending") ])
+
+      expect(email.subject).to eq("Form W-4 update — Harbor Finch Kitchen")
+      expect("#{email.subject}\n#{email.text}").not_to include("waiting for review")
+      expect(email.html).to include("/companies/#{company.id}/employees\"")
+      expect(email.html).not_to include("w4-reviews")
+      expect_no_form_data(email)
+    end
+
+    it "counts only the forms still waiting" do
+      other = create(:employee, company: company, first_name: "Avery", last_name: "Sample")
+      applied = w4_request(102, other).tap { |request| request.status = "approved" }
+      email = digest([ event_for("w4_status_changed", w4_request(101), "pending"), event_for("w4_status_changed", applied, "pending") ])
+
+      expect(email.subject).to eq("W-4 received — Harbor Finch Kitchen")
+      expect(email.text).to include("Rowan Synthetic signed a new Form W-4.")
+      expect(email.text).not_to include("Avery Sample")
+    end
+  end
+
+  describe "the review link follows the review page's own access" do
+    it "links a manager whose review setting is off to Employees" do
+      allow(ClientManagerPolicy).to receive(:denial_reason).with(manager, :review_w4, company: company).and_return(:setting_off)
+      email = email_for("w4_status_changed", w4_request(101), "pending")
+
+      expect(email.text).to include("waiting for review")
+      expect(email.html).to include("/companies/#{company.id}/employees\"")
+      expect(email.html).not_to include("w4-reviews")
+    end
+
+    it "links to Employees while hr.form_requests is off, even with the W-9 switch on" do
+      employee.update_columns(employment_type: "contractor", contractor_type: "individual")
+      allow(ClientManagerPolicy).to receive(:gate_open?).with(company, :review_w9).and_return(false)
+      email = email_for("w9_status_changed", EmployeeW9ReviewRequest.new(company: company, employee: employee), "received")
+
+      expect(email.html).to include("/companies/#{company.id}/employees\"")
+      expect(email.html).not_to include("w9-reviews")
+    end
+
+    it "links to Employees when the email has no known recipient" do
+      email = email_for("w4_status_changed", w4_request(101), "pending", recipient: nil)
+      expect(email.html).not_to include("w4-reviews")
     end
   end
 

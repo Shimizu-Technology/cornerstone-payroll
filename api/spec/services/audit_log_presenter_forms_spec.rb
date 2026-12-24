@@ -28,7 +28,8 @@ RSpec.describe AuditLogPresenter, "forms events" do
     actions = (literal_form_actions + DYNAMIC_FORM_ACTIONS).uniq.sort
     expect(actions).to include("onboarding_form#batch_started", "employee_w4#link_created")
 
-    unlabelled = actions.reject { |action| described_class::VERBS.key?(action) || described_class::FORM_VERBS.key?(action) }
+    labelled = described_class::VERBS.keys + described_class::FORM_VERBS.keys + described_class::NOTICE_OUTCOME_VERBS.keys
+    unlabelled = actions.reject { |action| action.in?(labelled) }
     expect(unlabelled).to eq([])
 
     actions.each do |action|
@@ -42,6 +43,24 @@ RSpec.describe AuditLogPresenter, "forms events" do
     expect(headline("onboarding_form#w4_invite_sent")).to eq("Dana Cruz sent a W-4 invite to Jordan Kline")
     expect(headline("onboarding_form#w9_invite_sent")).to eq("Dana Cruz sent a W-9 invite to Jordan Kline")
     expect(headline("onboarding_form#w4_invite_failed")).to eq("Dana Cruz couldn't email a W-4 invite to Jordan Kline")
+  end
+
+  it "labels W-9 notice attempts by their recorded outcome, never 'sent' for a failed or skipped one" do
+    expectations = {
+      "employee_w9#quarantined_notice" => "the W-9 quarantine notice for Jordan Kline",
+      "employee_w9#tin_replaced_notice" => "the W-9 TIN change notice for Jordan Kline"
+    }
+    expectations.each do |action, rest|
+      text = lambda do |outcome|
+        log = AuditLog.new(action: action, actor_name: "W-9 notice", subject_name: "Jordan Kline",
+          record_type: "EmployeeW9Review", record_id: 3, metadata: { "outcome" => outcome, "attempt" => 1 })
+        described_class.new(log).headline
+      end
+      expect(text.call("sent")).to eq("W-9 notice sent #{rest}")
+      expect(text.call("captured")).to eq("W-9 notice sent #{rest}")
+      expect(text.call("failed")).to eq("W-9 notice couldn't send #{rest}")
+      expect(text.call("skipped")).to eq("W-9 notice skipped #{rest}")
+    end
   end
 
   it "reads a worker's own W-4 copy download without a record name after it" do

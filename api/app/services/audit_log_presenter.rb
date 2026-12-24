@@ -171,8 +171,6 @@ class AuditLogPresenter
     "employee_w9#routes_closed" => "closed open W-9 routes for",
     "employee_w9#quarantined" => "quarantined a W-9 for",
     "employee_w9#quarantine_released" => "released a quarantined W-9 for",
-    "employee_w9#quarantined_notice" => "sent the W-9 quarantine notice for",
-    "employee_w9#tin_replaced_notice" => "sent the W-9 TIN change notice for",
     "employee_w9#incident_access" => "opened a W-9 incident for",
     "employee_w9#masked_copy" => "opened a masked W-9 copy for",
     "employee_w9#agency_copy" => "opened an agency W-9 copy for",
@@ -296,7 +294,21 @@ class AuditLogPresenter
   end
 
   def verb
-    VERBS[log.action] || FORM_VERBS[log.action] || form_fallback_verb || fallback_verb
+    notice_outcome_verb || VERBS[log.action] || FORM_VERBS[log.action] || form_fallback_verb || fallback_verb
+  end
+
+  # W-9 notice rows are written for every attempt, so the label follows the
+  # recorded outcome: a failed or skipped attempt never reads "sent".
+  NOTICE_OUTCOME_VERBS = {
+    "employee_w9#quarantined_notice" => "the W-9 quarantine notice for",
+    "employee_w9#tin_replaced_notice" => "the W-9 TIN change notice for"
+  }.freeze
+  NOTICE_OUTCOME_PREFIXES = { "sent" => "sent", "captured" => "sent", "failed" => "couldn't send", "skipped" => "skipped" }.freeze
+
+  def notice_outcome_verb
+    notice = NOTICE_OUTCOME_VERBS[log.action] or return
+    outcome = (log.metadata || {}).with_indifferent_access[:outcome].to_s
+    "#{NOTICE_OUTCOME_PREFIXES.fetch(outcome, 'recorded')} #{notice}"
   end
 
   # An unlisted forms action: "w4 invite opened" reads "W-4 invite opened".

@@ -872,9 +872,7 @@ module Api
             data.merge!(latest_election.profile_attributes.stringify_keys) if latest_election
             data["w4_elections"] = elections.map { |election| serialize_w4_election(election) }
             data["current_w4_election"] = serialize_w4_election(employee.w4_election_on(PayrollBusinessClock.today))
-            data["upcoming_w4_election"] = serialize_w4_election(
-              elections.select { |election| election.effective_on > PayrollBusinessClock.today }.min_by { |election| [ election.effective_on, election.id ] }
-            )
+            data["upcoming_w4_election"] = serialize_w4_election(upcoming_w4_election(employee, elections))
             # A W-4 the worker sent that staff haven't applied: the overview
             # shows the current election with "W-4 received, not yet applied".
             pending_w4 = EmployeeChangeRequest.w4.pending.where(company_id: employee.company_id, employee_id: employee.id)
@@ -922,6 +920,21 @@ module Api
           return elections.includes(:created_by).recent_first.to_a unless action_name == "show"
 
           elections.sort_by { |row| [ row.effective_on, row.created_at, row.id ] }.reverse
+        end
+
+        # The election payroll will use on the next date one starts. A same-date
+        # correction supersedes the earlier row, so ask payroll's own lookup and
+        # fall back to its ordering (latest created) when a letter governs instead.
+        def upcoming_w4_election(employee, elections)
+          upcoming = elections.select { |election| election.effective_on > PayrollBusinessClock.today }
+          next_date = upcoming.map(&:effective_on).min
+          return nil unless next_date
+
+          governing = employee.w4_election_on(next_date)
+          return governing if governing.is_a?(EmployeeW4Election) && governing.effective_on == next_date
+
+          upcoming.select { |election| election.effective_on == next_date }
+            .max_by { |election| [ election.created_at, election.id ] }
         end
 
         def serialize_w4_election(election)

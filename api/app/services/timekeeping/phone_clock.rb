@@ -957,7 +957,7 @@ module Timekeeping
           )
         end
 
-        if requested_undo && occurred_at - brk.started_at <= BREAK_START_UNDO_SECONDS && break_start_undoable?(shift, brk)
+        if requested_undo && occurred_at - brk.started_at <= BREAK_START_UNDO_SECONDS && break_start_undoable?(shift, brk, link: fresh_link)
           next undo_break_start!(brk: brk, shift: shift, occurred_at: occurred_at, key: key, fingerprint: fingerprint,
             company: locked_company, subject: subject, employee: fresh_employee, user: fresh_user, link: fresh_link)
         end
@@ -1057,7 +1057,15 @@ module Timekeeping
     # manager corrected or decided the shift, recovered time on it, or an
     # exception was recorded since the break began, the break isn't voided;
     # Undo ends it as usual and the record stays as reviewed.
-    def break_start_undoable?(shift, brk)
+    # Undo takes back only a break this worker started on this phone: a
+    # phone capture on the same link, whose phone break_start action holds
+    # the break's own start key. A break started at a kiosk, or by anyone
+    # else, ends normally. So does a shift someone has already touched since.
+    def break_start_undoable?(shift, brk, link:)
+      return false unless brk.capture_channel == "phone" && link && brk.employee_account_link_id == link.id
+      return false unless TimekeepingClockAction.where(company_id: shift.company_id, clock_subject_id: brk.clock_subject_id,
+        action_key: brk.start_action_key, action_type: "break_start", capture_channel: "phone",
+        employee_account_link_id: link.id).exists?
       return false if shift.corrections.exists? || shift.review_decisions.exists? || shift.recovery_events.exists?
 
       !TimekeepingShiftException.where(company_id: shift.company_id, shift_id: shift.id)

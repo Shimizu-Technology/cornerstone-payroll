@@ -1183,10 +1183,14 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [pending, submitAttempt]);
 
   const endBreak = useCallback((shiftId?: string | null, breakId?: string | null, fullyRelieved?: boolean | null, fromUndo = false) => {
+    // An ordinary end never reuses a pending Undo's key, and an Undo never reuses an ordinary end's:
+    // the key carries the undo flag. A fresh key is safe either way. If the earlier request did land,
+    // the server answers "not on break" with the current shift, and nothing is voided or ended twice.
     const attempt: PendingClockAttempt = pending?.action === 'break_end'
       && (pending.shiftId ?? null) === (shiftId ?? null)
       && (pending.breakId ?? null) === (breakId ?? null)
       && (pending.fullyRelieved ?? null) === (fullyRelieved ?? null)
+      && (pending.fromUndo === true) === fromUndo
       ? pending
       : {
         action: 'break_end',

@@ -156,6 +156,9 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
         headers: headers
       expect(response).to have_http_status(:ok)
       expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      # The replay carries the same marker, so a client whose first answer was lost still says "taken back".
+      expect(response.parsed_body).to include("undone" => true)
+      expect(response.parsed_body.dig("break", "status")).to eq("undone")
     end
 
     it "ends the break as usual when a review was recorded on the shift after the break began, as the kiosk does" do

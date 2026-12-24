@@ -112,6 +112,26 @@ RSpec.describe "Staff page reads", type: :request do
     expect(read("employees/#{employee.id}").fetch("data")["pending_w4_review"]).to eq("id" => request.id, "received_on" => "2026-12-21")
   end
 
+  it "announces the upcoming W-4 payroll will use when a same-date correction supersedes the scheduled one" do
+    today = PayrollBusinessClock.today
+    base = EmployeeW4Election::PROFILE_ATTRIBUTES.index_with { |attribute| employee.public_send(attribute) }
+    change = lambda do |reason, attributes|
+      EmployeeW4ElectionChangeService.new(employee:, actor:, source: "staff", reason:, attributes: base.merge(attributes)).call!
+    end
+    change.call("Initial W-4", filing_status: "single", w4_effective_on: Date.new(2024, 1, 1))
+    change.call("New W-4", filing_status: "married", w4_effective_on: today + 10)
+    change.call("Correct filing status", filing_status: "head_of_household", w4_effective_on: today + 10)
+    employee.reload
+    scheduled = employee.employee_w4_elections.find_by!(effective_on: today + 10, filing_status: "married")
+    expect(employee.employee_w4_elections.where(effective_on: today + 10).count).to eq(2)
+    expect(employee.w4_election_on(today + 10).filing_status).to eq("head_of_household")
+
+    upcoming = read("employees/#{employee.id}").fetch("data").fetch("upcoming_w4_election")
+
+    expect(upcoming).to include("filing_status" => "head_of_household", "effective_on" => (today + 10).iso8601)
+    expect(upcoming["id"]).not_to eq(scheduled.id)
+  end
+
   it "loads status authors together and reuses the histories for current and upcoming elections" do
     events = 6.times.map do |i|
       author = create(:user, company:, organization: company.organization, role: "admin", name: "Operator #{i}")

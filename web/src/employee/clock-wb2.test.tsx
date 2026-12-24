@@ -255,6 +255,87 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     expect(await screen.findByText('That break was already taken back.')).toBeTruthy();
   });
 
+  it('an ordinary Clock back in after a failed Undo ends the break with a fresh key and no undo', async () => {
+    const ends: Array<Record<string, unknown> | null> = [];
+    const started = { ...lunch, started_at: '2026-12-06T10:14:00+10:00' };
+    let onBreak = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      // The Undo never reached the server, so a refresh still shows the lunch.
+      'GET /employee/clock': () => Response.json(clockState(onBreak
+        ? { break_types: ['unpaid_meal'], status: 'on_break', active_shift: shift({ status: 'on_break', active_break: started, breaks: [started] }) }
+        : { break_types: ['unpaid_meal'] })),
+      'POST /employee/clock/breaks/start': ({ body }) => {
+        onBreak = true;
+        return breakResult('break_start', started, 'on_break', body?.action_key);
+      },
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        ends.push(body);
+        if (ends.length === 1) throw new TypeError('Failed to fetch');
+        return breakResult('break_end', { ...lunch, status: 'completed', started_at: '2026-12-06T10:14:00+10:00', ended_at: '2026-12-06T10:44:00+10:00', duration_seconds: 1800 }, 'working', body?.action_key);
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Lunch · unpaid' }));
+    await user.click(within(await screen.findByTestId('clock-undo')).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(ends).toHaveLength(1));
+    expect(ends[0]).toMatchObject({ undo: true });
+    expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
+
+    await user.click(await screen.findByRole('button', { name: 'Clock back in' }));
+    await waitFor(() => expect(ends).toHaveLength(2));
+    expect(ends[1]).toMatchObject({ break_id: '61' });
+    expect(ends[1]).not.toHaveProperty('undo');
+    expect(ends[1]?.action_key).not.toBe(ends[0]?.action_key);
+    expect(screen.queryByText('That break was already taken back.')).toBeNull();
+  });
+
+  it('says the lunch ended, not taken back, when an older server ignored undo and ended it', async () => {
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ break_types: ['unpaid_meal'] })),
+      'POST /employee/clock/breaks/start': ({ body }) => breakResult('break_start', { ...lunch, started_at: '2026-12-06T10:14:00+10:00' }, 'on_break', body?.action_key),
+      // No undone marker: the break was ended like any other.
+      'POST /employee/clock/breaks/end': ({ body }) => breakResult('break_end', {
+        ...lunch, status: 'completed', started_at: '2026-12-06T10:14:00+10:00', ended_at: '2026-12-06T10:14:06+10:00', duration_seconds: 6,
+      }, 'working', body?.action_key),
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Lunch · unpaid' }));
+    await user.click(within(await screen.findByTestId('clock-undo')).getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText(/ended/)).toBeTruthy();
+    expect(screen.queryByText(/taken back/)).toBeNull();
+  });
+
+  it('says taken back when a committed Undo whose answer was lost replays with the marker', async () => {
+    const ends: Array<Record<string, unknown> | null> = [];
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ break_types: ['unpaid_meal'] })),
+      'POST /employee/clock/breaks/start': ({ body }) => breakResult('break_start', { ...lunch, started_at: '2026-12-06T10:14:00+10:00' }, 'on_break', body?.action_key),
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        ends.push(body);
+        // The server voided the break, but the first answer never arrived.
+        if (ends.length === 1) throw new TypeError('Failed to fetch');
+        return Response.json({
+          action: 'break_end', action_key: body?.action_key, saved: true, undone: true, status: 'working', timezone: 'Pacific/Guam',
+          break: { ...lunch, status: 'undone', started_at: '2026-12-06T10:14:00+10:00', ended_at: '2026-12-06T10:14:00+10:00', duration_seconds: 0 },
+          shift: shift({ status: 'working', breaks: [] }),
+        }, { headers: { 'X-Idempotent-Replay': 'true' } });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Lunch · unpaid' }));
+    await user.click(within(await screen.findByTestId('clock-undo')).getByRole('button', { name: 'Undo' }));
+    await user.click(await screen.findByRole('button', { name: 'Retry break end' }));
+    await waitFor(() => expect(ends).toHaveLength(2));
+    expect(ends[1]).toMatchObject({ action_key: ends[0]?.action_key, undo: true });
+    expect(await screen.findByText('That break was already taken back.')).toBeTruthy();
+  });
+
   it('counts the break-start Undo offer from when the request left, not when a slow answer came', async () => {
     const realNow = Date.now.bind(Date);
     let offset = 0;
