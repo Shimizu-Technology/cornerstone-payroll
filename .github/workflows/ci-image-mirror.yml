@@ -5,8 +5,12 @@ name: CI image mirror
 # "toomanyrequests" failed every backend and browser lane). postgres was pulled
 # from public.ecr.aws/docker/library until its "Data limit exceeded" errors
 # (Dec 24 2026) failed backend and browser lanes too, so it is copied here as well.
-# Runs only when this file changes. Bump the tag and digest together, let this
-# run on the PR branch, then point quality.yml at the new tag.
+# Runs only when this file changes. Consumers pull target@digest, with the digest
+# of the source below, so republishing a tag cannot change what CI runs. To bump an
+# image, change its source tag and digest and its target tag here, and let this run
+# on the PR branch. Then, in the same or a following PR, update every workflow
+# service that uses it to the new target tag with the same @sha256 digest.
+# test_quality_changes.py fails if any consumer digest differs from its source's.
 on:
   push:
     paths:

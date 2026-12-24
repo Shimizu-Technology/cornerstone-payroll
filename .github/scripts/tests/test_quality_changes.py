@@ -1610,7 +1610,11 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertEqual(specs_job["env"]["RSPEC_GROUPS"], "2")
         self.assertEqual(specs_job["env"]["RSPEC_WORKERS"], "3")
         pg = specs_job["services"]["postgres"]
-        self.assertEqual(pg["image"], "ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16")
+        self.assertEqual(
+            pg["image"],
+            "ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16"
+            "@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084",
+        )
         self.assertEqual(pg["env"]["POSTGRES_INITDB_ARGS"], "--nosync")
         self.assertIn("--mount type=tmpfs,destination=/var/lib/postgresql/data", pg["options"])
 
@@ -1647,7 +1651,11 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                     self.assertTrue(image.startswith(allowed), f"{path.name} {job_id} pulls {image!r} from outside the GHCR mirror")
 
         mirror = self._load_workflow(REPO_ROOT / ".github" / "workflows" / "ci-image-mirror.yml")
-        targets = {entry["target"] for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]}
+        # Each target tag maps to the digest of the source it copies.
+        target_digests = {
+            entry["target"]: entry["source"].rpartition("@")[2]
+            for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]
+        }
         for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]:
             self.assertRegex(entry["source"], r"@sha256:[0-9a-f]{64}$", "mirror sources must be digest-pinned")
         # postgres is mirrored too (public.ecr.aws hit "Data limit exceeded" on Dec 24 2026);
@@ -1664,13 +1672,19 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                     if not svc["image"].startswith("ghcr.io/shimizu-technology/"):
                         continue
                     where = f"{path.name} {job_id} {name}"
-                    self.assertIn(svc["image"], targets, f"{where} uses a GHCR image ci-image-mirror.yml does not copy")
+                    # Pinned to the reviewed digest, so republishing the tag cannot change the image.
+                    target, sep, digest = svc["image"].partition("@")
+                    self.assertEqual(sep, "@", f"{where} must pin its GHCR image as tag@sha256:<digest>")
+                    self.assertIn(target, target_digests, f"{where} uses a GHCR image ci-image-mirror.yml does not copy")
+                    self.assertEqual(
+                        digest, target_digests[target], f"{where} digest differs from the source ci-image-mirror.yml copies"
+                    )
                     self.assertIn("credentials", svc, f"{where} needs credentials to pull the private GHCR mirror")
                     # Job-level permissions replace the workflow's, so check whichever applies.
                     perms = job.get("permissions", workflow.get("permissions")) or {}
                     self.assertEqual(perms.get("packages"), "read", f"{where} needs packages: read to pull the mirror")
                     if name == "postgres":
-                        self.assertEqual(svc["image"], "ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16")
+                        self.assertEqual(target, "ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16")
 
     def test_rspec_timings_refresh_writes_the_cache_quality_restores(self):
         wf = self._load_workflow()

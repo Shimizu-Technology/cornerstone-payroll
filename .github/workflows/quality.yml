@@ -187,7 +187,7 @@ jobs:
     services:
       postgres:
         # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
-        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -253,7 +253,7 @@ jobs:
     services:
       postgres:
         # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
-        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -270,7 +270,7 @@ jobs:
           --health-retries 5
       # Docker Hub's edoburu/pgbouncer, copied by ci-image-mirror.yml (same digest).
       pgbouncer:
-        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-pgbouncer:v1.24.1-p1
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-pgbouncer:v1.24.1-p1@sha256:3db3d7223e93af52b4116f642951a1a5fa44702a88c2a59cf7562cac19320c9e
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -691,7 +691,7 @@ jobs:
     services:
       postgres:
         # postgres 16.16 copied by ci-image-mirror.yml (the digest public.ecr.aws served as postgres:16).
-        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
