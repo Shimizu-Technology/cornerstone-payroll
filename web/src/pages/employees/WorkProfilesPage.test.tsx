@@ -329,7 +329,10 @@ describe('WorkProfilesPage', () => {
 
     await user.click(within(emery).getByRole('checkbox', { name: 'Select Emery Synthetic' }));
     await user.click(screen.getByRole('button', { name: /Confirm selected \(1\)/ }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm 1' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toMatch(/The existing profile is confirmed as it stands, keeping its start date/);
+    expect(dialog.textContent).not.toMatch(/new dated profile/);
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm 1' }));
 
     await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(1));
     const [, rows] = api.confirm.mock.calls[0];
@@ -340,6 +343,36 @@ describe('WorkProfilesPage', () => {
         salary_covers_weekly_hours: undefined, salary_coverage_reason: undefined,
       },
     }]);
+  });
+
+  it('describes a mix of new profiles and profiles confirmed in place', async () => {
+    const user = userEvent.setup();
+    const inPlace = row({
+      employee_id: 5, name: 'Emery Synthetic', status: 'needs_confirmation', mode: 'confirm_existing', profile_id: 55,
+      suggested_effective_on: '2026-12-13',
+    });
+    api.list.mockResolvedValue({ data: list({ rows: [row({}), inPlace], counts: { suggested: 1, needs_confirmation: 1 } }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    await user.click(screen.getByRole('checkbox', { name: /Select all shown \(2\)/ }));
+    await user.click(screen.getByRole('button', { name: /Confirm selected \(2\)/ }));
+    expect(screen.getByRole('dialog').textContent).toMatch(
+      /1 worker gets a new dated profile from the start date shown, and 1 existing profile is confirmed as it stands, keeping its start date/,
+    );
+  });
+
+  it('warns about the go-live date when a go-live review is open', async () => {
+    const user = userEvent.setup();
+    api.list.mockResolvedValue({ data: list({ rows: [row({})], counts: { suggested: 1 }, go_live_effective_on: '2026-10-01', coverage_start: '2026-10-01' }) });
+    renderPage();
+    await screen.findByText('Avery Synthetic');
+
+    const avery = rowFor('Avery Synthetic');
+    const start = within(avery).getByLabelText('Start date for Avery Synthetic');
+    await user.clear(start);
+    await user.type(start, '2026-09-28');
+    expect(within(avery).getByTestId('backdate-warning').textContent).toMatch(/before the go-live date/);
   });
 
   it('sends a replacement row with mode replace', async () => {

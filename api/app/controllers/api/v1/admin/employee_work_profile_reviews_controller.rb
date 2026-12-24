@@ -19,7 +19,8 @@ module Api
         before_action :require_manager_or_admin!, only: :confirm
 
         def index
-          review = WorkProfileReviewRows.new(company: current_company, employees: reviewable_employees.includes(:department).order(:last_name, :first_name, :id).to_a)
+          review = WorkProfileReviewRows.for_company(company: current_company,
+            employees: reviewable_employees.includes(:department).order(:last_name, :first_name, :id).to_a)
           rows = review.rows.map { |row| serialize_row(row) }
 
           render json: {
@@ -29,7 +30,8 @@ module Api
               can_confirm: confirm_allowed?,
               max_rows: MAX_ROWS,
               open_period_start: review.open_period_start&.iso8601,
-              coverage_start: review.coverage_start.iso8601
+              coverage_start: review.coverage_start.iso8601,
+              go_live_effective_on: review.go_live_effective_on&.iso8601
             }
           }
         end

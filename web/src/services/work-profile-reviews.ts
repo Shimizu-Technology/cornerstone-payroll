@@ -50,6 +50,9 @@ export interface WorkProfileReviewList {
   open_period_start: string | null;
   // The first day the hours worksheet looks at: the open pay period's first workweek.
   coverage_start: string;
+  // While a go-live review is applied but not approved: its date. Coverage
+  // is then required from that date, the same as go-live readiness.
+  go_live_effective_on?: string | null;
 }
 
 export interface WorkProfileRowError {

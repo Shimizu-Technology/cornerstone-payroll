@@ -74,16 +74,14 @@ class PayrollGoLiveReadiness
   # Active workers whose clocked time can't all be paid from the go-live
   # date through today, or through the first open pay period when that ends
   # later: a day no confirmed, reviewed work profile covers, or a workweek
-  # split payroll can't price. The same per-day rules as the Work profiles
-  # page (WorkProfileReviewRows), so a later replacement that leaves earlier
-  # days unconfirmed does not clear this.
+  # split payroll can't price. WorkProfileReviewRows.for_go_live is also what
+  # the Work profiles page uses during go-live, so a later replacement that
+  # leaves earlier days unconfirmed does not clear this, and the page offers
+  # the fix.
   def work_profile_gap_count
-    @work_profile_gap_count ||= begin
-      employees = company.employees.active.not_w9_intake.to_a
-      rows = WorkProfileReviewRows.new(company: company, employees: employees, parallel_runs: true)
-      through = [ PayrollBusinessClock.today, rows.open_period_end ].compact.max
-      rows.coverage_gaps(from: review.effective_on, through: through).size
-    end
+    @work_profile_gap_count ||= WorkProfileReviewRows
+      .for_go_live(review, employees: company.employees.active.not_w9_intake.to_a)
+      .coverage_gaps.size
   end
 
   def missing_w4_count

@@ -95,6 +95,21 @@ function draftProblems(row: WorkProfileReviewRow, draft: EmployeeWorkProfileInpu
   return problems;
 }
 
+// What confirming the selection will do: new dated profiles, profiles
+// confirmed where they stand, or both.
+function confirmDialogSummary(rows: WorkProfileReviewRow[]): string {
+  const inPlace = rows.filter((row) => row.mode === 'confirm_existing').length;
+  const replaced = rows.length - inPlace;
+  if (inPlace === 0) return 'Each worker gets a new dated profile from the start date shown.';
+  if (replaced === 0) {
+    return inPlace === 1
+      ? 'The existing profile is confirmed as it stands, keeping its start date; only the overtime decision is recorded.'
+      : 'Each existing profile is confirmed as it stands, keeping its start date; only the overtime decision is recorded.';
+  }
+  return `${replaced} ${replaced === 1 ? 'worker gets' : 'workers get'} a new dated profile from the start date shown, and `
+    + `${inPlace} existing ${inPlace === 1 ? 'profile is' : 'profiles are'} confirmed as ${inPlace === 1 ? 'it stands' : 'they stand'}, keeping ${inPlace === 1 ? 'its' : 'their'} start ${inPlace === 1 ? 'date' : 'dates'}.`;
+}
+
 // Confirming in place sends only the overtime decision and its fields; the
 // server keeps the profile's start date, pay type, hours and schedule.
 function confirmPayloadFor(draft: EmployeeWorkProfileInput): Partial<EmployeeWorkProfileInput> {
@@ -436,6 +451,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
                           editable={canConfirm && row.fixable}
                           coverageStart={list.coverage_start}
                           hasOpenPeriod={Boolean(list.open_period_start)}
+                          goLive={Boolean(list.go_live_effective_on)}
                           selected={selected.has(row.employee_id)}
                           serverErrors={rowErrors[row.employee_id]}
                           onToggle={() => toggle(row.employee_id)}
@@ -479,7 +495,7 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
           <DialogHeader>
             <DialogTitle>Confirm {selectedRows.length} work {selectedRows.length === 1 ? 'profile' : 'profiles'}?</DialogTitle>
             <DialogDescription>
-              Each worker gets a new dated profile from the start date shown. Payroll already paid is not changed.
+              {confirmDialogSummary(selectedRows)} Payroll already paid is not changed.
               If any row has a problem, nothing is saved.
             </DialogDescription>
           </DialogHeader>
@@ -499,11 +515,12 @@ function CompanyWorkProfiles({ companyId, companyName, canWrite, readOnlyMessage
   );
 }
 
-function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, draft, editable, selected, serverErrors, onToggle, onChange }: {
+function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, goLive, draft, editable, selected, serverErrors, onToggle, onChange }: {
   row: WorkProfileReviewRow;
   companyId: number;
   coverageStart: string;
   hasOpenPeriod: boolean;
+  goLive: boolean;
   draft: EmployeeWorkProfileInput | undefined;
   editable: boolean;
   selected: boolean;
@@ -547,7 +564,7 @@ function ProfileRow({ row, companyId, coverageStart, hasOpenPeriod, draft, edita
       )}
       {editable && draft && row.mode !== 'confirm_existing' && draft.effective_on && draft.effective_on < coverageStart && (
         <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900" data-testid="backdate-warning">
-          This starts before {hasOpenPeriod ? "the open pay period's first workweek" : 'this workweek'} ({formatDate(coverageStart)}). Payroll already committed is not recalculated.
+          This starts before {goLive ? 'the go-live date' : hasOpenPeriod ? "the open pay period's first workweek" : 'this workweek'} ({formatDate(coverageStart)}). Payroll already committed is not recalculated.
         </p>
       )}
       {editable && draft && <DetailFields row={row} draft={draft} onChange={onChange} />}

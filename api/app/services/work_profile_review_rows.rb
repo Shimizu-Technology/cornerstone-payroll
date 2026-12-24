@@ -29,14 +29,34 @@ class WorkProfileReviewRows
   # Covered with no end: the open profile carries on.
   FOREVER = Date.new(9999, 12, 31)
 
-  attr_reader :coverage_start, :open_period_start
+  attr_reader :coverage_start, :open_period_start, :go_live_effective_on
 
-  # parallel_runs: count parallel comparison runs as open pay periods. Go-live
-  # readiness does, because a successor runs only parallel payrolls until the
-  # go-live review is approved. A practice copy always does.
-  def initialize(company:, employees:, today: PayrollBusinessClock.today, parallel_runs: false)
+  # The rows for a company as the Work profiles page shows them. While the
+  # company has an applied, not yet approved go-live review, the page uses
+  # exactly the inputs go-live readiness uses (for_go_live), so a row the
+  # page calls confirmed never leaves readiness blocked.
+  def self.for_company(company:, employees:, today: PayrollBusinessClock.today)
+    review = company.payroll_go_live_review
+    return for_go_live(review, employees: employees, today: today) if review&.setup_applied? && !review.approved?
+
+    new(company: company, employees: employees, today: today)
+  end
+
+  # Go-live inputs: coverage from the go-live date itself (even mid-workweek;
+  # nothing before it is required), and the successor's parallel comparison
+  # runs count as open pay periods, because it runs only those until the
+  # review is approved.
+  def self.for_go_live(review, employees:, today: PayrollBusinessClock.today)
+    new(company: review.company, employees: employees, today: today, parallel_runs: true, coverage_from: review.effective_on)
+  end
+
+  # parallel_runs: count parallel comparison runs as open pay periods (a
+  # practice copy always does). coverage_from: require coverage from this
+  # date instead of the open pay period's first workweek.
+  def initialize(company:, employees:, today: PayrollBusinessClock.today, parallel_runs: false, coverage_from: nil)
     @company = company
     @parallel_runs = parallel_runs
+    @go_live_effective_on = coverage_from
     @employees = employees
     @today = today
     @calendar = CompanyWorkweekCalendar.new(company.id)
@@ -45,7 +65,7 @@ class WorkProfileReviewRows
     # The first day the worksheet will look at: the start of the legal
     # workweek holding the open pay period's first day. With no pay period
     # open, the start of today's workweek, so a new profile never splits it.
-    @coverage_start = workweek_start(@open_period_start || @today)
+    @coverage_start = coverage_from || workweek_start(@open_period_start || @today)
   end
 
   def open_period_end
@@ -56,14 +76,15 @@ class WorkProfileReviewRows
     @employees.map { |employee| row_for(employee, profiles_by_employee.fetch(employee.id, [])) }
   end
 
-  # Workers whose clocked time from `from` through `through` can't all be
-  # paid: a day no confirmed, reviewed profile covers, or a legal workweek
-  # split between profiles payroll can't price together. Returns
-  # [[employee, first problem date], ...]. Go-live readiness uses this, so
-  # it and the page agree.
-  def coverage_gaps(from:, through:)
+  # Workers whose clocked time from the coverage start through `through`
+  # (today, or the first open pay period's end when that is later) can't
+  # all be paid: a day no confirmed, reviewed profile covers, or a legal
+  # workweek split between profiles payroll can't price together. Returns
+  # [[employee, first problem date], ...]. Go-live readiness uses this with
+  # for_go_live, the same inputs the page uses, so they agree.
+  def coverage_gaps(through: [ @today, open_period_end ].compact.max)
     @employees.filter_map do |employee|
-      start = [ from, employee.hire_date ].compact.max
+      start = [ @coverage_start, employee.hire_date ].compact.max
       finish = [ through, start ].max
       profiles = profiles_by_employee.fetch(employee.id, [])
       gap = covered_until(employee, profiles, start)
@@ -220,7 +241,10 @@ class WorkProfileReviewRows
   end
 
   def gap_note(gap_start, next_start, required_from)
-    period = @open_period_start ? "the open pay period's first workweek (#{label(required_from)})" : "this workweek (#{label(required_from)})"
+    period = if @go_live_effective_on then "the go-live date (#{label(required_from)})"
+    elsif @open_period_start then "the open pay period's first workweek (#{label(required_from)})"
+    else "this workweek (#{label(required_from)})"
+    end
     if next_start && gap_start == required_from
       "The work profile starts on #{label(next_start)}, after #{period}. Clocked hours before #{label(next_start)} can't be paid."
     else
@@ -241,7 +265,7 @@ class WorkProfileReviewRows
   end
 
   def held_back_note(employee, profiles)
-    if (split = split_workweek(profiles, from: @coverage_start))
+    if (split = split_workweek(profiles, from: workweek_start(@coverage_start)))
       split_note(*split)
     else
       open_period_note(employee, profiles)

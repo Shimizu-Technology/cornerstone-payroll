@@ -212,6 +212,8 @@ for (const viewport of VIEWPORTS) {
       await row.getByTestId('confirm-in-place-note').evaluate((element) => element.scrollIntoView({ block: 'center' }));
       await capture(page, 'work-profiles-confirm-in-place', viewport.width);
       await page.getByRole('button', { name: /Confirm selected \(1\)/ }).click();
+      await expect(page.getByRole('dialog')).toContainText('confirmed as it stands, keeping its start date');
+      await capture(page, 'work-profiles-confirm-in-place-dialog', viewport.width);
       await page.getByRole('dialog').getByRole('button', { name: 'Confirm 1' }).click();
       await expect.poll(() => (confirmed as { rows?: { mode?: string }[] } | null)?.rows?.[0]?.mode).toBe('confirm_existing');
     });
