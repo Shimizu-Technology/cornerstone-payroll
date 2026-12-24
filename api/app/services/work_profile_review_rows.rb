@@ -417,9 +417,10 @@ class WorkProfileReviewRows
   # NativePayApply and PayrollTimeAllocationService still refuse on their
   # own, and this aims to say so before a profile is saved.
   # - PayrollTimeAllocationService refuses a salaried worker (paid as salary
-  #   at the period end, Employee#payroll_compensation_on, and on a salary
-  #   profile on the period's last day, once confirmed) when more than one
-  #   profile overlaps the period's legal workweeks, even when the change
+  #   at the period end, Employee#payroll_compensation_on, on a salary
+  #   profile on the period's last day, once confirmed, in a regular or
+  #   correction run that includes base salary) when more than one profile
+  #   overlaps the period's legal workweeks, even when the change
   #   falls on a workweek boundary. Those workweeks follow the period's
   #   pinned workweek (PayPeriod#resolved_company_workweek), as allocation
   #   does;
@@ -445,8 +446,8 @@ class WorkProfileReviewRows
     # Confirmed or not: the period-end profile has to be confirmed before
     # payroll prices the time, and then the allocation refuses, so the hold
     # shows now rather than after a confirm.
-    salaried = salary_overlapping.size > 1 && last_day&.pay_basis == "salary" &&
-      employee.payroll_compensation_on(@open_period.end_date).employment_type == "salary"
+    salaried = salary_overlapping.size > 1 && last_day&.pay_basis == "salary" && allocates_salary? &&
+      compensation_on(employee, @open_period.end_date).employment_type == "salary"
     bases = salaried ? [] : worked_hold_bases(employee, profiles, range)
     return unless salaried || bases.any?
 
@@ -483,15 +484,15 @@ class WorkProfileReviewRows
   def worked_hold_bases(employee, profiles, range)
     return [] unless overlapping(profiles, range).size > 1
 
-    days = worksheet_dates(employee).filter_map do |date|
-      profile = profiles.find { |candidate| covers?(candidate, date) }
-      [ profile, employee.payroll_compensation_on(date) ] if profile
+    days = worksheet_dates(employee, profiles).map do |date|
+      [ profiles.find { |candidate| covers?(candidate, date) }, compensation_on(employee, date) ]
     end
     return [] if days.empty?
 
-    paid = employee.payroll_compensation_on(@open_period.end_date)
-    bases = days.map { |profile, _comp| profile.pay_basis }.uniq
-    refused = days.any? { |profile, comp| !hourly_pay_basis?(comp, profile) } || bases.size > 1 ||
+    paid = compensation_on(employee, @open_period.end_date)
+    bases = days.filter_map { |profile, _comp| profile&.pay_basis }.uniq
+    # A day no profile covers is suppressed (unconfirmed_work_profile).
+    refused = days.any? { |profile, comp| profile.nil? || !hourly_pay_basis?(comp, profile) } || bases.size > 1 ||
       !hourly_paid?(paid) || bases.first != paid.employment_type
     return [] unless refused
 
@@ -516,69 +517,66 @@ class WorkProfileReviewRows
   # The days the hours worksheet prices for a worker
   # (Timekeeping::NativeHoursWorksheetPreview#build_employee_preview_row):
   # the workweeks holding a day inside the pay period, and in those, every
-  # day from the workweek's start through the period's end.
-  def worksheet_dates(employee)
-    dates = projected_dates(employee)
+  # day from the workweek's start through the period's end. The last
+  # workweek runs on to its own end when Timekeeping::LaterWorkweekDays says
+  # its later days change this period's pay, as the worksheet extends it.
+  # Every day of those workweeks when the projection can't place the time.
+  def worksheet_dates(employee, profiles)
+    days = worked_days.for(employee)
+    return worked_range.to_a if days.nil?
+
     period = @open_period.start_date..@open_period.end_date
-    weeks = dates.select { |date| period.cover?(date) }.to_set { |date| workweek_start(date) }
-    dates.select { |date| date <= period.end && weeks.include?(workweek_start(date)) }
+    weeks = days.keys.select { |date| period.cover?(date) }.to_set { |date| workweek_start(date) }
+    last_week = workweek_start(period.end)
+    through = weeks.include?(last_week) && later_days_count?(employee, profiles, days, last_week) ? last_week + 6.days : period.end
+    days.keys.select { |date| weeks.include?(workweek_start(date)) && date <= through }
   end
 
-  # The work dates Timekeeping::NativeDayProjection emits for a worker over
-  # the open pay period's workweeks, projected or held, built from the same
-  # read-only calls it makes: ShiftReview#effective_review_snapshot_for_shift
-  # and PolicyEvaluator.shift_compensable_time_on_day. Nothing is locked or
-  # written. A date counts when
-  # - a shift has compensable time on it (or it is the clock-in day of a
-  #   shift with none), unless every such shift is completed and settled
-  #   by a current denial. An open shift, or a denial its evidence has moved
-  #   past, holds the day, and a held day is priced once approved;
-  # - or a current native_clock DailyTimeRecord sits on it: the projection
-  #   supersedes it (with a 0h revision when its time was removed) or holds
-  #   it, and the worksheet reads it either way.
-  # Only workers whose profiles change inside the period get here.
-  def projected_dates(employee)
-    (@projected_dates ||= {})[employee.id] ||= begin
-      range = workweek_start(@open_period.start_date)..(workweek_start(@open_period.end_date) + 6.days)
-      ledger = DailyTimeRecord.current.where(company_id: @company.id, employee_id: employee.id, work_date: range,
-        ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY).distinct.pluck(:work_date).to_set
-      (shift_dates(employee, range, ledger) | ledger.to_a).sort
+  # The worksheet's trailing-context rule, as PayrollSourceFreshness reads
+  # it: the last workweek's days through the period end, allocated, hold
+  # overtime at a rate that may vary. A week that can't be allocated
+  # together counts too.
+  def later_days_count?(employee, profiles, days, week)
+    week_end = week + 6.days
+    return false if week_end <= @open_period.end_date
+
+    entries = days.filter_map do |date, day|
+      next unless date >= week && date <= @open_period.end_date
+
+      profile = profiles.find { |candidate| covers?(candidate, date) }
+      { work_date: date, exact_seconds: day.exact_seconds, reported_seconds: day.reported_seconds,
+        exempt: profile&.exempt? == true || profile&.pay_basis == "contractor" }
     end
+    overtime = Timekeeping::LaterWorkweekDays.overtime_seconds_through(day_entries: entries, workweek_row: @calendar.workweek_on(week))
+    overtime.nil? || Timekeeping::LaterWorkweekDays.change_earlier_pay?(employee: employee, dates: week..week_end, overtime_seconds: overtime)
   end
 
-  def shift_dates(employee, range, ledger)
-    window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(range.begin - 2.days)
-    _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(range.end + 2.days)
-    shifts = TimekeepingShift.not_undone
-      .where(company_id: @company.id, clock_subject_id: TimekeepingClockSubject.where(company_id: @company.id, employee_id: employee.id).select(:id))
-      .overlapping_raw_or_effective_interval(window_start, window_end)
-      .includes(:work_choice_record).order(:clocked_in_at, :id).to_a
-    return [] if shifts.empty?
+  # The open pay period's workweeks, the days the projection is read over.
+  def worked_range
+    workweek_start(@open_period.start_date)..(workweek_start(@open_period.end_date) + 6.days)
+  end
 
-    review = Timekeeping::ShiftReview.new
-    now = Time.current.floor(6)
-    settled = Hash.new { |hash, date| hash[date] = true }
-    shifts.each do |shift|
-      snapshot = review.effective_review_snapshot_for_shift(company: @company, shift: shift, now: now)
-      denied = shift.completed? && snapshot[:decision_current] && snapshot[:latest_decision]&.review_status == "denied"
-      snapshot[:full_workday_eval][:dates].each do |date|
-        next unless range.cover?(date) && touches?(snapshot, date, now)
+  # Every worker's projected days, loaded together the first time one is
+  # needed (WorkProfileWorkedDays).
+  def worked_days
+    @worked_days ||= WorkProfileWorkedDays.new(company: @company, employees: @employees, range: worked_range)
+  end
 
-        settled[date] &&= denied
-      end
+  # PayrollTimeAllocationService#allocatable_profile?: salary allocation
+  # runs only for a regular or correction run that includes base salary.
+  def allocates_salary?
+    (@open_period.regular_run? || @open_period.correction_run?) && @open_period.includes_base_salary?
+  end
+
+  # Employee#payroll_compensation_on, with every worker's compensation
+  # history loaded in one query the first time one is read.
+  def compensation_on(employee, date)
+    @compensation_loaded ||= begin
+      unloaded = @employees.reject { |row| row.association(:employee_compensation_changes).loaded? }
+      ActiveRecord::Associations::Preloader.new(records: unloaded, associations: :employee_compensation_changes).call if unloaded.any?
+      true
     end
-    settled.filter_map { |date, denied_only| date if !denied_only || ledger.include?(date) }
-  rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
-    # The projection can't place this worker's time either, so payroll
-    # refuses it: count every day of the period's workweeks.
-    range.to_a
-  end
-
-  def touches?(snapshot, date, now)
-    slice = Timekeeping::PolicyEvaluator.shift_compensable_time_on_day(snapshot[:effective_proxy], work_date: date, now: now,
-      breaks: snapshot[:breaks])
-    slice.exact_seconds.positive? || slice.reported_seconds.positive? ||
-      (date == snapshot[:effective_calendar][:clock_in_work_date] && snapshot[:effective_calendar][:worked_seconds].to_i.zero?)
+    employee.payroll_compensation_on(date)
   end
 
   def open_period_note(hold)
