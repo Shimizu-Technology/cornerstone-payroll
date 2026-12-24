@@ -136,12 +136,12 @@ class WorkProfileReviewRows
     covered_until = covered_until(employee, profiles, required_from)
     default_on = default_start(floor, latest)
     status, reason = status_for(employee, profiles, latest, required_from, covered_until)
-    held = held_back_note(employee, profiles)
+    held = held_back_note(employee, profiles, from: required_from)
     open = !held && status != "confirmed"
-    replace = replace_candidate(employee, profiles, latest, default_on, covered_until) if open
+    replace = replace_candidate(employee, profiles, latest, default_on, covered_until, required_from) if open
     blocking = blocking_profile(profiles, covered_until) if open && (replace.nil? || replace[:after])
     {
-      employee: employee, profiles: profiles, latest: latest, floor: floor, covered_until: covered_until,
+      employee: employee, profiles: profiles, latest: latest, floor: floor, required_from: required_from, covered_until: covered_until,
       default_on: default_on, status: status, reason: reason, held: held, replace: replace,
       needs_usage: blocking.present? && confirmable?(employee, blocking)
     }
@@ -163,7 +163,7 @@ class WorkProfileReviewRows
     elsif replace && replace[:after].nil?
       # The preferred action clears the row; nothing else is checked.
       fixable = true
-    elsif (candidates = [ replace, in_place_candidate(employee, profiles, covered_until) ].compact).any?
+    elsif (candidates = [ replace, in_place_candidate(employee, profiles, covered_until, plan[:required_from]) ].compact).any?
       # The first action whose result payroll accepts; if none, the reason
       # for the preferred one.
       chosen = candidates.find { |candidate| candidate[:after].nil? }
@@ -206,18 +206,18 @@ class WorkProfileReviewRows
   #    starts on the first day needing coverage, or when a replacement
   #    would itself be held, such as a second salary profile inside the
   #    open pay period's workweeks).
-  def replace_candidate(employee, profiles, latest, default_on, covered_until)
+  def replace_candidate(employee, profiles, latest, default_on, covered_until, required_from)
     return unless default_on <= covered_until
 
-    after = held_back_note(employee, replaced(employee, profiles, latest, default_on))
+    after = held_back_note(employee, replaced(employee, profiles, latest, default_on), from: required_from)
     { target: nil, after: after, refusal: "A new profile from #{label(default_on)} wouldn't clear this: #{after}" }
   end
 
-  def in_place_candidate(employee, profiles, covered_until)
+  def in_place_candidate(employee, profiles, covered_until, required_from)
     target = in_place_target(employee, profiles, covered_until)
     return unless target
 
-    after = held_back_note(employee, confirmed_in_place(profiles, target))
+    after = held_back_note(employee, confirmed_in_place(profiles, target), from: required_from)
     { target: target, after: after, refusal: "Confirming this profile as it stands wouldn't clear this: #{after}" }
   end
 
@@ -352,17 +352,20 @@ class WorkProfileReviewRows
       "The existing profile's dates need correcting first."
   end
 
-  def held_back_note(employee, profiles)
-    held_back(employee, profiles)&.fetch(:note)
+  # from: the row's first required day (the coverage start, or a later
+  # hire date), the same lower bound coverage_gaps gives readiness.
+  def held_back_note(employee, profiles, from:)
+    held_back(employee, profiles, from: from)&.fetch(:note)
   end
 
   # What holds a worker back however their coverage gaps are fixed, as
   # { note:, on: (the first date it affects) }, or nil. The page and
   # coverage_gaps (go-live readiness) both read this. Only workweeks that
-  # overlap from..through count: the page looks from the coverage start on
+  # overlap from..through count: the page looks from the row's first
+  # required day on
   # with no end, so it flags a later change early; readiness looks only at
   # its own window, so a change scheduled months later doesn't block it.
-  def held_back(employee, profiles, from: @coverage_start, through: FOREVER)
+  def held_back(employee, profiles, from:, through: FOREVER)
     if (split = split_workweek(profiles, from: from, through: through))
       { note: split_note(*split), on: split.last.effective_on }
     elsif (hold = open_period_hold(employee, profiles, from: from, through: through))
