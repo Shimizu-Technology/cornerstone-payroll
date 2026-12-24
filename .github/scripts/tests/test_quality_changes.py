@@ -1610,7 +1610,7 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertEqual(specs_job["env"]["RSPEC_GROUPS"], "2")
         self.assertEqual(specs_job["env"]["RSPEC_WORKERS"], "3")
         pg = specs_job["services"]["postgres"]
-        self.assertEqual(pg["image"], "public.ecr.aws/docker/library/postgres:16")
+        self.assertEqual(pg["image"], "ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16")
         self.assertEqual(pg["env"]["POSTGRES_INITDB_ARGS"], "--nosync")
         self.assertIn("--mount type=tmpfs,destination=/var/lib/postgresql/data", pg["options"])
 
@@ -1634,8 +1634,9 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
 
     def test_ci_service_images_avoid_docker_hub(self):
         # Docker Hub's anonymous limits failed every backend and browser lane on Dec 16 2026.
-        # Service and job containers pull from ECR's official-image mirror or this repo's GHCR.
-        allowed = ("public.ecr.aws/docker/library/", "ghcr.io/shimizu-technology/", "mcr.microsoft.com/")
+        # public.ecr.aws's postgres hit "Data limit exceeded" on Dec 24 2026, so service and job
+        # containers pull from this repo's GHCR mirror (or Microsoft's registry), never public.ecr.aws.
+        allowed = ("ghcr.io/shimizu-technology/", "mcr.microsoft.com/")
         for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
             for job_id, job in (self._load_workflow(path).get("jobs") or {}).items():
                 images = [svc.get("image", "") for svc in (job.get("services") or {}).values()]
@@ -1643,7 +1644,7 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                 if container:
                     images.append(container if isinstance(container, str) else container.get("image", ""))
                 for image in images:
-                    self.assertTrue(image.startswith(allowed), f"{path.name} {job_id} pulls {image!r} from Docker Hub")
+                    self.assertTrue(image.startswith(allowed), f"{path.name} {job_id} pulls {image!r} from outside the GHCR mirror")
 
         mirror = self._load_workflow(REPO_ROOT / ".github" / "workflows" / "ci-image-mirror.yml")
         targets = {entry["target"] for entry in mirror["jobs"]["mirror"]["strategy"]["matrix"]["include"]}
@@ -1656,11 +1657,20 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             sources.get("ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16", ""),
             r"^docker\.io/library/postgres:16\.16@sha256:[0-9a-f]{64}$",
         )
-        for job_id, job in self._load_workflow()["jobs"].items():
-            for svc in (job.get("services") or {}).values():
-                if svc["image"].startswith("ghcr.io/shimizu-technology/"):
-                    self.assertIn(svc["image"], targets, f"{job_id} uses a GHCR image ci-image-mirror.yml does not copy")
-                    self.assertIn("credentials", svc, f"{job_id} needs credentials to pull the private GHCR mirror")
+        for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+            workflow = self._load_workflow(path)
+            for job_id, job in (workflow.get("jobs") or {}).items():
+                for name, svc in (job.get("services") or {}).items():
+                    if not svc["image"].startswith("ghcr.io/shimizu-technology/"):
+                        continue
+                    where = f"{path.name} {job_id} {name}"
+                    self.assertIn(svc["image"], targets, f"{where} uses a GHCR image ci-image-mirror.yml does not copy")
+                    self.assertIn("credentials", svc, f"{where} needs credentials to pull the private GHCR mirror")
+                    # Job-level permissions replace the workflow's, so check whichever applies.
+                    perms = job.get("permissions", workflow.get("permissions")) or {}
+                    self.assertEqual(perms.get("packages"), "read", f"{where} needs packages: read to pull the mirror")
+                    if name == "postgres":
+                        self.assertEqual(svc["image"], "ghcr.io/shimizu-technology/cornerstone-payroll-ci-postgres:16.16")
 
     def test_rspec_timings_refresh_writes_the_cache_quality_restores(self):
         wf = self._load_workflow()
