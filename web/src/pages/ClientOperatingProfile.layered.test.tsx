@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import {
@@ -32,6 +32,17 @@ vi.mock('@/contexts/CompanyContext', async (original) => ({
   useCompany: () => ({ refreshCompanies: vi.fn(), activeCompany: workspace.company, activeCompanyId: workspace.company?.id ?? null }),
 }));
 vi.mock('@/components/timekeeping/TimeLockSettings', () => ({ TimeLockSettings: () => <p>Time lock settings</p> }));
+// forbidden: the grants endpoint answers 403, so the card calls onForbidden and renders nothing.
+const selfApproval = vi.hoisted(() => ({ forbidden: false }));
+vi.mock('@/components/timekeeping/SelfApprovalSettings', async () => {
+  const { useEffect } = await import('react');
+  function SelfApprovalSettings({ onForbidden }: { onForbidden?: () => void }) {
+    const forbidden = selfApproval.forbidden;
+    useEffect(() => { if (forbidden) onForbidden?.(); }, [forbidden, onForbidden]);
+    return forbidden ? null : <p>Self-approval settings</p>;
+  }
+  return { SelfApprovalSettings };
+});
 
 const entry = { what: 'What it does.', example: 'Example', effect: 'Effect', requires: [] as string[] };
 const catalog: CatalogEntry[] = [
@@ -91,6 +102,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   actor.orgAdmin = true;
   actor.clientConfiguration = true;
+  selfApproval.forbidden = false;
   workspace.supportToken = null;
   workspace.company = null;
   vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture());
@@ -123,8 +135,33 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     open();
     const nav = within(await screen.findByRole('navigation', { name: 'Sections on this page' }));
     const links = nav.getAllByRole('link');
-    expect(links.map((link) => link.textContent)).toEqual(['Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Time lock', 'Version history']);
+    expect(links.map((link) => link.textContent)).toEqual(['Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Time lock', 'Own time approval', 'Version history']);
     for (const link of links) expect(document.getElementById(link.getAttribute('href')!.slice(1))).toBeTruthy();
+  });
+
+  it('drops the Own time approval link and section when the grants endpoint refuses, and brings them back for another company', async () => {
+    function SwitchCompany() {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate('/companies/35/operating-profile')}>Switch company</button>;
+    }
+    selfApproval.forbidden = true;
+    render(
+      <MemoryRouter initialEntries={['/companies/34/operating-profile']}>
+        <SwitchCompany />
+        <Routes><Route path="/companies/:companyId/operating-profile" element={<ClientOperatingProfile />} /></Routes>
+      </MemoryRouter>,
+    );
+    const nav = await screen.findByRole('navigation', { name: 'Sections on this page' });
+    await vi.waitFor(() => expect(within(nav).queryByRole('link', { name: 'Own time approval' })).toBeNull());
+    expect(within(nav).getByRole('link', { name: 'Time lock' })).toBeTruthy();
+    expect(document.getElementById('profile-self-approval')).toBeNull();
+
+    selfApproval.forbidden = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Switch company' }));
+    expect(await screen.findByText('Self-approval settings')).toBeTruthy();
+    const after = screen.getByRole('navigation', { name: 'Sections on this page' });
+    expect(within(after).getByRole('link', { name: 'Own time approval' })).toBeTruthy();
+    expect(document.getElementById('profile-self-approval')).toBeTruthy();
   });
 
   it('names Kind of Employer codes in plain English', async () => {

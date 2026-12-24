@@ -7,6 +7,7 @@ import { BlockedLifecycleActivation, LifecyclePreflightSummary } from './employe
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { TimeLockSettings } from '@/components/timekeeping/TimeLockSettings';
+import { SelfApprovalSettings } from '@/components/timekeeping/SelfApprovalSettings';
 import { CompanyModules } from './CompanyModules';
 import { useCompany } from '@/contexts/CompanyContext';
 import { isTestWorkspaceCompany } from '@/lib/company-write-access';
@@ -429,6 +430,10 @@ function WorkbookSetup({ profile, companyId, date }: { profile: OperatingProfile
 
 function ProfileForm({ data, companyId, reload }: { data: OperatingProfileResponse; companyId: number; reload: () => void }) {
   const auth = useOptionalAuth();
+  // A delegated accountant can hold Client management for this company only.
+  const companyClientAdministration = useOptionalSelectedCompanyCapability('manage_client_administration', companyId);
+  // The company whose grants endpoint refused (403): its card and jump link stay hidden. Keyed by company, so it resets on a switch.
+  const [selfApprovalForbiddenFor, setSelfApprovalForbiddenFor] = useState<number | null>(null);
   const [profile, setProfile] = useState(data);
   const [params] = useSearchParams();
   const { refreshCompanies, activeCompany } = useCompany();
@@ -529,12 +534,15 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   // The server refuses these settings in a support view and on a practice copy.
   const practiceCopy = activeCompany?.id === companyId && isTestWorkspaceCompany(activeCompany) && activeCompany?.demo !== true;
   const showTimeLock = auth?.hasCapability('manage_time_tracking_lock') === true && !supportToken && !practiceCopy;
+  // Who reviews time and whether approvers may approve their own: Client management.
+  const showSelfApproval = (auth?.hasCapability('manage_client_administration') === true || companyClientAdministration) && !supportToken && !practiceCopy && selfApprovalForbiddenFor !== companyId;
   const jumpLinks = [
     ...(layered ? [{ id: 'profile-firm-defaults', label: 'Firm defaults' }] : []),
     ...(profile.hours_sources ? [{ id: 'profile-hours-sources', label: 'Hours sources' }] : []),
     ...sections.map(({ id }) => ({ id: `profile-section-${id}`, label: sectionLabels[id] ?? settingLabel(id) })),
     ...(showModules ? [{ id: 'profile-modules', label: 'Modules' }] : []),
     ...(showTimeLock ? [{ id: 'profile-time-lock', label: 'Time lock' }] : []),
+    ...(showSelfApproval ? [{ id: 'profile-self-approval', label: 'Own time approval' }] : []),
     ...(profile.history.length > 0 ? [{ id: 'profile-version-history', label: 'Version history' }] : []),
   ];
 
@@ -747,6 +755,11 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         {showTimeLock && (
           <div id="profile-time-lock" className="scroll-mt-24 lg:scroll-mt-44">
             <TimeLockSettings key={companyId} />
+          </div>
+        )}
+        {showSelfApproval && (
+          <div id="profile-self-approval" className="scroll-mt-24 lg:scroll-mt-44">
+            <SelfApprovalSettings key={companyId} onForbidden={() => setSelfApprovalForbiddenFor(companyId)} />
           </div>
         )}
         {profile.history.length > 0 && (

@@ -456,7 +456,7 @@ module Timekeeping
         now: now
       )
 
-      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+      self_employee_ids = Timekeeping::SelfApproval.blocked_employee_ids(company: company, actor: actor)
       review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
       period_locks = locks_for_shifts(company.id, page_candidates)
       clock_rules_view = clock_rules_view?(company)
@@ -603,7 +603,7 @@ module Timekeeping
         shifts: [ shift ],
         now: now
       )[shift.clock_subject_id] || []
-      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+      self_employee_ids = Timekeeping::SelfApproval.blocked_employee_ids(company: company, actor: actor)
       review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
 
       row = serialize_shift_review(
@@ -1211,10 +1211,7 @@ module Timekeeping
                 .lock("FOR UPDATE")
                 .index_by(&:id)
 
-              self_employee_ids = EmployeeAccountLink
-                .where(company_id: locked_company.id, user_id: fresh_actor.id)
-                .pluck(:employee_id)
-                .to_set
+              self_employee_ids = Timekeeping::SelfApproval.blocked_employee_ids(company: locked_company, actor: fresh_actor, lock: "FOR SHARE")
 
               results = batch_decisions.map do |batch_decision|
                 undo_single_batch_decision!(
@@ -2288,7 +2285,8 @@ module Timekeeping
           "kind" => "correction", "at" => correction.recorded_at, "occurred_at" => self.class.format_precise_iso8601(correction.recorded_at, zone),
           "actor" => actor_label(correction.actor_user), "channel" => "review", "reason" => correction.reason,
           "summary" => "Correction #{correction.revision_number}: #{self.class.format_precise_iso8601(correction.corrected_clocked_in_at, zone)} to " \
-            "#{self.class.format_precise_iso8601(correction.corrected_clocked_out_at, zone)}#{' (locked period override)' if override}",
+            "#{self.class.format_precise_iso8601(correction.corrected_clocked_out_at, zone)}#{' (locked period override)' if override}" \
+            "#{" · #{SelfApproval.label_for(correction)}" if SelfApproval.self_review?(correction)}",
           "locked_period_override" => override.present?
         }
       end
@@ -2307,7 +2305,8 @@ module Timekeeping
             "kind" => "decision", "at" => decision.decided_at, "occurred_at" => self.class.format_precise_iso8601(decision.decided_at, zone),
             "actor" => actor_label(decision.actor_user), "channel" => "batch_undo",
             "reason" => decision.reason,
-            "summary" => "Decision #{decision.decision_number}: returned to pending (batch undo)",
+            "summary" => "Decision #{decision.decision_number}: returned to pending (batch undo)" \
+              "#{" · #{SelfApproval.label_for(decision)}" if SelfApproval.self_review?(decision)}",
             "locked_period_override" => false
           }
         else
@@ -2319,7 +2318,8 @@ module Timekeeping
             "actor" => actor_label(decision.actor_user), "channel" => bulk ? "bulk_review" : "review",
             "reason" => decision.reason,
             "summary" => "Decision #{decision.decision_number}: #{decision.review_status.humanize.downcase}" \
-              "#{' (bulk)' if bulk}#{' (locked period override)' if override}",
+              "#{' (bulk)' if bulk}#{' (locked period override)' if override}" \
+              "#{" · #{SelfApproval.label_for(decision)}" if SelfApproval.self_review?(decision)}",
             "locked_period_override" => override.present?
           }
         end
@@ -2665,12 +2665,7 @@ module Timekeeping
                 raise ConflictError.new("shift_not_found", "Shift subject changed; retry review.")
               end
 
-              if subject.employee_id.present? &&
-                  EmployeeAccountLink.where(
-                    company_id: locked_company.id,
-                    employee_id: subject.employee_id,
-                    user_id: fresh_actor.id
-                  ).exists?
+              if Timekeeping::SelfApproval.blocks?(company: locked_company, actor: fresh_actor, employee_id: subject.employee_id, lock: "FOR SHARE")
                 raise ForbiddenError.new(
                   "self_review_forbidden",
                   "A worker cannot review or correct their own shift."
@@ -3783,7 +3778,7 @@ module Timekeeping
         now: now
       )[shift.clock_subject_id] || []
       historical_assignments_by_subject = preload_historical_assignments(company.id, [ shift.clock_subject_id ])
-      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+      self_employee_ids = Timekeeping::SelfApproval.blocked_employee_ids(company: company, actor: actor)
       review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
 
       serialized_shift = serialize_shift_review(
@@ -3825,7 +3820,7 @@ module Timekeeping
         now: now
       )[shift.clock_subject_id] || []
       historical_assignments_by_subject = preload_historical_assignments(company.id, [ shift.clock_subject_id ])
-      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
+      self_employee_ids = Timekeeping::SelfApproval.blocked_employee_ids(company: company, actor: actor)
       review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
 
       serialized_shift = serialize_shift_review(
@@ -4797,7 +4792,7 @@ module Timekeeping
         "worked_meal_break_ids" => self.class.worked_meal_break_ids_from(correction).map(&:to_s),
         "reason" => correction.reason,
         "recorded_at" => self.class.format_precise_iso8601(correction.recorded_at, correction.timezone),
-        "metadata" => client_manager_company_scope? ? correction.metadata.slice("locked_period_override") : correction.metadata
+        "metadata" => client_manager_company_scope? ? correction.metadata.slice("locked_period_override", "self_review") : correction.metadata
       }
     end
 
@@ -4819,7 +4814,7 @@ module Timekeeping
       # Server-side diff state for reapproval_reason: it holds every same-week shift's id and
       # times, in or out of the reviewer's group, so it is never serialized.
       metadata.delete("material_components")
-      metadata = metadata.slice("prior_review_status", "overtime_flagged", "locked_period_override") if client_manager_company_scope?
+      metadata = metadata.slice("prior_review_status", "overtime_flagged", "locked_period_override", "self_review") if client_manager_company_scope?
       {
         "id" => decision.id.to_s,
         "shift_id" => decision.shift_id.to_s,

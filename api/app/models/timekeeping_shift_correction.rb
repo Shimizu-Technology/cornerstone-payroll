@@ -16,6 +16,9 @@ class TimekeepingShiftCorrection < ApplicationRecord
   scope :latest_first, -> { order(revision_number: :desc, id: :desc) }
 
   before_validation :assign_employee_from_subject
+  # Marks and audits a correction to the reviewer's own shift (Timekeeping::SelfApproval).
+  before_create { Timekeeping::SelfApproval.mark!(self) }
+  after_create { Timekeeping::SelfApproval.audit!(self) }
 
   validates :revision_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :corrected_clocked_in_at, :corrected_clocked_out_at, :corrected_clock_in_work_date,

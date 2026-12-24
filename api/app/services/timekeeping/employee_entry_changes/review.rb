@@ -67,6 +67,7 @@ module Timekeeping
         key = normalize_action_key!(action_key)
         text = normalize_note(note)
         request = find_request!(company, request_id)
+        refuse_own_request!(company, actor, request)
         fingerprint = Digest::SHA256.hexdigest(JSON.generate(
           { version: 1, action: "approve_change_request", request_id: request.id, note: text,
             expected: [ expected_correction_revision, expected_decision_number, expected_revision_token ] }
@@ -95,6 +96,9 @@ module Timekeeping
           end
 
           locked = TimekeepingShiftChangeRequest.where(company_id: company.id, id: request.id).lock("FOR UPDATE").first!
+          # Again on the locked rows (shift, then request: the existing order). A
+          # refusal here rolls back the correction made just above.
+          refuse_own_request!(company, User.find(actor.id), locked)
           next decided_result!(locked, actor, key, "approved", fingerprint) unless locked.pending?
 
           correction = TimekeepingShiftCorrection.find_by!(company_id: company.id, clock_subject_id: locked.clock_subject_id, action_key: key)
@@ -123,6 +127,7 @@ module Timekeeping
         raise ValidationError.new("invalid_reason", "Say why this change is rejected so the worker knows.") unless text
 
         request = find_request!(company, request_id)
+        refuse_own_request!(company, actor, request)
         fingerprint = Digest::SHA256.hexdigest(JSON.generate({ version: 1, action: "reject_change_request", request_id: request.id, reason: text }))
         return replay_decided!(company, actor, request, key, "rejected", fingerprint) unless request.pending?
 
@@ -132,6 +137,7 @@ module Timekeeping
           locked_company = ctx.fetch(:company)
           fresh_actor = ctx.fetch(:actor)
           locked = TimekeepingShiftChangeRequest.where(company_id: locked_company.id, id: request.id).lock("FOR UPDATE").first!
+          refuse_own_request!(locked_company, fresh_actor, locked)
           next decided_result!(locked, fresh_actor, key, "rejected", fingerprint) unless locked.pending?
 
           locked.update!(
@@ -153,6 +159,18 @@ module Timekeeping
 
       def require_module_on!(company)
         raise ModuleSwitch::Off, ShiftReview::SWITCH_KEY unless ModuleSwitch.on?(company, ShiftReview::SWITCH_KEY)
+      end
+
+      # A named self-approver (Timekeeping::SelfApproval) still can't decide
+      # their own change request: they fix their own time in Review shifts,
+      # where each change is labeled and audited as their own.
+      # Checked before the locks and again on the locked request. Their own
+      # request means the shift's employee is theirs, or they sent it.
+      def refuse_own_request!(company, actor, request)
+        return unless request.requested_by_user_id == actor.id ||
+          SelfApproval.own_shift?(company_id: company.id, employee_id: request.employee_id, actor_user_id: actor.id)
+
+        raise ForbiddenError.new("self_review_forbidden", "You can't decide your own change request. Another reviewer must act.")
       end
 
       def find_request!(company, raw_id)

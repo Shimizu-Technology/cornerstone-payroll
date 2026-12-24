@@ -28,6 +28,13 @@ module Timekeeping
       ShiftReview.new(audience: :client).with_shift_review_locks(
         company: company, actor: actor, shift_id: id, request_method: "POST", action_name: action_name
       ) do |company:, actor:, subject:, shift:, activation:, now:, **|
+        # Self-approval (Timekeeping::SelfApproval) lets a named approver review
+        # their own shift, never attest their own exception: refused here even
+        # when the review locks allow it, as PhoneClock#attest_exception! does.
+        if SelfApproval.own_shift?(company_id: company.id, employee_id: subject.employee_id, actor_user_id: actor.id)
+          raise ForbiddenError.new("self_attestation_forbidden", "A worker cannot attest their own timekeeping exception.")
+        end
+
         fingerprint = build_extended_fingerprint(channel: "employer_review", action_type: "attest_exception",
           company_id: company.id, clock_subject_id: subject.id,
           params: spec.merge(actor_user_id: actor.id, shift_id: id, expected_revision_token: token, work_date: spec[:work_date]&.iso8601))

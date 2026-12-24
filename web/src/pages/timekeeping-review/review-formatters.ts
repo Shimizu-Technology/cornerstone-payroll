@@ -63,6 +63,22 @@ export function breakName(shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' |
   return breakDisplayName(shiftBreak.break_type, shiftBreak.break_type_label, humanizeStatus(shiftBreak.break_type));
 }
 
+/** Optional self-approval: "Approved own time" and friends for a reviewer's own shift, or null. */
+const OWN_TIME_LABEL: Record<string, string> = {
+  approved: 'Approved own time',
+  needs_correction: 'Sent back own time',
+  denied: 'Denied own time',
+  pending: 'Undid review of own time',
+};
+
+export function ownTimeLabel(
+  record: { metadata?: Record<string, unknown> | null; review_status?: string },
+): string | null {
+  if (record.metadata?.self_review !== true) return null;
+  if (record.review_status === undefined) return 'Fixed own time';
+  return OWN_TIME_LABEL[record.review_status] ?? 'Reviewed own time';
+}
+
 export function reviewStatusLabel(status: string): string {
   return REVIEW_STATUS_LABEL[status as ShiftReviewStatus] ?? humanizeStatus(status);
 }

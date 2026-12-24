@@ -50,6 +50,7 @@ import {
   locationCheckText,
   OT_STATUS_LABEL,
   needsReapproval,
+  ownTimeLabel,
   reviewStatusLabel,
   punchSourceLabel,
   shiftExceptionBadgeLabels,
@@ -1474,6 +1475,7 @@ export function ShiftFixDrawer({
                             {dec.decision_source === 'auto_approval' && ' (auto-approved)'}
                             {dec.decision_source === 'bulk_batch' && dec.review_batch_id && ` (batch #${dec.review_batch_id})`}
                             {dec.decision_source === 'batch_undo' && dec.review_batch_id && ` (undo batch #${dec.review_batch_id})`}
+                            {ownTimeLabel(dec) && <> <Badge variant="warning" className="self-start shrink-0">{ownTimeLabel(dec)}</Badge></>}
                             {' · '}
                             {formatSecondsAsHours(dec.compensable_worked_seconds)}
                             {' · '}
@@ -1503,6 +1505,7 @@ export function ShiftFixDrawer({
                             <span className="font-semibold text-neutral-900">
                               Edited (revision {corr.revision_number})
                             </span>
+                            {ownTimeLabel(corr) && <> <Badge variant="warning" className="self-start shrink-0">{ownTimeLabel(corr)}</Badge></>}
                             {' — '}
                             {formatSecondsAsHours(corr.corrected_worked_seconds)} (
                             {formatGuamDateTime(corr.corrected_clocked_in_at)} → {formatGuamDateTime(corr.corrected_clocked_out_at)})

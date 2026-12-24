@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_23_140000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_24_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -11028,6 +11028,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_140000) do
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_schedules_status_check"
   end
 
+  create_table "timekeeping_self_approval_grants", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "user_id", null: false
+    t.text "grant_reason", null: false
+    t.bigint "granted_by_user_id", null: false
+    t.datetime "granted_at", null: false
+    t.bigint "revoked_by_user_id"
+    t.datetime "revoked_at"
+    t.text "revocation_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "user_id"], name: "idx_tk_self_approval_grants_one_open_per_user", unique: true, where: "(revoked_at IS NULL)"
+    t.index ["granted_by_user_id"], name: "index_timekeeping_self_approval_grants_on_granted_by_user_id"
+    t.index ["id", "company_id"], name: "idx_tk_self_approval_grants_tenant_key", unique: true
+    t.index ["revoked_by_user_id"], name: "index_timekeeping_self_approval_grants_on_revoked_by_user_id"
+    t.index ["user_id"], name: "index_timekeeping_self_approval_grants_on_user_id"
+    t.check_constraint "char_length(btrim(grant_reason)) >= 1 AND char_length(btrim(grant_reason)) <= 500", name: "tk_self_approval_grants_reason_check"
+    t.check_constraint "revoked_at IS NULL AND revoked_by_user_id IS NULL AND revocation_reason IS NULL OR revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL AND revocation_reason IS NOT NULL AND char_length(btrim(revocation_reason)) >= 1 AND char_length(btrim(revocation_reason)) <= 500", name: "tk_self_approval_grants_lifecycle_check"
+    t.check_constraint "user_id <> granted_by_user_id", name: "tk_self_approval_grants_not_self_check"
+  end
+
   create_table "timekeeping_shift_attendances", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -13764,6 +13785,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_140000) do
   add_foreign_key "timekeeping_schedules", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_schedules", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_schedules", "users", column: "created_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_self_approval_grants", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_self_approval_grants", "users", column: "granted_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_self_approval_grants", "users", column: "revoked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_self_approval_grants", "users", on_delete: :restrict
   add_foreign_key "timekeeping_shift_attendances", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_shift_attendances", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_attendances_subject", on_delete: :restrict
   add_foreign_key "timekeeping_shift_attendances", "timekeeping_scheduled_shifts", column: ["scheduled_shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_attendances_scheduled_shift", on_delete: :restrict

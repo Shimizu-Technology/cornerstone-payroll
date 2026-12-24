@@ -120,6 +120,13 @@ module Timekeeping
           locked_company = context.fetch(:company)
           fresh_actor = context.fetch(:actor)
           shift = context.fetch(:shift)
+          # Self-approval covers Review shifts only, where each change is
+          # labeled and audited; a work-details correction of one's own time
+          # stays refused even for a named approver.
+          if SelfApproval.own_shift?(company_id: locked_company.id, employee_id: context.fetch(:subject).employee_id,
+              actor_user_id: fresh_actor.id)
+            raise ForbiddenError.new("self_review_forbidden", "A worker cannot review or correct their own time.")
+          end
           now = context.fetch(:now)
           session = WorkLines.effective_session(shift, now: now)
           parsed = WorkLines.parse_lines!(lines, work_date: session[:work_date])

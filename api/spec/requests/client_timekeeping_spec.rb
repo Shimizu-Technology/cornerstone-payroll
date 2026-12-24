@@ -529,6 +529,32 @@ RSpec.describe "Client portal Time workspace", type: :request do
     call_time(:post, "team/staff_assisted_clock_ins", { action_key: "self-punch", clocked_in_at: "2026-12-07T09:00:00+10:00", employee_id: worker.id, reason: "Phone unavailable" }, status: 403)
   end
 
+  # Optional self-approval (Timekeeping::SelfApproval) never reaches employer
+  # attestation: without a grant the shift review locks refuse it
+  # (self_review_forbidden); with one, ClientAttestation refuses it on its own
+  # (self_attestation_forbidden). Either way nothing is written.
+  it "refuses a client manager's attestation of their own exception, with or without self-approval" do
+    id = recorded_shift
+    TenantScope.with_company(company.id) do
+      EmployeeAccountLink.create!(company: company, employee: worker, user: manager, status: "active", activated_at: 5.days.ago)
+    end
+    attest = ->(key) do
+      call_time(:post, "reviews/shifts/#{id}/exceptions/attest", revision(id).merge(action_key: key, exception_type: "meal_waiver",
+        work_date: "2026-12-03", reason: "Mutual agreement", evidence_summary: "Signed waiver"), status: 403)
+    end
+
+    expect(attest.call("own-attest-no-grant")["code"]).to eq("self_review_forbidden")
+
+    TenantScope.with_company(company.id) { create(:timekeeping_self_approval_grant, company: company, user: manager, granted_by_user: admin) }
+    expect(attest.call("own-attest-grant")["code"]).to eq("self_attestation_forbidden")
+
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingShiftException.where(company: company, authority_kind: "employer_attestation")).to be_empty
+      expect(TimekeepingClockAction.where(company: company, action_type: "attest_exception")).to be_empty
+      expect(AuditLog.where(company: company, action: "timekeeping_phone_clock#attest_exception")).to be_empty
+    end
+  end
+
   it "keeps kiosk history after a pause but refuses new setups and normal review" do
     TenantScope.with_company(company.id) do
       ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: @activation.id, reason: "Pause")
