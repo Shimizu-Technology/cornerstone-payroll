@@ -171,11 +171,11 @@ module EmployeeContactHygiene
 
     private
 
-    # The latest entry for this address already names exactly these kept workers.
+    # The latest entry for this address, by this staff user, already names exactly these kept workers.
     def retained_receipt?(email, retained_ids)
       latest = AuditLog.where(company_id: @company.id, action: "employee_contact_hygiene#clear_shared_emails")
         .where("metadata ->> 'email' = ?", email).order(id: :desc).first
-      latest.present? && Array(latest.metadata["retained_employee_ids"]).sort == retained_ids.sort
+      latest.present? && latest.user_id == @actor.id && Array(latest.metadata["retained_employee_ids"]).sort == retained_ids.sort
     end
 
     def authorize!

@@ -39,7 +39,7 @@ class AddCertifiedPayrollRetentionSharedGuards < ActiveRecord::Migration[8.1]
       raise ActiveRecord::IrreversibleMigration,
         "Certified payroll reports or frozen certified lines under the retention lock exist, so the guards on the lines and " \
         "employees must stay (29 CFR 5.5(a)(3)(i)): roll forward. Application code can go back past this change without " \
-        "this rollback; older builds don't delete these rows."
+        "this rollback; older builds don't delete these rows, but their bulk clear of a shared email fails as a whole when it matches a kept employee."
     end
 
     execute "LOCK TABLE #{ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT"

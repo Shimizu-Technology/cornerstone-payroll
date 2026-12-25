@@ -45,6 +45,7 @@ module EmployeeContactHygiene
         )
 
       flagged_by_company = Hash.new { |hash, key| hash[key] = [] }
+      clearable_entries = []
       distinct_flagged_emails = Set.new
       total_employee_records = 0
       active_employee_records = 0
@@ -75,9 +76,6 @@ module EmployeeContactHygiene
         next if reasons.empty?
 
         classification = clearable ? "placeholder" : "shared"
-        # Workers on certified payroll that must still be kept keep the
-        # address through a bulk clear (ClearSharedEmailService).
-        retained = clearable ? retained_count(cid, email) : 0
         distinct_flagged_emails.add(email)
         total_employee_records += total
         active_employee_records += active
@@ -92,11 +90,17 @@ module EmployeeContactHygiene
           reasons: reasons,
           classification: classification,
           clearable: clearable,
-          retained_count: retained,
+          retained_count: 0,
           marked_placeholder: is_db_marked || is_configured,
           unmarkable: is_db_marked
         }
+        clearable_entries << [ cid, email, flagged_by_company[cid].last ] if clearable
       end
+
+      # Workers on certified payroll that must still be kept keep the address
+      # through a bulk clear (ClearSharedEmailService).
+      retained = retained_counts(clearable_entries.map { |cid, email, _| [ cid, email ] })
+      clearable_entries.each { |cid, email, entry| entry[:retained_count] = retained.fetch([ cid, email ], 0) }
 
       # The organization-wide list of marked addresses is authorized on its
       # own: never from a demo-scoped report, and only for an organization
@@ -135,11 +139,23 @@ module EmployeeContactHygiene
 
     private
 
-    # One hold query per matching employee, and only for an address that can
-    # be bulk-cleared (a marked or configured placeholder).
-    def retained_count(company_id, email)
-      Employee.where(company_id: company_id).where(EmployeeContactValidator.normalized_email_node.eq(email))
-        .select(:id, :company_id).to_a.count { |employee| CertifiedPayroll::RetainedEmployee.hold(employee) }
+    # Kept employees per [company_id, normalized email], for addresses that can
+    # be bulk-cleared. A company with no certified project lines runs no hold
+    # query; the rest are counted in one query.
+    def retained_counts(pairs)
+      return {} if pairs.empty?
+
+      certified_ids = PayrollItemCertifiedLine.where(company_id: pairs.map(&:first).uniq).where.not(project_id: nil)
+        .distinct.pluck(:company_id)
+      pairs = pairs.select { |company_id, _| certified_ids.include?(company_id) }
+      return {} if pairs.empty?
+
+      email_node = EmployeeContactValidator.normalized_email_node
+      hold = "CROSS JOIN LATERAL #{CertifiedPayroll::RetainedEmployee::HOLD_FUNCTION}(employees.id, employees.company_id) AS retention_hold"
+      Employee.where(company_id: pairs.map(&:first).uniq).where(email_node.in(pairs.map(&:last).uniq))
+        .joins(hold).where("retention_hold.held IS TRUE")
+        .group(:company_id, email_node).count
+        .slice(*pairs)
     end
 
     def empty_report

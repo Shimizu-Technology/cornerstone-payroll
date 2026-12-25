@@ -12,14 +12,24 @@ vi.mock('@/services/staffContactHygieneApi', () => ({
 }));
 
 // A marked placeholder at the selected client, some of whose matches certified payroll keeps.
-function placeholderReport(totalCount: number, retainedCount: number): SharedEmailReportResponse {
+// retainedCount undefined: a report from an API that doesn't count kept employees.
+function placeholderReport(totalCount: number, retainedCount?: number): SharedEmailReportResponse {
   const report = reportFor(9, 'Harbor Finch Kitchen', 'front@kitchen.example');
   report.companies[0].emails[0] = {
     ...report.companies[0].emails[0],
     classification: 'placeholder', reasons: ['marked_placeholder'], total_count: totalCount, active_count: totalCount,
-    clearable: true, marked_placeholder: true, retained_count: retainedCount,
+    clearable: true, marked_placeholder: true,
+    ...(retainedCount === undefined ? {} : { retained_count: retainedCount }),
   };
   return report;
+}
+
+function clearAnswer(clearedCount: number, retainedIds: number[]) {
+  return {
+    data: { company_id: 9, company_name: 'Harbor Finch Kitchen', email: 'front@kitchen.example', cleared_count: clearedCount,
+      active_cleared_count: clearedCount, inactive_cleared_count: 0, retained_employee_ids: retainedIds },
+    message: `Cleared front@kitchen.example from ${clearedCount} employee records at Harbor Finch Kitchen.`,
+  };
 }
 
 function reportFor(companyId: number, companyName: string, email: string): SharedEmailReportResponse {
@@ -70,13 +80,9 @@ describe('SharedInboxReportPanel', () => {
   it('leaves employees kept for certified payroll out of the clear, and stops offering it when only they are left', async () => {
     sharedEmails
       .mockResolvedValueOnce(placeholderReport(3, 1))
-      // A report that doesn't count the kept worker still doesn't offer the clear again.
-      .mockResolvedValueOnce(placeholderReport(1, 0));
-    clearSharedEmails.mockResolvedValueOnce({
-      data: { company_id: 9, company_name: 'Harbor Finch Kitchen', email: 'front@kitchen.example', cleared_count: 2,
-        active_cleared_count: 2, inactive_cleared_count: 0, retained_employee_ids: [41] },
-      message: 'Cleared front@kitchen.example from 2 employee records at Harbor Finch Kitchen.',
-    });
+      // A report without a kept count falls back to the clear's answer and doesn't offer the clear again.
+      .mockResolvedValueOnce(placeholderReport(1));
+    clearSharedEmails.mockResolvedValueOnce(clearAnswer(2, [ 41 ]));
 
     render(<SharedInboxReportPanel activeCompanyId={9} />);
     expect(await screen.findByText(/kept for certified payroll retention/)).toBeTruthy();
@@ -90,5 +96,38 @@ describe('SharedInboxReportPanel', () => {
     await waitFor(() => expect(sharedEmails).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(/kept for certified payroll retention/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Clear to blank/ })).toBeNull();
+  });
+
+  it("takes the report's fresh count of 0 over the last clear's answer, and offers the clear again", async () => {
+    sharedEmails
+      .mockResolvedValueOnce(placeholderReport(2, 1))
+      // The kept worker was released (or got a real address) and another record has the address again.
+      .mockResolvedValueOnce(placeholderReport(1, 0));
+    clearSharedEmails.mockResolvedValueOnce(clearAnswer(1, [ 41 ]));
+
+    render(<SharedInboxReportPanel activeCompanyId={9} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Clear to blank/ }));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear 1 record' }));
+
+    await waitFor(() => expect(sharedEmails).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('button', { name: /Clear to blank/ })).toBeTruthy();
+    expect(screen.queryByText(/kept for certified payroll retention/)).toBeNull();
+  });
+
+  it('offers to close shared-inbox links when only kept employees have the address, and clears no email', async () => {
+    sharedEmails.mockResolvedValue(placeholderReport(1, 1));
+    clearSharedEmails.mockResolvedValueOnce(clearAnswer(0, [ 41 ]));
+
+    render(<SharedInboxReportPanel activeCompanyId={9} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Close shared-inbox links/ }));
+    expect(screen.queryByRole('button', { name: /Clear to blank/ })).toBeNull();
+    expect(await screen.findByText(/No email changes/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Close links' }));
+
+    await waitFor(() => expect(clearSharedEmails).toHaveBeenCalledWith(
+      { company_id: 9, email: 'front@kitchen.example' }, 9,
+    ));
   });
 });

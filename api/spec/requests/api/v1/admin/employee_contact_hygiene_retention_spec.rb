@@ -53,6 +53,83 @@ RSpec.describe "Admin Employee Contact Hygiene with retained certified payroll",
     end
   end
 
+  # An app invite for the worker: emailed to the shared inbox, or a printed sign-up code staff hand over.
+  def app_invite!(delivery)
+    TenantScope.with_company(company.id) do
+      EmployeeAccountLink.create!(company: company, employee: worker, status: "invited", invite_delivery: delivery,
+        invite_email: delivery == "email" ? shared : nil, invite_expires_at: 7.days.from_now, invite_generation: 1,
+        invite_token_digest: Digest::SHA256.hexdigest(SecureRandom.hex(16)),
+        invite_code_digest: delivery == "code" ? Digest::SHA256.hexdigest(SecureRandom.hex(16)) : nil)
+    end
+  end
+
+  def invite_closes
+    AuditLog.where(action: "employee_links#invite_closed_by_email_change").count
+  end
+
+  it "closes an app invite emailed to the shared inbox once, and a retry closes and records nothing more" do
+    link = app_invite!("email")
+
+    clear!
+    expect(response).to have_http_status(:ok), response.body
+    expect(link.reload).to have_attributes(invite_token_digest: nil, invite_generation: 2)
+    expect(link.invite_open?).to be(false)
+    expect(invite_closes).to eq(1)
+    expect(receipts.sole.metadata).to include("retained_access_closed_employee_ids" => [ worker.id ])
+
+    expect { clear! }.not_to change(AuditLog, :count)
+    expect(link.reload.invite_generation).to eq(2)
+  end
+
+  it "leaves a printed sign-up code open: it never went to the shared inbox" do
+    link = app_invite!("code")
+
+    clear!
+    expect(response).to have_http_status(:ok), response.body
+    expect(link.reload).to have_attributes(invite_generation: 1, invite_code_digest: be_present)
+    expect(link.invite_open?).to be(true)
+    expect(invite_closes).to eq(0)
+    expect(receipts.sole.metadata).to include("retained_access_closed_employee_ids" => [])
+  end
+
+  it "writes a receipt for another staff user's request even when nothing changed" do
+    clear!
+    other_admin = create(:user, company: company, organization: company.organization, role: "super_admin", name: "Second Admin")
+    allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(other_admin)
+
+    expect { clear! }.to change(receipts, :count).by(1)
+    expect(receipts.last.user_id).to eq(other_admin.id)
+    expect { clear! }.not_to change(AuditLog, :count)
+  end
+
+  it "counts kept workers for the report in one query, and runs none for a client with no certified payroll" do
+    allow(DemoOutbound).to receive(:demo_target?).and_return(false)
+    create(:employee, company: company, email: shared)
+    report = -> { EmployeeContactHygiene::SharedEmailReport.new(actor: admin, organization_id: company.organization_id, company_id: company.id).call }
+    holds = lambda do |&block|
+      count = 0
+      counter = ->(*, payload) { count += 1 if payload[:sql].include?(CertifiedPayroll::RetainedEmployee::HOLD_FUNCTION) }
+      ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { TenantScope.with_company(company.id) { block.call } }
+      count
+    end
+
+    entry = nil
+    expect(holds.call { entry = report.call[:companies].sole[:emails].find { |row| row[:email] == shared } }).to eq(1)
+    expect(entry).to include(total_count: 2, retained_count: 1)
+
+    plain = create(:company, organization: company.organization)
+    2.times { create(:employee, company: plain, email: shared) }
+    plain_report = -> { EmployeeContactHygiene::SharedEmailReport.new(actor: admin, organization_id: company.organization_id, company_id: plain.id).call }
+    count = 0
+    counter = ->(*, payload) { count += 1 if payload[:sql].include?(CertifiedPayroll::RetainedEmployee::HOLD_FUNCTION) }
+    plain_entry = nil
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+      TenantScope.with_company(plain.id) { plain_entry = plain_report.call[:companies].sole[:emails].find { |row| row[:email] == shared } }
+    end
+    expect(count).to eq(0)
+    expect(plain_entry).to include(total_count: 2, clearable: true, retained_count: 0)
+  end
+
   it "reports the kept worker, clears the others, keeps the worker's email, closes what went to the shared inbox, and says why" do
     other = create(:employee, company: company, email: shared)
     w4_link = open_w4_link!

@@ -94,13 +94,14 @@ export function SharedInboxReportPanel({
   }, [loadReport]);
 
   // Employees on certified payroll that must still be kept (29 CFR 5.5(a)(3)) keep the address through a bulk clear.
+  // The report's count wins; the last clear's answer stands in only when the report has none.
   const retainedFor = (companyId: number, entry: SharedEmailReportEntry): number =>
-    Math.min(entry.total_count, Math.max(entry.retained_count ?? 0, keptAfterClear[`${companyId}:${entry.email}`] ?? 0));
+    Math.min(entry.total_count, entry.retained_count ?? keptAfterClear[`${companyId}:${entry.email}`] ?? 0);
   const clearableFor = (companyId: number, entry: SharedEmailReportEntry): number =>
     entry.total_count - retainedFor(companyId, entry);
 
   const openConfirmDialog = (company: SharedEmailCompanySummary, entry: SharedEmailReportEntry): void => {
-    if (!entry.clearable || !canClearCompany(company.company_id) || clearableFor(company.company_id, entry) === 0) return;
+    if (!entry.clearable || !canClearCompany(company.company_id) || entry.total_count === 0) return;
     setPendingTarget({ company, entry });
     setConfirmed(false);
     setClearError(null);
@@ -115,6 +116,8 @@ export function SharedInboxReportPanel({
 
   const pendingRetained = pendingTarget ? retainedFor(pendingTarget.company.company_id, pendingTarget.entry) : 0;
   const pendingClearable = pendingTarget ? pendingTarget.entry.total_count - pendingRetained : 0;
+  // Only kept employees have the address: nothing is cleared, but links sent to the shared inbox still close.
+  const pendingCloseOnly = Boolean(pendingTarget) && pendingClearable === 0;
 
   const allowPlaceholderToggle = !readOnly && canManagePlaceholders && report?.can_manage_placeholders !== false;
   // Clear only the selected live client; a test workspace sees the report read-only.
@@ -324,16 +327,26 @@ export function SharedInboxReportPanel({
                                     </span>
                                   )}
                                   {canClearCompany(company.company_id) ? (
-                                    clearableFor(company.company_id, entry) > 0 && (
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      onClick={() => openConfirmDialog(company, entry)}
-                                      className="w-full border-danger-200 text-danger-700 hover:border-danger-300 hover:bg-danger-50 hover:text-danger-800 sm:w-auto"
-                                    >
-                                      <Trash2 className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
-                                      Clear to blank
-                                    </Button>
+                                    clearableFor(company.company_id, entry) > 0 ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => openConfirmDialog(company, entry)}
+                                        className="w-full border-danger-200 text-danger-700 hover:border-danger-300 hover:bg-danger-50 hover:text-danger-800 sm:w-auto"
+                                      >
+                                        <Trash2 className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                                        Clear to blank
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => openConfirmDialog(company, entry)}
+                                        className="w-full sm:w-auto"
+                                      >
+                                        <MailWarning className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                                        Close shared-inbox links
+                                      </Button>
                                     )
                                   ) : (
                                     <span className="text-xs text-neutral-500">
@@ -418,8 +431,19 @@ export function SharedInboxReportPanel({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-danger-800">
               <AlertTriangle className="h-5 w-5 shrink-0 text-danger-600" aria-hidden="true" />
-              Clear placeholder email for {pendingTarget?.company.company_name}?
+              {pendingCloseOnly
+                ? `Close links sent to this placeholder email for ${pendingTarget?.company.company_name}?`
+                : `Clear placeholder email for ${pendingTarget?.company.company_name}?`}
             </DialogTitle>
+            {pendingCloseOnly ? (
+              <DialogDescription>
+                No email changes. <span className="font-semibold text-neutral-900 tabular-nums">{pendingRetained}</span>{' '}
+                {pendingRetained === 1 ? 'employee is' : 'employees are'} on certified payroll that must be kept, so{' '}
+                {pendingRetained === 1 ? 'their record keeps' : 'their records keep'}{' '}
+                <span className="font-mono font-semibold text-neutral-900">{pendingTarget?.entry.email}</span>. A W-4 or W-9 link,
+                its sessions, and an app invite emailed to it are closed.
+              </DialogDescription>
+            ) : (
             <DialogDescription>
               This clears <span className="font-mono font-semibold text-neutral-900">{pendingTarget?.entry.email}</span> to blank on{' '}
               <span className="font-semibold text-neutral-900">{pendingClearable}</span>{' '}
@@ -431,9 +455,13 @@ export function SharedInboxReportPanel({
               )}{' '}
               at <span className="font-semibold text-neutral-900">{pendingTarget?.company.company_name}</span> only.
             </DialogDescription>
+            )}
           </DialogHeader>
 
           <div className="mt-4 space-y-4 text-sm text-neutral-700">
+            {pendingCloseOnly ? (
+              <p className="text-neutral-600">This is recorded in the company activity log.</p>
+            ) : (
             <ul className="list-disc space-y-1 pl-4 text-neutral-600">
               {pendingRetained > 0 && (
                 <li>
@@ -442,11 +470,12 @@ export function SharedInboxReportPanel({
                   {pendingRetained === 1 ? 'their record keeps' : 'their records keep'} this address. Links sent to it are closed.
                 </li>
               )}
-              <li>Email verification timestamps on those records are cleared.</li>
+              <li>Email verification timestamps on cleared records are cleared.</li>
               <li>Cleared employees appear under Needs contact details so real addresses can be entered.</li>
               <li>Other companies with this address are not changed.</li>
               <li>This bulk clear is recorded in the company and employee activity logs.</li>
             </ul>
+            )}
 
             <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-neutral-200 bg-neutral-50 p-4">
               <input
@@ -456,7 +485,9 @@ export function SharedInboxReportPanel({
                 className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-danger-600 focus:ring-danger-500"
               />
               <span className="text-sm font-medium text-neutral-900">
-                I confirm I want to clear this email to blank for {pendingTarget?.company.company_name}.
+                {pendingCloseOnly
+                  ? `I confirm I want to close links sent to this email for ${pendingTarget?.company.company_name}.`
+                  : `I confirm I want to clear this email to blank for ${pendingTarget?.company.company_name}.`}
               </span>
             </label>
 
@@ -471,10 +502,10 @@ export function SharedInboxReportPanel({
               variant="danger"
               disabled={!confirmed || clearing}
               loading={clearing}
-              loadingLabel="Clearing..."
+              loadingLabel={pendingCloseOnly ? 'Closing...' : 'Clearing...'}
               onClick={() => void handleConfirmClear()}
             >
-              Clear {pendingClearable} {pendingClearable === 1 ? 'record' : 'records'}
+              {pendingCloseOnly ? 'Close links' : `Clear ${pendingClearable} ${pendingClearable === 1 ? 'record' : 'records'}`}
             </Button>
           </DialogFooter>
         </DialogContent>
