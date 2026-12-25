@@ -62,6 +62,9 @@ export function SharedInboxReportPanel({
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
   const [markingEmail, setMarkingEmail] = useState<string | null>(null);
+  // After a clear, how many matches the API kept for certified payroll
+  // retention, so the bulk action isn't offered again for them alone.
+  const [keptAfterClear, setKeptAfterClear] = useState<Record<string, number>>({});
   const onReportLoadedRef = useRef(onReportLoaded);
   onReportLoadedRef.current = onReportLoaded;
   // The report belongs to the selected company: switching companies reloads
@@ -90,8 +93,14 @@ export function SharedInboxReportPanel({
     void loadReport();
   }, [loadReport]);
 
+  // Employees on certified payroll that must still be kept (29 CFR 5.5(a)(3)) keep the address through a bulk clear.
+  const retainedFor = (companyId: number, entry: SharedEmailReportEntry): number =>
+    Math.min(entry.total_count, Math.max(entry.retained_count ?? 0, keptAfterClear[`${companyId}:${entry.email}`] ?? 0));
+  const clearableFor = (companyId: number, entry: SharedEmailReportEntry): number =>
+    entry.total_count - retainedFor(companyId, entry);
+
   const openConfirmDialog = (company: SharedEmailCompanySummary, entry: SharedEmailReportEntry): void => {
-    if (!entry.clearable || !canClearCompany(company.company_id)) return;
+    if (!entry.clearable || !canClearCompany(company.company_id) || clearableFor(company.company_id, entry) === 0) return;
     setPendingTarget({ company, entry });
     setConfirmed(false);
     setClearError(null);
@@ -103,6 +112,9 @@ export function SharedInboxReportPanel({
     setConfirmed(false);
     setClearError(null);
   };
+
+  const pendingRetained = pendingTarget ? retainedFor(pendingTarget.company.company_id, pendingTarget.entry) : 0;
+  const pendingClearable = pendingTarget ? pendingTarget.entry.total_count - pendingRetained : 0;
 
   const allowPlaceholderToggle = !readOnly && canManagePlaceholders && report?.can_manage_placeholders !== false;
   // Clear only the selected live client; a test workspace sees the report read-only.
@@ -152,6 +164,8 @@ export function SharedInboxReportPanel({
       const clearedCompanyId = pendingTarget.company.company_id;
       const clearedEmail = pendingTarget.entry.email;
       const clearedCount = response.data.cleared_count;
+      const keptCount = response.data.retained_employee_ids?.length ?? 0;
+      setKeptAfterClear((current) => ({ ...current, [`${clearedCompanyId}:${clearedEmail}`]: keptCount }));
       setPendingTarget(null);
       setConfirmed(false);
       await loadReport();
@@ -303,7 +317,14 @@ export function SharedInboxReportPanel({
                                       Unmark
                                     </Button>
                                   )}
+                                  {retainedFor(company.company_id, entry) > 0 && (
+                                    <span className="text-xs text-neutral-600">
+                                      <span className="tabular-nums">{retainedFor(company.company_id, entry)}</span>{' '}
+                                      kept for certified payroll retention
+                                    </span>
+                                  )}
                                   {canClearCompany(company.company_id) ? (
+                                    clearableFor(company.company_id, entry) > 0 && (
                                     <Button
                                       variant="outline"
                                       size="sm"
@@ -313,6 +334,7 @@ export function SharedInboxReportPanel({
                                       <Trash2 className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
                                       Clear to blank
                                     </Button>
+                                    )
                                   ) : (
                                     <span className="text-xs text-neutral-500">
                                       {report.can_clear === false
@@ -400,15 +422,26 @@ export function SharedInboxReportPanel({
             </DialogTitle>
             <DialogDescription>
               This clears <span className="font-mono font-semibold text-neutral-900">{pendingTarget?.entry.email}</span> to blank on{' '}
-              <span className="font-semibold text-neutral-900">{pendingTarget?.entry.total_count}</span>{' '}
-              {pendingTarget?.entry.total_count === 1 ? 'employee record' : 'employee records'} (
-              {pendingTarget?.entry.active_count} active, {pendingTarget?.entry.inactive_count} inactive) at{' '}
-              <span className="font-semibold text-neutral-900">{pendingTarget?.company.company_name}</span> only.
+              <span className="font-semibold text-neutral-900">{pendingClearable}</span>{' '}
+              {pendingClearable === 1 ? 'employee record' : 'employee records'}
+              {pendingRetained === 0 && (
+                <>
+                  {' '}({pendingTarget?.entry.active_count} active, {pendingTarget?.entry.inactive_count} inactive)
+                </>
+              )}{' '}
+              at <span className="font-semibold text-neutral-900">{pendingTarget?.company.company_name}</span> only.
             </DialogDescription>
           </DialogHeader>
 
           <div className="mt-4 space-y-4 text-sm text-neutral-700">
             <ul className="list-disc space-y-1 pl-4 text-neutral-600">
+              {pendingRetained > 0 && (
+                <li>
+                  <span className="font-semibold text-neutral-900 tabular-nums">{pendingRetained}</span>{' '}
+                  {pendingRetained === 1 ? 'employee is' : 'employees are'} on certified payroll that must be kept, so{' '}
+                  {pendingRetained === 1 ? 'their record keeps' : 'their records keep'} this address. Links sent to it are closed.
+                </li>
+              )}
               <li>Email verification timestamps on those records are cleared.</li>
               <li>Cleared employees appear under Needs contact details so real addresses can be entered.</li>
               <li>Other companies with this address are not changed.</li>
@@ -441,7 +474,7 @@ export function SharedInboxReportPanel({
               loadingLabel="Clearing..."
               onClick={() => void handleConfirmClear()}
             >
-              Clear {pendingTarget?.entry.total_count ?? 0} {pendingTarget?.entry.total_count === 1 ? 'record' : 'records'}
+              Clear {pendingClearable} {pendingClearable === 1 ? 'record' : 'records'}
             </Button>
           </DialogFooter>
         </DialogContent>

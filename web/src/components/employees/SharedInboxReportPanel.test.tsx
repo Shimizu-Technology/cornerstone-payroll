@@ -1,14 +1,26 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SharedInboxReportPanel } from './SharedInboxReportPanel';
 import type { SharedEmailReportResponse } from '@/services/staffContactHygieneApi';
 
 const sharedEmails = vi.hoisted(() => vi.fn());
+const clearSharedEmails = vi.hoisted(() => vi.fn());
 
 vi.mock('@/services/staffContactHygieneApi', () => ({
-  staffContactHygieneApi: { sharedEmails, markPlaceholderEmail: vi.fn(), unmarkPlaceholderEmail: vi.fn(), clearSharedEmails: vi.fn() },
+  staffContactHygieneApi: { sharedEmails, markPlaceholderEmail: vi.fn(), unmarkPlaceholderEmail: vi.fn(), clearSharedEmails },
 }));
+
+// A marked placeholder at the selected client, some of whose matches certified payroll keeps.
+function placeholderReport(totalCount: number, retainedCount: number): SharedEmailReportResponse {
+  const report = reportFor(9, 'Harbor Finch Kitchen', 'front@kitchen.example');
+  report.companies[0].emails[0] = {
+    ...report.companies[0].emails[0],
+    classification: 'placeholder', reasons: ['marked_placeholder'], total_count: totalCount, active_count: totalCount,
+    clearable: true, marked_placeholder: true, retained_count: retainedCount,
+  };
+  return report;
+}
 
 function reportFor(companyId: number, companyName: string, email: string): SharedEmailReportResponse {
   return {
@@ -31,6 +43,7 @@ function reportFor(companyId: number, companyName: string, email: string): Share
 afterEach(() => {
   cleanup();
   sharedEmails.mockReset();
+  clearSharedEmails.mockReset();
 });
 
 describe('SharedInboxReportPanel', () => {
@@ -52,5 +65,30 @@ describe('SharedInboxReportPanel', () => {
     await waitFor(() => expect(screen.queryByText('office@live.example')).toBeNull());
     expect(screen.queryByText('Live Grill')).toBeNull();
     expect(sharedEmails).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves employees kept for certified payroll out of the clear, and stops offering it when only they are left', async () => {
+    sharedEmails
+      .mockResolvedValueOnce(placeholderReport(3, 1))
+      // A report that doesn't count the kept worker still doesn't offer the clear again.
+      .mockResolvedValueOnce(placeholderReport(1, 0));
+    clearSharedEmails.mockResolvedValueOnce({
+      data: { company_id: 9, company_name: 'Harbor Finch Kitchen', email: 'front@kitchen.example', cleared_count: 2,
+        active_cleared_count: 2, inactive_cleared_count: 0, retained_employee_ids: [41] },
+      message: 'Cleared front@kitchen.example from 2 employee records at Harbor Finch Kitchen.',
+    });
+
+    render(<SharedInboxReportPanel activeCompanyId={9} />);
+    expect(await screen.findByText(/kept for certified payroll retention/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear to blank/ }));
+    expect(await screen.findByText(/on certified payroll that must be kept/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear 2 records' }));
+
+    await waitFor(() => expect(clearSharedEmails).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sharedEmails).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/kept for certified payroll retention/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Clear to blank/ })).toBeNull();
   });
 });

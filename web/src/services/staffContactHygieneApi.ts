@@ -10,6 +10,8 @@ export interface SharedEmailReportEntry {
   reasons: string[];
   classification: 'placeholder' | 'shared_inbox' | 'shared';
   clearable: boolean;
+  // Employees on certified payroll that must still be kept (29 CFR 5.5(a)(3)); a bulk clear leaves their email.
+  retained_count?: number;
   marked_placeholder: boolean;
   unmarkable?: boolean;
 }

@@ -39,8 +39,30 @@ RSpec.describe "Admin Employee Contact Hygiene with retained certified payroll",
     post path, headers: { "X-Company-Id" => company.id.to_s }, params: { company_id: company.id, email: shared }
   end
 
-  it "clears the other employees, keeps the retained worker's email, and says why" do
+  def receipts
+    AuditLog.where(company_id: company.id, action: "employee_contact_hygiene#clear_shared_emails").order(:id)
+  end
+
+  # An emailed W-4 link the worker got at the shared inbox, with an open session.
+  def open_w4_link!
+    TenantScope.with_company(company.id) do
+      EmployeeW4Invite.create!(company: company, employee: worker, invited_by: admin, recipient_email: shared,
+        token_digest: EmployeeW4Invite.digest_token(SecureRandom.urlsafe_base64(32)), status: "pending",
+        expires_at: 14.days.from_now, exchange_session_digest: Digest::SHA256.hexdigest("session"),
+        exchange_session_expires_at: 1.hour.from_now)
+    end
+  end
+
+  it "reports the kept worker, clears the others, keeps the worker's email, closes what went to the shared inbox, and says why" do
     other = create(:employee, company: company, email: shared)
+    w4_link = open_w4_link!
+    # The report reads a demo company's placeholder marks as private; this one stands in for a live client.
+    allow(DemoOutbound).to receive(:demo_target?).and_return(false)
+
+    get "/api/v1/admin/employee_contact_hygiene/shared_emails", headers: { "X-Company-Id" => company.id.to_s }
+    expect(response).to have_http_status(:ok), response.body
+    entry = response.parsed_body["companies"].find { |row| row["company_id"] == company.id }["emails"].find { |row| row["email"] == shared }
+    expect(entry).to include("total_count" => 2, "clearable" => true, "retained_count" => 1)
 
     clear!
 
@@ -51,21 +73,43 @@ RSpec.describe "Admin Employee Contact Hygiene with retained certified payroll",
       "(29 CFR 5.5(a)(3)) kept #{shared}; change their email to a real address instead of clearing it."
     )
     expect([ worker.reload.email, other.reload.email ]).to eq([ shared, nil ])
+    expect(w4_link.reload).to have_attributes(status: "revoked", revoke_reason: "email_changed", exchange_session_digest: nil)
+    expect(receipts.sole.metadata).to include("employee_ids" => [ other.id ], "retained_employee_ids" => [ worker.id ],
+      "retained_access_closed_employee_ids" => [ worker.id ])
   end
 
-  it "changes nothing and audits nothing on a retry when only the retained worker still has the email" do
+  it "writes no second entry on a retry, and answers it without a 422 after the address is unmarked" do
     other = create(:employee, company: company, email: shared)
     clear!
     expect(other.reload.email).to be_nil
 
     expect { clear! }.not_to change(AuditLog, :count)
-
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body["data"]).to include("cleared_count" => 0, "retained_employee_ids" => [ worker.id ])
     expect(response.parsed_body["message"]).to eq(
       "No employee records at #{company.name} were changed. 1 employee on certified payroll that must be kept " \
       "(29 CFR 5.5(a)(3)) kept #{shared}; change their email to a real address instead of clearing it."
     )
+
+    EmployeePlaceholderEmail.where(email: shared).delete_all
+    expect { clear! }.not_to change(AuditLog, :count)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["data"]).to include("cleared_count" => 0, "retained_employee_ids" => [ worker.id ])
+    expect(worker.reload.email).to eq(shared)
+  end
+
+  it "records a first request that finds only kept workers, once" do
+    w4_link = open_w4_link!
+
+    expect { clear! }.to change(AuditLog, :count).by_at_least(1)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["data"]).to include("cleared_count" => 0, "retained_employee_ids" => [ worker.id ])
+    expect(receipts.sole.metadata).to include("employee_ids" => [], "retained_employee_ids" => [ worker.id ],
+      "retained_access_closed_employee_ids" => [ worker.id ])
+    expect(receipts.sole.user_id).to eq(admin.id)
+    expect(w4_link.reload.status).to eq("revoked")
+
+    expect { clear! }.not_to change(AuditLog, :count)
     expect(worker.reload.email).to eq(shared)
   end
 end

@@ -60,12 +60,6 @@ module EmployeeContactHygiene
           next
         end
 
-        # Only explicitly marked or configured placeholder addresses can be bulk-cleared.
-        # Unmarked duplicates and structural patterns require explicit marking first.
-        unless EmployeeContactValidator.placeholder_email?(normalized_email, organization_id: @company.organization_id)
-          raise Error, "Only marked or configured placeholder email addresses can be cleared in bulk. Mark this address as a placeholder first."
-        end
-
         # A worker on certified payroll that is still kept (29 CFR 5.5(a)(3))
         # keeps their email: the database refuses to clear it, so leave them
         # out and say so rather than fail the whole clear.
@@ -74,8 +68,12 @@ module EmployeeContactHygiene
         cleared_ids = matching.map(&:id)
         active_count = matching.count(&:active?)
         inactive_count = cleared_ids.size - active_count
+        placeholder = EmployeeContactValidator.placeholder_email?(normalized_email, organization_id: @company.organization_id)
 
-        if matching.empty?
+        # Only kept workers still have the address and it is no longer marked
+        # (a retry after a clear, then an unmark): nothing can change, so
+        # report them rather than refuse.
+        if matching.empty? && !placeholder
           result = Result.new(
             company_id: @company.id,
             company_name: @company.name,
@@ -89,12 +87,42 @@ module EmployeeContactHygiene
           next
         end
 
-        @company.employees.where(id: cleared_ids).update_all(
-          email: nil,
-          email_verified_at: nil,
-          contact_source: "staff",
-          updated_at: now
-        )
+        # Only explicitly marked or configured placeholder addresses can be bulk-cleared.
+        # Unmarked duplicates and structural patterns require explicit marking first.
+        unless placeholder
+          raise Error, "Only marked or configured placeholder email addresses can be cleared in bulk. Mark this address as a placeholder first."
+        end
+
+        # A kept worker keeps the shared address, but what was emailed to that
+        # shared inbox (a W-4 or W-9 link and its sessions, an app invite)
+        # closes, as it does when the address is cleared.
+        closed_ids = retained.select do |employee|
+          EmployeeLinks::EmailChange.close_shared_inbox_access!(employee: employee, actor: @actor)
+        end.map(&:id)
+
+        # A retry that changes nothing and was already recorded writes no second entry.
+        if matching.empty? && closed_ids.empty? && retained_receipt?(normalized_email, retained_ids)
+          result = Result.new(
+            company_id: @company.id,
+            company_name: @company.name,
+            email: normalized_email,
+            cleared_count: 0,
+            active_cleared_count: 0,
+            inactive_cleared_count: 0,
+            employee_ids: [],
+            retained_employee_ids: retained_ids
+          )
+          next
+        end
+
+        if cleared_ids.any?
+          @company.employees.where(id: cleared_ids).update_all(
+            email: nil,
+            email_verified_at: nil,
+            contact_source: "staff",
+            updated_at: now
+          )
+        end
 
         AuditLog.record!(
           user: @actor,
@@ -110,7 +138,8 @@ module EmployeeContactHygiene
             active_cleared_count: active_count,
             inactive_cleared_count: inactive_count,
             employee_ids: cleared_ids,
-            retained_employee_ids: retained_ids
+            retained_employee_ids: retained_ids,
+            retained_access_closed_employee_ids: closed_ids
           },
           ip_address: @ip_address,
           user_agent: @user_agent,
@@ -141,6 +170,13 @@ module EmployeeContactHygiene
     end
 
     private
+
+    # The latest entry for this address already names exactly these kept workers.
+    def retained_receipt?(email, retained_ids)
+      latest = AuditLog.where(company_id: @company.id, action: "employee_contact_hygiene#clear_shared_emails")
+        .where("metadata ->> 'email' = ?", email).order(id: :desc).first
+      latest.present? && Array(latest.metadata["retained_employee_ids"]).sort == retained_ids.sort
+    end
 
     def authorize!
       allowed = @actor.present? &&

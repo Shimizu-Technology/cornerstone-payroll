@@ -75,6 +75,9 @@ module EmployeeContactHygiene
         next if reasons.empty?
 
         classification = clearable ? "placeholder" : "shared"
+        # Workers on certified payroll that must still be kept keep the
+        # address through a bulk clear (ClearSharedEmailService).
+        retained = clearable ? retained_count(cid, email) : 0
         distinct_flagged_emails.add(email)
         total_employee_records += total
         active_employee_records += active
@@ -89,6 +92,7 @@ module EmployeeContactHygiene
           reasons: reasons,
           classification: classification,
           clearable: clearable,
+          retained_count: retained,
           marked_placeholder: is_db_marked || is_configured,
           unmarkable: is_db_marked
         }
@@ -130,6 +134,13 @@ module EmployeeContactHygiene
     end
 
     private
+
+    # One hold query per matching employee, and only for an address that can
+    # be bulk-cleared (a marked or configured placeholder).
+    def retained_count(company_id, email)
+      Employee.where(company_id: company_id).where(EmployeeContactValidator.normalized_email_node.eq(email))
+        .select(:id, :company_id).to_a.count { |employee| CertifiedPayroll::RetainedEmployee.hold(employee) }
+    end
 
     def empty_report
       {
