@@ -52,6 +52,8 @@ export interface ClearSharedEmailResponse {
     cleared_count: number;
     active_cleared_count: number;
     inactive_cleared_count: number;
+    // Employees left out because certified payroll must keep their record (29 CFR 5.5(a)(3)).
+    retained_employee_ids?: number[];
   };
   message: string;
 }

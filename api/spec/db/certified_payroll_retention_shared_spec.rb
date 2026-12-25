@@ -152,7 +152,10 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
       [
         %({"h":{"iv":"x","at":"y"},"p":""}),
         %(  {"p" : "", "h":{"iv":"x","at":"y"}}),
-        %(\t{\n  "h": {"iv": "x"},\n  "p":\t""\n})
+        %(\t{\n  "h": {"iv": "x"},\n  "p":\t""\n}),
+        # A JSON escape in the key name, and a duplicate key (JSON.parse keeps the last).
+        %({"\\u0070":"","h":{"iv":"x","at":"y"}}),
+        %({"p":"YWJj","h":{"iv":"x"},"p":""})
       ].each do |envelope|
         refused(/certified_retention_employee/) do
           Employee.where(id: worker.id).update_all(Employee.sanitize_sql_array([ "ssn_encrypted = ?", envelope ]))
@@ -160,6 +163,9 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
       end
       # An envelope with a payload is a value, not a blank, even when a header is empty.
       sql(%(UPDATE employees SET ssn_encrypted = '{"p":"YWJj","h":{"iv":"","at":""}}' WHERE id = #{worker.id}))
+      # Text that only looks like an envelope, or isn't valid JSON, is a value too.
+      sql(%(UPDATE employees SET ssn_encrypted = '{"p":"" broken' WHERE id = #{worker.id}))
+      sql(%(UPDATE employees SET ssn_encrypted = '{"h":{"p":""},"p":"YWJj"}' WHERE id = #{worker.id}))
       worker.update_columns(ssn_encrypted: "123-45-6789")
       refused(/certified_retention_employee/) { Employee.where(id: worker.id).update_all(ssn_encrypted: "") }
       refused(/certified_retention_employee/) { worker.reload.update_columns(ssn_encrypted: "") }

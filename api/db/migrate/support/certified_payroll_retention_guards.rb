@@ -553,14 +553,18 @@ module CertifiedPayrollRetentionGuards
   # Ruby's String#blank? whitespace: the 25 Unicode White_Space codepoints.
   WHITESPACE = %q(E' \t\n\u000B\f\r\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000')
   # ActiveRecord encryption's message for an empty string: a JSON object
-  # whose "p" (payload) is "", with any key order or spacing.
-  ENCRYPTED_BLANK = %q('^[{].*"p"[[:space:]]*:[[:space:]]*""')
+  # whose "p" (payload) is "". Parsed as JSON (IS JSON needs PostgreSQL 16;
+  # CI runs 16 and production 17), so key order, spacing and escaped key
+  # names ("\u0070") all count. A duplicate key reads as the last one, as
+  # Ruby's JSON.parse does when the model decrypts it. A value jsonb can't
+  # hold (a \u0000 escape) raises, so that write is refused too.
+  ENCRYPTED_BLANK = "CASE WHEN %<value>s IS JSON OBJECT THEN COALESCE((%<value>s)::jsonb ->> 'p' = '', false) ELSE false END"
   EMPLOYEE_MESSAGE = "certified_retention_employee: this employee appears on a certified payroll report kept"
 
   def self.employee_blank(record, column)
     trimmed = "btrim(#{record}.#{column}, #{WHITESPACE})"
     blank = "nullif(#{trimmed}, '') IS NULL"
-    column == "ssn_encrypted" ? "(#{blank} OR #{trimmed} ~ #{ENCRYPTED_BLANK})" : blank
+    column == "ssn_encrypted" ? "(#{blank} OR #{format(ENCRYPTED_BLANK, value: trimmed)})" : blank
   end
 
   def self.employee_schema_sql(schema)
