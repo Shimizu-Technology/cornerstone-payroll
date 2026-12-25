@@ -246,5 +246,7 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
       employees_certified_retention employees_certified_retention_fields].each { |name| expect(snapshot).to include("CREATE TRIGGER #{name}") }
     expect(DatabaseIntegrity::FUNCTION_ATTRIBUTES).to include(CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION)
     expect(CertifiedPayrollRetentionGuards::EMPLOYEE_BASIC_FIELDS).not_to include("middle_name", "address_line2")
+    expect(CertifiedPayroll::RetainedEmployee::BASIC_FIELDS).to eq(CertifiedPayrollRetentionGuards::EMPLOYEE_BASIC_FIELDS)
+    expect(CertifiedPayroll::RetainedEmployee::HOLD_FUNCTION).to eq(CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION)
   end
 end

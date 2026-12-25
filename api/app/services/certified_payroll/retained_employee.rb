@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require Rails.root.join("db/migrate/support/certified_payroll_retention_guards")
-
 module CertifiedPayroll
   # CP-1.8a (docs/certified-payroll/BUILD_PLAN.md, SPEC.md §6 item 4): an
   # employee who appears on a certified payroll report still under its
@@ -16,7 +14,10 @@ module CertifiedPayroll
   # Only a destroy or a clearing save looks (one query); any other save runs
   # none. A middle name or second address line can be cleared.
   module RetainedEmployee
-    BASIC_FIELDS = CertifiedPayrollRetentionGuards::EMPLOYEE_BASIC_FIELDS
+    # The same fields and function as CertifiedPayrollRetentionGuards
+    # (EMPLOYEE_BASIC_FIELDS, EMPLOYEE_HOLD_FUNCTION); the shared spec pins them.
+    BASIC_FIELDS = %w[first_name last_name ssn_encrypted address_line1 city state zip phone email].freeze
+    HOLD_FUNCTION = "certified_payroll_employee_hold"
     Hold = Data.define(:until_on)
 
     module_function
@@ -26,7 +27,7 @@ module CertifiedPayroll
       return nil unless employee.persisted?
 
       sql = ApplicationRecord.sanitize_sql_array([
-        "SELECT held, until_on FROM #{CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION}(?, ?)",
+        "SELECT held, until_on FROM #{HOLD_FUNCTION}(?, ?)",
         employee.id, employee.company_id_in_database
       ])
       held, until_on = ApplicationRecord.connection.select_all(sql).cast_values.first
