@@ -378,6 +378,63 @@ describe('CertifiedPayrollReports', () => {
     expect(saveBlob).not.toHaveBeenCalled();
   });
 
+  it('shows no export action while portal exports are off', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: report() }
+      : listing({ weeks: [], reports: [report()], portal_exports: { on: false, mappings: [] } })));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    await screen.findByRole('button', { name: 'Download WH-347 (PDF)' });
+    expect(screen.queryByRole('button', { name: /Export for portal/ })).toBeNull();
+    expect(screen.queryByText(/set up the Custom CSV export/)).toBeNull();
+  });
+
+  it('points to the project setup when portal exports are on but the project has no export settings', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: report() }
+      : listing({ weeks: [], reports: [report()], portal_exports: { on: true, mappings: [] } })));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    const link = await screen.findByRole('link', { name: 'set up the Custom CSV export on the project' });
+    expect(link.getAttribute('href')).toBe('/companies/4/certified-payroll/projects/5');
+    expect(screen.queryByRole('button', { name: /Export for portal/ })).toBeNull();
+  });
+
+  it('exports the report for the portal and shows a refusal in plain words', async () => {
+    const portalExports = { on: true, mappings: [{ portal_type: 'custom_csv' as const, label: 'Custom CSV', available: true, max_rows_per_file: 200, include_pii: false }] };
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: report() }
+      : listing({ weeks: [], reports: [report()], portal_exports: portalExports })));
+    const blob = new Blob(['Format\r\n'], { type: 'text/csv' });
+    vi.mocked(api.getBlobWithParams)
+      .mockResolvedValueOnce({ blob, filename: 'Certified_PROJ-A_Payroll_1_week_ending_2026-06-13_custom_csv_v1_DRAFT.csv' })
+      .mockRejectedValueOnce(new ApiError('Map every classification and deduction on this report before exporting: Classification LAB (Laborer).', 422));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    const button = await screen.findByRole('button', { name: 'Export for portal (Custom CSV)' });
+    expect(screen.getByText(/Up to 200 rows a file; a bigger week downloads as a ZIP/)).toBeTruthy();
+    await userEvent.click(button);
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(blob, 'Certified_PROJ-A_Payroll_1_week_ending_2026-06-13_custom_csv_v1_DRAFT.csv'));
+    expect(api.getBlobWithParams).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/export', { portal_type: 'custom_csv' }, { companyId: 4 });
+
+    await userEvent.click(button);
+    expect(await screen.findByText(/Map every classification and deduction/)).toBeTruthy();
+  });
+
+  it('disables the export with the reason for a replaced revision', async () => {
+    const reason = "This report was replaced by a revision, so it can't be exported. Export the latest revision instead.";
+    const replaced = report({ status: 'superseded', export_unavailable_reason: reason });
+    const portalExports = { on: true, mappings: [{ portal_type: 'custom_csv' as const, label: 'Custom CSV', available: true, max_rows_per_file: 200, include_pii: false }] };
+    vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+      ? { can_manage: true, report: replaced }
+      : listing({ weeks: [], reports: [replaced], portal_exports: portalExports })));
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+    const button = await screen.findByRole('button', { name: 'Export for portal (Custom CSV)' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(reason)).toBeTruthy();
+  });
+
   it('formats ISO dates without shifting the day', () => {
     expect(shortDate('2026-06-07')).toBe('Jun 7, 2026');
   });

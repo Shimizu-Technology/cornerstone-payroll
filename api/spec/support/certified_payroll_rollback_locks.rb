@@ -17,6 +17,8 @@ module CertifiedPayrollRollbackLocks
     tables |= CreatePayrollItemCertifiedLines::ROLLBACK_LOCK_ORDER if defined?(CreatePayrollItemCertifiedLines)
     # CP-1.5's weekly reports reference the projects and pay periods.
     tables |= CreateCertifiedPayrollReports::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollReports)
+    # CP-2.2's portal mappings reference the projects.
+    tables |= CreateCertifiedPayrollPortalMappings::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollPortalMappings)
     connection.execute("SET LOCAL lock_timeout = '5s'")
     connection.execute("LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE")
   end

@@ -6,6 +6,7 @@ require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_wage_determin
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_time_entries.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_create_payroll_item_certified_lines.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_reports.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_portal_mappings.rb")].fetch(0)
 
 # Runs inside one transaction that is rolled back: PostgreSQL DDL is
 # transactional, so the schema is untouched afterwards.
@@ -20,6 +21,8 @@ RSpec.describe CreateCertifiedPayrollProjectsAndClassifications, :ddl do
   let(:certified_lines) { CreatePayrollItemCertifiedLines.new.tap { |m| m.verbose = false } }
   # CP-1.5's weekly reports reference the projects, so they roll back first and come back last.
   let(:reports) { CreateCertifiedPayrollReports.new.tap { |m| m.verbose = false } }
+  # CP-2.2's portal mappings reference the projects too.
+  let(:portal_mappings) { CreateCertifiedPayrollPortalMappings.new.tap { |m| m.verbose = false } }
   let(:tables) { described_class::TABLES.map(&:to_s) }
 
   def rolled_back
@@ -42,6 +45,7 @@ RSpec.describe CreateCertifiedPayrollProjectsAndClassifications, :ddl do
 
   it "rolls back cleanly and comes back with its tables, company policies and guards" do
     rolled_back do
+      portal_mappings.down
       reports.down
       certified_lines.down
       time_entries.down
@@ -57,6 +61,7 @@ RSpec.describe CreateCertifiedPayrollProjectsAndClassifications, :ddl do
       time_entries.up
       certified_lines.up
       reports.up
+      portal_mappings.up
       tables.each do |table|
         expect(table_exists?(table)).to be(true)
         expect(policies(table)).to eq([ "company_isolation" ])

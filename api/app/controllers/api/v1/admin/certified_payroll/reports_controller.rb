@@ -11,6 +11,8 @@ module Api
         # re-check the switch and entitlement under lock in
         # ::CertifiedPayroll::Reports.
         class ReportsController < BaseController
+          PORTAL_EXPORTS_KEY = ::CertifiedPayroll::PortalMappings::KEY
+
           rescue_from ::CertifiedPayroll::ReportBuilder::NotReady do |error|
             render json: { error: error.message }, status: :conflict
           end
@@ -27,10 +29,21 @@ module Api
             render json: { error: error.message }, status: :unprocessable_entity
           end
 
-          before_action :set_private_no_store_headers, only: :pdf
+          rescue_from ::CertifiedPayroll::PortalMappings::Off do |error|
+            render json: { code: "portal_exports_off", error: error.message }, status: :forbidden
+          end
+          rescue_from ::CertifiedPayroll::PortalFormats::Unavailable, ::CertifiedPayroll::PortalExport::Refused do |error|
+            render json: { error: error.message }, status: :unprocessable_entity
+          end
+          rescue_from ::CertifiedPayroll::PortalExport::Unmapped do |error|
+            render json: { code: "unmapped", error: error.message, unmapped: error.details }, status: :unprocessable_entity
+          end
+
+          before_action :set_private_no_store_headers, only: %i[pdf export]
 
           def index
-            ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY, required_keys: [ ::CertifiedPayroll::Setup::KEY ]) do
+            ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY, required_keys: [ ::CertifiedPayroll::Setup::KEY ],
+              optional_keys: [ PORTAL_EXPORTS_KEY ]) do |activations|
               projects = CertifiedPayrollProject.where(company_id: current_company.id).ordered.to_a
               project = if params[:project_id].present?
                 projects.find { |row| row.id == params[:project_id].to_i } || raise(ActiveRecord::RecordNotFound)
@@ -43,7 +56,8 @@ module Api
                                                  requires_no_work_reports: row.requires_no_work_reports } },
                 project: project && project_json(project),
                 weeks: project ? ::CertifiedPayroll::Reports.weeks(project).reverse.map { |week| week_json(week) } : [],
-                reports: project ? reports_for(project).map { |report| report_json(report) } : []
+                reports: project ? reports_for(project).map { |report| report_json(report) } : [],
+                portal_exports: portal_exports_json(project, activations)
               }
             end
           end
@@ -110,6 +124,39 @@ module Api
             send_data bytes, filename: renderer.filename, type: "application/pdf", disposition: "attachment"
           end
 
+          # The report as a contractor-portal upload file (CP-2.2), from its frozen
+          # snapshot through the project's mapping for portal_type (default
+          # custom_csv): one CSV, or a ZIP of parts when the week has more rows
+          # than the mapping allows a file. Same access as viewing the report,
+          # and dark behind the portal exports switch (403 portal_exports_off).
+          # Audit-logged with digests and counts only: no worker data.
+          def export
+            report, mapping = ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY,
+              required_keys: [ ::CertifiedPayroll::Setup::KEY ], optional_keys: [ PORTAL_EXPORTS_KEY ]) do |activations|
+              raise ::CertifiedPayroll::PortalMappings::Off, ::CertifiedPayroll::PortalMappings::OFF_MESSAGE unless activations.key?(PORTAL_EXPORTS_KEY)
+
+              found = find_report
+              portal_type = params[:portal_type].presence || "custom_csv"
+              ::CertifiedPayroll::PortalFormats.current!(portal_type)
+              mapping = CertifiedPayrollPortalMapping.where(company_id: current_company.id, project_id: found.project_id, portal_type: portal_type).first
+              unless mapping
+                raise ::CertifiedPayroll::PortalExport::Refused,
+                  "Set up the #{::CertifiedPayroll::PortalFormats::PORTAL_LABELS.fetch(portal_type)} export on the project first."
+              end
+              [ found, mapping ]
+            end
+            portal_file = ::CertifiedPayroll::PortalExport.new(report: report, mapping: mapping)
+            bytes = portal_file.bytes
+            AuditLog.record!(
+              user: current_user, company_id: current_company.id, organization_id: current_company.organization_id,
+              action: "#{::CertifiedPayroll::Reports::AUDIT_PREFIX}#export_portal", record_type: "CertifiedPayrollReport",
+              record_id: report.id, subject_name: "#{report.project.code} #{report.label}", event_category: "compliance",
+              ip_address: request.remote_ip, user_agent: request.user_agent, metadata: portal_file.audit_metadata
+            )
+            skip_default_audit_log!
+            send_data bytes, filename: portal_file.filename, type: portal_file.content_type, disposition: "attachment"
+          end
+
           def revise
             report = ::CertifiedPayroll::Reports.revise!(report: find_report, reason: params[:reason], actor: current_user,
               expected_version: expected_version!, revalidate: revalidate)
@@ -117,6 +164,18 @@ module Api
           end
 
           private
+
+          # Whether the reports page offers Export, and for which portals this project is set up.
+          def portal_exports_json(project, activations)
+            return { on: false, mappings: [] } unless activations.key?(PORTAL_EXPORTS_KEY)
+
+            mappings = project ? CertifiedPayrollPortalMapping.where(company_id: current_company.id, project_id: project.id).order(:portal_type) : []
+            { on: true, mappings: mappings.map do |mapping|
+              { portal_type: mapping.portal_type, label: ::CertifiedPayroll::PortalFormats::PORTAL_LABELS.fetch(mapping.portal_type),
+                available: ::CertifiedPayroll::PortalFormats.available?(mapping.portal_type), max_rows_per_file: mapping.max_rows_per_file,
+                include_pii: mapping.include_pii }
+            end }
+          end
 
           def set_private_no_store_headers
             response.headers["Cache-Control"] = "private, no-store"
@@ -174,7 +233,9 @@ module Api
               # The form a PDF download is drawn on (CP-1.6); every download is a DRAFT until signing (CP-1.7).
               pdf_format: ::CertifiedPayroll::ReportFormats::CURRENT_WH347,
               # Why the WH-347 can't be downloaded (a snapshot from before its display fields were frozen), or nil.
-              pdf_unavailable_reason: ::CertifiedPayroll::Wh347Pdf.unprintable_reason(report)
+              pdf_unavailable_reason: ::CertifiedPayroll::Wh347Pdf.unprintable_reason(report),
+              # Why the report can't be exported to a portal file (CP-2.2), or nil.
+              export_unavailable_reason: ::CertifiedPayroll::PortalExport.unavailable_reason(report)
             }
             return json unless detail
 
