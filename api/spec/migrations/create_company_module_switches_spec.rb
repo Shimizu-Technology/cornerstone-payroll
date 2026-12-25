@@ -60,6 +60,7 @@ require Rails.root.join("db/migrate/20261212195350_create_certified_payroll_wage
 require Rails.root.join("db/migrate/20261213035046_create_certified_payroll_time_entries")
 require Rails.root.join("db/migrate/20261214120000_create_payroll_item_certified_lines")
 require Rails.root.join("db/migrate/20261224160000_create_certified_payroll_reports")
+require Rails.root.join("db/migrate/20261225090000_create_certified_payroll_signatures")
 require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
 require Rails.root.join("db/migrate/20261221030000_record_time_lock_actor_kinds")
 require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
@@ -175,7 +176,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_lines = CreatePayrollItemCertifiedLines.new
         # The weekly reports reference the projects, so they go before everything certified and come back last.
         certified_payroll_reports = CreateCertifiedPayrollReports.new
+        # The certifying officials and signatures reference the reports, so they go first and come back last.
+        certified_payroll_signatures = CreateCertifiedPayrollSignatures.new
         connection.execute("LOCK TABLE #{CreatePayrollItemCertifiedLines::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        certified_payroll_signatures.suppress_messages { certified_payroll_signatures.down }
         certified_payroll_reports.suppress_messages { certified_payroll_reports.down }
         certified_payroll_lines.suppress_messages { certified_payroll_lines.down }
         certified_payroll_hours.suppress_messages { certified_payroll_hours.down }
@@ -316,6 +320,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_hours.suppress_messages { certified_payroll_hours.up }
         certified_payroll_lines.suppress_messages { certified_payroll_lines.up }
         certified_payroll_reports.suppress_messages { certified_payroll_reports.up }
+        certified_payroll_signatures.suppress_messages { certified_payroll_signatures.up }
         expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
@@ -380,6 +385,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new),
         CreateTimekeepingClockRulesAndCategorySwitches.new,
         CreateTimekeepingLeaveRequests.new,
+        CreateCertifiedPayrollSignatures.new,
         CreateCertifiedPayrollReports.new,
         CreatePayrollItemCertifiedLines.new,
         CreateCertifiedPayrollTimeEntries.new,

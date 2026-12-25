@@ -60,7 +60,9 @@ RSpec.describe CertifiedPayroll::SigningCeremony do
     expect(bytes.bytesize).to eq(signature.pdf_byte_size)
     text = pdf_text(bytes)
     expect(text.join).not_to include("DRAFT")
-    expect(text[1]).to include("/s/ Pat Example", "Pat Example, #{official.title}", "07/01/2026", official.phone, official.email)
+    expect(text[1]).to include("/s/ Pat Example", "Pat Example, #{official.title}", "07/01/2026", official.email)
+    # The phone is written one digit per box on the form's phone line.
+    expect(text[1].gsub(/\s+/, "")).to include(official.phone.gsub(/\D/, ""))
     expect(text.first).to include("Signed electronically by Pat Example", "Guam time", "Signature ##{signature.id}",
       "SHA-256 #{signature.short_digest}", "Auth: MFA")
 

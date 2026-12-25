@@ -421,13 +421,14 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       text.each { |page| expect(page).to include("SUPERSEDED — a later revision replaces this report") }
       expect(text.join).not_to include("DRAFT")
 
-      # It stays SUPERSEDED once CP-1.7 makes signed reports non-draft; a signed live report carries no mark.
+      # It stays SUPERSEDED once signed (CP-1.7); a signed live report, rendered with its signature stamp, carries no mark.
       allow(renderer).to receive(:draft?).and_return(false)
       expect(renderer.watermark).to eq("SUPERSEDED")
-      signed = described_class.new(report: report_for(rows: [ row(0, 7002) ], workers: [ worker(7002, []) ], status: "signed"))
-      allow(signed).to receive(:draft?).and_return(false)
+      stamp = described_class::Stamp.new(name: "Pat Example", title: "Payroll Manager", phone: "(555) 555-0100", email: "official@example.test",
+        signed_at: Time.utc(2026, 6, 20, 2), reference: 77, digest: "b" * 12, boxes: [ true, true, true, false, false, true ])
+      signed = described_class.new(report: report_for(rows: [ row(0, 7002) ], workers: [ worker(7002, []) ], status: "signed"), stamp: stamp)
       expect(signed.watermark).to be_nil
-      expect(signed.filename).to eq("WH-347_SAMPLE-1_Payroll_5_week_ending_2026-06-13.pdf")
+      expect(signed.filename).to eq("WH-347_SAMPLE-1_Payroll_5_week_ending_2026-06-13_SIGNED.pdf")
     end
 
     it "names a live revision's file and payroll number with its revision and keeps it DRAFT" do

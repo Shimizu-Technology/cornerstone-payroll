@@ -54,6 +54,15 @@ module CertifiedPayrollSignatureHelpers
     }.merge(attributes))
   end
 
+  # Signs a ready report the short way (a direct signature row), for specs about what happens after signing.
+  def sign_report_directly!(report, signer)
+    official = CertifiedPayrollCertifyingOfficial.active.find_by(company_id: report.company_id, user_id: signer.id) ||
+      designate_official!(report.company, signer)
+    raw_signature!(report: report.reload, official: official)
+    report.update!(status: "signed")
+    report
+  end
+
   def uploaded_scan(bytes, filename: "signed.pdf", content_type: "application/pdf")
     file = Tempfile.new([ "scan", File.extname(filename) ])
     file.binmode
