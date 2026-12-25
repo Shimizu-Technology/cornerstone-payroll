@@ -217,6 +217,45 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
     end
   end
 
+  # Text that passes IS JSON OBJECT but raises on ::jsonb, left by a raw insert or import.
+  {
+    "a \\u0000 escape (22P05)" => %q({"p":"\u0000","h":{"iv":"x"}}),
+    "an unpaired surrogate (22P02)" => %q({"p":"\uD800","h":{"iv":"x"}}),
+    "an out-of-range number (22003)" => %q({"p":1e999999,"h":{"iv":"x"}})
+  }.each do |label, bad|
+    describe "an SSN with #{label}" do
+      def set_ssn(employee, value)
+        sql("UPDATE employees SET ssn_encrypted = #{ApplicationRecord.connection.quote(value)} WHERE id = #{employee.id}")
+      end
+
+      it "never crashes an employee who isn't held, as the new or the old value" do
+        other = create(:employee, company: company, email: "other@example.test", skip_initial_compensation_history: true)
+        expect(sql("SELECT #{ApplicationRecord.connection.quote(bad)} IS JSON OBJECT").values.flatten).to eq([ true ])
+        expect { set_ssn(other, bad) }.not_to raise_error
+        sql("UPDATE employees SET email = NULL, phone = '(671) 555-0103' WHERE id = #{other.id}")
+        expect(Employee.where(id: other.id).pick(:email)).to be_nil
+      end
+
+      it "as the old value lets other fields and an SSN repair save on a held employee, and as the new value is refused" do
+        worker.update_columns(email: "worker@example.test")
+        reported!
+        # The raw import that left it: past the guard, inside this example's transaction.
+        sql("ALTER TABLE employees DISABLE TRIGGER employees_certified_retention_fields")
+        set_ssn(worker, bad)
+        sql("ALTER TABLE employees ENABLE TRIGGER employees_certified_retention_fields")
+
+        sql("UPDATE employees SET email = 'moved@example.test', phone = '(671) 555-0101' WHERE id = #{worker.id}")
+        expect(Employee.where(id: worker.id).pick(:email, :phone)).to eq([ "moved@example.test", "(671) 555-0101" ])
+        refused(/certified_retention_employee/) { sql("UPDATE employees SET email = NULL WHERE id = #{worker.id}") }
+
+        Employee.find(worker.id).update_columns(ssn_encrypted: "123-45-6789")
+        expect(Employee.find(worker.id).ssn_encrypted).to eq("123-45-6789")
+        refused(/certified_retention_employee/) { set_ssn(worker, bad) }
+        expect(Employee.find(worker.id).ssn_encrypted).to eq("123-45-6789")
+      end
+    end
+  end
+
   describe "an employee on certified payroll with no report yet" do
     it "is kept once the payroll is committed, before any report is built" do
       certified_entries!(run, worker, admin, [ [ "2026-06-08", 8, project, j2.fetch(:carpenter) ] ])
@@ -307,7 +346,8 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
     snapshot = DatabaseIntegrity.snapshot_sql
     %w[payroll_item_certified_lines_retention_lock payroll_item_certified_lines_retention_no_truncate
       employees_certified_retention employees_certified_retention_fields].each { |name| expect(snapshot).to include("CREATE TRIGGER #{name}") }
-    expect(DatabaseIntegrity::FUNCTION_ATTRIBUTES).to include(CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION)
+    expect(DatabaseIntegrity::FUNCTION_ATTRIBUTES).to include(CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION,
+      CertifiedPayrollRetentionGuards::EMPLOYEE_SSN_BLANK_FUNCTION)
     expect(CertifiedPayrollRetentionGuards::EMPLOYEE_BASIC_FIELDS).not_to include("middle_name", "address_line2")
     expect(CertifiedPayroll::RetainedEmployee::BASIC_FIELDS).to eq(CertifiedPayrollRetentionGuards::EMPLOYEE_BASIC_FIELDS)
     expect(CertifiedPayroll::RetainedEmployee::HOLD_FUNCTION).to eq(CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION)

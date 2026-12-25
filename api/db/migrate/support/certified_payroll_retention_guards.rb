@@ -553,24 +553,61 @@ module CertifiedPayrollRetentionGuards
   # Ruby's String#blank? whitespace: the 25 Unicode White_Space codepoints.
   WHITESPACE = %q(E' \t\n\u000B\f\r\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000')
   # ActiveRecord encryption's message for an empty string: a JSON object
-  # whose "p" (payload) is "". Parsed as JSON (IS JSON needs PostgreSQL 16;
-  # CI runs 16 and production 17), so key order, spacing and escaped key
-  # names ("\u0070") all count. A duplicate key reads as the last one, as
-  # Ruby's JSON.parse does when the model decrypts it. A value jsonb can't
-  # hold (a \u0000 escape) raises, so that write is refused too.
-  ENCRYPTED_BLANK = "CASE WHEN %<value>s IS JSON OBJECT THEN COALESCE((%<value>s)::jsonb ->> 'p' = '', false) ELSE false END"
+  # whose "p" (payload) is "". certified_payroll_ssn_blank parses it as JSON
+  # (IS JSON needs PostgreSQL 16; CI runs 16 and production 17), so key
+  # order, spacing and escaped key names ("\u0070") all count, and a
+  # duplicate key reads as the last one, as Ruby's JSON.parse does when the
+  # model decrypts it. Some text passes IS JSON OBJECT but can't be cast to
+  # jsonb: a \u0000 escape (22P05), an unpaired surrogate such as \uD800
+  # (22P02) and a number out of range such as 1e999999 (22003), all
+  # data_exception. Such an old value counts as a value, so it can be
+  # overwritten with a real SSN; such a new value counts as blank, so a held
+  # employee is refused and anyone else saves. The trigger reads the SSN
+  # only when the SSN itself changes.
+  EMPLOYEE_SSN_BLANK_FUNCTION = "certified_payroll_ssn_blank"
   EMPLOYEE_MESSAGE = "certified_retention_employee: this employee appears on a certified payroll report kept"
 
   def self.employee_blank(record, column)
-    trimmed = "btrim(#{record}.#{column}, #{WHITESPACE})"
-    blank = "nullif(#{trimmed}, '') IS NULL"
-    column == "ssn_encrypted" ? "(#{blank} OR #{format(ENCRYPTED_BLANK, value: trimmed)})" : blank
+    "nullif(btrim(#{record}.#{column}, #{WHITESPACE}), '') IS NULL"
+  end
+
+  def self.employee_cleared(target, column)
+    if column == "ssn_encrypted"
+      return "CASE WHEN OLD.#{column} IS DISTINCT FROM NEW.#{column} " \
+        "THEN NOT #{target}.#{EMPLOYEE_SSN_BLANK_FUNCTION}(OLD.#{column}, false) " \
+        "AND #{target}.#{EMPLOYEE_SSN_BLANK_FUNCTION}(NEW.#{column}, true) ELSE false END"
+    end
+
+    "(NOT #{employee_blank('OLD', column)} AND #{employee_blank('NEW', column)})"
   end
 
   def self.employee_schema_sql(schema)
     target = PG::Connection.quote_ident(schema)
-    cleared = EMPLOYEE_BASIC_FIELDS.map { |column| "(NOT #{employee_blank('OLD', column)} AND #{employee_blank('NEW', column)})" }
+    cleared = EMPLOYEE_BASIC_FIELDS.map { |column| employee_cleared(target, column) }
     <<~SQL
+      CREATE OR REPLACE FUNCTION #{EMPLOYEE_SSN_BLANK_FUNCTION}(p_value text, p_unparsable_blank boolean)
+      RETURNS boolean
+      LANGUAGE plpgsql
+      STABLE
+      SET search_path = pg_catalog, pg_temp
+      AS $$
+      DECLARE
+        v_value text := btrim(p_value, #{WHITESPACE});
+      BEGIN
+        IF nullif(v_value, '') IS NULL THEN
+          RETURN true;
+        END IF;
+        IF NOT (v_value IS JSON OBJECT) THEN
+          RETURN false;
+        END IF;
+        BEGIN
+          RETURN COALESCE(v_value::jsonb ->> 'p' = '', false);
+        EXCEPTION WHEN data_exception THEN
+          RETURN p_unparsable_blank;
+        END;
+      END;
+      $$;
+
       CREATE OR REPLACE FUNCTION #{EMPLOYEE_HOLD_FUNCTION}(p_employee_id bigint, p_company_id bigint)
       RETURNS TABLE (held boolean, until_on date)
       LANGUAGE sql
@@ -646,6 +683,7 @@ module CertifiedPayrollRetentionGuards
       DROP TRIGGER IF EXISTS #{EMPLOYEE_DELETE_TRIGGER} ON employees;
       DROP FUNCTION IF EXISTS #{EMPLOYEE_FUNCTION_NAME}();
       DROP FUNCTION IF EXISTS #{EMPLOYEE_HOLD_FUNCTION}(bigint, bigint);
+      DROP FUNCTION IF EXISTS #{EMPLOYEE_SSN_BLANK_FUNCTION}(text, boolean);
     SQL
   end
 
