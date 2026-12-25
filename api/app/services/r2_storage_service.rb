@@ -161,10 +161,12 @@ class R2StorageService
     false
   end
 
-  # Delete an object
+  # Delete an object. A certified payroll record under its retention period is
+  # refused (CertifiedPayroll::RetentionHold::Held), whoever asks.
   #
   # @param key [String] The object key
   def delete(key)
+    CertifiedPayroll::RetentionHold.refuse_delete!(key)
     validate_staging_storage!
     return unless StagingStoragePolicy.delete_allowed?(key)
     return delete_locally(key) unless configured?

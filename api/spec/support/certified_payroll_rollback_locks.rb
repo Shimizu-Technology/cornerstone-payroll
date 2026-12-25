@@ -19,6 +19,8 @@ module CertifiedPayrollRollbackLocks
     tables |= CreateCertifiedPayrollReports::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollReports)
     # CP-1.7's officials and signatures reference the reports, so specs that roll back the reports roll them back first.
     tables |= CreateCertifiedPayrollSignatures::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollSignatures)
+    # CP-1.8a's retention lock sits on all of them and rolls back first.
+    tables |= AddCertifiedPayrollRetentionLock::ROLLBACK_LOCK_ORDER if defined?(AddCertifiedPayrollRetentionLock)
     connection.execute("SET LOCAL lock_timeout = '5s'")
     connection.execute("LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE")
   end

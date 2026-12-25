@@ -3,6 +3,7 @@
 require "rails_helper"
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_wage_determinations_and_rates.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_create_payroll_item_certified_lines.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_lock.rb")].fetch(0)
 
 # Runs inside one transaction that is rolled back: PostgreSQL DDL is
 # transactional, so the schema is untouched afterwards. The spec isn't
@@ -15,6 +16,8 @@ RSpec.describe CreateCertifiedPayrollWageDeterminationsAndRates, :ddl do
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
   # CP-1.3a's certified lines and their guards sit on these tables, so they roll back first and come back last.
   let(:certified_lines) { CreatePayrollItemCertifiedLines.new.tap { |m| m.verbose = false } }
+  # CP-1.8a's retention lock sits on this table: off first, on last.
+  let(:retention) { AddCertifiedPayrollRetentionLock.new.tap { |m| m.verbose = false } }
   let(:tables) { described_class::TABLES.map(&:to_s) }
 
   def rolled_back
@@ -43,6 +46,7 @@ RSpec.describe CreateCertifiedPayrollWageDeterminationsAndRates, :ddl do
 
   it "rolls back cleanly and comes back with its tables, company policies, guards and the layer date guard" do
     rolled_back do
+      retention.down
       certified_lines.down
       migration.down
       tables.each { |table| expect(table_exists?(table)).to be(false) }
@@ -54,6 +58,7 @@ RSpec.describe CreateCertifiedPayrollWageDeterminationsAndRates, :ddl do
 
       migration.up
       certified_lines.up
+      retention.up
       tables.each do |table|
         expect(table_exists?(table)).to be(true)
         expect(policies(table)).to eq([ "company_isolation" ])

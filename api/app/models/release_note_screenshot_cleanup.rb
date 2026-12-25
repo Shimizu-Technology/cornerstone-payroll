@@ -20,7 +20,9 @@ class ReleaseNoteScreenshotCleanup < ApplicationRecord
 
       self.attempts += 1
       begin
-        if ReleaseNoteScreenshot.exists?(storage_key: storage_key)
+        if CertifiedPayroll::RetentionHold.held?(storage_key)
+          Rails.logger.warn("[ReleaseNoteScreenshotCleanup] Skipped cleanup for a retained certified payroll key")
+        elsif ReleaseNoteScreenshot.exists?(storage_key: storage_key)
           Rails.logger.warn("[ReleaseNoteScreenshotCleanup] Skipped cleanup for committed screenshot key #{storage_key}")
         else
           (storage || R2StorageService.new).delete(storage_key)

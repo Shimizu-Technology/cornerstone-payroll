@@ -25,7 +25,10 @@ module CertifiedPayrollSignatureGuards
   # Fixed from insert on; revoked_at and revoked_by_user_id change once, from empty.
   OFFICIAL_FIXED_COLUMNS = %w[id company_id user_id title phone email designated_at designated_by_user_id created_at].freeze
 
-  def self.schema_sql(schema)
+  # retention_lock (CP-1.8a): a signature DELETE is left to the retention lock
+  # trigger, which refuses it until the signed report's retention date has
+  # passed. Updates and TRUNCATE stay refused.
+  def self.schema_sql(schema, retention_lock: false)
     target = PG::Connection.quote_ident(schema)
     fixed = OFFICIAL_FIXED_COLUMNS.map { |column| "NEW.#{column}" }.join(", ")
     old_fixed = OFFICIAL_FIXED_COLUMNS.map { |column| "OLD.#{column}" }.join(", ")
@@ -78,7 +81,7 @@ module CertifiedPayrollSignatureGuards
       DECLARE
         v_report record;
         v_official record;
-      BEGIN
+      BEGIN#{retention_delete_pass(retention_lock)}
         IF TG_OP <> 'INSERT' THEN
           RAISE EXCEPTION 'certified_signature_immutable: a Statement of Compliance signature is never changed or removed; build a revision instead'
             USING ERRCODE = 'check_violation';
@@ -113,6 +116,10 @@ module CertifiedPayrollSignatureGuards
         BEFORE TRUNCATE ON #{SIGNATURES_TABLE}
         FOR EACH STATEMENT EXECUTE FUNCTION #{SIGNATURE_FUNCTION_NAME}();
     SQL
+  end
+
+  def self.retention_delete_pass(retention_lock)
+    retention_lock ? "\n  IF TG_OP = 'DELETE' THEN\n    RETURN OLD;\n  END IF;" : ""
   end
 
   def self.drop_sql

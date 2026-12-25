@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_25_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -560,6 +560,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
     t.bigint "created_by_user_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.date "retention_locked_until"
     t.index "company_id, lower(btrim((code)::text))", name: "idx_certified_payroll_projects_code", unique: true
     t.index ["archived_by_user_id"], name: "idx_certified_payroll_projects_archived_by", where: "(archived_by_user_id IS NOT NULL)"
     t.index ["company_id", "status"], name: "idx_certified_payroll_projects_company_status"
@@ -604,6 +605,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
     t.bigint "created_by_user_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.date "retention_locked_until"
     t.index ["built_by_user_id"], name: "idx_certified_reports_built_by"
     t.index ["company_id", "project_id", "week_starting_on"], name: "idx_certified_reports_company_week"
     t.index ["created_by_user_id"], name: "idx_certified_reports_created_by"

@@ -47,7 +47,10 @@ module CertifiedPayrollReportGuards
     snapshot_sha256 built_at built_by_user_id
   ].freeze
 
-  def self.schema_sql(schema, require_signature: false)
+  # retention_lock (CP-1.8a): a DELETE is left to the retention lock trigger
+  # (CertifiedPayrollRetentionGuards), which refuses it until the report's
+  # retention date has passed. TRUNCATE stays refused.
+  def self.schema_sql(schema, require_signature: false, retention_lock: false)
     target = PG::Connection.quote_ident(schema)
     identity = IDENTITY_COLUMNS.map { |column| "NEW.#{column}" }.join(", ")
     old_identity = IDENTITY_COLUMNS.map { |column| "OLD.#{column}" }.join(", ")
@@ -64,7 +67,7 @@ module CertifiedPayrollReportGuards
         v_previous record;
         v_earlier record;#{signature_declaration(require_signature)}
       BEGIN
-        IF TG_OP = 'TRUNCATE' OR TG_OP = 'DELETE' THEN
+        IF TG_OP = 'TRUNCATE' OR TG_OP = 'DELETE' THEN#{retention_delete_pass(retention_lock)}
           RAISE EXCEPTION 'certified_report_kept: certified payroll reports are kept; build a new revision instead'
             USING ERRCODE = 'check_violation';
         END IF;
@@ -130,6 +133,10 @@ module CertifiedPayrollReportGuards
         BEFORE TRUNCATE ON #{TABLE}
         FOR EACH STATEMENT EXECUTE FUNCTION #{TRIGGER_FUNCTION_NAME}();
     SQL
+  end
+
+  def self.retention_delete_pass(retention_lock)
+    retention_lock ? "\n  IF TG_OP = 'DELETE' THEN\n    RETURN OLD;\n  END IF;" : ""
   end
 
   def self.signature_declaration(require_signature)

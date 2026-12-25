@@ -170,6 +170,7 @@ class ClientDocumentScanner
     end
 
     def delete_scan_object(key, document)
+      CertifiedPayroll::RetentionHold.refuse_delete!(key)
       client.delete_object(bucket: scan_bucket, key: key)
       true
     rescue Aws::S3::Errors::NoSuchKey, Aws::S3::Errors::NotFound

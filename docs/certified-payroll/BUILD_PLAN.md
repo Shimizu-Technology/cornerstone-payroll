@@ -320,6 +320,33 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
 - **Files:** `db/migrate/support/certified_payroll_guards.rb`, `database_integrity.rb`, retention hold service, cleanup jobs, lint spec.
 - **Acceptance:** delete attempts before the lock date fail at the DB; deleting an employee on a retained report fails; a cleanup job cannot delete a held object.
 - **Depends on:** CP-1.7.
+- **As built (PR A, tables certified payroll owns):**
+  - **Migration `20261225130000`** adds `retention_locked_until` to `certified_payroll_projects` and `certified_payroll_reports` and backfills both. No new table, so `RLS_PROTECTED_TABLES` is unchanged (335 on main). `down` refuses while any report, signature or wage determination exists, or any hours on a committed payroll ("roll forward").
+  - **Retention date** (`db/migrate/support/certified_payroll_retention_guards.rb`): the later of the pay date + 6 years and the prime contract completion date + 3 years. While the project has no completion date the date is blank, which means the record is held with no end date.
+    - A report's pay date is the latest pay date of its pay periods. A No Work report has none, so its week ending date stands in.
+    - A project's date uses the latest pay date of any of its reports.
+    - Triggers keep both dates. Building or rebuilding a report refreshes its project. Changing a project's completion date recomputes every report of the project. Any date the application writes is replaced by the computed one.
+  - **The lock** (`enforce_certified_payroll_retention`, two triggers per table, checked by `DatabaseIntegrity`). Before the date, the database refuses to delete:
+    - a report (its own date);
+    - a signature (its report's date);
+    - a project or a wage determination row, which holds the WD PDF's key (the project's date);
+    - certified hours once their payroll is committed. A covered entry uses its pay date and its project's completion date; a private entry is held for its pay date + 6 years. Hours on an open payroll can still be fixed.
+    - The database's UTC date is compared, so "today" counts as before.
+    - TRUNCATE is always refused. Records leave one at a time, after their date.
+    - A row whose report, project or pay period can't be read is held. A table the function has no rule for is refused too, so a later slice can't attach the trigger and forget the rule.
+  - **After the date** (SPEC §6 item 4): the lock lets the delete through. Earlier slices refused every delete of reports, signatures, projects and WDs and left the dated lock to this slice; their guards now hand a DELETE to the lock, while updates and truncation stay as before. The other rules still apply: the CP-1.1 hours lock keeps hours on a committed payroll, foreign keys keep a report while its signature exists, and the CP-1.3a guards keep a WD a frozen line used.
+  - **Tables that don't exist yet:** OT agreements, project contract and modification documents, apprentice enrollments and ratio evidence (Phase 3) are listed in `CertifiedPayrollRetentionGuards::FUTURE_RETAINED_TABLES`. Each slice that builds one adds a branch to the function and its table to `RETAINED_TABLES`, so `DatabaseIntegrity` installs and checks its triggers. Certifying officials and classifications keep their never-delete rule.
+  - **Stored files:** `CertifiedPayroll::RetentionHold.held?(key)` says whether a stored file is a record still held:
+    - a signed WH-347 or ink-signed scan, held by its report's date;
+    - a wage determination PDF, current or replaced (found through its `attach_document` audit entry), held by its project's date.
+    - It asks the database function `certified_payroll_storage_key_held`, which can see every company's rows and returns only yes or no. A key outside `certified_payroll/` costs no query and is never held. An upload no record names, such as one left by a failed signing, isn't held, so its cleanup still runs.
+  - **Who checks:**
+    - `PortalUploadCleanupJob` and `ReleaseNoteScreenshotCleanupJob` (through `ReleaseNoteScreenshotCleanup#process_now!`) skip a held key and mark the cleanup done.
+    - The two tax cleanup jobs refuse loudly if one ever meets a held key.
+    - The storage adapters that call the object store's delete API (`R2StorageService#delete`, `TaxDocumentStorage#delete`, the GuardDuty scan adapter) refuse a held key (`RetentionHold::Held`), so every other service is covered too.
+    - `spec/lint/retention_hold_lint_spec.rb` fails when a job deletes stored objects without calling `RetentionHold`, or when code calls the object store's delete API without it. A stub tree in the spec proves it catches both.
+  - **Key prefix and bucket lock:** CP-1.7 already writes signed files under `certified_payroll/company_<id>/signed_reports/YYYY/MM/<uuid>.<ext>`, and CP-0.4 writes WD PDFs under `certified_payroll/company_<id>/wage_determinations/YYYY/MM/<uuid>.pdf`. The fixed top-level prefix `certified_payroll/` holds only certified payroll files, so it serves as the dedicated prefix and nothing moved. Suggested production rule, not applied: an R2 bucket lock rule on prefix `certified_payroll/` keeping each object 2,192 days (6 years, leap days included) from upload. The application's hold covers the longer completion-date periods. The rule would also keep the rare upload left by a failed signing; that cleanup then retries without harm. Staging writes under its own write prefix, which this rule doesn't match. No bucket setting was changed.
+  - **Not in PR A:** the frozen lines (`payroll_item_certified_lines`) and the employee delete paths sit on shared payroll tables and models, so they follow in PR B.
 
 #### CP-1.8b Corrections and report revisions — Money
 - **Scope:** Three paths, each producing a new revision (same sequence number, `revision_number + 1`, a "Revised" note, new signature) and marking the previous revision `superseded`:

@@ -68,7 +68,7 @@ RSpec.describe "Certified payroll setup tables RLS isolation", :rls, type: :mode
 
   it "keeps the archive-only and identity guards working under payroll_app" do
     TenantScope.with_company(company_a.id) do
-      { "DELETE FROM certified_payroll_projects WHERE id = #{@a.fetch(:project).id}" => /archived, never deleted/,
+      { "DELETE FROM certified_payroll_projects WHERE id = #{@a.fetch(:project).id}" => /certified_retention_locked/,
         "DELETE FROM certified_payroll_classifications WHERE id = #{@a.fetch(:classification).id}" => /archived, never deleted/,
         "UPDATE certified_payroll_project_regimes SET regime_key = 'govguam_ch55' WHERE id = #{@a.fetch(:regime).id}" => /keeps its project and regime/ }
         .each do |statement, message|

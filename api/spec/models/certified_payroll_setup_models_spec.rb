@@ -122,7 +122,8 @@ RSpec.describe "Certified payroll projects, regimes and classifications" do
       project = project!
       expect { project.destroy }.not_to change(described_class, :count)
       expect(project.errors).to be_empty
-      db_error(ActiveRecord::StatementInvalid, /archived, never deleted/) { described_class.where(id: project.id).delete_all }
+      # CP-1.8a: the retention lock decides a project delete (held while it has no completion date).
+      db_error(ActiveRecord::StatementInvalid, /certified_retention_locked/) { described_class.where(id: project.id).delete_all }
       db_error(ActiveRecord::StatementInvalid, /keep their company and creator/) { project.update_columns(company_id: other_company.id) }
       db_error(ActiveRecord::StatementInvalid, /keep their company and creator/) { project.update_columns(created_by_user_id: create(:user, company: company).id) }
       db_error(ActiveRecord::StatementInvalid, /archived, never deleted/) { ApplicationRecord.connection.execute("TRUNCATE certified_payroll_projects CASCADE") }

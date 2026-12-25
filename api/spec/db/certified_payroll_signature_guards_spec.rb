@@ -72,7 +72,8 @@ RSpec.describe "Certified payroll signature guards (CP-1.7)" do
       signature = signed_report!.signature
       refused(/certified_signature_immutable/) { sql("UPDATE certified_payroll_signatures SET signer_title = 'Owner' WHERE id = #{signature.id}") }
       refused(/certified_signature_immutable/) { sql("UPDATE certified_payroll_signatures SET pdf_sha256 = '#{'f' * 64}' WHERE id = #{signature.id}") }
-      refused(/certified_signature_immutable/) { sql("DELETE FROM certified_payroll_signatures WHERE id = #{signature.id}") }
+      # CP-1.8a: the retention lock decides a delete (held while the project has no completion date).
+      refused(/certified_retention_locked/) { sql("DELETE FROM certified_payroll_signatures WHERE id = #{signature.id}") }
       refused(/certified_signature_immutable/) { sql("TRUNCATE certified_payroll_signatures") }
       expect(signature.reload).to be_readonly
       expect { signature.destroy }.to raise_error(ActiveRecord::ReadOnlyRecord)
