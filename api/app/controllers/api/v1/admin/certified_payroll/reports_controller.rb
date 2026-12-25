@@ -29,6 +29,10 @@ module Api
             render json: { error: error.message }, status: :unprocessable_entity
           end
 
+          # Declared before SecondFactorRequired (a Refused): Rails uses the last matching handler.
+          rescue_from ::CertifiedPayroll::SigningCeremony::Refused do |error|
+            render json: { error: error.message, code: error.code }, status: error.status
+          end
           rescue_from ::CertifiedPayroll::SigningCeremony::SecondFactorRequired do |error|
             # Always a second factor, whatever REQUIRE_MFA says (never MfaPolicy.step_up_level).
             if impersonated_session?
@@ -38,9 +42,6 @@ module Api
             else
               render_enrollment_required(message: error.message)
             end
-          end
-          rescue_from ::CertifiedPayroll::SigningCeremony::Refused do |error|
-            render json: { error: error.message, code: error.code }, status: error.status
           end
           rescue_from ::CertifiedPayroll::SignedDocumentDownload::IntegrityError do |error|
             render json: { error: error.message }, status: :service_unavailable
