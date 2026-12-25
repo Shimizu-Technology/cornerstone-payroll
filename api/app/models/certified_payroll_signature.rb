@@ -36,6 +36,7 @@ class CertifiedPayrollSignature < ApplicationRecord
   validates :box5_confirmed, inclusion: { in: [ true ] }
   validates :pdf_byte_size, numericality: { only_integer: true, greater_than: 0 }
   validate :matches_report_and_official
+  validate :second_factor_fresh_at_signing
   validate :boxes_shape
   validate :document_type
 
@@ -73,6 +74,14 @@ class CertifiedPayrollSignature < ApplicationRecord
   end
 
   private
+
+  # The second factor was verified within the step-up window before signing (the DB checks the same).
+  def second_factor_fresh_at_signing
+    return if second_factor_verified_at.blank? || signed_at.blank?
+    return if second_factor_verified_at.between?(signed_at - MfaPolicy::STEP_UP_MAX_AGE_MINUTES.minutes, signed_at)
+
+    errors.add(:second_factor_verified_at, "must be within #{MfaPolicy::STEP_UP_MAX_AGE_MINUTES} minutes before signing")
+  end
 
   def matches_report_and_official
     if report && (report.company_id != company_id || report.snapshot_sha256 != snapshot_sha256)

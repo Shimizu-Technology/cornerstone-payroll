@@ -58,7 +58,7 @@ const ready: CertifiedReportRecord = {
 
 const signature: CertifiedReportSignature = {
   id: 77, signing_method: 'electronic', signer_name: 'Sample Official', signer_title: 'Payroll Manager', signed_at: '2026-06-20T02:00:00Z',
-  statement_boxes: [true, true, true, false, false, true], box5_fringe_benefits: false, form_version: 'wh347_2025_01',
+  statement_boxes: [true, true, true, false, true, true], box5_fringe_benefits: true, form_version: 'wh347_2025_01',
   payload_sha256: 'b'.repeat(64), pdf_sha256: 'c'.repeat(64), pdf_content_type: 'application/pdf',
 };
 const signed: CertifiedReportRecord = { ...ready, status: 'signed', version: 'v-signed', signature };
@@ -76,7 +76,8 @@ const ceremony: CertifiedSigningCeremony = {
   ],
   warning: 'The willful falsification of any of the above statements may subject the contractor or subcontractor to civil or criminal prosecution.',
   notice: 'When you select Sign, you are signing this Statement of Compliance. Your electronic signature counts the same as signing the form in ink.',
-  default_boxes: [true, true, true, false, false, true], box5_required: false, copeland_guard: true,
+  // The report pays $40.00 cash in lieu of fringes, so Box 5 applies and stays marked.
+  default_boxes: [true, true, true, false, true, true], box5_required: true, copeland_guard: true,
   official: { id: 3, name: 'Sample Official', title: 'Payroll Manager' }, max_name_length: 80, step_up_minutes: 10,
 };
 
@@ -179,16 +180,19 @@ for (const viewport of VIEWPORTS) {
       await sign.click();
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByText(ceremony.intro)).toBeVisible();
+      await expect(dialog.getByText('Were fringe benefits paid in cash and/or to bona fide plans, funds or programs? (Box 5)')).toBeVisible();
       await dialog.getByLabel('Type your full name').fill('Sample Official');
-      await dialog.getByRole('radio', { name: 'No' }).check();
+      await expect(dialog.getByRole('radio', { name: 'Yes' })).toBeChecked();
+      await expect(dialog.getByRole('radio', { name: 'No' })).toBeDisabled();
       await dialog.getByRole('checkbox').check();
       await capture(page, '02-sign-dialog', viewport.width);
       await dialog.getByRole('button', { name: 'Sign' }).click();
 
       await expect(page.getByText('Signed electronically by Sample Official, Payroll Manager')).toBeVisible();
+      await expect(page.getByText(/Fringe benefits paid in cash and\/or to plans \(Box 5\): Yes/)).toBeVisible();
       expect(captured.signBodies).toEqual([{
         version: 'v-ready', ceremony_version: 'cp-soc-2026-12', ceremony_digest: 'd'.repeat(64),
-        typed_name: 'Sample Official', title: 'Payroll Manager', box5: false, attested: true,
+        typed_name: 'Sample Official', title: 'Payroll Manager', box5: true, attested: true,
       }]);
       const download = page.getByRole('button', { name: 'Download signed WH-347' });
       await expect(download).toBeVisible();
@@ -211,7 +215,8 @@ for (const viewport of VIEWPORTS) {
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByLabel(/Signed scan/)).toBeAttached();
       await dialog.getByLabel('Type your full name').fill('Sample Official');
-      await dialog.getByRole('radio', { name: 'No' }).check();
+      await expect(dialog.getByRole('radio', { name: 'Yes' })).toBeChecked();
+      await expect(dialog.getByRole('radio', { name: 'No' })).toBeDisabled();
       await dialog.getByRole('checkbox').check();
       await dialog.getByRole('button', { name: 'Record ink signature' }).click();
       await expect(dialog.getByText('Choose the signed scan to upload.')).toBeVisible();

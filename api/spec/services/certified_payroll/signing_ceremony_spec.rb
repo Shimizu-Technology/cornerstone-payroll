@@ -204,6 +204,107 @@ RSpec.describe CertifiedPayroll::SigningCeremony do
     end
   end
 
+  describe "review round 1" do
+    let!(:report) { ready_j2_report! }
+
+    it "refuses when the official's designation was replaced between the checks and the lock" do
+      official
+      replaced_at = 1.minute.ago
+      official.update!(revoked_at: replaced_at, revoked_by: admin)
+      replacement = designate_official!(company, admin)
+      # The first check sees the old designation (as it was before the swap); the check under the lock sees the new one.
+      allow(CertifiedPayroll::CertifyingOfficials).to receive(:active_for).and_return(official, replacement)
+      allow(CertifiedPayroll::CertifyingOfficials).to receive(:eligible?).and_return(true)
+      expect { ceremony_for(report, admin).sign!(sign_params(report, admin, replacement)) }
+        .to raise_error(CertifiedPayroll::Setup::Conflict, /designation changed/)
+      expect(CertifiedPayrollSignature.count).to eq(0)
+      expect(report.reload.status).to eq("ready_for_signature")
+    end
+
+    it "signs with a #{described_class::MAX_NAME_LENGTH}-character title, the longest a designation allows" do
+      expect(described_class::MAX_NAME_LENGTH).to eq(CertifiedPayrollCertifyingOfficial.validators_on(:title)
+        .grep(ActiveModel::Validations::LengthValidator).sole.options.fetch(:maximum))
+      long = designate_official!(company, admin, title: ("Senior Payroll Compliance Officer " * 10).strip.first(described_class::MAX_NAME_LENGTH))
+      signature = ceremony_for(report, admin).sign!(sign_params(report, admin, long))
+      expect(signature.signer_title.length).to eq(described_class::MAX_NAME_LENGTH)
+    end
+
+    it "refuses someone who isn't the official before asking for a second factor or reading the scan" do
+      official
+      other = create(:user, company: company, organization: setup.fetch(:organization), role: "super_admin", clerk_id: "user_not_official")
+      expect(CertifiedPayroll::WetScanValidator).not_to receive(:new)
+      stale = session_claims(other, fva: [ 0, -1 ])
+      expect { ceremony_for(report, other, claims: stale).sign!(sign_params(report, other, official)) }
+        .to raise_error(described_class::Refused, /designated certifying official/)
+      expect { ceremony_for(report, other).wet_sign!(sign_params(report, other, official), file: nil) }
+        .to raise_error(described_class::Refused, /designated certifying official/)
+      expect { ceremony_for(report, admin, claims: session_claims(admin, fva: [ 0, -1 ])).wet_sign!(sign_params(report, admin, official), file: nil) }
+        .to raise_error(described_class::SecondFactorRequired)
+    end
+
+    it "refuses signing a No Work report while a payroll that overlaps its week is open" do
+      official
+      project.update!(requires_no_work_reports: true)
+      no_work = CertifiedPayroll::Reports.build!(project: project.reload, week_starting_on: "2026-06-14", final_report: false, actor: admin)
+      expect(no_work.no_work_performed).to be(true)
+      no_work = ready_report!(no_work, admin)
+      weekly_run!(company, "2026-06-14", "2026-06-20", "2026-06-26")
+      expect { ceremony_for(no_work, admin).sign!(sign_params(no_work, admin, official)) }
+        .to raise_error(CertifiedPayroll::Setup::Conflict, /isn't committed yet, so it can't be reported as No Work/)
+      expect(no_work.reload.status).to eq("ready_for_signature")
+    end
+
+    it "keeps the connection usable to clean up the stored copy when the insert fails inside a caller's transaction" do
+      official
+      storage = R2StorageService.new
+      keys = []
+      allow(storage).to receive(:upload_immutable_private).and_wrap_original do |original, key, *args, **kwargs|
+        keys << key
+        original.call(key, *args, **kwargs)
+      end
+      # A real database error, which aborts the surrounding transaction unless the signing runs in its own savepoint.
+      allow(CertifiedPayroll::Reports).to receive(:audit!) { CertifiedPayrollSignature.connection.execute("SELECT 1 / 0") }
+      CertifiedPayrollSignature.transaction do
+        expect { ceremony_for(report, admin, storage: storage).sign!(sign_params(report, admin, official)) }
+          .to raise_error(ActiveRecord::StatementInvalid, /division by zero/)
+        expect(CertifiedPayrollSignature.connection.select_value("SELECT 1")).to eq(1)
+      end
+      expect(keys.size).to eq(1)
+      expect(storage.exists?(keys.first)).to be(false)
+      expect(PortalUploadCleanup.where(file_key: keys.first)).to be_empty
+    end
+
+    it "keeps the signed document when a cleanup request names it after the signature committed" do
+      official
+      storage = R2StorageService.new
+      allow(R2StorageService).to receive(:new).and_return(storage)
+      signature = ceremony_for(report, admin, storage: storage).sign!(sign_params(report, admin, official))
+      cleanup = PortalUploadCleanup.create!(company_id: company.id, file_key: signature.pdf_storage_key)
+
+      PortalUploadCleanupJob.perform_now(cleanup.id)
+
+      expect(cleanup.reload.completed_at).to be_present
+      expect(storage.download(signature.pdf_storage_key).bytesize).to eq(signature.pdf_byte_size)
+    end
+
+    it "keeps a designation's phone and email out of logs and inspect output" do
+      expect(CertifiedPayrollCertifyingOfficial.filter_attributes).to include(:phone, :email)
+      expect(official.inspect).not_to include(official.phone, official.email)
+    end
+
+    it "keeps the second factor inside the step-up window before signing, in the model and the database" do
+      official
+      late = signature_row_attributes(report, official, second_factor_verified_at: (MfaPolicy::STEP_UP_MAX_AGE_MINUTES + 1).minutes.ago)
+      record = CertifiedPayrollSignature.new(late)
+      expect(record).not_to be_valid
+      expect(record.errors[:second_factor_verified_at]).to include("must be within #{MfaPolicy::STEP_UP_MAX_AGE_MINUTES} minutes before signing")
+      expect do
+        CertifiedPayrollSignature.transaction(requires_new: true) { record.save!(validate: false) }
+      end.to raise_error(ActiveRecord::StatementInvalid, /certified_signatures_factor_order_check/)
+      expect(CertifiedPayrollSignature.new(signature_row_attributes(report, official, second_factor_verified_at: 2.minutes.ago))).to be_valid
+    end
+  end
+
   describe "the wet-signature path" do
     let!(:report) { ready_j2_report! }
 

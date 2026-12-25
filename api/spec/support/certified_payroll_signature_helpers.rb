@@ -38,9 +38,13 @@ module CertifiedPayrollSignatureHelpers
 
   # A signature row inserted directly (database guard specs): valid for a ready report and an active designation.
   def raw_signature!(report:, official:, **attributes)
+    CertifiedPayrollSignature.create!(signature_row_attributes(report, official, **attributes))
+  end
+
+  def signature_row_attributes(report, official, **attributes)
     boxes = [ true, true, true, false, false, true ]
     payload = CertifiedPayrollSignature.canonical_payload("report_id" => report.id, "snapshot_sha256" => report.snapshot_sha256)
-    CertifiedPayrollSignature.create!({
+    {
       company_id: report.company_id, report: report, certifying_official: official, signer_user_id: official.user_id,
       signing_method: "electronic", ceremony_version: CertifiedPayroll::SigningCeremony::VERSION,
       ceremony_digest: CertifiedPayroll::SigningCeremony::DIGEST, payload: payload,
@@ -51,7 +55,7 @@ module CertifiedPayrollSignatureHelpers
       form_template_sha256: CertifiedPayroll::ReportFormats.fetch("wh347_2025_01").template_sha256, renderer_version: "spec",
       pdf_storage_key: "certified_payroll/spec/#{SecureRandom.uuid}.pdf", pdf_sha256: "d" * 64, pdf_content_type: "application/pdf",
       pdf_byte_size: 100, signed_at: Time.current, ip_address: "203.0.113.7"
-    }.merge(attributes))
+    }.merge(attributes)
   end
 
   # Signs a ready report the short way (a direct signature row), for specs about what happens after signing.

@@ -695,7 +695,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
     t.check_constraint "ceremony_digest::text ~ '^[0-9a-f]{64}$'::text AND payload_sha256::text ~ '^[0-9a-f]{64}$'::text AND snapshot_sha256::text ~ '^[0-9a-f]{64}$'::text AND session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text AND pdf_sha256::text ~ '^[0-9a-f]{64}$'::text AND form_template_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "certified_signatures_digest_check"
     t.check_constraint "jsonb_typeof(statement_boxes) = 'array'::text AND jsonb_array_length(statement_boxes) = 6 AND (statement_boxes -> 4) = to_jsonb(box5_fringe_benefits) AND jsonb_typeof(payload) = 'object'::text", name: "certified_signatures_boxes_check"
     t.check_constraint "pdf_byte_size > 0 AND pdf_storage_key::text !~ '://'::text", name: "certified_signatures_document_check"
-    t.check_constraint "second_factor_verified_at <= signed_at", name: "certified_signatures_factor_order_check"
+    t.check_constraint "second_factor_verified_at <= signed_at AND second_factor_verified_at >= (signed_at - '00:10:00'::interval)", name: "certified_signatures_factor_order_check"
     t.check_constraint "signing_method::text = 'electronic'::text AND pdf_content_type::text = 'application/pdf'::text OR signing_method::text = 'wet'::text AND (pdf_content_type::text = ANY (ARRAY['application/pdf'::character varying, 'image/png'::character varying, 'image/jpeg'::character varying]::text[]))", name: "certified_signatures_document_type_check"
     t.check_constraint "signing_method::text = ANY (ARRAY['electronic'::character varying, 'wet'::character varying]::text[])", name: "certified_signatures_method_check"
   end

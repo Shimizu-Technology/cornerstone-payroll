@@ -409,6 +409,19 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       expect(pdf_text(renderer.generate).length).to eq(renderer.page_count)
     end
 
+    it "fits the longest name and title a certifying official can sign with (#{CertifiedPayroll::SigningCeremony::MAX_NAME_LENGTH} characters each)" do
+      limit = CertifiedPayroll::SigningCeremony::MAX_NAME_LENGTH
+      name = ("Maria Example " * 20).strip.first(limit)
+      title = ("Senior Payroll Compliance Officer " * 10).strip.first(limit)
+      stamp = described_class::Stamp.new(name: name, title: title, phone: "(555) 555-0100", email: "#{'o' * 60}@example.test",
+        signed_at: Time.utc(2026, 6, 20, 2), reference: 1_234_567, digest: "b" * 12, boxes: [ true, true, true, false, true, true ])
+      renderer = described_class.new(report: report_for(rows: [ row(0, 7003) ], workers: [ worker(7003, []) ], status: "signed"), stamp: stamp)
+      # Drawing refuses any clipped box, so a clean render proves the stamp fits.
+      text = pdf_text(renderer.generate)
+      expect(text.length).to eq(renderer.page_count)
+      expect(text.join.gsub(/\s+/, " ")).to include("Signature #1234567")
+    end
+
     it "marks a superseded revision SUPERSEDED, not DRAFT, and names the file so" do
       renderer = described_class.new(report: report_for(rows: [ row(0, 7001) ], workers: [ worker(7001, []) ], status: "superseded",
         revision: 1, reason: "Corrected a classification"))

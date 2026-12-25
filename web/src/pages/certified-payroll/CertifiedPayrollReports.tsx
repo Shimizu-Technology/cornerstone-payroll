@@ -433,8 +433,8 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
             setAttempt((value) => value + 1);
             onChanged(method === 'wet' ? `Report ${signed.label} is signed in ink.` : `Report ${signed.label} is signed.`);
           }}
-          onStale={() => {
-            setError('The report changed while you were signing. Review it again before you sign.');
+          onStale={(reason) => {
+            setError(reason);
             setAttempt((value) => value + 1);
             onStale();
           }}

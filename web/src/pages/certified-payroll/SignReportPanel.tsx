@@ -43,7 +43,7 @@ export function SignatureSummary({ signature }: { signature: CertifiedReportSign
         {signature.signing_method === 'wet' ? 'Signed in ink' : 'Signed electronically'} by {signature.signer_name}, {signature.signer_title}
       </p>
       <p>
-        {signedAtText(signature.signed_at)} Guam time · Signature #{signature.id} · Fringe benefits paid to plans (Box 5): {signature.box5_fringe_benefits ? 'Yes' : 'No'}
+        {signedAtText(signature.signed_at)} Guam time · Signature #{signature.id} · Fringe benefits paid in cash and/or to plans (Box 5): {signature.box5_fringe_benefits ? 'Yes' : 'No'}
       </p>
       <p className="font-mono text-xs text-emerald-900">Fingerprint {signature.payload_sha256.slice(0, 12)}</p>
     </div>
@@ -60,7 +60,8 @@ export function SignReportPanel({ companyId, report, onSigned, onStale }: {
   companyId: number;
   report: CertifiedReportRecord;
   onSigned: (report: CertifiedReportRecord, method: Method) => void;
-  onStale: () => void;
+  /** The report changed or can't take this step; message is the server's reason. */
+  onStale: (message: string) => void;
 }): ReactElement | null {
   const [ceremony, setCeremony] = useState<CertifiedSigningCeremony | null | undefined>();
   const [loadError, setLoadError] = useState('');
@@ -128,7 +129,7 @@ export function SignReportPanel({ companyId, report, onSigned, onStale }: {
           companyId={companyId} report={report} ceremony={ceremony} officialName={official.name} officialTitle={official.title}
           method={method} onClose={() => setMethod(null)}
           onSigned={(signed) => { setMethod(null); onSigned(signed, method); }}
-          onStale={() => { setMethod(null); onStale(); }}
+          onStale={(reason) => { setMethod(null); onStale(reason); }}
         />
       )}
     </section>
@@ -144,7 +145,7 @@ function SignDialog({ companyId, report, ceremony, officialName, officialTitle, 
   method: Method;
   onClose: () => void;
   onSigned: (report: CertifiedReportRecord) => void;
-  onStale: () => void;
+  onStale: (message: string) => void;
 }): ReactElement {
   const [typedName, setTypedName] = useState('');
   const [title, setTitle] = useState(officialTitle);
@@ -163,7 +164,7 @@ function SignDialog({ companyId, report, ceremony, officialName, officialTitle, 
     event.preventDefault();
     if (busy) return;
     if (!typedName.trim() || !title.trim()) { setError('Type your full name and title.'); return; }
-    if (!box5) { setError('Answer whether fringe benefits are paid to plans (Box 5).'); return; }
+    if (!box5) { setError('Answer whether fringe benefits were paid in cash and/or to plans (Box 5).'); return; }
     if (!attested) { setError('Check the box to confirm the statement is true.'); return; }
     if (method === 'wet' && !file) { setError('Choose the signed scan to upload.'); return; }
     if (file && file.size > SCAN_MAX_BYTES) { setError('The signed scan must be 10 MB or smaller.'); return; }
@@ -179,7 +180,7 @@ function SignDialog({ companyId, report, ceremony, officialName, officialTitle, 
       const result = await readSignResponse(response);
       onSigned(result.report);
     } catch (problem) {
-      if (problem instanceof ApiError && problem.status === 409) { onStale(); return; }
+      if (problem instanceof ApiError && problem.status === 409) { onStale(problemMessage(problem, 'The report changed while you were signing. Review it again before you sign.')); return; }
       setError(problemMessage(problem, 'The report could not be signed.'));
     } finally {
       setBusy(false);
@@ -215,9 +216,9 @@ function SignDialog({ companyId, report, ceremony, officialName, officialTitle, 
           </div>
 
           <fieldset className="space-y-2">
-            <legend className="text-sm font-medium text-neutral-950">Are fringe benefits paid to approved plans, funds or programs? (Box 5)</legend>
+            <legend className="text-sm font-medium text-neutral-950">Were fringe benefits paid in cash and/or to bona fide plans, funds or programs? (Box 5)</legend>
             {ceremony.box5_required && (
-              <p className="text-sm text-neutral-600">This payroll pays fringe benefits into plans, so Box 5 stays marked.</p>
+              <p className="text-sm text-neutral-600">This payroll pays fringe benefits (cash in lieu or a plan credit), so Box 5 stays marked.</p>
             )}
             <div className="flex flex-wrap gap-4">
               <label className="inline-flex min-h-11 items-center gap-2 text-sm">

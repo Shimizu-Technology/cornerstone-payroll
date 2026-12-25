@@ -117,7 +117,9 @@ class CreateCertifiedPayrollSignatures < ActiveRecord::Migration[8.1]
         AND statement_boxes->4 = to_jsonb(box5_fringe_benefits) AND jsonb_typeof(payload) = 'object'
       SQL
       t.check_constraint "btrim(signer_typed_name) <> '' AND btrim(signer_title) <> ''", name: "certified_signatures_signer_check"
-      t.check_constraint "second_factor_verified_at <= signed_at", name: "certified_signatures_factor_order_check"
+      # Verified within the step-up window (MfaPolicy::STEP_UP_MAX_AGE_MINUTES, 10 when written) before signing.
+      t.check_constraint "second_factor_verified_at <= signed_at AND second_factor_verified_at >= signed_at - interval '10 minutes'",
+        name: "certified_signatures_factor_order_check"
       t.check_constraint "pdf_byte_size > 0 AND pdf_storage_key !~ '://'", name: "certified_signatures_document_check"
       t.check_constraint <<~SQL.squish, name: "certified_signatures_document_type_check"
         (signing_method = 'electronic' AND pdf_content_type = 'application/pdf')

@@ -14,6 +14,9 @@ class CertifiedPayrollCertifyingOfficial < ApplicationRecord
   belongs_to :designated_by, class_name: "User", foreign_key: :designated_by_user_id
   belongs_to :revoked_by, class_name: "User", foreign_key: :revoked_by_user_id, optional: true
 
+  # Contact details print on signed forms; keep them out of logs and inspect output.
+  self.filter_attributes += [ :phone, :email ]
+
   validates :title, presence: true, length: { maximum: 120 }
   validates :phone, presence: true, length: { maximum: 40 }, format: { with: PHONE, allow_blank: true }
   validates :email, presence: true, length: { maximum: 255 }, format: { with: EMAIL, allow_blank: true }

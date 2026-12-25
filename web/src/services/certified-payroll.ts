@@ -507,7 +507,7 @@ export interface CertifiedSigningCeremony {
   warning: string;
   notice: string;
   default_boxes: boolean[];
-  /** The payroll pays fringe benefits into plans, so Box 5 must stay marked. */
+  /** The payroll pays fringe benefits (cash in lieu or a plan credit), so Box 5 must stay marked. */
   box5_required: boolean;
   copeland_guard: boolean;
   /** The caller's own designation, or null when they are not a certifying official. */

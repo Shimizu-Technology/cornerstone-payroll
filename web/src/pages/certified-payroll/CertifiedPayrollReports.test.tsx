@@ -433,14 +433,17 @@ describe('CertifiedPayrollReports', () => {
         typed_name: 'Sample Official', title: 'Payroll Manager', box5: false, attested: true,
       });
       expect(await screen.findByText('Signed electronically by Sample Official, Payroll Manager')).toBeTruthy();
+      expect(screen.getByText(/Fringe benefits paid in cash and\/or to plans \(Box 5\): No/)).toBeTruthy();
     });
 
-    it('keeps Box 5 marked when the payroll pays fringe benefits into plans', async () => {
+    it('keeps Box 5 marked when the payroll pays fringe benefits (cash in lieu or a plan credit)', async () => {
       mockReady({ box5_required: true, default_boxes: [true, true, true, false, true, true] });
       renderPage();
       await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
       await userEvent.click(await screen.findByRole('button', { name: 'Sign electronically' }));
       const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('Were fringe benefits paid in cash and/or to bona fide plans, funds or programs? (Box 5)')).toBeTruthy();
+      expect(within(dialog).getByText('This payroll pays fringe benefits (cash in lieu or a plan credit), so Box 5 stays marked.')).toBeTruthy();
       expect((within(dialog).getByRole('radio', { name: 'Yes' }) as HTMLInputElement).checked).toBe(true);
       expect((within(dialog).getByRole('radio', { name: 'No' }) as HTMLInputElement).disabled).toBe(true);
     });
@@ -457,6 +460,22 @@ describe('CertifiedPayrollReports', () => {
       await userEvent.click(within(dialog).getByRole('checkbox'));
       await userEvent.click(within(dialog).getByRole('button', { name: 'Sign' }));
       expect(await within(dialog).findByText('Type your name exactly as it appears on your account.')).toBeTruthy();
+    });
+
+    it('shows the server\'s reason when the report or designation changed while signing', async () => {
+      mockReady();
+      trackedFetch.mockResolvedValue(jsonResponse({ error: 'Your certifying official designation changed while you were signing. Open the signing step again.' }, 409));
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Sign electronically' }));
+      const dialog = await screen.findByRole('dialog');
+      await userEvent.type(within(dialog).getByLabelText('Type your full name'), 'Sample Official');
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'No' }));
+      await userEvent.click(within(dialog).getByRole('checkbox'));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Sign' }));
+      expect(await screen.findByText(/^Your certifying official designation changed while you were signing\. Open the signing step again\./)).toBeTruthy();
+      expect(screen.queryByText(/The report changed while you were signing/)).toBeNull();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     });
 
     it('says only a certifying official can sign, and offers no signing actions to anyone else', async () => {

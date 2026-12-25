@@ -143,6 +143,15 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
       expect(report.reload.attributes.slice("status", "final_report")).to eq("status" => "signed", "final_report" => false)
     end
 
+    it "refuses an ink-signature upload from someone who isn't the official with 403, before looking at the file" do
+      post "#{base}/#{report.id}/wet_signature", params: sign_params(report, other, official), headers: headers(other)
+      expect([ response.status, response.parsed_body["code"] ]).to eq([ 403, "not_certifying_official" ])
+      post "#{base}/#{report.id}/wet_signature", params: sign_params(report, other, official)
+        .merge(file: uploaded_scan("not a scan", filename: "notes.txt", content_type: "text/plain")), headers: headers(other)
+      expect([ response.status, response.parsed_body["code"] ]).to eq([ 403, "not_certifying_official" ])
+      expect(CertifiedPayrollSignature.count).to eq(0)
+    end
+
     it "prints a DRAFT for an ink signature, then records the uploaded scan as the signed copy" do
       get "#{base}/#{report.id}/wet_signature_pdf", headers: headers(other)
       expect(response).to have_http_status(:ok)
@@ -191,6 +200,25 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
       expect(AuditLog.where(action: %w[certified_payroll_certifying_official#designate certified_payroll_certifying_official#revoke]).count).to eq(2)
       expect(AuditLog.where(action: "certified_payroll_certifying_official#designate").sole.metadata.to_json)
         .not_to include("555-0100", "certifying.official@example.test")
+    end
+
+    it "lets payroll staff without setup access see the officials but not name or remove one" do
+      official = designate_official!(company, admin)
+      accountant = create(:user, company: company, organization: setup.fetch(:organization), role: "accountant",
+        clerk_id: "user_sign_accountant", name: "Alex Accountant")
+      expect(StaffRolePolicy.allowed?(accountant, :payroll_operations, company: company)).to be(true)
+      expect(StaffRolePolicy.allowed?(accountant, :manage_client_configuration, company: company)).to be(false)
+
+      get officials_path, headers: headers(accountant)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("officials").map { |row| row.fetch("id") }).to eq([ official.id ])
+
+      post officials_path, params: { user_id: accountant.id, title: "Accountant", phone: "(671) 555-0102",
+        email: "accountant@example.test" }, headers: headers(accountant), as: :json
+      expect(response).to have_http_status(:forbidden)
+      delete "#{officials_path}/#{official.id}", headers: headers(accountant)
+      expect(response).to have_http_status(:forbidden)
+      expect(CertifiedPayrollCertifyingOfficial.active.pluck(:id)).to eq([ official.id ])
     end
 
     it "refuses a designee without two-step sign-in, checked with Clerk for someone else" do

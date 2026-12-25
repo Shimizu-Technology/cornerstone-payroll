@@ -51,7 +51,7 @@ module CertifiedPayroll
 
     VERSION = "cp-soc-2026-12"
     AUDIT_PREFIX = Reports::AUDIT_PREFIX
-    MAX_NAME_LENGTH = 80
+    MAX_NAME_LENGTH = 120
     # The Statement of Compliance as Form WH-347 (Rev. January 2025) page 2 prints it.
     BOXES = [
       "The payroll information submitted with this statement is correct and complete for the above project during the above " \
@@ -137,13 +137,9 @@ module CertifiedPayroll
     end
 
     # params as sign!, plus file: the signed scan (PDF, PNG or JPEG).
+    # The scan is read only after the caller is shown to be the official with a fresh second factor.
     def wet_sign!(params, file:)
-      scan = begin
-        WetScanValidator.new(file).validate!
-      rescue WetScanValidator::InvalidFile => error
-        raise Setup::Invalid.new("The signed scan #{error.message}", details: { file: [ error.message ] })
-      end
-      perform!(params, method: "wet", scan: scan) do
+      perform!(params, method: "wet", scan_file: file) do |_signature_id, _now, _boxes, _official, _payload, scan|
         { bytes: scan.bytes, content_type: scan.content_type, extension: scan.extension, filename: scan.original_filename,
           renderer_version: "wet-scan-v1" }
       end
@@ -153,7 +149,7 @@ module CertifiedPayroll
 
     attr_reader :report, :actor, :claims, :ip_address, :user_agent, :storage, :revalidate
 
-    def perform!(params, method:, scan: nil)
+    def perform!(params, method:, scan_file: nil)
       params = Setup.normalize(params)
       key = nil
       # Checked before anything is drawn or stored; every check runs again under the lock.
@@ -162,57 +158,67 @@ module CertifiedPayroll
       raise ModuleSwitch::Off, Setup::OFF_MESSAGE unless ModuleSwitch.on?(company, Setup::KEY)
 
       now = Time.current
-      verified_at = verify_factor!(now)
+      # Who first: a caller who isn't the official is refused before any second-factor prompt or file read.
       official = verify_official!(company)
+      verified_at = verify_factor!(now)
+      scan = validate_scan!(scan_file) if method == "wet"
       check_report!(report, params[:version])
       check_ceremony!(params)
       boxes = confirmed_boxes!(report, params)
       typed_name, title = signer_entries!(official, params)
       signature_id = reserve_id
       payload = payload_for(report, official, method, signature_id, now, boxes, typed_name, title, scan)
-      document = yield(signature_id, now, boxes, official, payload)
+      document = yield(signature_id, now, boxes, official, payload, scan)
       key = StagingStoragePolicy.new_key(
         "certified_payroll/company_#{company.id}/signed_reports/#{now.utc.strftime('%Y/%m')}/#{SecureRandom.uuid}.#{document.fetch(:extension)}"
       )
       storage.upload_immutable_private(key, document.fetch(:bytes), content_type: document.fetch(:content_type))
       pdf_sha256 = Digest::SHA256.hexdigest(document.fetch(:bytes))
 
-      Reports.with_report!(report, revalidate: revalidate) do |locked, switch, project, locked_report|
-        verify_factor!(Time.current)
-        official = verify_official!(locked)
-        check_report!(locked_report, params[:version])
-        unless locked_report.snapshot_sha256 == payload.fetch("snapshot_sha256")
-          raise Setup::Conflict, "This report changed since you opened it. Review it again."
-        end
-        fresh = Reports.builder_for(locked_report, project).build!
-        unless fresh.snapshot_sha256 == locked_report.snapshot_sha256
-          raise Setup::Conflict, "Payroll data for this week changed since the report was marked ready. Reopen it, rebuild it, check it, then sign."
-        end
-        unless confirmed_boxes!(locked_report, params) == boxes
-          raise Setup::Conflict, "This report changed since you opened it. Review it again."
-        end
+      # Its own savepoint, so a refused insert inside a caller's transaction leaves the connection usable for reconcile_upload!.
+      CertifiedPayrollSignature.transaction(requires_new: true) do
+        Reports.with_report!(report, revalidate: revalidate) do |locked, switch, project, locked_report|
+          official = verify_official!(locked)
+          verify_factor!(Time.current)
+          # The payload and document name the designation checked before the lock; a replaced one must not sign.
+          unless official.id == payload.fetch("certifying_official_id")
+            raise Setup::Conflict, "Your certifying official designation changed while you were signing. Open the signing step again."
+          end
+          check_report!(locked_report, params[:version])
+          Reports.check_no_work!(project, locked_report.week_starting_on) if locked_report.no_work_performed
+          unless locked_report.snapshot_sha256 == payload.fetch("snapshot_sha256")
+            raise Setup::Conflict, "This report changed since you opened it. Review it again."
+          end
+          fresh = Reports.builder_for(locked_report, project).build!
+          unless fresh.snapshot_sha256 == locked_report.snapshot_sha256
+            raise Setup::Conflict, "Payroll data for this week changed since the report was marked ready. Reopen it, rebuild it, check it, then sign."
+          end
+          unless confirmed_boxes!(locked_report, params) == boxes
+            raise Setup::Conflict, "This report changed since you opened it. Review it again."
+          end
 
-        signature = CertifiedPayrollSignature.new(
-          id: signature_id, company: locked, report: locked_report, certifying_official: official, signer: actor,
-          signing_method: method, ceremony_version: VERSION, ceremony_digest: DIGEST, payload: payload,
-          payload_sha256: payload_digest(payload), snapshot_sha256: locked_report.snapshot_sha256, session_ref_sha256: session_hash,
-          auth_level: "second_factor", second_factor_verified_at: verified_at, signer_typed_name: typed_name, signer_title: title,
-          signer_phone: official.phone, signer_email: official.email, statement_boxes: boxes, box5_fringe_benefits: boxes[4],
-          box5_confirmed: true, form_version: report_format.key, form_template_sha256: report_format.template_sha256,
-          renderer_version: document.fetch(:renderer_version), pdf_storage_key: key, pdf_sha256: pdf_sha256,
-          pdf_content_type: document.fetch(:content_type), pdf_byte_size: document.fetch(:bytes).bytesize,
-          original_filename: method == "wet" ? document.fetch(:filename) : nil, signed_at: now, ip_address: ip_address,
-          user_agent: user_agent.presence
-        )
-        Setup.persist!(signature)
-        locked_report.status = "signed"
-        Reports.persist!(locked_report)
-        Reports.audit!(locked, actor, switch, method == "wet" ? "wet_sign" : "sign", locked_report,
-          signature_id: signature.id, signing_method: method, ceremony_version: VERSION, ceremony_digest: DIGEST,
-          payload_sha256: signature.payload_sha256, pdf_sha256: pdf_sha256, snapshot_sha256: signature.snapshot_sha256,
-          form_version: signature.form_version, box5_fringe_benefits: signature.box5_fringe_benefits,
-          certifying_official_id: official.id)
-        signature
+          signature = CertifiedPayrollSignature.new(
+            id: signature_id, company: locked, report: locked_report, certifying_official: official, signer: actor,
+            signing_method: method, ceremony_version: VERSION, ceremony_digest: DIGEST, payload: payload,
+            payload_sha256: payload_digest(payload), snapshot_sha256: locked_report.snapshot_sha256, session_ref_sha256: session_hash,
+            auth_level: "second_factor", second_factor_verified_at: verified_at, signer_typed_name: typed_name, signer_title: title,
+            signer_phone: official.phone, signer_email: official.email, statement_boxes: boxes, box5_fringe_benefits: boxes[4],
+            box5_confirmed: true, form_version: report_format.key, form_template_sha256: report_format.template_sha256,
+            renderer_version: document.fetch(:renderer_version), pdf_storage_key: key, pdf_sha256: pdf_sha256,
+            pdf_content_type: document.fetch(:content_type), pdf_byte_size: document.fetch(:bytes).bytesize,
+            original_filename: method == "wet" ? document.fetch(:filename) : nil, signed_at: now, ip_address: ip_address,
+            user_agent: user_agent.presence
+          )
+          Setup.persist!(signature)
+          locked_report.status = "signed"
+          Reports.persist!(locked_report)
+          Reports.audit!(locked, actor, switch, method == "wet" ? "wet_sign" : "sign", locked_report,
+            signature_id: signature.id, signing_method: method, ceremony_version: VERSION, ceremony_digest: DIGEST,
+            payload_sha256: signature.payload_sha256, pdf_sha256: pdf_sha256, snapshot_sha256: signature.snapshot_sha256,
+            form_version: signature.form_version, box5_fringe_benefits: signature.box5_fringe_benefits,
+            certifying_official_id: official.id)
+          signature
+        end
       end
     rescue StandardError => error
       reconcile_upload!(key) unless key.nil? || error.is_a?(R2StorageService::ObjectAlreadyExistsError)
@@ -250,6 +256,12 @@ module CertifiedPayroll
       end
 
       official
+    end
+
+    def validate_scan!(file)
+      WetScanValidator.new(file).validate!
+    rescue WetScanValidator::InvalidFile => error
+      raise Setup::Invalid.new("The signed scan #{error.message}", details: { file: [ error.message ] })
     end
 
     def check_report!(subject, version)
