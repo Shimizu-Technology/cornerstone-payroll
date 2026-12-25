@@ -271,6 +271,8 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/wd_rates" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/deductions" => :manage_client_configuration,
+    # Portal export settings (CP-2.2); including personal details also needs payroll operations.
+    "api/v1/admin/certified_payroll/portal_mappings" => :manage_client_configuration,
     # Certified hours (CP-1.1) are payroll input, like time tracking imports.
     "api/v1/admin/certified_payroll/time_entries" => :payroll_operations,
     # Weekly certified payroll reports (CP-1.5) are payroll output, built from committed payrolls.
@@ -306,6 +308,7 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/deductions#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/wage_determinations#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/wage_determinations#download_document" => :payroll_operations,
+    "api/v1/admin/certified_payroll/portal_mappings#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#create" => :manage_client_configuration,
     "api/v1/admin/company_credential_types#update" => :manage_client_configuration,

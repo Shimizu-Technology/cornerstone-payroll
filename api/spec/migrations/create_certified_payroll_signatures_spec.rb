@@ -80,9 +80,9 @@ RSpec.describe CreateCertifiedPayrollSignatures, :ddl do
     end
   end
 
-  it "registers both tables as directly company-protected (EXPECT_RLS 333 -> 335)" do
+  it "registers both tables as directly company-protected (EXPECT_RLS EXPECTED_PAYROLL_RLS_TABLES)" do
     expect(RlsTables::RLS_PROTECTED_TABLES).to include(*tables)
     tables.each { |table| expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table) }
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(335)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(EXPECTED_PAYROLL_RLS_TABLES)
   end
 end

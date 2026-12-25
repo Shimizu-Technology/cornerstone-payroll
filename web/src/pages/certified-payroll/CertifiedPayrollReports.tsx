@@ -18,6 +18,7 @@ import {
   type CertifiedReportStatus,
   type CertifiedReportWdReference,
   type CertifiedReportWeek,
+  type PortalExportsSummary,
 } from '@/services/certified-payroll';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
 import { SignatureSummary, SignReportPanel } from './SignReportPanel';
@@ -314,6 +315,8 @@ function ProjectWeeks({
                       companyId={companyId}
                       reportId={report.id}
                       canManage={data.can_manage}
+                      portalExports={data.portal_exports}
+                      projectId={project.id}
                       onChanged={onChanged}
                       onStale={onStale}
                     />
@@ -328,10 +331,13 @@ function ProjectWeeks({
   );
 }
 
-function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
+function ReportDetail({ companyId, reportId, canManage, portalExports, projectId, onChanged, onStale }: {
   companyId: number;
   reportId: number;
   canManage: boolean;
+  /** Portal exports (CP-2.2); absent or off hides the Export action. */
+  portalExports?: PortalExportsSummary;
+  projectId: number;
   onChanged: (done: string) => void;
   /** The report changed under the operator: reload the list too. */
   onStale: () => void;
@@ -451,6 +457,9 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
           }}
         />
       )}
+      {portalExports?.on && (
+        <PortalExportAction companyId={companyId} projectId={projectId} report={report} portalExports={portalExports} />
+      )}
 
       {canManage && (
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
@@ -491,6 +500,60 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
       ) : (
         <ReportRows snapshot={snapshot} />
       )}
+    </div>
+  );
+}
+
+// The report as a file for the prime contractor's portal (CP-2.2): Custom CSV today.
+function PortalExportAction({ companyId, projectId, report, portalExports }: {
+  companyId: number;
+  projectId: number;
+  report: CertifiedReportRecord;
+  portalExports: PortalExportsSummary;
+}): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const mapping = portalExports.mappings.find((row) => row.portal_type === 'custom_csv' && row.available);
+  const reason = report.export_unavailable_reason ?? null;
+
+  async function exportFile(): Promise<void> {
+    if (busy || !mapping) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { blob, filename } = await certifiedPayrollApi.exportReport(companyId, report.id, mapping.portal_type);
+      saveBlob(blob, filename || `Certified_${report.project_code}_Payroll_${report.payroll_sequence_number}.csv`);
+    } catch (problem) {
+      setError(message(problem, 'The export could not be prepared.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!mapping) {
+    return (
+      <p className="text-sm text-neutral-600">
+        To export this report for a contractor portal,{' '}
+        <Link to={`/companies/${companyId}/certified-payroll/projects/${projectId}`} className="font-medium text-primary-700 underline">
+          set up the Custom CSV export on the project
+        </Link>.
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      {error && <Alert tone="error">{error}</Alert>}
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <Button variant="secondary" className="min-h-11" loading={busy} loadingLabel="Preparing export…" disabled={Boolean(reason)}
+          aria-describedby={`export-note-${report.id}`} onClick={() => { void exportFile(); }}>
+          Export for portal (Custom CSV)
+        </Button>
+        <p id={`export-note-${report.id}`} className="text-sm text-neutral-600">
+          {reason ?? `Up to ${mapping.max_rows_per_file} rows a file; a bigger week downloads as a ZIP of several files.${
+            mapping.include_pii ? ' Includes full SSNs and home contact details.' : ''}`}
+        </p>
+      </div>
     </div>
   );
 }

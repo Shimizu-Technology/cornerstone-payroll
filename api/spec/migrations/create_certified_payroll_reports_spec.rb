@@ -74,8 +74,8 @@ RSpec.describe CreateCertifiedPayrollReports, :ddl do
     end
   end
 
-  it "registers the table as directly company-protected (EXPECT_RLS 335 with CP-1.7)" do
+  it "registers the table as directly company-protected (EXPECT_RLS EXPECTED_PAYROLL_RLS_TABLES)" do
     expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(335)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(EXPECTED_PAYROLL_RLS_TABLES)
   end
 end
