@@ -278,9 +278,9 @@ RSpec.describe "Certified payroll portal exports", type: :request do
       expect(response.parsed_body["code"]).to eq("unmapped")
       expect(response.parsed_body["unmapped"].map { |item| item["kind"] }).to eq([ "classification" ])
 
-      # Ready, then signed, then replaced: the only path the report guard allows to superseded.
+      # Ready, then signed by the certifying official (CP-1.7), then replaced: the only path the report guard allows.
       report.update_columns(status: "ready_for_signature", ready_at: Time.current, ready_by_user_id: admin.id)
-      report.update_columns(status: "signed")
+      sign_report_directly!(report, admin)
       report.update_columns(status: "superseded")
       get "#{reports_base}/#{report.id}/export", headers: headers
       expect(response).to have_http_status(:unprocessable_content)
