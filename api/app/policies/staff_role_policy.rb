@@ -271,7 +271,8 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/wd_rates" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/deductions" => :manage_client_configuration,
-    # Portal export settings (CP-2.2); including personal details also needs payroll operations.
+    # Portal export settings (CP-2.2); turning on personal details also needs Form I-9
+    # verification access (manage_i9_verification: super admins, org admins and admins only).
     "api/v1/admin/certified_payroll/portal_mappings" => :manage_client_configuration,
     # Certified hours (CP-1.1) are payroll input, like time tracking imports.
     "api/v1/admin/certified_payroll/time_entries" => :payroll_operations,

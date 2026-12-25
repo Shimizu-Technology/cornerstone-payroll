@@ -200,6 +200,11 @@ RSpec.describe "Certified payroll portal exports", type: :request do
       company_admin = create(:user, company: company, organization: organization, role: "admin", clerk_id: "user_cp22_company_admin")
       CompanyAssignment.create!(user: company_admin, company: company, granted_by: admin)
 
+      post mappings_base, params: { portal_type: "custom_csv", classification_mappings: classification_map, include_pii: true, pii_acknowledged: true },
+        headers: headers(manager), as: :json
+      expect([ response.status, response.parsed_body["error"] ]).to eq([ 403, CertifiedPayroll::PortalMappings::PII_FORBIDDEN_MESSAGE ])
+      expect(CertifiedPayrollPortalMapping.where(company: company).count).to eq(0)
+
       post mappings_base, params: { portal_type: "custom_csv", classification_mappings: classification_map }, headers: headers(manager), as: :json
       expect(response).to have_http_status(:created), -> { response.body }
       mapping = response.parsed_body["mapping"]
