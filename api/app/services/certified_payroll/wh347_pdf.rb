@@ -663,6 +663,7 @@ module CertifiedPayroll
         pieces << piece.call(count)
         words = words.drop(count)
         words[0] = words[0].lstrip if words.any?
+        words.shift while words.first&.empty?
         heading = nil
         prefix = "(continued) "
       end
@@ -729,9 +730,10 @@ module CertifiedPayroll
     end
 
     # Words with their trailing space; a word over 400 characters is cut into
-    # 400-character pieces, each far shorter than a page.
+    # 400-character pieces, each far shorter than a page. The space after such a
+    # word stays on its last piece, so no piece is spaces only.
     def tokens(text)
-      text.scan(/\S+\s*/).flat_map { |word| word.length <= 400 ? [ word ] : word.scan(/.{1,400}/m) }
+      text.scan(/\S+\s*/).flat_map { |word| word.length <= 400 ? [ word ] : word.scan(/\S{1,400}\s*/) }
     end
 
     def block_height(block)
