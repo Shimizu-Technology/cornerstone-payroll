@@ -19,7 +19,8 @@ require_relative "support/certified_payroll_retention_guards"
 #
 # A pay period's pay date correction or commit recomputes the dates of the
 # reports built from it and the projects with hours on it (a trigger on
-# pay_periods; nothing on payroll_items).
+# pay_periods; nothing on payroll_items), found through a GIN index on the
+# reports' source pay periods (the reports table is still dark and small).
 #
 # Adds certified_payroll_storage_key_held(text) for
 # CertifiedPayroll::RetentionHold (granted to payroll_app here when the role
@@ -30,6 +31,8 @@ require_relative "support/certified_payroll_retention_guards"
 class AddCertifiedPayrollRetentionLock < ActiveRecord::Migration[8.1]
   PROJECTS = :certified_payroll_projects
   REPORTS = :certified_payroll_reports
+  # The pay period refresh finds the reports built from a pay period through it.
+  SOURCE_INDEX = "idx_certified_reports_source_pay_periods"
   # pay_periods first: down drops the pay date refresh trigger on it.
   ROLLBACK_LOCK_ORDER = %i[
     pay_periods certified_payroll_projects certified_payroll_reports certified_payroll_signatures
@@ -40,6 +43,7 @@ class AddCertifiedPayrollRetentionLock < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
     add_column PROJECTS, :retention_locked_until, :date
     add_column REPORTS, :retention_locked_until, :date
+    add_index REPORTS, :source_pay_period_ids, using: :gin, name: SOURCE_INDEX
 
     schema = connection.select_value("SELECT current_schema()")
     execute CertifiedPayrollGuards.project_schema_sql(retention_lock: true)
@@ -73,6 +77,7 @@ class AddCertifiedPayrollRetentionLock < ActiveRecord::Migration[8.1]
     execute CertifiedPayrollSignatureGuards.schema_sql(schema)
     execute CertifiedPayrollGuards.wd_schema_sql(schema)
     execute CertifiedPayrollGuards.project_schema_sql
+    remove_index REPORTS, name: SOURCE_INDEX
     remove_column REPORTS, :retention_locked_until
     remove_column PROJECTS, :retention_locked_until
   end

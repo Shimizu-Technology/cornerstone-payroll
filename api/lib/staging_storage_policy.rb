@@ -103,20 +103,22 @@ class StagingStoragePolicy
     end
 
     # A key in the one shape this app writes: no backslash, %, ?, # or control
-    # character, and no empty, "." or ".." segment (so no leading or doubled
-    # slash). A storage backend or File.expand_path may resolve any other
-    # spelling to a different object.
-    def canonical_key?(key)
+    # character, and no empty, "." or ".." segment (so no leading, doubled or
+    # trailing slash). A storage backend or File.expand_path may resolve any
+    # other spelling to a different object. A prefix (allow_trailing_slash)
+    # may end in one slash.
+    def canonical_key?(key, allow_trailing_slash: false)
       value = key.to_s
+      value = value.delete_suffix("/") if allow_trailing_slash
       !value.match?(/[\\%?#\x00-\x1f\x7f]/) &&
-        value.delete_suffix("/").split("/", -1).none? { |part| part.empty? || %w[. ..].include?(part) }
+        value.split("/", -1).none? { |part| part.empty? || %w[. ..].include?(part) }
     end
 
     private
 
     def writable?(key, env)
       value = key.to_s
-      value.start_with?(write_prefix(env: env)) && canonical_key?(value)
+      value.start_with?(write_prefix(env: env)) && canonical_key?(value, allow_trailing_slash: true)
     end
 
     def required(name, env)

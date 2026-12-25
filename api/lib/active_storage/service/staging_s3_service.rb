@@ -52,7 +52,7 @@ class ActiveStorage::Service::StagingS3Service < ActiveStorage::Service::S3Servi
   end
 
   def delete_prefixed(prefix)
-    CertifiedPayroll::RetentionHold.refuse_delete!(prefix)
+    CertifiedPayroll::RetentionHold.refuse_delete_prefix!(prefix)
     validate_staging_storage!
     return unless StagingStoragePolicy.delete_allowed?(prefix)
 

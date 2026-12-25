@@ -291,6 +291,25 @@ RSpec.describe "Certified payroll retention lock (CP-1.8a)" do
       expect([ until_of(report), until_of(project) ]).to eq([ Date.new(2032, 6, 19), Date.new(2032, 7, 3) ])
     end
 
+    it "leaves projects alone when a pay period that was never committed changes its pay date" do
+      complete!(project, Date.new(2027, 3, 1))
+      period = period!(Date.new(2026, 6, 19))
+      time_entry!(period)
+      before = value("SELECT ctid::text FROM certified_payroll_projects WHERE id = #{project.id}")
+      sql("UPDATE pay_periods SET pay_date = '2026-06-26' WHERE id = #{period.id}")
+      expect(value("SELECT ctid::text FROM certified_payroll_projects WHERE id = #{project.id}")).to eq(before)
+      expect(until_of(project)).to eq(Date.new(2030, 3, 1))
+    end
+
+    it "locks the projects in id order before it touches any report when a pay period changes" do
+      source = value("SELECT prosrc FROM pg_proc WHERE proname = 'refresh_certified_payroll_pay_period_retention'")
+      lock = source.index("FOR UPDATE")
+      expect(lock).to be < source.index("UPDATE #{ApplicationRecord.connection.quote_table_name(ApplicationRecord.connection.current_schema)}.certified_payroll_reports")
+      expect(source[0...lock]).to match(/ORDER BY id\s*$/)
+      expect(source).to include("source_pay_period_ids @> ARRAY[NEW.id]")
+      expect(value("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_certified_reports_source_pay_periods'")).to include("USING gin (source_pay_period_ids)")
+    end
+
     it "compares the UTC date, whatever TimeZone the session sets" do
       today = Date.parse(value("SELECT (now() AT TIME ZONE 'UTC')::date").to_s)
       completion = today << 36

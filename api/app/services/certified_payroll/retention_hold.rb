@@ -17,8 +17,11 @@ module CertifiedPayroll
   # - A key that isn't canonical (StagingStoragePolicy.canonical_key?: "a/./b",
   #   "a//b", "/a", a backslash, %-encoding, ?, # or a control character) is
   #   held without a query: a backend may resolve it to a retained object.
+  #   So is a trailing slash: File.expand_path drops it.
   # - A canonical key that doesn't mention KEY_PREFIX in any case is never
-  #   held, and costs no query.
+  #   held, and costs no query. One that does and has an uppercase letter is
+  #   held without a query (the app writes these keys in lowercase, and a
+  #   case-insensitive filesystem resolves any casing to the same file).
   # - Any other key is checked by certified_payroll_storage_key_held, which
   #   reads every company's rows whatever the caller's tenant scope and holds
   #   a certified key it can't place (an uppercase prefix, no company). An
@@ -41,6 +44,7 @@ module CertifiedPayroll
       return false if key.strip.empty?
       return true unless StagingStoragePolicy.canonical_key?(key)
       return false unless key.downcase.include?(KEY_PREFIX)
+      return true unless key == key.downcase
 
       ApplicationRecord.connection.select_value(
         ApplicationRecord.sanitize_sql_array([ "SELECT certified_payroll_storage_key_held(?)", key ])
@@ -49,6 +53,17 @@ module CertifiedPayroll
 
     def refuse_delete!(storage_key)
       raise Held if held?(storage_key)
+
+      true
+    end
+
+    # A prefix delete reaches every key under it. Refused for a prefix that
+    # isn't canonical (one trailing slash allowed) or that names KEY_PREFIX in
+    # any case; any other prefix deletes key by key through refuse_delete!.
+    def refuse_delete_prefix!(prefix)
+      value = prefix.to_s
+      raise Held unless StagingStoragePolicy.canonical_key?(value, allow_trailing_slash: true)
+      raise Held if value.downcase.include?(KEY_PREFIX)
 
       true
     end

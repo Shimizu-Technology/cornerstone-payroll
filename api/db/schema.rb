@@ -648,6 +648,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_130000) do
     t.index ["project_id", "week_starting_on"], name: "idx_certified_reports_live_week", unique: true, where: "((status)::text <> 'superseded'::text)"
     t.index ["project_id"], name: "idx_certified_reports_live_final", unique: true, where: "(final_report AND ((status)::text <> 'superseded'::text))"
     t.index ["ready_by_user_id"], name: "idx_certified_reports_ready_by", where: "(ready_by_user_id IS NOT NULL)"
+    t.index ["source_pay_period_ids"], name: "idx_certified_reports_source_pay_periods", using: :gin
     t.index ["supersedes_report_id"], name: "idx_certified_reports_supersedes", unique: true, where: "(supersedes_report_id IS NOT NULL)"
     t.check_constraint "status::text = 'draft'::text AND ready_at IS NULL AND ready_by_user_id IS NULL OR status::text <> 'draft'::text AND ready_at IS NOT NULL AND ready_by_user_id IS NOT NULL", name: "certified_reports_ready_pair_check"
     t.check_constraint "jsonb_typeof(calculation_snapshot) = 'object'::text AND jsonb_typeof(wd_references_snapshot) = 'array'::text", name: "certified_reports_json_check"

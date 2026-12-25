@@ -46,7 +46,10 @@ RSpec.describe CertifiedPayroll::RetentionHold do
       "#{head}/./signed_reports/#{tail}", "#{head}//signed_reports/#{tail}", "/#{key}", "#{head}/x/../signed_reports/#{tail}",
       key.sub("certified_payroll/", "CERTIFIED_PAYROLL/"), key.sub("certified_payroll/", "Certified_Payroll/"),
       key.sub("certified_payroll/", "certified_payroll%2F"), key.sub("/signed_reports/", "%2Fsigned_reports/"),
-      key.tr("/", "\\"), "#{key}?x=1", "#{key}#x", "#{head}/signed_reports/\t#{tail}", "#{key}\u0001", "#{key}\u0000"
+      key.tr("/", "\\"), "#{key}?x=1", "#{key}#x", "#{head}/signed_reports/\t#{tail}", "#{key}\u0001", "#{key}\u0000",
+      "#{key}/", "#{key}//",
+      # Uppercase after the prefix: the same file on a case-insensitive filesystem (round 2).
+      key.sub("/signed_reports/", "/SIGNED_REPORTS/"), key.sub(".pdf", ".PDF"), key.sub("company_", "Company_")
     ]
   end
 
@@ -101,16 +104,25 @@ RSpec.describe CertifiedPayroll::RetentionHold do
       # PostgreSQL text can't hold a NUL byte, so that spelling never reaches the function.
       expect(sql_held?(spelling)).to be(true), spelling.inspect unless spelling.include?("\0")
     end
-    non_canonical = spellings(key) - [ key.sub("certified_payroll/", "CERTIFIED_PAYROLL/"), key.sub("certified_payroll/", "Certified_Payroll/") ]
-    expect(queries { non_canonical.each { |spelling| described_class.held?(spelling) } }).to eq(0)
+    expect(queries { spellings(key).each { |spelling| described_class.held?(spelling) } }).to eq(0)
     # Not certified at all, but not canonical either: still held, since nothing proves where it lands.
     expect(described_class.held?("company_#{company.id}//paystubs/stub.pdf")).to be(true)
     expect(sql_held?("company_#{company.id}/../paystubs/stub.pdf")).to be(true)
   end
 
+  it "refuses a prefix delete that isn't canonical or names certified payroll, and allows any other" do
+    [ "certified_payroll/", "certified_payroll/company_#{company.id}/", "staging/CERTIFIED_PAYROLL/", "a//", "a/./", "/a/", "a%2F", "a/b//" ].each do |prefix|
+      expect { described_class.refuse_delete_prefix!(prefix) }.to raise_error(described_class::Held), prefix
+    end
+    expect(described_class.refuse_delete_prefix!("variants/abc/")).to be(true)
+    expect(described_class.refuse_delete_prefix!("variants/abc")).to be(true)
+  end
+
   it "holds an uppercase certified key in SQL too, and leaves a canonical one that only names certified_payroll in a file name" do
     expect(sql_held?("CERTIFIED_PAYROLL/company_#{company.id}/signed_reports/x.pdf")).to be(true)
     expect(sql_held?("staging/CERTIFIED_PAYROLL/company_#{company.id}/x.pdf")).to be(true)
+    expect(sql_held?("certified_payroll/company_#{company.id}/SIGNED_REPORTS/x.pdf")).to be(true)
+    expect(sql_held?("certified_payroll/company_#{company.id}/signed_reports/x.pdf/")).to be(true)
     expect(queries { expect(described_class.held?("release_notes/certified_payroll_page.png")).to be(false) }).to eq(0)
     expect(sql_held?("release_notes/certified_payroll_page.png")).to be(false)
   end
@@ -178,7 +190,7 @@ RSpec.describe CertifiedPayroll::RetentionHold do
     end
 
     it "resolves only canonical keys to a local file" do
-      [ "a/./b.pdf", "a//b.pdf", "/a/b.pdf", "a/../b.pdf", "a\\b.pdf", "a%2Fb.pdf", "a/b.pdf?x" ].each do |key|
+      [ "a/./b.pdf", "a//b.pdf", "/a/b.pdf", "a/../b.pdf", "a\\b.pdf", "a%2Fb.pdf", "a/b.pdf?x", "a/b.pdf/" ].each do |key|
         expect { storage.send(:local_path_for, key) }.to raise_error(R2StorageService::InvalidKeyError), key
       end
       expect(storage.send(:local_path_for, "company_1/paystubs/b.pdf").to_s).to end_with("company_1/paystubs/b.pdf")

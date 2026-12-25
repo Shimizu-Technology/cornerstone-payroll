@@ -39,7 +39,7 @@ module RetentionHoldLint
   )
   # A local name for a storage adapter: r2 = R2StorageService.new, then r2.delete.
   STORAGE_ALIAS = /\b([a-z_]\w*)\s*\|{0,2}=\s*\(?\s*(?:R2StorageService|TaxDocumentStorage|ActiveStorage::Blob\.service)\b/
-  CHECK = /\bRetentionHold\.(?:held\?|refuse_delete!)\s*\(/
+  CHECK = /\bRetentionHold\.(?:held\?|refuse_delete!|refuse_delete_prefix!)\s*\(/
 
   module_function
 

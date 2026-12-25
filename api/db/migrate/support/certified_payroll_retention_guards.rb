@@ -60,8 +60,10 @@ require "pg"
 # canonical shape StagingStoragePolicy writes (an empty, "." or ".." segment,
 # a leading or doubled slash, a backslash, %, ?, # or a control character) is
 # held: a storage backend may resolve it to a retained object. So is a key
-# that mentions certified_payroll/ in any case but doesn't name its company in
-# the canonical lowercase form (certified_payroll/company_<id>/...). It is SECURITY DEFINER with row_security off so
+# with a trailing slash (File.expand_path drops it), and a key that mentions
+# certified_payroll/ in any case and has an uppercase letter anywhere (a
+# case-insensitive filesystem resolves it to the lowercase file) or doesn't
+# name its company in the canonical form (certified_payroll/company_<id>/...). It is SECURITY DEFINER with row_security off so
 # it sees every company's rows whatever the caller's tenant scope, and returns
 # only a boolean; db/rls_runtime_role.sql grants it to payroll_app.
 # CertifiedPayroll::RetentionHold calls it.
@@ -307,21 +309,40 @@ module CertifiedPayrollRetentionGuards
         AFTER UPDATE OF prime_contract_completed_on ON certified_payroll_projects
         FOR EACH ROW EXECUTE FUNCTION #{CASCADE_PROJECT_RETENTION}();
 
-      -- A pay date correction or a commit: the reports built from the pay
-      -- period and the projects with hours on it recompute their dates (their
-      -- own triggers write the value). Two index lookups when nothing is certified.
+      -- A pay date correction or a commit (or reopening): the reports built
+      -- from the pay period and the projects with hours on it recompute their
+      -- dates (their own triggers write the value). Nothing for a period that
+      -- is committed neither before nor after (reports are built only from
+      -- committed payrolls, and only committed hours count). The projects are
+      -- locked first, in id order, then the reports: the order every other
+      -- path takes (project, then its reports). Index lookups only when
+      -- nothing is certified.
       CREATE OR REPLACE FUNCTION #{REFRESH_PAY_PERIOD_RETENTION}()
       RETURNS trigger
       LANGUAGE plpgsql
       SET search_path = pg_catalog, pg_temp
       AS $$
+      DECLARE
+        v_old_committed boolean := OLD.committed_at IS NOT NULL OR OLD.status = 'committed';
+        v_new_committed boolean := NEW.committed_at IS NOT NULL OR NEW.status = 'committed';
       BEGIN
-        IF ROW(NEW.pay_date, NEW.committed_at IS NOT NULL OR NEW.status = 'committed')
-          IS NOT DISTINCT FROM ROW(OLD.pay_date, OLD.committed_at IS NOT NULL OR OLD.status = 'committed') THEN
+        IF NOT v_old_committed AND NOT v_new_committed THEN
           RETURN NULL;
         END IF;
+        IF ROW(NEW.pay_date, v_new_committed) IS NOT DISTINCT FROM ROW(OLD.pay_date, v_old_committed) THEN
+          RETURN NULL;
+        END IF;
+        PERFORM 1 FROM #{target}.certified_payroll_projects
+          WHERE company_id = NEW.company_id AND id IN (
+            SELECT r.project_id FROM #{target}.certified_payroll_reports r
+              WHERE r.company_id = NEW.company_id AND (r.pay_period_id = NEW.id OR r.source_pay_period_ids @> ARRAY[NEW.id])
+            UNION
+            SELECT e.project_id FROM #{target}.certified_payroll_time_entries e
+              WHERE e.pay_period_id = NEW.id AND e.company_id = NEW.company_id AND e.project_id IS NOT NULL)
+          ORDER BY id
+          FOR UPDATE;
         UPDATE #{target}.certified_payroll_reports SET retention_locked_until = NULL
-          WHERE company_id = NEW.company_id AND (pay_period_id = NEW.id OR NEW.id = ANY (source_pay_period_ids));
+          WHERE company_id = NEW.company_id AND (pay_period_id = NEW.id OR source_pay_period_ids @> ARRAY[NEW.id]);
         UPDATE #{target}.certified_payroll_projects SET retention_locked_until = NULL
           WHERE company_id = NEW.company_id AND id IN (
             SELECT e.project_id FROM #{target}.certified_payroll_time_entries e
@@ -455,7 +476,7 @@ module CertifiedPayrollRetentionGuards
         IF p_key IS NULL OR btrim(p_key) = '' THEN
           RETURN false;
         END IF;
-        IF p_key ~ '[%?#[:cntrl:]]' OR position(chr(92) in p_key) > 0 OR left(p_key, 1) = '/'
+        IF p_key ~ '[%?#[:cntrl:]]' OR position(chr(92) in p_key) > 0 OR left(p_key, 1) = '/' OR right(p_key, 1) = '/'
           OR position('//' in p_key) > 0 OR p_key ~ '(^|/)[.][.]?(/|$)' THEN
           RETURN true;
         END IF;
@@ -472,6 +493,11 @@ module CertifiedPayrollRetentionGuards
         END IF;
         IF position('certified_payroll/' in lower(p_key)) = 0 THEN
           RETURN false;
+        END IF;
+        -- The app writes certified keys in lowercase. An uppercase letter
+        -- anywhere can name the same file on a case-insensitive filesystem.
+        IF p_key <> lower(p_key) THEN
+          RETURN true;
         END IF;
         v_company := substring(p_key from '(?:^|/)certified_payroll/company_([0-9]{1,18})/')::bigint;
         IF v_company IS NULL THEN
