@@ -38,9 +38,16 @@ module Api
 
           private
 
+          CANDIDATE_LIMIT = 500
+
+          # Eligibility is filtered before the cap, so employee and client logins that sort first can't crowd out payroll staff.
           def candidates
-            User.active.where(organization_id: current_company.organization_id).order(:name).limit(500).to_a
-              .select { |user| ::CertifiedPayroll::CertifyingOfficials.eligible?(current_company, user) }
+            eligible = []
+            User.active.where(organization_id: current_company.organization_id).order(:name, :id).each do |user|
+              eligible << user if ::CertifiedPayroll::CertifyingOfficials.eligible?(current_company, user)
+              break if eligible.size >= CANDIDATE_LIMIT
+            end
+            eligible
           end
 
           def official_json(official)

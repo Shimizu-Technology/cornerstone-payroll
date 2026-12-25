@@ -369,12 +369,14 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
     }
   }
 
-  async function downloadPdf(target: CertifiedReportRecord): Promise<void> {
+  async function downloadPdf(target: CertifiedReportRecord, original = false): Promise<void> {
     if (busy) return;
-    setBusy('pdf');
+    setBusy(original ? 'signed-original' : 'pdf');
     setError('');
     try {
-      const { blob, filename } = await certifiedPayrollApi.downloadReportPdf(companyId, target.id);
+      const { blob, filename } = original
+        ? await certifiedPayrollApi.downloadSignedReportPdf(companyId, target.id)
+        : await certifiedPayrollApi.downloadReportPdf(companyId, target.id);
       saveBlob(blob, filename || wh347Filename(target));
     } catch (problem) {
       setError(message(problem, 'The WH-347 could not be downloaded.'));
@@ -426,6 +428,15 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
       </div>
 
       {report.signature && <SignatureSummary signature={report.signature} />}
+      {report.signature && report.status === 'superseded' && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <Button variant="secondary" className="min-h-11" loading={busy === 'signed-original'} loadingLabel="Preparing file…"
+            onClick={() => { void downloadPdf(report, true); }}>
+            Download signed original
+          </Button>
+          <p className="text-sm text-neutral-600">The form as it was signed, before the revision replaced it.</p>
+        </div>
+      )}
       {canManage && report.status === 'ready_for_signature' && !report.stale && (
         <SignReportPanel companyId={companyId} report={report}
           onSigned={(signed, method) => {

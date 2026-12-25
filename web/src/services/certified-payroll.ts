@@ -695,6 +695,10 @@ export const certifiedPayrollApi = {
   getSigningCeremony(companyId: number, reportId: number, signal?: AbortSignal): Promise<{ ceremony: CertifiedSigningCeremony }> {
     return api.get<{ ceremony: CertifiedSigningCeremony }>(`${BASE}/reports/${reportId}/ceremony`, undefined, { companyId, signal });
   },
+  /** The signed original exactly as stored at signing; still available after a revision supersedes the report. */
+  downloadSignedReportPdf(companyId: number, reportId: number): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/signed_pdf`, undefined, { companyId });
+  },
   /** The DRAFT WH-347 to print and sign in ink (ready for signature only). */
   downloadWetSignaturePdf(companyId: number, reportId: number): Promise<BlobDownload> {
     return api.getBlobWithParams(`${BASE}/reports/${reportId}/wet_signature_pdf`, undefined, { companyId });

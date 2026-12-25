@@ -124,6 +124,26 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
       [ official.phone, official.email, worker.last_name, worker.ssn_last_four ].each { |value| expect(logged).not_to include(value) }
     end
 
+    it "keeps the signed original downloadable after a revision supersedes the report" do
+      get "#{base}/#{report.id}/signed_pdf", headers: headers
+      expect(response).to have_http_status(:not_found)
+
+      post "#{base}/#{report.id}/sign", params: sign_params(report, admin, official), headers: headers, as: :json
+      expect(response).to have_http_status(:ok), -> { response.body }
+      signature = CertifiedPayrollSignature.sole
+      post "#{base}/#{report.id}/revise", params: { reason: "Corrected a classification", version: report.reload.version }, headers: headers, as: :json
+      expect(response).to have_http_status(:created), -> { response.body }
+      expect(report.reload.status).to eq("superseded")
+
+      get "#{base}/#{report.id}/pdf", headers: headers
+      expect(response.headers["Content-Disposition"]).to include("_SUPERSEDED.pdf")
+      get "#{base}/#{report.id}/signed_pdf", headers: headers(other)
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to include("private", "no-store")
+      expect(Digest::SHA256.hexdigest(response.body.b)).to eq(signature.pdf_sha256)
+      expect(response.body.b).to eq(R2StorageService.new.download(signature.pdf_storage_key).b)
+    end
+
     it "refuses a signed document whose stored bytes no longer match its digest" do
       post "#{base}/#{report.id}/sign", params: sign_params(report, admin, official), headers: headers, as: :json
       allow_any_instance_of(R2StorageService).to receive(:download_with_limit).and_return("%PDF-tampered")
@@ -219,6 +239,18 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
       delete "#{officials_path}/#{official.id}", headers: headers(accountant)
       expect(response).to have_http_status(:forbidden)
       expect(CertifiedPayrollCertifyingOfficial.active.pluck(:id)).to eq([ official.id ])
+    end
+
+    it "lists eligible payroll staff even when many other logins sort before them" do
+      stub_const("Api::V1::Admin::CertifiedPayroll::CertifyingOfficialsController::CANDIDATE_LIMIT", 1)
+      # Staff of another company in the organization: active and in the organization, but they can't run this company's payroll.
+      elsewhere = create(:company, organization: setup.fetch(:organization))
+      outsider = create(:user, company: elsewhere, organization: setup.fetch(:organization), role: "accountant", clerk_id: "user_aaa_elsewhere",
+        name: "Aaron Elsewhere")
+      expect(CertifiedPayroll::CertifyingOfficials.eligible?(company, outsider)).to be(false)
+      get officials_path, headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("candidates").map { |row| row.fetch("id") }).to eq([ admin.id ])
     end
 
     it "refuses a designee without two-step sign-in, checked with Clerk for someone else" do

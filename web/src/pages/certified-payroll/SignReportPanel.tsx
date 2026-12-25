@@ -68,9 +68,13 @@ export function SignReportPanel({ companyId, report, onSigned, onStale }: {
   const [method, setMethod] = useState<Method | null>(null);
   const [draftBusy, setDraftBusy] = useState(false);
   const [draftError, setDraftError] = useState('');
+  // Bumped after a refused signing (409): the statement text or designation may have changed, so read the step again.
+  const [ceremonyAttempt, setCeremonyAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
+    // Hide the old statement while its replacement loads.
+    setCeremony(undefined);
     certifiedPayrollApi.getSigningCeremony(companyId, report.id, controller.signal)
       .then((result) => { if (!controller.signal.aborted) setCeremony(result.ceremony); })
       .catch((problem: unknown) => {
@@ -79,7 +83,7 @@ export function SignReportPanel({ companyId, report, onSigned, onStale }: {
         setLoadError(problemMessage(problem, 'The signing step could not be loaded.'));
       });
     return () => controller.abort();
-  }, [companyId, report.id, report.version]);
+  }, [companyId, report.id, report.version, ceremonyAttempt]);
 
   async function downloadDraft(): Promise<void> {
     if (draftBusy) return;
@@ -129,7 +133,7 @@ export function SignReportPanel({ companyId, report, onSigned, onStale }: {
           companyId={companyId} report={report} ceremony={ceremony} officialName={official.name} officialTitle={official.title}
           method={method} onClose={() => setMethod(null)}
           onSigned={(signed) => { setMethod(null); onSigned(signed, method); }}
-          onStale={(reason) => { setMethod(null); onStale(reason); }}
+          onStale={(reason) => { setMethod(null); setCeremonyAttempt((value) => value + 1); onStale(reason); }}
         />
       )}
     </section>

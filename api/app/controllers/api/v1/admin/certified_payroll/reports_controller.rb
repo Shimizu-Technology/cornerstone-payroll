@@ -47,7 +47,7 @@ module Api
             render json: { error: error.message }, status: :service_unavailable
           end
 
-          before_action :set_private_no_store_headers, only: %i[pdf wet_signature_pdf]
+          before_action :set_private_no_store_headers, only: %i[pdf wet_signature_pdf signed_pdf]
 
           def index
             ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY, required_keys: [ ::CertifiedPayroll::Setup::KEY ]) do
@@ -160,6 +160,17 @@ module Api
             audit_download!(report, "download_wet_signature_pdf", format: renderer.report_format.key, watermark: renderer.watermark,
               pages: renderer.page_count, pdf_sha256: Digest::SHA256.hexdigest(bytes))
             send_data bytes, filename: renderer.filename, type: "application/pdf", disposition: "attachment"
+          end
+
+          # The signed original as stored at signing (the stamped WH-347 or the ink-signed scan), byte for byte. The
+          # pdf download of a superseded revision draws it again marked SUPERSEDED; this keeps the signed evidence
+          # reachable after a revision.
+          def signed_pdf
+            report = ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY,
+              required_keys: [ ::CertifiedPayroll::Setup::KEY ]) { find_report }
+            return render json: { error: "This report hasn't been signed." }, status: :not_found unless report.signature
+
+            send_signed_document(report)
           end
 
           # Record an ink signature (CP-1.7): the sign fields plus file, the signed scan.

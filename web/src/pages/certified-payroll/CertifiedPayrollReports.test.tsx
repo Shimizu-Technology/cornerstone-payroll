@@ -475,6 +475,8 @@ describe('CertifiedPayrollReports', () => {
       await userEvent.click(within(dialog).getByRole('button', { name: 'Sign' }));
       expect(await screen.findByText(/^Your certifying official designation changed while you were signing\. Open the signing step again\./)).toBeTruthy();
       expect(screen.queryByText(/The report changed while you were signing/)).toBeNull();
+      // The signing step is read again, in case its statement text or the designation changed.
+      await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter(([path]) => String(path).endsWith('/reports/31/ceremony'))).toHaveLength(2));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     });
 
@@ -526,6 +528,21 @@ describe('CertifiedPayrollReports', () => {
       expect(form.get('box5')).toBe('false');
       expect(form.get('version')).toBe('v-ready');
       expect(await screen.findByText('Signed in ink by Sample Official, Payroll Manager')).toBeTruthy();
+    });
+
+    it('keeps the signed original downloadable after a revision replaces the report', async () => {
+      const replaced = report({ status: 'superseded', revision_number: 0, signature });
+      vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+        ? { can_manage: true, report: replaced }
+        : listing({ weeks: [], reports: [replaced] })));
+      const blob = new Blob(['%PDF-1.6 signed'], { type: 'application/pdf' });
+      vi.mocked(api.getBlobWithParams).mockResolvedValue({ blob, filename: 'WH-347_PROJ-A_Payroll_1_week_ending_2026-06-13_SIGNED.pdf' });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      expect(await screen.findByText('Every page is marked SUPERSEDED: a later revision replaces this report.')).toBeTruthy();
+      await userEvent.click(screen.getByRole('button', { name: 'Download signed original' }));
+      await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(blob, 'WH-347_PROJ-A_Payroll_1_week_ending_2026-06-13_SIGNED.pdf'));
+      expect(api.getBlobWithParams).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/signed_pdf', undefined, { companyId: 4 });
     });
 
     it('offers the signed copy for download on a signed report', async () => {

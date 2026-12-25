@@ -104,8 +104,10 @@ RSpec.describe "Certified payroll signature guards (CP-1.7)" do
     end
 
     it "allows one signature per report" do
-      signed_report!
-      refused(/certified_signature_report|idx_certified_signatures_report/) do
+      # The report stays ready, so the second insert passes the trigger and only the unique index can refuse it.
+      make_ready!
+      raw_signature!(report: report, official: official)
+      refused(/idx_certified_signatures_report/) do
         CertifiedPayrollSignature.new(raw_signature_attributes(pdf_storage_key: "certified_payroll/spec/second.pdf")).save!(validate: false)
       end
     end

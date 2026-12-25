@@ -1338,6 +1338,8 @@ Rails.application.routes.draw do
               post :sign
               get :wet_signature_pdf
               post :wet_signature
+              # The stored signed original, also after a revision supersedes the report.
+              get :signed_pdf
             end
           end
           # Certifying officials (CP-1.7): who may sign the company's certified payrolls.
