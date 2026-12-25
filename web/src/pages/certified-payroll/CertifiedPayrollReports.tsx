@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { useAuth } from '@/contexts/AuthContext';
+import { saveBlob } from '@/lib/save-blob';
 import { ApiError } from '@/services/api';
 import {
   certifiedPayrollApi,
@@ -19,7 +20,7 @@ import {
   type CertifiedReportWeek,
 } from '@/services/certified-payroll';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
-import { shortDate } from './labels';
+import { shortDate, wh347Filename } from './labels';
 
 const STATUS_LABELS: Record<CertifiedReportStatus, string> = {
   draft: 'Draft',
@@ -154,7 +155,7 @@ export function CertifiedPayrollReports(): ReactElement {
     <div className="min-w-0 space-y-6">
       <Header
         title="Weekly certified reports"
-        description="One numbered report per project per week, built from committed payrolls. Signing and the WH-347 PDF come in a later release."
+        description="One numbered report per project per week, built from committed payrolls. Download each report on Form WH-347; signing comes in a later release."
       />
       <div className="mx-auto max-w-6xl space-y-4 px-4 pb-8 sm:px-6">
         <Link to={`/companies/${companyId}/certified-payroll/projects`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
@@ -367,6 +368,20 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
     }
   }
 
+  async function downloadPdf(target: CertifiedReportRecord): Promise<void> {
+    if (busy) return;
+    setBusy('pdf');
+    setError('');
+    try {
+      const { blob, filename } = await certifiedPayrollApi.downloadReportPdf(companyId, target.id);
+      saveBlob(blob, filename || wh347Filename(target));
+    } catch (problem) {
+      setError(message(problem, 'The WH-347 could not be downloaded.'));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   if (error && !report) return <div className="border-t border-neutral-100 p-4"><Alert tone="error">{error}</Alert></div>;
   if (!report?.snapshot) return <p role="status" className="border-t border-neutral-100 p-4 text-sm text-neutral-600">Loading the report…</p>;
 
@@ -391,6 +406,20 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
         <div><dt className="text-neutral-600">Hours (straight / overtime)</dt><dd className="font-medium text-neutral-950">{hours(snapshot.totals.st_hours)} / {hours(snapshot.totals.ot_hours)}</dd></div>
         <div><dt className="text-neutral-600">Project gross</dt><dd className="font-medium text-neutral-950">${snapshot.totals.project_gross}</dd></div>
       </dl>
+
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <Button variant="secondary" className="min-h-11" loading={busy === 'pdf'} loadingLabel="Preparing PDF…"
+          disabled={Boolean(report.pdf_unavailable_reason)}
+          aria-describedby={`pdf-note-${report.id}`} onClick={() => { void downloadPdf(report); }}>
+          Download WH-347 (PDF)
+        </Button>
+        <p id={`pdf-note-${report.id}`} className="text-sm text-neutral-600">
+          {report.pdf_unavailable_reason
+            ?? (report.status === 'superseded'
+              ? 'Every page is marked SUPERSEDED: a later revision replaces this report.'
+              : 'Every page is marked DRAFT until the report is signed.')}
+        </p>
+      </div>
 
       {canManage && (
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">

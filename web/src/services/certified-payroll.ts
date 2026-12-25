@@ -467,6 +467,10 @@ export interface CertifiedReportRecord {
   /** Set on a late report: numbered after a later week's report (submitted late, not renumbered). */
   late_after_report_id: number | null;
   late_note: string | null;
+  /** The form a PDF download is drawn on (CP-1.6), e.g. wh347_2025_01. */
+  pdf_format?: string;
+  /** Why the WH-347 can't be downloaded (built before its display fields were frozen: rebuild it), or null. */
+  pdf_unavailable_reason?: string | null;
   /** Detail only: whether a rebuild now would differ, and why it can't be built when it can't. */
   stale?: boolean;
   message?: string;
@@ -606,6 +610,10 @@ export const certifiedPayrollApi = {
   },
   setReportFinal(companyId: number, reportId: number, finalReport: boolean, version: string): Promise<{ report: CertifiedReportRecord }> {
     return api.patch<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}`, { final_report: finalReport, version }, { companyId });
+  },
+  /** The report on Form WH-347; every page says DRAFT until the report is signed. */
+  downloadReportPdf(companyId: number, reportId: number): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/pdf`, undefined, { companyId });
   },
   reportAction(companyId: number, reportId: number, action: 'rebuild' | 'ready' | 'reopen', version: string): Promise<{ report: CertifiedReportRecord }> {
     return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, { version }, { companyId });

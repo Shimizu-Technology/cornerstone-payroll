@@ -32,6 +32,9 @@ module Parity
 
     # Presenters, serializers, and PDF generators covered by a real parity extractor.
     COVERED_SURFACES = {
+      # Renders the certified payroll report's frozen snapshot only; figures tied to the snapshot and the committed paycheck in
+      # spec/parity/wh347_pdf_parity_spec.rb.
+      "app/services/certified_payroll/wh347_pdf.rb" => "Parity::Extractors::Wh347PdfExtractor",
       "app/services/check_generator.rb" => "Parity::Extractors::CheckStubPdfExtractor",
       "app/services/employee_pay_statements/presenter.rb" => "Parity::Extractors::AireApiExtractor",
       "app/services/employee_statements/presenter.rb" => "Parity::Extractors::EmployeeApiExtractor",

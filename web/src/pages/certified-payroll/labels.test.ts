@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addRates, dollars, fileSize } from './labels';
+import { addRates, dollars, fileSize, wh347Filename } from './labels';
 
 describe('certified payroll labels', () => {
   it('adds a basic and a fringe rate to at least cents without floating-point drift', () => {
@@ -18,5 +18,14 @@ describe('certified payroll labels', () => {
     expect(fileSize(512)).toBe('512 B');
     expect(fileSize(20480)).toBe('20 KB');
     expect(fileSize(3 * 1024 * 1024)).toBe('3.0 MB');
+  });
+
+  it('names a WH-347 download the way the server does, with the revision and SUPERSEDED marks', () => {
+    const base = { project_code: 'PROJ-A', payroll_sequence_number: 4, revision_number: 0, week_ending_on: '2026-06-13', status: 'draft' as const };
+    expect(wh347Filename(base)).toBe('WH-347_PROJ-A_Payroll_4_week_ending_2026-06-13_DRAFT.pdf');
+    expect(wh347Filename({ ...base, revision_number: 2 })).toBe('WH-347_PROJ-A_Payroll_4_Rev2_week_ending_2026-06-13_DRAFT.pdf');
+    expect(wh347Filename({ ...base, revision_number: 1, status: 'superseded' as const }))
+      .toBe('WH-347_PROJ-A_Payroll_4_Rev1_week_ending_2026-06-13_SUPERSEDED.pdf');
+    expect(wh347Filename({ ...base, project_code: ' Hagåtña Rd / Phase 2 ' })).toBe('WH-347_Hagatna_Rd_Phase_2_Payroll_4_week_ending_2026-06-13_DRAFT.pdf');
   });
 });

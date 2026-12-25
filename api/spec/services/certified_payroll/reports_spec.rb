@@ -52,17 +52,14 @@ RSpec.describe CertifiedPayroll::Reports do
   end
 
   it "refuses a far-future week at once, before taking any lock" do
-    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    expect { build!(Date.new(9999, 12, 26)) }.to raise_error(CertifiedPayroll::Setup::Invalid, /hasn't started yet, and it has no certified work/)
-    expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 2
+    scans = week_scans do
+      expect { build!(Date.new(9999, 12, 26)) }.to raise_error(CertifiedPayroll::Setup::Invalid, /hasn't started yet, and it has no certified work/)
+    end
+    expect(scans).to be < week_scan_budget
     expect(CertifiedPayrollReport.count).to eq(0)
   end
 
   describe "a far-future week with certified work" do
-    def clock
-      Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    end
-
     # An uncommitted entry is enough to make the week known (covered_weeks), so build! lets it past the plausibility check.
     def far_work!(date)
       far = date - date.wday
@@ -83,11 +80,12 @@ RSpec.describe CertifiedPayroll::Reports do
           project.update!({ requires_no_work_reports: true, starts_on: nil, prime_contract_completed_on: nil }.merge(attrs))
           far = far_work!(date)
 
-          started = clock
-          weeks = described_class.weeks(project.reload)
-          expect(weeks.find { |week| week.week_starting_on == far }.state).to eq("waiting")
-          expect { build!(far) }.to raise_error(error, message)
-          expect(clock - started).to be < 5
+          scans = week_scans do
+            weeks = described_class.weeks(project.reload)
+            expect(weeks.find { |week| week.week_starting_on == far }.state).to eq("waiting")
+            expect { build!(far) }.to raise_error(error, message)
+          end
+          expect(scans).to be < week_scan_budget
         end
       end
     end
@@ -116,9 +114,8 @@ RSpec.describe CertifiedPayroll::Reports do
           project.update!({ requires_no_work_reports: true, starts_on: nil, prime_contract_completed_on: nil }.merge(attrs))
           far = far_committed!(date - date.wday)
 
-          started = clock
-          weeks = described_class.weeks(project.reload)
-          expect(clock - started).to be < 5
+          weeks = nil
+          expect(week_scans { weeks = described_class.weeks(project.reload) }).to be < week_scan_budget
           expect(weeks.find { |week| week.week_starting_on == far }.state).to eq(state)
         end
       end
@@ -131,9 +128,10 @@ RSpec.describe CertifiedPayroll::Reports do
       expect(build!(far).payroll_sequence_number).to eq(1)
       travel_to(Time.find_zone("Pacific/Guam").parse("2026-07-01 09:00"))
 
-      started = clock
-      CertifiedPayroll::Setup.update_project!(project: project.reload, actor: admin, attrs: { starts_on: Date.new(2026, 6, 7) })
-      expect(clock - started).to be < 5
+      scans = week_scans do
+        CertifiedPayroll::Setup.update_project!(project: project.reload, actor: admin, attrs: { starts_on: Date.new(2026, 6, 7) })
+      end
+      expect(scans).to be < week_scan_budget
       audit = AuditLog.where(action: "certified_payroll_project#update").order(:id).last
       # Compared as of Guam today + 14 (July 15, 2026), not the 2526 report's week: only weeks ended by then are listed.
       expect(audit.metadata["late_report_weeks"]).to eq(%w[2026-06-07 2026-06-14 2026-06-21 2026-06-28 2026-07-05])

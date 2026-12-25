@@ -1,5 +1,6 @@
 import type {
   CertifiedPayrollProjectStatus,
+  CertifiedReportRecord,
   ConformanceStatus,
   ContractorRole,
   ExcessCashFringeOtTreatment,
@@ -100,4 +101,19 @@ export function addRates(basic: string, fringe: string): string {
 export function shortDate(iso: string): string {
   const [year, month, day] = iso.split('-').map(Number);
   return new Date(year, month - 1, day).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+/**
+ * The name the server gives a report's WH-347 PDF (CertifiedPayroll::Wh347Pdf#filename), for when the response
+ * carries none: WH-347_<code>_Payroll_<n>[_RevN]_week_ending_<date>_<DRAFT|SUPERSEDED>.pdf. Every report is unsigned
+ * until signing arrives (CP-1.7), so it is marked DRAFT unless a later revision superseded it.
+ */
+export function wh347Filename(
+  report: Pick<CertifiedReportRecord, 'project_code' | 'payroll_sequence_number' | 'revision_number' | 'week_ending_on' | 'status'>,
+): string {
+  const code = report.project_code.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9-]+/g, '_')
+    .replace(/^[_-]+|[_-]+$/g, '').slice(0, 40) || 'Project';
+  const revision = report.revision_number > 0 ? `_Rev${report.revision_number}` : '';
+  const mark = report.status === 'superseded' ? 'SUPERSEDED' : 'DRAFT';
+  return `WH-347_${code}_Payroll_${report.payroll_sequence_number}${revision}_week_ending_${report.week_ending_on}_${mark}.pdf`;
 }

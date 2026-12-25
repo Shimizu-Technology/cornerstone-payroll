@@ -57,9 +57,7 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
       run = weekly_run!(company, far.iso8601, (far + 6).iso8601, (far + 11).iso8601)
       certified_entries!(run, worker, admin, [ [ (far + 1).iso8601, 8, project, j2.fetch(:carpenter) ] ])
 
-      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      get base, params: { project_id: project.id }, headers: headers
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 5
+      expect(week_scans { get base, params: { project_id: project.id }, headers: headers }).to be < week_scan_budget
       expect(response).to have_http_status(:ok), -> { response.body }
       expect(response.parsed_body["weeks"].map { |week| [ week["week_starting_on"], week["state"] ] }).to eq([ [ far.iso8601, "waiting" ] ])
     end
@@ -79,9 +77,7 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
       run = weekly_run!(company, far.iso8601, (far + 6).iso8601, (far + 11).iso8601)
       certified_entries!(run, worker, admin, [ [ (far + 1).iso8601, 8, project, j2.fetch(:carpenter) ] ])
 
-      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      get base, params: { project_id: project.id }, headers: headers
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 5
+      expect(week_scans { get base, params: { project_id: project.id }, headers: headers }).to be < week_scan_budget
       expect(response).to have_http_status(:ok), -> { response.body }
       expect(response.parsed_body["weeks"].find { |week| week["week_starting_on"] == far.iso8601 }).to include(
         "state" => "waiting_on_earlier", "message" => a_string_including("January 3, 2027"))

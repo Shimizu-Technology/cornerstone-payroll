@@ -25,7 +25,12 @@ module CertifiedPayroll
   # The same committed data always gives the same snapshot and digest: no
   # clock time, and every list is in a fixed order.
   class ReportBuilder
-    SCHEMA_VERSION = 1
+    # 2 (CP-1.6 review): a worker without an SSN is identified by WorkerId, not
+    # "Employee <id>"; and everything the WH-347 prints to identify the
+    # report is frozen here (company address, each worker's name parts),
+    # so a later edit to an employee or the company never changes a
+    # report already built. Wh347Pdf refuses anything older.
+    SCHEMA_VERSION = 2
     ZERO = BigDecimal("0")
 
     class NotReady < StandardError; end
@@ -152,6 +157,8 @@ module CertifiedPayroll
     def header
       {
         "company_name" => @company.name,
+        # The contractor's business address the WH-347 prints, frozen at build.
+        "company_address" => @company.full_address.to_s.split("\n").map(&:strip).compact_blank.join(", "),
         "project" => {
           "code" => @project.code, "name" => @project.name, "contractor_role" => @project.contractor_role,
           "contract_number" => @project.contract_number, "subcontract_number" => @project.subcontract_number,
@@ -325,6 +332,10 @@ module CertifiedPayroll
         {
           "employee_id" => employee.id,
           "worker_name" => employee.full_name,
+          # The WH-347's name columns (1B, 1C, 1D), frozen at build; the middle name only as its initial.
+          "last_name" => employee.last_name.to_s,
+          "first_name" => employee.first_name.to_s,
+          "middle_initial" => employee.middle_name.to_s.strip[0].to_s,
           "worker_identifier" => worker_identifier(employee),
           "payroll_item_ids" => items.map(&:id),
           "all_work" => all_work(items)
@@ -333,10 +344,11 @@ module CertifiedPayroll
     end
 
     # The form shows the last four SSN digits or a worker ID only (SPEC §6
-    # item 1); the full number never enters the snapshot.
+    # item 1); the full number never enters the snapshot. The worker ID is
+    # company-scoped and never the global employees.id (WorkerId).
     def worker_identifier(employee)
       last_four = employee.ssn_last_four
-      last_four ? "XXX-XX-#{last_four}" : "Employee #{employee.id}"
+      last_four ? "XXX-XX-#{last_four}" : WorkerId.call(company_id: @company.id, employee_id: employee.id)
     end
 
     def all_work(items)

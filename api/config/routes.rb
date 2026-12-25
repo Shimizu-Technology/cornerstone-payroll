@@ -1324,9 +1324,11 @@ Rails.application.routes.draw do
               get :recovery
             end
           end
-          # Weekly certified payroll reports (CP-1.5): build, rebuild a draft, mark ready, reopen, Final box, revise.
+          # Weekly certified payroll reports (CP-1.5): build, rebuild a draft, mark ready, reopen, Final box, revise;
+          # the WH-347 PDF download (CP-1.6).
           resources :reports, only: [ :index, :show, :create, :update ] do
             member do
+              get :pdf
               post :rebuild
               post :ready
               post :reopen

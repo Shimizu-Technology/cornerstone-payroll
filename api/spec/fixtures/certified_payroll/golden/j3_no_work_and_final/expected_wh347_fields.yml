@@ -1,0 +1,250 @@
+# CP-1.6: what each report's WH-347 prints, page by page. Checked by hand against
+# expected_report.yml and expected_workings.md.
+---
+- report: "#1"
+  pages:
+  - kind: payroll
+    page: 1
+    page_count: 2
+    header:
+      project_name: Sample Elementary School Repairs
+      project_number: W9128A-26-C-0001
+      payroll_number: '1'
+      business_name: Certified Demo
+      project_location: Sample Village, Guam
+      wd_number: GU20260010 Mod 1
+      week_ending: 06/13/2026
+      business_address: 100 Sample Way, Tamuning, GU 96913
+    checks:
+      final: false
+      prime: true
+      subcontractor: false
+    days:
+    - name: Su
+      date: '7'
+    - name: Mo
+      date: '8'
+    - name: Tu
+      date: '9'
+    - name: We
+      date: '10'
+    - name: Th
+      date: '11'
+    - name: Fr
+      date: '12'
+    - name: Sa
+      date: '13'
+    no_work: false
+    rows:
+    - entry_number: '1'
+      last_name: Cruz
+      first_name: Joaquin
+      middle_initial: T
+      identifying_number: XXX-XX-4821
+      status: J
+      classification: Carpenter (Form Work Only)
+      classification_code: CARP
+      st_days:
+      - ''
+      - '8'
+      - '8'
+      - '8'
+      - '8'
+      - ''
+      - ''
+      ot_days:
+      - ''
+      - ''
+      - ''
+      - ''
+      - ''
+      - ''
+      - ''
+      st_total: '32'
+      ot_total: '0'
+      st_rate: '17.48'
+      ot_rate: ''
+      fringe_credit: '0.00'
+      cash_in_lieu: '40.00'
+      project_gross: '599.36'
+      all_work_gross: '599.36'
+      withholding: '3.74'
+      fica: '45.85'
+      other: '0.00'
+      total_deductions: '49.59'
+      net: '549.77'
+      other_note: ''
+  - kind: statement
+    page: 2
+    page_count: 2
+    header:
+      project_name: Sample Elementary School Repairs
+      project_number: W9128A-26-C-0001
+      payroll_number: '1'
+      business_name: Certified Demo
+      project_location: Sample Village, Guam
+      week_ending: 06/13/2026
+    boxes:
+    - true
+    - true
+    - true
+    - false
+    - true
+    - true
+    fringe: []
+    remarks:
+    certifying_official:
+    signature:
+    signed_on:
+- report: "#2"
+  pages:
+  - kind: payroll
+    page: 1
+    page_count: 2
+    header:
+      project_name: Sample Elementary School Repairs
+      project_number: W9128A-26-C-0001
+      payroll_number: '2'
+      business_name: Certified Demo
+      project_location: Sample Village, Guam
+      wd_number: GU20260010 Mod 1
+      week_ending: 06/20/2026
+      business_address: 100 Sample Way, Tamuning, GU 96913
+    checks:
+      final: false
+      prime: true
+      subcontractor: false
+    days:
+    - name: Su
+      date: '14'
+    - name: Mo
+      date: '15'
+    - name: Tu
+      date: '16'
+    - name: We
+      date: '17'
+    - name: Th
+      date: '18'
+    - name: Fr
+      date: '19'
+    - name: Sa
+      date: '20'
+    no_work: true
+    rows: []
+  - kind: statement
+    page: 2
+    page_count: 2
+    header:
+      project_name: Sample Elementary School Repairs
+      project_number: W9128A-26-C-0001
+      payroll_number: '2'
+      business_name: Certified Demo
+      project_location: Sample Village, Guam
+      week_ending: 06/20/2026
+    boxes:
+    - true
+    - true
+    - true
+    - false
+    - false
+    - true
+    fringe: []
+    remarks: No work performed on this project during this week.
+    certifying_official:
+    signature:
+    signed_on:
+- report: "#3"
+  pages:
+  - kind: payroll
+    page: 1
+    page_count: 2
+    header:
+      project_name: Sample Elementary School Repairs
+      project_number: W9128A-26-C-0001
+      payroll_number: '3'
+      business_name: Certified Demo
+      project_location: Sample Village, Guam
+      wd_number: GU20260010 Mod 1
+      week_ending: 06/27/2026
+      business_address: 100 Sample Way, Tamuning, GU 96913
+    checks:
+      final: true
+      prime: true
+      subcontractor: false
+    days:
+    - name: Su
+      date: '21'
+    - name: Mo
+      date: '22'
+    - name: Tu
+      date: '23'
+    - name: We
+      date: '24'
+    - name: Th
+      date: '25'
+    - name: Fr
+      date: '26'
+    - name: Sa
+      date: '27'
+    no_work: false
+    rows:
+    - entry_number: '1'
+      last_name: Cruz
+      first_name: Joaquin
+      middle_initial: T
+      identifying_number: XXX-XX-4821
+      status: J
+      classification: 'Laborer: Common or General'
+      classification_code: LAB
+      st_days:
+      - ''
+      - '8'
+      - '8'
+      - '8'
+      - '8'
+      - '8'
+      - ''
+      ot_days:
+      - ''
+      - ''
+      - ''
+      - ''
+      - ''
+      - ''
+      - ''
+      st_total: '40'
+      ot_total: '0'
+      st_rate: '15.00'
+      ot_rate: ''
+      fringe_credit: '0.00'
+      cash_in_lieu: '0.00'
+      project_gross: '600.00'
+      all_work_gross: '600.00'
+      withholding: '3.80'
+      fica: '45.90'
+      other: '0.00'
+      total_deductions: '49.70'
+      net: '550.30'
+      other_note: ''
+  - kind: statement
+    page: 2
+    page_count: 2
+    header:
+      project_name: Sample Elementary School Repairs
+      project_number: W9128A-26-C-0001
+      payroll_number: '3'
+      business_name: Certified Demo
+      project_location: Sample Village, Guam
+      week_ending: 06/27/2026
+    boxes:
+    - true
+    - true
+    - true
+    - false
+    - false
+    - true
+    fringe: []
+    remarks: Final certified payroll for this project.
+    certifying_official:
+    signature:
+    signed_on:
