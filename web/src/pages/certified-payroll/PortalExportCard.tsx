@@ -14,6 +14,13 @@ import {
   type PortalMappingsResponse,
 } from '@/services/certified-payroll';
 
+/** The Guam calendar day of an ISO-8601 instant, as YYYY-MM-DD. */
+function guamDay(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
 function message(problem: unknown, fallback: string): string {
   return problem instanceof Error && problem.message ? problem.message : fallback;
 }
@@ -35,6 +42,7 @@ export function PortalExportCard({ companyId, projectId, canEdit, onSaved }: {
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [conflict, setConflict] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -54,7 +62,7 @@ export function PortalExportCard({ companyId, projectId, canEdit, onSaved }: {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Portal export</CardTitle>
           {canManage && !editing && (
-            <Button type="button" variant={mapping ? 'outline' : 'primary'} className="min-h-11" onClick={() => setEditing(true)}>
+            <Button type="button" variant={mapping ? 'outline' : 'primary'} className="min-h-11" onClick={() => { setConflict(''); setEditing(true); }}>
               {mapping ? 'Edit export settings' : 'Set up Custom CSV export'}
             </Button>
           )}
@@ -66,12 +74,13 @@ export function PortalExportCard({ companyId, projectId, canEdit, onSaved }: {
       </CardHeader>
       <CardContent className="space-y-4">
         {error && <Alert tone="error">{error}</Alert>}
+        {conflict && <Alert tone="warning">{conflict}</Alert>}
         {!data && !error && <p role="status" className="text-sm text-neutral-600">Loading export settings…</p>}
         {data && editing && canManage && (
-          <PortalMappingForm companyId={companyId} projectId={projectId} data={data} mapping={mapping}
+          <PortalMappingForm key={mapping?.lock_version ?? 'new'} companyId={companyId} projectId={projectId} data={data} mapping={mapping}
             onCancel={() => setEditing(false)}
             onSaved={(done) => { setEditing(false); setAttempt((value) => value + 1); onSaved(done); }}
-            onStale={() => setAttempt((value) => value + 1)} />
+            onStale={(text) => { setEditing(false); setConflict(text); setAttempt((value) => value + 1); }} />
         )}
         {data && !editing && (mapping ? <MappingSummary mapping={mapping} data={data} /> : (
           <p className="text-sm text-neutral-600">Not set up yet. Reports can still be downloaded as the WH-347 PDF.</p>
@@ -105,7 +114,7 @@ function MappingSummary({ mapping, data }: { mapping: PortalMappingRecord; data:
         <Alert tone="warning">
           Exports include each worker’s full SSN, address, phone and email.
           {mapping.pii_opted_in_by_name && ` Turned on by ${mapping.pii_opted_in_by_name}`}
-          {mapping.pii_opted_in_at && ` on ${formatDate(mapping.pii_opted_in_at.slice(0, 10))}`}.
+          {mapping.pii_opted_in_at && ` on ${formatDate(guamDay(mapping.pii_opted_in_at))}`}.
         </Alert>
       ) : (
         <p className="text-sm text-neutral-600">
@@ -133,7 +142,8 @@ function PortalMappingForm({ companyId, projectId, data, mapping, onCancel, onSa
   mapping: PortalMappingRecord | null;
   onCancel: () => void;
   onSaved: (done: string) => void;
-  onStale: () => void;
+  /** Someone else saved first: leave the form and show why, with the settings reloaded. */
+  onStale: (text: string) => void;
 }): ReactElement {
   const { options } = data;
   const [projectCode, setProjectCode] = useState(mapping?.portal_project_code ?? '');
@@ -177,8 +187,12 @@ function PortalMappingForm({ companyId, projectId, data, mapping, onCancel, onSa
       }
       onSaved('Saved the export settings.');
     } catch (problem) {
-      setError(message(problem, 'The export settings could not be saved.'));
-      if (problem instanceof ApiError && problem.status === 409) onStale();
+      const text = message(problem, 'The export settings could not be saved.');
+      if (problem instanceof ApiError && problem.status === 409) {
+        onStale(`${text} Your changes were not saved; the latest settings are shown below.`);
+        return;
+      }
+      setError(text);
       setSaving(false);
     }
   }
@@ -242,7 +256,7 @@ function PortalMappingForm({ companyId, projectId, data, mapping, onCancel, onSa
               <span className="font-medium">Include each worker’s full SSN, address, phone and email</span>
               <span className="block text-neutral-600">
                 Off by default. Turn on only when the prime contractor requires these details in its portal.
-                {!data.can_include_pii && ' Only staff with payroll operations access can turn this on.'}
+                {!data.can_include_pii && ' Only an admin can turn this on.'}
               </span>
             </span>
           </label>

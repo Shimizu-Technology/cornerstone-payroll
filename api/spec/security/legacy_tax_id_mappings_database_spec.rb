@@ -54,11 +54,11 @@ RSpec.describe "Legacy Tax ID crosswalk database guards", :rls do
     expect(RlsDatabase.bypass_enabled?(connection)).to be(true)
   end
 
-  it "registers the table as an isolated Tax table (Payroll PROTECTED_TABLES=333, Tax=27, Website=7, ISO_FUNCS=11)" do
+  it "registers the table as an isolated Tax table (Payroll PROTECTED_TABLES=EXPECTED_PAYROLL_RLS_TABLES, Tax=27, Website=7, ISO_FUNCS=11)" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("legacy_tax_id_mappings")
     expect(RlsTables::PROTECTED_TABLES).not_to include("legacy_tax_id_mappings")
     expect(RlsTables::ISOLATED_PROTECTED_TABLES).to include("legacy_tax_id_mappings")
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(333)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(EXPECTED_PAYROLL_RLS_TABLES)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(28)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(7)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)

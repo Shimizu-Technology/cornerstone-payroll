@@ -36,7 +36,7 @@ class CertifiedPayrollPortalMapping < ApplicationRecord
   end
 
   def deduction_code(label)
-    code = deduction_mappings[label.to_s]
+    code = deduction_mappings[label.to_s.strip]
     code.is_a?(String) && code.strip.present? ? code.strip : nil
   end
 

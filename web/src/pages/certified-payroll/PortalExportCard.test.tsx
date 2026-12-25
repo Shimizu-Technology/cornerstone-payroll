@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import api from '@/services/api';
+import api, { ApiError } from '@/services/api';
 import type { PortalMappingRecord, PortalMappingsResponse } from '@/services/certified-payroll';
 import { PortalExportCard } from './PortalExportCard';
 
@@ -84,18 +84,49 @@ describe('PortalExportCard', () => {
       expect.objectContaining({ include_pii: true, pii_acknowledged: true, lock_version: 0 }), { companyId: 4 }));
   });
 
-  it('keeps the personal details box locked for staff without payroll operations access, and hides editing when read-only', async () => {
+  it('keeps the personal details box locked for staff who are not admins, and hides editing when read-only', async () => {
     vi.mocked(api.get).mockResolvedValue(response({ can_include_pii: false, mappings: [saved] }));
     renderCard();
     await userEvent.click(await screen.findByRole('button', { name: 'Edit export settings' }));
     const box = screen.getByRole('checkbox', { name: /Include each worker’s full SSN/ }) as HTMLInputElement;
     expect(box.disabled).toBe(true);
-    expect(screen.getByText(/Only staff with payroll operations access can turn this on/)).toBeTruthy();
+    expect(screen.getByText(/Only an admin can turn this on/)).toBeTruthy();
     cleanup();
 
     vi.mocked(api.get).mockResolvedValue(response({ mappings: [saved] }));
     renderCard(false);
     expect(await screen.findByText('PRJ-100')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Edit export settings' })).toBeNull();
+  });
+
+  it('after a conflict, leaves the stale form, reloads and shows why, so a second save cannot overwrite the other change', async () => {
+    const theirs: PortalMappingRecord = { ...saved, portal_project_code: 'THEIRS', include_pii: true, pii_opted_in_at: '2026-07-01T00:00:00Z',
+      pii_opted_in_by_name: 'Sample Admin', lock_version: 1 };
+    vi.mocked(api.get).mockResolvedValueOnce(response({ mappings: [saved] })).mockResolvedValueOnce(response({ mappings: [theirs] }));
+    vi.mocked(api.patch).mockRejectedValueOnce(new ApiError('These export settings changed since you opened them. Reload them and try again.', 409));
+    renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit export settings' }));
+    const code = screen.getByLabelText('Portal project code');
+    await userEvent.clear(code);
+    await userEvent.type(code, 'MINE');
+    await userEvent.click(screen.getByRole('button', { name: 'Save export settings' }));
+
+    expect(await screen.findByText(/These export settings changed since you opened them.*Your changes were not saved/)).toBeTruthy();
+    expect(await screen.findByText('THEIRS')).toBeTruthy();
+    expect(screen.queryByRole('form', { name: 'Custom CSV export settings' })).toBeNull();
+    expect(api.get).toHaveBeenCalledTimes(2);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit export settings' }));
+    expect((screen.getByLabelText('Portal project code') as HTMLInputElement).value).toBe('THEIRS');
+    expect((screen.getByRole('checkbox', { name: /Include each worker’s full SSN/ }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText(/Your changes were not saved/)).toBeNull();
+  });
+
+  it('shows when personal details were turned on as the Guam date', async () => {
+    // 20:30 UTC on June 30 is already July 1 in Guam.
+    vi.mocked(api.get).mockResolvedValue(response({ mappings: [{ ...saved, include_pii: true, pii_opted_in_at: '2026-06-30T20:30:00Z',
+      pii_opted_in_by_name: 'Sample Admin' }] }));
+    renderCard();
+    expect(await screen.findByText(/Turned on by Sample Admin on .*Jul.* 1, 2026/)).toBeTruthy();
   });
 });

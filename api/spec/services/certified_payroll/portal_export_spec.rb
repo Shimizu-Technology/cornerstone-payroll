@@ -144,6 +144,21 @@ RSpec.describe CertifiedPayroll::PortalExport do
         expect(error.message).to include("Classification LAB", "Deduction “Union dues”")
       }
     end
+
+    it "matches a label with stray spaces to its trimmed code, once" do
+      report = synthetic_report!(rows_count: 2)
+      snapshot = report.calculation_snapshot
+      snapshot["workers"].each { |worker| worker["all_work"]["deductions"]["other"] = [ { "label" => "Union dues ", "amount" => "2.35" } ] }
+      snapshot["workers"].first["all_work"]["deductions"]["other"] << { "label" => " Union dues", "amount" => "1.00" }
+      report.update_columns(calculation_snapshot: snapshot)
+
+      unmapped = described_class.new(report: report.reload, mapping: mapping!(deductions: {}))
+      expect { unmapped.bytes }.to raise_error(described_class::Unmapped) { |error|
+        expect(error.details.select { |detail| detail[:kind] == "deduction" }.map { |detail| detail[:key] }).to eq([ "Union dues" ])
+      }
+      mapped = described_class.new(report: report, mapping: CertifiedPayrollPortalMapping.last.tap { |row| row.update!(deduction_mappings: { "Union dues" => "UD" }) })
+      expect(parse(mapped.bytes).first["Other Deductions Detail"]).to eq("UD=2.35; UD=1.00")
+    end
   end
 
   describe "personal details" do
@@ -196,7 +211,8 @@ RSpec.describe CertifiedPayroll::PortalExport do
   end
 
   it "neutralizes cells a spreadsheet would read as a formula and keeps plain numbers" do
-    formulas = [ "=HYPERLINK(\"http://example.test\")", "+SUM(A1)", "-2+3", "@cmd", "\tTabbed", "\rReturn", "＝FULLWIDTH" ]
+    formulas = [ "=HYPERLINK(\"http://example.test\")", "+SUM(A1)", "-2+3", "@cmd", "\tTabbed", "\rReturn", "＝FULLWIDTH",
+      " =SUM(A1)", "\u00A0=1+1", "\u200B=1+1", "\uFEFF=1+1", "\u0007=1+1", "−1+1", "\n=1+1", "-=cmd" ]
     employees = formulas.each_index.map { |index| create(:employee, company: company, first_name: "Sample", last_name: "Plain#{index}") }
     report = synthetic_report!(rows_count: formulas.size, employees: employees)
     snapshot = report.calculation_snapshot

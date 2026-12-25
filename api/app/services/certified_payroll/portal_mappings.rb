@@ -10,8 +10,11 @@ module CertifiedPayroll
   # that both are open and entitled, then saves and audits in the same
   # transaction.
   #
-  # Personal details (SR-14): include_pii is off unless someone with payroll
-  # operations access turns it on and confirms the privacy notice; the
+  # Personal details (SR-14): include_pii is off unless someone who already
+  # may see full identity documents (PII_CAPABILITY, the Form I-9
+  # verification roles: platform, organization and company admins, never a
+  # manager or a delegated accountant) turns it on and confirms the privacy
+  # notice. The check is made under the lock against the re-read actor. The
   # mapping records who and when. The audit entries hold field names, the
   # short codes and SHA-256 digests of the code maps, never worker data.
   module PortalMappings
@@ -20,7 +23,11 @@ module CertifiedPayroll
     AUDIT_PREFIX = "certified_payroll_portal_mapping"
     SCALAR_ATTRIBUTES = %i[portal_project_code portal_contractor_id max_rows_per_file].freeze
     MAP_ATTRIBUTES = %w[classification_mappings deduction_mappings].freeze
-    PII_FORBIDDEN_MESSAGE = "Only staff with payroll operations access can include personal details in an export."
+    # Stricter than editing a mapping (client configuration, which managers and
+    # delegated accountants hold): full SSNs and home addresses leave the app.
+    PII_CAPABILITY = :manage_i9_verification
+    PII_FORBIDDEN_MESSAGE = "Only an admin can include personal details such as SSNs and addresses in an export."
+    MAX_ID = (2**63) - 1
     PII_ACKNOWLEDGE_MESSAGE = "Confirm the privacy notice to include personal details in this export."
     STALE_MESSAGE = "These export settings changed since you opened them. Reload them and try again."
 
@@ -34,7 +41,7 @@ module CertifiedPayroll
     def with_open_switches!(company, revalidate: nil)
       Current.prevent_view_as_side_effects!
       ModuleSwitch.with_open_locks(company, [ Setup::KEY, KEY ], company_lock: "FOR NO KEY UPDATE") do |locked|
-        revalidate&.call
+        locked_actor = revalidate&.call
         activations = locked.fetch(:activations)
         raise ModuleSwitch::Off, Setup::OFF_MESSAGE unless activations[Setup::KEY]
         raise Off, OFF_MESSAGE unless activations[KEY]
@@ -42,14 +49,14 @@ module CertifiedPayroll
         locked_company = locked.fetch(:company)
         PlatformEntitlements.require_switch!(locked_company, Setup::KEY)
         PlatformEntitlements.require_switch!(locked_company, KEY)
-        yield locked_company, activations[KEY]
+        yield locked_company, activations[KEY], locked_actor
       end
     end
 
-    def create!(project:, portal_type:, actor:, attrs:, can_include_pii:, revalidate: nil)
+    def create!(project:, portal_type:, actor:, attrs:, revalidate: nil)
       attrs = Setup.normalize(attrs)
       portal_type = portal_type.to_s
-      with_open_switches!(project.company, revalidate: revalidate) do |locked, switch|
+      with_open_switches!(project.company, revalidate: revalidate) do |locked, switch, locked_actor|
         project = locked_project!(locked, project.id)
         raise Setup::Invalid, "Choose a portal type." unless CertifiedPayrollPortalMapping::PORTAL_TYPES.include?(portal_type)
         PortalFormats.current!(portal_type)
@@ -57,22 +64,22 @@ module CertifiedPayroll
         mapping = CertifiedPayrollPortalMapping.new(company: locked, project: project, portal_type: portal_type, created_by: actor,
           updated_by: actor)
         assign!(mapping, locked, attrs)
-        apply_pii!(mapping, attrs, actor, can_include_pii)
+        apply_pii!(mapping, attrs, actor, locked_actor)
         persist!(mapping)
         audit!(locked, actor, switch, "#{AUDIT_PREFIX}#create", mapping, mapping.saved_changes)
         mapping
       end
     end
 
-    def update!(mapping:, actor:, attrs:, expected_lock_version:, can_include_pii:, revalidate: nil)
+    def update!(mapping:, actor:, attrs:, expected_lock_version:, revalidate: nil)
       attrs = Setup.normalize(attrs)
-      with_open_switches!(mapping.company, revalidate: revalidate) do |locked, switch|
+      with_open_switches!(mapping.company, revalidate: revalidate) do |locked, switch, locked_actor|
         project = locked_project!(locked, mapping.project_id)
         mapping = CertifiedPayrollPortalMapping.where(company_id: locked.id, project_id: project.id).lock.find(mapping.id)
         raise Setup::Conflict, STALE_MESSAGE unless expected_lock_version.to_s == mapping.lock_version.to_s
 
         assign!(mapping, locked, attrs)
-        apply_pii!(mapping, attrs, actor, can_include_pii)
+        apply_pii!(mapping, attrs, actor, locked_actor)
         mapping.updated_by = actor
         persist!(mapping)
         audit!(locked, actor, switch, "#{AUDIT_PREFIX}#update", mapping, mapping.saved_changes)
@@ -104,13 +111,16 @@ module CertifiedPayroll
       map = source.each_with_object({}) do |(id, entry), result|
         raise Setup::Invalid, "Classification codes must name a classification." unless id.to_s.match?(/\A\d+\z/) && entry.is_a?(Hash)
 
+        number = Integer(id.to_s, 10)
+        raise Setup::Invalid, "One of the classifications isn't set up for this company." unless number.between?(1, MAX_ID)
+
         entry = entry.to_h.stringify_keys
         craft = entry["portal_craft"].to_s.strip
         classification = entry["portal_classification"].to_s.strip
         next if craft.empty? && classification.empty?
         raise Setup::Invalid, "Enter the portal craft for every classification you map." if craft.empty?
 
-        result[Integer(id).to_s] = { "portal_craft" => craft, "portal_classification" => classification.presence }.compact
+        result[number.to_s] = { "portal_craft" => craft, "portal_classification" => classification.presence }.compact
       end
       known = CertifiedPayrollClassification.where(company_id: company.id, id: map.keys.map(&:to_i)).pluck(:id).map(&:to_s)
       raise Setup::Invalid, "One of the classifications isn't set up for this company." unless (map.keys - known).empty?
@@ -137,14 +147,21 @@ module CertifiedPayroll
       raw
     end
 
-    def apply_pii!(mapping, attrs, actor, can_include_pii)
+    # Whether this user may turn on personal details. Callers without a
+    # request (revalidate) get the actor re-read from the database.
+    def can_include_pii?(user)
+      StaffRolePolicy.allowed?(user, PII_CAPABILITY) && user.payroll_access_allowed?
+    end
+
+    def apply_pii!(mapping, attrs, actor, locked_actor)
       return unless attrs.key?(:include_pii)
 
       wanted = ActiveModel::Type::Boolean.new.cast(attrs[:include_pii]) == true
       return if wanted == mapping.include_pii
 
       if wanted
-        raise Forbidden, PII_FORBIDDEN_MESSAGE unless can_include_pii
+        checked = locked_actor || User.lock.find_by(id: actor&.id)
+        raise Forbidden, PII_FORBIDDEN_MESSAGE unless checked && can_include_pii?(checked)
         raise Setup::Invalid, PII_ACKNOWLEDGE_MESSAGE unless ActiveModel::Type::Boolean.new.cast(attrs[:pii_acknowledged]) == true
         raise Setup::Invalid, "This portal format can't include personal details." unless PortalFormats.current!(mapping.portal_type).pii_opt_in
 
@@ -203,17 +220,35 @@ module CertifiedPayroll
       }
     end
 
+    # Distinct "Other" deduction labels on the project's live reports, read in
+    # Postgres so no snapshot is loaded into Ruby. The jsonb_typeof guards skip
+    # any snapshot, worker or item that isn't the expected shape.
+    def snapshot_deduction_labels(project)
+      reports = CertifiedPayrollReport.where(company_id: project.company_id, project_id: project.id).live
+      sql = <<~SQL.squish
+        SELECT DISTINCT item ->> 'label' AS label
+        FROM (#{reports.select(:calculation_snapshot).to_sql}) AS reports
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(reports.calculation_snapshot -> 'workers') = 'array'
+               THEN reports.calculation_snapshot -> 'workers' ELSE '[]'::jsonb END
+        ) AS worker
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(worker) = 'object'
+                AND jsonb_typeof(worker -> 'all_work' -> 'deductions' -> 'other') = 'array'
+               THEN worker -> 'all_work' -> 'deductions' -> 'other' ELSE '[]'::jsonb END
+        ) AS item
+        WHERE jsonb_typeof(item) = 'object' AND jsonb_typeof(item -> 'label') = 'string'
+      SQL
+      CertifiedPayrollReport.connection.select_values(sql)
+    end
+
     # What the setup screen offers: each portal and whether it can export yet, the company's classifications and the
     # deduction names a report of this project can carry (deduction types, the fixed retirement lines, the unitemized
     # remainder, and any label already on one of the project's reports).
     def options(project)
       labels = DeductionType.where(company_id: project.company_id).active.where.not(category: "employer_contribution").pluck(:name)
       labels += [ "Retirement", "Roth retirement", "Other deductions" ]
-      CertifiedPayrollReport.where(company_id: project.company_id, project_id: project.id).live.pluck(:calculation_snapshot).each do |snapshot|
-        Array(snapshot.is_a?(Hash) ? snapshot["workers"] : nil).each do |worker|
-          Array(worker.dig("all_work", "deductions", "other")).each { |item| labels << item["label"].to_s if item.is_a?(Hash) }
-        end
-      end
+      labels += snapshot_deduction_labels(project)
       {
         portals: PortalFormats.portal_types.map do |type|
           format_key = PortalFormats::CURRENT[type]

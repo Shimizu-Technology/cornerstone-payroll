@@ -34,8 +34,6 @@ module CertifiedPayroll
   class PortalExport
     VERSION = "portal-export-v1"
     CONTENT_TYPES = { "csv" => "text/csv; charset=utf-8", "zip" => "application/zip" }.freeze
-    NUMBER = /\A-?\d+(?:\.\d+)?\z/
-    FORMULA_START = /\A[=+\-@\t\r\n＝＋－＠]/
     EXPORTABLE_STATUSES = %w[draft ready_for_signature signed submitted].freeze
 
     SUPERSEDED_MESSAGE = "This report was replaced by a revision, so it can't be exported. Export the latest revision instead."
@@ -157,7 +155,7 @@ module CertifiedPayroll
         details << { kind: "classification", key: row.fetch("classification_id").to_s,
                      label: "Classification #{row['classification_code']} (#{row['classification_name']})" }
       end
-      workers.values.flat_map { |worker| other_items(worker).map { |item| item.fetch("label") } }.uniq.sort.each do |label|
+      workers.values.flat_map { |worker| other_items(worker).map { |item| item.fetch("label").to_s.strip } }.uniq.sort.each do |label|
         details << { kind: "deduction", key: label, label: "Deduction “#{label}”" } unless mapping.deduction_code(label)
       end
       raise Unmapped, details if details.any?
@@ -212,9 +210,11 @@ module CertifiedPayroll
     # Opted in only: read by the snapshot's employee ids, within the report's own company.
     def pii_by_employee
       ids = workers.keys
-      Employee.where(company_id: report.company_id, id: ids).to_h do |employee|
-        digits = employee.ssn_digits.to_s
-        ssn = digits.length == 9 ? "#{digits[0, 3]}-#{digits[3, 2]}-#{digits[5, 4]}" : digits
+      Employee.where(company_id: report.company_id, id: ids)
+        .select(:id, :company_id, :ssn_encrypted, :address_line1, :address_line2, :city, :state, :zip, :phone, :email)
+        .to_h do |employee|
+        digits = employee.ssn_digits.presence
+        ssn = digits&.length == 9 ? "#{digits[0, 3]}-#{digits[3, 2]}-#{digits[5, 4]}" : digits
         [ employee.id, [ ssn, employee.address_line1, employee.address_line2, employee.city, employee.state, employee.zip,
                          employee.phone, employee.email ] ]
       end
@@ -232,10 +232,7 @@ module CertifiedPayroll
     def cell(value)
       return nil if value.nil?
 
-      text = value.to_s.encode("UTF-8")
-      return text if text.match?(NUMBER)
-
-      text.match?(FORMULA_START) ? "'#{text}" : text
+      CsvFormulaGuard.neutralize(value.to_s.encode("UTF-8"))
     end
 
     def zip_bytes

@@ -128,7 +128,7 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
   end
 
   it "registers tax_client_account_links and both portal lookup functions outside every Payroll set" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(333)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(EXPECTED_PAYROLL_RLS_TABLES)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(28)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(7)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)

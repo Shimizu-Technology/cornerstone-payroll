@@ -158,7 +158,7 @@ RSpec.describe "Certified payroll portal exports", type: :request do
       expect(response.body).to eq(first_body)
     end
 
-    it "includes personal details only after an opt-in that needs payroll operations and the privacy notice" do
+    it "includes personal details only after an admin's opt-in with the privacy notice" do
       report = report!
       post mappings_base, params: { portal_type: "custom_csv", classification_mappings: classification_map }, headers: headers, as: :json
       mapping = response.parsed_body["mapping"]
@@ -166,14 +166,6 @@ RSpec.describe "Certified payroll portal exports", type: :request do
       patch "#{mappings_base}/#{mapping['id']}", params: { include_pii: true, lock_version: mapping["lock_version"] }, headers: headers, as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["error"]).to include("Confirm the privacy notice")
-
-      allow(StaffRolePolicy).to receive(:allowed?).and_call_original
-      allow(StaffRolePolicy).to receive(:allowed?).with(admin, :payroll_operations, company: company).and_return(false)
-      patch "#{mappings_base}/#{mapping['id']}", params: { include_pii: true, pii_acknowledged: true, lock_version: mapping["lock_version"] },
-        headers: headers, as: :json
-      expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body["error"]).to include("payroll operations")
-      RSpec::Mocks.space.proxy_for(StaffRolePolicy).reset
 
       patch "#{mappings_base}/#{mapping['id']}", params: { include_pii: true, pii_acknowledged: true, lock_version: mapping["lock_version"] },
         headers: headers, as: :json
@@ -197,6 +189,85 @@ RSpec.describe "Certified payroll portal exports", type: :request do
 
       patch "#{mappings_base}/#{updated['id']}", params: { include_pii: false, lock_version: updated["lock_version"] }, headers: headers, as: :json
       expect(response.parsed_body["mapping"]).to include("include_pii" => false, "pii_opted_in_at" => nil)
+    end
+
+    it "lets a manager and a delegated accountant edit a mapping but not turn on personal details; an admin can" do
+      organization = setup.fetch(:organization)
+      manager = create(:user, company: company, organization: organization, role: "manager", clerk_id: "user_cp22_manager")
+      accountant = create(:user, company: company, organization: organization, role: "accountant", clerk_id: "user_cp22_accountant")
+      CompanyAssignment.create!(user: manager, company: company, granted_by: admin)
+      CompanyAssignment.create!(user: accountant, company: company, granted_by: admin, client_management: true)
+      company_admin = create(:user, company: company, organization: organization, role: "admin", clerk_id: "user_cp22_company_admin")
+      CompanyAssignment.create!(user: company_admin, company: company, granted_by: admin)
+
+      post mappings_base, params: { portal_type: "custom_csv", classification_mappings: classification_map }, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:created), -> { response.body }
+      mapping = response.parsed_body["mapping"]
+      get mappings_base, headers: headers(manager)
+      expect(response.parsed_body).to include("can_manage" => true, "can_include_pii" => false)
+
+      [ manager, accountant ].each do |user|
+        lock_version = CertifiedPayrollPortalMapping.find(mapping["id"]).lock_version
+        patch "#{mappings_base}/#{mapping['id']}", params: { portal_project_code: "P-#{user.role}", lock_version: lock_version },
+          headers: headers(user), as: :json
+        expect(response).to have_http_status(:ok), -> { "#{user.role}: #{response.body}" }
+
+        patch "#{mappings_base}/#{mapping['id']}", params: { include_pii: true, pii_acknowledged: true, lock_version: lock_version + 1 },
+          headers: headers(user), as: :json
+        expect([ response.status, response.parsed_body["error"] ]).to eq([ 403, CertifiedPayroll::PortalMappings::PII_FORBIDDEN_MESSAGE ])
+      end
+      expect(CertifiedPayrollPortalMapping.find(mapping["id"]).include_pii).to be(false)
+      expect(AuditLog.where(action: "certified_payroll_portal_mapping#update").map { |log| log.metadata["pii_change"] }.compact).to be_empty
+
+      lock_version = CertifiedPayrollPortalMapping.find(mapping["id"]).lock_version
+      patch "#{mappings_base}/#{mapping['id']}", params: { include_pii: true, pii_acknowledged: true, lock_version: lock_version },
+        headers: headers(company_admin), as: :json
+      expect(response).to have_http_status(:ok), -> { response.body }
+      expect(response.parsed_body["mapping"]).to include("include_pii" => true, "pii_opted_in_by_name" => company_admin.name)
+    end
+
+    it "answers 403 portal_exports_off before looking up the project while the child switch is off" do
+      activation = CompanyModuleSwitch.open.find_by!(company: company, key: ModuleSwitch::CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY)
+      ModuleSwitch.turn_off!(company, ModuleSwitch::CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY, actor: admin, expected_id: activation.id,
+        reason: "Synthetic switch-off")
+      missing = "/api/v1/admin/certified_payroll/projects/#{project.id + 10_000}/portal_mappings"
+      post missing, params: { portal_type: "custom_csv" }, headers: headers, as: :json
+      expect([ response.status, response.parsed_body["code"] ]).to eq([ 403, "portal_exports_off" ])
+      patch "#{missing}/1", params: { portal_project_code: "X", lock_version: 0 }, headers: headers, as: :json
+      expect([ response.status, response.parsed_body["code"] ]).to eq([ 403, "portal_exports_off" ])
+    end
+
+    it "reads a leading-zero classification id and refuses an id outside the database range with 422" do
+      laborer = j2.fetch(:laborer)
+      post mappings_base, params: { portal_type: "custom_csv",
+                                    classification_mappings: { "0#{laborer.id}" => { portal_craft: "LAB" } } }, headers: headers, as: :json
+      expect(response).to have_http_status(:created), -> { response.body }
+      expect(response.parsed_body["mapping"]["classification_mappings"].keys).to eq([ laborer.id.to_s ])
+      mapping = response.parsed_body["mapping"]
+
+      [ "9" * 25, (2**63).to_s, "0" ].each do |id|
+        patch "#{mappings_base}/#{mapping['id']}", params: { classification_mappings: { id => { portal_craft: "LAB" } },
+                                                             lock_version: mapping["lock_version"] }, headers: headers, as: :json
+        expect(response).to have_http_status(:unprocessable_content), -> { "#{id}: #{response.status} #{response.body}" }
+        expect(response.parsed_body["error"]).to include("isn't set up for this company")
+      end
+    end
+
+    it "lists the distinct Other deduction labels from the project's live reports" do
+      report = report!
+      snapshot = report.calculation_snapshot
+      snapshot["workers"][0]["all_work"]["deductions"]["other"] = [
+        { "label" => "Union dues", "amount" => "2.00" }, { "label" => "Tool rental ", "amount" => "1.00" },
+        { "label" => "Union dues", "amount" => "3.00" }, { "amount" => "4.00" }, "not an item", { "label" => 7, "amount" => "1.00" }
+      ]
+      snapshot["workers"] << "not a worker"
+      report.update_columns(calculation_snapshot: snapshot)
+
+      labels = CertifiedPayroll::PortalMappings.snapshot_deduction_labels(project)
+      expect(labels).to contain_exactly("Union dues", "Tool rental ")
+      get mappings_base, headers: headers
+      expect(response.parsed_body["options"]["deduction_labels"]).to include("Union dues", "Tool rental")
+      expect(response.parsed_body["options"]["deduction_labels"]).not_to include("Tool rental ")
     end
 
     it "names every unmapped code and refuses a superseded revision in plain words" do
