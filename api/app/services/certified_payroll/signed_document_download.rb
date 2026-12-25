@@ -36,7 +36,7 @@ module CertifiedPayroll
 
     def filename
       report = @signature.report
-      base = Wh347Pdf.new(report: report, stamp: Wh347Pdf::Stamp.new).filename.delete_suffix("_SIGNED.pdf")
+      base = Wh347Pdf.new(report: report).base_filename
       extension = { "image/png" => "png", "image/jpeg" => "jpg" }.fetch(@signature.pdf_content_type, "pdf")
       "#{base}_#{@signature.wet? ? 'WET_SIGNED' : 'SIGNED'}.#{extension}"
     end

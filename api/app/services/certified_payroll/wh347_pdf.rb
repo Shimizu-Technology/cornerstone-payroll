@@ -185,14 +185,20 @@ module CertifiedPayroll
     end
 
     def filename
-      code = ActiveSupport::Inflector.transliterate(snapshot.dig("project", "code").to_s).gsub(/[^A-Za-z0-9-]+/, "_").gsub(/\A[_-]+|[_-]+\z/, "").first(40).presence || "Project"
-      revision = @report.revision_number.positive? ? "_Rev#{@report.revision_number}" : ""
       suffix = if superseded? then "_SUPERSEDED"
       elsif stamp then "_SIGNED"
       elsif wet_draft? then "_DRAFT_FOR_WET_SIGNATURE"
       else "_DRAFT"
       end
-      "WH-347_#{code}_Payroll_#{@report.payroll_sequence_number}#{revision}_week_ending_#{@report.week_ending_on.iso8601}#{suffix}.pdf"
+      "#{base_filename}#{suffix}.pdf"
+    end
+
+    # The file name without a status suffix or extension, e.g. WH-347_PROJ_Payroll_5_Rev1_week_ending_2026-06-13.
+    # A stored signed original names itself from this whatever the report's status is now.
+    def base_filename
+      code = ActiveSupport::Inflector.transliterate(snapshot.dig("project", "code").to_s).gsub(/[^A-Za-z0-9-]+/, "_").gsub(/\A[_-]+|[_-]+\z/, "").first(40).presence || "Project"
+      revision = @report.revision_number.positive? ? "_Rev#{@report.revision_number}" : ""
+      "WH-347_#{code}_Payroll_#{@report.payroll_sequence_number}#{revision}_week_ending_#{@report.week_ending_on.iso8601}"
     end
 
     private

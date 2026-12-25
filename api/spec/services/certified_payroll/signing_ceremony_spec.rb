@@ -287,6 +287,19 @@ RSpec.describe CertifiedPayroll::SigningCeremony do
       expect(storage.download(signature.pdf_storage_key).bytesize).to eq(signature.pdf_byte_size)
     end
 
+    it "checks eligibility without deactivating a closed practice login" do
+      practice = create(:user, company: company, organization: setup.fetch(:organization), role: "accountant", clerk_id: "user_practice_login")
+      allow(practice).to receive_messages(practice_company_id?: true, practice_portal_open?: false)
+      expect(TestWorkspace::PortalAccess).not_to receive(:deactivate_if_closed!)
+      expect(CertifiedPayroll::CertifyingOfficials.eligible?(company, practice)).to be(false)
+      # A role without payroll_operations is refused before any account check runs.
+      outsider = create(:user, company: company, organization: setup.fetch(:organization), role: "accountant", clerk_id: "user_tax_only_like")
+      allow(StaffRolePolicy).to receive(:allowed?).and_call_original
+      allow(StaffRolePolicy).to receive(:allowed?).with(outsider, :payroll_operations, company: company).and_return(false)
+      expect(outsider).not_to receive(:payroll_access_allowed?)
+      expect(CertifiedPayroll::CertifyingOfficials.eligible?(company, outsider)).to be(false)
+    end
+
     it "keeps a designation's phone and email out of logs and inspect output" do
       expect(CertifiedPayrollCertifyingOfficial.filter_attributes).to include(:phone, :email)
       expect(official.inspect).not_to include(official.phone, official.email)
@@ -324,6 +337,22 @@ RSpec.describe CertifiedPayroll::SigningCeremony do
       expect(storage.download(signature.pdf_storage_key)).to eq(bytes)
       expect(report.reload.status).to eq("signed")
       expect(AuditLog.where(action: "certified_payroll_report#wet_sign").count).to eq(1)
+    end
+
+    it "names a stored scan from the report, without its current status, also after a revision" do
+      official
+      png = "\x89PNG\r\n\x1A\n".b + ("\x00".b * 64)
+      signature = ceremony_for(report, admin).wet_sign!(sign_params(report, admin, official),
+        file: uploaded_scan(png, filename: "scan.png", content_type: "image/png"))
+      base = CertifiedPayroll::Wh347Pdf.new(report: report.reload).base_filename
+      expect(base).not_to match(/SIGNED|SUPERSEDED|DRAFT|\.pdf/)
+      expect(CertifiedPayroll::SignedDocumentDownload.new(signature: signature).fetch_verified_bytes!.filename).to eq("#{base}_WET_SIGNED.png")
+
+      CertifiedPayroll::Reports.revise!(report: report, reason: "Corrected a classification", actor: admin)
+      expect(report.reload.status).to eq("superseded")
+      download = CertifiedPayroll::SignedDocumentDownload.new(signature: signature.reload).fetch_verified_bytes!
+      expect(download.filename).to eq("#{base}_WET_SIGNED.png")
+      expect(download.bytes).to eq(png)
     end
 
     it "accepts a PNG photo and refuses other files, an oversized scan and a mislabelled one" do

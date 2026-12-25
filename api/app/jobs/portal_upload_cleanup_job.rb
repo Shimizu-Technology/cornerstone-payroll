@@ -20,7 +20,7 @@ class PortalUploadCleanupJob < ApplicationJob
               EmployeeW4Signature.exists?(pdf_storage_key: cleanup.file_key) ||
               EmployeeW9Submission.exists?(pdf_storage_key: cleanup.file_key) ||
               CertifiedPayrollWageDetermination.document_key_used?(cleanup.file_key) ||
-              CertifiedPayrollSignature.exists?(pdf_storage_key: cleanup.file_key)
+              CertifiedPayrollSignature.unscoped.exists?(pdf_storage_key: cleanup.file_key)
             Rails.logger.warn("Skipped portal upload cleanup for committed signed form, wage determination or certified payroll signature key")
           else
             R2StorageService.new.delete(cleanup.file_key)

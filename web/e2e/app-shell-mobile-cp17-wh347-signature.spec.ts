@@ -78,7 +78,7 @@ const ceremony: CertifiedSigningCeremony = {
   notice: 'When you select Sign, you are signing this Statement of Compliance. Your electronic signature counts the same as signing the form in ink.',
   // The report pays $40.00 cash in lieu of fringes, so Box 5 applies and stays marked.
   default_boxes: [true, true, true, false, true, true], box5_required: true, copeland_guard: true,
-  official: { id: 3, name: 'Sample Official', title: 'Payroll Manager' }, max_name_length: 80, step_up_minutes: 10,
+  official: { id: 3, name: 'Sample Official', title: 'Payroll Manager' }, max_name_length: 120, step_up_minutes: 10,
 };
 
 const listingFor = (report: CertifiedReportRecord): CertifiedReportsResponse => ({

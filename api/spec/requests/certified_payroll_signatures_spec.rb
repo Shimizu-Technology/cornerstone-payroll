@@ -33,6 +33,16 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
     bearer(user.clerk_id, fva: fva, two_factor_enabled: true, **claims).merge("X-Company-Id" => company.id.to_s)
   end
 
+  # The downloaded file's name, from Content-Disposition.
+  def download_filename
+    response.headers["Content-Disposition"][/filename="([^"]+)"/, 1]
+  end
+
+  # The report's file name without a status suffix: WH-347_<code>_Payroll_<n>[_RevN]_week_ending_<date>.
+  def base_filename(subject)
+    CertifiedPayroll::Wh347Pdf.new(report: subject.reload).base_filename
+  end
+
   def ready_j2_report!
     run = weekly_run!(company)
     certified_entries!(run, worker, admin, [
@@ -110,7 +120,7 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
         get "#{base}/#{report.id}/pdf", headers: headers(other)
         expect(response).to have_http_status(:ok)
         expect(response.headers["Cache-Control"]).to include("private", "no-store")
-        expect(response.headers["Content-Disposition"]).to include("_SIGNED.pdf")
+        expect(download_filename).to eq("#{base_filename(report)}_SIGNED.pdf")
         response.body.b
       end
       expect(downloads.uniq.size).to eq(1)
@@ -136,12 +146,43 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
       expect(report.reload.status).to eq("superseded")
 
       get "#{base}/#{report.id}/pdf", headers: headers
-      expect(response.headers["Content-Disposition"]).to include("_SUPERSEDED.pdf")
+      expect(download_filename).to eq("#{base_filename(report)}_SUPERSEDED.pdf")
       get "#{base}/#{report.id}/signed_pdf", headers: headers(other)
       expect(response).to have_http_status(:ok)
+      expect(download_filename).to eq("#{base_filename(report)}_SIGNED.pdf")
       expect(response.headers["Cache-Control"]).to include("private", "no-store")
       expect(Digest::SHA256.hexdigest(response.body.b)).to eq(signature.pdf_sha256)
       expect(response.body.b).to eq(R2StorageService.new.download(signature.pdf_storage_key).b)
+    end
+
+    it "keeps an ink-signed original downloadable after a revision supersedes the report" do
+      get "#{base}/#{report.id}/wet_signature_pdf", headers: headers
+      scan = response.body.b
+      post "#{base}/#{report.id}/wet_signature", params: sign_params(report, admin, official).merge(file: uploaded_scan(scan)), headers: headers
+      expect(response).to have_http_status(:ok), -> { response.body }
+      signature = CertifiedPayrollSignature.sole
+      post "#{base}/#{report.id}/revise", params: { reason: "Corrected a classification", version: report.reload.version }, headers: headers, as: :json
+      expect(response).to have_http_status(:created), -> { response.body }
+
+      get "#{base}/#{report.id}/pdf", headers: headers
+      expect(download_filename).to eq("#{base_filename(report)}_SUPERSEDED.pdf")
+      get "#{base}/#{report.id}/signed_pdf", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(download_filename).to eq("#{base_filename(report)}_WET_SIGNED.pdf")
+      expect(response.body.b).to eq(scan)
+      expect(Digest::SHA256.hexdigest(response.body.b)).to eq(signature.pdf_sha256)
+    end
+
+    it "answers 503, never a draft, when a signed report's stored file can't be read" do
+      post "#{base}/#{report.id}/sign", params: sign_params(report, admin, official), headers: headers, as: :json
+      expect(response).to have_http_status(:ok), -> { response.body }
+      allow_any_instance_of(R2StorageService).to receive(:download_with_limit)
+        .and_raise(R2StorageService::DownloadError, "storage unavailable")
+      %w[pdf signed_pdf].each do |action|
+        get "#{base}/#{report.id}/#{action}", headers: headers
+        expect(response).to have_http_status(:service_unavailable)
+        expect(response.parsed_body["error"]).to match(/could not be retrieved/)
+      end
     end
 
     it "refuses a signed document whose stored bytes no longer match its digest" do
@@ -194,7 +235,7 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
 
       get "#{base}/#{report.id}/pdf", headers: headers
       expect(response.body.b).to eq(draft)
-      expect(response.headers["Content-Disposition"]).to include("_WET_SIGNED.pdf")
+      expect(download_filename).to eq("#{base_filename(report)}_WET_SIGNED.pdf")
     end
   end
 
@@ -241,16 +282,49 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
       expect(CertifiedPayrollCertifyingOfficial.active.pluck(:id)).to eq([ official.id ])
     end
 
-    it "lists eligible payroll staff even when many other logins sort before them" do
-      stub_const("Api::V1::Admin::CertifiedPayroll::CertifyingOfficialsController::CANDIDATE_LIMIT", 1)
+    it "lists eligible payroll staff even when more than the cap of other logins sort before them" do
       # Staff of another company in the organization: active and in the organization, but they can't run this company's payroll.
       elsewhere = create(:company, organization: setup.fetch(:organization))
-      outsider = create(:user, company: elsewhere, organization: setup.fetch(:organization), role: "accountant", clerk_id: "user_aaa_elsewhere",
-        name: "Aaron Elsewhere")
-      expect(CertifiedPayroll::CertifyingOfficials.eligible?(company, outsider)).to be(false)
+      limit = Api::V1::Admin::CertifiedPayroll::CertifyingOfficialsController::CANDIDATE_LIMIT
+      outsiders = Array.new(limit + 1) do |index|
+        create(:user, company: elsewhere, organization: setup.fetch(:organization), role: "accountant",
+          clerk_id: format("user_aaa_elsewhere_%03d", index), name: format("Aaron Elsewhere %03d", index))
+      end
+      expect(CertifiedPayroll::CertifyingOfficials.eligible?(company, outsiders.first)).to be(false)
       get officials_path, headers: headers
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("candidates").map { |row| row.fetch("id") }).to eq([ admin.id ])
+      ids = response.parsed_body.fetch("candidates").map { |row| row.fetch("id") }
+      expect(ids).to include(admin.id)
+      expect(ids & outsiders.map(&:id)).to be_empty
+    end
+
+    it "reads the candidates without writing, with a query count that doesn't grow with the staff list" do
+      count_queries = lambda do
+        queries = []
+        subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+          queries << payload[:sql] unless payload[:name] == "SCHEMA" || payload[:sql].match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i)
+        end
+        get officials_path, headers: headers
+        expect(response).to have_http_status(:ok)
+        queries
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+      end
+      add_staff = ->(count, offset) {
+        Array.new(count) do |index|
+          create(:user, company: company, organization: setup.fetch(:organization), role: "accountant",
+            clerk_id: "user_staff_#{offset + index}", name: "Staff Member #{offset + index}")
+        end
+      }
+
+      add_staff.call(2, 0)
+      count_queries.call # warm caches the first request loads once
+      few = count_queries.call
+      add_staff.call(8, 2)
+      many = count_queries.call
+      expect(response.parsed_body.fetch("candidates").size).to be >= 10
+      expect(many.size).to eq(few.size)
+      expect(many.grep(/\A\s*(INSERT|UPDATE|DELETE)/i).reject { |sql| sql.include?("audit_logs") }).to be_empty
     end
 
     it "refuses a designee without two-step sign-in, checked with Clerk for someone else" do

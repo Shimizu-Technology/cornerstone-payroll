@@ -57,8 +57,11 @@ module CertifiedPayroll
 
     # Whether the user can still act as an official: an active login with payroll access to the company.
     def eligible?(company, user)
-      user.present? && user.active? && user.payroll_access_allowed? && user.organization_id == company.organization_id &&
-        user.can_access_company?(company.id) && StaffRolePolicy.allowed?(user, :payroll_operations, company: company)
+      # The role check first (no query), and payroll_access_allowed? without its closed-practice deactivation: checking
+      # eligibility never writes.
+      user.present? && user.active? && user.organization_id == company.organization_id &&
+        StaffRolePolicy.allowed?(user, :payroll_operations, company: company) &&
+        user.payroll_access_allowed?(deactivate_closed_practice: false) && user.can_access_company?(company.id)
     end
 
     def company_user!(company, user_id)

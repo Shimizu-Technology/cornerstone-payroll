@@ -70,7 +70,7 @@ RSpec.describe CreateCertifiedPayrollSignatures, :ddl do
       raw_signature!(report: report, official: designate_official!(company, actor))
 
       expect { connection.transaction(requires_new: true) { migration.down } }
-        .to raise_error(ActiveRecord::IrreversibleMigration, /must be retained/)
+        .to raise_error(ActiveRecord::IrreversibleMigration, /must be retained.*roll forward.*close the payroll\.certified_payroll module switch/m)
     end
   end
 

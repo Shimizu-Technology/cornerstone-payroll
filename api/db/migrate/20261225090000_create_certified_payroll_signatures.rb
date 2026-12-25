@@ -146,7 +146,10 @@ class CreateCertifiedPayrollSignatures < ActiveRecord::Migration[8.1]
     execute "LOCK TABLE #{SIGNATURES} IN SHARE MODE NOWAIT"
     if connection.select_value("SELECT EXISTS (SELECT 1 FROM #{SIGNATURES})")
       raise ActiveRecord::IrreversibleMigration,
-        "Statement of Compliance signatures must be retained (29 CFR 5.5(a)(3)(i)). Roll back the application code instead."
+        "Statement of Compliance signatures must be retained (29 CFR 5.5(a)(3)(i)), so this schema stays: roll forward. " \
+        "If application code must go back past CP-1.7, first close the payroll.certified_payroll module switch for every " \
+        "company with a signature, so older code can't serve DRAFT PDFs for signed reports; reopen it only on a " \
+        "signature-aware build."
     end
 
     execute "LOCK TABLE #{ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT"

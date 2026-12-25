@@ -393,7 +393,7 @@ describe('CertifiedPayrollReports', () => {
         boxes: ['Box one.', 'Box two.', 'Box three.', 'Box four.', 'Box five.', 'Box six.'], warning: 'Falsification warning.',
         notice: 'When you select Sign, you are signing this Statement of Compliance.', default_boxes: [true, true, true, false, false, true],
         box5_required: false, copeland_guard: true, official: { id: 3, name: 'Sample Official', title: 'Payroll Manager' },
-        max_name_length: 80, step_up_minutes: 10, ...overrides,
+        max_name_length: 120, step_up_minutes: 10, ...overrides,
       };
     }
     // After a signing request, the server answers with the report as signed.

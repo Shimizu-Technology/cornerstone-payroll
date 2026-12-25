@@ -40,10 +40,13 @@ module Api
 
           CANDIDATE_LIMIT = 500
 
-          # Eligibility is filtered before the cap, so employee and client logins that sort first can't crowd out payroll staff.
+          # Only roles that can hold payroll_operations (it can't be delegated, so the role list is exact) are read, with
+          # what eligibility checks preloaded; eligibility is filtered before the cap, so other logins can't crowd out
+          # payroll staff. Read-only: eligible? never deactivates a closed practice login.
           def candidates
             eligible = []
-            User.active.where(organization_id: current_company.organization_id).order(:name, :id).each do |user|
+            User.active.where(organization_id: current_company.organization_id, role: StaffRolePolicy::CAPABILITY_ROLES.fetch(:payroll_operations))
+              .preload(organization: :companies, company_assignments: :company).order(:name, :id).each do |user|
               eligible << user if ::CertifiedPayroll::CertifyingOfficials.eligible?(current_company, user)
               break if eligible.size >= CANDIDATE_LIMIT
             end
