@@ -62,6 +62,9 @@ GRANT EXECUTE ON FUNCTION tenant_domain_resolve(text) TO payroll_app;
 -- The public legacy Tax URL redirector reads only an organization's routing fields and
 -- one legacy-to-native ID, through the site's verified or published host (p4.06).
 GRANT EXECUTE ON FUNCTION legacy_tax_redirect_lookup(text, text, bigint) TO payroll_app;
+-- Certified payroll retention hold on stored files (CP-1.8a): answers only whether a key is a
+-- retained record still inside its retention period, across companies, so a delete can be refused.
+GRANT EXECUTE ON FUNCTION certified_payroll_storage_key_held(text) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

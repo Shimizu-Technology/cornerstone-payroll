@@ -42,12 +42,19 @@ RSpec.describe AddCertifiedPayrollRetentionLock, :ddl do
       migration.down
       expect([ column?(:certified_payroll_projects), column?(:certified_payroll_reports) ]).to eq([ false, false ])
       expect(retention_triggers).to be_empty
+      expect(described_class::ROLLBACK_LOCK_ORDER.first).to eq(:pay_periods)
       expect(connection.select_value("SELECT to_regproc('certified_payroll_storage_key_held')")).to be_nil
       expect(connection.select_value("SELECT prosrc FROM pg_proc WHERE proname = 'protect_certified_payroll_reports'")).not_to include("RETURN OLD")
 
       migration.up
       expect([ column?(:certified_payroll_projects), column?(:certified_payroll_reports) ]).to eq([ true, true ])
-      expect(retention_triggers.size).to eq(4 + (2 * CertifiedPayrollRetentionGuards::RETAINED_TABLES.size))
+      # 4 date triggers on reports and projects, the pay date refresh on pay_periods, and a lock and truncate trigger per table.
+      expect(retention_triggers.size).to eq(5 + (2 * CertifiedPayrollRetentionGuards::RETAINED_TABLES.size))
+      expect(retention_triggers).to include(CertifiedPayrollRetentionGuards::PAY_PERIOD_TRIGGER)
+      expect(connection.select_value(<<~SQL)).to be(false)
+        SELECT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
+          WHERE c.relname = 'payroll_items' AND p.proname IN (#{CertifiedPayrollRetentionGuards::FUNCTION_NAMES.map { |name| connection.quote(name) }.join(', ')}))
+      SQL
       expect(DatabaseIntegrity.verify!(connection)).to be(true)
     end
   end

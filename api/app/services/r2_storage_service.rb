@@ -333,7 +333,11 @@ class R2StorageService
       ENV["ACTIVE_STORAGE_SERVICE"] == "local"
   end
 
+  # Only canonical keys (StagingStoragePolicy.canonical_key?): File.expand_path
+  # would resolve "a/./b", "a//b" or "/a" to another key's file.
   def local_path_for(key)
+    raise InvalidKeyError, "Invalid storage key" unless StagingStoragePolicy.canonical_key?(key)
+
     root = File.expand_path(local_storage_root.to_s)
     candidate = File.expand_path(key.to_s, root)
     return Pathname(candidate) if candidate == root || candidate.start_with?("#{root}#{File::SEPARATOR}")

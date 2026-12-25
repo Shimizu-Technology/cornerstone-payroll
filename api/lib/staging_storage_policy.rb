@@ -102,13 +102,21 @@ class StagingStoragePolicy
       raise StagingOutboundPolicy::Blocked, "#{StagingOutboundPolicy::LABEL}: raw storage URLs and direct uploads are disabled; use marked API downloads"
     end
 
+    # A key in the one shape this app writes: no backslash, %, ?, # or control
+    # character, and no empty, "." or ".." segment (so no leading or doubled
+    # slash). A storage backend or File.expand_path may resolve any other
+    # spelling to a different object.
+    def canonical_key?(key)
+      value = key.to_s
+      !value.match?(/[\\%?#\x00-\x1f\x7f]/) &&
+        value.delete_suffix("/").split("/", -1).none? { |part| part.empty? || %w[. ..].include?(part) }
+    end
+
     private
 
     def writable?(key, env)
       value = key.to_s
-      value.start_with?(write_prefix(env: env)) &&
-        !value.match?(/[\\%?#\x00-\x1f\x7f]/) &&
-        value.delete_suffix("/").split("/", -1).none? { |part| part.empty? || %w[. ..].include?(part) }
+      value.start_with?(write_prefix(env: env)) && canonical_key?(value)
     end
 
     def required(name, env)

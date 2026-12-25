@@ -17,16 +17,22 @@ require_relative "support/certified_payroll_retention_guards"
 # projects and WDs were refused every delete before; their guards now leave a
 # DELETE to the retention lock, so a row can go only once its date has passed.
 #
+# A pay period's pay date correction or commit recomputes the dates of the
+# reports built from it and the projects with hours on it (a trigger on
+# pay_periods; nothing on payroll_items).
+#
 # Adds certified_payroll_storage_key_held(text) for
-# CertifiedPayroll::RetentionHold.
+# CertifiedPayroll::RetentionHold (granted to payroll_app here when the role
+# exists, and by db/rls_runtime_role.sql on a fresh bootstrap).
 #
 # No new table (RLS_PROTECTED_TABLES unchanged). down refuses while any row
 # the lock protects exists (29 CFR 5.5(a)(3)(i)), like CP-1.7.
 class AddCertifiedPayrollRetentionLock < ActiveRecord::Migration[8.1]
   PROJECTS = :certified_payroll_projects
   REPORTS = :certified_payroll_reports
+  # pay_periods first: down drops the pay date refresh trigger on it.
   ROLLBACK_LOCK_ORDER = %i[
-    certified_payroll_projects certified_payroll_reports certified_payroll_signatures
+    pay_periods certified_payroll_projects certified_payroll_reports certified_payroll_signatures
     certified_payroll_wage_determinations certified_payroll_time_entries
   ].freeze
 

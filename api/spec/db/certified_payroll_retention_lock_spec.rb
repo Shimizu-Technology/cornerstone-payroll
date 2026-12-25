@@ -4,7 +4,7 @@ require "rails_helper"
 
 # docs/certified-payroll/BUILD_PLAN.md CP-1.8a, SPEC.md §6 item 4: the
 # retention date and the database lock on the tables certified payroll owns,
-# checked with raw SQL. The lock compares the database's CURRENT_DATE, so
+# checked with raw SQL. The lock compares the database's UTC date, so
 # "before" and "after" the date come from pay and completion dates set far in
 # the future or the past, never from the clock.
 RSpec.describe "Certified payroll retention lock (CP-1.8a)" do
@@ -236,6 +236,117 @@ RSpec.describe "Certified payroll retention lock (CP-1.8a)" do
     it "still refuses TRUNCATE" do
       report!(old_period)
       refused(/certified_retention_truncate|kept|referenced in a foreign key/) { sql("TRUNCATE certified_payroll_reports") }
+    end
+  end
+
+  # Review round 1 (cross-family): dates fail closed, follow pay date
+  # corrections and commits, use the UTC date, and keep whole report chains.
+  describe "dates that fail closed and stay current" do
+    def days(statement) = value(statement)&.then { |date| Date.parse(date.to_s) }
+
+    it "lands N years after Feb 29 on Mar 1 when that year has none" do
+      expect(days("SELECT certified_payroll_years_after('2028-02-29', 6)")).to eq(Date.new(2034, 3, 1))
+      expect(days("SELECT certified_payroll_years_after('2029-02-28', 3)")).to eq(Date.new(2032, 2, 28))
+      expect(days("SELECT certified_payroll_years_after('2024-02-29', 4)")).to eq(Date.new(2028, 2, 29))
+      expect(days("SELECT certified_payroll_retention_until('2028-02-29', '2020-01-01')")).to eq(Date.new(2034, 3, 1))
+    end
+
+    it "gives no date when the pay date is missing, or any source pay period can't be read" do
+      expect(value("SELECT certified_payroll_retention_until(NULL, '2027-03-01')")).to be_nil
+      complete!(project, Date.new(2027, 3, 1))
+      period = period!(Date.new(2026, 6, 19))
+      report = report!(period)
+      expect(until_of(report)).to eq(Date.new(2032, 6, 19))
+
+      foreign = create(:pay_period, :committed, company: create(:company, demo: true), start_date: Date.new(2026, 6, 7),
+        end_date: Date.new(2026, 6, 13), pay_date: Date.new(2026, 6, 19))
+      [ "#{period.id}, #{period.id + 10_000_000}", "#{period.id}, #{foreign.id}" ].each do |ids|
+        sql("UPDATE certified_payroll_reports SET source_pay_period_ids = ARRAY[#{ids}]::bigint[] WHERE id = #{report.id}")
+        expect([ until_of(report), until_of(project) ]).to eq([ nil, nil ]), ids
+      end
+      expect(value("SELECT certified_payroll_report_pay_date(#{company.id}, ARRAY[]::bigint[], '2026-06-13')").to_s).to eq("2026-06-13")
+      expect(value("SELECT certified_payroll_report_pay_date(#{company.id}, ARRAY[#{period.id}, NULL]::bigint[], '2026-06-13')")).to be_nil
+    end
+
+    it "gives a project with no reports and no committed hours completion + 3 years, and its committed hours' pay date otherwise" do
+      complete!(project, Date.new(2027, 3, 1))
+      expect(until_of(project)).to eq(Date.new(2030, 3, 1))
+      period = period!(Date.new(2026, 6, 19))
+      time_entry!(period)
+      expect(until_of(project)).to eq(Date.new(2030, 3, 1))
+      period.update_columns(status: "committed", committed_at: Time.current)
+      expect(until_of(project)).to eq(Date.new(2032, 6, 19))
+      wd = wd!
+      refused(/kept until 2032-06-19/) { sql("DELETE FROM certified_payroll_wage_determinations WHERE id = #{wd.id}") }
+    end
+
+    it "follows a pay date correction on the reports built from the pay period and on their project" do
+      complete!(project, Date.new(2027, 3, 1))
+      period = period!(Date.new(2026, 6, 19))
+      report = report!(period)
+      other = report!(period!(Date.new(2026, 7, 3), start: Date.new(2026, 6, 21)), number: 2)
+      sql("UPDATE pay_periods SET pay_date = '2026-07-10' WHERE id = #{period.id}")
+      expect([ until_of(report), until_of(other), until_of(project) ]).to eq([ Date.new(2032, 7, 10), Date.new(2032, 7, 3), Date.new(2032, 7, 10) ])
+      sql("UPDATE pay_periods SET pay_date = '2026-06-19' WHERE id = #{period.id}")
+      expect([ until_of(report), until_of(project) ]).to eq([ Date.new(2032, 6, 19), Date.new(2032, 7, 3) ])
+    end
+
+    it "compares the UTC date, whatever TimeZone the session sets" do
+      today = Date.parse(value("SELECT (now() AT TIME ZONE 'UTC')::date").to_s)
+      completion = today << 36
+      skip "no date lands exactly 3 years after #{completion}" unless completion >> 36 == today
+      complete!(project, completion)
+      report = report!(period!(Date.new(2001, 1, 19), start: Date.new(2001, 1, 7)))
+      expect(until_of(report)).to eq(today)
+      %w[Etc/GMT-14 Etc/GMT+12 UTC].each do |zone|
+        ApplicationRecord.transaction(requires_new: true) do
+          sql("SET LOCAL TimeZone = #{ApplicationRecord.connection.quote(zone)}")
+          refused(/kept until #{today.iso8601}/) { sql("DELETE FROM certified_payroll_reports WHERE id = #{report.id}") }
+        end
+      end
+      expect(value("SELECT prosrc FROM pg_proc WHERE proname = 'enforce_certified_payroll_retention'")).not_to include("CURRENT_DATE")
+    end
+
+    it "keeps a superseded report's signature as long as its revision, and an earlier report's as long as a late report after it" do
+      complete!(project, Date.new(2001, 6, 30))
+      old = period!(Date.new(2001, 1, 19), start: Date.new(2001, 1, 7))
+      original = report!(old)
+      signature = signed!(original)
+      late_period = period!(Date.new(2026, 6, 19))
+      late = raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2001, 1, 14), number: 2,
+        pay_period: late_period, late_after_report: original)
+      expect([ until_of(original), until_of(late) ]).to eq([ Date.new(2007, 1, 19), Date.new(2032, 6, 19) ])
+      refused(/Statement of Compliance signature is a certified payroll record kept until 2032-06-19/) do
+        sql("DELETE FROM certified_payroll_signatures WHERE id = #{signature.id}")
+      end
+      expect(value("SELECT certified_payroll_report_chain_until(#{original.id}, #{company.id})").to_s).to eq("2032-06-19")
+      expect(value("SELECT certified_payroll_report_chain_until(#{original.id + 10_000_000}, #{company.id})")).to be_nil
+    end
+
+    it "locks the project row FOR UPDATE when it sets a report's date, the lock the project refresh takes" do
+      expect(value("SELECT prosrc FROM pg_proc WHERE proname = 'set_certified_payroll_report_retention'")).to match(/FOR UPDATE;/)
+      expect(value("SELECT prosrc FROM pg_proc WHERE proname = 'set_certified_payroll_report_retention'")).not_to match(/FOR SHARE/)
+    end
+  end
+
+  describe "a wage determination named by frozen payroll lines" do
+    let(:setup) { certified_setup! }
+    let(:company) { setup.fetch(:company) }
+    let(:admin) { setup.fetch(:admin) }
+
+    it "can't be deleted while the lines exist, whatever the project's date" do
+      open_certified_switch!(company, admin)
+      j2 = j2_setup!(company, admin)
+      worker = joaquin!(company)
+      run = weekly_run!(company)
+      certified_entries!(run, worker, admin, [ [ "2026-06-08", 8, j2.fetch(:project), j2.fetch(:carpenter) ] ])
+      item = certified_calculate!(run, worker)
+      wd_id = item.certified_lines.in_line_order.first.wage_determination_ids.first
+      expect(wd_id).to be_present
+      j2.fetch(:project).update_columns(prime_contract_completed_on: Date.new(2001, 6, 30))
+      refused(/this wage determination is named by frozen certified payroll lines/) do
+        sql("DELETE FROM certified_payroll_wage_determinations WHERE id = #{wd_id}")
+      end
     end
   end
 

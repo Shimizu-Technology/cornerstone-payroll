@@ -12,11 +12,18 @@ module CertifiedPayroll
   #
   # Certified payroll writes every file it keeps under KEY_PREFIX
   # (certified_payroll/company_<id>/signed_reports/... and
-  # .../wage_determinations/...; staging puts its write prefix in front). A key
-  # without it is never held, and costs no query. Any key with it is checked
-  # by certified_payroll_storage_key_held, which reads every company's rows
-  # whatever the caller's tenant scope. An upload left behind by a failed
-  # signing names no row, so its cleanup still goes ahead.
+  # .../wage_determinations/...; staging puts its write prefix in front).
+  #
+  # - A key that isn't canonical (StagingStoragePolicy.canonical_key?: "a/./b",
+  #   "a//b", "/a", a backslash, %-encoding, ?, # or a control character) is
+  #   held without a query: a backend may resolve it to a retained object.
+  # - A canonical key that doesn't mention KEY_PREFIX in any case is never
+  #   held, and costs no query.
+  # - Any other key is checked by certified_payroll_storage_key_held, which
+  #   reads every company's rows whatever the caller's tenant scope and holds
+  #   a certified key it can't place (an uppercase prefix, no company). An
+  #   upload left behind by a failed signing names no row, so its cleanup
+  #   still goes ahead.
   module RetentionHold
     KEY_PREFIX = "certified_payroll/"
     MESSAGE = "This file is a certified payroll record under its retention period (29 CFR 5.5(a)(3)) and can't be deleted."
@@ -31,7 +38,9 @@ module CertifiedPayroll
 
     def held?(storage_key)
       key = storage_key.to_s
-      return false unless key.include?(KEY_PREFIX)
+      return false if key.strip.empty?
+      return true unless StagingStoragePolicy.canonical_key?(key)
+      return false unless key.downcase.include?(KEY_PREFIX)
 
       ApplicationRecord.connection.select_value(
         ApplicationRecord.sanitize_sql_array([ "SELECT certified_payroll_storage_key_held(?)", key ])
