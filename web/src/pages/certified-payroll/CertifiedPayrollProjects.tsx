@@ -16,6 +16,7 @@ import {
 } from '@/services/certified-payroll';
 import { ProjectForm } from './ProjectForm';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
+import { CertifyingOfficialsCard } from './CertifyingOfficialsCard';
 import { contractorRoleLabels, projectStatusLabels, projectStatusVariants } from './labels';
 
 export function CertifiedPayrollProjects() {
@@ -105,6 +106,8 @@ export function CertifiedPayrollProjects() {
                 )}
               </CardContent>
             </Card>
+
+            <CertifyingOfficialsCard companyId={companyId} canManage={data.can_manage} />
 
             {archived.length > 0 && (
               <Card>

@@ -409,6 +409,19 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       expect(pdf_text(renderer.generate).length).to eq(renderer.page_count)
     end
 
+    it "fits the longest name and title a certifying official can sign with (#{CertifiedPayroll::SigningCeremony::MAX_NAME_LENGTH} characters each)" do
+      limit = CertifiedPayroll::SigningCeremony::MAX_NAME_LENGTH
+      name = ("Maria Example " * 20).strip.first(limit)
+      title = ("Senior Payroll Compliance Officer " * 10).strip.first(limit)
+      stamp = described_class::Stamp.new(name: name, title: title, phone: "(555) 555-0100", email: "#{'o' * 60}@example.test",
+        signed_at: Time.utc(2026, 6, 20, 2), reference: 1_234_567, digest: "b" * 12, boxes: [ true, true, true, false, true, true ])
+      renderer = described_class.new(report: report_for(rows: [ row(0, 7003) ], workers: [ worker(7003, []) ], status: "signed"), stamp: stamp)
+      # Drawing refuses any clipped box, so a clean render proves the stamp fits.
+      text = pdf_text(renderer.generate)
+      expect(text.length).to eq(renderer.page_count)
+      expect(text.join.gsub(/\s+/, " ")).to include("Signature #1234567")
+    end
+
     it "marks a superseded revision SUPERSEDED, not DRAFT, and names the file so" do
       renderer = described_class.new(report: report_for(rows: [ row(0, 7001) ], workers: [ worker(7001, []) ], status: "superseded",
         revision: 1, reason: "Corrected a classification"))
@@ -421,13 +434,14 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       text.each { |page| expect(page).to include("SUPERSEDED — a later revision replaces this report") }
       expect(text.join).not_to include("DRAFT")
 
-      # It stays SUPERSEDED once CP-1.7 makes signed reports non-draft; a signed live report carries no mark.
+      # It stays SUPERSEDED once signed (CP-1.7); a signed live report, rendered with its signature stamp, carries no mark.
       allow(renderer).to receive(:draft?).and_return(false)
       expect(renderer.watermark).to eq("SUPERSEDED")
-      signed = described_class.new(report: report_for(rows: [ row(0, 7002) ], workers: [ worker(7002, []) ], status: "signed"))
-      allow(signed).to receive(:draft?).and_return(false)
+      stamp = described_class::Stamp.new(name: "Pat Example", title: "Payroll Manager", phone: "(555) 555-0100", email: "official@example.test",
+        signed_at: Time.utc(2026, 6, 20, 2), reference: 77, digest: "b" * 12, boxes: [ true, true, true, false, false, true ])
+      signed = described_class.new(report: report_for(rows: [ row(0, 7002) ], workers: [ worker(7002, []) ], status: "signed"), stamp: stamp)
       expect(signed.watermark).to be_nil
-      expect(signed.filename).to eq("WH-347_SAMPLE-1_Payroll_5_week_ending_2026-06-13.pdf")
+      expect(signed.filename).to eq("WH-347_SAMPLE-1_Payroll_5_week_ending_2026-06-13_SIGNED.pdf")
     end
 
     it "names a live revision's file and payroll number with its revision and keeps it DRAFT" do

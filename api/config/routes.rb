@@ -1325,7 +1325,7 @@ Rails.application.routes.draw do
             end
           end
           # Weekly certified payroll reports (CP-1.5): build, rebuild a draft, mark ready, reopen, Final box, revise;
-          # the WH-347 PDF download (CP-1.6).
+          # the WH-347 PDF download (CP-1.6); signing (CP-1.7).
           resources :reports, only: [ :index, :show, :create, :update ] do
             member do
               get :pdf
@@ -1333,8 +1333,17 @@ Rails.application.routes.draw do
               post :ready
               post :reopen
               post :revise
+              # Statement of Compliance signature (CP-1.7): the ceremony text, sign electronically, or print and record an ink signature.
+              get :ceremony
+              post :sign
+              get :wet_signature_pdf
+              post :wet_signature
+              # The stored signed original, also after a revision supersedes the report.
+              get :signed_pdf
             end
           end
+          # Certifying officials (CP-1.7): who may sign the company's certified payrolls.
+          resources :certifying_officials, only: [ :index, :create, :destroy ]
         end
         get    "employee_bulk_imports/template", to: "employee_bulk_imports#template"
         post   "employee_bulk_imports/preview",  to: "employee_bulk_imports#preview"

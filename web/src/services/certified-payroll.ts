@@ -1,4 +1,7 @@
-import api, { ApiError, type BlobDownload } from '@/services/api';
+import api, { ApiError, getApiBaseUrl, readApiError, type BlobDownload } from '@/services/api';
+import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
+import { supportToken } from '@/support/grant';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 export type CertifiedPayrollRegimeKey = 'federal_dbra' | 'govguam_5gca_5801' | 'govguam_ch55' | 'guam_h2b_ccpwr';
 export type CertifiedPayrollProjectStatus = 'active' | 'completed' | 'archived';
@@ -477,6 +480,77 @@ export interface CertifiedReportRecord {
   snapshot?: CertifiedReportSnapshot;
   /** Detail only: the live report on the next later week, which keeps this one from being Final (by week order). */
   later_report_label?: string | null;
+  /** The Statement of Compliance signature (CP-1.7), once the report is signed. */
+  signature?: CertifiedReportSignature | null;
+}
+
+export interface CertifiedReportSignature {
+  id: number;
+  signing_method: 'electronic' | 'wet';
+  signer_name: string;
+  signer_title: string;
+  signed_at: string;
+  statement_boxes: boolean[];
+  box5_fringe_benefits: boolean;
+  form_version: string;
+  payload_sha256: string;
+  pdf_sha256: string;
+  pdf_content_type: string;
+}
+
+/** What the signing step shows: the statement, the boxes the draft marks and who may sign. */
+export interface CertifiedSigningCeremony {
+  version: string;
+  digest: string;
+  intro: string;
+  boxes: string[];
+  warning: string;
+  notice: string;
+  default_boxes: boolean[];
+  /** The payroll pays fringe benefits (cash in lieu or a plan credit), so Box 5 must stay marked. */
+  box5_required: boolean;
+  copeland_guard: boolean;
+  /** The caller's own designation, or null when they are not a certifying official. */
+  official: { id: number; name: string; title: string } | null;
+  max_name_length: number;
+  step_up_minutes: number;
+}
+
+export interface CertifiedSignInput {
+  version: string;
+  ceremony_version: string;
+  ceremony_digest: string;
+  typed_name: string;
+  title: string;
+  box5: boolean;
+  attested: boolean;
+}
+
+export interface CertifyingOfficialRecord {
+  id: number;
+  user_id: number;
+  name: string;
+  title: string;
+  phone: string;
+  email: string;
+  active: boolean;
+  designated_at: string;
+  designated_by_name: string | null;
+  revoked_at: string | null;
+  revoked_by_name: string | null;
+  is_you: boolean;
+}
+
+export interface CertifyingOfficialsResponse {
+  officials: CertifyingOfficialRecord[];
+  candidates: { id: number; name: string }[];
+}
+
+export interface CertifyingOfficialInput {
+  user_id: number;
+  title: string;
+  phone: string;
+  email: string;
 }
 
 export interface CertifiedReportsResponse {
@@ -618,4 +692,54 @@ export const certifiedPayrollApi = {
   reportAction(companyId: number, reportId: number, action: 'rebuild' | 'ready' | 'reopen', version: string): Promise<{ report: CertifiedReportRecord }> {
     return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, { version }, { companyId });
   },
+  getSigningCeremony(companyId: number, reportId: number, signal?: AbortSignal): Promise<{ ceremony: CertifiedSigningCeremony }> {
+    return api.get<{ ceremony: CertifiedSigningCeremony }>(`${BASE}/reports/${reportId}/ceremony`, undefined, { companyId, signal });
+  },
+  /** The signed original exactly as stored at signing; still available after a revision supersedes the report. */
+  downloadSignedReportPdf(companyId: number, reportId: number): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/signed_pdf`, undefined, { companyId });
+  },
+  /** The DRAFT WH-347 to print and sign in ink (ready for signature only). */
+  downloadWetSignaturePdf(companyId: number, reportId: number): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/wet_signature_pdf`, undefined, { companyId });
+  },
+  listCertifyingOfficials(companyId: number, signal?: AbortSignal): Promise<CertifyingOfficialsResponse> {
+    return api.get<CertifyingOfficialsResponse>(`${BASE}/certifying_officials`, undefined, { companyId, signal });
+  },
+  designateCertifyingOfficial(companyId: number, payload: CertifyingOfficialInput): Promise<{ official: CertifyingOfficialRecord }> {
+    return api.post<{ official: CertifyingOfficialRecord }>(`${BASE}/certifying_officials`, payload, { companyId });
+  },
+  revokeCertifyingOfficial(companyId: number, officialId: number): Promise<{ official: CertifyingOfficialRecord }> {
+    return api.delete<{ official: CertifyingOfficialRecord }>(`${BASE}/certifying_officials/${officialId}`, { companyId });
+  },
 };
+
+/**
+ * Raw signing requests carrying the given session token, for
+ * useOptionalStepUpRequest: signing needs a fresh second factor, so when the
+ * API asks for one, Clerk prompts and the request goes out again.
+ */
+export function sendSignReportRequest(token: string, companyId: number, reportId: number, body: CertifiedSignInput): Promise<Response> {
+  return sendPayrollApprovalRequest(token, companyId, `${BASE}/reports/${reportId}/sign`, 'POST', body);
+}
+
+export function sendWetSignatureRequest(token: string, companyId: number, reportId: number, body: CertifiedSignInput, file: File): Promise<Response> {
+  if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
+
+  const form = new FormData();
+  Object.entries(body).forEach(([key, value]) => form.append(key, String(value)));
+  form.append('file', file);
+  return trackedFetch(`${getApiBaseUrl()}${BASE}/reports/${reportId}/wet_signature`, {
+    method: 'POST',
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-Company-Id': String(companyId) },
+    body: form,
+  });
+}
+
+/** The signed report from a signing response, or the API's error. */
+export async function readSignResponse(response: Response): Promise<{ report: CertifiedReportRecord; signature: CertifiedReportSignature }> {
+  if (!response.ok) throw await readApiError(response, { notifyMfa: false });
+  return response.json() as Promise<{ report: CertifiedReportRecord; signature: CertifiedReportSignature }>;
+}
