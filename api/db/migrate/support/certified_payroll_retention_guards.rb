@@ -127,7 +127,7 @@ module CertifiedPayrollRetentionGuards
       STABLE
       SET search_path = pg_catalog, pg_temp
       AS $$
-        SELECT greatest(
+        SELECT coalesce(
           (SELECT max(pp.pay_date) FROM #{target}.pay_periods pp WHERE pp.company_id = p_company_id AND pp.id = ANY (p_pay_period_ids)),
           p_week_ending_on)
       $$;
