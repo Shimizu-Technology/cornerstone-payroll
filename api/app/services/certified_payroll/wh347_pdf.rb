@@ -31,9 +31,13 @@ module CertifiedPayroll
   # employees.id. No worker address, phone, email, date of birth or full SSN
   # is read, so none can print.
   #
-  # A superseded revision carries a SUPERSEDED watermark. Until a report is
-  # signed (CP-1.7), every other page carries a DRAFT watermark; signing
-  # doesn't exist yet, so every live report downloads as a draft.
+  # A superseded revision carries a SUPERSEDED watermark. An unsigned report
+  # carries a DRAFT watermark; the wet-signature download (wet_draft: true)
+  # says it needs an ink signature. Signing (CP-1.7, SigningCeremony) draws
+  # with a Stamp: the certifying official's name, title, date, phone and email
+  # and the boxes they confirmed on page 2, a verification footer on every
+  # page, and no watermark. The signed PDF is drawn once, stored, and every
+  # later download of the signed report sends those stored bytes.
   #
   # Nothing is cut short: every string drawn is checked as printable first,
   # continuation pages are laid out by measured height (a block taller than a
@@ -44,6 +48,16 @@ module CertifiedPayroll
     class DoesNotFit < StandardError; end
     # A snapshot built before the WH-347's display fields were frozen into it.
     class SnapshotOutdated < StandardError; end
+
+    # What signing prints: the signer block on page 2 and the footer on every page.
+    Stamp = Struct.new(:name, :title, :phone, :email, :signed_at, :reference, :digest, :boxes, keyword_init: true) do
+      def guam_time = signed_at.in_time_zone(Reports::TIME_ZONE)
+
+      def footer
+        "Signed electronically by #{name}, #{title} on #{guam_time.strftime('%m/%d/%Y %H:%M')} Guam time " \
+          "(#{signed_at.utc.strftime('%Y-%m-%d %H:%M')} UTC) · Signature ##{reference} · SHA-256 #{digest} · Auth: MFA (second factor)"
+      end
+    end
 
     MIN_SCHEMA_VERSION = 2
     REBUILD_MESSAGE = "This report was built before the WH-347 download existed. Rebuild this report to download the WH-347 " \
@@ -56,8 +70,13 @@ module CertifiedPayroll
     FRINGE_ROWS_PER_PAGE = 8
     WATERMARKS = {
       superseded: [ "SUPERSEDED", "SUPERSEDED — a later revision replaces this report. Not for submission." ],
-      draft: [ "DRAFT", "DRAFT — not signed. The certifying official signs the Statement of Compliance before it is submitted." ]
+      draft: [ "DRAFT", "DRAFT — not signed. The certifying official signs the Statement of Compliance before it is submitted." ],
+      wet_draft: [ "DRAFT", "DRAFT — REQUIRES WET SIGNATURE. The certifying official signs page 2 in ink; upload the signed scan." ]
     }.freeze
+    # Page 2's phone and email cells (the template prints their labels and the phone's blanks).
+    PHONE_RECT = [ 473.3, 62.6, 616.0, 72.0 ].freeze
+    EMAIL_RECT = [ 617.3, 54.72, 759.8, 72.0 ].freeze
+    FOOTER_RECT = [ 24.0, 4.0, 328.0, 23.0 ].freeze
     # The continuation page's drawing area (points) and type sizes; layout and drawing share them.
     CONTINUATION_TOP = 584.0
     CONTINUATION_BOTTOM = 48.0
@@ -85,8 +104,10 @@ module CertifiedPayroll
       nil
     end
 
-    def initialize(report:, format_key: ReportFormats::CURRENT_WH347)
+    def initialize(report:, format_key: ReportFormats::CURRENT_WH347, stamp: nil, wet_draft: false)
       @report = report
+      @stamp = stamp
+      @wet_draft = wet_draft && stamp.nil?
       @report_format = ReportFormats.fetch(format_key)
       @snapshot = report.calculation_snapshot
       super(template_path: @report_format.template_path, page_sizes: [ @report_format.page_size ])
@@ -127,8 +148,20 @@ module CertifiedPayroll
       pages.length
     end
 
+    attr_reader :stamp
+
+    # Unsigned: no stamp to draw.
     def draft?
-      true # CP-1.7: false once a signature row exists for this report.
+      stamp.nil?
+    end
+
+    def wet_draft?
+      @wet_draft
+    end
+
+    # The Statement of Compliance boxes the draft marks (see compliance_boxes).
+    def draft_boxes
+      compliance_boxes
     end
 
     def superseded?
@@ -147,7 +180,11 @@ module CertifiedPayroll
     def filename
       code = ActiveSupport::Inflector.transliterate(snapshot.dig("project", "code").to_s).gsub(/[^A-Za-z0-9-]+/, "_").gsub(/\A[_-]+|[_-]+\z/, "").first(40).presence || "Project"
       revision = @report.revision_number.positive? ? "_Rev#{@report.revision_number}" : ""
-      suffix = watermark ? "_#{watermark}" : ""
+      suffix = if superseded? then "_SUPERSEDED"
+      elsif stamp then "_SIGNED"
+      elsif wet_draft? then "_DRAFT_FOR_WET_SIGNATURE"
+      else "_DRAFT"
+      end
       "WH-347_#{code}_Payroll_#{@report.payroll_sequence_number}#{revision}_week_ending_#{@report.week_ending_on.iso8601}#{suffix}.pdf"
     end
 
@@ -226,6 +263,7 @@ module CertifiedPayroll
           remarks: statement_remarks(remarks_fit ? remarks : [], fringe_page: refs["fringe"], remarks_page: refs["remarks"]),
           certifying_official: nil, signature: nil, signed_on: nil
         }
+        statement.merge!(stamped_statement) if stamp
         continued = continuation_pages.each_with_index.map do |page_blocks, index|
           { kind: "continuation", template_page: nil, page: first_continuation + index, page_count: total,
             title: continuation_title, blocks: page_blocks.map { |block| block.except(:ref) } }
@@ -538,6 +576,14 @@ module CertifiedPayroll
       end
     end
 
+    def stamped_statement
+      {
+        boxes: stamp.boxes, certifying_official: "#{stamp.name}, #{stamp.title}",
+        signature: "/s/ #{stamp.name} (signed electronically, signature ##{stamp.reference})",
+        signed_on: stamp.guam_time.strftime("%m/%d/%Y"), phone: stamp.phone, email: stamp.email, footer: stamp.footer
+      }
+    end
+
     # Boxes 1, 2, 3 and 6 apply to every payroll; 4 when an apprentice is on
     # it; 5 whenever the wage determination carries a fringe, including one
     # paid wholly in cash (SPEC §6 item 2). The certifying official confirms
@@ -767,9 +813,10 @@ module CertifiedPayroll
       page = pages.fetch(page_number - 1)
       draw_text_box(pdf, [ 400, 10, 767, 22 ], "Payroll no. #{payroll_number} · Page #{page[:page]} of #{page[:page_count]}", size: 7, align: :right)
       DemoPdfFooter.draw_overlay_footer(pdf, company: report.company, y: 22)
+      draw_text_box(pdf, FOOTER_RECT, stamp.footer, size: 5.5, min_font_size: 3.5, valign: :bottom) if stamp
       return unless watermark
 
-      label, note = WATERMARKS.fetch(watermark.downcase.to_sym)
+      label, note = WATERMARKS.fetch(wet_draft? && !superseded? ? :wet_draft : watermark.downcase.to_sym)
       PdfPreviewWatermark.draw_page(pdf, label: label, note: note)
     end
 
@@ -902,6 +949,13 @@ module CertifiedPayroll
         draw_line(pdf, [ map[:fringe_total][0] + 8, low, map[:fringe_total][1], high ], row[:total_hourly_credit], size: 6.5, align: :right, min_font_size: 4.5)
       end
       draw_text_box(pdf, map[:remarks], page[:remarks], size: 8, min_font_size: 6, valign: :top)
+      return unless page[:signature]
+
+      draw_text_box(pdf, map[:certifying_official], page[:certifying_official], size: 8.5, min_font_size: 5)
+      draw_text_box(pdf, map[:signature], page[:signature], size: 8.5, min_font_size: 5)
+      draw_text_box(pdf, map[:signed_on], page[:signed_on], size: 8.5, min_font_size: 5)
+      draw_text_box(pdf, PHONE_RECT, page[:phone], size: 7, min_font_size: 4.5)
+      draw_text_box(pdf, EMAIL_RECT, page[:email], size: 7, min_font_size: 4)
     end
 
     # Drawn at fixed positions from the same measurements as the layout, so

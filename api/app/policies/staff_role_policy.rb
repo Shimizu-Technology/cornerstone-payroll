@@ -275,6 +275,8 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/time_entries" => :payroll_operations,
     # Weekly certified payroll reports (CP-1.5) are payroll output, built from committed payrolls.
     "api/v1/admin/certified_payroll/reports" => :payroll_operations,
+    # Certifying officials (CP-1.7): designated by whoever runs the company's payroll; signing itself also needs the designation.
+    "api/v1/admin/certified_payroll/certifying_officials" => :payroll_operations,
     # Worker lifecycle and final-pay rehearsal (p3.11): administrators only,
     # never a time supervisor, and no pay figures outside the admin workspace.
     "api/v1/admin/employee_separation_previews" => :manage_client_administration,
