@@ -6,7 +6,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import api, { ApiError } from '@/services/api';
-import type { CertifiedReportRecord, CertifiedReportsResponse } from '@/services/certified-payroll';
+import type { CertifiedReportRecord, CertifiedReportSignature, CertifiedReportsResponse, CertifiedSigningCeremony } from '@/services/certified-payroll';
 import { CertifiedPayrollReports } from './CertifiedPayrollReports';
 import { shortDate } from './labels';
 
@@ -20,6 +20,8 @@ vi.mock('@/services/api', async (importOriginal) => ({
 }));
 const saveBlob = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/save-blob', () => ({ saveBlob }));
+const trackedFetch = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/tracked-fetch', async (importOriginal) => ({ ...await importOriginal<typeof import('@/lib/tracked-fetch')>(), trackedFetch }));
 
 const days = ['2026-06-07', '2026-06-08', '2026-06-09', '2026-06-10', '2026-06-11', '2026-06-12', '2026-06-13'];
 const zero = '0.0000';
@@ -376,6 +378,148 @@ describe('CertifiedPayrollReports', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Download WH-347 (PDF)' }));
     expect(await screen.findByText('The registered Form WH-347 template could not be verified.')).toBeTruthy();
     expect(saveBlob).not.toHaveBeenCalled();
+  });
+
+  describe('signing', () => {
+    const ready = (): CertifiedReportRecord => report({ status: 'ready_for_signature', version: 'v-ready', ready_at: '2026-06-20T01:00:00Z', ready_by_name: 'Sample Admin' });
+    const signature: CertifiedReportSignature = {
+      id: 77, signing_method: 'electronic', signer_name: 'Sample Official', signer_title: 'Payroll Manager', signed_at: '2026-06-20T02:00:00Z',
+      statement_boxes: [true, true, true, false, false, true], box5_fringe_benefits: false, form_version: 'wh347_2025_01',
+      payload_sha256: 'b'.repeat(64), pdf_sha256: 'c'.repeat(64), pdf_content_type: 'application/pdf',
+    };
+    function ceremony(overrides: Partial<CertifiedSigningCeremony> = {}): CertifiedSigningCeremony {
+      return {
+        version: 'cp-soc-2026-12', digest: 'd'.repeat(64), intro: 'I paid or supervised the payment of the workers.',
+        boxes: ['Box one.', 'Box two.', 'Box three.', 'Box four.', 'Box five.', 'Box six.'], warning: 'Falsification warning.',
+        notice: 'When you select Sign, you are signing this Statement of Compliance.', default_boxes: [true, true, true, false, false, true],
+        box5_required: false, copeland_guard: true, official: { id: 3, name: 'Sample Official', title: 'Payroll Manager' },
+        max_name_length: 80, step_up_minutes: 10, ...overrides,
+      };
+    }
+    // After a signing request, the server answers with the report as signed.
+    let afterSigning: CertifiedReportRecord | null = null;
+    function mockReady(steps: Partial<CertifiedSigningCeremony> = {}): void {
+      afterSigning = null;
+      vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => {
+        const current = trackedFetch.mock.calls.length > 0 && afterSigning ? afterSigning : ready();
+        if (path.endsWith('/reports/31/ceremony')) return { ceremony: ceremony(steps) };
+        if (path.endsWith('/reports/31')) return { can_manage: true, report: current };
+        return listing({ weeks: [], reports: [current] });
+      });
+    }
+    const jsonResponse = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+    it('signs electronically with the typed name, title, Box 5 answer and the version the official saw', async () => {
+      mockReady();
+      const signed = report({ status: 'signed', version: 'v-signed', signature });
+      afterSigning = signed;
+      trackedFetch.mockResolvedValue(jsonResponse({ report: signed, signature }));
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Sign electronically' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('I paid or supervised the payment of the workers.')).toBeTruthy();
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Sign' }));
+      expect(within(dialog).getByText('Type your full name and title.')).toBeTruthy();
+      await userEvent.type(within(dialog).getByLabelText('Type your full name'), 'Sample Official');
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'No' }));
+      await userEvent.click(within(dialog).getByRole('checkbox'));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Sign' }));
+      await waitFor(() => expect(trackedFetch).toHaveBeenCalledTimes(1));
+      const [url, init] = trackedFetch.mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/admin\/certified_payroll\/reports\/31\/sign$/);
+      expect(JSON.parse(String(init.body))).toEqual({
+        version: 'v-ready', ceremony_version: 'cp-soc-2026-12', ceremony_digest: 'd'.repeat(64),
+        typed_name: 'Sample Official', title: 'Payroll Manager', box5: false, attested: true,
+      });
+      expect(await screen.findByText('Signed electronically by Sample Official, Payroll Manager')).toBeTruthy();
+    });
+
+    it('keeps Box 5 marked when the payroll pays fringe benefits into plans', async () => {
+      mockReady({ box5_required: true, default_boxes: [true, true, true, false, true, true] });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Sign electronically' }));
+      const dialog = await screen.findByRole('dialog');
+      expect((within(dialog).getByRole('radio', { name: 'Yes' }) as HTMLInputElement).checked).toBe(true);
+      expect((within(dialog).getByRole('radio', { name: 'No' }) as HTMLInputElement).disabled).toBe(true);
+    });
+
+    it('shows the server\'s refusal in the dialog', async () => {
+      mockReady();
+      trackedFetch.mockResolvedValue(jsonResponse({ error: 'Type your name exactly as it appears on your account.', code: 'typed_name_mismatch' }, 422));
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Sign electronically' }));
+      const dialog = await screen.findByRole('dialog');
+      await userEvent.type(within(dialog).getByLabelText('Type your full name'), 'Someone Else');
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'No' }));
+      await userEvent.click(within(dialog).getByRole('checkbox'));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Sign' }));
+      expect(await within(dialog).findByText('Type your name exactly as it appears on your account.')).toBeTruthy();
+    });
+
+    it('says only a certifying official can sign, and offers no signing actions to anyone else', async () => {
+      mockReady({ official: null });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      expect(await screen.findByText(/Only a certifying official can sign/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Sign electronically' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Upload ink-signed scan' })).toBeNull();
+    });
+
+    it('turns signing off while the deductions check is missing', async () => {
+      mockReady({ copeland_guard: false });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      expect(await screen.findByText(/Signing is off until the deductions check is installed/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Sign electronically' })).toBeNull();
+    });
+
+    it('downloads the draft for an ink signature and uploads the signed scan', async () => {
+      mockReady();
+      const blob = new Blob(['%PDF-1.6'], { type: 'application/pdf' });
+      vi.mocked(api.getBlobWithParams).mockResolvedValue({ blob, filename: 'WH-347_DRAFT_FOR_WET_SIGNATURE.pdf' });
+      const wet = { ...signature, signing_method: 'wet' as const };
+      afterSigning = report({ status: 'signed', signature: wet });
+      trackedFetch.mockResolvedValue(jsonResponse({ report: afterSigning, signature: wet }));
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Download draft to sign in ink' }));
+      await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(blob, 'WH-347_DRAFT_FOR_WET_SIGNATURE.pdf'));
+      expect(api.getBlobWithParams).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/wet_signature_pdf', undefined, { companyId: 4 });
+
+      await userEvent.click(screen.getByRole('button', { name: 'Upload ink-signed scan' }));
+      const dialog = await screen.findByRole('dialog');
+      await userEvent.type(within(dialog).getByLabelText('Type your full name'), 'Sample Official');
+      await userEvent.click(within(dialog).getByRole('radio', { name: 'No' }));
+      await userEvent.click(within(dialog).getByRole('checkbox'));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Record ink signature' }));
+      expect(within(dialog).getByText('Choose the signed scan to upload.')).toBeTruthy();
+      const scan = new File(['%PDF-1.6 signed'], 'signed.pdf', { type: 'application/pdf' });
+      await userEvent.upload(within(dialog).getByLabelText(/Signed scan/), scan);
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Record ink signature' }));
+      await waitFor(() => expect(trackedFetch).toHaveBeenCalledTimes(1));
+      const [url, init] = trackedFetch.mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/reports\/31\/wet_signature$/);
+      const form = init.body as FormData;
+      expect(form.get('file')).toBe(scan);
+      expect(form.get('box5')).toBe('false');
+      expect(form.get('version')).toBe('v-ready');
+      expect(await screen.findByText('Signed in ink by Sample Official, Payroll Manager')).toBeTruthy();
+    });
+
+    it('offers the signed copy for download on a signed report', async () => {
+      const signed = report({ status: 'signed', signature });
+      vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
+        ? { can_manage: true, report: signed }
+        : listing({ weeks: [], reports: [signed] })));
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      expect(await screen.findByRole('button', { name: 'Download signed WH-347' })).toBeTruthy();
+      expect(screen.getByText('The signed form, exactly as it was stored when signed.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Sign electronically' })).toBeNull();
+    });
   });
 
   it('formats ISO dates without shifting the day', () => {

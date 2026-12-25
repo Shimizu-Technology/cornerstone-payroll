@@ -20,6 +20,7 @@ import {
   type CertifiedReportWeek,
 } from '@/services/certified-payroll';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
+import { SignatureSummary, SignReportPanel } from './SignReportPanel';
 import { shortDate, wh347Filename } from './labels';
 
 const STATUS_LABELS: Record<CertifiedReportStatus, string> = {
@@ -155,7 +156,7 @@ export function CertifiedPayrollReports(): ReactElement {
     <div className="min-w-0 space-y-6">
       <Header
         title="Weekly certified reports"
-        description="One numbered report per project per week, built from committed payrolls. Download each report on Form WH-347; signing comes in a later release."
+        description="One numbered report per project per week, built from committed payrolls. Download each report on Form WH-347, and have your certifying official sign it."
       />
       <div className="mx-auto max-w-6xl space-y-4 px-4 pb-8 sm:px-6">
         <Link to={`/companies/${companyId}/certified-payroll/projects`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
@@ -390,6 +391,7 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
   // From the server, by week order (a late report has a higher number but an earlier week).
   const laterReportLabel = report.later_report_label ?? null;
   const finalBlocked = !report.final_report && laterReportLabel !== null;
+  const signedCopy = report.status !== 'superseded' && Boolean(report.signature);
   return (
     <div className="space-y-4 border-t border-neutral-100 p-4">
       {error && <Alert tone="error">{error}</Alert>}
@@ -411,15 +413,33 @@ function ReportDetail({ companyId, reportId, canManage, onChanged, onStale }: {
         <Button variant="secondary" className="min-h-11" loading={busy === 'pdf'} loadingLabel="Preparing PDF…"
           disabled={Boolean(report.pdf_unavailable_reason)}
           aria-describedby={`pdf-note-${report.id}`} onClick={() => { void downloadPdf(report); }}>
-          Download WH-347 (PDF)
+          {signedCopy ? 'Download signed WH-347' : 'Download WH-347 (PDF)'}
         </Button>
         <p id={`pdf-note-${report.id}`} className="text-sm text-neutral-600">
           {report.pdf_unavailable_reason
             ?? (report.status === 'superseded'
               ? 'Every page is marked SUPERSEDED: a later revision replaces this report.'
-              : 'Every page is marked DRAFT until the report is signed.')}
+              : signedCopy
+                ? (report.signature?.signing_method === 'wet' ? 'The ink-signed scan, exactly as it was uploaded.' : 'The signed form, exactly as it was stored when signed.')
+                : 'Every page is marked DRAFT until the report is signed.')}
         </p>
       </div>
+
+      {report.signature && <SignatureSummary signature={report.signature} />}
+      {canManage && report.status === 'ready_for_signature' && !report.stale && (
+        <SignReportPanel companyId={companyId} report={report}
+          onSigned={(signed, method) => {
+            setReport(signed);
+            setAttempt((value) => value + 1);
+            onChanged(method === 'wet' ? `Report ${signed.label} is signed in ink.` : `Report ${signed.label} is signed.`);
+          }}
+          onStale={() => {
+            setError('The report changed while you were signing. Review it again before you sign.');
+            setAttempt((value) => value + 1);
+            onStale();
+          }}
+        />
+      )}
 
       {canManage && (
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
