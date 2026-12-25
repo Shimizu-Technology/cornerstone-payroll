@@ -113,6 +113,7 @@ module DatabaseIntegrity
     **CertifiedPayrollRetentionGuards::INVOKER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollRetentionGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     CertifiedPayrollRetentionGuards::HELD_KEY => CertifiedPayrollRetentionGuards::HELD_KEY_FUNCTION_ATTRIBUTES,
     CertifiedPayrollRetentionGuards::EMPLOYEE_FUNCTION_NAME => CertifiedPayrollRetentionGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION => CertifiedPayrollRetentionGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,

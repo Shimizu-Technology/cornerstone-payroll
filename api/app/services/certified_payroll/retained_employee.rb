@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require Rails.root.join("db/migrate/support/certified_payroll_retention_guards")
+
 module CertifiedPayroll
   # CP-1.8a (docs/certified-payroll/BUILD_PLAN.md, SPEC.md §6 item 4): an
   # employee who appears on a certified payroll report still under its
@@ -8,11 +10,13 @@ module CertifiedPayroll
   # gets a plain message; the employees triggers refuse the same at the
   # database for any other path.
   #
-  # "Appears on" means a frozen certified line for one of the report's
-  # projects on one of its pay periods. Only a destroy or a clearing save
-  # looks; any other save runs no query.
+  # "Appears on" is the database's certified_payroll_employee_hold: a frozen
+  # certified line for a held report's project, week and pay period, or a
+  # held frozen line on a committed payroll (before any report is built).
+  # Only a destroy or a clearing save looks (one query); any other save runs
+  # none. A middle name or second address line can be cleared.
   module RetainedEmployee
-    BASIC_FIELDS = %w[first_name middle_name last_name ssn_encrypted address_line1 address_line2 city state zip phone email].freeze
+    BASIC_FIELDS = CertifiedPayrollRetentionGuards::EMPLOYEE_BASIC_FIELDS
     Hold = Data.define(:until_on)
 
     module_function
@@ -21,15 +25,12 @@ module CertifiedPayroll
     def hold(employee)
       return nil unless employee.persisted?
 
-      held = CertifiedPayrollReport.unscoped
-        .joins("JOIN payroll_item_certified_lines l ON l.company_id = certified_payroll_reports.company_id " \
-               "AND l.project_id = certified_payroll_reports.project_id AND l.pay_period_id = ANY (certified_payroll_reports.source_pay_period_ids)")
-        .where("l.company_id = ? AND l.employee_id = ?", employee.company_id, employee.id)
-        .where("certified_payroll_reports.retention_locked_until IS NULL OR certified_payroll_reports.retention_locked_until >= CURRENT_DATE")
-        .order(Arel.sql("certified_payroll_reports.retention_locked_until DESC NULLS FIRST"))
-        .limit(1)
-        .pluck(:retention_locked_until)
-      held.empty? ? nil : Hold.new(until_on: held.first)
+      sql = ApplicationRecord.sanitize_sql_array([
+        "SELECT held, until_on FROM #{CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION}(?, ?)",
+        employee.id, employee.company_id_in_database
+      ])
+      held, until_on = ApplicationRecord.connection.select_all(sql).cast_values.first
+      held == true ? Hold.new(until_on: until_on) : nil
     end
 
     def clearing?(employee)

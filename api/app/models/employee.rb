@@ -182,6 +182,8 @@ class Employee < ApplicationRecord
 
   # Encrypt sensitive fields
   encrypts :ssn_encrypted, deterministic: true
+  # A cleared SSN is NULL, never the encryption of "" (CP-1.8a's retention guard reads blank as NULL or "").
+  normalizes :ssn_encrypted, with: ->(value) { value.to_s.strip.presence }
   encrypts :bank_routing_number_encrypted
   encrypts :bank_account_number_encrypted
   # A business contractor's EIN is a tax identifier, protected like the SSN.

@@ -102,18 +102,45 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
 
     it "can't have a basic field cleared (anonymized), but can still be edited" do
       worker.update_columns(email: "worker@example.test", phone: "(671) 555-0101", address_line1: "1 Sample Rd")
-      %w[email phone address_line1 middle_name].each do |field|
-        worker.update_columns(middle_name: "Q") if field == "middle_name"
+      %w[email phone address_line1].each do |field|
         worker.reload.assign_attributes(field => "")
         expect(worker.save).to be(false), field
         expect(worker.errors.full_messages.join).to match(/can't be cleared/)
         refused(/certified_retention_employee/) { sql("UPDATE employees SET #{field} = NULL WHERE id = #{worker.id}") }
       end
-      refused(/certified_retention_employee/) { sql("UPDATE employees SET ssn_encrypted = NULL WHERE id = #{worker.id}") } if worker.reload.ssn_encrypted.present?
 
       worker.reload.update!(phone: "(671) 555-0102")
       sql("UPDATE employees SET email = 'moved@example.test', address_line1 = '2 Sample Rd' WHERE id = #{worker.id}")
       expect(worker.reload.email).to eq("moved@example.test")
+    end
+
+    it "lets a middle name or second address line be cleared (a worker moves out of an apartment)" do
+      worker.update_columns(middle_name: "Q", address_line2: "Apt 4")
+      worker.reload.update!(middle_name: "", address_line2: "")
+      expect(worker.reload).to have_attributes(middle_name: "", address_line2: "")
+      worker.update_columns(middle_name: "Q", address_line2: "Apt 4")
+      sql("UPDATE employees SET middle_name = NULL, address_line2 = NULL WHERE id = #{worker.id}")
+      expect(worker.reload).to have_attributes(middle_name: nil, address_line2: nil)
+    end
+
+    it "keeps the SSN through every write that skips the model's checks, including the encryption of a blank" do
+      worker.update_columns(ssn_encrypted: "123-45-6789")
+      expect(worker.reload.ssn_encrypted).to eq("123-45-6789")
+
+      refused(/certified_retention_employee/) { sql("UPDATE employees SET ssn_encrypted = NULL WHERE id = #{worker.id}") }
+      refused(/certified_retention_employee/) { sql("UPDATE employees SET ssn_encrypted = '  ' WHERE id = #{worker.id}") }
+      refused(/certified_retention_employee/) { sql(%(UPDATE employees SET ssn_encrypted = '{"p":"","h":{"iv":"x","at":"y"}}' WHERE id = #{worker.id})) }
+      refused(/certified_retention_employee/) { Employee.where(id: worker.id).update_all(ssn_encrypted: "") }
+      refused(/certified_retention_employee/) { worker.reload.update_columns(ssn_encrypted: "") }
+      refused(/certified_retention_employee/) { worker.reload.update_column(:ssn_encrypted, " ") }
+      refused(/certified_retention_employee/) do
+        worker.reload.ssn_encrypted = ""
+        worker.save(validate: false)
+      end
+      expect(worker.reload.ssn_encrypted).to eq("123-45-6789")
+      worker.ssn_encrypted = " "
+      expect(worker.save).to be(false)
+      expect(worker.errors.full_messages.join).to match(/can't be cleared/)
     end
 
     it "is released once the report's date has passed" do
@@ -124,6 +151,38 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
       worker.update_columns(email: "worker@example.test")
       sql("UPDATE employees SET email = NULL WHERE id = #{worker.id}")
       expect(worker.reload.email).to be_nil
+    end
+  end
+
+  describe "an employee on certified payroll with no report yet" do
+    it "is kept once the payroll is committed, before any report is built" do
+      certified_entries!(run, worker, admin, [ [ "2026-06-08", 8, project, j2.fetch(:carpenter) ] ])
+      certified_calculate!(run, worker)
+      expect(CertifiedPayroll::RetainedEmployee.hold(worker)).to be_nil
+      certified_approve!(run, admin)
+      run.update_columns(status: "committed", committed_at: Time.current)
+      expect(CertifiedPayrollReport.where(project_id: project.id)).to be_empty
+
+      expect(worker.destroy).to be(false)
+      expect(worker.errors.full_messages.join).to match(/until its project's completion date is set/)
+      refused(/certified_retention_employee: .* no prime contract completion date/) { sql("DELETE FROM employees WHERE id = #{worker.id}") }
+      project.update_columns(prime_contract_completed_on: Date.new(2027, 3, 1))
+      expect(CertifiedPayroll::RetainedEmployee.hold(worker)&.until_on).to eq(Date.new(2032, 6, 19))
+    end
+
+    it "is held by a report only for the report's own week, project and pay period" do
+      certified_entries!(run, worker, admin, [ [ "2026-06-08", 8, project, j2.fetch(:carpenter) ] ])
+      certified_calculate!(run, worker)
+      raw_certified_report!(company: company, project: project, actor: admin, week: run.start_date + 7, pay_period: run)
+      expect(CertifiedPayroll::RetainedEmployee.hold(worker)).to be_nil
+      sql("UPDATE employees SET email = NULL WHERE id = #{worker.id}")
+    end
+
+    it "is held by a report of the line's week" do
+      certified_entries!(run, worker, admin, [ [ "2026-06-08", 8, project, j2.fetch(:carpenter) ] ])
+      certified_calculate!(run, worker)
+      raw_certified_report!(company: company, project: project, actor: admin, week: run.start_date, pay_period: run)
+      expect(CertifiedPayroll::RetainedEmployee.hold(worker)).to eq(CertifiedPayroll::RetainedEmployee::Hold.new(until_on: nil))
     end
   end
 
@@ -185,5 +244,7 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
     snapshot = DatabaseIntegrity.snapshot_sql
     %w[payroll_item_certified_lines_retention_lock payroll_item_certified_lines_retention_no_truncate
       employees_certified_retention employees_certified_retention_fields].each { |name| expect(snapshot).to include("CREATE TRIGGER #{name}") }
+    expect(DatabaseIntegrity::FUNCTION_ATTRIBUTES).to include(CertifiedPayrollRetentionGuards::EMPLOYEE_HOLD_FUNCTION)
+    expect(CertifiedPayrollRetentionGuards::EMPLOYEE_BASIC_FIELDS).not_to include("middle_name", "address_line2")
   end
 end
