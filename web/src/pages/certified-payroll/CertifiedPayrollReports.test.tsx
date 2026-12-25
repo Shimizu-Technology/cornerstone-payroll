@@ -351,7 +351,7 @@ describe('CertifiedPayrollReports', () => {
   });
 
   it('disables the download for a report built before the WH-347 and says to rebuild it', async () => {
-    const reason = 'This report was built before the WH-347 download existed. Rebuild this report to download the WH-347 (reopen it first, or build a new revision if it was replaced).';
+    const reason = 'This report was built before the WH-347 download existed. Rebuild this report to download the WH-347 (reopen it first, or build a new revision if it was signed or submitted).';
     const old = report({ pdf_unavailable_reason: reason });
     vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/reports/31')
       ? { can_manage: true, report: old }

@@ -47,7 +47,7 @@ module CertifiedPayroll
 
     MIN_SCHEMA_VERSION = 2
     REBUILD_MESSAGE = "This report was built before the WH-347 download existed. Rebuild this report to download the WH-347 " \
-      "(reopen it first, or build a new revision if it was replaced)."
+      "(reopen it first, or build a new revision if it was signed or submitted)."
 
     VERSION = "wh347-overlay-v2"
     ROWS_PER_PAGE = 8
@@ -78,7 +78,9 @@ module CertifiedPayroll
       snapshot = report.calculation_snapshot
       return REBUILD_MESSAGE unless snapshot.is_a?(Hash) && snapshot["schema_version"].to_i >= MIN_SCHEMA_VERSION
       return REBUILD_MESSAGE unless snapshot.key?("company_address") && snapshot["project"].is_a?(Hash)
-      return REBUILD_MESSAGE unless Array(snapshot["workers"]).all? { |worker| %w[last_name first_name middle_initial worker_identifier].all? { |key| worker.key?(key) } }
+      workers = snapshot["workers"]
+      return REBUILD_MESSAGE unless workers.is_a?(Array)
+      return REBUILD_MESSAGE unless workers.all? { |worker| worker.is_a?(Hash) && %w[last_name first_name middle_initial worker_identifier].all? { |key| worker.key?(key) } }
 
       nil
     end
@@ -643,8 +645,11 @@ module CertifiedPayroll
     # The most words that fit each piece, found by galloping then binary
     # search, so a long remark measures O(log n) candidates per page instead
     # of one per word.
+    # A continuation page holds well under this many characters, so a longer block isn't measured whole.
+    SPLIT_MEASURE_LIMIT = 10_000
+
     def split_block(block, available)
-      return [ block ] if block_height(block) <= available
+      return [ block ] if block[:text].length <= SPLIT_MEASURE_LIMIT && block_height(block) <= available
 
       words = tokens(block[:text])
       pieces = []
@@ -652,7 +657,9 @@ module CertifiedPayroll
       prefix = ""
       until words.empty?
         piece = ->(count) { block.merge(heading: heading, text: (prefix + words.first(count).join).rstrip) }
-        count = most_that_fit(words.length) { |candidate| block_height(piece.call(candidate)) <= available }
+        count = words_prawn_fits(words, prefix, heading, available)
+        count = nil unless count && block_height(piece.call(count)) <= available
+        count ||= most_that_fit(words.length) { |candidate| block_height(piece.call(candidate)) <= available }
         pieces << piece.call(count)
         words = words.drop(count)
         words[0] = words[0].lstrip if words.any?
@@ -662,17 +669,58 @@ module CertifiedPayroll
       pieces
     end
 
-    # The largest count in 1..total for which the block fits (at least 1).
-    def most_that_fit(total)
-      return total if yield(total)
+    # How many of the words Prawn itself fits under the heading, from one dry
+    # run (the text it leaves over), or nil when that can't be mapped back
+    # to whole words; most_that_fit then finds the count by measuring.
+    def words_prawn_fits(words, prefix, heading, available)
+      heading_height = heading ? scratch_pdf.height_of(heading, width: CONTINUATION_WIDTH, size: HEADING_SIZE, style: :bold) + (2 * HEADING_GAP) : 0
+      # Prawn's box fits one more line than height_of allows in the same height, so it gets a line less.
+      room = available - heading_height - BLOCK_GAP - (TEXT_SIZE * 1.25)
+      return nil unless room.positive?
 
+      # Only about a page's worth of words can fit, so the dry run never sees the whole remark.
+      window = []
+      length = 0
+      words.each do |word|
+        break if length > SPLIT_MEASURE_LIMIT
+
+        window << word
+        length += word.length
+      end
+      text = prefix + window.join
+      left = Prawn::Text::Box.new(text, document: scratch_pdf, at: [ 0, room ], width: CONTINUATION_WIDTH, height: room, size: TEXT_SIZE)
+        .render(dry_run: true).to_s
+      return window.length if left.strip.empty?
+
+      used = text.length - left.length
+      return nil unless used.positive? && text.end_with?(left)
+
+      count = 0
+      consumed = prefix.length
+      window.each do |word|
+        break if consumed + word.rstrip.length > used
+
+        consumed += word.length
+        count += 1
+      end
+      count.positive? ? count : nil
+    end
+
+    # The largest count in 1..total for which the block fits (at least 1).
+    # Probes never measure more than about twice what a page holds.
+    def most_that_fit(total)
       good = 0
       probe = 1
-      while probe < total && yield(probe)
+      loop do
+        probe = [ probe, total ].min
+        break unless yield(probe)
+
         good = probe
+        return total if probe == total
+
         probe *= 2
       end
-      bad = [ probe, total ].min
+      bad = probe
       while bad - good > 1
         middle = (good + bad) / 2
         yield(middle) ? good = middle : bad = middle
@@ -786,7 +834,8 @@ module CertifiedPayroll
         draw_line(pdf, whole.call(key), row[key], size: 7, align: :right, min_font_size: 4.5)
       end
       draw_line(pdf, cell.call(:other, split, top), row[:other], size: 7, align: :right, min_font_size: 4.5)
-      draw_line(pdf, cell.call(:other, bottom, split), row[:other_note], size: 5, min_font_size: 3.5)
+      # The same floor the fit check used (lay_out_other), so a label never prints below it.
+      draw_line(pdf, cell.call(:other, bottom, split), row[:other_note], size: 5, min_font_size: OTHER_LABEL_FLOOR)
     end
 
     # One line, at the largest size from size down to min_font_size that fits

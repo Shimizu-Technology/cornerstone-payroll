@@ -11,6 +11,28 @@ module CertifiedPayrollReportHelpers
       built_at: Time.current, built_by: actor, created_by: actor
     }.merge(attributes))
   end
+
+  # Calls to WeekCalendar#week_start, one per calendar date a report check
+  # scans, while the block runs. A deterministic stand-in for "at once": a
+  # day-by-day walk to a week 500 years ahead makes about 180,000, to 9999
+  # about 2.9 million, where the bounded scans make a few hundred.
+  WEEK_SCAN_BUDGET = 5_000
+  # Wall-clock backstop only, generous for a slow shared CI runner.
+  GENEROUS_SECONDS = 15
+
+  def week_scan_budget = WEEK_SCAN_BUDGET
+
+  def week_scans
+    count = 0
+    allow_any_instance_of(CertifiedPayroll::Reports::WeekCalendar).to receive(:week_start).and_wrap_original do |original, *args|
+      count += 1
+      original.call(*args)
+    end
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    yield
+    expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < GENEROUS_SECONDS
+    count
+  end
 end
 
 RSpec.configure { |config| config.include CertifiedPayrollReportHelpers }

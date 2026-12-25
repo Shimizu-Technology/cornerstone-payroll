@@ -181,14 +181,17 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       "a version 1 snapshot (may hold \"Employee <id>\")" => ->(s) { s.merge("schema_version" => 1, "workers" => [ s["workers"].first.merge("worker_identifier" => "Employee 12") ]) },
       "no schema version" => ->(s) { s.except("schema_version") },
       "no frozen company address" => ->(s) { s.except("company_address") },
-      "a worker without frozen name parts" => ->(s) { s.merge("workers" => [ s["workers"].first.except("last_name", "first_name", "middle_initial") ]) }
+      "a worker without frozen name parts" => ->(s) { s.merge("workers" => [ s["workers"].first.except("last_name", "first_name", "middle_initial") ]) },
+      "workers missing (nil)" => ->(s) { s.merge("workers" => nil) },
+      "workers that aren't a list" => ->(s) { s.merge("workers" => { "1" => s["workers"].first }) },
+      "a worker that isn't a record" => ->(s) { s.merge("workers" => [ "Cruz" ]) }
     }.each do |label, change|
       context "with #{label}" do
         let(:snapshot) { change.call(good) }
 
         it "refuses to render, asking for a rebuild, without touching the database" do
           expect(described_class.unprintable_reason(report)).to eq(described_class::REBUILD_MESSAGE)
-          expect(described_class::REBUILD_MESSAGE).to include("Rebuild this report to download the WH-347")
+          expect(described_class::REBUILD_MESSAGE).to include("Rebuild this report to download the WH-347", "if it was signed or submitted")
           renderer = described_class.new(report: report)
           expect { renderer.generate }.to raise_error(described_class::SnapshotOutdated, described_class::REBUILD_MESSAGE)
           expect { renderer.field_values }.to raise_error(described_class::SnapshotOutdated)
@@ -572,6 +575,24 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       expect(short.field_values.first[:rows].first[:other_note]).to eq("Union dues")
     end
 
+    it "prints a single Other label no smaller than the floor its fit was measured at" do
+      label = "Health plan premium"
+      bytes = described_class.new(report: report_for(rows: [ row(0, 9701) ], workers: [ worker(9701, [ { "label" => label, "amount" => "18.40" } ]) ])).generate
+      map = CertifiedPayroll::ReportFormats::WH347_2025_01_FIELDS.fetch(:payroll)
+      left, right = map[:columns].fetch(:other)
+      runs = PDF::Reader.new(StringIO.new(bytes)).pages.first.runs(merge: false)
+        .select { |run| run.x >= left && run.x < right && run.y < map[:row_splits][0] && run.y > map[:row_tops][1] }
+      expect(compact(runs.sort_by { |run| [ -run.y.round, run.x ] }.map(&:text).join)).to eq(compact(label))
+      expect(runs.map(&:font_size).min).to be >= described_class::OTHER_LABEL_FLOOR
+    end
+
+    it "wraps a money figure too wide for one line in its cell instead of refusing" do
+      wide = worker(9801, [ { "label" => "Union dues", "amount" => "100000.00" } ])
+      renderer = described_class.new(report: report_for(rows: [ row(0, 9801) ], workers: [ wide ]))
+      expect(renderer.field_values.first[:rows].first[:total_deductions]).to eq("100060.00")
+      expect { renderer.generate }.not_to raise_error
+    end
+
     it "spills a 240-character location, a long contract and subcontract number and ten WD references, pointing from page 1 and page 2" do
       refs = 10.times.map { |index| { "regime_key" => "federal_dbra", "wd_number" => "GU2026#{format('%04d', index)}", "modification_number" => index.to_s } }
       report = report_for(rows: [ row(0, 9401) ], workers: [ worker(9401, []) ], wd_references: refs)
@@ -606,17 +627,46 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       expect(cells.values.map { |cell| cell.sort_by(&:x).map(&:text).join }).to contain_exactly("10.25", "8.3333", "10.3333", "12.4167", "9.75", "10.3333")
     end
 
-    it "lays out a 2,700-word remark across continuation pages in under 2 seconds" do
+    # Text measurements during layout (height_of on the measuring document, and Prawn text boxes, which
+    # text_fits? and the split dry runs render), counted instead of timed so a slow CI runner can't flake it.
+    def layout_measurements(renderer)
+      scratch = renderer.send(:scratch_pdf)
+      heights = 0
+      boxes = 0
+      allow(scratch).to receive(:height_of).and_wrap_original { |original, *args, **options| heights += 1; original.call(*args, **options) }
+      allow(Prawn::Text::Box).to receive(:new).and_wrap_original { |original, *args, **options| boxes += 1; original.call(*args, **options) }
+      renderer.field_values
+      { heights: heights, boxes: boxes }
+    end
+
+    # The old split measured at least once per word (over 5,000 measurements, ~40s, for 2,700 words).
+    # One dry run per page, or galloping plus binary search, stays around pages x log2(N): 31 and 74 here.
+    let(:measurement_budget) { 150 }
+
+    it "lays out a 2,700-word remark across continuation pages with a bounded number of text measurements" do
       words = %w[Overtime premium reconciled against the posted wage determination for this classification and week]
       remark = Array.new(2_700) { |index| words[index % words.length] }.join(" ")
       renderer = described_class.new(report: report_for(rows: [ row(0, 9601) ], workers: [ worker(9601, []) ], notes: [ remark ]))
+      counts = layout_measurements(renderer)
+      expect(counts.values.sum).to be < measurement_budget
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       bytes = renderer.generate
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
-      expect(elapsed).to be < 2.0
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 15 # backstop only: the old split took ~40s
       blocks = renderer.field_values.select { |page| page[:kind] == "continuation" }.flat_map { |page| page[:blocks] }
       expect(compact(blocks.map { |block| block[:text].delete_prefix("(continued) ") }.join)).to eq(compact(remark))
       expect(PDF::Reader.new(StringIO.new(bytes)).page_count).to eq(renderer.page_count)
+    end
+
+    it "splits a long remark the same way when the split is found by measuring instead of Prawn's dry run" do
+      words = %w[Overtime premium reconciled against the posted wage determination for this classification and week]
+      remark = Array.new(1_500) { |index| words[index % words.length] }.join(" ")
+      renderer = described_class.new(report: report_for(rows: [ row(0, 9611) ], workers: [ worker(9611, []) ], notes: [ remark ]))
+      allow(renderer).to receive(:words_prawn_fits).and_return(nil)
+      expect(layout_measurements(renderer).values.sum).to be < measurement_budget
+      blocks = renderer.field_values.select { |page| page[:kind] == "continuation" }.flat_map { |page| page[:blocks] }
+      expect(blocks.length).to be >= 2
+      expect(compact(blocks.map { |block| block[:text].delete_prefix("(continued) ") }.join)).to eq(compact(remark))
+      expect(PDF::Reader.new(StringIO.new(renderer.generate)).page_count).to eq(renderer.page_count)
     end
 
     it "prints a classification too long for column 3 in full on a continuation page, pointed to from the cell" do
