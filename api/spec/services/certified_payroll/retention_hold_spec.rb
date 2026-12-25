@@ -111,11 +111,13 @@ RSpec.describe CertifiedPayroll::RetentionHold do
   end
 
   it "refuses a prefix delete that isn't canonical or names certified payroll, and allows any other" do
-    [ "certified_payroll/", "certified_payroll/company_#{company.id}/", "staging/CERTIFIED_PAYROLL/", "a//", "a/./", "/a/", "a%2F", "a/b//" ].each do |prefix|
-      expect { described_class.refuse_delete_prefix!(prefix) }.to raise_error(described_class::Held), prefix
+    [ "certified_payroll/", "certified_payroll/company_#{company.id}/", "staging/CERTIFIED_PAYROLL/", "a//", "a/./", "/a/", "a%2F", "a/b//",
+      "", nil, "/", "certified_payroll", "CERTIFIED_PAYROLL", "staging/2026-10-25/certified_payroll", "cert", "staging/2026-10-25/Cert" ].each do |prefix|
+      expect { described_class.refuse_delete_prefix!(prefix) }.to raise_error(described_class::Held), prefix.inspect
     end
-    expect(described_class.refuse_delete_prefix!("variants/abc/")).to be(true)
-    expect(described_class.refuse_delete_prefix!("variants/abc")).to be(true)
+    [ "variants/abc/", "variants/abc", "staging/", "staging/2026-10-25/cleanup/", "cert/", "release_notes/certified_payroll_page" ].each do |prefix|
+      expect(described_class.refuse_delete_prefix!(prefix)).to be(true), prefix
+    end
   end
 
   it "holds an uppercase certified key in SQL too, and leaves a canonical one that only names certified_payroll in a file name" do
@@ -190,7 +192,7 @@ RSpec.describe CertifiedPayroll::RetentionHold do
     end
 
     it "resolves only canonical keys to a local file" do
-      [ "a/./b.pdf", "a//b.pdf", "/a/b.pdf", "a/../b.pdf", "a\\b.pdf", "a%2Fb.pdf", "a/b.pdf?x", "a/b.pdf/" ].each do |key|
+      [ "a/./b.pdf", "a//b.pdf", "/a/b.pdf", "a/../b.pdf", "a\\b.pdf", "a%2Fb.pdf", "a/b.pdf?x", "a/b.pdf/", "", "/" ].each do |key|
         expect { storage.send(:local_path_for, key) }.to raise_error(R2StorageService::InvalidKeyError), key
       end
       expect(storage.send(:local_path_for, "company_1/paystubs/b.pdf").to_s).to end_with("company_1/paystubs/b.pdf")

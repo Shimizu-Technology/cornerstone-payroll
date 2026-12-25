@@ -80,9 +80,10 @@ class StagingStoragePolicy
       raise StagingOutboundPolicy::Blocked, "STAGING storage writes require STAGING_STORAGE_WRITE_PREFIX"
     end
 
-    def delete_allowed?(key, env: ENV)
+    # allow_trailing_slash only for a prefix delete (delete_prefixed).
+    def delete_allowed?(key, env: ENV, allow_trailing_slash: false)
       return true unless shared?(env: env)
-      return true if writable?(key, env)
+      return true if writable?(key, env, allow_trailing_slash: allow_trailing_slash)
 
       Rails.logger.warn("STAGING protected storage delete skipped")
       false
@@ -106,19 +107,21 @@ class StagingStoragePolicy
     # character, and no empty, "." or ".." segment (so no leading, doubled or
     # trailing slash). A storage backend or File.expand_path may resolve any
     # other spelling to a different object. A prefix (allow_trailing_slash)
-    # may end in one slash.
+    # may end in one slash. Empty (or a bare "/") is never canonical: as a
+    # prefix it would reach the whole bucket, and as a path the storage root.
     def canonical_key?(key, allow_trailing_slash: false)
       value = key.to_s
       value = value.delete_suffix("/") if allow_trailing_slash
-      !value.match?(/[\\%?#\x00-\x1f\x7f]/) &&
+      !value.empty? &&
+        !value.match?(/[\\%?#\x00-\x1f\x7f]/) &&
         value.split("/", -1).none? { |part| part.empty? || %w[. ..].include?(part) }
     end
 
     private
 
-    def writable?(key, env)
+    def writable?(key, env, allow_trailing_slash: false)
       value = key.to_s
-      value.start_with?(write_prefix(env: env)) && canonical_key?(value, allow_trailing_slash: true)
+      value.start_with?(write_prefix(env: env)) && canonical_key?(value, allow_trailing_slash: allow_trailing_slash)
     end
 
     def required(name, env)

@@ -58,12 +58,18 @@ module CertifiedPayroll
     end
 
     # A prefix delete reaches every key under it. Refused for a prefix that
-    # isn't canonical (one trailing slash allowed) or that names KEY_PREFIX in
-    # any case; any other prefix deletes key by key through refuse_delete!.
+    # is empty or isn't canonical (one trailing slash allowed), that names
+    # KEY_PREFIX in any case (with or without its slash), or whose last
+    # segment, without a trailing slash, starts KEY_PREFIX ("cert" and
+    # "staging/2026-10-25/cert" reach "certified_payroll/..." keys). Any other
+    # prefix deletes key by key through refuse_delete!.
     def refuse_delete_prefix!(prefix)
       value = prefix.to_s
       raise Held unless StagingStoragePolicy.canonical_key?(value, allow_trailing_slash: true)
-      raise Held if value.downcase.include?(KEY_PREFIX)
+
+      downcased = value.downcase
+      raise Held if "#{downcased.delete_suffix('/')}/".include?(KEY_PREFIX)
+      raise Held if !downcased.end_with?("/") && KEY_PREFIX.start_with?(downcased.split("/").last)
 
       true
     end

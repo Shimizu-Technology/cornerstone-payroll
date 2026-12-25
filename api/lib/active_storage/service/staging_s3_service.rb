@@ -54,7 +54,7 @@ class ActiveStorage::Service::StagingS3Service < ActiveStorage::Service::S3Servi
   def delete_prefixed(prefix)
     CertifiedPayroll::RetentionHold.refuse_delete_prefix!(prefix)
     validate_staging_storage!
-    return unless StagingStoragePolicy.delete_allowed?(prefix)
+    return unless StagingStoragePolicy.delete_allowed?(prefix, allow_trailing_slash: true)
 
     # A bulk delete can't prove its keys at the HTTP boundary or ask the
     # retention hold about each. Recheck every listed key and issue guarded
