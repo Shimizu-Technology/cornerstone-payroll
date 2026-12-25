@@ -186,7 +186,8 @@ RSpec.describe "Certified payroll wage determinations and rates" do
     it "is kept, never deleted or truncated, and keeps its project, layer and creator" do
       record = wd!
       expect { record.destroy }.not_to change(described_class, :count)
-      db_error(ActiveRecord::StatementInvalid, /kept, never deleted/) { described_class.where(id: record.id).delete_all }
+      # CP-1.8a: the retention lock decides a delete (held while the project has no completion date).
+      db_error(ActiveRecord::StatementInvalid, /certified_retention_locked/) { described_class.where(id: record.id).delete_all }
       db_error(ActiveRecord::StatementInvalid, /certified_payroll_wage_determinations are kept, never deleted/) do
         ApplicationRecord.connection.execute("TRUNCATE certified_payroll_wage_determinations CASCADE")
       end

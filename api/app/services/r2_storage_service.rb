@@ -161,10 +161,12 @@ class R2StorageService
     false
   end
 
-  # Delete an object
+  # Delete an object. A certified payroll record under its retention period is
+  # refused (CertifiedPayroll::RetentionHold::Held), whoever asks.
   #
   # @param key [String] The object key
   def delete(key)
+    CertifiedPayroll::RetentionHold.refuse_delete!(key)
     validate_staging_storage!
     return unless StagingStoragePolicy.delete_allowed?(key)
     return delete_locally(key) unless configured?
@@ -331,7 +333,11 @@ class R2StorageService
       ENV["ACTIVE_STORAGE_SERVICE"] == "local"
   end
 
+  # Only canonical keys (StagingStoragePolicy.canonical_key?): File.expand_path
+  # would resolve "a/./b", "a//b" or "/a" to another key's file.
   def local_path_for(key)
+    raise InvalidKeyError, "Invalid storage key" unless StagingStoragePolicy.canonical_key?(key)
+
     root = File.expand_path(local_storage_root.to_s)
     candidate = File.expand_path(key.to_s, root)
     return Pathname(candidate) if candidate == root || candidate.start_with?("#{root}#{File::SEPARATOR}")

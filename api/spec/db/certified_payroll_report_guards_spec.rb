@@ -28,7 +28,8 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
   end
 
   it "never deletes or truncates a report" do
-    refused(/certified_report_kept/) { sql("DELETE FROM certified_payroll_reports WHERE id = #{report.id}") }
+    # CP-1.8a: the retention lock decides a delete (held while the project has no completion date).
+    refused(/certified_retention_locked/) { sql("DELETE FROM certified_payroll_reports WHERE id = #{report.id}") }
     # CP-1.7's signatures reference reports, so PostgreSQL refuses the TRUNCATE before the trigger can.
     refused(/certified_report_kept|referenced in a foreign key/) { sql("TRUNCATE certified_payroll_reports") }
     expect(report.destroy).to be(false)

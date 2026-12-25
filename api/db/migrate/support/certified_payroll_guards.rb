@@ -88,7 +88,10 @@ module CertifiedPayrollGuards
     SQL
   end
 
-  def self.project_schema_sql
+  # retention_lock (CP-1.8a): a project or wage determination DELETE is left to
+  # the retention lock trigger (CertifiedPayrollRetentionGuards), which refuses
+  # it until the project's retention date has passed. TRUNCATE stays refused.
+  def self.project_schema_sql(retention_lock: false)
     <<~SQL
       CREATE OR REPLACE FUNCTION protect_certified_payroll_projects()
       RETURNS trigger
@@ -96,7 +99,7 @@ module CertifiedPayrollGuards
       SET search_path = pg_catalog, pg_temp
       AS $$
       BEGIN
-        IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+        IF TG_OP IN ('DELETE', 'TRUNCATE') THEN#{retention_delete_pass(retention_lock)}
           RAISE EXCEPTION 'certified_payroll_projects are archived, never deleted'
             USING ERRCODE = 'check_violation';
         END IF;
@@ -182,6 +185,10 @@ module CertifiedPayrollGuards
     SQL
   end
 
+  def self.retention_delete_pass(retention_lock)
+    retention_lock ? "\n  IF TG_OP = 'DELETE' THEN\n    RETURN OLD;\n  END IF;" : ""
+  end
+
   def self.drop_project_sql
     PROJECT_TRIGGER_FUNCTION_NAMES.map { |name| "DROP FUNCTION IF EXISTS #{name}();" }.join("\n")
   end
@@ -204,7 +211,7 @@ module CertifiedPayrollGuards
 
   # The functions read the regime and determination tables by schema-qualified
   # name because their search_path is pinned.
-  def self.wd_schema_sql(schema)
+  def self.wd_schema_sql(schema, retention_lock: false)
     target = PG::Connection.quote_ident(schema)
     source_case = WD_SOURCE_BY_REGIME.map { |regime, source| "WHEN '#{regime}' THEN '#{source}'" }.join(" ")
     <<~SQL
@@ -220,7 +227,7 @@ module CertifiedPayrollGuards
         v_layer_project bigint;
         v_expected_source text;
       BEGIN
-        IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+        IF TG_OP IN ('DELETE', 'TRUNCATE') THEN#{retention_delete_pass(retention_lock)}
           RAISE EXCEPTION 'certified_payroll_wage_determinations are kept, never deleted; add a revision instead'
             USING ERRCODE = 'check_violation';
         END IF;

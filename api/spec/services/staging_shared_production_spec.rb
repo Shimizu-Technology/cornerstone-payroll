@@ -108,7 +108,7 @@ RSpec.describe "shared production credential containment" do
   it "rejects ambiguous keys even if their string starts with the prefix" do
     service = s3
     expect(service.client.client).not_to receive(:put_object)
-    [ "#{prefix}../production.pdf", "#{prefix}/production.pdf", "#{prefix}%2e%2e/private.pdf", "#{prefix}a\\b" ].each do |key|
+    [ "#{prefix}../production.pdf", "#{prefix}/production.pdf", "#{prefix}%2e%2e/private.pdf", "#{prefix}a\\b", "#{prefix}folder/" ].each do |key|
       expect { service.upload(key, StringIO.new("x")) }.to raise_error(StagingOutboundPolicy::Blocked)
     end
   end
