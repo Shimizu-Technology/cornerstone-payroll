@@ -46,6 +46,6 @@ RSpec.describe AddInHousePositionToW9CeremonyVersions, :ddl do
   end
 
   it "adds no table" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(335) # 323 before the forms tracker (MVP-1) added 4; W-D's lock grants and W-B1's break types, the W-4 invites, kiosk legacy PINs and self-approval grants add 1 each, CP-1.5 adds its reports table and CP-1.7 its officials and signatures tables
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(EXPECTED_PAYROLL_RLS_TABLES) # 323 before the forms tracker (MVP-1) added 4; W-D's lock grants and W-B1's break types, the W-4 invites, kiosk legacy PINs and self-approval grants add 1 each, CP-1.5 adds its reports table and CP-2.2 its portal mappings table
   end
 end

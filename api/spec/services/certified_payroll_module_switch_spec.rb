@@ -39,7 +39,7 @@ RSpec.describe "Certified payroll module switch" do
     expect(PlatformPlanCatalog::COMPANY_ADDON_KEYS).to include("company.certified_payroll")
 
     entry = PlatformModuleCatalog.as_json_catalog.fetch(:modules).find { |item| item[:key] == "company.certified_payroll" }
-    expect(entry).to include(placeholder: false, switch_keys: [ key ])
+    expect(entry).to include(placeholder: false, switch_keys: [ key, ModuleSwitch::CERTIFIED_PAYROLL_PORTAL_EXPORTS_KEY ])
   end
 
   it "registers the parent switch with its label, note, checks and second factor" do

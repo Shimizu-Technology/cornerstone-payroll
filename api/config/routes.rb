@@ -1301,6 +1301,8 @@ Rails.application.routes.draw do
         namespace :certified_payroll do
           resources :projects, only: [ :index, :show, :create, :update ] do
             resources :regimes, only: [ :create, :update, :destroy ]
+            # Portal export settings: codes, code maps, rows per file, personal-details opt-in (CP-2.2).
+            resources :portal_mappings, only: [ :index, :create, :update ]
             # Wage determination revisions with their trade rates and PDF (CP-0.4).
             resources :wage_determinations, only: [ :index, :create, :update ] do
               member do
@@ -1325,10 +1327,11 @@ Rails.application.routes.draw do
             end
           end
           # Weekly certified payroll reports (CP-1.5): build, rebuild a draft, mark ready, reopen, Final box, revise;
-          # the WH-347 PDF download (CP-1.6); signing (CP-1.7).
+          # the WH-347 PDF download (CP-1.6); signing (CP-1.7); the portal export (CP-2.2).
           resources :reports, only: [ :index, :show, :create, :update ] do
             member do
               get :pdf
+              get :export
               post :rebuild
               post :ready
               post :reopen

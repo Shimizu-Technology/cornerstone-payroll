@@ -176,6 +176,69 @@ export interface CertifiedPayrollProjectResponse {
   can_manage: boolean;
   options: CertifiedPayrollOptions;
   project: CertifiedPayrollProjectRecord;
+  /** Whether the project page shows its portal export settings (payroll.certified_payroll.portal_exports, CP-2.2). */
+  portal_exports_on?: boolean;
+}
+
+export type PortalType = 'custom_csv' | 'lcptracker' | 'emars';
+
+export interface PortalClassificationMapping {
+  portal_craft: string;
+  portal_classification?: string;
+}
+
+export interface PortalMappingRecord {
+  id: number;
+  project_id: number;
+  portal_type: PortalType;
+  portal_label: string;
+  format_key: string | null;
+  portal_project_code: string | null;
+  portal_contractor_id: string | null;
+  max_rows_per_file: number;
+  /** Classification id (as a string) -> portal craft and classification. */
+  classification_mappings: Record<string, PortalClassificationMapping>;
+  /** The report's "Other" deduction name -> portal deduction code. */
+  deduction_mappings: Record<string, string>;
+  include_pii: boolean;
+  pii_opted_in_at: string | null;
+  pii_opted_in_by_name: string | null;
+  /** Sent back with a change so the server saves only over the settings the operator saw. */
+  lock_version: number;
+  updated_at: string;
+}
+
+export interface PortalMappingOptions {
+  portals: { portal_type: PortalType; label: string; available: boolean; format_key: string | null; pii_opt_in: boolean; unavailable_reason: string | null }[];
+  classifications: { id: number; code: string; name: string; status: string }[];
+  deduction_labels: string[];
+  default_max_rows_per_file: number;
+  max_rows_per_file_limit: number;
+}
+
+export interface PortalMappingsResponse {
+  can_manage: boolean;
+  /** Payroll operations access: needed to turn on personal details. */
+  can_include_pii: boolean;
+  options: PortalMappingOptions;
+  mappings: PortalMappingRecord[];
+}
+
+export interface PortalMappingInput {
+  portal_type?: PortalType;
+  portal_project_code?: string | null;
+  portal_contractor_id?: string | null;
+  max_rows_per_file?: number;
+  classification_mappings?: Record<string, PortalClassificationMapping>;
+  deduction_mappings?: Record<string, string>;
+  include_pii?: boolean;
+  pii_acknowledged?: boolean;
+  lock_version?: number;
+}
+
+export interface PortalExportsSummary {
+  on: boolean;
+  mappings: { portal_type: PortalType; label: string; available: boolean; max_rows_per_file: number; include_pii: boolean }[];
 }
 
 export interface CertifiedPayrollClassificationsResponse {
@@ -474,6 +537,8 @@ export interface CertifiedReportRecord {
   pdf_format?: string;
   /** Why the WH-347 can't be downloaded (built before its display fields were frozen: rebuild it), or null. */
   pdf_unavailable_reason?: string | null;
+  /** Why the report can't be exported to a portal file (a replaced revision, or an old snapshot), or null (CP-2.2). */
+  export_unavailable_reason?: string | null;
   /** Detail only: whether a rebuild now would differ, and why it can't be built when it can't. */
   stale?: boolean;
   message?: string;
@@ -562,6 +627,8 @@ export interface CertifiedReportsResponse {
   } | null;
   weeks: CertifiedReportWeek[];
   reports: CertifiedReportRecord[];
+  /** Portal exports (CP-2.2): off unless the child switch is on; then the portals this project is set up for. */
+  portal_exports?: PortalExportsSummary;
 }
 
 const wdPath = (projectId: number, wdId?: number): string => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
@@ -688,6 +755,19 @@ export const certifiedPayrollApi = {
   /** The report on Form WH-347; every page says DRAFT until the report is signed. */
   downloadReportPdf(companyId: number, reportId: number): Promise<BlobDownload> {
     return api.getBlobWithParams(`${BASE}/reports/${reportId}/pdf`, undefined, { companyId });
+  },
+  /** The report as a portal upload file: one CSV, or a ZIP of parts when the week has more rows than a file may hold. */
+  exportReport(companyId: number, reportId: number, portalType: PortalType): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${BASE}/reports/${reportId}/export`, { portal_type: portalType }, { companyId });
+  },
+  listPortalMappings(companyId: number, projectId: number, signal?: AbortSignal): Promise<PortalMappingsResponse> {
+    return api.get<PortalMappingsResponse>(`${BASE}/projects/${projectId}/portal_mappings`, undefined, { companyId, signal });
+  },
+  createPortalMapping(companyId: number, projectId: number, payload: PortalMappingInput): Promise<{ mapping: PortalMappingRecord }> {
+    return api.post<{ mapping: PortalMappingRecord }>(`${BASE}/projects/${projectId}/portal_mappings`, payload, { companyId });
+  },
+  updatePortalMapping(companyId: number, projectId: number, mappingId: number, payload: PortalMappingInput): Promise<{ mapping: PortalMappingRecord }> {
+    return api.patch<{ mapping: PortalMappingRecord }>(`${BASE}/projects/${projectId}/portal_mappings/${mappingId}`, payload, { companyId });
   },
   reportAction(companyId: number, reportId: number, action: 'rebuild' | 'ready' | 'reopen', version: string): Promise<{ report: CertifiedReportRecord }> {
     return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, { version }, { companyId });

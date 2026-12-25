@@ -20,7 +20,7 @@ RSpec.describe AddCertifiedPayrollModuleSwitchKey do
         validate_key = ValidateCertifiedPayrollModuleSwitchKey.new
         validate_key.suppress_messages { validate_key.down }
         add_key.suppress_messages { add_key.down }
-        expect(connection.select_value(def_sql)).not_to include(key)
+        expect(connection.select_value(def_sql)).not_to include("'#{key}'::") # the child key contains this one as a prefix
         expect(connection.select_value(def_sql)).to include("company.website.publishing", "timekeeping.phone_clock")
 
         add_key.suppress_messages { add_key.up }

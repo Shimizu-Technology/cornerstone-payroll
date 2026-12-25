@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_25_120100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -511,6 +511,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
     t.check_constraint "name::text = btrim(name::text) AND char_length(name::text) >= 1 AND name::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_classifications_name_shape"
     t.check_constraint "status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL OR status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL", name: "certified_payroll_classifications_archival_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "certified_payroll_classifications_status_check"
+  end
+
+  create_table "certified_payroll_portal_mappings", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "project_id", null: false
+    t.string "portal_type", limit: 30, null: false
+    t.string "portal_project_code", limit: 100
+    t.string "portal_contractor_id", limit: 100
+    t.integer "max_rows_per_file", default: 200, null: false
+    t.jsonb "classification_mappings", default: {}, null: false
+    t.jsonb "deduction_mappings", default: {}, null: false
+    t.boolean "include_pii", default: false, null: false
+    t.datetime "pii_opted_in_at"
+    t.bigint "pii_opted_in_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.bigint "updated_by_user_id", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id"], name: "idx_certified_portal_mappings_company"
+    t.index ["created_by_user_id"], name: "idx_certified_portal_mappings_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_portal_mappings_tenant_key", unique: true
+    t.index ["pii_opted_in_by_user_id"], name: "idx_certified_portal_mappings_pii_by", where: "(pii_opted_in_by_user_id IS NOT NULL)"
+    t.index ["project_id", "company_id"], name: "idx_certified_portal_mappings_project"
+    t.index ["project_id", "portal_type"], name: "idx_certified_portal_mappings_project_portal", unique: true
+    t.index ["updated_by_user_id"], name: "idx_certified_portal_mappings_updated_by"
+    t.check_constraint "include_pii AND pii_opted_in_at IS NOT NULL AND pii_opted_in_by_user_id IS NOT NULL OR NOT include_pii AND pii_opted_in_at IS NULL AND pii_opted_in_by_user_id IS NULL", name: "certified_portal_mappings_pii_check"
+    t.check_constraint "jsonb_typeof(classification_mappings) = 'object'::text AND jsonb_typeof(deduction_mappings) = 'object'::text", name: "certified_portal_mappings_json_check"
+    t.check_constraint "max_rows_per_file >= 1 AND max_rows_per_file <= 10000", name: "certified_portal_mappings_rows_check"
+    t.check_constraint "portal_type::text = ANY (ARRAY['lcptracker'::character varying, 'emars'::character varying, 'custom_csv'::character varying]::text[])", name: "certified_portal_mappings_type_check"
   end
 
   create_table "certified_payroll_project_regimes", force: :cascade do |t|
@@ -1516,7 +1546,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying, 'payroll.certified_payroll'::character varying, 'timekeeping.cutoff_controls'::character varying, 'timekeeping.clock_rules'::character varying, 'timekeeping.final_pay_rehearsal'::character varying, 'hr.form_requests'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying, 'payroll.certified_payroll'::character varying, 'timekeeping.cutoff_controls'::character varying, 'timekeeping.clock_rules'::character varying, 'timekeeping.final_pay_rehearsal'::character varying, 'hr.form_requests'::character varying, 'payroll.certified_payroll.portal_exports'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -12549,6 +12579,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_090000) do
   add_foreign_key "certified_payroll_classifications", "timekeeping_work_categories", column: ["timekeeping_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_classifications_category", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "users", column: "archived_by_user_id", name: "fk_certified_payroll_classifications_archived_by", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "users", column: "created_by_user_id", name: "fk_certified_payroll_classifications_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_portal_mappings", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_portal_mappings_project", on_delete: :restrict
+  add_foreign_key "certified_payroll_portal_mappings", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_portal_mappings", "users", column: "created_by_user_id", name: "fk_certified_portal_mappings_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_portal_mappings", "users", column: "pii_opted_in_by_user_id", name: "fk_certified_portal_mappings_pii_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_portal_mappings", "users", column: "updated_by_user_id", name: "fk_certified_portal_mappings_updated_by", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_project_regimes_project", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "companies", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "users", column: "created_by_user_id", name: "fk_certified_payroll_project_regimes_created_by", on_delete: :restrict
