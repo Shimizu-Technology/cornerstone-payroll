@@ -73,8 +73,15 @@ module CertifiedPayroll
       draft: [ "DRAFT", "DRAFT — not signed. The certifying official signs the Statement of Compliance before it is submitted." ],
       wet_draft: [ "DRAFT", "DRAFT — REQUIRES WET SIGNATURE. The certifying official signs page 2 in ink; upload the signed scan." ]
     }.freeze
-    # Page 2's phone and email cells (the template prints their labels and the phone's blanks).
-    PHONE_RECT = [ 473.3, 62.6, 616.0, 72.0 ].freeze
+    # Page 2's phone and email cells. The template prints the phone as ten blanks, ( ___ ) ___ – ____; a
+    # 10-digit number is written one digit per blank (left and right edge of each blank, measured from the
+    # template's underscores, which sit at y 60.25). Any other number prints small above the blanks.
+    PHONE_SLOTS = [
+      [ 482.0, 489.75 ], [ 491.75, 499.5 ], [ 501.5, 509.25 ], [ 521.0, 529.0 ], [ 530.75, 538.5 ], [ 540.75, 548.5 ],
+      [ 558.0, 565.75 ], [ 567.75, 575.5 ], [ 577.5, 585.5 ], [ 587.25, 595.0 ]
+    ].freeze
+    PHONE_DIGIT_BOTTOM = 61.0
+    PHONE_RECT = [ 473.3, 64.5, 616.0, 72.0 ].freeze
     EMAIL_RECT = [ 617.3, 54.72, 759.8, 72.0 ].freeze
     FOOTER_RECT = [ 24.0, 4.0, 328.0, 23.0 ].freeze
     # The continuation page's drawing area (points) and type sizes; layout and drawing share them.
@@ -954,8 +961,18 @@ module CertifiedPayroll
       draw_text_box(pdf, map[:certifying_official], page[:certifying_official], size: 8.5, min_font_size: 5)
       draw_text_box(pdf, map[:signature], page[:signature], size: 8.5, min_font_size: 5)
       draw_text_box(pdf, map[:signed_on], page[:signed_on], size: 8.5, min_font_size: 5)
-      draw_text_box(pdf, PHONE_RECT, page[:phone], size: 7, min_font_size: 4.5)
+      draw_phone(pdf, page[:phone])
       draw_text_box(pdf, EMAIL_RECT, page[:email], size: 7, min_font_size: 4)
+    end
+
+    def draw_phone(pdf, phone)
+      digits = phone.to_s.gsub(/\D/, "")
+      digits = digits[1..] if digits.length == 11 && digits.start_with?("1")
+      return draw_text_box(pdf, PHONE_RECT, phone, size: 6, min_font_size: 4) unless digits.length == PHONE_SLOTS.length
+
+      PHONE_SLOTS.zip(digits.chars).each do |(left, right), digit|
+        draw_text_box(pdf, [ left, PHONE_DIGIT_BOTTOM, right, PHONE_DIGIT_BOTTOM + 8.5 ], digit, size: 7.5, align: :center, valign: :bottom)
+      end
     end
 
     # Drawn at fixed positions from the same measurements as the layout, so
