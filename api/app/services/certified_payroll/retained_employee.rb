@@ -39,7 +39,7 @@ module CertifiedPayroll
         next false unless employee.will_save_change_to_attribute?(field)
 
         before, after = employee.attribute_change_to_be_saved(field)
-        before.to_s.strip.present? && after.to_s.strip.empty?
+        before.present? && after.blank?
       end
     end
 

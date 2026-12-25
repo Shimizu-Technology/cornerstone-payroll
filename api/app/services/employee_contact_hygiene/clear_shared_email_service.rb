@@ -13,6 +13,7 @@ module EmployeeContactHygiene
       :active_cleared_count,
       :inactive_cleared_count,
       :employee_ids,
+      :retained_employee_ids,
       keyword_init: true
     )
 
@@ -53,7 +54,8 @@ module EmployeeContactHygiene
             cleared_count: 0,
             active_cleared_count: 0,
             inactive_cleared_count: 0,
-            employee_ids: []
+            employee_ids: [],
+            retained_employee_ids: []
           )
           next
         end
@@ -64,9 +66,28 @@ module EmployeeContactHygiene
           raise Error, "Only marked or configured placeholder email addresses can be cleared in bulk. Mark this address as a placeholder first."
         end
 
+        # A worker on certified payroll that is still kept (29 CFR 5.5(a)(3))
+        # keeps their email: the database refuses to clear it, so leave them
+        # out and say so rather than fail the whole clear.
+        retained, matching = matching.partition { |employee| CertifiedPayroll::RetainedEmployee.hold(employee) }
+        retained_ids = retained.map(&:id)
         cleared_ids = matching.map(&:id)
         active_count = matching.count(&:active?)
         inactive_count = cleared_ids.size - active_count
+
+        if matching.empty?
+          result = Result.new(
+            company_id: @company.id,
+            company_name: @company.name,
+            email: normalized_email,
+            cleared_count: 0,
+            active_cleared_count: 0,
+            inactive_cleared_count: 0,
+            employee_ids: [],
+            retained_employee_ids: retained_ids
+          )
+          next
+        end
 
         @company.employees.where(id: cleared_ids).update_all(
           email: nil,
@@ -88,7 +109,8 @@ module EmployeeContactHygiene
             cleared_count: cleared_ids.size,
             active_cleared_count: active_count,
             inactive_cleared_count: inactive_count,
-            employee_ids: cleared_ids
+            employee_ids: cleared_ids,
+            retained_employee_ids: retained_ids
           },
           ip_address: @ip_address,
           user_agent: @user_agent,
@@ -110,7 +132,8 @@ module EmployeeContactHygiene
           cleared_count: cleared_ids.size,
           active_cleared_count: active_count,
           inactive_cleared_count: inactive_count,
-          employee_ids: cleared_ids
+          employee_ids: cleared_ids,
+          retained_employee_ids: retained_ids
         )
       end
 

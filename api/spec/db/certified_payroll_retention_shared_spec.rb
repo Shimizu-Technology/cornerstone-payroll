@@ -114,6 +114,23 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
       expect(worker.reload.email).to eq("moved@example.test")
     end
 
+    it "treats Unicode whitespace as blank, in SQL and through the model, as Ruby's blank? does" do
+      worker.update_columns(email: "worker@example.test", phone: "(671) 555-0101", city: "Hagatna")
+      refused(/certified_retention_employee/) { worker.reload.update_columns(email: "\t") }
+      refused(/certified_retention_employee/) { Employee.where(id: worker.id).update_all(email: "\n") }
+      refused(/certified_retention_employee/) { Employee.where(id: worker.id).update_all(phone: "\r") }
+      refused(/certified_retention_employee/) { worker.reload.update_columns(phone: "\t\n") }
+      refused(/certified_retention_employee/) { sql("UPDATE employees SET email = E'\\t' WHERE id = #{worker.id}") }
+      refused(/certified_retention_employee/) { sql("UPDATE employees SET phone = E'\\r\\n' WHERE id = #{worker.id}") }
+      refused(/certified_retention_employee/) { sql("UPDATE employees SET city = E' \\u00A0\\u3000' WHERE id = #{worker.id}") }
+      %w[email city].each do |field|
+        worker.reload.assign_attributes(field => "\u00A0")
+        expect(worker.save).to be(false), field
+        expect(worker.errors.full_messages.join).to match(/can't be cleared/), field
+      end
+      expect(worker.reload).to have_attributes(email: "worker@example.test", phone: "(671) 555-0101", city: "Hagatna")
+    end
+
     it "lets a middle name or second address line be cleared (a worker moves out of an apartment)" do
       worker.update_columns(middle_name: "Q", address_line2: "Apt 4")
       worker.reload.update!(middle_name: "", address_line2: "")
@@ -130,6 +147,20 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
       refused(/certified_retention_employee/) { sql("UPDATE employees SET ssn_encrypted = NULL WHERE id = #{worker.id}") }
       refused(/certified_retention_employee/) { sql("UPDATE employees SET ssn_encrypted = '  ' WHERE id = #{worker.id}") }
       refused(/certified_retention_employee/) { sql(%(UPDATE employees SET ssn_encrypted = '{"p":"","h":{"iv":"x","at":"y"}}' WHERE id = #{worker.id})) }
+      refused(/certified_retention_employee/) { sql("UPDATE employees SET ssn_encrypted = E'\\t' WHERE id = #{worker.id}") }
+      # The envelope of '' in any key order or spacing, or after whitespace.
+      [
+        %({"h":{"iv":"x","at":"y"},"p":""}),
+        %(  {"p" : "", "h":{"iv":"x","at":"y"}}),
+        %(\t{\n  "h": {"iv": "x"},\n  "p":\t""\n})
+      ].each do |envelope|
+        refused(/certified_retention_employee/) do
+          Employee.where(id: worker.id).update_all(Employee.sanitize_sql_array([ "ssn_encrypted = ?", envelope ]))
+        end
+      end
+      # An envelope with a payload is a value, not a blank, even when a header is empty.
+      sql(%(UPDATE employees SET ssn_encrypted = '{"p":"YWJj","h":{"iv":"","at":""}}' WHERE id = #{worker.id}))
+      worker.update_columns(ssn_encrypted: "123-45-6789")
       refused(/certified_retention_employee/) { Employee.where(id: worker.id).update_all(ssn_encrypted: "") }
       refused(/certified_retention_employee/) { worker.reload.update_columns(ssn_encrypted: "") }
       refused(/certified_retention_employee/) { worker.reload.update_column(:ssn_encrypted, " ") }
@@ -141,6 +172,32 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
       worker.ssn_encrypted = " "
       expect(worker.save).to be(false)
       expect(worker.errors.full_messages.join).to match(/can't be cleared/)
+    end
+
+    it "is left out of a bulk clear of a shared placeholder email, which still clears the others" do
+      shared = "front.desk@example.test"
+      worker.update_columns(email: shared)
+      other = create(:employee, company: company, email: shared, skip_initial_compensation_history: true)
+      EmployeePlaceholderEmail.create!(organization: company.organization, email: shared, marked_by: admin)
+
+      result = TenantScope.with_company(company.id) do
+        EmployeeContactHygiene::ClearSharedEmailService.new(company: company, email: shared, actor: admin).call!
+      end
+
+      expect(result).to have_attributes(cleared_count: 1, employee_ids: [ other.id ], retained_employee_ids: [ worker.id ])
+      expect([ worker.reload.email, other.reload.email ]).to eq([ shared, nil ])
+      audit = AuditLog.find_by!(action: "employee_contact_hygiene#clear_shared_emails")
+      expect(audit.metadata).to include("employee_ids" => [ other.id ], "retained_employee_ids" => [ worker.id ])
+      expect(AuditLog.where(action: "employees#clear_shared_email").pluck(:record_id)).to eq([ other.id ])
+
+      # With only the retained worker left, nothing is cleared and nothing is audited.
+      expect do
+        result = TenantScope.with_company(company.id) do
+          EmployeeContactHygiene::ClearSharedEmailService.new(company: company, email: shared, actor: admin).call!
+        end
+      end.not_to change(AuditLog, :count)
+      expect(result).to have_attributes(cleared_count: 0, retained_employee_ids: [ worker.id ])
+      expect(worker.reload.email).to eq(shared)
     end
 
     it "is released once the report's date has passed" do

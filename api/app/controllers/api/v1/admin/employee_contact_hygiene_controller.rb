@@ -136,10 +136,17 @@ module Api
 
           skip_default_audit_log! if result.cleared_count.zero?
 
-          message = if result.cleared_count.zero?
-            "No employee records at #{result.company_name} currently have #{result.email} (0 records changed)."
-          else
+          retained_count = result.retained_employee_ids.size
+          message = if result.cleared_count.positive?
             "Cleared #{result.email} from #{result.cleared_count} employee #{'record'.pluralize(result.cleared_count)} at #{result.company_name}."
+          elsif retained_count.positive?
+            "No employee records at #{result.company_name} were changed."
+          else
+            "No employee records at #{result.company_name} currently have #{result.email} (0 records changed)."
+          end
+          if retained_count.positive?
+            message += " #{retained_count} #{'employee'.pluralize(retained_count)} on certified payroll that must be kept " \
+              "(29 CFR 5.5(a)(3)) kept #{result.email}; change their email to a real address instead of clearing it."
           end
 
           render json: {
@@ -148,6 +155,7 @@ module Api
               company_name: result.company_name,
               email: result.email,
               cleared_count: result.cleared_count,
+              retained_employee_ids: result.retained_employee_ids,
               active_cleared_count: result.active_cleared_count,
               inactive_cleared_count: result.inactive_cleared_count
             },

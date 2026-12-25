@@ -534,8 +534,11 @@ module CertifiedPayrollRetentionGuards
   #
   # A plain edit costs no query: the UPDATE trigger fires only for these
   # columns and returns at once unless one of them goes from a value to
-  # blank. A blank SSN is NULL, '' or the encryption envelope of '' (a raw
-  # write that skips the model's normalization). A middle name or second
+  # blank. Blank means NULL or only whitespace, with whitespace as Ruby's
+  # String#blank? reads it (the 25 Unicode White_Space codepoints, as in
+  # Employee's hire-date check), not btrim's default of an ASCII space. A
+  # blank SSN can also be the encryption envelope of '' (a raw write that
+  # skips the model's normalization), whatever its key order or spacing. A middle name or second
   # address line can be cleared (a worker moves out of an apartment); the
   # retained reports keep their own frozen copy. A DELETE probes the lines'
   # (company_id, employee_id, ...) index, so an employee with no certified
@@ -547,13 +550,17 @@ module CertifiedPayrollRetentionGuards
   EMPLOYEE_DELETE_TRIGGER = "employees_certified_retention"
   EMPLOYEE_FIELDS_TRIGGER = "employees_certified_retention_fields"
   EMPLOYEE_BASIC_FIELDS = %w[first_name last_name ssn_encrypted address_line1 city state zip phone email].freeze
-  # ActiveRecord encryption's message for an empty string starts with an empty payload.
-  ENCRYPTED_BLANK = %q({"p":""%)
+  # Ruby's String#blank? whitespace: the 25 Unicode White_Space codepoints.
+  WHITESPACE = %q(E' \t\n\u000B\f\r\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000')
+  # ActiveRecord encryption's message for an empty string: a JSON object
+  # whose "p" (payload) is "", with any key order or spacing.
+  ENCRYPTED_BLANK = %q('^[{].*"p"[[:space:]]*:[[:space:]]*""')
   EMPLOYEE_MESSAGE = "certified_retention_employee: this employee appears on a certified payroll report kept"
 
   def self.employee_blank(record, column)
-    blank = "nullif(btrim(#{record}.#{column}), '') IS NULL"
-    column == "ssn_encrypted" ? "(#{blank} OR #{record}.#{column} LIKE '#{ENCRYPTED_BLANK}')" : blank
+    trimmed = "btrim(#{record}.#{column}, #{WHITESPACE})"
+    blank = "nullif(#{trimmed}, '') IS NULL"
+    column == "ssn_encrypted" ? "(#{blank} OR #{trimmed} ~ #{ENCRYPTED_BLANK})" : blank
   end
 
   def self.employee_schema_sql(schema)
@@ -566,19 +573,21 @@ module CertifiedPayrollRetentionGuards
       STABLE
       SET search_path = pg_catalog, pg_temp
       AS $$
-        WITH dates AS (
-          SELECT r.retention_locked_until AS until_on
+        WITH lines AS (
+          SELECT l.project_id, l.workweek_started_on, l.pay_period_id
             FROM #{target}.#{LINE_TABLE} l
-            JOIN #{target}.certified_payroll_reports r ON r.company_id = l.company_id AND r.project_id = l.project_id
-              AND r.week_starting_on = l.workweek_started_on AND l.pay_period_id = ANY (r.source_pay_period_ids)
             WHERE l.company_id = p_company_id AND l.employee_id = p_employee_id AND l.project_id IS NOT NULL
+        ), dates AS (
+          SELECT r.retention_locked_until AS until_on
+            FROM lines l
+            JOIN #{target}.certified_payroll_reports r ON r.company_id = p_company_id AND r.project_id = l.project_id
+              AND r.week_starting_on = l.workweek_started_on AND l.pay_period_id = ANY (r.source_pay_period_ids)
           UNION ALL
           SELECT #{target}.#{RETENTION_UNTIL}(pp.pay_date, p.prime_contract_completed_on)
-            FROM #{target}.#{LINE_TABLE} l
-            JOIN #{target}.pay_periods pp ON pp.id = l.pay_period_id AND pp.company_id = l.company_id
-            LEFT JOIN #{target}.certified_payroll_projects p ON p.id = l.project_id AND p.company_id = l.company_id
-            WHERE l.company_id = p_company_id AND l.employee_id = p_employee_id AND l.project_id IS NOT NULL
-              AND (pp.committed_at IS NOT NULL OR pp.status = 'committed')
+            FROM lines l
+            JOIN #{target}.pay_periods pp ON pp.id = l.pay_period_id AND pp.company_id = p_company_id
+            LEFT JOIN #{target}.certified_payroll_projects p ON p.id = l.project_id AND p.company_id = p_company_id
+            WHERE pp.committed_at IS NOT NULL OR pp.status = 'committed'
         ), kept AS (
           SELECT until_on FROM dates WHERE #{held('until_on')}
         )
