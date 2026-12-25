@@ -4,6 +4,7 @@ require "rails_helper"
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_time_entries.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_create_payroll_item_certified_lines.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_lock.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_shared_guards.rb")].fetch(0)
 
 # Runs inside one transaction that is rolled back: PostgreSQL DDL is
 # transactional, so the schema is untouched afterwards. The spec isn't
@@ -18,6 +19,8 @@ RSpec.describe CreateCertifiedPayrollTimeEntries, :ddl do
   let(:certified_lines) { CreatePayrollItemCertifiedLines.new.tap { |m| m.verbose = false } }
   # CP-1.8a's retention lock sits on this table: off first, on last.
   let(:retention) { AddCertifiedPayrollRetentionLock.new.tap { |m| m.verbose = false } }
+  # CP-1.8a PR B's shared-table guards go off before it and come back after.
+  let(:retention_shared) { AddCertifiedPayrollRetentionSharedGuards.new.tap { |m| m.verbose = false } }
   let(:table) { described_class::TABLE.to_s }
 
   def rolled_back
@@ -36,6 +39,7 @@ RSpec.describe CreateCertifiedPayrollTimeEntries, :ddl do
 
   it "rolls back cleanly and comes back with its table, company policy and lock guard" do
     rolled_back do
+      retention_shared.down
       retention.down
       certified_lines.down
       migration.down
@@ -45,6 +49,7 @@ RSpec.describe CreateCertifiedPayrollTimeEntries, :ddl do
       migration.up
       certified_lines.up
       retention.up
+      retention_shared.up
       expect(table_exists?).to be(true)
       expect(connection.select_values("SELECT policyname FROM pg_policies WHERE schemaname = current_schema() AND tablename = #{connection.quote(table)}"))
         .to eq([ "company_isolation" ])

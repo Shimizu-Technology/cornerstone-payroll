@@ -99,7 +99,7 @@ module CertifiedPayrollRetentionGuards
     certified_payroll_wage_determinations
     certified_payroll_time_entries
   ].freeze
-  # The shared payroll line table (CP-1.8a PR B adds its triggers).
+  # The shared payroll line table (CP-1.8a PR B adds its triggers, include_lines: true).
   LINE_TABLE = "payroll_item_certified_lines"
   # Not built yet. Each gets a WHEN branch and its two triggers when its slice lands.
   FUTURE_RETAINED_TABLES = %w[
@@ -522,6 +522,86 @@ module CertifiedPayrollRetentionGuards
       END
       $grant$;
     SQL
+  end
+
+  # CP-1.8a PR B: an employee who appears on a held report (a frozen line for
+  # one of the report's projects, on one of its pay periods) can't be deleted,
+  # and their basic record fields can't be cleared. A plain edit costs no
+  # query: the UPDATE trigger fires only for these columns and returns at once
+  # unless one of them goes from a value to blank. A DELETE probes the lines'
+  # (company_id, employee_id, ...) index, so an employee with no certified
+  # lines is answered by one empty index lookup. A changed value (a move, a
+  # corrected name) stays allowed; the retained reports keep their own frozen
+  # copy, and certified hours and frozen lines keep the classification
+  # history (the retention lock above).
+  EMPLOYEE_FUNCTION_NAME = "protect_certified_retained_employees"
+  EMPLOYEE_DELETE_TRIGGER = "employees_certified_retention"
+  EMPLOYEE_FIELDS_TRIGGER = "employees_certified_retention_fields"
+  EMPLOYEE_BASIC_FIELDS = %w[first_name middle_name last_name ssn_encrypted address_line1 address_line2 city state zip phone email].freeze
+  EMPLOYEE_MESSAGE = "certified_retention_employee: this employee appears on a certified payroll report kept"
+
+  def self.employee_schema_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    cleared = EMPLOYEE_BASIC_FIELDS.map { |column| "(nullif(btrim(OLD.#{column}), '') IS NOT NULL AND nullif(btrim(NEW.#{column}), '') IS NULL)" }
+    <<~SQL
+      CREATE OR REPLACE FUNCTION #{EMPLOYEE_FUNCTION_NAME}()
+      RETURNS trigger
+      LANGUAGE plpgsql
+      SET search_path = pg_catalog, pg_temp
+      AS $$
+      DECLARE
+        v_until date;
+      BEGIN
+        IF TG_OP = 'UPDATE' AND NOT (#{cleared.join("
+          OR ")}) THEN
+          RETURN NEW;
+        END IF;
+        SELECT r.retention_locked_until INTO v_until
+          FROM #{target}.#{LINE_TABLE} l
+          JOIN #{target}.certified_payroll_reports r ON r.company_id = l.company_id AND r.project_id = l.project_id
+            AND l.pay_period_id = ANY (r.source_pay_period_ids)
+          WHERE l.company_id = OLD.company_id AND l.employee_id = OLD.id AND l.project_id IS NOT NULL
+            AND #{held('r.retention_locked_until')}
+          ORDER BY r.retention_locked_until DESC NULLS FIRST
+          LIMIT 1;
+        IF NOT FOUND THEN
+          IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+          END IF;
+          RETURN NEW;
+        END IF;
+        IF v_until IS NULL THEN
+          RAISE EXCEPTION '#{EMPLOYEE_MESSAGE} while its project has no prime contract completion date (29 CFR 5.5(a)(3)); their name, SSN, address, phone and email can''t be deleted or cleared'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        RAISE EXCEPTION '#{EMPLOYEE_MESSAGE} until % (29 CFR 5.5(a)(3)); their name, SSN, address, phone and email can''t be deleted or cleared before then', v_until
+          USING ERRCODE = 'check_violation';
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS #{EMPLOYEE_DELETE_TRIGGER} ON employees;
+      CREATE TRIGGER #{EMPLOYEE_DELETE_TRIGGER}
+        BEFORE DELETE ON employees
+        FOR EACH ROW EXECUTE FUNCTION #{EMPLOYEE_FUNCTION_NAME}();
+
+      DROP TRIGGER IF EXISTS #{EMPLOYEE_FIELDS_TRIGGER} ON employees;
+      CREATE TRIGGER #{EMPLOYEE_FIELDS_TRIGGER}
+        BEFORE UPDATE OF #{EMPLOYEE_BASIC_FIELDS.join(', ')} ON employees
+        FOR EACH ROW EXECUTE FUNCTION #{EMPLOYEE_FUNCTION_NAME}();
+    SQL
+  end
+
+  def self.drop_employee_sql
+    <<~SQL
+      DROP TRIGGER IF EXISTS #{EMPLOYEE_FIELDS_TRIGGER} ON employees;
+      DROP TRIGGER IF EXISTS #{EMPLOYEE_DELETE_TRIGGER} ON employees;
+      DROP FUNCTION IF EXISTS #{EMPLOYEE_FUNCTION_NAME}();
+    SQL
+  end
+
+  # Line triggers only (PR B's down); the function itself is reinstalled without the line branch.
+  def self.drop_line_sql
+    "DROP TRIGGER IF EXISTS #{truncate_trigger(LINE_TABLE)} ON #{LINE_TABLE};\nDROP TRIGGER IF EXISTS #{lock_trigger(LINE_TABLE)} ON #{LINE_TABLE};\n"
   end
 
   def self.drop_sql(include_lines: false)

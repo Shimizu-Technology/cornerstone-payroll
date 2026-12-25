@@ -349,6 +349,21 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
     - `spec/lint/retention_hold_lint_spec.rb` fails when a job deletes stored objects without calling `RetentionHold`, or when code in `app` or `lib` calls the object store's delete API without it: SDK `delete_object(s)` with its keywords in any order, `batch_delete!`, `object(...).delete`, `delete_prefixed`, ActiveStorage `purge` and `purge_later`, a paren-less `storage.delete key`, and a local name for an adapter (`r2 = R2StorageService.new; r2.delete`). A stub tree in the spec proves each.
   - **Key prefix and bucket lock:** CP-1.7 already writes signed files under `certified_payroll/company_<id>/signed_reports/YYYY/MM/<uuid>.<ext>`, and CP-0.4 writes WD PDFs under `certified_payroll/company_<id>/wage_determinations/YYYY/MM/<uuid>.pdf`. The fixed top-level prefix `certified_payroll/` holds only certified payroll files, so it serves as the dedicated prefix and nothing moved. Suggested production rule, not applied: an R2 bucket lock rule on prefix `certified_payroll/` keeping each object 2,192 days (6 years, leap days included) from upload. The application's hold covers the longer completion-date periods. The rule would also keep the rare upload left by a failed signing; that cleanup then retries without harm. Staging writes under its own write prefix, which this rule doesn't match. No bucket setting was changed.
   - **Not in PR A:** the frozen lines (`payroll_item_certified_lines`) and the employee delete paths sit on shared payroll tables and models, so they follow in PR B.
+- **As built (PR B, shared tables):**
+  - **Migration `20261225140000`**, no new table. `down` refuses while any report under the lock exists ("roll forward").
+  - **Frozen lines.** `payroll_item_certified_lines` joins the retention lock with the same rule as certified hours: a line on a committed payroll is kept until the later of its pay date + 6 years and its project's completion date + 3 years (held with no end date while that date is blank). A private line is kept for its pay date + 6 years. TRUNCATE is always refused. The CP-1.3a freeze still refuses any change on an approved or committed run first. An ordinary paycheck has no rows in this table, so deleting or editing one never reaches the trigger. No trigger was added to `payroll_items`.
+  - **Employees.** An employee appears on a retained report when they have a frozen line for one of the report's projects on one of its pay periods, and the report is still held.
+    - Such an employee can't be deleted.
+    - Their name, SSN, address, phone and email can't be cleared (set from a value to blank), which is what anonymizing would do. Ordinary edits, such as a move or a corrected name, still save: the retained reports keep their own frozen copy.
+    - Classification history stays because the certified hours and frozen lines that carry it are under the lock.
+    - The model (`CertifiedPayroll::RetainedEmployee`, called from `Employee`) refuses with a plain message ("This employee appears on a certified payroll report that must be kept until Jun 19, 2032 … can't be deleted"). The `employees_certified_retention` triggers refuse the same at the database for any other path.
+    - The app has no employee delete endpoint (staff terminate instead) and no anonymize or scrub feature today, so these guards cover every future path.
+  - **Cost for everyone else.**
+    - A save that clears none of those fields runs no extra query, and its trigger returns without reading a table.
+    - A destroy, or a save that clears one, adds exactly one query.
+    - In the database, a delete makes one lookup on the lines index `(company_id, employee_id, …)`, which is empty for a non-certified employee.
+    - Bulk `update_all` and `delete_all` on employees and timekeeping records are still a single statement (spec counts them).
+  - **Timekeeping tables are untouched:** certified hours live only in `certified_payroll_time_entries`, which PR A covers.
 
 #### CP-1.8b Corrections and report revisions — Money
 - **Scope:** Three paths, each producing a new revision (same sequence number, `revision_number + 1`, a "Revised" note, new signature) and marking the previous revision `superseded`:

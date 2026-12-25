@@ -112,6 +112,7 @@ module DatabaseIntegrity
     **CertifiedPayrollSignatureGuards::FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollSignatureGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **CertifiedPayrollRetentionGuards::INVOKER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollRetentionGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     CertifiedPayrollRetentionGuards::HELD_KEY => CertifiedPayrollRetentionGuards::HELD_KEY_FUNCTION_ATTRIBUTES,
+    CertifiedPayrollRetentionGuards::EMPLOYEE_FUNCTION_NAME => CertifiedPayrollRetentionGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
@@ -243,7 +244,8 @@ module DatabaseIntegrity
       CertifiedPayrollLineGuards.schema_sql(schema) +
       CertifiedPayrollSignatureGuards.schema_sql(schema, retention_lock: true) +
       CertifiedPayrollReportGuards.schema_sql(schema, require_signature: true, retention_lock: true) +
-      CertifiedPayrollRetentionGuards.schema_sql(schema) +
+      CertifiedPayrollRetentionGuards.schema_sql(schema, include_lines: true) +
+      CertifiedPayrollRetentionGuards.employee_schema_sql(schema) +
       TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
       LegacyTaxIdMappingGuards.schema_sql(schema) +
       LegacyTaxRedirectGuards.schema_sql(schema) +
