@@ -423,8 +423,9 @@ export interface CertifiedHoursRecoveryRow {
 export type CertifiedReportStatus = 'draft' | 'ready_for_signature' | 'signed' | 'submitted' | 'superseded';
 /** reported: has a live report; ready: committed work to report; waiting: a payroll isn't committed;
  * no_work_needed: an ended idle week the project files No Work reports for; not_ready: can't be reported yet;
- * blocked_correction: its paycheck has a supplemental correction (reports for it arrive with CP-1.8b);
- * waiting_on_earlier: an earlier blocked_correction week holds it back, since reports go in week order. */
+ * blocked_correction: a correction on its paycheck has a shape a report can't show (support reviews it);
+ * waiting_on_earlier: an earlier week the project could report hasn't ended yet, since reports go in week order.
+ * A reported week's message says when its report needs a revision (CP-1.8b). */
 export type CertifiedReportWeekState = 'reported' | 'ready' | 'waiting' | 'no_work_needed' | 'not_ready' | 'blocked_correction' | 'waiting_on_earlier';
 
 export interface CertifiedReportWdReference {
@@ -463,6 +464,7 @@ export interface CertifiedReportRow {
   entry_number: number;
   employee_id: number;
   worker_name: string;
+  classification_id: number;
   classification_code: string;
   classification_name: string;
   apprentice: boolean;
@@ -497,6 +499,8 @@ export interface CertifiedReportWorker {
       other: { label: string; amount: string }[];
       total: string;
     };
+    /** CP-1.8b: the supplemental corrections counted in the figures above (their deltas), when there are any. */
+    corrections?: { payroll_item_id: number; corrects_payroll_item_id: number; pay_date: string; gross: string; total_deductions: string; net: string }[];
   };
 }
 
@@ -505,6 +509,17 @@ export interface CertifiedReportSnapshot {
   rows: CertifiedReportRow[];
   workers: CertifiedReportWorker[];
   totals: CertifiedReportTotals;
+  wd_references?: CertifiedReportWdReference[];
+}
+
+/** CP-1.8b: correction (the pay changed: void and replace, or a supplemental correction) or non_money (labels or the statement). */
+export type CertifiedRevisionKind = 'correction' | 'non_money';
+
+/** A non-money revision's label corrections. Nothing else is accepted: amounts never change in one. */
+export interface CertifiedRevisionLabels {
+  classifications?: { classification_id: number; code: string; name: string }[];
+  wd_modifications?: (CertifiedReportWdReference & { corrected_modification_number: string })[];
+  worker_identifiers?: { employee_id: number; worker_identifier: string }[];
 }
 
 export interface CertifiedReportRecord {
@@ -533,6 +548,11 @@ export interface CertifiedReportRecord {
   /** Set on a late report: numbered after a later week's report (submitted late, not renumbered). */
   late_after_report_id: number | null;
   late_note: string | null;
+  /** CP-1.8b: the kind of revision (null on revision 0), and the "Revised" note the form carries. */
+  revision_kind?: CertifiedRevisionKind | null;
+  revision_note?: string | null;
+  /** Why the pay on this live report no longer matches committed payroll (a void, a reversal, a supplemental correction), or null. */
+  correction_notice?: string | null;
   /** The form a PDF download is drawn on (CP-1.6), e.g. wh347_2025_01. */
   pdf_format?: string;
   /** Why the WH-347 can't be downloaded (built before its display fields were frozen: rebuild it), or null. */
@@ -771,6 +791,14 @@ export const certifiedPayrollApi = {
   },
   reportAction(companyId: number, reportId: number, action: 'rebuild' | 'ready' | 'reopen', version: string): Promise<{ report: CertifiedReportRecord }> {
     return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, { version }, { companyId });
+  },
+  /** A label or statement revision draft whose amounts moved, rebuilt as a pay correction (CP-1.8b). */
+  rebuildAsCorrection(companyId: number, reportId: number, version: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/rebuild`, { version, as_correction: true }, { companyId });
+  },
+  /** A new revision of a signed or submitted report (CP-1.8b). It needs a new signature. */
+  reviseReport(companyId: number, reportId: number, payload: { version: string; reason: string; kind: CertifiedRevisionKind; labels?: CertifiedRevisionLabels }): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/revise`, payload, { companyId });
   },
   getSigningCeremony(companyId: number, reportId: number, signal?: AbortSignal): Promise<{ ceremony: CertifiedSigningCeremony }> {
     return api.get<{ ceremony: CertifiedSigningCeremony }>(`${BASE}/reports/${reportId}/ceremony`, undefined, { companyId, signal });

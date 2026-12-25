@@ -23,10 +23,26 @@ module CertifiedPayroll
   #
   # Revisions (SPEC §6 item 5): a draft is rebuilt in place. Once signed or
   # submitted, a change is a new revision with a reason: the same number,
-  # revision + 1, the old revision superseded and still readable.
+  # revision + 1, the old revision superseded and still readable, and a new
+  # signature needed. CP-1.8b has two kinds (revise!):
+  #   correction: the pay changed. Rebuilt from committed payroll as it is now,
+  #     which covers void and replace (the voided run drops out, the
+  #     correction run's paychecks come in) and supplemental corrections (the
+  #     original plus every active supplemental). It needs the money to differ.
+  #   non_money: labels (classification, WD modification number, worker ID) or
+  #     the Statement of Compliance. The amounts must be exactly the replaced
+  #     revision's (the tie-out money digest), or it is refused.
+  # Neither correction service is changed: the revision is started by staff on
+  # the reports page and reads what those services commit; correction_notice
+  # says when a signed report needs one.
   module Reports
     TIME_ZONE = "Pacific/Guam"
     AUDIT_PREFIX = "certified_payroll_report"
+    REVISION_KINDS = %w[correction non_money].freeze
+    AMOUNTS_CHANGED = "Amounts on this report changed since the revision it replaces, so it can't be a label or statement revision. " \
+      "Build a pay correction revision instead."
+    AMOUNTS_UNCHANGED = "Pay on this report hasn't changed since the revision it replaces. " \
+      "Use a label or statement revision instead, or commit the correction first."
 
     module_function
 
@@ -188,8 +204,8 @@ module CertifiedPayroll
 
     # Every week of the project that has, or needs, a report, in order.
     # state: reported | ready | waiting | no_work_needed | not_ready |
-    # blocked_correction (its paycheck has a supplemental correction, which
-    # reports can't show until CP-1.8b) | waiting_on_earlier (an earlier week
+    # blocked_correction (a correction shape a report can't show, see
+    # ReportBuilder#correction_problem) | waiting_on_earlier (an earlier week
     # the project could report hasn't ended yet; it waits at most 6 days).
     #
     # Numbering (29 CFR 5.5(a)(3)(ii)(A), SPEC §6 item 1): reports are
@@ -212,7 +228,7 @@ module CertifiedPayroll
       candidates |= idle_weeks(window, today: today, calendar: calendar) if project.requires_no_work_reports
       calendar.sort(candidates).filter_map do |start|
         report = live[start]
-        next Week.for(calendar.week(start), "reported", report: report) if report
+        next Week.for(calendar.week(start), "reported", report: report, message: correction_notice(report)) if report
 
         week = open_week(project, start, today: today, final_week: final_week, calendar: calendar)
         if week && %w[ready no_work_needed].include?(week.state) &&
@@ -343,23 +359,95 @@ module CertifiedPayroll
       "Late report for the week of #{LongDate.call(week)}, submitted after report ##{after_number}."
     end
 
-    # The builder for an existing report's week, with its late note.
-    def builder_for(report, project = report.project)
-      ReportBuilder.new(project: project, week_starting_on: report.week_starting_on, notes: report_notes(report))
+    # The builder for an existing report's week, with its notes and, on a
+    # CP-1.8b revision, its revision block (kind and label corrections).
+    def builder_for(report, project = report.project, revision: revision_block(report))
+      ReportBuilder.new(project: project, week_starting_on: report.week_starting_on,
+        notes: report_notes(report, revision), revision: revision)
     end
 
-    def report_notes(report)
+    # The WH-347 notes: the late note, then the revised note on a revision.
+    def report_notes(report, revision = revision_block(report))
+      notes = [ late_note_for(report) ].compact
+      notes << revision_note(report.payroll_sequence_number, revision.fetch("number"), revision.fetch("kind")) if revision
+      notes
+    end
+
+    def late_note_for(report)
       after = report.late_after_report
-      after ? [ late_note(report.week_starting_on, after.payroll_sequence_number) ] : []
+      after && late_note(report.week_starting_on, after.payroll_sequence_number)
+    end
+
+    # The "Revised" note a CP-1.8b revision carries on the form.
+    def revision_note(number, revision_number, kind)
+      base = "Revised report: revision #{revision_number} of payroll ##{number} replaces revision #{revision_number - 1}"
+      kind == "non_money" ? "#{base}. Labels or the statement were corrected; amounts are unchanged." : "#{base}, with corrected pay."
+    end
+
+    # The snapshot's revision block (CP-1.8b), or nil: revision 0, or a
+    # revision built before CP-1.8b.
+    def revision_block(report)
+      snapshot = report.calculation_snapshot
+      block = snapshot.is_a?(Hash) ? snapshot["revision"] : nil
+      block.is_a?(Hash) ? block : nil
+    end
+
+    def revision_kind(report)
+      revision_block(report)&.fetch("kind", nil) || (report.revision_number.positive? ? "correction" : nil)
+    end
+
+    # Why a live report no longer shows the pay as committed now, read from
+    # what the correction services wrote, or nil: a source payroll was voided,
+    # a paycheck was reversed, or its supplemental corrections changed. Says
+    # what to do for the report's status.
+    def correction_notice(report)
+      return if !report.live? || report.no_work_performed
+
+      sources = report.calculation_snapshot.is_a?(Hash) ? report.calculation_snapshot.fetch("sources", {}) : {}
+      item_ids = Array(sources["payroll_item_ids"])
+      reason = if PayPeriod.where(company_id: report.company_id, id: Array(report.source_pay_period_ids), correction_status: "voided").exists?
+        "A payroll on this report was voided."
+      elsif PayrollItem.where(company_id: report.company_id, id: item_ids).where.not(payroll_reversed_at: nil).exists?
+        "A paycheck on this report was reversed."
+      elsif item_ids.any? && supplemental_ids(report.company_id, item_ids) != Array(sources["correction_payroll_item_ids"]).sort
+        "A paycheck on this report has a supplemental correction the report doesn't show."
+      end
+      return unless reason
+
+      step = case report.status
+      when "draft" then "Rebuild it from payroll."
+      when "ready_for_signature" then "Reopen it and rebuild it."
+      else "Build a pay correction revision once the corrected pay is committed."
+      end
+      "#{reason} #{step}"
+    end
+
+    def supplemental_ids(company_id, item_ids)
+      PayrollItem.where(company_id: company_id, correction_for_payroll_item_id: item_ids).financially_reportable.reportable
+        .where(pay_period_id: FinalGate.included_runs(company_id).where(status: "committed").select(:id)).order(:id).pluck(:id)
     end
 
     # Rebuild a draft from the committed data as it is now. Unchanged data
-    # leaves the report as it was.
-    def rebuild!(report:, actor:, revalidate: nil)
+    # leaves the report as it was. A non-money revision keeps its amounts: if
+    # they moved, the rebuild is refused unless as_correction turns it into a
+    # pay correction revision (the note says so, and the audit records it).
+    def rebuild!(report:, actor:, as_correction: false, revalidate: nil)
       with_report!(report, revalidate: revalidate) do |locked, switch, project, report|
         raise Setup::Conflict, "Only a draft report can be rebuilt. Reopen it first." unless report.draft?
 
-        result = builder_for(report, project).build!
+        revision = revision_block(report)
+        result = builder_for(report, project, revision: revision).build!
+        converted = false
+        if revision && revision["kind"] == "non_money" && money_sha256(result.snapshot) != revision["replaces_money_sha256"]
+          unless ActiveModel::Type::Boolean.new.cast(as_correction) == true
+            raise Setup::Conflict, "Amounts on this report changed since the revision it replaces, so it can't stay a label or " \
+              "statement revision. Rebuild it as a pay correction instead."
+          end
+
+          revision = revision.merge("kind" => "correction")
+          result = builder_for(report, project, revision: revision).build!
+          converted = true
+        end
         # An already-numbered draft whose payroll was voided may become No Work; it keeps its number.
         check_no_work!(project, report.week_starting_on) if result.no_work_performed && !report.no_work_performed
         before = report.snapshot_sha256
@@ -367,7 +455,8 @@ module CertifiedPayroll
 
         report.assign_attributes(result_attributes(result).merge(built_at: Time.current, built_by: actor))
         persist!(report)
-        audit!(locked, actor, switch, "rebuild", report, before_snapshot_sha256: before, after_snapshot_sha256: report.snapshot_sha256)
+        audit!(locked, actor, switch, "rebuild", report, before_snapshot_sha256: before, after_snapshot_sha256: report.snapshot_sha256,
+          **(converted ? { converted_to: "correction" } : {}))
         report
       end
     end
@@ -421,11 +510,19 @@ module CertifiedPayroll
       end
     end
 
-    # A signed or submitted report changes only by a new revision.
-    def revise!(report:, reason:, actor:, expected_version: nil, revalidate: nil)
+    # A signed or submitted report changes only by a new revision (see the
+    # module comment for the two kinds). labels: a non_money revision's label
+    # corrections (RevisionLabels.normalize!). Earlier revisions' label
+    # corrections carry forward to every later revision.
+    def revise!(report:, reason:, actor:, kind: "correction", labels: nil, expected_version: nil, revalidate: nil)
       reason = reason.to_s.strip
+      kind = kind.to_s.presence || "correction"
       raise Setup::Invalid, "Say why the report is being revised." if reason.blank?
       raise Setup::Invalid, "Keep the reason under 500 characters." if reason.length > 500
+      raise Setup::Invalid, "Choose a pay correction or a label or statement revision." unless REVISION_KINDS.include?(kind)
+      if kind == "correction" && RevisionLabels.any_input?(labels)
+        raise Setup::Invalid, "Labels change in a label or statement revision, not a pay correction."
+      end
 
       with_report!(report, revalidate: revalidate) do |locked, switch, project, report|
         check_version!(report, expected_version)
@@ -433,7 +530,19 @@ module CertifiedPayroll
           raise Setup::Conflict, "Only a signed or submitted report is revised. Rebuild a draft instead."
         end
 
-        result = builder_for(report, project).build!
+        prior_labels = RevisionLabels.stored(revision_block(report))
+        edits = kind == "non_money" ? RevisionLabels.normalize!(labels, report) : RevisionLabels.empty
+        prior_money = money_sha256(report.calculation_snapshot)
+        block = { "kind" => kind, "number" => report.revision_number + 1, "replaces_report_id" => report.id,
+                  "replaces_snapshot_sha256" => report.snapshot_sha256, "replaces_money_sha256" => prior_money,
+                  "labels" => RevisionLabels.merge(prior_labels, edits) }
+        result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on,
+          notes: [ late_note_for(report), revision_note(report.payroll_sequence_number, block["number"], kind) ].compact,
+          revision: block).build!
+        fresh_money = money_sha256(result.snapshot)
+        raise Setup::Conflict, AMOUNTS_CHANGED if kind == "non_money" && fresh_money != prior_money
+        raise Setup::Conflict, AMOUNTS_UNCHANGED if kind == "correction" && fresh_money == prior_money
+
         check_no_work!(project, report.week_starting_on) if result.no_work_performed
         report.update!(status: "superseded")
         now = Time.current
@@ -443,10 +552,27 @@ module CertifiedPayroll
           week_starting_on: report.week_starting_on, week_ending_on: report.week_ending_on, final_report: report.final_report,
           status: "draft", created_by: actor, built_by: actor, built_at: now, **result_attributes(result))
         persist!(revision)
-        audit!(locked, actor, switch, "revise", revision, supersedes_report_id: report.id, reason: reason,
-          before_snapshot_sha256: report.snapshot_sha256, after_snapshot_sha256: revision.snapshot_sha256)
+        audit!(locked, actor, switch, "revise", revision, supersedes_report_id: report.id, reason: reason, kind: kind,
+          label_changes: RevisionLabels.count(edits), before_snapshot_sha256: report.snapshot_sha256,
+          after_snapshot_sha256: revision.snapshot_sha256, before_money_sha256: prior_money, after_money_sha256: fresh_money,
+          **correction_changes(report.calculation_snapshot, result.snapshot))
         revision
       end
+    end
+
+    def money_sha256(snapshot)
+      snapshot.is_a?(Hash) ? snapshot.dig("tie_out", "money_sha256") : nil
+    end
+
+    # Which paychecks a correction revision dropped, added or restated with
+    # supplemental corrections, by id (audit evidence; no worker data).
+    def correction_changes(before, after)
+      old_sources = before.fetch("sources", {})
+      new_sources = after.fetch("sources", {})
+      old_items = Array(old_sources["payroll_item_ids"])
+      new_items = Array(new_sources["payroll_item_ids"])
+      { removed_payroll_item_ids: old_items - new_items, added_payroll_item_ids: new_items - old_items,
+        correction_payroll_item_ids: Array(new_sources["correction_payroll_item_ids"]) }
     end
 
     # The digest a rebuild would give now, or the reason it can't be built.

@@ -22,6 +22,18 @@ module CertifiedPayroll
   # spans two workweeks shows its full figures on each week's report
   # (all_work.paycheck_covers names the dates); nothing is pro-rated.
   #
+  # Supplemental corrections (CP-1.8b path 2, SPEC §6 item 5): a paycheck's
+  # active supplemental corrections hold deltas, so the worker's All Work
+  # figures are the original plus every active supplemental, which equals the
+  # corrected paycheck. The rows (hours and project pay) come from the frozen
+  # lines, which a supplemental never changes (CorrectionInputs refuses a
+  # change to certified hours or rates).
+  #
+  # Revisions (CP-1.8b): revision is the snapshot's "revision" block (kind,
+  # number, the revision it replaces and its money digest, and the label
+  # corrections of RevisionLabels). Its labels are applied to the rows, and the
+  # block is kept in the snapshot, so rebuilding a revision gives it again.
+  #
   # The same committed data always gives the same snapshot and digest: no
   # clock time, and every list is in a fixed order.
   class ReportBuilder
@@ -56,9 +68,10 @@ module CertifiedPayroll
     # week only ever gets its own dates' work.
     # notes: the WH-347 notes (remarks) area, such as a late report's note;
     # the snapshot carries them only when there are any.
-    def initialize(project:, week_starting_on:, calendar: nil, notes: [])
+    def initialize(project:, week_starting_on:, calendar: nil, notes: [], revision: nil)
       @project = project
       @notes = notes
+      @revision = revision && RevisionLabels.canonical_revision(revision)
       @company = project.company
       @week_start = week_starting_on.to_date
       @week_end = @week_start + 6
@@ -104,24 +117,39 @@ module CertifiedPayroll
       lines.any?
     end
 
-    # Why the week can't be reported until CP-1.8b, or nil: its paycheck has
-    # an active supplemental correction, or a line is frozen on one.
+    # The active supplemental corrections of the paychecks the lines are on:
+    # committed, not reversed, on an included run. They hold deltas, so each
+    # paycheck plus its corrections is the corrected paycheck.
+    def corrections
+      @corrections ||= begin
+        item_ids = lines.map(&:payroll_item_id).uniq
+        if item_ids.empty?
+          []
+        else
+          PayrollItem.where(company_id: @company.id, correction_for_payroll_item_id: item_ids)
+            .financially_reportable.reportable
+            .where(pay_period_id: included_runs.where(status: "committed").select(:id))
+            .includes(:pay_period, :payroll_item_deductions).order(:id).to_a
+        end
+      end
+    end
+
+    # Why the week can't be reported, or nil: a certified line is frozen on a
+    # supplemental correction itself, or a correction isn't the same worker's.
+    # Neither is a shape the correction services write, so the report refuses
+    # it rather than guess.
     def correction_problem
       corrected = lines.find { |line| line.payroll_item.correction_for_payroll_item_id.present? }
       if corrected
-        return "#{corrected.employee.full_name}'s paycheck for this week is a supplemental correction. " \
-          "Reports for corrected weeks arrive in a later release, so this week can't be reported yet."
+        return "#{corrected.employee.full_name}'s certified hours this week are on a supplemental correction paycheck, " \
+          "which a report can't show. Ask support to review the correction."
       end
 
-      item_ids = lines.map(&:payroll_item_id).uniq
-      return if item_ids.empty?
+      originals = lines.map(&:payroll_item).index_by(&:id)
+      mismatch = corrections.find { |item| item.employee_id != originals.fetch(item.correction_for_payroll_item_id).employee_id }
+      return unless mismatch
 
-      supplemental = PayrollItem.where(company_id: @company.id, correction_for_payroll_item_id: item_ids, payroll_reversed_at: nil,
-        pay_period_id: included_runs.select(:id)).includes(:employee).first
-      return unless supplemental
-
-      "#{supplemental.employee.full_name}'s paycheck for this week has a supplemental correction. " \
-        "Reports for corrected weeks arrive in a later release, so this week can't be reported yet."
+      "A supplemental correction of a paycheck on this week belongs to another worker. Ask support to review the correction."
     end
 
     def build!
@@ -130,13 +158,17 @@ module CertifiedPayroll
         raise NotReady, "Commit #{run_names(pending)} first: #{pending.one? ? 'it has' : 'they have'} certified hours on " \
           "#{@project.code} in the week of #{LongDate.call(@week_start)}."
       end
-      check_no_supplementals!
+      check_corrections!
 
       snapshot = work? ? work_snapshot : no_work_snapshot
+      snapshot = apply_labels(snapshot, RevisionLabels.stored(@revision)) if @revision
       snapshot = snapshot.merge("notes" => @notes) if @notes.any?
+      snapshot = snapshot.merge("revision" => @revision) if @revision
       runs = lines.map(&:pay_period).uniq.sort_by { |run| [ run.pay_date, run.id ] }
+      # A supplemental correction's run is a source too, so the report is kept as long as the correction's pay date needs.
+      sources = (runs + corrections.map(&:pay_period)).map(&:id).uniq.sort
       Result.new(snapshot: snapshot, snapshot_sha256: self.class.digest(snapshot), pay_period_id: runs.first&.id,
-        source_pay_period_ids: runs.map(&:id).sort, no_work_performed: !work?, wd_references: snapshot.fetch("wd_references"),
+        source_pay_period_ids: sources, no_work_performed: !work?, wd_references: snapshot.fetch("wd_references"),
         lines_count: lines.size)
     end
 
@@ -146,12 +178,41 @@ module CertifiedPayroll
       runs.map { |run| "the #{LongDate.call(run.start_date)} to #{LongDate.call(run.end_date)} payroll" }.to_sentence
     end
 
-    # CP-1.8b restates a week from the original plus its supplemental
-    # corrections (SPEC §6 item 5). Until then a week with an active
-    # supplemental correction can't be reported, rather than reported wrong.
-    def check_no_supplementals!
+    # A week is restated from the original plus its supplemental corrections
+    # (SPEC §6 item 5); a shape that can't be restated is refused, not reported wrong.
+    def check_corrections!
       problem = correction_problem
       raise NotReady, problem if problem
+    end
+
+    # A non-money revision's label corrections (RevisionLabels), on the rows,
+    # the header's wage determinations and the workers. Amounts are never read
+    # or written here.
+    def apply_labels(snapshot, labels)
+      return snapshot if RevisionLabels.count(labels).zero?
+
+      snapshot = snapshot.deep_dup
+      classifications = labels.fetch("classifications").index_by { |entry| entry["classification_id"] }
+      modifications = labels.fetch("wd_modifications").index_by { |entry| RevisionLabels.wd_key(entry) }
+      identifiers = labels.fetch("worker_identifiers").to_h { |entry| [ entry["employee_id"], entry["worker_identifier"] ] }
+      relabel = lambda do |references|
+        sort_references(references.map do |ref|
+          entry = modifications[RevisionLabels.wd_key(ref)]
+          entry ? ref.merge("modification_number" => entry["corrected_modification_number"]) : ref
+        end)
+      end
+      snapshot["wd_references"] = relabel.call(snapshot.fetch("wd_references"))
+      snapshot.fetch("rows").each do |row|
+        if (entry = classifications[row["classification_id"]])
+          row["classification_code"] = entry["code"]
+          row["classification_name"] = entry["name"]
+        end
+        row["wd_references"] = relabel.call(row.fetch("wd_references"))
+      end
+      snapshot.fetch("workers").each do |worker|
+        worker["worker_identifier"] = identifiers.fetch(worker["employee_id"], worker["worker_identifier"])
+      end
+      snapshot
     end
 
     def header
@@ -198,16 +259,24 @@ module CertifiedPayroll
         "no_work_performed" => false
       }.merge(header).merge(
         "wd_references" => sort_references(rows.flat_map { |row| row.fetch("wd_references") }),
-        "sources" => {
-          "pay_period_ids" => lines.map(&:pay_period_id).uniq.sort,
-          "payroll_item_ids" => lines.map(&:payroll_item_id).uniq.sort,
-          "line_ids" => lines.map(&:id).sort
-        },
+        "sources" => work_sources,
         "rows" => rows,
         "workers" => workers,
         "totals" => totals(rows),
         "tie_out" => tie_out(rows, workers)
       )
+    end
+
+    # The supplemental corrections are named only when there are any, so a
+    # week without one keeps the snapshot it always had.
+    def work_sources
+      sources = {
+        "pay_period_ids" => lines.map(&:pay_period_id).uniq.sort,
+        "payroll_item_ids" => lines.map(&:payroll_item_id).uniq.sort,
+        "line_ids" => lines.map(&:id).sort
+      }
+      sources["correction_payroll_item_ids"] = corrections.map(&:id).sort if corrections.any?
+      sources
     end
 
     # The wage determinations whose dates overlap a date the week holds, for
@@ -338,7 +407,7 @@ module CertifiedPayroll
           "middle_initial" => employee.middle_name.to_s.strip[0].to_s,
           "worker_identifier" => worker_identifier(employee),
           "payroll_item_ids" => items.map(&:id),
-          "all_work" => all_work(items)
+          "all_work" => all_work(items, items.flat_map { |item| corrections_by_item.fetch(item.id, []) })
         }
       end
     end
@@ -351,15 +420,22 @@ module CertifiedPayroll
       last_four ? "XXX-XX-#{last_four}" : WorkerId.call(company_id: @company.id, employee_id: employee.id)
     end
 
-    def all_work(items)
-      gross = items.sum(ZERO) { |item| item.gross_pay.to_d }
-      total = items.sum(ZERO) { |item| item.total_deductions.to_d }
-      net = items.sum(ZERO) { |item| item.net_pay.to_d }
-      withholding = items.sum(ZERO) { |item| item.withholding_tax.to_d + item.additional_withholding.to_d }
-      social_security = items.sum(ZERO) { |item| item.social_security_tax.to_d }
-      medicare = items.sum(ZERO) { |item| item.medicare_tax.to_d }
-      other = other_deductions(items, total - withholding - social_security - medicare)
-      {
+    def corrections_by_item
+      @corrections_by_item ||= corrections.group_by(&:correction_for_payroll_item_id)
+    end
+
+    # The paychecks' figures plus their supplemental corrections' deltas: the
+    # corrected paychecks (29 CFR 5.5(a)(3)(i) actual wages paid).
+    def all_work(items, supplementals = [])
+      paid = items + supplementals
+      gross = paid.sum(ZERO) { |item| item.gross_pay.to_d }
+      total = paid.sum(ZERO) { |item| item.total_deductions.to_d }
+      net = paid.sum(ZERO) { |item| item.net_pay.to_d }
+      withholding = paid.sum(ZERO) { |item| item.withholding_tax.to_d + item.additional_withholding.to_d }
+      social_security = paid.sum(ZERO) { |item| item.social_security_tax.to_d }
+      medicare = paid.sum(ZERO) { |item| item.medicare_tax.to_d }
+      other = other_deductions(paid, total - withholding - social_security - medicare)
+      figures = {
         "paycheck_covers" => items.map { |item| { "start_date" => item.pay_period.start_date.iso8601, "end_date" => item.pay_period.end_date.iso8601,
                                                     "pay_date" => item.pay_period.pay_date.iso8601 } },
         "gross" => self.class.money(gross),
@@ -374,6 +450,14 @@ module CertifiedPayroll
         # Non-taxable additions (reimbursements and the like) paid with the check, so gross - deductions + this = net.
         "other_net_additions" => self.class.money(net - (gross - total))
       }
+      return figures if supplementals.empty?
+
+      # Each supplemental correction included above, with its deltas, so the restated figures can be traced.
+      figures.merge("corrections" => supplementals.sort_by(&:id).map do |item|
+        { "payroll_item_id" => item.id, "corrects_payroll_item_id" => item.correction_for_payroll_item_id,
+          "pay_date" => item.pay_period.pay_date.iso8601, "gross" => self.class.money(item.gross_pay.to_d),
+          "total_deductions" => self.class.money(item.total_deductions.to_d), "net" => self.class.money(item.net_pay.to_d) }
+      end)
     end
 
     # The itemized "Other" deductions: retirement, the paycheck's typed

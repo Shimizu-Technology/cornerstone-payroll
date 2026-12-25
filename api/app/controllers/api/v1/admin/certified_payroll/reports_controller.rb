@@ -103,8 +103,10 @@ module Api
             render json: { report: report_json(report.reload, detail: true) }
           end
 
+          # as_correction: a non-money revision whose amounts moved is rebuilt as a pay correction (CP-1.8b).
           def rebuild
-            report = ::CertifiedPayroll::Reports.rebuild!(report: find_report, actor: current_user, revalidate: revalidate)
+            report = ::CertifiedPayroll::Reports.rebuild!(report: find_report, actor: current_user, as_correction: params[:as_correction],
+              revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }
           end
 
@@ -225,9 +227,12 @@ module Api
             render json: { report: report_json(signature.report.reload, detail: true), signature: signature_json(signature) }
           end
 
+          # CP-1.8b: kind is correction (the pay changed: void and replace, or a supplemental correction) or non_money
+          # (labels or the statement; labels holds classifications, wd_modifications and worker_identifiers). Labels are
+          # checked strictly by RevisionLabels, so anything that isn't a label is refused rather than dropped.
           def revise
-            report = ::CertifiedPayroll::Reports.revise!(report: find_report, reason: params[:reason], actor: current_user,
-              expected_version: expected_version!, revalidate: revalidate)
+            report = ::CertifiedPayroll::Reports.revise!(report: find_report, reason: params[:reason], kind: params[:kind],
+              labels: params[:labels], actor: current_user, expected_version: expected_version!, revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }, status: :created
           end
 
@@ -340,7 +345,13 @@ module Api
               built_at: report.built_at.iso8601, built_by_name: report.built_by&.name,
               ready_at: report.ready_at&.iso8601, ready_by_name: report.ready_by&.name, version: report.version,
               # A late report (CertifiedPayroll::Reports.weeks): numbered after a later week's report, with the WH-347 note.
-              late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.report_notes(report).first,
+              late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.late_note_for(report),
+              # CP-1.8b: correction or non_money on a revision (nil on revision 0), and the "Revised" note the form carries.
+              revision_kind: ::CertifiedPayroll::Reports.revision_kind(report),
+              revision_note: (block = ::CertifiedPayroll::Reports.revision_block(report)) &&
+                ::CertifiedPayroll::Reports.revision_note(report.payroll_sequence_number, block.fetch("number"), block.fetch("kind")),
+              # Why the pay on this live report is no longer what's committed (a void, a reversal, a supplemental correction), or nil.
+              correction_notice: ::CertifiedPayroll::Reports.correction_notice(report),
               # The form a PDF download is drawn on (CP-1.6): the signed form's once signed (CP-1.7), a DRAFT before.
               pdf_format: report.signature&.form_version || ::CertifiedPayroll::ReportFormats::CURRENT_WH347,
               signature: signature_json(report.signature),

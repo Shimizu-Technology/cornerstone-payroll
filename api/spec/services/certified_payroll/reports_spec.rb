@@ -309,28 +309,34 @@ RSpec.describe CertifiedPayroll::Reports do
       .to raise_error(CertifiedPayroll::Setup::Conflict, /Only a signed or submitted report is revised/)
     sign_report_directly!(report, admin)
     expect { described_class.revise!(report: report, reason: " ", actor: admin) }.to raise_error(CertifiedPayroll::Setup::Invalid, /Say why/)
+    # Nothing about the pay changed, so it isn't a pay correction (CP-1.8b).
+    expect { described_class.revise!(report: report, reason: "Fix", actor: admin) }
+      .to raise_error(CertifiedPayroll::Setup::Conflict, /Pay on this report hasn't changed/)
 
-    revision = described_class.revise!(report: report, reason: "Corrected classification label", actor: admin)
+    revision = described_class.revise!(report: report, reason: "Corrected classification label", kind: "non_money", actor: admin)
     expect(revision).to have_attributes(payroll_sequence_number: 1, revision_number: 1, status: "draft", supersedes_report_id: report.id,
-      revision_reason: "Corrected classification label", snapshot_sha256: report.snapshot_sha256)
+      revision_reason: "Corrected classification label")
+    expect(revision.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(report.calculation_snapshot.dig("tie_out", "money_sha256"))
+    expect(revision.calculation_snapshot["notes"]).to eq([ "Revised report: revision 1 of payroll #1 replaces revision 0. " \
+      "Labels or the statement were corrected; amounts are unchanged." ])
     expect(report.reload.status).to eq("superseded")
     expect(CertifiedPayrollReport.live.where(project_id: project.id).pluck(:id)).to eq([ revision.id ])
     expect(revision.label).to eq("#1 (Revision 1)")
   end
 
-  it "shows a week with a supplemental correction as blocked until CP-1.8b, without holding later weeks back" do
+  it "reports a week with a supplemental correction late, once a later week is reported, from the corrected pay" do
     run = covered_run!(week1)
     covered_run!(week2)
-    item = PayrollItem.find_by!(pay_period: run, employee: worker)
-    supplemental_run = weekly_run!(company, week1.iso8601, (week1 + 6).iso8601, "2026-06-26", run_purpose: "bonus")
-    create(:payroll_item, company: company, pay_period: supplemental_run, employee: worker, correction_for_payroll_item_id: item.id)
-
-    weeks = described_class.weeks(project.reload).index_by(&:week_starting_on)
-    expect(weeks.fetch(week1)).to have_attributes(state: "blocked_correction", message: /has a supplemental correction/)
-    # A week that can't be built doesn't hold later weeks: once CP-1.8b can report it, it is built late.
-    expect(weeks.fetch(week2).state).to eq("ready")
-    expect { build!(week1) }.to raise_error(CertifiedPayroll::ReportBuilder::NotReady, /supplemental correction/)
     expect(build!(week2)).to have_attributes(payroll_sequence_number: 1, late_after_report_id: nil)
+
+    IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
+      pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
+    expect(states.fetch(week1)).to eq("ready")
+    late = build!(week1)
+    expect(late).to have_attributes(payroll_sequence_number: 2, late_after_report_id: CertifiedPayrollReport.find_by!(payroll_sequence_number: 1).id)
+    expect(late.calculation_snapshot["notes"]).to eq([ "Late report for the week of June 7, 2026, submitted after report #1." ])
+    items = PayrollItem.where(employee: worker).where("pay_period_id = ? OR correction_for_payroll_item_id IS NOT NULL", run.id)
+    expect(late.calculation_snapshot.dig("workers", 0, "all_work", "gross")).to eq(format("%.2f", items.sum(:gross_pay)))
   end
 
   describe "a change of workweek start day" do
