@@ -676,6 +676,23 @@ RSpec.describe CertifiedPayroll::Wh347Pdf do
       expect(pieces).to all(match(/\S/))
     end
 
+    it "cuts a long run of spaces into bounded pieces too, keeping every character" do
+      renderer = described_class.new(report: report_for(rows: [ row(0, 9623) ], workers: [ worker(9623, []) ]))
+      text = "x#{' ' * 100_000}y"
+      pieces = renderer.send(:tokens, text)
+      expect(pieces.map(&:length).max).to be <= 800
+      expect(pieces.join).to eq(text)
+    end
+
+    it "lays out a remark with a huge run of spaces without an empty continued piece" do
+      remark = "#{'Overtime premium reconciled for this week. ' * 120}x#{' ' * 100_000}#{'Hours confirmed by the foreman. ' * 120}"
+      renderer = described_class.new(report: report_for(rows: [ row(0, 9624) ], workers: [ worker(9624, []) ], notes: [ remark ]))
+      expect(layout_measurements(renderer).values.sum).to be < measurement_budget
+      blocks = renderer.field_values.select { |page| page[:kind] == "continuation" }.flat_map { |page| page[:blocks] }
+      expect(blocks.map { |block| block[:text].delete_prefix("(continued)").strip }).to all(be_present)
+      expect(compact(blocks.map { |block| block[:text].delete_prefix("(continued) ") }.join)).to eq(compact(remark))
+    end
+
     it "never prints an empty continued piece when a long remark ends in a 400-character run and trailing spaces" do
       remark = "#{'Overtime premium reconciled for this week. ' * 240}#{'W' * 800}   "
       expect(remark.length).to be > described_class::SPLIT_MEASURE_LIMIT
