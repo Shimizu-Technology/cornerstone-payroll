@@ -51,6 +51,14 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
     sql("ALTER TABLE payroll_item_certified_lines ENABLE TRIGGER payroll_item_certified_lines_freeze")
   end
 
+  # A raw import that skipped the employee fields guard; set aside inside this example's transaction.
+  def without_employee_fields_guard
+    sql("ALTER TABLE employees DISABLE TRIGGER employees_certified_retention_fields")
+    yield
+  ensure
+    sql("ALTER TABLE employees ENABLE TRIGGER employees_certified_retention_fields")
+  end
+
   describe "frozen certified lines" do
     it "refuses DELETE of a line on a committed payroll before its date, and every TRUNCATE" do
       line = reported!.certified_lines.in_line_order.first
@@ -239,10 +247,8 @@ RSpec.describe "Certified payroll retention on shared tables (CP-1.8a PR B)" do
       it "as the old value lets other fields and an SSN repair save on a held employee, and as the new value is refused" do
         worker.update_columns(email: "worker@example.test")
         reported!
-        # The raw import that left it: past the guard, inside this example's transaction.
-        sql("ALTER TABLE employees DISABLE TRIGGER employees_certified_retention_fields")
-        set_ssn(worker, bad)
-        sql("ALTER TABLE employees ENABLE TRIGGER employees_certified_retention_fields")
+        # The raw import that left it.
+        without_employee_fields_guard { set_ssn(worker, bad) }
 
         sql("UPDATE employees SET email = 'moved@example.test', phone = '(671) 555-0101' WHERE id = #{worker.id}")
         expect(Employee.where(id: worker.id).pick(:email, :phone)).to eq([ "moved@example.test", "(671) 555-0101" ])

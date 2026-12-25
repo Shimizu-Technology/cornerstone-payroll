@@ -39,6 +39,7 @@ RSpec.describe AddCertifiedPayrollRetentionSharedGuards, :ddl do
       expect(connection.select_value("SELECT prosrc FROM pg_proc WHERE proname = 'enforce_certified_payroll_retention'")).not_to include("WHEN 'payroll_item_certified_lines'")
       expect(connection.select_value("SELECT to_regproc('protect_certified_retained_employees')")).to be_nil
       expect(connection.select_value("SELECT to_regproc('certified_payroll_employee_hold')")).to be_nil
+      expect(connection.select_value("SELECT to_regproc('certified_payroll_ssn_blank')")).to be_nil
 
       migration.up
       expect(installed).to match_array(triggers)
