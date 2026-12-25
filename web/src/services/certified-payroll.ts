@@ -218,7 +218,7 @@ export interface PortalMappingOptions {
 
 export interface PortalMappingsResponse {
   can_manage: boolean;
-  /** Payroll operations access: needed to turn on personal details. */
+  /** Form I-9 verification access (admins only): needed to turn on personal details. */
   can_include_pii: boolean;
   options: PortalMappingOptions;
   mappings: PortalMappingRecord[];
