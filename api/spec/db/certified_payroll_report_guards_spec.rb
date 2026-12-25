@@ -20,9 +20,17 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
     ApplicationRecord.connection.execute(statement)
   end
 
+  # CP-1.7: ready_for_signature -> signed needs the report's signature row.
+  def sign_with_signature!(subject)
+    raw_signature!(report: subject, official: CertifiedPayrollCertifyingOfficial.active.find_by(company_id: company.id, user_id: actor.id) ||
+      designate_official!(company, actor))
+    subject.update!(status: "signed")
+  end
+
   it "never deletes or truncates a report" do
     refused(/certified_report_kept/) { sql("DELETE FROM certified_payroll_reports WHERE id = #{report.id}") }
-    refused(/certified_report_kept/) { sql("TRUNCATE certified_payroll_reports") }
+    # CP-1.7's signatures reference reports, so PostgreSQL refuses the TRUNCATE before the trigger can.
+    refused(/certified_report_kept|referenced in a foreign key/) { sql("TRUNCATE certified_payroll_reports") }
     expect(report.destroy).to be(false)
     expect(CertifiedPayrollReport.exists?(report.id)).to be(true)
   end
@@ -46,7 +54,7 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
     report.update!(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
     report.update!(status: "draft", ready_at: nil, ready_by: nil)
     report.update!(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
-    report.update!(status: "signed")
+    sign_with_signature!(report)
     refused(/certified_report_status/) { report.reload.update!(status: "draft") }
     report.reload.update!(status: "submitted")
     report.update!(status: "superseded")
@@ -81,7 +89,7 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
         revision_reason: "Correction")
     end
     report.update!(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
-    report.update!(status: "signed")
+    sign_with_signature!(report)
     report.update!(status: "superseded")
     refused(/certified_report_revision/) do
       raw_certified_report!(company: company, project: project, actor: actor, revision_number: 2, supersedes_report: report,
@@ -113,7 +121,7 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
     refused(/certified_report_identity/) { late.update!(late_after_report_id: nil) }
 
     late.reload.update!(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
-    late.update!(status: "signed")
+    sign_with_signature!(late)
     late.update!(status: "superseded")
     refused(/certified_report_revision/) do
       raw_certified_report!(company: company, project: project, actor: actor, week: Date.new(2026, 5, 31), number: 3, revision_number: 1,
@@ -143,7 +151,7 @@ RSpec.describe "Certified payroll report guards (CP-1.5)" do
     refused(/certified_reports_ready_pair_check/) { report.reload.update!(status: "ready_for_signature", ready_at: Time.current) }
     report.reload.update!(status: "ready_for_signature", ready_at: Time.current, ready_by: actor)
     refused(/certified_reports_ready_pair_check|certified_report_ready/) { report.reload.update!(status: "draft") }
-    report.reload.update!(status: "signed")
+    sign_with_signature!(report.reload)
     report.update!(status: "submitted")
     report.update!(status: "superseded")
     expect(report.reload).to have_attributes(status: "superseded", ready_by_user_id: actor.id)

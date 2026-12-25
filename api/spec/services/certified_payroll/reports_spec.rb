@@ -233,7 +233,7 @@ RSpec.describe CertifiedPayroll::Reports do
     run = covered_run!(week1)
     report = build!(week1)
     described_class.mark_ready!(report: report, actor: admin)
-    report.reload.update!(status: "signed")
+    sign_report_directly!(report, admin)
     PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: run.reload, actor: admin,
       reason: "Synthetic void", acknowledge_later_runs: true)
     open_run = weekly_run!(company, week1.iso8601, (week1 + 6).iso8601, (week1 + 13).iso8601)
@@ -307,8 +307,7 @@ RSpec.describe CertifiedPayroll::Reports do
     described_class.mark_ready!(report: report, actor: admin)
     expect { described_class.revise!(report: report, reason: "Fix", actor: admin) }
       .to raise_error(CertifiedPayroll::Setup::Conflict, /Only a signed or submitted report is revised/)
-    # Signing is CP-1.7; the guard allows ready -> signed so this spec can stand in for it.
-    report.reload.update!(status: "signed")
+    sign_report_directly!(report, admin)
     expect { described_class.revise!(report: report, reason: " ", actor: admin) }.to raise_error(CertifiedPayroll::Setup::Invalid, /Say why/)
 
     revision = described_class.revise!(report: report, reason: "Corrected classification label", actor: admin)

@@ -2,6 +2,7 @@
 
 require "rails_helper"
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_reports.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_signatures.rb")].fetch(0)
 
 # Runs inside one transaction that is rolled back: PostgreSQL DDL is
 # transactional, so the schema is untouched afterwards.
@@ -10,13 +11,15 @@ RSpec.describe CreateCertifiedPayrollReports, :ddl do
 
   let(:connection) { ApplicationRecord.connection }
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
+  # CP-1.7's signature tables point at reports, so they come off first and go back on last.
+  let(:signatures_migration) { CreateCertifiedPayrollSignatures.new.tap { |m| m.verbose = false } }
   let(:table) { described_class::TABLE.to_s }
 
   def rolled_back
     ApplicationRecord.transaction do
       TenantScope.as_system(reason: "Migration spec") do
         connection.execute("SET LOCAL lock_timeout = '5s'")
-        connection.execute("LOCK TABLE #{described_class::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        connection.execute("LOCK TABLE #{(described_class::ROLLBACK_LOCK_ORDER + CreateCertifiedPayrollSignatures::ROLLBACK_LOCK_ORDER).uniq.join(', ')} IN ACCESS EXCLUSIVE MODE")
         yield
       end
       raise ActiveRecord::Rollback
@@ -32,11 +35,13 @@ RSpec.describe CreateCertifiedPayrollReports, :ddl do
 
   it "rolls back cleanly and comes back with its table, company policy and guards" do
     rolled_back do
+      signatures_migration.down
       migration.down
       expect(table_exists?).to be(false)
       expect(connection.select_value("SELECT to_regproc(#{connection.quote(CertifiedPayrollReportGuards::TRIGGER_FUNCTION_NAME)}) IS NOT NULL")).to be(false)
 
       migration.up
+      signatures_migration.up
       expect(table_exists?).to be(true)
       expect(connection.select_values("SELECT policyname FROM pg_policies WHERE schemaname = current_schema() AND tablename = #{connection.quote(table)}"))
         .to eq([ "company_isolation" ])
@@ -54,6 +59,7 @@ RSpec.describe CreateCertifiedPayrollReports, :ddl do
       project = CertifiedPayrollProject.create!(company: company, code: "PROJ-A", name: "Project A", contractor_role: "prime", created_by: actor)
       raw_certified_report!(company: company, project: project, actor: actor)
 
+      signatures_migration.down
       expect { connection.transaction(requires_new: true) { migration.down } }
         .to raise_error(ActiveRecord::IrreversibleMigration, /must be retained/)
     end

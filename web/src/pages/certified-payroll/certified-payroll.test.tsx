@@ -138,8 +138,14 @@ describe('certified payroll setup screens', () => {
   });
 
   describe('projects', () => {
+    // The page also lists the company's certifying officials.
+    function mockProjectsGet(response: unknown): void {
+      vi.mocked(api.get).mockImplementation(async (path: string): Promise<unknown> => (path.endsWith('/certifying_officials')
+        ? { officials: [], candidates: [] }
+        : response));
+    }
     it('lists projects with their regimes and archived ones apart', async () => {
-      vi.mocked(api.get).mockResolvedValue({
+      mockProjectsGet({
         can_manage: true, options,
         projects: [
           project({ timekeeping_site_name: 'Harbor Yard' }),
@@ -159,7 +165,7 @@ describe('certified payroll setup screens', () => {
     });
 
     it('adds a project with the cautious overtime defaults', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, projects: [] });
+      mockProjectsGet({ can_manage: true, options, projects: [] });
       vi.mocked(api.post).mockResolvedValue({ project: project() });
       const user = userEvent.setup();
       renderAt('/companies/7/certified-payroll/projects');
@@ -185,7 +191,7 @@ describe('certified payroll setup screens', () => {
     });
 
     it('shows the server’s reason when a project can’t be saved and keeps the form open', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, projects: [] });
+      mockProjectsGet({ can_manage: true, options, projects: [] });
       vi.mocked(api.post).mockRejectedValue(new ApiError('Code is already used by another project for this company', 422));
       const user = userEvent.setup();
       renderAt('/companies/7/certified-payroll/projects');
@@ -200,7 +206,7 @@ describe('certified payroll setup screens', () => {
     });
 
     it('hides every change control from someone who can only read', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: false, options, projects: [project()] });
+      mockProjectsGet({ can_manage: false, options, projects: [project()] });
       renderAt('/companies/7/certified-payroll/projects');
 
       expect(await screen.findByRole('link', { name: 'NDAA Building' })).toBeTruthy();

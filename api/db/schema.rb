@@ -464,6 +464,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_120100) do
     t.check_constraint "session_ref_sha256 IS NULL OR session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "cable_connection_tickets_session_ref_check"
   end
 
+  create_table "certified_payroll_certifying_officials", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "user_id", null: false
+    t.string "title", limit: 120, null: false
+    t.string "phone", limit: 40, null: false
+    t.string "email", limit: 255, null: false
+    t.datetime "designated_at", null: false
+    t.bigint "designated_by_user_id", null: false
+    t.datetime "revoked_at"
+    t.bigint "revoked_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "user_id"], name: "idx_certified_officials_active_user", unique: true, where: "(revoked_at IS NULL)"
+    t.index ["designated_by_user_id"], name: "idx_certified_officials_designated_by"
+    t.index ["id", "company_id", "user_id"], name: "idx_certified_officials_signer_key", unique: true
+    t.index ["id", "company_id"], name: "idx_certified_officials_tenant_key", unique: true
+    t.index ["revoked_by_user_id"], name: "idx_certified_officials_revoked_by", where: "(revoked_by_user_id IS NOT NULL)"
+    t.index ["user_id"], name: "idx_certified_officials_user"
+    t.check_constraint "(revoked_at IS NULL) = (revoked_by_user_id IS NULL)", name: "certified_officials_revoked_pair_check"
+    t.check_constraint "btrim(title::text) <> ''::text AND btrim(phone::text) <> ''::text AND btrim(email::text) <> ''::text", name: "certified_officials_details_check"
+  end
+
   create_table "certified_payroll_classifications", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "code", limit: 40, null: false
@@ -657,6 +679,55 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_120100) do
     t.check_constraint "regime_key::text = ANY (ARRAY['federal_dbra'::character varying::text, 'govguam_5gca_5801'::character varying::text, 'govguam_ch55'::character varying::text, 'guam_h2b_ccpwr'::character varying::text])", name: "certified_payroll_rule_sets_regime_key_check"
     t.check_constraint "version > 0", name: "certified_payroll_rule_sets_version_positive"
     t.exclusion_constraint "regime_key WITH =, daterange(effective_from, effective_to, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_rule_sets_no_overlap"
+  end
+
+  create_table "certified_payroll_signatures", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "certified_payroll_report_id", null: false
+    t.bigint "certifying_official_id", null: false
+    t.bigint "signer_user_id", null: false
+    t.string "signing_method", limit: 20, null: false
+    t.string "ceremony_version", limit: 60, null: false
+    t.string "ceremony_digest", limit: 64, null: false
+    t.jsonb "payload", null: false
+    t.string "payload_sha256", limit: 64, null: false
+    t.string "snapshot_sha256", limit: 64, null: false
+    t.string "session_ref_sha256", limit: 64, null: false
+    t.string "auth_level", limit: 30, null: false
+    t.datetime "second_factor_verified_at", null: false
+    t.string "signer_typed_name", limit: 120, null: false
+    t.string "signer_title", limit: 120, null: false
+    t.string "signer_phone", limit: 40, null: false
+    t.string "signer_email", limit: 255, null: false
+    t.jsonb "statement_boxes", null: false
+    t.boolean "box5_fringe_benefits", null: false
+    t.boolean "box5_confirmed", null: false
+    t.string "form_version", limit: 40, null: false
+    t.string "form_template_sha256", limit: 64, null: false
+    t.string "renderer_version", limit: 40, null: false
+    t.string "pdf_storage_key", limit: 500, null: false
+    t.string "pdf_sha256", limit: 64, null: false
+    t.string "pdf_content_type", limit: 60, null: false
+    t.bigint "pdf_byte_size", null: false
+    t.string "original_filename", limit: 255
+    t.datetime "signed_at", null: false
+    t.string "ip_address", limit: 64, null: false
+    t.string "user_agent", limit: 1024
+    t.datetime "created_at", null: false
+    t.index ["certified_payroll_report_id", "company_id"], name: "idx_certified_signatures_report_tenant"
+    t.index ["certified_payroll_report_id"], name: "idx_certified_signatures_report", unique: true
+    t.index ["certifying_official_id", "company_id", "signer_user_id"], name: "idx_certified_signatures_official"
+    t.index ["pdf_storage_key"], name: "idx_certified_signatures_storage_key", unique: true
+    t.index ["signer_user_id"], name: "idx_certified_signatures_signer"
+    t.check_constraint "auth_level::text = 'second_factor'::text", name: "certified_signatures_auth_check"
+    t.check_constraint "box5_confirmed", name: "certified_signatures_box5_check"
+    t.check_constraint "btrim(signer_typed_name::text) <> ''::text AND btrim(signer_title::text) <> ''::text", name: "certified_signatures_signer_check"
+    t.check_constraint "ceremony_digest::text ~ '^[0-9a-f]{64}$'::text AND payload_sha256::text ~ '^[0-9a-f]{64}$'::text AND snapshot_sha256::text ~ '^[0-9a-f]{64}$'::text AND session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text AND pdf_sha256::text ~ '^[0-9a-f]{64}$'::text AND form_template_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "certified_signatures_digest_check"
+    t.check_constraint "jsonb_typeof(statement_boxes) = 'array'::text AND jsonb_array_length(statement_boxes) = 6 AND (statement_boxes -> 4) = to_jsonb(box5_fringe_benefits) AND jsonb_typeof(payload) = 'object'::text", name: "certified_signatures_boxes_check"
+    t.check_constraint "pdf_byte_size > 0 AND pdf_storage_key::text !~ '://'::text", name: "certified_signatures_document_check"
+    t.check_constraint "second_factor_verified_at <= signed_at AND second_factor_verified_at >= (signed_at - '00:10:00'::interval)", name: "certified_signatures_factor_order_check"
+    t.check_constraint "signing_method::text = 'electronic'::text AND pdf_content_type::text = 'application/pdf'::text OR signing_method::text = 'wet'::text AND (pdf_content_type::text = ANY (ARRAY['application/pdf'::character varying, 'image/png'::character varying, 'image/jpeg'::character varying]::text[]))", name: "certified_signatures_document_type_check"
+    t.check_constraint "signing_method::text = ANY (ARRAY['electronic'::character varying, 'wet'::character varying]::text[])", name: "certified_signatures_method_check"
   end
 
   create_table "certified_payroll_time_entries", force: :cascade do |t|
@@ -12500,6 +12571,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_120100) do
   add_foreign_key "audit_logs", "users"
   add_foreign_key "cable_connection_tickets", "companies"
   add_foreign_key "cable_connection_tickets", "users"
+  add_foreign_key "certified_payroll_certifying_officials", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_certifying_officials", "users", column: "designated_by_user_id", name: "fk_certified_officials_designated_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_certifying_officials", "users", column: "revoked_by_user_id", name: "fk_certified_officials_revoked_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_certifying_officials", "users", name: "fk_certified_officials_user", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "companies", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "timekeeping_work_categories", column: ["timekeeping_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_classifications_category", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "users", column: "archived_by_user_id", name: "fk_certified_payroll_classifications_archived_by", on_delete: :restrict
@@ -12525,6 +12600,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_120100) do
   add_foreign_key "certified_payroll_reports", "users", column: "created_by_user_id", name: "fk_certified_reports_created_by", on_delete: :restrict
   add_foreign_key "certified_payroll_reports", "users", column: "ready_by_user_id", name: "fk_certified_reports_ready_by", on_delete: :restrict
   add_foreign_key "certified_payroll_rule_sets", "users", column: "approved_by_id", on_delete: :restrict
+  add_foreign_key "certified_payroll_signatures", "certified_payroll_certifying_officials", column: ["certifying_official_id", "company_id", "signer_user_id"], primary_key: ["id", "company_id", "user_id"], name: "fk_certified_signatures_official", on_delete: :restrict
+  add_foreign_key "certified_payroll_signatures", "certified_payroll_reports", column: ["certified_payroll_report_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_signatures_report", on_delete: :restrict
+  add_foreign_key "certified_payroll_signatures", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_signatures", "users", column: "signer_user_id", name: "fk_certified_signatures_signer", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "certified_payroll_classifications", column: ["classification_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_classification", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_project", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "companies", on_delete: :restrict

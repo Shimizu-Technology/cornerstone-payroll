@@ -11,6 +11,7 @@ module Api
         # re-check the switch and entitlement under lock in
         # ::CertifiedPayroll::Reports.
         class ReportsController < BaseController
+          include RecentVerification
           PORTAL_EXPORTS_KEY = ::CertifiedPayroll::PortalMappings::KEY
 
           rescue_from ::CertifiedPayroll::ReportBuilder::NotReady do |error|
@@ -39,7 +40,25 @@ module Api
             render json: { code: "unmapped", error: error.message, unmapped: error.details }, status: :unprocessable_entity
           end
 
-          before_action :set_private_no_store_headers, only: %i[pdf export]
+          # Declared before SecondFactorRequired (a Refused): Rails uses the last matching handler.
+          rescue_from ::CertifiedPayroll::SigningCeremony::Refused do |error|
+            render json: { error: error.message, code: error.code }, status: error.status
+          end
+          rescue_from ::CertifiedPayroll::SigningCeremony::SecondFactorRequired do |error|
+            # Always a second factor, whatever REQUIRE_MFA says (never MfaPolicy.step_up_level).
+            if impersonated_session?
+              render json: { error: "Exit Sign in as before signing.", code: "impersonated" }, status: :forbidden
+            elsif error.enrolled?
+              render_reverification_required(level: "second_factor")
+            else
+              render_enrollment_required(message: error.message)
+            end
+          end
+          rescue_from ::CertifiedPayroll::SignedDocumentDownload::IntegrityError do |error|
+            render json: { error: error.message }, status: :service_unavailable
+          end
+
+          before_action :set_private_no_store_headers, only: %i[pdf export wet_signature_pdf signed_pdf]
 
           def index
             ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY, required_keys: [ ::CertifiedPayroll::Setup::KEY ],
@@ -109,6 +128,7 @@ module Api
           def pdf
             report = ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY,
               required_keys: [ ::CertifiedPayroll::Setup::KEY ]) { find_report }
+            return send_signed_document(report) if report.signed? && report.signature
             renderer = ::CertifiedPayroll::Wh347Pdf.new(report: report)
             bytes = renderer.generate
             AuditLog.record!(
@@ -157,6 +177,54 @@ module Api
             send_data bytes, filename: portal_file.filename, type: portal_file.content_type, disposition: "attachment"
           end
 
+          # The Statement of Compliance text, the boxes the draft marks and
+          # whether the caller is the company's certifying official: what the
+          # signing step shows.
+          def ceremony
+            ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY, required_keys: [ ::CertifiedPayroll::Setup::KEY ]) do
+              report = find_report
+              render json: { ceremony: ::CertifiedPayroll::SigningCeremony.ceremony(report, current_user) }
+            end
+          end
+
+          # Sign electronically (CP-1.7): version, ceremony_version, ceremony_digest, typed_name, title, box5, attested.
+          def sign
+            signature = ceremony_for(find_report).sign!(sign_params)
+            render json: { report: report_json(signature.report.reload, detail: true), signature: signature_json(signature) }
+          end
+
+          # The DRAFT WH-347 to sign in ink, for a report ready for signature.
+          def wet_signature_pdf
+            report = ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY,
+              required_keys: [ ::CertifiedPayroll::Setup::KEY ]) { find_report }
+            unless report.status == "ready_for_signature"
+              return render json: { error: "Only a report marked ready for signature can be printed for an ink signature." }, status: :conflict
+            end
+
+            renderer = ::CertifiedPayroll::Wh347Pdf.new(report: report, wet_draft: true)
+            bytes = renderer.generate
+            audit_download!(report, "download_wet_signature_pdf", format: renderer.report_format.key, watermark: renderer.watermark,
+              pages: renderer.page_count, pdf_sha256: Digest::SHA256.hexdigest(bytes))
+            send_data bytes, filename: renderer.filename, type: "application/pdf", disposition: "attachment"
+          end
+
+          # The signed original as stored at signing (the stamped WH-347 or the ink-signed scan), byte for byte. The
+          # pdf download of a superseded revision draws it again marked SUPERSEDED; this keeps the signed evidence
+          # reachable after a revision.
+          def signed_pdf
+            report = ModuleSwitch.with_open_family!(current_company, parent_key: ::CertifiedPayroll::Setup::KEY,
+              required_keys: [ ::CertifiedPayroll::Setup::KEY ]) { find_report }
+            return render json: { error: "This report hasn't been signed." }, status: :not_found unless report.signature
+
+            send_signed_document(report)
+          end
+
+          # Record an ink signature (CP-1.7): the sign fields plus file, the signed scan.
+          def wet_signature
+            signature = ceremony_for(find_report).wet_sign!(sign_params, file: params[:file])
+            render json: { report: report_json(signature.report.reload, detail: true), signature: signature_json(signature) }
+          end
+
           def revise
             report = ::CertifiedPayroll::Reports.revise!(report: find_report, reason: params[:reason], actor: current_user,
               expected_version: expected_version!, revalidate: revalidate)
@@ -177,6 +245,47 @@ module Api
             end }
           end
 
+          def ceremony_for(report)
+            ::CertifiedPayroll::SigningCeremony.new(report: report, actor: current_user, session_claims: @clerk_token_payload,
+              ip_address: request.remote_ip, user_agent: request.user_agent, revalidate: revalidate)
+          end
+
+          def sign_params
+            params.permit(:version, :ceremony_version, :ceremony_digest, :typed_name, :title, :box5, :attested).to_h
+          end
+
+          # The stored signed document, byte for byte (its SHA-256 checked against the signature).
+          def send_signed_document(report)
+            signature = report.signature
+            document = ::CertifiedPayroll::SignedDocumentDownload.new(signature: signature).fetch_verified_bytes!
+            audit_download!(report, "download_pdf", signature_id: signature.id, signing_method: signature.signing_method,
+              format: signature.form_version, status: report.status, pdf_sha256: signature.pdf_sha256)
+            send_data document.bytes, filename: document.filename, type: document.content_type, disposition: "attachment"
+          end
+
+          def audit_download!(report, action, **metadata)
+            AuditLog.record!(
+              user: current_user, company_id: current_company.id, organization_id: current_company.organization_id,
+              action: "#{::CertifiedPayroll::Reports::AUDIT_PREFIX}##{action}", record_type: "CertifiedPayrollReport",
+              record_id: report.id, subject_name: "#{report.project.code} #{report.label}", event_category: "compliance",
+              ip_address: request.remote_ip, user_agent: request.user_agent,
+              metadata: metadata.merge(snapshot_sha256: report.snapshot_sha256, project_id: report.project_id)
+            )
+            skip_default_audit_log!
+          end
+
+          def signature_json(signature)
+            return unless signature
+
+            {
+              id: signature.id, signing_method: signature.signing_method, signer_name: signature.signer_typed_name,
+              signer_title: signature.signer_title, signed_at: signature.signed_at.iso8601,
+              statement_boxes: signature.statement_boxes, box5_fringe_benefits: signature.box5_fringe_benefits,
+              form_version: signature.form_version, payload_sha256: signature.payload_sha256, pdf_sha256: signature.pdf_sha256,
+              pdf_content_type: signature.pdf_content_type
+            }
+          end
+
           def set_private_no_store_headers
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["Pragma"] = "no-cache"
@@ -192,11 +301,13 @@ module Api
           end
 
           def find_report
-            CertifiedPayrollReport.where(company_id: current_company.id).includes(:project, :built_by, :ready_by, :late_after_report).find(params[:id])
+            CertifiedPayrollReport.where(company_id: current_company.id).includes(:project, :built_by, :ready_by, :late_after_report, :signature)
+              .find(params[:id])
           end
 
           def reports_for(project)
-            CertifiedPayrollReport.where(company_id: current_company.id, project_id: project.id).includes(:project, :built_by, :ready_by, :late_after_report)
+            CertifiedPayrollReport.where(company_id: current_company.id, project_id: project.id)
+              .includes(:project, :built_by, :ready_by, :late_after_report, :signature)
               .order(payroll_sequence_number: :desc, revision_number: :desc).to_a
           end
 
@@ -230,8 +341,9 @@ module Api
               ready_at: report.ready_at&.iso8601, ready_by_name: report.ready_by&.name, version: report.version,
               # A late report (CertifiedPayroll::Reports.weeks): numbered after a later week's report, with the WH-347 note.
               late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.report_notes(report).first,
-              # The form a PDF download is drawn on (CP-1.6); every download is a DRAFT until signing (CP-1.7).
-              pdf_format: ::CertifiedPayroll::ReportFormats::CURRENT_WH347,
+              # The form a PDF download is drawn on (CP-1.6): the signed form's once signed (CP-1.7), a DRAFT before.
+              pdf_format: report.signature&.form_version || ::CertifiedPayroll::ReportFormats::CURRENT_WH347,
+              signature: signature_json(report.signature),
               # Why the WH-347 can't be downloaded (a snapshot from before its display fields were frozen), or nil.
               pdf_unavailable_reason: ::CertifiedPayroll::Wh347Pdf.unprintable_reason(report),
               # Why the report can't be exported to a portal file (CP-2.2), or nil.

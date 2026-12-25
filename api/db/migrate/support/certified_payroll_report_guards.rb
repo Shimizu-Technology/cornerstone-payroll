@@ -21,9 +21,12 @@ require "pg"
 # report is never deleted or truncated: retention (29 CFR 5.5(a)(3)(i)) keeps
 # every revision, and CP-1.8a adds the dated retention lock.
 #
-# CP-1.7 adds the signature table; until then nothing in the application moves
-# a report to signed, and CP-1.7 tightens ready_for_signature -> signed to
-# require a signature row.
+# CP-1.7 adds the signature table and calls schema_sql with
+# require_signature: true: ready_for_signature -> signed then needs exactly one
+# certified_payroll_signatures row for the report and its snapshot, and a
+# report with a signature can't be reopened to a draft. The CP-1.5 migration
+# installs the version without that check, which the CP-1.7 migration's down
+# restores.
 module CertifiedPayrollReportGuards
   TABLE = "certified_payroll_reports"
   TRIGGER_FUNCTION_NAME = "protect_certified_payroll_reports"
@@ -44,7 +47,7 @@ module CertifiedPayrollReportGuards
     snapshot_sha256 built_at built_by_user_id
   ].freeze
 
-  def self.schema_sql(schema)
+  def self.schema_sql(schema, require_signature: false)
     target = PG::Connection.quote_ident(schema)
     identity = IDENTITY_COLUMNS.map { |column| "NEW.#{column}" }.join(", ")
     old_identity = IDENTITY_COLUMNS.map { |column| "OLD.#{column}" }.join(", ")
@@ -59,7 +62,7 @@ module CertifiedPayrollReportGuards
       AS $$
       DECLARE
         v_previous record;
-        v_earlier record;
+        v_earlier record;#{signature_declaration(require_signature)}
       BEGIN
         IF TG_OP = 'TRUNCATE' OR TG_OP = 'DELETE' THEN
           RAISE EXCEPTION 'certified_report_kept: certified payroll reports are kept; build a new revision instead'
@@ -102,7 +105,7 @@ module CertifiedPayrollReportGuards
         IF NEW.status IS DISTINCT FROM OLD.status AND (OLD.status, NEW.status) NOT IN (#{transitions}) THEN
           RAISE EXCEPTION 'certified_report_status: a % report can''t become %', OLD.status, NEW.status
             USING ERRCODE = 'check_violation';
-        END IF;
+        END IF;#{signature_check(target, require_signature)}
         IF (#{content}) IS DISTINCT FROM (#{old_content}) AND NOT (OLD.status = 'draft' AND NEW.status = 'draft') THEN
           RAISE EXCEPTION 'certified_report_frozen: only a draft report can be rebuilt; reopen it or build a revision'
             USING ERRCODE = 'check_violation';
@@ -126,6 +129,31 @@ module CertifiedPayrollReportGuards
       CREATE TRIGGER certified_payroll_reports_no_truncate
         BEFORE TRUNCATE ON #{TABLE}
         FOR EACH STATEMENT EXECUTE FUNCTION #{TRIGGER_FUNCTION_NAME}();
+    SQL
+  end
+
+  def self.signature_declaration(require_signature)
+    require_signature ? "\n  v_signatures integer;" : ""
+  end
+
+  # A report moves to signed only with its one signature, given for the
+  # snapshot it holds; a signed-for report is never reopened.
+  def self.signature_check(target, require_signature)
+    return "" unless require_signature
+
+    <<~SQL.chomp.gsub(/^/, "  ").prepend("\n")
+      IF NEW.status IS DISTINCT FROM OLD.status AND OLD.status = 'ready_for_signature' THEN
+        SELECT count(*) INTO v_signatures FROM #{target}.certified_payroll_signatures
+          WHERE certified_payroll_report_id = NEW.id AND company_id = NEW.company_id AND snapshot_sha256 = NEW.snapshot_sha256;
+        IF NEW.status = 'signed' AND v_signatures <> 1 THEN
+          RAISE EXCEPTION 'certified_report_unsigned: a report becomes signed only with its certifying official''s signature'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.status = 'draft' AND v_signatures > 0 THEN
+          RAISE EXCEPTION 'certified_report_signed: a signed report can''t be reopened; build a revision instead'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      END IF;
     SQL
   end
 
