@@ -99,7 +99,7 @@ module CertifiedPayrollRetentionGuards
     certified_payroll_wage_determinations
     certified_payroll_time_entries
   ].freeze
-  # The shared payroll line table (CP-1.8a PR B adds its triggers).
+  # The shared payroll line table (CP-1.8a PR B adds its triggers, include_lines: true).
   LINE_TABLE = "payroll_item_certified_lines"
   # Not built yet. Each gets a WHEN branch and its two triggers when its slice lands.
   FUTURE_RETAINED_TABLES = %w[
@@ -522,6 +522,186 @@ module CertifiedPayrollRetentionGuards
       END
       $grant$;
     SQL
+  end
+
+  # CP-1.8a PR B: an employee who appears on certified payroll that is still
+  # held can't be deleted, and their basic record fields can't be cleared.
+  # "Appears on" (certified_payroll_employee_hold): a frozen project line of
+  # theirs on a report's project, week and pay period while that report is
+  # held, or a frozen project line on a committed payroll while the line
+  # itself is held (its pay date and project completion date), so the hold
+  # starts before any report is built.
+  #
+  # A plain edit costs no query: the UPDATE trigger fires only for these
+  # columns and returns at once unless one of them goes from a value to
+  # blank. Blank means NULL or only whitespace, with whitespace as Ruby's
+  # String#blank? reads it (the 25 Unicode White_Space codepoints, as in
+  # Employee's hire-date check), not btrim's default of an ASCII space. A
+  # blank SSN can also be the encryption envelope of '' (a raw write that
+  # skips the model's normalization), whatever its key order or spacing. A middle name or second
+  # address line can be cleared (a worker moves out of an apartment); the
+  # retained reports keep their own frozen copy. A DELETE probes the lines'
+  # (company_id, employee_id, ...) index, so an employee with no certified
+  # lines is answered by empty index lookups. A changed value (a move, a
+  # corrected name) stays allowed, and certified hours and frozen lines keep
+  # the classification history (the retention lock above).
+  EMPLOYEE_FUNCTION_NAME = "protect_certified_retained_employees"
+  EMPLOYEE_HOLD_FUNCTION = "certified_payroll_employee_hold"
+  EMPLOYEE_DELETE_TRIGGER = "employees_certified_retention"
+  EMPLOYEE_FIELDS_TRIGGER = "employees_certified_retention_fields"
+  EMPLOYEE_BASIC_FIELDS = %w[first_name last_name ssn_encrypted address_line1 city state zip phone email].freeze
+  # Ruby's String#blank? whitespace: the 25 Unicode White_Space codepoints.
+  WHITESPACE = %q(E' \t\n\u000B\f\r\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000')
+  # ActiveRecord encryption's message for an empty string: a JSON object
+  # whose "p" (payload) is "". certified_payroll_ssn_blank parses it as JSON
+  # (IS JSON needs PostgreSQL 16; CI runs 16 and production 17), so key
+  # order, spacing and escaped key names ("\u0070") all count, and a
+  # duplicate key reads as the last one, as Ruby's JSON.parse does when the
+  # model decrypts it. Some text passes IS JSON OBJECT but can't be cast to
+  # jsonb: a \u0000 escape (22P05), an unpaired surrogate such as \uD800
+  # (22P02) and a number out of range such as 1e999999 (22003), all
+  # data_exception. Such an old value counts as a value, so it can be
+  # overwritten with a real SSN; such a new value counts as blank, so a held
+  # employee is refused and anyone else saves. The trigger reads the SSN
+  # only when the SSN itself changes.
+  EMPLOYEE_SSN_BLANK_FUNCTION = "certified_payroll_ssn_blank"
+  EMPLOYEE_MESSAGE = "certified_retention_employee: this employee appears on a certified payroll report kept"
+
+  def self.employee_blank(record, column)
+    "nullif(btrim(#{record}.#{column}, #{WHITESPACE}), '') IS NULL"
+  end
+
+  def self.employee_cleared(target, column)
+    if column == "ssn_encrypted"
+      return "CASE WHEN OLD.#{column} IS DISTINCT FROM NEW.#{column} " \
+        "THEN NOT #{target}.#{EMPLOYEE_SSN_BLANK_FUNCTION}(OLD.#{column}, false) " \
+        "AND #{target}.#{EMPLOYEE_SSN_BLANK_FUNCTION}(NEW.#{column}, true) ELSE false END"
+    end
+
+    "(NOT #{employee_blank('OLD', column)} AND #{employee_blank('NEW', column)})"
+  end
+
+  def self.employee_schema_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    cleared = EMPLOYEE_BASIC_FIELDS.map { |column| employee_cleared(target, column) }
+    <<~SQL
+      CREATE OR REPLACE FUNCTION #{EMPLOYEE_SSN_BLANK_FUNCTION}(p_value text, p_unparsable_blank boolean)
+      RETURNS boolean
+      LANGUAGE plpgsql
+      STABLE
+      SET search_path = pg_catalog, pg_temp
+      AS $$
+      DECLARE
+        v_value text := btrim(p_value, #{WHITESPACE});
+      BEGIN
+        IF nullif(v_value, '') IS NULL THEN
+          RETURN true;
+        END IF;
+        IF NOT (v_value IS JSON OBJECT) THEN
+          RETURN false;
+        END IF;
+        BEGIN
+          RETURN COALESCE(v_value::jsonb ->> 'p' = '', false);
+        EXCEPTION WHEN data_exception THEN
+          RETURN p_unparsable_blank;
+        END;
+      END;
+      $$;
+
+      CREATE OR REPLACE FUNCTION #{EMPLOYEE_HOLD_FUNCTION}(p_employee_id bigint, p_company_id bigint)
+      RETURNS TABLE (held boolean, until_on date)
+      LANGUAGE sql
+      STABLE
+      SET search_path = pg_catalog, pg_temp
+      AS $$
+        WITH lines AS (
+          SELECT l.project_id, l.workweek_started_on, l.pay_period_id
+            FROM #{target}.#{LINE_TABLE} l
+            WHERE l.company_id = p_company_id AND l.employee_id = p_employee_id AND l.project_id IS NOT NULL
+        ), dates AS (
+          SELECT r.retention_locked_until AS until_on
+            FROM lines l
+            JOIN #{target}.certified_payroll_reports r ON r.company_id = p_company_id AND r.project_id = l.project_id
+              AND r.week_starting_on = l.workweek_started_on AND l.pay_period_id = ANY (r.source_pay_period_ids)
+          UNION ALL
+          SELECT #{target}.#{RETENTION_UNTIL}(pp.pay_date, p.prime_contract_completed_on)
+            FROM lines l
+            JOIN #{target}.pay_periods pp ON pp.id = l.pay_period_id AND pp.company_id = p_company_id
+            LEFT JOIN #{target}.certified_payroll_projects p ON p.id = l.project_id AND p.company_id = p_company_id
+            WHERE pp.committed_at IS NOT NULL OR pp.status = 'committed'
+        ), kept AS (
+          SELECT until_on FROM dates WHERE #{held('until_on')}
+        )
+        SELECT EXISTS (SELECT 1 FROM kept),
+          CASE WHEN EXISTS (SELECT 1 FROM kept WHERE until_on IS NULL) THEN NULL ELSE (SELECT max(until_on) FROM kept) END
+      $$;
+
+      CREATE OR REPLACE FUNCTION #{EMPLOYEE_FUNCTION_NAME}()
+      RETURNS trigger
+      LANGUAGE plpgsql
+      SET search_path = pg_catalog, pg_temp
+      AS $$
+      DECLARE
+        v_held boolean;
+        v_until date;
+      BEGIN
+        IF TG_OP = 'UPDATE' AND NOT (#{cleared.join("
+          OR ")}) THEN
+          RETURN NEW;
+        END IF;
+        SELECT h.held, h.until_on INTO v_held, v_until FROM #{target}.#{EMPLOYEE_HOLD_FUNCTION}(OLD.id, OLD.company_id) h;
+        IF v_held IS NOT TRUE THEN
+          IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+          END IF;
+          RETURN NEW;
+        END IF;
+        IF v_until IS NULL THEN
+          RAISE EXCEPTION '#{EMPLOYEE_MESSAGE} while its project has no prime contract completion date (29 CFR 5.5(a)(3)); their name, SSN, address, phone and email can''t be deleted or cleared'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        RAISE EXCEPTION '#{EMPLOYEE_MESSAGE} until % (29 CFR 5.5(a)(3)); their name, SSN, address, phone and email can''t be deleted or cleared before then', v_until
+          USING ERRCODE = 'check_violation';
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS #{EMPLOYEE_DELETE_TRIGGER} ON employees;
+      CREATE TRIGGER #{EMPLOYEE_DELETE_TRIGGER}
+        BEFORE DELETE ON employees
+        FOR EACH ROW EXECUTE FUNCTION #{EMPLOYEE_FUNCTION_NAME}();
+
+      DROP TRIGGER IF EXISTS #{EMPLOYEE_FIELDS_TRIGGER} ON employees;
+      CREATE TRIGGER #{EMPLOYEE_FIELDS_TRIGGER}
+        BEFORE UPDATE OF #{EMPLOYEE_BASIC_FIELDS.join(', ')} ON employees
+        FOR EACH ROW EXECUTE FUNCTION #{EMPLOYEE_FUNCTION_NAME}();
+    SQL
+  end
+
+  def self.drop_employee_sql
+    <<~SQL
+      DROP TRIGGER IF EXISTS #{EMPLOYEE_FIELDS_TRIGGER} ON employees;
+      DROP TRIGGER IF EXISTS #{EMPLOYEE_DELETE_TRIGGER} ON employees;
+      DROP FUNCTION IF EXISTS #{EMPLOYEE_FUNCTION_NAME}();
+      DROP FUNCTION IF EXISTS #{EMPLOYEE_HOLD_FUNCTION}(bigint, bigint);
+      DROP FUNCTION IF EXISTS #{EMPLOYEE_SSN_BLANK_FUNCTION}(text, boolean);
+    SQL
+  end
+
+  # PR B's up: only the lock function (with the line branch) and the line
+  # triggers, so it locks payroll_item_certified_lines and nothing else of PR A's.
+  def self.line_schema_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    "#{enforce_function_sql(target, include_lines: true)}\n#{lock_triggers_sql(LINE_TABLE)}"
+  end
+
+  # PR B's down: the lock function without the line branch.
+  def self.enforce_without_lines_sql(schema)
+    enforce_function_sql(PG::Connection.quote_ident(schema), include_lines: false)
+  end
+
+  # Line triggers only (PR B's down); the function itself is reinstalled without the line branch.
+  def self.drop_line_sql
+    "DROP TRIGGER IF EXISTS #{truncate_trigger(LINE_TABLE)} ON #{LINE_TABLE};\nDROP TRIGGER IF EXISTS #{lock_trigger(LINE_TABLE)} ON #{LINE_TABLE};\n"
   end
 
   def self.drop_sql(include_lines: false)

@@ -2,6 +2,7 @@
 
 require "rails_helper"
 require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_lock.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_add_certified_payroll_retention_shared_guards.rb")].fetch(0)
 
 # docs/certified-payroll/BUILD_PLAN.md CP-1.8a. Runs inside one transaction
 # that is rolled back: PostgreSQL DDL is transactional, so the schema is
@@ -11,12 +12,14 @@ RSpec.describe AddCertifiedPayrollRetentionLock, :ddl do
 
   let(:connection) { ApplicationRecord.connection }
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
+  # PR B's shared-table guards depend on this lock: off first, on last.
+  let(:shared) { AddCertifiedPayrollRetentionSharedGuards.new.tap { |m| m.verbose = false } }
 
   def rolled_back
     ApplicationRecord.transaction do
       TenantScope.as_system(reason: "Migration spec") do
         connection.execute("SET LOCAL lock_timeout = '5s'")
-        connection.execute("LOCK TABLE #{described_class::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        connection.execute("LOCK TABLE #{(described_class::ROLLBACK_LOCK_ORDER + AddCertifiedPayrollRetentionSharedGuards::ROLLBACK_LOCK_ORDER).uniq.join(', ')} IN ACCESS EXCLUSIVE MODE")
         yield
       end
       raise ActiveRecord::Rollback
@@ -39,6 +42,7 @@ RSpec.describe AddCertifiedPayrollRetentionLock, :ddl do
 
   it "rolls back to the never-delete guards and comes back with the dates, the lock and the held-key check" do
     rolled_back do
+      shared.down
       migration.down
       expect([ column?(:certified_payroll_projects), column?(:certified_payroll_reports) ]).to eq([ false, false ])
       expect(retention_triggers).to be_empty
@@ -55,6 +59,7 @@ RSpec.describe AddCertifiedPayrollRetentionLock, :ddl do
         SELECT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
           WHERE c.relname = 'payroll_items' AND p.proname IN (#{CertifiedPayrollRetentionGuards::FUNCTION_NAMES.map { |name| connection.quote(name) }.join(', ')}))
       SQL
+      shared.up
       expect(DatabaseIntegrity.verify!(connection)).to be(true)
     end
   end
@@ -63,6 +68,7 @@ RSpec.describe AddCertifiedPayrollRetentionLock, :ddl do
     rolled_back do
       company = create(:company, demo: true)
       actor = create(:user, company: company)
+      shared.down
       migration.down
       CertifiedPayrollProject.reset_column_information
       project = CertifiedPayrollProject.create!(company: company, code: "PROJ-A", name: "Project A", contractor_role: "prime", created_by: actor,

@@ -159,6 +159,10 @@ class Employee < ApplicationRecord
   # promotion) skip the initial version and copy the source's instead.
   attr_accessor :skip_initial_compensation_history, :initial_compensation_source, :initial_compensation_actor
   validate :valid_supplied_intake_dates
+  # CP-1.8a: an employee on a retained certified payroll report keeps their basic record. Prepended, so it runs
+  # before any dependent: :destroy association.
+  before_destroy :keep_certified_retained_record, prepend: true
+  validate :keeps_certified_retained_basic_fields, on: :update, if: -> { CertifiedPayroll::RetainedEmployee.clearing?(self) }
   before_update :retain_replaced_w4_ssn, if: :will_save_change_to_ssn_encrypted?
   before_update :invalidate_intake_payroll_confirmation
   before_update :guard_compensation_mutation
@@ -178,6 +182,8 @@ class Employee < ApplicationRecord
 
   # Encrypt sensitive fields
   encrypts :ssn_encrypted, deterministic: true
+  # A cleared SSN is NULL, never the encryption of "" (CP-1.8a's retention guard reads blank as NULL or "").
+  normalizes :ssn_encrypted, with: ->(value) { value.to_s.strip.presence }
   encrypts :bank_routing_number_encrypted
   encrypts :bank_account_number_encrypted
   # A business contractor's EIN is a tax identifier, protected like the SSN.
@@ -1029,6 +1035,19 @@ class Employee < ApplicationRecord
   end
 
   private
+
+  def keep_certified_retained_record
+    hold = CertifiedPayroll::RetainedEmployee.hold(self)
+    return unless hold
+
+    errors.add(:base, CertifiedPayroll::RetainedEmployee.message(hold, "deleted"))
+    throw :abort
+  end
+
+  def keeps_certified_retained_basic_fields
+    hold = CertifiedPayroll::RetainedEmployee.hold(self)
+    errors.add(:base, CertifiedPayroll::RetainedEmployee.message(hold, "cleared")) if hold
+  end
 
   def address_excludes_taxpayer_ids
     original = intake_original_employee if intake_original_employee&.persisted?

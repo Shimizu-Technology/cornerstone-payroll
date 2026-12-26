@@ -23,6 +23,7 @@ module CertifiedPayrollRollbackLocks
     tables |= CreateCertifiedPayrollPortalMappings::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollPortalMappings)
     # CP-1.8a's retention lock sits on all of them and rolls back first.
     tables |= AddCertifiedPayrollRetentionLock::ROLLBACK_LOCK_ORDER if defined?(AddCertifiedPayrollRetentionLock)
+    tables |= AddCertifiedPayrollRetentionSharedGuards::ROLLBACK_LOCK_ORDER if defined?(AddCertifiedPayrollRetentionSharedGuards)
     connection.execute("SET LOCAL lock_timeout = '5s'")
     connection.execute("LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE")
   end

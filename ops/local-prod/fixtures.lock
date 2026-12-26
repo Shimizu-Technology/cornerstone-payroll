@@ -219,6 +219,7 @@ code - api/app/services/below_threshold_fica_context.rb
 code - api/app/services/certified_payroll/final_gate.rb
 code - api/app/services/certified_payroll/lines.rb
 code - api/app/services/certified_payroll/paycheck_calculation.rb
+code - api/app/services/certified_payroll/retained_employee.rb
 code - api/app/services/check_number_identity.rb
 code - api/app/services/check_write_lock.rb
 code - api/app/services/client_document_file_validator.rb
