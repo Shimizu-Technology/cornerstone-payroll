@@ -527,7 +527,7 @@ class PayPeriodCorrectionService
         # Calculated fields (gross_pay, taxes, etc.) start at zero —
         # operator must run Calculate Payroll to recompute.
       )
-      source_item.payroll_item_field_entries.each do |entry|
+      source_item.ordered_payroll_item_field_entries.each do |entry|
         copied.payroll_item_field_entries.create!(
           LoanSchedules.reset_copied_field_entry(entry.attributes.except("id", "payroll_item_id", "created_at", "updated_at"), scheduled_loan_ids)
         )

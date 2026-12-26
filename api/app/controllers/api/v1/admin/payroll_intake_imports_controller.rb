@@ -416,7 +416,7 @@ module Api
             custom_deductions: item.custom_deductions || [],
             payroll_adjustments: item.payroll_adjustments || [],
             wage_rate_hours: item.wage_rate_hours,
-            payroll_field_entries: item.payroll_item_field_entries.map do |entry|
+            payroll_field_entries: item.ordered_payroll_item_field_entries.map do |entry|
               {
                 id: entry.id,
                 payroll_item_id: entry.payroll_item_id,

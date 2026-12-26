@@ -925,7 +925,51 @@ class PayrollItem < ApplicationRecord
   end
 
   def payroll_field_entries_for_calculation
-    payroll_item_field_entries.reject { |entry| entry.destroyed? || entry.marked_for_destruction? }
+    ordered_payroll_item_field_entries.reject { |entry| entry.destroyed? || entry.marked_for_destruction? }
+  end
+
+  # #1334: deduction and field-entry rows load with no ORDER BY, so PostgreSQL
+  # can return them in a different order after any row is rewritten. A paycheck
+  # saved before the deploy keeps that loaded order, so its posted stub and
+  # sealed check digests still match. Paychecks from PAYROLL_LINE_ORDER_FROM_ID
+  # on read their lines in id order, the order they were written. Unset, every
+  # paycheck reads in id order (development and test). A malformed value keeps
+  # every paycheck on its loaded order. See PAYROLL_LINE_ORDER_THRESHOLD.md.
+  LINE_ORDER_FROM_ID_ENV = "PAYROLL_LINE_ORDER_FROM_ID"
+
+  # nil when the setting is malformed.
+  def self.line_order_from_id
+    raw = ENV[LINE_ORDER_FROM_ID_ENV]
+    return 0 if raw.nil?
+    return raw.to_i if raw.match?(/\A[1-9][0-9]*\z/)
+
+    unless @malformed_line_order_from_id == raw
+      @malformed_line_order_from_id = raw
+      Rails.logger.warn("#{LINE_ORDER_FROM_ID_ENV}=#{raw.inspect} is not a positive integer; every paycheck keeps its loaded line order")
+    end
+    nil
+  end
+
+  def deterministic_line_order?
+    from = self.class.line_order_from_id
+    !from.nil? && (id.nil? || id >= from)
+  end
+
+  # Every stub, check, statement and digest reads these lines through here.
+  # Unsaved rows keep the order they were built in, after the saved ones.
+  def ordered_lines(rows)
+    rows = rows.to_a
+    return rows unless deterministic_line_order?
+
+    rows.each_with_index.sort_by { |row, index| [ row.id ? 0 : 1, row.id || 0, index ] }.map(&:first)
+  end
+
+  def ordered_payroll_item_deductions
+    ordered_lines(payroll_item_deductions)
+  end
+
+  def ordered_payroll_item_field_entries
+    ordered_lines(payroll_item_field_entries)
   end
 
   def active_payroll_field_entries_total(treatment)

@@ -2021,7 +2021,7 @@ module Api
             insurance_payment: item.insurance_payment,
             custom_deductions: item.custom_deductions || [],
             payroll_adjustments: item.payroll_adjustments || [],
-            payroll_field_entries: item.payroll_item_field_entries.map { |entry| payroll_field_entry_json(entry) },
+            payroll_field_entries: item.ordered_payroll_item_field_entries.map { |entry| payroll_field_entry_json(entry) },
             payroll_adjustment_totals: {
               taxable_additions: item.taxable_payroll_adjustments_total,
               non_taxable_additions: item.non_taxable_payroll_adjustments_total,
