@@ -3,18 +3,19 @@
 module Timekeeping
   # The company's answer to "did you do any work on your lunch?" when the
   # worker isn't asked (W-B, plan v2/v3). With meal_relief_question off (the
-  # default), a lunch that meets its unpaid minimum and isn't a long break
-  # counts as fully relieved by company policy; the worker can still report
+  # default), a completed lunch that isn't a long break counts as fully
+  # relieved by company policy, whatever its length; the worker can still report
   # working through it (WorkedDuringMeal) and the supervisor can mark it paid.
   #
   # Every capture path calls LongBreakRule.apply first with the worker's real
   # answer (nil when not asked), so a long-break review never records
   # worker_said_relieved: true that nobody said, and then resolves here:
   #   - an explicit answer (true or false) is always kept;
-  #   - only an unpaid_meal, not long, at least its minimum (never under 30
-  #     minutes), with no answer, takes the policy default;
-  #   - a shorter meal stays unknown, so evaluate_compensation pays it.
-  # evaluate_compensation and the database compensation check are unchanged.
+  #   - only an unpaid_meal, not long, at least the minimum it recorded at
+  #     start (0 for new breaks, so any length), with no answer, takes the
+  #     policy default;
+  #   - a break recorded before Dec 26, 2026 keeps its 30-minute minimum, so
+  #     a shorter one stays unknown and evaluate_compensation pays it.
   module MealReliefPolicy
     SOURCE = "company_policy"
 
@@ -48,8 +49,7 @@ module Timekeeping
       return false if asks?(policy)
       return false unless break_type == "unpaid_meal" && requested_relief.nil? && !long
 
-      minimum = [ minimum_unpaid_meal_seconds.to_i, TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS ].max
-      (ended_at.to_r - started_at.to_r) >= minimum
+      (ended_at.to_r - started_at.to_r) >= minimum_unpaid_meal_seconds.to_i
     end
 
     # Whether the company asks the after-lunch question (opt-in).

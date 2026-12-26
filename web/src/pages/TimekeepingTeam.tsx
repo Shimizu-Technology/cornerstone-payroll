@@ -201,15 +201,13 @@ function offeredBreakOptions(
     kind,
     paid: kind !== 'unpaid_meal',
     expected_minutes: 0,
-    minimum_unpaid_minutes: null,
   }));
 }
 
 function breakOptionLabel(option: StaffAssistedBreakOption): string {
   const length = option.expected_minutes > 0 ? `${option.expected_minutes} min, ` : '';
   if (option.kind === 'unpaid_meal') {
-    const minimum = option.minimum_unpaid_minutes ? `unpaid after ${option.minimum_unpaid_minutes} min` : 'unpaid';
-    return `${option.name} (${length}${minimum})`;
+    return `${option.name} (${length}unpaid)`;
   }
   return `${option.name} (${length}paid)`;
 }
@@ -793,7 +791,6 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   const recordReady = recordTarget?.employeeId !== null && recordReason.trim() !== '' && Boolean(recordStart) && Boolean(recordEnd);
   const offeredBreakTypes: readonly StaffAssistedBreakType[] =
     working.break_types ?? activity.break_types ?? ['unpaid_meal'];
-  const minUnpaidMealMinutes = working.minimum_unpaid_meal_minutes ?? activity.minimum_unpaid_meal_minutes ?? 30;
   const startBreakOptions = offeredBreakOptions(
     working.break_options ?? activity.break_options,
     working.break_types ?? activity.break_types,
@@ -1356,8 +1353,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   </div>
                   {item.breakType === 'unpaid_meal' && !askMealRelief && (
                     <p className="text-xs text-neutral-600" data-testid="lunch-policy-note">
-                      Under the company’s policy, a lunch that meets its unpaid minimum (company default {minUnpaidMealMinutes} min) is
-                      recorded unpaid; a shorter lunch stays paid. A long lunch stays paid until a manager reviews it.
+                      Under the company’s policy, a lunch of any length is recorded unpaid. A long lunch stays paid until a
+                      manager reviews it.
                     </p>
                   )}
                   {item.breakType === 'unpaid_meal' && askMealRelief && (
@@ -1377,7 +1374,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
+                        Unpaid only if off duty for the whole lunch; an interrupted lunch stays paid.
                       </p>
                     </div>
                   )}
@@ -1582,8 +1579,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             </label>
             {breakTarget?.kind === 'end' && breakTarget.activeBreakType === 'unpaid_meal' && !askMealRelief && (
               <p className="text-xs text-neutral-600" data-testid="lunch-policy-note">
-                Under the company’s policy, a lunch that meets this break’s configured unpaid minimum (company default
-                {' '}{minUnpaidMealMinutes} min) is recorded unpaid; a shorter lunch stays paid. A long lunch stays paid until a manager
+                Under the company’s policy, a lunch of any length is recorded unpaid. A long lunch stays paid until a manager
                 reviews it.
                 If the worker worked during lunch, mark it paid in shift review.
               </p>

@@ -204,12 +204,14 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
       expect(response.parsed_body["reportable_lunches"].map { |row| row["break_id"] }).to eq([ lunch.to_s ])
     end
 
-    it "keeps a short lunch paid and keeps an explicit 'I did work' answer" do
+    it "makes a short lunch unpaid at any length and keeps an explicit 'I did work' answer" do
       _, short = shift_with_lunch!(lunch: %w[12:00 12:20])
-      expect(break_row(short)).to have_attributes(paid: true, qualifying_unpaid_meal: false, fully_relieved: nil)
-      expect(break_row(short).meal_relief_source).to be_nil
+      expect(break_row(short)).to have_attributes(paid: false, qualifying_unpaid_meal: true, fully_relieved: true,
+        minimum_unpaid_meal_seconds: 0, meal_relief_source: "company_policy")
+      _, minute = shift_with_lunch!(day: "2026-12-08", lunch: %w[12:00 12:01])
+      expect(break_row(minute)).to have_attributes(paid: false, duration_seconds: 60, meal_relief_source: "company_policy")
 
-      _, worked = shift_with_lunch!(day: "2026-12-08", relief: false)
+      _, worked = shift_with_lunch!(day: "2026-12-09", lunch: %w[12:00 12:20], relief: false)
       expect(break_row(worked)).to have_attributes(paid: true, fully_relieved: false)
       expect(break_row(worked).meal_relief_source).to be_nil
     end
@@ -241,7 +243,8 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
       end
       expect(response).to have_http_status(:created), response.body
       recovered = in_company { TimekeepingBreak.where(start_work_date: Date.new(2026, 12, 8)).order(:started_at).to_a }
-      expect(recovered.map { |brk| [ brk.paid, brk.meal_relief_source ] }).to eq([ [ false, "company_policy" ], [ true, nil ] ])
+      expect(recovered.map { |brk| [ brk.paid, brk.meal_relief_source, brk.minimum_unpaid_meal_seconds ] })
+        .to eq([ [ false, "company_policy", 0 ], [ false, "company_policy", 0 ] ])
 
       expect(clock("in", "2026-12-09 10:00")).to have_http_status(:created)
       shift_id = response.parsed_body.dig("shift", "id")
@@ -296,7 +299,7 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
     it "starts a company break type by id and snapshots its name" do
       in_company do
         Timekeeping::BreakTypes.save!(company: company, expected_version: 1, authorize: ->(_locked) { org_admin }, break_types: [
-          { name: "Dinner", kind: "unpaid_meal", expected_minutes: 45, minimum_unpaid_minutes: 45 }
+          { name: "Dinner", kind: "unpaid_meal", expected_minutes: 45 }
         ])
       end
       type = in_company { TimekeepingBreakType.find_by!(company_id: company.id, name: "Dinner") }
@@ -306,13 +309,13 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
         .parsed_body["code"]).to eq("break_type_mismatch")
       expect(clock("breaks/start", "2026-12-07 12:00", company_break_type_id: type.id.to_s)).to have_http_status(:created)
       expect(response.parsed_body["break"]).to include("break_type" => "unpaid_meal", "break_type_label" => "Dinner",
-        "company_break_type_id" => type.id.to_s, "minimum_unpaid_meal_seconds" => 2700)
+        "company_break_type_id" => type.id.to_s, "minimum_unpaid_meal_seconds" => 0)
       # Today's Who's working names the break the way the worker's phone does (WG-Fix-2).
       at("2026-12-07 12:05") { get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(reviewer) }
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["working"].sole).to include("break_type" => "unpaid_meal", "break_type_label" => "Dinner")
       expect(clock("breaks/end", "2026-12-07 12:40")).to have_http_status(:ok)
-      expect(response.parsed_body["break"]).to include("paid" => true)
+      expect(response.parsed_body["break"]).to include("paid" => false, "qualifying_unpaid_meal" => true)
     end
   end
 
@@ -352,7 +355,7 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
     end
 
     it "refuses a paid lunch, a rest break and a used action key" do
-      _, short = shift_with_lunch!(lunch: %w[12:00 12:20])
+      _, short = shift_with_lunch!(lunch: %w[12:00 12:20], relief: false)
       expect(report!(short).parsed_body["code"]).to eq("lunch_already_paid")
       _, lunch = shift_with_lunch!(day: "2026-12-08")
       expect(report!(lunch, key: "dup", local: "2026-12-08 17:05")).to have_http_status(:created)

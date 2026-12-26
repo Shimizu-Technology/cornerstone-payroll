@@ -140,9 +140,6 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
     if (!errors.long_rest_threshold_minutes && Number(draft.long_rest_threshold_minutes) < (data.settings.rest_break_minutes ?? 15)) {
       errors.long_rest_threshold_minutes = 'The limit must be at least the paid rest length in Break settings.';
     }
-    if (!errors.long_meal_threshold_minutes && Number(draft.long_meal_threshold_minutes) < (data.settings.minimum_unpaid_meal_minutes ?? 30)) {
-      errors.long_meal_threshold_minutes = 'The limit must be at least the minimum unpaid lunch in Break settings.';
-    }
     if (!errors.unscheduled_long_shift_hours && !errors.stale_shift_hours &&
         Number(draft.unscheduled_long_shift_hours) >= Number(draft.stale_shift_hours)) {
       errors.unscheduled_long_shift_hours = 'Must be less than the “still working” hours.';
@@ -255,7 +252,7 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
 
         {data && draft && wording && (
           <>
-            {data.break_types && data.settings.rest_break_minutes && data.settings.minimum_unpaid_meal_minutes && (
+            {data.break_types && data.settings.rest_break_minutes && (
               <BreakSettingsCard
                 key={`${companyId}-${attempt}`}
                 audience="staff"
@@ -263,7 +260,6 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
                 value={{
                   ...data.settings,
                   rest_break_minutes: data.settings.rest_break_minutes,
-                  minimum_unpaid_meal_minutes: data.settings.minimum_unpaid_meal_minutes,
                   break_types: data.break_types,
                   break_options: data.break_options,
                   custom_break_types: data.custom_break_types,

@@ -2099,7 +2099,7 @@ module Timekeeping
           ended_at: item[:ended_at],
           requested_relief: item[:fully_relieved],
           worker_answer: nil,
-          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds
+          minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS
         )
       end
       break_rules = break_plans.map(&:first)
@@ -2109,7 +2109,7 @@ module Timekeeping
         comp = break_plans[index][2]
         TimekeepingBreak.new(
           break_type: item[:break_type],
-          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+          minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS,
           status: "completed",
           started_at: item[:started_at],
           ended_at: item[:ended_at],
@@ -2246,7 +2246,7 @@ module Timekeeping
           actor_user: fresh_user,
           employee_account_link: fresh_link,
           break_type: item[:break_type],
-          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+          minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS,
           capture_channel: "manual_recovery",
           status: "completed",
           started_at: item[:started_at],

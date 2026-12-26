@@ -43,7 +43,6 @@ export type KioskLock =
 
 export interface KioskBreakLengths {
   rest_break_minutes?: number;
-  minimum_unpaid_meal_minutes?: number;
 }
 
 /** One break the worker can start (W-B1): a built-in, or a company type named by company_break_type_id. */
@@ -55,7 +54,6 @@ export interface KioskBreakOption {
   kind: KioskBreakType;
   paid: boolean;
   expected_minutes?: number | null;
-  minimum_unpaid_minutes?: number | null;
 }
 
 /** A finished unpaid lunch from the last 36 hours the worker can still report working through (W-B1). */

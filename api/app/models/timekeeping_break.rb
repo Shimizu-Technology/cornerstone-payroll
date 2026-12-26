@@ -4,7 +4,13 @@ class TimekeepingBreak < ApplicationRecord
   BREAK_TYPES = %w[paid_rest unpaid_meal on_duty_meal].freeze
   CAPTURE_CHANNELS = %w[phone manual_recovery kiosk].freeze
   STATUSES = %w[active completed undone].freeze
-  QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60
+  # The meal minimum a new break records at start. Every completed lunch
+  # (unpaid_meal) the worker was relieved for is unpaid, whatever its length
+  # (company decision, Dec 26, 2026; it applies to every client). A break
+  # recorded earlier keeps the minimum it recorded (1800 before that day), so
+  # its pay never changes. Lunches past the long-lunch limit stay paid until a
+  # manager reviews them (LongBreakRule).
+  UNPAID_MEAL_MINIMUM_SECONDS = 0
 
   # Start-time snapshots: what the break was started as never changes.
   attr_readonly :minimum_unpaid_meal_seconds, :company_break_type_id, :break_type_label
@@ -30,7 +36,7 @@ class TimekeepingBreak < ApplicationRecord
 
   before_validation :assign_employee_from_subject
 
-  validates :minimum_unpaid_meal_seconds, numericality: { only_integer: true, greater_than_or_equal_to: QUALIFYING_UNPAID_MEAL_SECONDS }
+  validates :minimum_unpaid_meal_seconds, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :break_type, inclusion: { in: BREAK_TYPES }
   validates :capture_channel, inclusion: { in: CAPTURE_CHANNELS }
   validates :end_capture_channel, inclusion: { in: CAPTURE_CHANNELS }, allow_nil: true
@@ -57,9 +63,13 @@ class TimekeepingBreak < ApplicationRecord
     (ends_at.to_r - starts_at.to_r).floor
   end
 
-  # Shared compensation evaluator used by both live break_end and manual recovery write paths.
-  # Unknown (nil), interrupted/not-relieved (false), shorter than the recorded minimum, or on-duty
-  # intervals are all treated as compensable (paid: true, qualifying_unpaid_meal: false).
+  # The one rule that decides whether a break is paid; every write path (phone, kiosk,
+  # staff-assisted entry, recovery, shift closure, earlier clock-out, history conversion)
+  # calls it, and timekeeping_breaks_compensation_check enforces the same formula.
+  # A completed unpaid_meal is unpaid when the worker was fully relieved and it lasted at
+  # least the minimum it recorded at start (0 for breaks recorded from Dec 26, 2026, so any
+  # length). Unknown (nil) or not-relieved (false) relief, a rest break and an on-duty meal
+  # are compensable (paid: true, qualifying_unpaid_meal: false).
   def self.evaluate_compensation(break_type:, started_at:, ended_at:, fully_relieved:, minimum_unpaid_meal_seconds:)
     actual_elapsed = ended_at.to_r - started_at.to_r
     duration_seconds = actual_elapsed.floor
@@ -74,7 +84,7 @@ class TimekeepingBreak < ApplicationRecord
 
     qualifying = break_type == "unpaid_meal" &&
       normalized_relieved == true &&
-      actual_elapsed >= [ minimum_unpaid_meal_seconds.to_i, QUALIFYING_UNPAID_MEAL_SECONDS ].max
+      actual_elapsed >= minimum_unpaid_meal_seconds.to_i
 
     {
       duration_seconds: duration_seconds,

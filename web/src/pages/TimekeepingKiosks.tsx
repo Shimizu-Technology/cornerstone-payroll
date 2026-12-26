@@ -637,9 +637,9 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
 }
 
 function staffBreakPolicy({ settings, version, break_types, break_options, custom_break_types }: TimekeepingPolicySettingsResponse): BreakPolicy {
-  const { rest_break_minutes, minimum_unpaid_meal_minutes } = settings;
-  if (!break_types || !rest_break_minutes || !minimum_unpaid_meal_minutes) throw new Error('Missing break settings');
-  return { ...settings, rest_break_minutes, minimum_unpaid_meal_minutes, break_types, break_options, custom_break_types, version };
+  const { rest_break_minutes } = settings;
+  if (!break_types || !rest_break_minutes) throw new Error('Missing break settings');
+  return { ...settings, rest_break_minutes, break_types, break_options, custom_break_types, version };
 }
 
 function KioskBreakSettings({ companyId, audience, onBusyChange }: {
