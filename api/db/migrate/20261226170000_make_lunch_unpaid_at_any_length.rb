@@ -19,6 +19,8 @@
 # Every new check accepts everything the old one did, so code from before
 # this change (which still writes 1800 and 30) keeps working mid-deploy. The
 # rollback refuses once a row relies on the looser checks.
+# Code from before this change can't save a break or lunch type whose minimum
+# is 0, so once one exists, fix forward instead of redeploying older code.
 class MakeLunchUnpaidAtAnyLength < ActiveRecord::Migration[8.1]
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -48,7 +50,7 @@ class MakeLunchUnpaidAtAnyLength < ActiveRecord::Migration[8.1]
       next unless connection.select_value(sql)
 
       raise ActiveRecord::IrreversibleMigration,
-        "#{table} has rows recorded under the any-length lunch rule. Roll back application code instead."
+        "#{table} has rows recorded under the any-length lunch rule. Roll forward instead; older code cannot save these rows."
     end
 
     replace_check :timekeeping_policy_settings, :tk_policy_meal_minimum_check, policy_meal_minimum_sql(any_length: false)

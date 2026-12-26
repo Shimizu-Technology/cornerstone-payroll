@@ -200,6 +200,23 @@ RSpec.describe Timekeeping::PolicyEvaluator do
 
       [ morning, afternoon ].each { |target| expect(missed_meal?(summary(target, [ morning, afternoon ]))).to be(false) }
     end
+
+    it "comes out of the stretch for the part a correction still covers" do
+      # Corrected to 20 unpaid minutes: 4 h 55 min worked before a 45-minute gap.
+      morning = shift(1, at(8), at(13, 15), breaks: [ meal(at(11), 25 * 60, minimum: 0) ], corrected: true, unpaid: 20 * 60)
+      afternoon = shift(2, at(14), at(15))
+
+      expect(missed_meal?(summary(morning, [ morning, afternoon ]))).to be(false)
+    end
+
+    it "leaves a correction's unpaid time to the full lunch after it" do
+      day = shift(1, at(8), at(16, 30), corrected: true, unpaid: 1800,
+        breaks: [ meal(at(10), 20 * 60, minimum: 0), meal(at(13), 1800, minimum: 0) ])
+      evening = shift(2, at(16, 40), at(17, 40))
+
+      expect(missed_meal?(summary(day, [ day, evening ]))).to be(false)
+      expect(missed_meal?(summary(evening, [ day, evening ]))).to be(false)
+    end
   end
 
   describe "missed meal across separate entries" do

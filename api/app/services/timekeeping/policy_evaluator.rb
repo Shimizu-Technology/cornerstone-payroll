@@ -604,40 +604,52 @@ module Timekeeping
     # ones only come out of the worked time.
     def unpaid_meals_on_timeline(row, row_breaks, start_r, end_r, now)
       row_end = row.clocked_out_at || now
-      meals = if row.respond_to?(:corrected?) && row.corrected?
-        corrected_unpaid_meals(row, matching_corrected_unpaid_breaks(row, shift_end: row_end, breaks: row_breaks))
-      else
-        row_breaks.select do |brk|
-          next false if brk.respond_to?(:undone?) && brk.undone?
-          next false unless brk.started_at
+      on_shift = lambda do |from, to|
+        from = [ from, start_r ].max
+        to = [ to, end_r ].min
+        [ from, to, false ] if to > from
+      end
+      if row.respond_to?(:corrected?) && row.corrected?
+        meals = corrected_unpaid_meals(row, matching_corrected_unpaid_breaks(row, shift_end: row_end, breaks: row_breaks))
+        return meals.transform_values do |list|
+          list.filter_map { |brk, seconds| on_shift.call(brk.started_at.to_r, seconds ? brk.started_at.to_r + seconds : brk.ended_at.to_r) }
+        end
+      end
 
-          (brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.ended_at) ||
-            (brk.respond_to?(:unpaid_meal?) && brk.unpaid_meal? && !brk.completed? && brk.ended_at.nil? && row.clocked_out_at.nil?)
-        end
-      end
-      full, short = meals.partition { |brk| brk.ended_at.nil? || meal_period?(brk) }
-      { full: full, short: short }.transform_values do |list|
-        list.filter_map do |brk|
-          b_start = [ brk.started_at.to_r, start_r ].max
-          b_end = [ (brk.ended_at || now).to_r, end_r ].min
-          [ b_start, b_end, false ] if b_end > b_start
-        end
-      end
+      full, short = row_breaks.filter_map do |brk|
+        next if brk.respond_to?(:undone?) && brk.undone?
+        next unless brk.started_at
+
+        running = brk.respond_to?(:unpaid_meal?) && brk.unpaid_meal? && !brk.completed? && brk.ended_at.nil? && row.clocked_out_at.nil?
+        next unless running || (brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.ended_at)
+
+        interval = on_shift.call(brk.started_at.to_r, (brk.ended_at || now).to_r)
+        [ interval, running ] if interval
+      end.partition { |(from, to, _), running| running || (to - from) >= MEAL_PERIOD_SECONDS }
+      { full: full.map(&:first), short: short.map(&:first) }
     end
 
-    # On a corrected shift a meal counts only while the correction's
-    # unpaid seconds still cover it, taken in time order (as
-    # minor_rest_breaks does), so two 30-minute lunches on a shift corrected
-    # down to 30 unpaid minutes in all count as one lunch, not two.
+    # On a corrected shift the correction's unpaid seconds are shared out over
+    # the meals, in time order: full meals first, each only while the seconds
+    # still cover all of it (two 30-minute lunches on a shift corrected down to
+    # 30 unpaid minutes count as one), then whatever is left as unpaid time
+    # that resets nothing. Returns [meal, seconds]; nil seconds is the whole meal.
     def corrected_unpaid_meals(row, meals)
       unpaid_left = row.unpaid_break_seconds.to_i
-      meals.sort_by(&:started_at).select do |brk|
-        seconds = brk.duration_seconds.to_i
-        next false if seconds > unpaid_left
+      full, rest = meals.sort_by(&:started_at).partition do |brk|
+        next false unless meal_period?(brk) && brk.duration_seconds.to_i <= unpaid_left
 
-        unpaid_left -= seconds
+        unpaid_left -= brk.duration_seconds.to_i
         true
       end
+      short = rest.filter_map do |brk|
+        seconds = [ brk.duration_seconds.to_i, unpaid_left ].min
+        next unless seconds.positive?
+
+        unpaid_left -= seconds
+        [ brk, seconds ]
+      end
+      { full: full.map { |brk| [ brk, nil ] }, short: short }
     end
 
     def minor_rest_intervals(row, row_breaks, start_r, end_r, now)
