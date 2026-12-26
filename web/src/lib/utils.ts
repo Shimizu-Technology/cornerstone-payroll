@@ -217,6 +217,19 @@ export const employeeStatusConfig = {
   },
 };
 
+/** A new hire the firm hasn't approved yet is saved inactive; say what is really going on. */
+export function employeeStatusBadge(employee: { status: keyof typeof employeeStatusConfig | string; portal_pending_approval?: boolean | null }): {
+  label: string;
+  variant: 'success' | 'default' | 'danger' | 'warning';
+} {
+  if (employee.status === 'inactive' && employee.portal_pending_approval) return { label: 'Waiting for approval', variant: 'warning' };
+  const config = employeeStatusConfig[employee.status as keyof typeof employeeStatusConfig];
+  return {
+    label: config?.label || employee.status,
+    variant: employee.status === 'active' ? 'success' : employee.status === 'terminated' ? 'danger' : 'default',
+  };
+}
+
 /**
  * Filing status labels
  */

@@ -35,7 +35,7 @@ import {
 } from '@/components/ui/table';
 import {
   formatCurrency,
-  employeeStatusConfig,
+  employeeStatusBadge,
   employmentTypeLabels,
   getInitials,
 } from '@/lib/utils';
@@ -752,7 +752,7 @@ function EmployeeMobileCard({
   onOpen: () => void;
   showReadiness: boolean;
 }) {
-  const statusConfig = employeeStatusConfig[employee.status];
+  const status = employeeStatusBadge(employee);
   const deptName = departments.find(d => d.id === employee.department_id)?.name;
   const activeWageRates = (employee.wage_rates || []).filter((rate) => rate.active !== false);
   const supportsHourlyMultiRate =
@@ -788,11 +788,7 @@ function EmployeeMobileCard({
               {employee.email && <p className="truncate text-sm text-neutral-500">{employee.email}</p>}
             </div>
             <div className="flex flex-col items-end gap-2">
-              <Badge
-                variant={employee.status === 'active' ? 'success' : employee.status === 'inactive' ? 'default' : 'danger'}
-              >
-                {statusConfig.label}
-              </Badge>
+              <Badge variant={status.variant}>{status.label}</Badge>
               {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
               {employee.w9_intake_pending && <Badge variant="info">{employee.w9_intake_closed_at ? 'W-9 intake closed' : 'W-9 requested'}</Badge>}
               {employee.configuration_review_status === 'needs_review' && <Badge variant="warning">Setup review</Badge>}
@@ -838,7 +834,7 @@ function EmployeeTableRow({
   onOpen: () => void;
   showReadiness: boolean;
 }) {
-  const statusConfig = employeeStatusConfig[employee.status];
+  const status = employeeStatusBadge(employee);
   const deptName = departments.find(d => d.id === employee.department_id)?.name;
   const activeWageRates = (employee.wage_rates || []).filter((rate) => rate.active !== false);
   const supportsHourlyMultiRate =
@@ -909,15 +905,7 @@ function EmployeeTableRow({
       </TableCell>
       <TableCell>
         <div className="flex flex-col items-start gap-2">
-          <Badge
-            variant={
-              employee.status === 'active' ? 'success' :
-              employee.status === 'inactive' ? 'default' :
-              'danger'
-            }
-          >
-            {statusConfig.label}
-          </Badge>
+          <Badge variant={status.variant}>{status.label}</Badge>
           {showReadiness && employee.readiness && <EmployeeReadinessBadge status={employee.readiness.status} />}
           {employee.intake_readiness?.profile_incomplete && <Badge variant="warning">Profile incomplete</Badge>}
           {employee.w9_intake_pending && <Badge variant="info">{employee.w9_intake_closed_at ? 'W-9 intake closed' : 'W-9 requested'}</Badge>}
