@@ -28,6 +28,24 @@ RSpec.describe "Staff Client Inbox", type: :request do
     response.parsed_body.fetch("data")
   end
 
+  it "keeps confirmed client files waiting until they're used in a payroll or set aside" do
+    period = PayrollSubmissionPeriod.create!(company: company, source: "pay_period", start_date: Date.new(2026, 12, 14),
+      end_date: Date.new(2026, 12, 27), pay_date: Date.new(2026, 12, 31))
+    submission = period.submissions.create!(company: company, revision: 1, submitted_by: client, submitted_at: Time.current,
+      content_fingerprint: SecureRandom.hex(32), request_fingerprint: SecureRandom.hex(32), no_changes: true, change_rows: [])
+    period.transition!("submit", actor: client, submission: submission)
+    expect(rows(status: "waiting").sole).to include("kind" => "payroll_submission", "id" => period.id, "waiting" => true)
+    expect(rows(status: "waiting").sole["state_label"]).to be_nil
+
+    period.transition!("acknowledge", actor: staff, submission: submission)
+    expect(period.reload.status).to eq("received")
+    expect(rows(status: "waiting").sole).to include("id" => period.id, "state" => "received", "state_label" => "Received · not in a payroll yet")
+
+    period.transition!("resolve_source", actor: staff, submission: submission, note: "Entered by hand")
+    expect(rows(status: "waiting")).to be_empty
+    expect(rows(status: "handled").map { |row| row["id"] }).to include(period.id)
+  end
+
   it "spans clients, ignores selected-company headers, and excludes other organizations/inactive clients" do
     threads = [ message_for(company), message_for(second) ]
     message_for(create(:company))
