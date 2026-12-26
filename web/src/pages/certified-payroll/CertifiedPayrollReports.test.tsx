@@ -656,8 +656,9 @@ describe('CertifiedPayrollReports', () => {
       vi.mocked(api.post).mockRejectedValueOnce(new ApiError('Commit the June 7, 2026 to June 13, 2026 payroll first.', 409));
       renderPage();
       await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
-      expect(await screen.findByText(notice)).toBeTruthy();
-      await userEvent.click(screen.getByRole('button', { name: 'Revise this report' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Revise this report' }));
+      // On the collapsed row and in the open report.
+      expect(screen.getAllByText(notice)).toHaveLength(2);
       expect((screen.getByRole('radio', { name: /Pay was corrected/ }) as HTMLInputElement).checked).toBe(true);
       expect(screen.queryByLabelText('Code (now CARP)')).toBeNull();
       await userEvent.type(screen.getByLabelText('Reason (printed on the form)'), 'Safety bonus added');
@@ -667,8 +668,9 @@ describe('CertifiedPayrollReports', () => {
         { version: 'v-signed', reason: 'Safety bonus added', kind: 'correction' }, { companyId: 4 });
     });
 
-    it('offers to rebuild a stale label revision draft as a pay correction', async () => {
+    it('offers to rebuild a stale label revision draft as a pay correction, bound to the version and digest seen', async () => {
       const draft = report({ label: '#1 (Revision 1)', revision_number: 1, revision_kind: 'non_money', stale: true, version: 'v-draft',
+        conversion_money_sha256: 'e'.repeat(64),
         revision_note: 'Revised report: revision 1 of payroll #1 replaces revision 0. Labels or the statement were corrected; amounts are unchanged.' });
       mockSigned(draft);
       vi.mocked(api.post).mockResolvedValue({ report: { ...draft, stale: false, revision_kind: 'correction' } });
@@ -678,7 +680,59 @@ describe('CertifiedPayrollReports', () => {
       expect(screen.queryByRole('button', { name: 'Revise this report' })).toBeNull();
       await userEvent.click(screen.getByRole('button', { name: 'Rebuild as a pay correction' }));
       await waitFor(() => expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/rebuild',
-        { version: 'v-draft', as_correction: true }, { companyId: 4 }));
+        { version: 'v-draft', convert_to: 'correction', money_sha256: 'e'.repeat(64) }, { companyId: 4 }));
+    });
+
+    it('offers to rebuild a pay correction draft whose correction was voided as a label or statement revision', async () => {
+      const draft = report({ label: '#1 (Revision 1)', revision_number: 1, revision_kind: 'correction', stale: true, version: 'v-draft',
+        conversion_money_sha256: 'f'.repeat(64) });
+      mockSigned(draft);
+      vi.mocked(api.post).mockResolvedValue({ report: { ...draft, stale: false, revision_kind: 'non_money' } });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Rebuild as a label or statement revision' }));
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/rebuild',
+        { version: 'v-draft', convert_to: 'non_money', money_sha256: 'f'.repeat(64) }, { companyId: 4 }));
+    });
+
+    it('shows the needs-revision notice on the collapsed report too', async () => {
+      const notice = 'A payroll on this report was voided. Build a pay correction revision once the corrected pay is committed.';
+      mockSigned(report({ status: 'signed', signature, correction_notice: notice }));
+      renderPage();
+      const row = await screen.findByRole('button', { name: /Report #1/ });
+      expect(within(row).getByText(notice)).toBeTruthy();
+      expect(within(row).getByText('Needs revision')).toBeTruthy();
+    });
+
+    it('never keeps a full SSN in the worker ID field, and clears edits when the form closes', async () => {
+      mockSigned(report({ status: 'signed', version: 'v-signed', signature }));
+      vi.mocked(api.post).mockResolvedValue({ report: report({ id: 32, label: '#1 (Revision 1)', revision_number: 1, revision_kind: 'non_money' }) });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Revise this report' }));
+      const field = screen.getByLabelText('Joaquin Cruz') as HTMLInputElement;
+      await userEvent.clear(field);
+      await userEvent.click(field);
+      await userEvent.paste('123-45-1111');
+      expect(field.value).toBe('XXX-XX-1111');
+      await userEvent.type(field, '0000');
+      expect(field.value).toBe('XXX-XX-1111');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Revise this report' }));
+      expect((screen.getByLabelText('Joaquin Cruz') as HTMLInputElement).value).toBe('XXX-XX-6789');
+      const again = screen.getByLabelText('Joaquin Cruz') as HTMLInputElement;
+      await userEvent.clear(again);
+      await userEvent.type(again, 'w-1a');
+      expect(again.value).toBe('W-1A');
+      await userEvent.click(screen.getByRole('button', { name: 'Build revision' }));
+      expect(await screen.findByText('Say why the report is being revised.')).toBeTruthy();
+      await userEvent.type(screen.getByLabelText('Reason (printed on the form)'), 'Worker ID');
+      expect(screen.queryByText('Say why the report is being revised.')).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Build revision' }));
+      expect(await screen.findByText(/Finish the worker ID/)).toBeTruthy();
+      expect(api.post).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(api.post).mock.calls)).not.toContain('123-45');
     });
   });
 

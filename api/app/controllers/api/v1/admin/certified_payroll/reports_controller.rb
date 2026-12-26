@@ -103,9 +103,11 @@ module Api
             render json: { report: report_json(report.reload, detail: true) }
           end
 
-          # as_correction: a non-money revision whose amounts moved is rebuilt as a pay correction (CP-1.8b).
+          # version: the report as the operator saw it. convert_to (CP-1.8b): switch a revision draft between correction and
+          # non_money; it also needs money_sha256, the digest the page showed (conversion_money_sha256).
           def rebuild
-            report = ::CertifiedPayroll::Reports.rebuild!(report: find_report, actor: current_user, as_correction: params[:as_correction],
+            report = ::CertifiedPayroll::Reports.rebuild!(report: find_report, actor: current_user, convert_to: params[:convert_to],
+              expected_version: params[:version].presence&.to_s, expected_money_sha256: params[:money_sha256].presence&.to_s,
               revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }
           end
@@ -364,7 +366,9 @@ module Api
 
             # The Final box is only for the project's last week: the page shows which report stands in the way.
             later = report.live? ? ::CertifiedPayroll::Reports.later_report(report) : nil
-            json.merge(::CertifiedPayroll::Reports.freshness(report)).merge(snapshot: snapshot, later_report_label: later&.label)
+            json.merge(::CertifiedPayroll::Reports.freshness(report)).merge(snapshot: snapshot, later_report_label: later&.label,
+              # CP-1.8b: a stale revision draft's money digest after a rebuild, which a kind conversion sends back.
+              conversion_money_sha256: ::CertifiedPayroll::Reports.conversion_money_sha256(report))
           end
         end
       end

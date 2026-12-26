@@ -152,6 +152,11 @@ module CertifiedPayroll
       "A supplemental correction of a paycheck on this week belongs to another worker. Ask support to review the correction."
     end
 
+    # The wage determinations in effect on a date the week holds (a No Work report's header), before any label correction.
+    def references_in_effect
+      wd_references_in_effect
+    end
+
     def build!
       pending = pending_runs
       if pending.any?
@@ -297,6 +302,12 @@ module CertifiedPayroll
     end
 
     def line_references(line)
+      self.class.line_references(line)
+    end
+
+    # The wage determination references a frozen line carries, before any label correction
+    # (a class method, so `private` above doesn't apply).
+    def self.line_references(line)
       Array(line.regime_floors).filter_map do |floor|
         next if floor["wd_number"].blank?
 
@@ -506,7 +517,8 @@ module CertifiedPayroll
         "lines_sha256" => self.class.digest(line_payload),
         "money_sha256" => self.class.digest(
           "rows" => rows.map { |row| row.slice(*money_fields) },
-          "workers" => workers.map { |worker| worker.slice("employee_id", "all_work") }
+          # The corrections list is provenance only: two supplementals that net to zero leave the pay, and this digest, as they were.
+          "workers" => workers.map { |worker| { "employee_id" => worker.fetch("employee_id"), "all_work" => worker.fetch("all_work").except("corrections") } }
         )
       }
     end

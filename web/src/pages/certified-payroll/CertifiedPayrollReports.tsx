@@ -303,12 +303,14 @@ function ProjectWeeks({
                           : `${report.totals?.workers ?? 0} worker${report.totals?.workers === 1 ? '' : 's'} · project gross $${report.totals?.project_gross ?? '0.00'}`}
                       </span>
                       {report.late_note && <span className="block text-sm text-neutral-600">{report.late_note}</span>}
+                      {report.correction_notice && <span className="block text-sm font-medium text-warning-800">{report.correction_notice}</span>}
                     </span>
                     <span className="flex flex-wrap gap-2">
                       <Badge variant={STATUS_VARIANTS[report.status]}>{STATUS_LABELS[report.status]}</Badge>
                       {report.no_work_performed && <Badge variant="outline">No Work</Badge>}
                       {report.final_report && <Badge variant="info">Final</Badge>}
                       {report.late_after_report_id !== null && <Badge variant="outline">Late</Badge>}
+                      {report.correction_notice && <Badge variant="warning">Needs revision</Badge>}
                     </span>
                   </button>
                   {openReportId === report.id && (
@@ -478,12 +480,17 @@ function ReportDetail({ companyId, reportId, canManage, portalExports, projectId
                   report.final_report ? `Report ${report.label} is no longer marked Final.` : `Report ${report.label} is marked Final.`); }}>
                 {report.final_report ? 'Unmark Final' : 'Mark as Final report'}
               </Button>
-              {report.revision_kind === 'non_money' && report.stale && (
-                <Button variant="secondary" className="min-h-11" loading={busy === 'as-correction'} loadingLabel="Rebuilding…"
-                  onClick={() => { void run('as-correction', () => certifiedPayrollApi.rebuildAsCorrection(companyId, report.id, report.version), `Report ${report.label} rebuilt as a pay correction.`); }}>
-                  Rebuild as a pay correction
-                </Button>
-              )}
+              {report.revision_kind && report.stale && report.conversion_money_sha256 && (() => {
+                const target = report.revision_kind === 'non_money' ? 'correction' : 'non_money';
+                const money = report.conversion_money_sha256;
+                return (
+                  <Button variant="secondary" className="min-h-11" loading={busy === 'convert'} loadingLabel="Rebuilding…"
+                    onClick={() => { void run('convert', () => certifiedPayrollApi.rebuildAsKind(companyId, report.id, report.version, target, money),
+                      target === 'correction' ? `Report ${report.label} rebuilt as a pay correction.` : `Report ${report.label} rebuilt as a label or statement revision.`); }}>
+                    {target === 'correction' ? 'Rebuild as a pay correction' : 'Rebuild as a label or statement revision'}
+                  </Button>
+                );
+              })()}
               <Button className="min-h-11" loading={busy === 'ready'} loadingLabel="Checking…" disabled={report.stale}
                 onClick={() => { void run('ready', () => certifiedPayrollApi.reportAction(companyId, report.id, 'ready', report.version), `Report ${report.label} is ready for signature.`); }}>
                 Mark ready for signature

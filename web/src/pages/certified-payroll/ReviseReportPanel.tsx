@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/services/api';
+import { COMPLETE_WORKER_ID, constrainWorkerId } from './labels';
 import {
   certifiedPayrollApi,
   type CertifiedReportRecord,
@@ -54,6 +55,16 @@ export function ReviseReportPanel({ companyId, report, onRevised, onStale }: {
   const [modifications, setModifications] = useState<Record<string, string>>({});
   const [identifiers, setIdentifiers] = useState<Record<number, string>>({});
 
+  // Edits never outlive the form: closing or cancelling it clears them.
+  function close(): void {
+    setOpen(false);
+    setError('');
+    setReason('');
+    setCodes({});
+    setModifications({});
+    setIdentifiers({});
+  }
+
   // Only the labels the operator changed are sent.
   function labels(): CertifiedRevisionLabels {
     return {
@@ -82,12 +93,17 @@ export function ReviseReportPanel({ companyId, report, onRevised, onStale }: {
       setError('Say why the report is being revised.');
       return;
     }
+    if (kind === 'non_money' && Object.values(identifiers).some((value) => value !== '' && !COMPLETE_WORKER_ID.test(value))) {
+      setError('Finish the worker ID: XXX-XX- and four digits, or W- and eight characters.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
       const result = await certifiedPayrollApi.reviseReport(companyId, report.id, {
         version: report.version, reason: reason.trim(), kind, ...(kind === 'non_money' ? { labels: labels() } : {}),
       });
+      close();
       onRevised(result.report);
     } catch (problem) {
       const text = problemMessage(problem, 'The revision could not be built.');
@@ -172,7 +188,10 @@ export function ReviseReportPanel({ companyId, report, onRevised, onStale }: {
               <div className="grid gap-2 sm:grid-cols-2">
                 {workers.map((worker) => (
                   <Input key={worker.employee_id} label={worker.worker_name} value={identifiers[worker.employee_id] ?? worker.worker_identifier}
-                    maxLength={11} autoComplete="off" onChange={(event) => setIdentifiers((value) => ({ ...value, [worker.employee_id]: event.target.value }))} />
+                    maxLength={11} autoComplete="off" inputMode="text" onChange={(event) => {
+                      const constrained = constrainWorkerId(event.target.value);
+                      setIdentifiers((value) => ({ ...value, [worker.employee_id]: constrained }));
+                    }} />
                 ))}
               </div>
             </fieldset>
@@ -183,12 +202,15 @@ export function ReviseReportPanel({ companyId, report, onRevised, onStale }: {
 
       <div className="space-y-1">
         <label htmlFor={`revise-reason-${report.id}`} className="text-sm font-medium text-neutral-950">Reason (printed on the form)</label>
-        <Textarea id={`revise-reason-${report.id}`} value={reason} maxLength={REASON_LIMIT} rows={3} onChange={(event) => setReason(event.target.value)} />
+        <Textarea id={`revise-reason-${report.id}`} value={reason} maxLength={REASON_LIMIT} rows={3} onChange={(event) => {
+          setReason(event.target.value);
+          if (event.target.value.trim() && error === 'Say why the report is being revised.') setError('');
+        }} />
       </div>
 
       <div className="flex flex-col gap-2 sm:flex-row">
         <Button type="submit" className="min-h-11" loading={busy} loadingLabel="Building revision…">Build revision</Button>
-        <Button type="button" variant="secondary" className="min-h-11" disabled={busy} onClick={() => { setOpen(false); setError(''); }}>Cancel</Button>
+        <Button type="button" variant="secondary" className="min-h-11" disabled={busy} onClick={close}>Cancel</Button>
       </div>
     </form>
   );

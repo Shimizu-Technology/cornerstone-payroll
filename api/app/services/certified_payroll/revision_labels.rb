@@ -55,8 +55,11 @@ module CertifiedPayroll
 
     # The operator's edits (API input) checked against the report being
     # revised, as stored entries. Anything that isn't a label is refused, so a
-    # non-money revision can't carry an amount.
-    def normalize!(input, report)
+    # non-money revision can't carry an amount. source_references: the WD
+    # references the report's frozen lines carry, before any correction
+    # (Reports.source_wd_references), so an edit to a label that stands for
+    # several of them corrects them all.
+    def normalize!(input, report, source_references: [])
       input = input.to_unsafe_h if input.respond_to?(:to_unsafe_h)
       input = {} if input.nil? || input == ""
       raise Setup::Invalid, "Send the label changes as an object." unless input.is_a?(Hash)
@@ -69,8 +72,8 @@ module CertifiedPayroll
       prior = stored(snapshot["revision"])
       {
         "classifications" => classifications!(entries!(input, "classifications"), snapshot),
-        "wd_modifications" => wd_modifications!(entries!(input, "wd_modifications"), snapshot, prior),
-        "worker_identifiers" => worker_identifiers!(entries!(input, "worker_identifiers"), snapshot)
+        "wd_modifications" => wd_modifications!(entries!(input, "wd_modifications"), snapshot, prior, source_references),
+        "worker_identifiers" => worker_identifiers!(entries!(input, "worker_identifiers"), snapshot, report.company_id)
       }
     end
 
@@ -144,6 +147,13 @@ module CertifiedPayroll
       raise Setup::Invalid, "Choose the #{field} from the report."
     end
 
+    def own_identifiers(company_id, employee_id)
+      employee = Employee.find_by(company_id: company_id, id: employee_id)
+      return [] unless employee
+
+      [ WorkerId.call(company_id: company_id, employee_id: employee.id), employee.ssn_last_four && "XXX-XX-#{employee.ssn_last_four}" ].compact
+    end
+
     def classifications!(entries, snapshot)
       rows = Array(snapshot["rows"])
       entries.map do |entry|
@@ -157,26 +167,35 @@ module CertifiedPayroll
       end.uniq { |entry| entry["classification_id"] }
     end
 
-    def wd_modifications!(entries, snapshot, prior)
-      references = Array(snapshot["wd_references"])
-      entries.map do |entry|
+    # An edit names a reference as the report shows it. Corrections can make
+    # two references show the same number (1 -> 2 next to a real 2), so the
+    # edit applies to every reference the lines carry that shows that number
+    # now, and each keeps its own entry keyed by its own number.
+    def wd_modifications!(entries, snapshot, prior, source_references)
+      shown_references = Array(snapshot["wd_references"])
+      overrides = Array(prior["wd_modifications"]).index_by { |entry| wd_key(entry) }
+      sources = Array(source_references).map { |ref| ref.slice("regime_key", "wd_number", "modification_number").transform_values(&:to_s) }.uniq
+      entries.flat_map do |entry|
         shown = { "regime_key" => entry["regime_key"].to_s, "wd_number" => entry["wd_number"].to_s,
                   "modification_number" => entry["modification_number"].to_s }
-        unless references.any? { |ref| ref.slice("regime_key", "wd_number", "modification_number") == shown }
+        unless shown_references.any? { |ref| ref.slice("regime_key", "wd_number", "modification_number") == shown }
           raise Setup::Invalid, "That wage determination isn't on this report."
         end
 
-        # The number the lines carry: the one an earlier revision corrected, if it did.
-        earlier = Array(prior["wd_modifications"]).find do |old|
-          old.slice("regime_key", "wd_number") == shown.slice("regime_key", "wd_number") &&
-            old["corrected_modification_number"] == shown["modification_number"]
+        corrected = text!(entry["corrected_modification_number"], "modification number", MODIFICATION_LIMIT)
+        targets = sources.select do |source|
+          source.slice("regime_key", "wd_number") == shown.slice("regime_key", "wd_number") &&
+            (overrides[wd_key(source)]&.fetch("corrected_modification_number") || source["modification_number"]) == shown["modification_number"]
         end
-        shown.merge("modification_number" => earlier ? earlier["modification_number"] : shown["modification_number"],
-          "corrected_modification_number" => text!(entry["corrected_modification_number"], "modification number", MODIFICATION_LIMIT))
+        raise Setup::Invalid, "That wage determination isn't on this report." if targets.empty?
+
+        targets.map { |source| source.merge("corrected_modification_number" => corrected) }
       end.uniq { |entry| wd_key(entry) }
     end
 
-    def worker_identifiers!(entries, snapshot)
+    # A worker ID can only be that worker's own: their company-scoped
+    # WorkerId, or XXX-XX- and the last four digits of their own SSN.
+    def worker_identifiers!(entries, snapshot, company_id)
       workers = Array(snapshot["workers"])
       entries.map do |entry|
         id = integer!(entry["employee_id"], "worker")
@@ -186,6 +205,9 @@ module CertifiedPayroll
         unless value.match?(WORKER_ID)
           raise Setup::Invalid, "Enter the worker ID as XXX-XX- and the last four SSN digits, or as the W- worker ID. " \
             "A full SSN never goes on the report."
+        end
+        unless own_identifiers(company_id, id).include?(value)
+          raise Setup::Invalid, "That worker ID isn't this worker's. Use their W- worker ID or XXX-XX- and the last four digits of their own SSN."
         end
 
         { "employee_id" => id, "worker_identifier" => value }

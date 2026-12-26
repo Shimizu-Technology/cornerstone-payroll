@@ -148,15 +148,22 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       original = signed_report!
       reference = original.calculation_snapshot.fetch("wd_references").first
       carpenter = j2.fetch(:carpenter)
+      worker_id = CertifiedPayroll::WorkerId.call(company_id: company.id, employee_id: worker.id)
+      someone_else = create(:employee, company: company, first_name: "Sample", last_name: "Other")
       labels = {
         "classifications" => [ { "classification_id" => carpenter.id, "code" => "CARP-F", "name" => "Carpenter (Form Work)" } ],
         "wd_modifications" => [ reference.merge("corrected_modification_number" => "2") ],
-        "worker_identifiers" => [ { "employee_id" => worker.id, "worker_identifier" => "xxx-xx-0042" } ]
+        "worker_identifiers" => [ { "employee_id" => worker.id, "worker_identifier" => worker_id.downcase } ]
       }
 
       { { "classifications" => [ { "classification_id" => carpenter.id, "gross" => "1" } ] } => /gross isn't a label/,
         { "amounts" => [] } => /amounts isn't a label/,
         { "worker_identifiers" => [ { "employee_id" => worker.id, "worker_identifier" => "123-45-6789" } ] } => /full SSN never goes/,
+        # Another worker's valid ID, or last four digits that aren't this worker's.
+        { "worker_identifiers" => [ { "employee_id" => worker.id,
+          "worker_identifier" => CertifiedPayroll::WorkerId.call(company_id: company.id, employee_id: someone_else.id) } ] } => /isn't this worker's/,
+        { "worker_identifiers" => [ { "employee_id" => worker.id, "worker_identifier" => "XXX-XX-#{worker.ssn_last_four == '0042' ? '0043' : '0042'}" } ] } =>
+          /isn't this worker's/,
         { "classifications" => [ { "classification_id" => j2.fetch(:laborer).id, "code" => "X" } ] } => /isn't on this report/ }.each do |bad, error|
         expect { revise!(original, kind: "non_money", labels: bad, reason: "Labels") }.to raise_error(CertifiedPayroll::Setup::Invalid, error)
       end
@@ -172,7 +179,7 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       expect(snapshot["wd_references"]).to eq([ reference.merge("modification_number" => "2") ])
       expect(revision.wd_references_snapshot).to eq([ reference.merge("modification_number" => "2") ])
       expect(snapshot.dig("rows", 0, "wd_references")).to eq([ reference.merge("modification_number" => "2") ])
-      expect(snapshot.dig("workers", 0, "worker_identifier")).to eq("XXX-XX-0042")
+      expect(snapshot.dig("workers", 0, "worker_identifier")).to eq(worker_id)
       expect(snapshot["notes"]).to eq([ "Revised report: revision 1 of payroll #1 replaces revision 0. Labels or the statement were corrected; amounts are unchanged." ])
       expect(reports.revision_kind(revision)).to eq("non_money")
 
@@ -198,27 +205,63 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       third = revise!(second)
       expect(third).to have_attributes(revision_number: 3)
       expect(third.calculation_snapshot.dig("rows", 0, "classification_code")).to eq("CARP-F")
-      expect(third.calculation_snapshot.dig("workers", 0, "worker_identifier")).to eq("XXX-XX-0042")
+      expect(third.calculation_snapshot.dig("workers", 0, "worker_identifier")).to eq(worker_id)
       expect(CertifiedPayrollReport.where(project_id: project.id).in_number_order.pluck(:revision_number, :status))
         .to eq([ [ 0, "superseded" ], [ 1, "superseded" ], [ 2, "superseded" ], [ 3, "draft" ] ])
     end
 
-    it "takes a statement revision with no label change, and won't let a label draft absorb a pay change unless rebuilt as a correction" do
+    it "takes a statement revision with no label change, and switches a draft's kind only as reviewed, in both directions" do
       run = committed_week!
       original = signed_report!
       revision = revise!(original, kind: "non_money", reason: "Box 5 was answered wrong")
       expect(revision.calculation_snapshot.dig("revision", "labels")).to eq(CertifiedPayroll::RevisionLabels.empty)
+      expect(reports.conversion_money_sha256(revision)).to be_nil
 
-      IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
+      supplemental, = IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
         pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
       expect(reports.freshness(revision.reload)).to eq(stale: true)
       expect { reports.mark_ready!(report: revision, actor: admin) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Rebuild it/)
       expect { reports.rebuild!(report: revision, actor: admin) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Rebuild it as a pay correction/)
-      rebuilt = reports.rebuild!(report: revision, actor: admin, as_correction: true)
+      digest = reports.conversion_money_sha256(revision)
+      convert = ->(target, kind, version: target.reload.version, money: digest) do
+        reports.rebuild!(report: target, actor: admin, convert_to: kind, expected_version: version, expected_money_sha256: money)
+      end
+      expect { reports.rebuild!(report: revision, actor: admin, convert_to: "correction") }.to raise_error(CertifiedPayroll::Setup::Invalid, /Reload/)
+      expect { convert.call(revision, "correction", version: "stale") }.to raise_error(CertifiedPayroll::Setup::Conflict, /changed since you opened it/)
+      expect { convert.call(revision, "correction", money: "0" * 64) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Payroll for this week changed/)
+      expect { convert.call(revision, "non_money") }.to raise_error(CertifiedPayroll::Setup::Conflict, /already a label or statement revision/)
+
+      rebuilt = convert.call(revision, "correction")
       expect(reports.revision_kind(rebuilt)).to eq("correction")
       expect(rebuilt.calculation_snapshot["notes"]).to eq([ "Revised report: revision 1 of payroll #1 replaces revision 0, with corrected pay." ])
       expect(all_work(rebuilt)["corrections"].size).to eq(1)
       expect(AuditLog.where(action: "certified_payroll_report#rebuild").last.metadata).to include("converted_to" => "correction")
+      expect { convert.call(rebuilt, "correction") }.to raise_error(CertifiedPayroll::Setup::Conflict, /already a pay correction/)
+
+      # The supplemental is voided on its own run, so the pay is back to revision 0's: it can't stay a pay correction.
+      PayPeriodCorrectionService.void!(authorization: rollback, pay_period: supplemental.reload, actor: admin, reason: "Bonus was paid twice",
+        acknowledge_later_runs: true)
+      expect { reports.rebuild!(report: rebuilt.reload, actor: admin) }.to raise_error(CertifiedPayroll::Setup::Conflict, /back to the revision it replaces/)
+      back = reports.conversion_money_sha256(rebuilt.reload)
+      expect(back).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
+      relabelled = convert.call(rebuilt, "non_money", money: back)
+      expect(reports.revision_kind(relabelled)).to eq("non_money")
+      expect(relabelled.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
+    end
+
+    it "treats supplementals that net to zero as no pay change" do
+      run = committed_week!
+      original = signed_report!
+      [ 100, 0 ].each do |bonus|
+        IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: bonus },
+          pay_date: Date.new(2026, 6, 26), reason: "Bonus #{bonus.zero? ? 'taken back' : 'added'}", actor: admin)
+      end
+      corrections = PayrollItem.where(employee: worker).where.not(correction_for_payroll_item_id: nil)
+      expect(corrections.pluck(:gross_pay).sum).to eq(0)
+      expect { revise!(original) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Pay on this report hasn't changed/)
+      revision = revise!(original, kind: "non_money", reason: "Both bonuses on the form")
+      expect(all_work(revision)["corrections"].size).to eq(2)
+      expect(revision.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
     end
   end
 end

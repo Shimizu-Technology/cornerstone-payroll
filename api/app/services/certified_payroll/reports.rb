@@ -428,25 +428,45 @@ module CertifiedPayroll
     end
 
     # Rebuild a draft from the committed data as it is now. Unchanged data
-    # leaves the report as it was. A non-money revision keeps its amounts: if
-    # they moved, the rebuild is refused unless as_correction turns it into a
-    # pay correction revision (the note says so, and the audit records it).
-    def rebuild!(report:, actor:, as_correction: false, revalidate: nil)
+    # leaves the report as it was. A CP-1.8b revision keeps its kind's money
+    # rule: a non-money revision whose amounts moved, or a pay correction whose
+    # amounts are back to the replaced revision's (its supplemental voided), is
+    # refused, and convert_to switches the kind instead. A conversion is bound
+    # to what the operator reviewed: the report's version and the money digest
+    # the rebuild would give (conversion_money_sha256), so a change to the
+    # draft or the payroll since then refuses it.
+    def rebuild!(report:, actor:, convert_to: nil, expected_version: nil, expected_money_sha256: nil, revalidate: nil)
+      convert_to = convert_to.to_s.presence
+      raise Setup::Invalid, "Choose a pay correction or a label or statement revision." if convert_to && !REVISION_KINDS.include?(convert_to)
+      raise Setup::Invalid, "Reload the report and try again." if convert_to && (expected_version.blank? || expected_money_sha256.blank?)
+
       with_report!(report, revalidate: revalidate) do |locked, switch, project, report|
+        check_version!(report, expected_version)
         raise Setup::Conflict, "Only a draft report can be rebuilt. Reopen it first." unless report.draft?
 
         revision = revision_block(report)
         result = builder_for(report, project, revision: revision).build!
-        converted = false
-        if revision && revision["kind"] == "non_money" && money_sha256(result.snapshot) != revision["replaces_money_sha256"]
-          unless ActiveModel::Type::Boolean.new.cast(as_correction) == true
-            raise Setup::Conflict, "Amounts on this report changed since the revision it replaces, so it can't stay a label or " \
-              "statement revision. Rebuild it as a pay correction instead."
+        fresh_money = money_sha256(result.snapshot)
+        unchanged = revision && fresh_money == revision["replaces_money_sha256"]
+        if convert_to
+          raise Setup::Conflict, "Only a revision can change between a pay correction and a label or statement revision." unless revision
+          raise Setup::Conflict, "This revision is already #{KIND_NAMES.fetch(convert_to)}." if revision["kind"] == convert_to
+          raise Setup::Conflict, "Payroll for this week changed since you opened the report. Review it again." if fresh_money != expected_money_sha256
+          if convert_to == "correction" && unchanged
+            raise Setup::Conflict, "Amounts on this report match the revision it replaces, so there's no pay correction to make."
+          end
+          if convert_to == "non_money" && !unchanged
+            raise Setup::Conflict, "Amounts on this report differ from the revision it replaces, so it can't be a label or statement revision."
           end
 
-          revision = revision.merge("kind" => "correction")
+          revision = revision.merge("kind" => convert_to)
           result = builder_for(report, project, revision: revision).build!
-          converted = true
+        elsif revision && revision["kind"] == "non_money" && !unchanged
+          raise Setup::Conflict, "Amounts on this report changed since the revision it replaces, so it can't stay a label or " \
+            "statement revision. Rebuild it as a pay correction instead."
+        elsif revision && revision["kind"] == "correction" && unchanged
+          raise Setup::Conflict, "Amounts on this report are back to the revision it replaces (a correction was voided), so it can't " \
+            "stay a pay correction. Rebuild it as a label or statement revision instead."
         end
         # An already-numbered draft whose payroll was voided may become No Work; it keeps its number.
         check_no_work!(project, report.week_starting_on) if result.no_work_performed && !report.no_work_performed
@@ -456,8 +476,34 @@ module CertifiedPayroll
         report.assign_attributes(result_attributes(result).merge(built_at: Time.current, built_by: actor))
         persist!(report)
         audit!(locked, actor, switch, "rebuild", report, before_snapshot_sha256: before, after_snapshot_sha256: report.snapshot_sha256,
-          **(converted ? { converted_to: "correction" } : {}))
+          **(convert_to ? { converted_to: convert_to } : {}))
         report
+      end
+    end
+
+    KIND_NAMES = { "correction" => "a pay correction", "non_money" => "a label or statement revision" }.freeze
+
+    # The money digest a rebuild of a stale revision draft would give now, or
+    # nil: what the page sends back to convert it (rebuild!'s convert_to).
+    def conversion_money_sha256(report)
+      return unless report.draft? && revision_block(report)
+
+      fresh = builder_for(report).build!
+      return if fresh.snapshot_sha256 == report.snapshot_sha256
+
+      money_sha256(fresh.snapshot)
+    rescue ReportBuilder::NotReady
+      nil
+    end
+
+    # The WD references the report's frozen lines carry, before any label
+    # correction; for a No Work report, those in effect that week.
+    def source_wd_references(report, project = report.project)
+      line_ids = Array(report.calculation_snapshot.is_a?(Hash) ? report.calculation_snapshot.dig("sources", "line_ids") : nil)
+      if line_ids.any?
+        PayrollItemCertifiedLine.where(company_id: report.company_id, id: line_ids).flat_map { |line| ReportBuilder.line_references(line) }.uniq
+      else
+        ReportBuilder.new(project: project, week_starting_on: report.week_starting_on).references_in_effect
       end
     end
 
@@ -531,7 +577,11 @@ module CertifiedPayroll
         end
 
         prior_labels = RevisionLabels.stored(revision_block(report))
-        edits = kind == "non_money" ? RevisionLabels.normalize!(labels, report) : RevisionLabels.empty
+        edits = if kind == "non_money"
+          RevisionLabels.normalize!(labels, report, source_references: source_wd_references(report, project))
+        else
+          RevisionLabels.empty
+        end
         prior_money = money_sha256(report.calculation_snapshot)
         block = { "kind" => kind, "number" => report.revision_number + 1, "replaces_report_id" => report.id,
                   "replaces_snapshot_sha256" => report.snapshot_sha256, "replaces_money_sha256" => prior_money,

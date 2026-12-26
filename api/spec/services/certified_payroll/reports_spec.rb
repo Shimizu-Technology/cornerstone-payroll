@@ -325,9 +325,15 @@ RSpec.describe CertifiedPayroll::Reports do
   end
 
   it "reports a week with a supplemental correction late, once a later week is reported, from the corrected pay" do
-    run = covered_run!(week1)
+    # Week 1's payroll is still open when week 2 is reported (a waiting week never holds a later one back),
+    # so once it is committed and corrected, it can only be reported late.
+    run = covered_run!(week1, commit: false)
     covered_run!(week2)
+    expect(states.fetch(week1)).to eq("waiting")
     expect(build!(week2)).to have_attributes(payroll_sequence_number: 1, late_after_report_id: nil)
+    # Week 2's commit moved the year-to-date figures week 1 was calculated on.
+    certified_calculate!(run, worker)
+    certified_commit!(run, admin)
 
     IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
       pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
