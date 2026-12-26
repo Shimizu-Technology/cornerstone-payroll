@@ -517,11 +517,11 @@ module CertifiedPayroll
 
         revision = revision_block(report)
         result = builder_for(report, project, revision: revision).build!
-        unchanged = revision && same_as_replaced?(report, revision, result.snapshot)
+        unchanged = revision && same_as_replaced?(report.company_id, replaced_snapshot!(report, revision), result.snapshot)
         if convert_to
           raise Setup::Conflict, "Only a revision can change between a pay correction and a label or statement revision." unless revision
           raise Setup::Conflict, "This revision is already #{KIND_NAMES.fetch(convert_to)}." if revision["kind"] == convert_to
-          if conversion_sha256(result.snapshot) != expected_conversion_sha256
+          if conversion_sha256(result.snapshot, report.company_id) != expected_conversion_sha256
             raise Setup::Conflict, "Payroll for this week changed since you opened the report. Review it again."
           end
           if convert_to == "correction" && unchanged
@@ -565,7 +565,7 @@ module CertifiedPayroll
       fresh = builder_for(report).build!
       return if fresh.snapshot_sha256 == report.snapshot_sha256
 
-      conversion_sha256(fresh.snapshot)
+      conversion_sha256(fresh.snapshot, report.company_id)
     rescue ReportBuilder::NotReady
       nil
     end
@@ -659,13 +659,13 @@ module CertifiedPayroll
         prior_money = money_sha256(report.calculation_snapshot)
         block = { "kind" => kind, "number" => report.revision_number + 1, "replaces_report_id" => report.id,
                   "replaces_snapshot_sha256" => report.snapshot_sha256, "replaces_money_sha256" => prior_money,
-                  "replaces_record_sha256" => record_sha256(report.calculation_snapshot),
+                  "replaces_record_sha256" => record_sha256(report.calculation_snapshot, report.company_id),
                   "labels" => RevisionLabels.merge(prior_labels, edits) }
         result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on,
           notes: [ late_note_for(report), revision_note(report.payroll_sequence_number, block["number"], kind) ].compact,
           revision: block).build!
         fresh_money = money_sha256(result.snapshot)
-        unchanged = same_as_replaced?(report, block, result.snapshot)
+        unchanged = same_as_replaced?(report.company_id, report.calculation_snapshot, result.snapshot)
         raise Setup::Conflict, AMOUNTS_CHANGED if kind == "non_money" && !unchanged
         raise Setup::Conflict, AMOUNTS_UNCHANGED if kind == "correction" && unchanged
 
@@ -681,39 +681,54 @@ module CertifiedPayroll
         audit!(locked, actor, switch, "revise", revision, supersedes_report_id: report.id, reason: reason, kind: kind,
           label_changes: RevisionLabels.count(edits), before_snapshot_sha256: report.snapshot_sha256,
           after_snapshot_sha256: revision.snapshot_sha256, before_money_sha256: prior_money, after_money_sha256: fresh_money,
-          before_record_sha256: block["replaces_record_sha256"], after_record_sha256: record_sha256(result.snapshot),
+          before_record_sha256: block["replaces_record_sha256"], after_record_sha256: record_sha256(result.snapshot, report.company_id),
           **correction_changes(report.calculation_snapshot, result.snapshot))
         revision
       end
     end
 
+    # The money digest of a snapshot, recomputed from its own rows and
+    # workers with the current formula (ReportBuilder.money_digest), never
+    # read from the stored tie_out: a report built before the formula last
+    # changed keeps its old digest, and comparing it with a fresh one would
+    # refuse a label revision and allow an empty pay correction.
     def money_sha256(snapshot)
-      snapshot.is_a?(Hash) ? snapshot.dig("tie_out", "money_sha256") : nil
+      return unless snapshot.is_a?(Hash)
+
+      ReportBuilder.money_digest(snapshot["rows"], snapshot["workers"])
     end
 
     # The record behind a snapshot: the runs, paychecks, supplementals and
-    # frozen lines it read (sources) and the lines' own digest. Keys sorted,
-    # since jsonb doesn't keep their order.
-    def record_sha256(snapshot)
+    # frozen lines it read (sources, in canonical form) and the digest of
+    # those lines, recomputed from the frozen line records (which can't change
+    # once committed) rather than read from the stored tie_out.
+    def record_sha256(snapshot, company_id)
       return unless snapshot.is_a?(Hash)
 
       sources = snapshot["sources"].is_a?(Hash) ? snapshot["sources"] : {}
-      ReportBuilder.digest("lines" => snapshot.dig("tie_out", "lines_sha256"), "sources" => sources.sort.to_h)
+      line_ids = Array(sources["line_ids"])
+      lines = line_ids.empty? ? [] : PayrollItemCertifiedLine.where(company_id: company_id, id: line_ids).to_a
+      ReportBuilder.digest("lines" => ReportBuilder.lines_digest(lines), "sources" => ReportBuilder.canonical(sources))
     end
 
-    def conversion_sha256(snapshot)
-      ReportBuilder.digest("money" => money_sha256(snapshot), "record" => record_sha256(snapshot))
+    def conversion_sha256(snapshot, company_id)
+      ReportBuilder.digest("money" => money_sha256(snapshot), "record" => record_sha256(snapshot, company_id))
     end
 
-    # Whether a snapshot is exactly what a revision replaced: the same money
-    # and the same record. A revision block written before
-    # replaces_record_sha256 existed reads the replaced report's record.
-    def same_as_replaced?(report, revision, snapshot)
-      replaced_record = revision["replaces_record_sha256"].presence || begin
-        replaced = CertifiedPayrollReport.find_by(company_id: report.company_id, id: revision["replaces_report_id"])
-        replaced && record_sha256(replaced.calculation_snapshot)
-      end
-      money_sha256(snapshot) == revision["replaces_money_sha256"] && record_sha256(snapshot) == replaced_record
+    # Whether a snapshot is exactly what the replaced revision showed: the
+    # same money and the same record, both recomputed from the replaced
+    # report's own snapshot. The digests stored in the revision block are
+    # evidence only.
+    def same_as_replaced?(company_id, replaced_snapshot, snapshot)
+      money_sha256(snapshot) == money_sha256(replaced_snapshot) &&
+        record_sha256(snapshot, company_id) == record_sha256(replaced_snapshot, company_id)
+    end
+
+    def replaced_snapshot!(report, revision)
+      replaced = CertifiedPayrollReport.find_by(company_id: report.company_id, id: revision["replaces_report_id"])
+      raise Setup::Conflict, "The revision this one replaces can't be found. Ask support to review the report." unless replaced
+
+      replaced.calculation_snapshot
     end
 
     # Which paychecks a correction revision dropped, added or restated with

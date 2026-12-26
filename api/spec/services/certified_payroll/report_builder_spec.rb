@@ -85,5 +85,12 @@ RSpec.describe CertifiedPayroll::ReportBuilder do
       expect(money([ row.merge("classification_code" => "CARP-F") ])).to eq(base)
       expect(money([ row ], [ worker.deep_merge("all_work" => { "corrections" => [ { "payroll_item_id" => 9 } ] }) ])).to eq(base)
     end
+
+    it "gives the same digest for rows and workers whose keys come back from jsonb in another order" do
+      reordered = row.to_a.reverse.to_h.merge("daily" => [ { "st_hours" => "8.0000", "date" => "2026-06-08" } ])
+      in_order = row.merge("daily" => [ { "date" => "2026-06-08", "st_hours" => "8.0000" } ])
+      expect(described_class.money_digest([ reordered ], [ worker ])).to eq(described_class.money_digest([ in_order ], [ worker ]))
+      expect(money([ in_order ])).to eq(described_class.money_digest([ in_order ], [ worker ]))
+    end
   end
 end

@@ -54,6 +54,44 @@ module CertifiedPayroll
       Digest::SHA256.hexdigest(JSON.generate(value))
     end
 
+    # Every figure a row prints or derives pay from, apprentice status included, so a non-money revision can't move any of them.
+    MONEY_FIELDS = %w[employee_id st_hours ot_hours basic_rate ot_rate st_basic_amount ot_premium_amount fringe_credit_total
+                      applied_wd_fringe_credit_total cash_in_lieu_rates cash_in_lieu_total apprentice apprentice_level
+                      project_gross daily].freeze
+
+    # The money digest of a snapshot's rows and workers, in memory or read
+    # back from jsonb: both are put in canonical form first, so they agree.
+    # The corrections list is provenance only: two supplementals that net to
+    # zero leave the pay, and this digest, as they were.
+    def self.money_digest(rows, workers)
+      digest(canonical(
+        "rows" => Array(rows).map { |row| row.slice(*MONEY_FIELDS) },
+        "workers" => Array(workers).map do |worker|
+          { "employee_id" => worker["employee_id"], "all_work" => (worker["all_work"] || {}).except("corrections") }
+        end
+      ))
+    end
+
+    # The digest of the frozen lines themselves (records, so no jsonb reorder).
+    def self.lines_digest(lines)
+      digest(lines.sort_by { |line| [ line.payroll_item_id, line.line_index ] }
+        .map { |line| { "payroll_item_id" => line.payroll_item_id }.merge(Line.from_record(line).canonical) })
+    end
+
+    # A value as jsonb gives it back (JSON types: strings, numbers, booleans,
+    # nil), with hash keys sorted at every depth. jsonb doesn't keep key order.
+    def self.canonical(value)
+      sort_keys(JSON.parse(ActiveSupport::JSON.encode(value)))
+    end
+
+    def self.sort_keys(value)
+      case value
+      when Hash then value.keys.sort.to_h { |key| [ key, sort_keys(value[key]) ] }
+      when Array then value.map { |entry| sort_keys(entry) }
+      else value
+      end
+    end
+
     def self.money(value)
       Line.decimal2(value)
     end
@@ -509,21 +547,10 @@ module CertifiedPayroll
 
     # Tie-out hashes: the frozen lines the report read, and its money figures
     # alone (so a later non-money revision can prove its amounts didn't move).
+    # Stored as evidence; revisions recompute both (Reports.money_sha256,
+    # Reports.record_sha256) rather than trust a digest an older formula wrote.
     def tie_out(rows, workers)
-      line_payload = lines.sort_by { |line| [ line.payroll_item_id, line.line_index ] }
-        .map { |line| { "payroll_item_id" => line.payroll_item_id }.merge(Line.from_record(line).canonical) }
-      # Every figure a row prints or derives pay from, apprentice status included, so a non-money revision can't move any of them.
-      money_fields = %w[employee_id st_hours ot_hours basic_rate ot_rate st_basic_amount ot_premium_amount fringe_credit_total
-                        applied_wd_fringe_credit_total cash_in_lieu_rates cash_in_lieu_total apprentice apprentice_level
-                        project_gross daily]
-      {
-        "lines_sha256" => self.class.digest(line_payload),
-        "money_sha256" => self.class.digest(
-          "rows" => rows.map { |row| row.slice(*money_fields) },
-          # The corrections list is provenance only: two supplementals that net to zero leave the pay, and this digest, as they were.
-          "workers" => workers.map { |worker| { "employee_id" => worker.fetch("employee_id"), "all_work" => worker.fetch("all_work").except("corrections") } }
-        )
-      }
+      { "lines_sha256" => self.class.lines_digest(lines), "money_sha256" => self.class.money_digest(rows, workers) }
     end
   end
 end

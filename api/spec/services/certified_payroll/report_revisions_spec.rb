@@ -243,10 +243,50 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
         acknowledge_later_runs: true)
       expect { reports.rebuild!(report: rebuilt.reload, actor: admin) }.to raise_error(CertifiedPayroll::Setup::Conflict, /back to the revision it replaces/)
       back = reports.pending_conversion_sha256(rebuilt.reload)
-      expect(back).to eq(reports.conversion_sha256(original.calculation_snapshot))
+      expect(back).to eq(reports.conversion_sha256(original.calculation_snapshot, company.id))
       relabelled = convert.call(rebuilt, "non_money", conversion: back)
       expect(reports.revision_kind(relabelled)).to eq("non_money")
       expect(relabelled.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
+    end
+
+    # A report signed before the money digest last changed keeps the digest the older formula stored. Revisions
+    # recompute both sides with the current formula, so the stored value can't decide either kind.
+    it "compares money by recomputing it, not by the digest a report signed under an older formula stored" do
+      committed_week!
+      report = reports.build!(project: project.reload, week_starting_on: week.iso8601, actor: admin)
+      older = report.calculation_snapshot.deep_dup
+      older["tie_out"]["money_sha256"] = CertifiedPayroll::ReportBuilder.digest(
+        "rows" => older["rows"].map { |row| row.slice(*%w[employee_id st_hours ot_hours basic_rate ot_rate fringe_credit_total
+                                                         cash_in_lieu_total project_gross daily]) },
+        "workers" => older["workers"].map { |worker| worker.slice("employee_id", "all_work") }
+      )
+      # A draft's snapshot can still change (the guard freezes it once signed); snapshot_sha256 is left as built.
+      report.update_column(:calculation_snapshot, older)
+      original = ready_report!(report.reload, admin)
+      raw_signature!(report: original, official: designate_official!(company, admin),
+        pdf_storage_key: "certified_payroll/company_#{company.id}/signed_reports/2026/07/#{SecureRandom.uuid}.pdf")
+      original.update!(status: "signed")
+      expect(original.reload.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(older.dig("tie_out", "money_sha256"))
+      expect(reports.money_sha256(original.calculation_snapshot)).not_to eq(older.dig("tie_out", "money_sha256"))
+
+      expect { revise!(original) }.to raise_error(CertifiedPayroll::Setup::Conflict, CertifiedPayroll::Reports::AMOUNTS_UNCHANGED)
+      revision = revise!(original, kind: "non_money", reason: "Box 5 was answered wrong")
+      expect(reports.revision_kind(revision)).to eq("non_money")
+      expect(revision.calculation_snapshot.dig("revision", "replaces_money_sha256")).to eq(reports.money_sha256(original.calculation_snapshot))
+    end
+
+    it "compares a fresh build with a report read back from jsonb, whose keys come back in another order" do
+      committed_week!
+      original = signed_report!
+      stored = CertifiedPayrollReport.find(original.id).calculation_snapshot
+      fresh = CertifiedPayroll::ReportBuilder.new(project: project.reload, week_starting_on: week).build!.snapshot
+      expect(stored["rows"].first.keys).not_to eq(fresh["rows"].first.keys)
+      expect(reports.money_sha256(stored)).to eq(reports.money_sha256(fresh))
+      expect(reports.money_sha256(stored)).to eq(stored.dig("tie_out", "money_sha256"))
+      expect(reports.record_sha256(stored, company.id)).to eq(reports.record_sha256(fresh, company.id))
+
+      revision = revise!(CertifiedPayrollReport.find(original.id), kind: "non_money", reason: "Box 5 was answered wrong")
+      expect(revision).to have_attributes(revision_number: 1)
     end
 
     # The rule: a non-money revision needs the same money and the same record (runs, paychecks, supplementals, frozen
@@ -266,7 +306,7 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       expect(reports.revision_kind(revision)).to eq("correction")
       expect(all_work(revision)["corrections"].size).to eq(2)
       expect(revision.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
-      expect(reports.record_sha256(revision.calculation_snapshot)).not_to eq(reports.record_sha256(original.calculation_snapshot))
+      expect(reports.record_sha256(revision.calculation_snapshot, company.id)).not_to eq(reports.record_sha256(original.calculation_snapshot, company.id))
     end
 
     it "takes a void and replace with the same amounts as a pay correction, never a label revision" do
@@ -284,10 +324,10 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       expect(revision.source_pay_period_ids).to eq([ replacement.id ])
       expect(revision.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
       expect(revision.calculation_snapshot.dig("revision", "replaces_record_sha256"))
-        .to eq(reports.record_sha256(original.calculation_snapshot))
+        .to eq(reports.record_sha256(original.calculation_snapshot, company.id))
       expect(AuditLog.where(action: "certified_payroll_report#revise").last.metadata)
-        .to include("before_record_sha256" => reports.record_sha256(original.calculation_snapshot),
-          "after_record_sha256" => reports.record_sha256(revision.calculation_snapshot))
+        .to include("before_record_sha256" => reports.record_sha256(original.calculation_snapshot, company.id),
+          "after_record_sha256" => reports.record_sha256(revision.calculation_snapshot, company.id))
     end
 
     # The frozen lines can't change after commit, so a figure that moves only on the report is simulated on read.
