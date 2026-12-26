@@ -669,14 +669,14 @@ module CertifiedPayroll
           raise Setup::Conflict, "Only a signed or submitted report is revised. Rebuild a draft instead."
         end
 
+        # Checked first, so an unreadable snapshot refuses before labels read it. The report being revised is the replaced revision: its digests, recomputed, or a refusal if they can't be.
+        prior = digests!(report.calculation_snapshot, report.company_id)
         prior_labels = RevisionLabels.stored(revision_block(report))
         edits = if kind == "non_money"
           RevisionLabels.normalize!(labels, report, source_references: source_wd_references(report, project))
         else
           RevisionLabels.empty
         end
-        # The report being revised is the replaced revision: its digests, recomputed, or a refusal if they can't be.
-        prior = digests!(report.calculation_snapshot, report.company_id)
         block = { "kind" => kind, "number" => report.revision_number + 1, "replaces_report_id" => report.id,
                   "replaces_snapshot_sha256" => report.snapshot_sha256, "replaces_money_sha256" => prior.fetch(:money),
                   "replaces_record_sha256" => prior.fetch(:record), "labels" => RevisionLabels.merge(prior_labels, edits) }
