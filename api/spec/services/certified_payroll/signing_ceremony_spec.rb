@@ -348,7 +348,7 @@ RSpec.describe CertifiedPayroll::SigningCeremony do
       expect(base).not_to match(/SIGNED|SUPERSEDED|DRAFT|\.pdf/)
       expect(CertifiedPayroll::SignedDocumentDownload.new(signature: signature).fetch_verified_bytes!.filename).to eq("#{base}_WET_SIGNED.png")
 
-      CertifiedPayroll::Reports.revise!(report: report, reason: "Corrected a classification", actor: admin)
+      CertifiedPayroll::Reports.revise!(report: report, reason: "Corrected a classification", kind: "non_money", actor: admin)
       expect(report.reload.status).to eq("superseded")
       download = CertifiedPayroll::SignedDocumentDownload.new(signature: signature.reload).fetch_verified_bytes!
       expect(download.filename).to eq("#{base}_WET_SIGNED.png")

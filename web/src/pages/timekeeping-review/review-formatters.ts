@@ -10,7 +10,7 @@ import type {
 import { sameLocalSecond } from '@/lib/long-break-correction';
 import { breakDisplayName, BUILT_IN_BREAK_NAMES } from '@/lib/timekeeping-break-names';
 
-export const QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60;
+// A break recorded from Dec 26, 2026 has minimum 0 (a lunch of any length is unpaid); one recorded earlier has 1800.
 
 export const REVIEW_STATUS_LABEL: Record<ShiftReviewStatus, string> = {
   pending: 'Waiting',
@@ -345,7 +345,7 @@ export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean 
 export function formatBreakLabel(
   shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal' | 'minimum_unpaid_meal_seconds' | 'break_type_label'>,
 ): string {
-  const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
+  const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? 0;
   const type = shiftBreak.break_type;
   const name = breakName(shiftBreak);
   const isMeal = type === 'unpaid_meal' || type === 'meal';
@@ -356,7 +356,8 @@ export function formatBreakLabel(
       }
       return `${name} · Paid`;
     }
-    if (!shiftBreak.qualifying_unpaid_meal) return `${name} · Unpaid`;
+    // Any lunch is unpaid, but only 30 minutes counts as the full meal the 5-hour rule asks for.
+    if (!shiftBreak.qualifying_unpaid_meal || (shiftBreak.duration_seconds ?? 0) < 1800) return `${name} · Unpaid`;
     // A company that renamed the break (say "Dinner") gets neutral wording.
     return `${name} · Unpaid · ${name === 'Lunch' ? 'Full lunch break' : 'Full meal break'}`;
   }
@@ -379,7 +380,7 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
         return 'Break in progress';
       }
       const seconds = shiftBreak.duration_seconds ?? 0;
-      const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
+      const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? 0;
       const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
       if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < minimum) {
         return `${breakName(shiftBreak)} · Paid (under ${minimum / 60} min, ${wholeBreakMinutes(seconds)}m)`;

@@ -98,23 +98,23 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
     expect(response).to have_http_status(:created), response.body
   end
 
-  it "shares the configured options and records a 35-minute lunch as paid under a 45-minute minimum" do
-    BreakPolicyHelpers.policy_settings!(company, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 45)
+  it "shares the configured options and records a relieved 20-minute lunch as unpaid (any-length lunch rule)" do
+    BreakPolicyHelpers.policy_settings!(company, rest_break_minutes: 10)
     get "/api/v1/employee/clock", headers: auth_headers
-    expect(response.parsed_body).to include("break_types" => %w[paid_rest unpaid_meal], "rest_break_minutes" => 10,
-      "minimum_unpaid_meal_minutes" => 45)
+    expect(response.parsed_body).to include("break_types" => %w[paid_rest unpaid_meal], "rest_break_minutes" => 10)
+    expect(response.parsed_body).not_to have_key("minimum_unpaid_meal_minutes")
     headers = auth_headers("CONTENT_TYPE" => "application/json")
     post "/api/v1/employee/clock/in", params: { action_key: "configured-in" }.to_json, headers: headers
     expect(response).to have_http_status(:created)
     post "/api/v1/employee/clock/breaks/start", params: { action_key: "disabled", break_type: "on_duty_meal" }.to_json, headers: headers
     expect(response.parsed_body["code"]).to eq("break_type_not_allowed")
     post "/api/v1/employee/clock/breaks/start", params: { action_key: "lunch", break_type: "unpaid_meal" }.to_json, headers: headers
-    expect(response.parsed_body.dig("break", "minimum_unpaid_meal_seconds")).to eq(2700)
-    travel 35.minutes
+    expect(response.parsed_body.dig("break", "minimum_unpaid_meal_seconds")).to eq(0)
+    travel 20.minutes
     post "/api/v1/employee/clock/breaks/end", params: { action_key: "back", fully_relieved: true }.to_json,
       headers: auth_headers("CONTENT_TYPE" => "application/json")
     expect(response).to have_http_status(:ok), response.body
-    expect(response.parsed_body.fetch("break")).to include("paid" => true, "minimum_unpaid_meal_seconds" => 2700)
+    expect(response.parsed_body.fetch("break")).to include("paid" => false, "minimum_unpaid_meal_seconds" => 0)
   end
 
   describe "Undo right after starting a break" do
@@ -188,8 +188,7 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
     end
   end
 
-  it "applies the same threshold to recovered lunch records and simulated totals" do
-    BreakPolicyHelpers.policy_settings!(company, minimum_unpaid_meal_minutes: 45)
+  it "applies the same any-length rule to recovered lunch records and simulated totals" do
     travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
       post "/api/v1/employee/clock/recoveries", params: {
         action_key: "recovered-lunch", recovery_kind: "outage_shift", recovery_source: "outage", reason: "Network outage prevented clock-in",
@@ -197,8 +196,8 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
         breaks: [ { break_type: "unpaid_meal", started_at: "2026-12-05T12:00:00+10:00", ended_at: "2026-12-05T12:35:00+10:00", fully_relieved: true } ]
       }.to_json, headers: auth_headers("CONTENT_TYPE" => "application/json")
       expect(response).to have_http_status(:created)
-      expect(response.parsed_body["shift"]).to include("worked_seconds" => 28_800, "paid_break_seconds" => 2100)
-      expect(response.parsed_body.dig("shift", "breaks", 0, "minimum_unpaid_meal_seconds")).to eq(2700)
+      expect(response.parsed_body["shift"]).to include("worked_seconds" => 28_800 - 2100, "paid_break_seconds" => 0)
+      expect(response.parsed_body.dig("shift", "breaks", 0, "minimum_unpaid_meal_seconds")).to eq(0)
     end
   end
 
@@ -782,9 +781,9 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
     end
   end
 
-  describe "qualifying unpaid meal unrounded 30-minute boundary and relief facts" do
-    it "treats 29:59.5, interrupted, and unknown-relief unpaid meals as compensable on both live and recovered paths" do
-      # Live path: 29:59.5 unpaid meal with fully_relieved: true must stay PAID (unrounded < 1800s)
+  describe "qualifying unpaid meal at any length and relief facts" do
+    it "makes a relieved 29:59.5 meal unpaid, and pays interrupted and unknown-relief meals, on live and recovered paths" do
+      # Live path: a relieved 29:59.5 unpaid meal is unpaid (any-length lunch rule, Dec 26, 2026)
       shift_id = nil
       start_at = Time.find_zone("Pacific/Guam").parse("2026-12-05 08:00:00")
       travel_to(start_at) do
@@ -806,8 +805,8 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
           headers: auth_headers("CONTENT_TYPE" => "application/json")
         expect(response).to have_http_status(:ok)
         expect(response.parsed_body.dig("break", "duration_seconds")).to eq(1799)
-        expect(response.parsed_body.dig("break", "qualifying_unpaid_meal")).to be(false)
-        expect(response.parsed_body.dig("break", "paid")).to be(true)
+        expect(response.parsed_body.dig("break", "qualifying_unpaid_meal")).to be(true)
+        expect(response.parsed_body.dig("break", "paid")).to be(false)
       end
 
       # 35-minute unpaid meal interrupted (fully_relieved: false) -> paid
@@ -862,9 +861,9 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
           headers: auth_headers("CONTENT_TYPE" => "application/json")
         expect(response).to have_http_status(:created)
         shift = response.parsed_body["shift"]
-        expect(shift["unpaid_break_seconds"]).to eq(1800) # only the exact 30:00 meal deducted
-        expect(shift["paid_break_seconds"]).to eq(1799)   # 29:59.5 stays paid
-        expect(shift["worked_seconds"]).to eq(8 * 3600 - 1800)
+        expect(shift["unpaid_break_seconds"]).to eq(1799 + 1800) # both relieved meals deducted
+        expect(shift["paid_break_seconds"]).to eq(0)
+        expect(shift["worked_seconds"]).to eq(8 * 3600 - 1799 - 1800)
       end
     end
   end
@@ -1473,17 +1472,17 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
         headers: auth_headers("CONTENT_TYPE" => "application/json")
     end
 
-    it "records the assigned site and category with the recovered shift, and pays its short meal" do
+    it "records the assigned site and category with the recovered shift, and deducts its short relieved meal" do
       travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
         recover("rec-choice-1", site_id: catalog[:hangar].id.to_s, work_category_id: catalog[:flight].id.to_s)
 
         expect(response).to have_http_status(:created), response.body
         shift = response.parsed_body["shift"]
         expect(shift["work_choice"]).to include("site_id" => catalog[:hangar].id.to_s, "work_category_name" => "Flight Hours")
-        # 8h30m elapsed; only the fully relieved 30-minute meal is unpaid.
-        expect(shift["unpaid_break_seconds"]).to eq(1800)
-        expect(shift["paid_break_seconds"]).to eq(900 + 1200)
-        expect(shift["worked_seconds"]).to eq(8 * 3600)
+        # 8h30m elapsed; both fully relieved meals (30 and 20 minutes) are unpaid, the rest break paid.
+        expect(shift["unpaid_break_seconds"]).to eq(1800 + 1200)
+        expect(shift["paid_break_seconds"]).to eq(900)
+        expect(shift["worked_seconds"]).to eq((8 * 3600) - 1200)
         expect(response.parsed_body.dig("recovery", "changes_summary", "after", "work_category_id")).to eq(catalog[:flight].id.to_s)
         choice = TenantScope.with_company(company.id) { TimekeepingWorkChoiceRecord.find_by!(shift_id: shift["id"].to_i) }
         expect(choice).to have_attributes(capture_channel: "manual_recovery", actor_user_id: worker.id,

@@ -21,7 +21,6 @@ export interface KioskBreakOption {
   kind: KioskBreakType;
   paid: boolean;
   expected_minutes: number;
-  minimum_unpaid_minutes: number | null;
 }
 
 export const DEFAULT_KIOSK_BREAK_TYPES: readonly KioskBreakType[] = ['unpaid_meal'];

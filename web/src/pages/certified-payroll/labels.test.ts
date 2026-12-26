@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addRates, dollars, fileSize, wh347Filename } from './labels';
+import { addRates, constrainWorkerId, dollars, fileSize, modificationLabel, wh347Filename } from './labels';
 
 describe('certified payroll labels', () => {
   it('adds a basic and a fringe rate to at least cents without floating-point drift', () => {
@@ -27,5 +27,18 @@ describe('certified payroll labels', () => {
     expect(wh347Filename({ ...base, revision_number: 1, status: 'superseded' as const }))
       .toBe('WH-347_PROJ-A_Payroll_4_Rev1_week_ending_2026-06-13_SUPERSEDED.pdf');
     expect(wh347Filename({ ...base, project_code: ' Hagåtña Rd / Phase 2 ' })).toBe('WH-347_Hagatna_Rd_Phase_2_Payroll_4_week_ending_2026-06-13_DRAFT.pdf');
+  });
+
+  it('lets Backspace clear a W- worker ID, and still adds the dash once a character follows the W', () => {
+    expect(constrainWorkerId('W')).toBe('W');
+    expect(constrainWorkerId('w')).toBe('W');
+    expect(constrainWorkerId('W-')).toBe('W-');
+    expect(constrainWorkerId('W1')).toBe('W-1');
+    expect(constrainWorkerId('')).toBe('');
+  });
+
+  it('reads a bare modification number as "Mod N" and shows one that names itself as it is', () => {
+    expect(modificationLabel('3')).toBe('Mod 3');
+    expect(modificationLabel('Rev 27')).toBe('Rev 27');
   });
 });

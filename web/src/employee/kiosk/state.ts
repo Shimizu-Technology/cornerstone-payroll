@@ -54,10 +54,14 @@ export const COVER_MS = GRACE_MS + 15_000;
 export const COVER_MIN_MS = GRACE_MS + 3_000;
 /** Short-shift step (4.21), in paid time, and the leaving offer (4.6) [J]. */
 export const SHORT_SHIFT_MS = 60 * 60_000;
-/** Ask one minute early. The server still checks the exact, unrounded interval. */
+/**
+ * When the lunch question is asked: at once for a lunch recorded from Dec 26, 2026 (minimum 0, a lunch of
+ * any length is unpaid); one minute before its 30-minute minimum for a lunch recorded earlier. The server
+ * still checks the exact, unrounded interval.
+ */
 export function mealQuestionMs(worker: KioskWorker): number {
-  const seconds = worker.active_break?.minimum_unpaid_meal_seconds ?? (worker.minimum_unpaid_meal_minutes ?? 30) * 60;
-  return (Math.max(1800, seconds) - 60) * 1000;
+  const seconds = worker.active_break?.minimum_unpaid_meal_seconds ?? 0;
+  return Math.max(0, seconds - 60) * 1000;
 }
 /** Job tiles per page: tablet, phone, short phone (4.7). */
 export const PAGE_TILES = { tablet: 6, phone: 3, shortPhone: 2, compact: 4 } as const;

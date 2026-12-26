@@ -117,3 +117,31 @@ export function wh347Filename(
   const mark = report.status === 'superseded' ? 'SUPERSEDED' : 'DRAFT';
   return `WH-347_${code}_Payroll_${report.payroll_sequence_number}${revision}_week_ending_${report.week_ending_on}_${mark}.pdf`;
 }
+
+/** A bare modification number reads "Mod 3"; one that already names itself ("Rev 27") is shown as it is. */
+export function modificationLabel(number: string): string {
+  return /^\d+$/.test(number) ? `Mod ${number}` : number;
+}
+
+const WORKER_ID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const MASKED_PREFIX = 'XXX-XX-';
+export const COMPLETE_WORKER_ID = new RegExp(`^(?:XXX-XX-\\d{4}|W-[${WORKER_ID_ALPHABET}]{8})$`);
+
+/**
+ * What the worker ID field may hold: "XXX-XX-" and up to four digits, or "W-" and up to eight worker ID characters.
+ * Typed or pasted digits beyond four are never kept, so a full SSN never sits in this page's state: pasting
+ * 123-45-6789 keeps only XXX-XX-6789.
+ */
+export function constrainWorkerId(raw: string): string {
+  const value = raw.toUpperCase();
+  // A lone "W" stays as it is, so Backspace from "W-" can clear the field.
+  if (value === 'W') return value;
+  if (value.startsWith('W')) {
+    return `W-${[...value.slice(1).replace(/^-/, '')].filter((char) => WORKER_ID_ALPHABET.includes(char)).join('').slice(0, 8)}`;
+  }
+  // Still typing the prefix itself.
+  if (MASKED_PREFIX.startsWith(value)) return value;
+  if (value.startsWith(MASKED_PREFIX)) return MASKED_PREFIX + value.slice(MASKED_PREFIX.length).replace(/\D/g, '').slice(0, 4);
+  const digits = value.replace(/\D/g, '');
+  return digits ? MASKED_PREFIX + digits.slice(-4) : '';
+}

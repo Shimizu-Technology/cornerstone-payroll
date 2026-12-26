@@ -76,7 +76,7 @@ export function clampTime(value: number, min: number, max: number): number {
 
 /**
  * The lunch question, as a live break end asks it (4.9): an unpaid meal whose stated length
- * reached the minimum, only where the company asks it (W-B1 meal_relief_question, off by
+ * reached the minimum it recorded (0 from Dec 26, 2026, so any length), only where the company asks it (W-B1 meal_relief_question, off by
  * default; then the answer is left out and the company's policy applies). The server asks
  * again (meal_relief_required) if this ever disagrees.
  */
@@ -86,7 +86,7 @@ export function needsMealQuestion(worker: KioskWorker, breakEnd: number | null):
   if (!brk || brk.break_type !== 'unpaid_meal' || breakEnd === null) return false;
   const start = isoMs(brk.started_at);
   if (start === null) return false;
-  const minimum = brk.minimum_unpaid_meal_seconds ?? (worker.minimum_unpaid_meal_minutes ?? 30) * 60;
+  const minimum = brk.minimum_unpaid_meal_seconds ?? 0;
   return (breakEnd - start) / 1000 >= minimum;
 }
 
@@ -94,7 +94,7 @@ export function needsMealQuestion(worker: KioskWorker, breakEnd: number | null):
 export function initialBreakEnd(worker: KioskWorker, bounds: StopEarlierBounds): number | null {
   if (bounds.breakMin === null) return null;
   const brk = worker.active_break;
-  const usualMinutes = brk?.break_type === 'paid_rest' ? worker.rest_break_minutes ?? 15 : worker.minimum_unpaid_meal_minutes ?? 30;
+  const usualMinutes = brk?.break_type === 'paid_rest' ? worker.rest_break_minutes ?? 15 : 30;
   return clampTime(bounds.breakMin + usualMinutes * MINUTE_MS, bounds.breakMin, bounds.max);
 }
 

@@ -298,13 +298,13 @@ RSpec.describe "Employee emails" do
       uploaded_logo!
       expect(EmployeeEmails::Brand.for(company).logo_url).to be_nil
 
-      ENV["RENDER_EXTERNAL_URL"] = "https://cornerstone-payroll.onrender.com/"
+      ENV["RENDER_EXTERNAL_URL"] = "https://cornerstone-payroll-usw.onrender.com/"
       expect(EmployeeEmails::Brand.for(company).logo_url)
-        .to eq("https://cornerstone-payroll.onrender.com/api/v1/public/tenant_branding/logo/harborfinch/0123456789abcdef.png")
+        .to eq("https://cornerstone-payroll-usw.onrender.com/api/v1/public/tenant_branding/logo/harborfinch/0123456789abcdef.png")
 
-      ENV["EMPLOYEE_API_URL"] = "https://cornerstone-payroll-employee-api.onrender.com/"
+      ENV["EMPLOYEE_API_URL"] = "https://cornerstone-payroll-usw-employee-api.onrender.com/"
       expect(EmployeeEmails::Brand.for(company).logo_url)
-        .to eq("https://cornerstone-payroll-employee-api.onrender.com/api/v1/public/tenant_branding/logo/harborfinch/0123456789abcdef.png")
+        .to eq("https://cornerstone-payroll-usw-employee-api.onrender.com/api/v1/public/tenant_branding/logo/harborfinch/0123456789abcdef.png")
 
       ENV["PUBLIC_API_URL"] = "https://Employee-API.example.com/"
       expect(EmployeeEmails::Brand.for(company).logo_url)
@@ -320,16 +320,14 @@ RSpec.describe "Employee emails" do
         instance_double(ActionDispatch::Request, protocol: "https://", get_header: host)
       end
 
-      expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll.onrender.com"), env: {}))
-        .to eq("https://cornerstone-payroll.onrender.com")
-      expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-employee-api.onrender.com"), env: {}))
-        .to eq("https://cornerstone-payroll-employee-api.onrender.com")
       expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-usw.onrender.com"), env: {}))
         .to eq("https://cornerstone-payroll-usw.onrender.com")
       expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-usw-employee-api.onrender.com"), env: {}))
         .to eq("https://cornerstone-payroll-usw-employee-api.onrender.com")
-      expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-api.onrender.com"), env: {}))
-        .to be_nil
+      # The retired Singapore services: Render frees a deleted service's name, so anyone could claim it.
+      %w[cornerstone-payroll-api.onrender.com cornerstone-payroll.onrender.com cornerstone-payroll-employee-api.onrender.com].each do |host|
+        expect(described_class.public_asset_origin_for(build_request.call(host), env: {})).to be_nil, host
+      end
       expect(described_class.public_asset_origin_for(build_request.call("evil.example.net"), env: {}))
         .to be_nil
     end

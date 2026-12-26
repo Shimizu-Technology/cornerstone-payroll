@@ -292,6 +292,7 @@ describe('TimekeepingShiftReview', () => {
         paid: true,
         duration_seconds: 1200,
         qualifying_unpaid_meal: false,
+        minimum_unpaid_meal_seconds: 1800,
       }),
     ).toBe('Lunch · Paid (under 30 min)');
 
@@ -334,6 +335,7 @@ describe('TimekeepingShiftReview', () => {
           started_at: '2026-12-05T12:00:00+10:00',
           ended_at: '2026-12-05T12:29:59+10:00',
           duration_seconds: 1799,
+          minimum_unpaid_meal_seconds: 1800,
           notes: null,
         },
       ],
@@ -650,6 +652,7 @@ describe('TimekeepingShiftReview', () => {
           started_at: '2026-12-08T19:00:00+10:00',
           ended_at: '2026-12-08T19:20:00+10:00',
           duration_seconds: 1200,
+          minimum_unpaid_meal_seconds: 1800,
           notes: 'Short lunch',
         },
       ],

@@ -309,28 +309,115 @@ RSpec.describe CertifiedPayroll::Reports do
       .to raise_error(CertifiedPayroll::Setup::Conflict, /Only a signed or submitted report is revised/)
     sign_report_directly!(report, admin)
     expect { described_class.revise!(report: report, reason: " ", actor: admin) }.to raise_error(CertifiedPayroll::Setup::Invalid, /Say why/)
+    # Nothing about the pay changed, so it isn't a pay correction (CP-1.8b).
+    expect { described_class.revise!(report: report, reason: "Fix", actor: admin) }
+      .to raise_error(CertifiedPayroll::Setup::Conflict, /Pay on this report, and the paychecks behind it, haven't changed/)
 
-    revision = described_class.revise!(report: report, reason: "Corrected classification label", actor: admin)
+    revision = described_class.revise!(report: report, reason: "Corrected classification label", kind: "non_money", actor: admin)
     expect(revision).to have_attributes(payroll_sequence_number: 1, revision_number: 1, status: "draft", supersedes_report_id: report.id,
-      revision_reason: "Corrected classification label", snapshot_sha256: report.snapshot_sha256)
+      revision_reason: "Corrected classification label")
+    expect(revision.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(report.calculation_snapshot.dig("tie_out", "money_sha256"))
+    expect(revision.calculation_snapshot["notes"]).to eq([ "Revised report: revision 1 of payroll #1 replaces revision 0. " \
+      "Labels or the statement were corrected; amounts are unchanged." ])
     expect(report.reload.status).to eq("superseded")
     expect(CertifiedPayrollReport.live.where(project_id: project.id).pluck(:id)).to eq([ revision.id ])
     expect(revision.label).to eq("#1 (Revision 1)")
   end
 
-  it "shows a week with a supplemental correction as blocked until CP-1.8b, without holding later weeks back" do
-    run = covered_run!(week1)
+  it "reports a week with a supplemental correction late, once a later week is reported, from the corrected pay" do
+    # Week 1's payroll is still open when week 2 is reported (a waiting week never holds a later one back),
+    # so once it is committed and corrected, it can only be reported late.
+    run = covered_run!(week1, commit: false)
     covered_run!(week2)
-    item = PayrollItem.find_by!(pay_period: run, employee: worker)
-    supplemental_run = weekly_run!(company, week1.iso8601, (week1 + 6).iso8601, "2026-06-26", run_purpose: "bonus")
-    create(:payroll_item, company: company, pay_period: supplemental_run, employee: worker, correction_for_payroll_item_id: item.id)
-
-    weeks = described_class.weeks(project.reload).index_by(&:week_starting_on)
-    expect(weeks.fetch(week1)).to have_attributes(state: "blocked_correction", message: /has a supplemental correction/)
-    # A week that can't be built doesn't hold later weeks: once CP-1.8b can report it, it is built late.
-    expect(weeks.fetch(week2).state).to eq("ready")
-    expect { build!(week1) }.to raise_error(CertifiedPayroll::ReportBuilder::NotReady, /supplemental correction/)
+    expect(states.fetch(week1)).to eq("waiting")
     expect(build!(week2)).to have_attributes(payroll_sequence_number: 1, late_after_report_id: nil)
+    # Week 2's commit moved the year-to-date figures week 1 was calculated on.
+    certified_calculate!(run, worker)
+    certified_commit!(run, admin)
+
+    IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
+      pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
+    expect(states.fetch(week1)).to eq("ready")
+    late = build!(week1)
+    expect(late).to have_attributes(payroll_sequence_number: 2, late_after_report_id: CertifiedPayrollReport.find_by!(payroll_sequence_number: 1).id)
+    expect(late.calculation_snapshot["notes"]).to eq([ "Late report for the week of June 7, 2026, submitted after report #1." ])
+    items = PayrollItem.where(employee: worker).where("pay_period_id = ? OR correction_for_payroll_item_id IS NOT NULL", run.id)
+    expect(late.calculation_snapshot.dig("workers", 0, "all_work", "gross")).to eq(format("%.2f", items.sum(:gross_pay)))
+  end
+
+  # CP-1.8b: a reported week whose committed paychecks moved since it was built says so, from one batch for the page.
+  describe "correction notices" do
+    def queries
+      count = 0
+      callback = ->(*, payload) { count += 1 unless payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name]) }
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { yield }
+      count
+    end
+
+    it "names paychecks committed after a report was built, a No Work week's included, in four queries however many reports" do
+      covered_run!(week1)
+      covered_run!(week3)
+      project.update!(requires_no_work_reports: true)
+      reports = [ build!(week1), build!(week2), build!(week3) ]
+      expect(reports.second).to have_attributes(no_work_performed: true)
+      expect(described_class.correction_notices(reports)).to eq({})
+
+      # Certified hours land on the No Work week, and a second worker is paid for week 1 on a separate run.
+      covered_run!(week2)
+      other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes", pay_rate: 15)
+      run = weekly_run!(company, week1.iso8601, (week1 + 6).iso8601, (week1 + 13).iso8601)
+      certified_entries!(run, other, admin, [ [ (week1 + 1).iso8601, 8, project, j2.fetch(:carpenter) ] ])
+      certified_calculate!(run, other)
+      certified_commit!(run, admin)
+
+      reports = reports.map(&:reload)
+      notices = described_class.correction_notices(reports)
+      expect(notices).to eq(
+        reports.first.id => "Paychecks were committed for this week that the report doesn't show. Rebuild it from payroll.",
+        reports.second.id => "Certified hours were committed for this week after this No Work report was built. Rebuild it from payroll."
+      )
+      expect(described_class.weeks(project.reload).to_h { |week| [ week.week_starting_on, week.message ] })
+        .to include(week1 => notices[reports.first.id], week2 => notices[reports.second.id], week3 => nil)
+
+      one = queries { described_class.correction_notices([ reports.first ]) }
+      all = queries { described_class.correction_notices(reports) }
+      expect(one).to eq(all)
+      expect(all).to be <= 4
+    end
+  end
+
+  # CP-1.8b lifts blocked_correction for every shape the correction services write. The two left are shapes they never
+  # write, so the week stays blocked for support, and it never holds a later week back.
+  describe "the correction shapes a report still can't show" do
+    it "blocks a week whose certified hours are on a supplemental paycheck, and still reports the next week" do
+      run1 = covered_run!(week1)
+      covered_run!(week2)
+      week3_run = covered_run!(week3)
+      PayrollItem.find_by!(pay_period: run1, employee: worker)
+        .update_columns(correction_for_payroll_item_id: PayrollItem.find_by!(pay_period: week3_run, employee: worker).id)
+
+      expect(states.fetch(week1)).to eq("blocked_correction")
+      expect(described_class.weeks(project.reload).find { |week| week.week_starting_on == week1 }.message)
+        .to match(/certified hours this week are on a supplemental correction paycheck/)
+      expect { build!(week1) }.to raise_error(/supplemental correction paycheck/)
+      expect(states.fetch(week2)).to eq("ready")
+      expect(build!(week2)).to have_attributes(payroll_sequence_number: 1, late_after_report_id: nil)
+    end
+
+    it "blocks a week with a supplemental that belongs to another worker, and still reports the next week" do
+      run1 = covered_run!(week1)
+      covered_run!(week2)
+      supplemental, = IssueCorrectivePaycheckService.issue!(original_pay_period: run1.reload, employee: worker, corrected_inputs: { bonus: 25 },
+        pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
+      other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes", pay_rate: 15)
+      supplemental.payroll_items.sole.update_columns(employee_id: other.id)
+
+      expect(states.fetch(week1)).to eq("blocked_correction")
+      expect(described_class.weeks(project.reload).find { |week| week.week_starting_on == week1 }.message)
+        .to match(/belongs to another worker/)
+      expect(states.fetch(week2)).to eq("ready")
+      expect(build!(week2)).to have_attributes(payroll_sequence_number: 1, late_after_report_id: nil)
+    end
   end
 
   describe "a change of workweek start day" do

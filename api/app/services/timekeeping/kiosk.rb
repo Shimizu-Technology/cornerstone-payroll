@@ -2296,7 +2296,7 @@ module Timekeeping
             (stated_break_end.to_r - brk.started_at.to_r) >= brk.minimum_unpaid_meal_seconds
           raise ValidationError.new(
             "meal_relief_required",
-            "Your break reached #{brk.minimum_unpaid_meal_seconds / 60} minutes. Answer whether you did any work on your break.",
+            "Answer whether you did any work on your break.",
             details: { "active_break" => serialize_active_break(brk, at: reported_at, policy: policy) }
           )
         end
@@ -2699,7 +2699,7 @@ module Timekeeping
             (occurred_at.to_r - brk.started_at.to_r) >= brk.minimum_unpaid_meal_seconds
           raise ValidationError.new(
             "meal_relief_required",
-            "Your break reached #{brk.minimum_unpaid_meal_seconds / 60} minutes. Answer whether you did any work on your break.",
+            "Answer whether you did any work on your break.",
             details: { "active_break" => serialize_active_break(brk, at: occurred_at, policy: policy) }
           )
         end

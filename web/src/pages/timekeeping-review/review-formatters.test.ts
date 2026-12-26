@@ -29,7 +29,9 @@ describe('recorded meal minimum', () => {
     } as TimekeepingShiftReviewItem;
     expect(formatShiftBreakSummary(shift)).toBe('Lunch · Paid (under 45 min, 44m)');
     expect(formatBreakLabel({ ...lunch, duration_seconds: 2700 })).toBe('Lunch · Paid');
-    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: undefined, duration_seconds: 1799 })).toBe('Lunch · Paid (under 30 min)');
+    // A lunch recorded from Dec 26, 2026 has minimum 0: a paid one was paid for another reason, never for its length.
+    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: 0, duration_seconds: 1799 })).toBe('Lunch · Paid');
+    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: 1800, duration_seconds: 1799 })).toBe('Lunch · Paid (under 30 min)');
   });
 });
 
@@ -80,11 +82,12 @@ describe('break minutes match the phone and the time clock', () => {
   });
 
   it('shows a break under a minute as < 1m instead of 0m or nothing', () => {
-    expect(formatShiftBreakSummary(lunch(40))).toBe('Lunch · Unpaid · Full lunch break (< 1m)');
+    expect(formatShiftBreakSummary(lunch(40))).toBe('Lunch · Unpaid (< 1m)');
     expect(formatShiftBreakSummary(corrected(40, 0))).toBe('< 1m unpaid lunch');
     expect(formatShiftBreakSummary(corrected(0, 40))).toBe('< 1m paid breaks');
     const short = lunch(40);
     short.breaks[0].paid = true;
+    short.breaks[0].minimum_unpaid_meal_seconds = 1800; // a lunch recorded before Dec 26, 2026
     expect(formatShiftBreakSummary(short)).toBe('Lunch · Paid (under 30 min, < 1m)');
     expect(wholeBreakMinutes(59.9)).toBe('< 1');
     expect(wholeBreakMinutes(60)).toBe('1');
@@ -196,7 +199,10 @@ describe('break names match the worker\'s Phone and Kiosk (WG-Fix-2)', () => {
     expect(breakName({ break_type: 'on_duty_meal' })).toBe('On-duty meal');
     const rest = { break_type: 'paid_rest', paid: true, duration_seconds: 600, qualifying_unpaid_meal: false };
     expect(formatBreakLabel(rest)).toBe('Short break · Paid');
-    expect(formatBreakLabel({ ...rest, break_type: 'unpaid_meal', paid: false, qualifying_unpaid_meal: true })).toBe('Lunch · Unpaid · Full lunch break');
+    const lunch = { ...rest, break_type: 'unpaid_meal', paid: false, qualifying_unpaid_meal: true };
+    expect(formatBreakLabel({ ...lunch, duration_seconds: 1800 })).toBe('Lunch · Unpaid · Full lunch break');
+    // Unpaid at any length, but under 30 minutes isn't the full meal, so it never reads "Full" beside a missed-lunch flag.
+    expect(formatBreakLabel({ ...lunch, duration_seconds: 1799 })).toBe('Lunch · Unpaid');
   });
 
   it("uses the company's own name for the break when it has one", () => {

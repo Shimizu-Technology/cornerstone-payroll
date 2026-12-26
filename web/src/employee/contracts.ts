@@ -1369,7 +1369,6 @@ export interface ClockBreakOption {
   kind: ClockBreakType;
   paid: boolean;
   expectedMinutes: number | null;
-  minimumUnpaidMinutes: number | null;
 }
 
 /** A finished unpaid lunch the worker can still say they worked through (W-B). */
@@ -1401,7 +1400,7 @@ const BREAK_KINDS = ['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const;
 /** The built-in options for a list of kinds, in the server's order, when no break_options came. */
 export function builtInBreakOptions(
   kinds: readonly ClockBreakType[],
-  lengths: { restBreakMinutes?: number; minimumUnpaidMealMinutes?: number } = {},
+  lengths: { restBreakMinutes?: number } = {},
 ): ClockBreakOption[] {
   return BREAK_KINDS.filter((kind) => kinds.includes(kind)).map((kind) => ({
     id: `built_in:${kind}`,
@@ -1410,8 +1409,7 @@ export function builtInBreakOptions(
     name: BUILT_IN_BREAK_NAMES[kind],
     kind,
     paid: kind !== 'unpaid_meal',
-    expectedMinutes: kind === 'paid_rest' ? (lengths.restBreakMinutes ?? 15) : (lengths.minimumUnpaidMealMinutes ?? 30),
-    minimumUnpaidMinutes: kind === 'unpaid_meal' ? (lengths.minimumUnpaidMealMinutes ?? 30) : null,
+    expectedMinutes: kind === 'paid_rest' ? (lengths.restBreakMinutes ?? 15) : 30,
   }));
 }
 
@@ -1423,7 +1421,7 @@ export function builtInBreakOptions(
 export function parseClockBreakOptions(
   value: unknown,
   fallbackKinds: readonly ClockBreakType[],
-  lengths: { restBreakMinutes?: number; minimumUnpaidMealMinutes?: number } = {},
+  lengths: { restBreakMinutes?: number } = {},
 ): ClockBreakOption[] {
   if (!Array.isArray(value)) return builtInBreakOptions(fallbackKinds, lengths);
   return value.flatMap((item): ClockBreakOption[] => {
@@ -1442,7 +1440,6 @@ export function parseClockBreakOptions(
       kind,
       paid: kind === 'unpaid_meal' ? row.paid === true : row.paid !== false,
       expectedMinutes: nonNegativeInt(row.expected_minutes),
-      minimumUnpaidMinutes: nonNegativeInt(row.minimum_unpaid_minutes),
     }];
   });
 }
@@ -1471,7 +1468,6 @@ export function parseLunchReport(data: unknown): ClockLunchReport | null {
 
 export interface PhoneClockState {
   restBreakMinutes?: number;
-  minimumUnpaidMealMinutes?: number;
   breakTypes?: ClockBreakType[];
   /** The breaks the worker can start, built-in or company-defined (W-B). */
   breakOptions?: ClockBreakOption[];
@@ -1608,7 +1604,8 @@ export function parseClockBreak(value: unknown): ClockBreak | null {
   if (!row || !breakId || !breakType || !status || !startedAt || !startWorkDate || !workweekStartedOn) return null;
   return {
     id: breakId,
-    minimumUnpaidMealSeconds: Math.max(1800, nonNegativeInt(row.minimum_unpaid_meal_seconds) ?? 1800),
+    // 0 from Dec 26, 2026 (a lunch of any length is unpaid); 1800 on a lunch recorded earlier.
+    minimumUnpaidMealSeconds: nonNegativeInt(row.minimum_unpaid_meal_seconds) ?? 0,
     breakType,
     captureChannel: text(row.capture_channel) ?? 'phone',
     status,
@@ -2041,7 +2038,6 @@ export function parseClockState(data: unknown): PhoneClockState | null {
   const localDate = isoDate(body.local_date);
   if (!status || !serverNow || !localDate) return null;
   const restBreakMinutes = nonNegativeInt(body.rest_break_minutes) || 15;
-  const minimumUnpaidMealMinutes = Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30);
   const breakTypes: ClockBreakType[] = Array.isArray(body.break_types)
     ? BREAK_KINDS.filter((type) => list(body.break_types, 'break_types').includes(type))
     : ['unpaid_meal'];
@@ -2050,9 +2046,8 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     canClock: bool(body.can_clock),
     cutoffControlsEnabled: bool(body.cutoff_controls_enabled),
     restBreakMinutes,
-    minimumUnpaidMealMinutes,
     breakTypes,
-    breakOptions: parseClockBreakOptions(body.break_options, breakTypes, { restBreakMinutes, minimumUnpaidMealMinutes }),
+    breakOptions: parseClockBreakOptions(body.break_options, breakTypes, { restBreakMinutes }),
     mealReliefQuestion: body.meal_relief_question === true,
     reportableLunches: parseReportableLunches(body.reportable_lunches),
     timezone: text(body.timezone) ?? 'Pacific/Guam',

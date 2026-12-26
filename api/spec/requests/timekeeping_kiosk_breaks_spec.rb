@@ -149,15 +149,14 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
   end
 
   describe "start and end" do
-    it "uses the recorded minimum after a policy edit and guards the snapshot and pay against direct writes" do
-      in_company { BreakPolicyHelpers.policy_settings!(company, minimum_unpaid_meal_minutes: 45, rest_break_minutes: 20) }
+    it "records minimum 0 at start and guards the snapshot and pay against direct writes" do
+      in_company { BreakPolicyHelpers.policy_settings!(company, rest_break_minutes: 20) }
       clock_in_at("2026-12-08 07:00")
       id = start_break_at("2026-12-08 08:00")
-      expect(@session.fetch("worker")).to include("rest_break_minutes" => 20, "minimum_unpaid_meal_minutes" => 45)
-      expect(response.parsed_body.dig("break", "minimum_unpaid_meal_seconds")).to eq(2700)
+      expect(@session.fetch("worker")).to include("rest_break_minutes" => 20)
+      expect(@session.fetch("worker")).not_to have_key("minimum_unpaid_meal_minutes")
+      expect(response.parsed_body.dig("break", "minimum_unpaid_meal_seconds")).to eq(0)
       in_company do
-        setting = TimekeepingPolicySetting.find_by!(company: company)
-        setting.update!(minimum_unpaid_meal_minutes: 30, version: setting.version + 1)
         row = TimekeepingBreak.find(id)
         expect { row.update!(minimum_unpaid_meal_seconds: 1800) }.to raise_error(ActiveRecord::ReadonlyAttributeError)
         expect(row.update(paid: false)).to be(false)
@@ -168,28 +167,29 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
           end
         end.to raise_error(ActiveRecord::StatementInvalid, /timekeeping_breaks_compensation_check/)
         attrs = { status: "completed", ended_at: row.started_at + 35.minutes, duration_seconds: 2100, end_work_date: row.start_work_date,
-          fully_relieved: true, end_action_key: "forged", paid: false, qualifying_unpaid_meal: true }
+          fully_relieved: false, end_action_key: "forged", paid: false, qualifying_unpaid_meal: true }
         [ attrs, attrs.merge(minimum_unpaid_meal_seconds: 1800) ].each do |values|
           expect do
             ApplicationRecord.transaction(requires_new: true) { TimekeepingBreak.where(id: id).update_all(values) }
           end.to raise_error(ActiveRecord::StatementInvalid, /PG::CheckViolation/)
         end
       end
-      end_break_at("2026-12-08 08:35", fully_relieved: true)
-      expect(response.parsed_body.fetch("break")).to include("paid" => true, "minimum_unpaid_meal_seconds" => 2700)
+      end_break_at("2026-12-08 08:15", fully_relieved: true)
+      expect(response.parsed_body.fetch("break")).to include("paid" => false, "minimum_unpaid_meal_seconds" => 0)
     end
 
-    it "requires a relief answer at exactly the configured minimum and pays on-duty meals" do
+    it "requires a relief answer for a lunch of any length when asked, and pays on-duty meals" do
       in_company do
         Timekeeping::PolicySettings.update!(company: company, actor: admin, expected_version: 1,
-          attributes: { minimum_unpaid_meal_minutes: 45, break_types: %w[unpaid_meal on_duty_meal] })
+          attributes: { break_types: %w[unpaid_meal on_duty_meal] })
       end
       clock_in_at("2026-12-08 07:00")
       start_break_at("2026-12-08 08:00")
-      end_break_at("2026-12-08 08:45")
+      end_break_at("2026-12-08 08:05")
       expect(response.parsed_body["code"]).to eq("meal_relief_required")
-      expect(response.parsed_body.dig("active_break", "minimum_unpaid_meal_seconds")).to eq(2700)
-      end_break_at("2026-12-08 08:45", fully_relieved: true)
+      expect(response.parsed_body["error"] || response.parsed_body["message"]).to eq("Answer whether you did any work on your break.")
+      expect(response.parsed_body.dig("active_break", "minimum_unpaid_meal_seconds")).to eq(0)
+      end_break_at("2026-12-08 08:05", fully_relieved: true)
       expect(response.parsed_body.dig("break", "paid")).to be(false)
       start_break_at("2026-12-08 09:00", "on_duty_meal")
       end_break_at("2026-12-08 09:50")
@@ -205,7 +205,9 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
         expect(brk).to have_attributes(capture_channel: "kiosk", actor_user_id: nil, employee_account_link_id: nil,
           kiosk_device_id: @device[:id].to_i, paid: true, fully_relieved: nil)
 
-        end_break_at("2026-12-08 10:10", action_key: "end-#{type}", shift_id: shift_id, break_id: break_id)
+        # Asked here (meal_relief_question on), so the lunch carries an answer: "I worked" keeps it paid.
+        relief = type == "unpaid_meal" ? { fully_relieved: false } : {}
+        end_break_at("2026-12-08 10:10", action_key: "end-#{type}", shift_id: shift_id, break_id: break_id, **relief)
         expect(response).to have_http_status(:ok), response.body
         body = response.parsed_body
         expect(body).to include("action" => "break_end", "status" => "working", "review_exceptions" => [])
@@ -220,11 +222,11 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
 
         # Replay returns the stored result; the same key with another body is refused.
         at("2026-12-08 10:11") do
-          kiosk_post("breaks/end", { action_key: "end-#{type}", shift_id: shift_id, break_id: break_id })
+          kiosk_post("breaks/end", { action_key: "end-#{type}", shift_id: shift_id, break_id: break_id, **relief })
           expect(response).to have_http_status(:ok)
           expect(response.headers["X-Idempotent-Replay"]).to eq("true")
           expect(response.parsed_body).to eq(body)
-          kiosk_post("breaks/end", { action_key: "end-#{type}", shift_id: shift_id, break_id: break_id, fully_relieved: false })
+          kiosk_post("breaks/end", { action_key: "end-#{type}", shift_id: shift_id, break_id: break_id, fully_relieved: true })
           expect(response).to have_http_status(:conflict)
           expect(response.parsed_body["code"]).to eq("clock_action_key_reused")
         end
@@ -299,14 +301,16 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
     end
   end
 
-  describe "the meal rule at 30:00" do
-    it "pays 29:59 with relief, makes 30:00 with relief unpaid and qualifying, and pays relief false and an unanswered short meal" do
+  describe "the meal rule at any length (Dec 26, 2026)" do
+    it "makes a relieved lunch of 1, 19, 20, 29:59 or 30 minutes unpaid and qualifying, and pays relief false" do
       clock_in_at("2026-12-08 07:00")
       cases = [
-        [ "08:00", "08:29:59", { fully_relieved: true }, true ],
-        [ "09:00", "09:30:00", { fully_relieved: true }, false ],
-        [ "10:00", "10:45:00", { fully_relieved: false }, true ],
-        [ "11:00", "11:20:00", {}, true ]
+        [ "08:00", "08:01:00", { fully_relieved: true }, false ],
+        [ "08:10", "08:29:00", { fully_relieved: true }, false ],
+        [ "08:30", "08:50:00", { fully_relieved: true }, false ],
+        [ "09:00", "09:29:59", { fully_relieved: true }, false ],
+        [ "09:40", "10:10:00", { fully_relieved: true }, false ],
+        [ "10:20", "10:40:00", { fully_relieved: false }, true ]
       ]
       cases.each do |start, finish, body, paid|
         break_id = start_break_at("2026-12-08 #{start}")
@@ -940,7 +944,7 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
         token = sign_in!
         expect(kiosk_post("breaks/end", { action_key: "end-second-wt2b", shift_id: shift_id, break_id: second, fully_relieved: true },
           token: token)).to have_http_status(:ok)
-        expect(response.parsed_body.dig("break", "paid")).to be(true)
+        expect(response.parsed_body.dig("break", "paid")).to be(false)
         travel 3.seconds
         post "/api/v1/kiosk/actions/end-second-wt2b/undo", params: {}.to_json, headers: {
           "CONTENT_TYPE" => "application/json",
@@ -954,19 +958,19 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
       end
     end
 
-    it "leaves paid rest breaks, short meals and not-relieved meals in paid time" do
+    it "leaves paid rest breaks and not-relieved meals in paid time, and takes out a short relieved lunch" do
       shift_id = clock_in_at("2026-12-08 07:00")
       rest = start_break_at("2026-12-08 08:00", "paid_rest")
       expect(end_break_at("2026-12-08 08:10", shift_id: shift_id, break_id: rest)).to have_http_status(:ok)
       short = start_break_at("2026-12-08 09:00")
       expect(end_break_at("2026-12-08 09:20", shift_id: shift_id, break_id: short, fully_relieved: true)).to have_http_status(:ok)
-      expect(response.parsed_body.dig("break", "paid")).to be(true)
+      expect(response.parsed_body.dig("break", "paid")).to be(false)
       interrupted = start_break_at("2026-12-08 10:00")
       expect(end_break_at("2026-12-08 10:35", shift_id: shift_id, break_id: interrupted, fully_relieved: false)).to have_http_status(:ok)
       expect(response.parsed_body.dig("break", "paid")).to be(true)
 
       at("2026-12-08 10:50") { sign_in! }
-      expect(active_shift_payload).to include("ended_unpaid_break_seconds" => 0)
+      expect(active_shift_payload).to include("ended_unpaid_break_seconds" => 20 * 60)
     end
   end
 
@@ -1088,21 +1092,20 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
       at(local) { kiosk_post("breaks/worked_lunch_reports", { action_key: key, break_id: break_id }) }
     end
 
-    it "saves an unanswered lunch unpaid by company policy, keeps a short one paid, and offers the report" do
+    it "saves an unanswered lunch unpaid by company policy at any length, and offers the report" do
       shift_id = clock_in_at("2026-12-08 07:00")
       lunch = start_break_at("2026-12-08 11:00")
       expect(end_break_at("2026-12-08 11:40")).to have_http_status(:ok), response.body
       expect(response.parsed_body["break"]).to include("paid" => false, "meal_relief_source" => "company_policy")
       short = start_break_at("2026-12-08 13:00")
       expect(end_break_at("2026-12-08 13:20")).to have_http_status(:ok)
-      expect(response.parsed_body["break"]).to include("paid" => true, "meal_relief_source" => nil)
+      expect(response.parsed_body["break"]).to include("paid" => false, "meal_relief_source" => "company_policy")
 
       at("2026-12-08 13:30") { sign_in! }
       worker = @session.fetch("worker")
       expect(worker).to include("meal_relief_question" => false)
       expect(worker["break_options"].map { |option| option["kind"] }).to eq(%w[paid_rest unpaid_meal])
-      expect(worker["reportable_lunches"].map { |row| row["break_id"] }).to eq([ lunch.to_s ])
-      expect(short).to be_present
+      expect(worker["reportable_lunches"].map { |row| row["break_id"] }).to contain_exactly(lunch.to_s, short.to_s)
       expect(shift_id).to be_present
     end
 

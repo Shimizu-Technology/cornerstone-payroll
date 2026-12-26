@@ -57,14 +57,17 @@ RSpec.describe "WH-347 PDF figures parity (CertifiedPayroll::Wh347Pdf)" do
     }
   end
 
+  # The committed paycheck, plus its active supplemental corrections (CP-1.8b): together, the corrected paycheck.
   def paycheck(run, employee)
     item = PayrollItem.find_by!(pay_period_id: run.id, employee_id: employee.id)
-    withholding = item.withholding_tax.to_d + item.additional_withholding.to_d
-    fica = item.social_security_tax.to_d + item.medicare_tax.to_d
+    items = [ item ] + PayrollItem.where(correction_for_payroll_item_id: item.id).financially_reportable.to_a
+    sum = ->(&field) { items.sum(BigDecimal("0")) { |paid| field.call(paid).to_d } }
+    withholding = sum.call { |paid| paid.withholding_tax.to_d + paid.additional_withholding.to_d }
+    fica = sum.call { |paid| paid.social_security_tax.to_d + paid.medicare_tax.to_d }
+    total = sum.call(&:total_deductions)
     {
-      all_work_gross: money(item.gross_pay), withholding: money(withholding), fica: money(fica),
-      other: money(item.total_deductions.to_d - withholding - fica),
-      total_deductions: money(item.total_deductions), net: money(item.net_pay)
+      all_work_gross: money(sum.call(&:gross_pay)), withholding: money(withholding), fica: money(fica),
+      other: money(total - withholding - fica), total_deductions: money(total), net: money(sum.call(&:net_pay))
     }
   end
 
@@ -100,6 +103,27 @@ RSpec.describe "WH-347 PDF figures parity (CertifiedPayroll::Wh347Pdf)" do
       expect(pdf.fetch(:rows).length).to eq(2)
       # The rows' project gross is this project's share; with private work the paycheck is larger.
       expect(pdf.fetch(:rows).sum { |row| row.fetch(:project_gross) }).to be < pdf.fetch(:rows).first.fetch(:all_work_gross)
+    end
+  end
+
+  it "prints a pay correction revision's All Work as the original paycheck plus its supplemental correction (CP-1.8b)" do
+    travel_to(Time.find_zone("Pacific/Guam").parse("2026-07-01 09:00")) do
+      reports, built = build_reports("j2_split_trades_private_ot", week_starting_on: "2026-06-07")
+      run = built.fetch(:runs).values.sole
+      admin, employee = built.values_at(:admin, :employee)
+      report = ready_report!(reports.sole, admin)
+      sign_report_directly!(report, admin)
+      before = assert_report_parity!(report.reload, run: run, employee: employee, fixture: :j2_before_correction)
+
+      IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: employee,
+        corrected_inputs: { additional_withholding_override: 5 }, pay_date: Date.new(2026, 6, 26),
+        reason: "Employee asked for extra withholding", actor: admin)
+      revision = CertifiedPayroll::Reports.revise!(report: report.reload, reason: "Extra withholding paid by a corrective paycheck",
+        actor: admin, expected_version: report.reload.version)
+      after = assert_report_parity!(revision, run: run, employee: employee, fixture: :j2_corrected)
+      expect(after.fetch(:rows).map { |row| row.values_at(*ROW_FIGURES) }).to eq(before.fetch(:rows).map { |row| row.values_at(*ROW_FIGURES) })
+      expect(after.fetch(:rows).first.fetch(:withholding) - before.fetch(:rows).first.fetch(:withholding)).to eq(BigDecimal("5"))
+      expect(after.fetch(:rows).first.fetch(:net) - before.fetch(:rows).first.fetch(:net)).to eq(BigDecimal("-5"))
     end
   end
 

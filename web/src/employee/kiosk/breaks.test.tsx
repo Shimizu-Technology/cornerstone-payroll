@@ -175,7 +175,7 @@ describe('direct break buttons on clocked-in worker screen (Item 5)', () => {
     await signIn();
     expect(screenName()).toBe('worker');
     const rest = screen.getByRole('button', { name: 'Short break, 15 min · Paid' });
-    const meal = screen.getByRole('button', { name: 'Lunch, Unpaid if 30+ min off duty · Shorter counts as paid' });
+    const meal = screen.getByRole('button', { name: 'Lunch, Unpaid if off duty the whole time' });
     // Rest first, then meal; both forward-locked, both in band A, each with its own SVG icon.
     expect(rest.compareDocumentPosition(meal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (const tile of [rest, meal]) {
@@ -191,11 +191,11 @@ describe('direct break buttons on clocked-in worker screen (Item 5)', () => {
 
   it('shows rest then meal whatever order the server sends, then the optional on-duty meal', async () => {
     await boot();
-    await signIn(session({ rest_break_minutes: 20, minimum_unpaid_meal_minutes: 45, break_types: ['on_duty_meal', 'unpaid_meal', 'paid_rest'] }));
+    await signIn(session({ rest_break_minutes: 20, break_types: ['on_duty_meal', 'unpaid_meal', 'paid_rest'] }));
     const buttons = [...document.querySelectorAll('[data-band="A"] [data-kiosk-break-type]')].map((el) => el.getAttribute('data-kiosk-break-type'));
     expect(buttons).toEqual(['paid_rest', 'unpaid_meal', 'on_duty_meal']);
     expect(screen.getByText('20 min · Paid')).toBeTruthy();
-    expect(screen.getByText('Unpaid if 45+ min off duty · Shorter counts as paid')).toBeTruthy();
+    expect(screen.getByText('Unpaid if off duty the whole time')).toBeTruthy();
     expect(screen.getByText('Paid · Staying on duty')).toBeTruthy();
   });
 
@@ -207,7 +207,7 @@ describe('direct break buttons on clocked-in worker screen (Item 5)', () => {
     expect(api.startBreak).toHaveBeenCalledTimes(1);
     expect(api.startBreak.mock.calls[0][2]).toMatchObject({ breakType: 'unpaid_meal', shiftId: '201' });
     expect(heading('Your lunch started')).toBeTruthy();
-    expect(screen.getByText("Lunch · unpaid if off duty for 30+ min. Sign in again when you're back.")).toBeTruthy();
+    expect(screen.getByText("Lunch · unpaid if off duty the whole time. Sign in again when you're back.")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
   });
 
@@ -278,17 +278,26 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     await boot();
     api.endBreak.mockResolvedValue(endResult({ minimum_unpaid_meal_seconds: 2700, paid: true, duration_seconds: 2638 }));
     const worker = onBreak('unpaid_meal', `2026-12-07T${time}+10:00`);
-    await signIn(session({ ...worker, minimum_unpaid_meal_minutes: 30, active_break: { ...worker.active_break!, minimum_unpaid_meal_seconds: 2700 } }));
+    await signIn(session({ ...worker, active_break: { ...worker.active_break!, minimum_unpaid_meal_seconds: 2700 } }));
     await tap('Back to work, End my lunch');
     expect(screenName()).toBe(expected);
     if (expected === 'success') expect(screen.getByText(/paid \(under 45 minutes\)/)).toBeTruthy();
   });
 
-  it('a meal under 29:00 (28:58 at the tap) ends immediately without the question, sends fully_relieved omitted, and success says paid (under 30 minutes)', async () => {
+  it('asks a lunch recorded from Dec 26, 2026 (minimum 0) at any length', async () => {
     await boot();
-    api.endBreak.mockResolvedValue(endResult({ started_at: '2026-12-07T08:31:03+10:00', duration_seconds: 1_746, fully_relieved: null, qualifying_unpaid_meal: false, paid: true }));
+    const worker = onBreak('unpaid_meal', '2026-12-07T08:55:00+10:00');
+    await signIn(session({ ...worker, active_break: { ...worker.active_break!, minimum_unpaid_meal_seconds: 0 } }));
+    await tap('Back to work, End my lunch');
+    expect(screenName()).toBe('mealQuestion');
+  });
+
+  it('an older lunch (30-minute minimum) under 29:00 ends immediately without the question, sends fully_relieved omitted, and success says paid (under 30 minutes)', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ started_at: '2026-12-07T08:31:03+10:00', duration_seconds: 1_746, fully_relieved: null, qualifying_unpaid_meal: false, paid: true, minimum_unpaid_meal_seconds: 1800 }));
     // The server clock runs on from sign-in, so 28:57 there is 28:58 when the forward lock lets the tap through.
-    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:31:03+10:00')));
+    const worker = onBreak('unpaid_meal', '2026-12-07T08:31:03+10:00');
+    await signIn(session({ ...worker, active_break: { ...worker.active_break!, minimum_unpaid_meal_seconds: 1800 } }));
     await tap('Back to work, End my lunch');
     expect(heading('Were you fully off duty for your whole lunch?')).toBeNull();
     expect(api.endBreak).toHaveBeenCalledTimes(1);
@@ -429,11 +438,13 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     api.endBreak
       .mockRejectedValueOnce(new KioskApiError('raw', 422, 'meal_relief_required'))
       .mockResolvedValueOnce(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false, duration_seconds: 1_812 }));
-    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:31:05+10:00')));
+    // An older lunch with the 30-minute minimum, ended just before the question would show.
+    const worker = onBreak('unpaid_meal', '2026-12-07T08:31:05+10:00');
+    await signIn(session({ ...worker, active_break: { ...worker.active_break!, minimum_unpaid_meal_seconds: 1800 } }));
     await tap('Back to work, End my lunch');
     expect(screenName()).toBe('mealQuestion');
     const alert = screen.getByRole('alert');
-    expect(alert.textContent).toBe('Your lunch reached the lunch minimum, so we need to ask.');
+    expect(alert.textContent).toBe('We need to ask about your lunch before saving.');
     expect(screen.queryByText(/^Lunch · /)).toBeNull();
     expect(screen.queryByText('raw')).toBeNull();
     expect(screen.getByText('Your lunch has NOT ended yet. Answer to end it.')).toBeTruthy();
@@ -697,7 +708,7 @@ describe('W3 tap safety (4.22, 11.2 #20)', () => {
 describe('break options and lunch report (W-B2)', () => {
   const option = (id: string, name: string, kind: KioskBreakType, over: Record<string, unknown> = {}) => ({
     id, company_break_type_id: id, built_in_key: null, name, kind, paid: kind !== 'unpaid_meal',
-    expected_minutes: kind === 'paid_rest' ? 10 : null, minimum_unpaid_minutes: kind === 'unpaid_meal' ? 30 : null, ...over,
+    expected_minutes: kind === 'paid_rest' ? 10 : null, ...over,
   });
   const lunchOnly = { break_types: ['unpaid_meal'] as KioskBreakType[], meal_relief_question: false };
 
@@ -705,11 +716,11 @@ describe('break options and lunch report (W-B2)', () => {
     await boot(['unpaid_meal']);
     api.startBreak.mockResolvedValue(startResult('unpaid_meal'));
     await signIn(session(lunchOnly));
-    expect(screen.getByRole('button', { name: 'Lunch, Unpaid · 30+ min' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Lunch, Unpaid' })).toBeTruthy();
     await tap(/^Lunch,/);
     expect(api.startBreak).toHaveBeenCalledTimes(1);
     expect(api.startBreak.mock.calls[0][2]).toMatchObject({ breakType: 'unpaid_meal' });
-    expect(screen.getByText(/unpaid when 30\+ min/)).toBeTruthy();
+    expect(screen.getByText("Lunch · unpaid. Sign in again when you're back.")).toBeTruthy();
   });
 
   it('a company break type sends its id', async () => {
