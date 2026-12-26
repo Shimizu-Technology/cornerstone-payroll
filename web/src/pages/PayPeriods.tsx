@@ -9,6 +9,7 @@ import { PayrollCalculationIssues, type PayrollCalculationFailure } from '@/comp
 import { useFeedback, useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type ReactElement } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { useUrlSearchText } from '@/hooks/useUrlSearchText';
 import { AlertCircle, Ellipsis, LockKeyhole, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
@@ -222,6 +223,7 @@ export function PayPeriods() {
     if (key !== 'page') next.delete('page');
     setSearchParams(next, { replace });
   };
+  const [searchText, setSearchText] = useUrlSearchText(searchTerm, (value) => updateViewParam('search', value, true));
   const loadRequestIdRef = useRef(0);
   const activeCompanyIdRef = useRef(activeCompanyId);
   const payPeriodViewKeyRef = useRef(payPeriodViewKey);
@@ -1101,8 +1103,8 @@ export function PayPeriods() {
             <Input
               aria-label="Search pay periods"
               placeholder="Search pay periods..."
-              value={searchTerm}
-              onChange={(e) => updateViewParam('search', e.target.value, true)}
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
               className="pl-10"
             />
           </div>

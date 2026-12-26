@@ -40,6 +40,7 @@ import {
   getInitials,
 } from '@/lib/utils';
 import { clientEmployeesApi, employeesApi, departmentsApi, clientDepartmentsApi } from '@/services/api';
+import { useUrlSearchText } from '@/hooks/useUrlSearchText';
 import { clientEmployeeLifecycleApi } from '@/services/clientEmployeeLifecycle';
 import { EmployeeReadinessBadge } from './EmployeeReadinessCard';
 import { useAuth } from '@/contexts/AuthContext';
@@ -299,9 +300,7 @@ export function EmployeeList() {
     setSearchParams(newParams, { replace });
   };
 
-  const handleSearch = (value: string): void => {
-    updateFilter('search', value, true);
-  };
+  const [searchText, handleSearch] = useUrlSearchText(search, (value) => updateFilter('search', value, true));
 
   const toggleSort = (column: 'name' | 'department' | 'rate' | 'status') => {
     const nextDirection = sortBy === column && sortDirection === 'asc' ? 'desc' : 'asc';
@@ -451,7 +450,7 @@ export function EmployeeList() {
               type="text"
               aria-label="Search employees"
               placeholder="Search employees..."
-              value={search}
+              value={searchText}
               onChange={(e) => handleSearch(e.target.value)}
               className="pl-10"
             />
