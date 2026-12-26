@@ -76,19 +76,21 @@ test('an approval-first new hire sends its payment method and says who has it', 
   await expect(page.getByLabel('Salary Type')).toHaveCount(0);
   await method.selectOption('paper_check');
 
-  await page.getByLabel('First Name').fill('Wren');
-  await page.getByLabel('Last Name').fill('Okabe');
-  await page.locator('[name="ssn"]').fill('900112233');
-  await page.getByLabel(/Re-enter Social Security Number/).fill('900112233');
-  await page.getByLabel('Date of Birth').fill('1994-02-03');
-  await page.getByLabel('Hire Date').fill('2026-12-20');
-  await page.getByRole('textbox', { name: /^Hourly Rate|^Pay Rate/ }).first().fill('9.25');
-  await page.getByLabel('Address Line 1').fill('12 Sample Way');
-  await page.getByLabel('City', { exact: true }).fill('Hagåtña');
-  await page.getByLabel('State', { exact: true }).fill('GU');
-  await page.getByLabel('ZIP Code').fill('96910');
-  const effective = page.getByLabel(/^Effective date/);
-  if (await effective.count()) await effective.fill('2026-12-20');
+  const box = (name: RegExp) => page.getByRole('textbox', { name });
+  await box(/^First Name/).fill('Wren');
+  await box(/^Last Name/).fill('Okabe');
+  await box(/^Social Security Number/).fill('900112233');
+  await box(/^Re-enter Social Security Number/).fill('900112233');
+  await box(/^Date of Birth/).fill('1994-02-03');
+  await box(/^Hire Date/).fill('2026-12-20');
+  const rateLabel = box(/^Rate Label/);
+  if (await rateLabel.count()) await rateLabel.fill('Regular');
+  await box(/^Hourly Rate|^Pay Rate/).first().fill('9.25');
+  await box(/^Address Line 1/).fill('12 Sample Way');
+  await box(/^City/).fill('Hagåtña');
+  await box(/^State/).fill('GU');
+  await box(/^ZIP Code/).fill('96910');
+  await box(/^Effective date/).fill('2026-12-20');
   await expect(page.getByText('Copy the box they checked in Step 1(c) of their W-4.')).toBeVisible();
   await page.getByRole('button', { name: /Create Employee|Save employee/ }).click();
 
