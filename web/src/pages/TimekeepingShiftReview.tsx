@@ -4,6 +4,7 @@ import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, Slider
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { ShortLunchNote } from '@/components/timekeeping/ShortLunchNote';
 import { BulkReviewDialog, ReviewBatchesPanel, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
 import { ShiftChangeRequestsPanel } from '@/components/timekeeping/ShiftChangeRequestsPanel';
 import { WhosInNowSection, WhosInNowStrip } from '@/components/timekeeping/WhosInNow';
@@ -2260,6 +2261,19 @@ function TimekeepingShiftReviewContent({
                                   {policyReasons.map((reason) => reason.detail).join(' · ')}
                                 </p>
                               )}
+                              {(shift.short_lunches ?? []).map((lunch) => (
+                                <ShortLunchNote key={lunch.break_id} lunch={lunch}>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    aria-label={`Open ${name}'s shift to mark the lunch paid`}
+                                    onClick={() => void openShiftDrawer(shift.id)}
+                                  >
+                                    Open to mark paid
+                                  </Button>
+                                </ShortLunchNote>
+                              ))}
                               {needsReapproval(shift) && shift.reapproval_reason && (
                                 <p className="text-xs text-warning-800" data-testid="shift-row-reapproval-reason">
                                   {shift.reapproval_reason.summary}

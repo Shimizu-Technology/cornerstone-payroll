@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { Link, useSearchParams } from 'react-router';
 import { AlertTriangle, ChevronDown, ChevronRight, Download, FileText, History, Loader2, Pencil, RefreshCw } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
+import { ShortLunchNote } from '@/components/timekeeping/ShortLunchNote';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -393,6 +394,11 @@ function Review({ report, filter, onFilter, catalog, rules, onCorrected, onConfl
     return Array.from(map.entries());
   }, [flagged]);
   const showOpen = filter === 'all' || filter === 'unresolved';
+  // Short unpaid lunches are a note, not a flag: they never change the time or the export.
+  const shortLunches = filter === 'all'
+    ? Object.values(report.targets).flatMap((target) => (target.short_lunches ?? []).map((lunch) => ({ target, lunch })))
+      .sort((a, b) => a.lunch.started_at.localeCompare(b.lunch.started_at))
+    : [];
   const chips: Array<{ key: ReviewFilter; label: string; count: number }> = [
     { key: 'all', label: 'All flags', count: report.rows.filter((row) => row.flags.length > 0).length + report.open_sessions.length },
     ...report.flags.map((flag) => ({ key: flag.key as ReviewFilter, label: flag.label, count: report.totals.by_flag[flag.key].count })),
@@ -417,6 +423,22 @@ function Review({ report, filter, onFilter, catalog, rules, onCorrected, onConfl
               <li key={session.key} className="flex flex-wrap items-center justify-between gap-2">
                 <span>{session.person.name} · clocked in {timeLabel(session.clocked_in_at)}</span>
                 <Link to="../timekeeping-review" relative="path" className="font-medium text-primary-700">Open shift review</Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {shortLunches.length > 0 && (
+        <section aria-label="Short lunches" className="space-y-2">
+          <h3 className="text-sm font-semibold">Short lunches</h3>
+          <ul className="space-y-2">
+            {shortLunches.map(({ target, lunch }) => (
+              <li key={lunch.break_id}>
+                <ShortLunchNote lunch={lunch} prefix={`${target.person.name} · ${dayLabel(lunch.work_date)}`}>
+                  <Link to="../timekeeping-review" relative="path" className="inline-flex min-h-9 items-center rounded-lg px-3 text-sm font-medium text-primary-700 hover:bg-primary-50">
+                    Open shift review
+                  </Link>
+                </ShortLunchNote>
               </li>
             ))}
           </ul>

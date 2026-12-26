@@ -1,4 +1,5 @@
 import api from '@/services/api';
+import type { TimekeepingShortLunch } from '@/lib/short-lunch';
 
 export type AttendanceStatus = 'early' | 'on_time' | 'late' | 'unscheduled';
 
@@ -170,6 +171,8 @@ export interface ActivityWorker {
   late_count: number;
   unscheduled_count: number;
   review_flag_count: number;
+  /** This week's unpaid lunches under 20 minutes (a note only). */
+  short_lunches?: TimekeepingShortLunch[];
   currently: 'off' | 'working' | 'on_break';
 }
 

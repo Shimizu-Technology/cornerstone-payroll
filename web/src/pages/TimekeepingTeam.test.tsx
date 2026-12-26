@@ -2,6 +2,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { act } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { clientTimekeepingScheduleApi, timekeepingScheduleApi, type TeamActivity, type WhosWorking } from '@/services/timekeeping-schedule';
@@ -1465,5 +1466,29 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     await waitFor(() => expect(startBreak).toHaveBeenCalledTimes(1));
     expect(startBreak.mock.calls[0][0]).toMatchObject({ break_type: 'unpaid_meal' });
     expect(startBreak.mock.calls[0][0]).not.toHaveProperty('company_break_type_id');
+  });
+});
+
+describe('TimekeepingTeam short-lunch note', () => {
+  it("shows the server's short-lunch note on the worker's row with a way to the review that marks it paid", async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue({
+      ...activity,
+      workers: [
+        { ...activity.workers[0], short_lunches: [{ break_id: '91', shift_id: '406', work_date: '2026-12-07', label: 'Lunch',
+          started_at: '2026-12-07T02:00:00Z', ended_at: '2026-12-07T02:12:00Z', duration_seconds: 720 }] },
+        activity.workers[1],
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/companies/7/timekeeping-team']}>
+        <Routes><Route path="/companies/:companyId/timekeeping-team" element={<TimekeepingTeam />} /></Routes>
+      </MemoryRouter>,
+    );
+    const note = await screen.findByTestId('short-lunch-note');
+    expect(note.textContent).toBe("Mon, Dec 7 · Short lunch: 12 minutes. It's unpaid. If they kept working or it was just a quick break, mark it paid.Open shift review");
+    expect(within(note).getByRole('link', { name: 'Open shift review' }).getAttribute('href')).toBe('/companies/7/timekeeping-review');
+    expect(screen.getAllByTestId('short-lunch-note')).toHaveLength(1);
   });
 });

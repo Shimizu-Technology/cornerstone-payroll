@@ -1,5 +1,6 @@
 import api, { ApiError } from '@/services/api';
 import type { AttendanceSummary } from '@/services/timekeeping-schedule';
+import type { TimekeepingShortLunch } from '@/lib/short-lunch';
 
 export type ShiftReviewStatus = 'pending' | 'approved' | 'denied' | 'needs_correction';
 export type ShiftDecisionStatus = 'approved' | 'denied' | 'needs_correction';
@@ -392,6 +393,8 @@ export interface TimekeepingShiftReviewItem {
   breaks: TimekeepingShiftBreak[];
   /** The unpaid lunches a reviewer can mark paid in one tap, each with any worker report (W-B1). */
   lunch_paid_sources?: TimekeepingLunchPaidSource[];
+  /** Unpaid lunches under 20 minutes, a note for the reviewer only (never blocks approval). */
+  short_lunches?: TimekeepingShortLunch[];
   exceptions: TimekeepingShiftExceptionItem[];
   recovery_events: TimekeepingShiftRecoveryEvent[];
   corrections: TimekeepingShiftCorrectionItem[];

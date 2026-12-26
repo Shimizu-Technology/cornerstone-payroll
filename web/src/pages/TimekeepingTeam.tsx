@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { Link } from 'react-router';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { ShortLunchNote } from '@/components/timekeeping/ShortLunchNote';
 import { LiveDuration } from '@/components/timekeeping/LiveDuration';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -237,6 +239,13 @@ function punchErrorMessage(err: unknown): string {
   }
   if (code === 'shift_not_active') return err instanceof Error ? err.message : 'This shift was already clocked out.';
   return err instanceof Error ? err.message : 'Could not save the punch.';
+}
+
+/** "Mon, Dec 21" for a Guam work date. */
+function shortLunchDay(isoDay: string): string {
+  const [year, month, day] = isoDay.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+    .format(new Date(Date.UTC(year, month - 1, day)));
 }
 
 export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'staff' | 'client' }): ReactElement {
@@ -1019,7 +1028,20 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                 <tbody>
                   {activity.workers.map((row) => (
                     <tr key={row.employee_id} className="border-b">
-                      <th scope="row" className="py-2 pr-3 text-left font-medium">{row.full_name}</th>
+                      <th scope="row" className="py-2 pr-3 text-left font-medium">
+                        {row.full_name}
+                        {(row.short_lunches ?? []).length > 0 && (
+                          <div className="mt-1.5 max-w-md space-y-1.5 font-normal">
+                            {(row.short_lunches ?? []).map((lunch) => (
+                              <ShortLunchNote key={lunch.break_id} lunch={lunch} prefix={shortLunchDay(lunch.work_date)}>
+                                <Link to="../timekeeping-review" relative="path" className="inline-flex min-h-9 items-center rounded-lg px-2 text-xs font-medium text-primary-700 hover:bg-primary-50">
+                                  Open shift review
+                                </Link>
+                              </ShortLunchNote>
+                            ))}
+                          </div>
+                        )}
+                      </th>
                       <td className="py-2 pr-3">{formatHours(row.scheduled_seconds)}</td>
                       <td className="py-2 pr-3">{formatHours(row.worked_seconds)}</td>
                       <td className="py-2 pr-3">
