@@ -6,7 +6,7 @@ require "rails_helper"
 # under 20 minutes of exact elapsed time.
 RSpec.describe Timekeeping::ShortLunch do
   let(:start) { Time.utc(2026, 12, 7, 2, 0, 0) }
-  let(:recorded_shift) { Struct.new(:corrected?).new(false) }
+  let(:recorded_shift) { Struct.new(:corrected?, :completed?).new(false, true) }
   let(:next_id) { [ 100 ] }
 
   def lunch(seconds, minimum: 0, relieved: true, status: "completed", break_type: "unpaid_meal", id: nil)
@@ -40,6 +40,11 @@ RSpec.describe Timekeeping::ShortLunch do
     expect(flagged(lunch(Rational(2399, 2))).size).to eq(1)
     expect(flagged(lunch(1200))).to be_empty
     expect(flagged(lunch(1800))).to be_empty
+  end
+
+  it "waits for clock-out, when the lunch can be marked paid" do
+    still_working = Struct.new(:corrected?, :completed?).new(false, false)
+    expect(flagged(lunch(720), shift: still_working)).to be_empty
   end
 
   it "describes the lunch for the screens" do

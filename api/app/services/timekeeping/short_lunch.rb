@@ -14,7 +14,8 @@ module Timekeeping
   #
   # A lunch is flagged when it is a completed, unpaid, qualifying unpaid_meal
   # whose exact elapsed time is under THRESHOLD_SECONDS (19:59 is flagged,
-  # 20:00 isn't), unless:
+  # 20:00 isn't), on a shift that has ended (a lunch can only be marked paid
+  # after clock-out), unless:
   #   - a manager marked it paid (the correction's worked_meal_break_ids),
   #   - the worker reported working through it (meal_interruption_report), or
   #   - a correction replaced it or no longer counts it as unpaid time.
@@ -32,6 +33,8 @@ module Timekeeping
     # Returns one hash per flagged lunch, in time order; duration_seconds is
     # the unpaid time it still counts, in whole seconds.
     def for_shift(shift, breaks:, exceptions:)
+      return [] unless shift.completed?
+
       reported = exceptions.select { |exc| exc.exception_type == TimekeepingShiftException::MEAL_INTERRUPTION_REPORT }
         .map { |exc| exc.metadata.to_h["break_id"].to_s }.to_set
 

@@ -11,6 +11,10 @@ describe('shortLunchNoteText', () => {
     expect(shortLunchNoteText({ duration_seconds: 59, label: 'Lunch' })).toMatch(/^Short lunch: less than a minute\./);
   });
 
+  it("doesn't tell someone to mark it paid when they can't", () => {
+    expect(shortLunchNoteText({ duration_seconds: 720, label: 'Lunch' }, false)).toBe("Short lunch: 12 minutes. It's unpaid.");
+  });
+
   it("uses the company's name for the break", () => {
     expect(shortLunchNoteText({ duration_seconds: 600, label: 'Dinner' })).toMatch(/^Short dinner: 10 minutes\./);
   });

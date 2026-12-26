@@ -434,8 +434,17 @@ function Review({ report, filter, onFilter, catalog, rules, onCorrected, onConfl
           <ul className="space-y-2">
             {shortLunches.map(({ target, lunch }) => (
               <li key={lunch.break_id}>
-                <ShortLunchNote lunch={lunch} prefix={`${target.person.name} · ${dayLabel(lunch.work_date)}`}>
-                  <Link to="../timekeeping-review" relative="path" className="inline-flex min-h-9 items-center rounded-lg px-3 text-sm font-medium text-primary-700 hover:bg-primary-50">
+                <ShortLunchNote
+                  lunch={lunch}
+                  prefix={`${target.person.name} · ${dayLabel(lunch.work_date)}`}
+                  canMarkPaid={!target.self_review_blocked}
+                >
+                  <Link
+                    to="../timekeeping-review"
+                    relative="path"
+                    aria-label={`Open shift review for ${target.person.name}, ${dayLabel(lunch.work_date)}`}
+                    className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-primary-700 hover:bg-primary-50"
+                  >
                     Open shift review
                   </Link>
                 </ShortLunchNote>

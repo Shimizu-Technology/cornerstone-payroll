@@ -2261,19 +2261,24 @@ function TimekeepingShiftReviewContent({
                                   {policyReasons.map((reason) => reason.detail).join(' · ')}
                                 </p>
                               )}
-                              {(shift.short_lunches ?? []).map((lunch) => (
-                                <ShortLunchNote key={lunch.break_id} lunch={lunch}>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    aria-label={`Open ${name}'s shift to mark the lunch paid`}
-                                    onClick={() => void openShiftDrawer(shift.id)}
-                                  >
-                                    Open to mark paid
-                                  </Button>
-                                </ShortLunchNote>
-                              ))}
+                              {(shift.short_lunches ?? []).map((lunch) => {
+                                const canMarkPaid = !shift.self_review_blocked && (!shift.period_lock || canCorrectLocked);
+                                return (
+                                  <ShortLunchNote key={lunch.break_id} lunch={lunch} canMarkPaid={canMarkPaid}>
+                                    {canMarkPaid && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        aria-label={`Open ${name}'s shift to mark the lunch paid`}
+                                        onClick={() => void openShiftDrawer(shift.id)}
+                                      >
+                                        Open to mark paid
+                                      </Button>
+                                    )}
+                                  </ShortLunchNote>
+                                );
+                              })}
                               {needsReapproval(shift) && shift.reapproval_reason && (
                                 <p className="text-xs text-warning-800" data-testid="shift-row-reapproval-reason">
                                   {shift.reapproval_reason.summary}

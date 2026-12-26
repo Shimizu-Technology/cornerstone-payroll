@@ -9,11 +9,14 @@ import { shortLunchNoteText, type TimekeepingShortLunch } from '@/lib/short-lunc
 export function ShortLunchNote({
   lunch,
   prefix,
+  canMarkPaid = true,
   children,
 }: {
   lunch: TimekeepingShortLunch;
   /** Words before the note, such as the day on a weekly view. */
   prefix?: string;
+  /** False when this person can't mark it paid; the note then only says what happened. */
+  canMarkPaid?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -26,7 +29,7 @@ export function ShortLunchNote({
         <Info aria-hidden="true" className="mt-px size-3.5 shrink-0 text-primary-700" />
         <span className="min-w-0 [overflow-wrap:anywhere]">
           {prefix ? <span className="font-medium">{prefix} · </span> : null}
-          {shortLunchNoteText(lunch)}
+          {shortLunchNoteText(lunch, canMarkPaid)}
         </span>
       </p>
       {children}

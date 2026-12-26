@@ -1488,7 +1488,7 @@ describe('TimekeepingTeam short-lunch note', () => {
     );
     const note = await screen.findByTestId('short-lunch-note');
     expect(note.textContent).toBe("Mon, Dec 7 · Short lunch: 12 minutes. It's unpaid. If they kept working or it was just a quick break, mark it paid.Open shift review");
-    expect(within(note).getByRole('link', { name: 'Open shift review' }).getAttribute('href')).toBe('/companies/7/timekeeping-review');
+    expect(within(note).getByRole('link', { name: /^Open shift review for .+, Mon, Dec 7$/ }).getAttribute('href')).toBe('/companies/7/timekeeping-review');
     expect(screen.getAllByTestId('short-lunch-note')).toHaveLength(1);
   });
 });

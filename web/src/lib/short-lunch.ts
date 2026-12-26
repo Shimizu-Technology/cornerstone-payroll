@@ -19,8 +19,12 @@ function minutesWords(seconds: number): string {
   return minutes === 1 ? '1 minute' : `${minutes} minutes`;
 }
 
-/** "Short lunch: 12 minutes. It's unpaid. If they kept working or it was just a quick break, mark it paid." */
-export function shortLunchNoteText(lunch: Pick<TimekeepingShortLunch, 'duration_seconds' | 'label'>): string {
+/**
+ * "Short lunch: 12 minutes. It's unpaid. If they kept working or it was just a quick break, mark it paid."
+ * The last sentence is left out when this person can't mark it paid (their own shift, or a locked period).
+ */
+export function shortLunchNoteText(lunch: Pick<TimekeepingShortLunch, 'duration_seconds' | 'label'>, canMarkPaid = true): string {
   const name = lunch.label && lunch.label !== 'Lunch' ? `Short ${lunch.label.toLowerCase()}` : 'Short lunch';
-  return `${name}: ${minutesWords(lunch.duration_seconds)}. It's unpaid. If they kept working or it was just a quick break, mark it paid.`;
+  const fact = `${name}: ${minutesWords(lunch.duration_seconds)}. It's unpaid.`;
+  return canMarkPaid ? `${fact} If they kept working or it was just a quick break, mark it paid.` : fact;
 }

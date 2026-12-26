@@ -256,7 +256,8 @@ function LunchPaidActions({
   const exportCheckId = useId();
   const lunches = lunchRows(shift);
   // The server's short-lunch note (under 20 minutes), shown beside the lunch's Mark paid button.
-  const shortById = new Map((shift.short_lunches ?? []).map((lunch) => [lunch.break_id, shortLunchNoteText(lunch)]));
+  const canMarkPaid = !shift.self_review_blocked && (!shift.period_lock || canCorrectLocked);
+  const shortById = new Map((shift.short_lunches ?? []).map((lunch) => [lunch.break_id, shortLunchNoteText(lunch, canMarkPaid)]));
   if (lunches.length === 0) return null;
 
   const waiting = lunches.some((row) => row.reportWaiting);

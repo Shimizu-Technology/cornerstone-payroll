@@ -1034,7 +1034,12 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                           <div className="mt-1.5 max-w-md space-y-1.5 font-normal">
                             {(row.short_lunches ?? []).map((lunch) => (
                               <ShortLunchNote key={lunch.break_id} lunch={lunch} prefix={shortLunchDay(lunch.work_date)}>
-                                <Link to="../timekeeping-review" relative="path" className="inline-flex min-h-9 items-center rounded-lg px-2 text-xs font-medium text-primary-700 hover:bg-primary-50">
+                                <Link
+                                  to="../timekeeping-review"
+                                  relative="path"
+                                  aria-label={`Open shift review for ${row.full_name}, ${shortLunchDay(lunch.work_date)}`}
+                                  className="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-primary-700 hover:bg-primary-50"
+                                >
                                   Open shift review
                                 </Link>
                               </ShortLunchNote>

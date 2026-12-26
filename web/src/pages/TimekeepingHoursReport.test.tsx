@@ -309,8 +309,21 @@ describe('TimekeepingHoursReport', () => {
     const note = within(section).getByTestId('short-lunch-note');
     expect(note.textContent).toContain("Short lunch: 12 minutes. It's unpaid. If they kept working or it was just a quick break, mark it paid.");
     expect(note.textContent).toContain('Thu, Dec 3, 2026');
-    expect(within(note).getByRole('link', { name: 'Open shift review' })).toBeTruthy();
+    expect(within(note).getByRole('link', { name: /^Open shift review for .+, Thu, Dec 3, 2026$/ })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Review (1)' })).toBeTruthy();
+  });
+
+  it("doesn't tell people to mark their own short lunch paid", async () => {
+    const ws = workspace();
+    ws.report.targets['shift:501'].self_review_blocked = true;
+    ws.report.targets['shift:501'].short_lunches = [{ break_id: '91', shift_id: '501', work_date: '2026-12-03', label: 'Lunch',
+      started_at: '2026-12-03T02:00:00Z', ended_at: '2026-12-03T02:12:00Z', duration_seconds: 720 }];
+    vi.spyOn(timekeepingHoursReportApi, 'getWorkspace').mockResolvedValue(ws);
+    renderPage('/companies/7/timekeeping-hours-report?from=2026-12-01&to=2026-12-07&view=review');
+
+    const note = within(await screen.findByRole('region', { name: 'Short lunches' })).getByTestId('short-lunch-note');
+    expect(note.textContent).toContain("It's unpaid.");
+    expect(note.textContent).not.toContain('mark it paid');
   });
 
   it('shows the whole session beside what is flagged on it', async () => {

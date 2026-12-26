@@ -4327,6 +4327,31 @@ describe('TimekeepingShiftReview', () => {
       post.mockRestore();
     });
 
+    it.each([
+      ['their own shift', { self_review_blocked: true }],
+      ['a locked period they cannot edit', { period_lock: { id: '12', starts_on: '2026-12-01', ends_on: '2026-12-07' } }],
+    ])('states a short lunch without offering to mark it paid on %s', async (_case, blocked) => {
+      const shift = buildShift({
+        id: '406',
+        lunch_paid_sources: [{
+          break_id: '91', label: 'Lunch', started_at: '2026-12-05T12:00:00+10:00', ended_at: '2026-12-05T12:12:00+10:00',
+          duration_seconds: 720, meal_relief_source: 'company_policy', marked_paid: false, worker_report: null,
+        }],
+        short_lunches: [{
+          break_id: '91', shift_id: '406', work_date: '2026-12-05', label: 'Lunch',
+          started_at: '2026-12-05T02:00:00Z', ended_at: '2026-12-05T02:12:00Z', duration_seconds: 720,
+        }],
+        ...blocked,
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift, can_correct_locked_time: false });
+
+      render(<TimekeepingShiftReview />);
+      const note = within(await screen.findByTestId('shift-row-406')).getByTestId('short-lunch-note');
+      expect(note.textContent).toBe("Short lunch: 12 minutes. It's unpaid.");
+      expect(within(note).queryByRole('button')).toBeNull();
+    });
+
     it('shows one "Worked during lunch" badge for two reports, counts down as lunches are paid, and clears when all are (WG-Fix-2)', async () => {
       const lunchSource = (id: string, start: string, end: string, markedPaid: boolean) => ({
         break_id: id, label: 'Lunch', started_at: start, ended_at: end, duration_seconds: 1800, meal_relief_source: 'company_policy',
