@@ -29,7 +29,9 @@ describe('recorded meal minimum', () => {
     } as TimekeepingShiftReviewItem;
     expect(formatShiftBreakSummary(shift)).toBe('Lunch · Paid (under 45 min, 44m)');
     expect(formatBreakLabel({ ...lunch, duration_seconds: 2700 })).toBe('Lunch · Paid');
-    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: undefined, duration_seconds: 1799 })).toBe('Lunch · Paid (under 30 min)');
+    // A lunch recorded from Dec 26, 2026 has minimum 0: a paid one was paid for another reason, never for its length.
+    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: 0, duration_seconds: 1799 })).toBe('Lunch · Paid');
+    expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: 1800, duration_seconds: 1799 })).toBe('Lunch · Paid (under 30 min)');
   });
 });
 
@@ -85,6 +87,7 @@ describe('break minutes match the phone and the time clock', () => {
     expect(formatShiftBreakSummary(corrected(0, 40))).toBe('< 1m paid breaks');
     const short = lunch(40);
     short.breaks[0].paid = true;
+    short.breaks[0].minimum_unpaid_meal_seconds = 1800; // a lunch recorded before Dec 26, 2026
     expect(formatShiftBreakSummary(short)).toBe('Lunch · Paid (under 30 min, < 1m)');
     expect(wholeBreakMinutes(59.9)).toBe('< 1');
     expect(wholeBreakMinutes(60)).toBe('1');

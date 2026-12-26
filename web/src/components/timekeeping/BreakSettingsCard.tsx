@@ -174,7 +174,8 @@ export function BreakSettingsCard({ audience, value, disabled, save, saveBreakTy
         </fieldset>
         <div aria-live="polite" className="space-y-1 rounded-lg bg-neutral-50 p-3 text-sm text-neutral-800">
           <h4 className="font-semibold">How breaks are paid</h4>
-          <p>Rest breaks and on-duty meals are always paid. A lunch is unpaid whatever its length.</p>
+          <p>Short breaks of about 5 to 20 minutes must be paid (federal rule, 29 CFR 785.18). Rest breaks and on-duty meals are always paid.</p>
+          <p>A lunch is unpaid whatever its length.</p>
           {askRelief ? (
             <p>Lunch is unpaid only if the worker confirms they were completely off duty and did no work for the entire break.
               Any work, or no answer, means the whole break is paid.</p>

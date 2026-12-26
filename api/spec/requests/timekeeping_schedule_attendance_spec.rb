@@ -1365,7 +1365,7 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
         expect(response).to have_http_status(:ok), response.body
         body = response.parsed_body
         expect(body["break_types"]).to be_an(Array)
-        expect(body["minimum_unpaid_meal_minutes"]).to be_an(Integer)
+        expect(body).not_to have_key("minimum_unpaid_meal_minutes")
 
         ana_recordable = body["recordable_workers"].find { |row| row["employee_id"] == ana.id }
         expect(ana_recordable["work_choices"]).to include(

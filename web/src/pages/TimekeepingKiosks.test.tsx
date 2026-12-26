@@ -836,7 +836,7 @@ describe('TimekeepingKiosks', () => {
       // Dirty settings form -> pauses live refresh
       vi.spyOn(api, 'get').mockResolvedValue({
         version: 4, break_types: ['paid_rest', 'unpaid_meal'],
-        settings: { rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+        settings: { rest_break_minutes: 10,
           long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60 },
       });
       openTab(/Settings/);

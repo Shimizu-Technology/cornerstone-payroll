@@ -216,6 +216,18 @@ RSpec.describe "Lunch policy default, worked-lunch reports and mark lunch paid",
       expect(break_row(worked).meal_relief_source).to be_nil
     end
 
+    it "keeps the 30-minute rule for a lunch started before the change and ended after it" do
+      expect(clock("in", "2026-12-07 08:00")).to have_http_status(:created)
+      # The code before Dec 26, 2026 recorded a 30-minute minimum at break start.
+      stub_const("TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS", 1800)
+      old = clock("breaks/start", "2026-12-07 12:00", break_type: "unpaid_meal").parsed_body.dig("break", "id")
+      expect(break_row(old).minimum_unpaid_meal_seconds).to eq(1800)
+      stub_const("TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS", 0)
+      expect(clock("breaks/end", "2026-12-07 12:20")).to have_http_status(:ok), response.body
+      expect(break_row(old)).to have_attributes(paid: true, qualifying_unpaid_meal: false, fully_relieved: nil, meal_relief_source: nil)
+      expect(clock("out", "2026-12-07 17:00")).to have_http_status(:ok)
+    end
+
     it "pays a lunch with no answer when the company turns the question on" do
       in_company { TimekeepingPolicySetting.create!(company: company, meal_relief_question: true) }
       at("2026-12-07 07:30") { get "/api/v1/employee/clock", headers: worker_headers }

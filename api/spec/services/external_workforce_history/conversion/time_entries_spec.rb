@@ -258,19 +258,16 @@ RSpec.describe "Converting historical time entries (p3.13 / #886)" do
   end
 
   describe "the native meal rule" do
-    it "shows a break under 30 minutes as paid time instead of hiding it" do
+    it "converts a break under 30 minutes as an unpaid lunch, as AIRE deducted it (any-length lunch rule)" do
       entry = aire_entry(542, user_id: 11, break_minutes: 20, hours: "8.1667")
       snapshot = convert!([ rec.call("time_entry", entry),
                             rec.call("time_entry_break", aire_break(615, time_entry_id: 542, start_time: "2026-11-03T02:00:00.000Z", end_time: "2026-11-03T02:20:00.000Z", duration_minutes: 20)) ])
-      expect(item(snapshot, "time_entry_break", 615).facts).to include("paid" => true, "qualifying_unpaid_meal" => false, "duration_seconds" => 1200, "meal_rule_paid_seconds" => 1200)
-      expect(item(snapshot, "time_entry", 542).facts).to include("meal_rule_paid_break_seconds" => 1200, "hours_difference_seconds" => 0)
+      expect(item(snapshot, "time_entry_break", 615).facts).to include("paid" => false, "qualifying_unpaid_meal" => true, "duration_seconds" => 1200, "meal_rule_paid_seconds" => 0)
+      expect(in_company.call { TimekeepingBreak.sole.minimum_unpaid_meal_seconds }).to eq(0)
 
       report = reconcile(company, snapshot)
-      expect(report[:hours]).to include(meal_rule_paid_break_seconds: 1200, meal_rule_paid_break_hours: "0.33", unexplained_hours_difference_seconds: 0)
-      row = report[:differences][:listed].find { |entry_row| entry_row[:reason_code] == "short_break_paid_under_meal_rule" }
-      expect(row).to include(kind: "meal_rule_paid_break", record_type: "time_entry_break", source_id: "615", difference_seconds: 1200, owner: "operator")
-      expect(report[:differences][:total]).to eq(1)
-      expect(report[:unexplained_difference_total]).to eq(0)
+      expect(report[:hours]).to include(meal_rule_paid_break_seconds: 0, meal_rule_paid_break_hours: "0.00")
+      expect(report[:differences][:listed].map { |entry_row| entry_row[:reason_code] }).not_to include("short_break_paid_under_meal_rule")
     end
 
     it "does not list a 30 minute break, which is unpaid under the rule" do
