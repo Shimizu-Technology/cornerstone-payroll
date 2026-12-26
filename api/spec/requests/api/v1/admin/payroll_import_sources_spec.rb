@@ -201,6 +201,33 @@ RSpec.describe "MoSa import source files and re-import safeguards", type: :reque
       expect(PayrollImportRecord.find(added["import_id"]).raw_data["tip_treatment_confirmed"]).to include("source" => "review", "user_id" => staff.id)
     end
 
+    it "starts from the client's saved tips setting, says so, records it, and can still be changed" do
+      company.update!(payroll_intake_settings: { "mosa_revel" => { "tips_default" => "already_paid_out" } })
+      preview!(pdf_file: pdf)
+      added = preview!(excel_file: workbook)
+      expect(added.dig("preview", "tip_treatment_confirmed")).to be(true)
+      expect(added.dig("preview", "tip_treatment_confirmed_source")).to eq("client_setting")
+      expect(added.dig("preview", "tips_paid_out_from_tips")).to be(true)
+      expect(PayrollImportRecord.find(added["import_id"]).raw_data["tip_treatment_confirmed"])
+        .to include("source" => "client_setting", "tips_default" => "already_paid_out", "user_id" => staff.id)
+
+      changed = choose_tips!(added, false)
+      expect(changed.dig("preview", "tip_treatment_confirmed_source")).to eq("review")
+      apply(added)
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.find_by!(employee: employee)).to have_attributes(reported_tips: 25, tips_paid_out: 0)
+    end
+
+    it "pays tips in the checks when the client's setup says so" do
+      company.update!(payroll_intake_settings: { "mosa_revel" => { "tips_default" => "paid_in_check" } })
+      preview!(pdf_file: pdf)
+      added = preview!(excel_file: workbook)
+      expect(added.dig("preview", "tip_treatment_confirmed_source")).to eq("client_setting")
+      apply(added)
+      expect(response).to have_http_status(:ok), response.body
+      expect(run.payroll_items.find_by!(employee: employee)).to have_attributes(reported_tips: 25, tips_paid_out: 0)
+    end
+
     it "treats uploading with the fallback offered as a choice" do
       data = preview!(pdf_file: pdf, excel_file: workbook, tips_paid_out_from_tips: false)
       expect(data.dig("preview", "tip_treatment_confirmed")).to be(true)
