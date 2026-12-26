@@ -730,7 +730,7 @@ RSpec.describe ModuleSwitch do
 
     it "refuses once the wording revision changes after the approval, until the new revision is approved" do
       approve!(company)
-      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-8")
+      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "a-later-revision")
       expect { turn_on_phone_clock }
         .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
       expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty
