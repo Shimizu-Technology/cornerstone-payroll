@@ -112,7 +112,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
       : revision.changes_link_url
         ? 'Tips & loans workbook link sent.'
         : hasLinkableSlot
-          ? 'Legacy revision: no tips & loans workbook or declaration was included.'
+          ? client ? 'No tips & loans sheet was sent.' : 'Legacy revision: no tips & loans workbook or declaration was included.'
           : null;
   const body = (
     <div className="space-y-3">
@@ -135,7 +135,7 @@ export function RevisionCard({ revision, api, companyId, audience, descriptor, r
       </ul>
       <div>
         <h4 className="text-sm font-semibold text-neutral-900">Changes this period</h4>
-        {revision.no_changes && <p className="text-sm text-neutral-700">No changes this period.</p>}
+        {revision.no_changes && <p className="text-sm text-neutral-700">{client ? 'Nothing else changed.' : 'No changes this period.'}</p>}
         {revision.changes.length ? <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-neutral-800">{revision.changes.map((row, index) => <li key={index} className="break-words"><span className="font-medium">{row.label}:</span> {changeSummary(row)}{row.note ? ` — ${row.note}` : ''}</li>)}</ul>
           : !revision.no_changes && <p className="text-sm text-neutral-600">No changes listed{hasAttachedWorkbook || revision.changes_link_url ? '; see the workbook or link.' : '.'}</p>}
         {revision.changes_link_url && <p className="mt-1 break-words text-sm"><a className="font-medium text-primary-800 underline" href={revision.changes_link_url} target="_blank" rel="noreferrer noopener">Payroll template link</a></p>}
