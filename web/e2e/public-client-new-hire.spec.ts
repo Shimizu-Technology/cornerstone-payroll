@@ -1,0 +1,138 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+
+// Lane 3 (payroll usability): an approval-first client adds a new hire with a
+// payment method, sees who has it, and finds a former employee's dates. All
+// data is fictional and every API call is mocked.
+const companyId = 98;
+const firm = 'Tasa Bookkeeping';
+const employeesPath = `/companies/${companyId}/employees`;
+
+function json(route: Route, body: unknown, status = 200) {
+  return route.fulfill({ status, json: body });
+}
+
+const person = (id: number, first: string, last: string, extra: Record<string, unknown> = {}) => ({
+  id, company_id: companyId, first_name: first, last_name: last, employment_type: 'hourly', salary_type: 'annual',
+  status: 'active', pay_frequency: 'biweekly', pay_rate: 12.5, payment_delivery_method: 'paper_check',
+  hire_date: '2025-03-01', termination_date: null, wage_rates: [], ...extra,
+});
+
+const staff = [
+  person(601, 'Wren', 'Okabe', { status: 'inactive', portal_pending_approval: true, pay_rate: 0, payment_delivery_method: null }),
+  person(602, 'Noel', 'Tamar'),
+  person(603, 'Mia', 'Larkspur', { status: 'terminated', termination_date: '2026-11-27', last_worked_on: '2026-11-24' }),
+  ...['Ari', 'Bex', 'Cato', 'Dov', 'Esme', 'Fynn', 'Gale', 'Hollis', 'Ines', 'Jory', 'Kit', 'Lume', 'Mavi', 'Nico']
+    .map((first, index) => person(610 + index, first, 'Sample')),
+];
+
+async function newHireFixture(page: Page, onCreate?: (employee: Record<string, unknown>) => void) {
+  const company = { id: companyId, name: 'Harbor Finch Kitchen', organization_name: firm, active: true, pay_frequency: 'biweekly',
+    employee_lifecycle_mode: 'approval_first', payroll_environment: 'live', workspace_can_write: true };
+  await page.route('**/api/v1/**', (route) => json(route, { data: [], pay_stubs: [], meta: { current_page: 1, total_pages: 1, total_count: 0, per_page: 50 } }));
+  await page.route('**/api/v1/cable_ticket', (route) => json(route, { ticket: 'synthetic-ticket', expires_in: 60 }));
+  await page.routeWebSocket(/\/cable\?ticket=/, (socket) => {
+    socket.send(JSON.stringify({ type: 'welcome' }));
+    socket.onMessage((payload) => {
+      const message = JSON.parse(payload.toString());
+      if (message.command === 'subscribe') socket.send(JSON.stringify({ type: 'confirm_subscription', identifier: message.identifier }));
+    });
+  });
+  await page.route('**/api/v1/auth/me**', (route) => json(route, { user: {
+    id: 51, email: 'manager@example.test', name: 'Sloane Fixture', role: 'client', client_access_level: 'manager',
+    company_id: companyId, company_name: company.name, organization_name: firm, home_company_id: companyId, assigned_company_ids: [companyId],
+  } }));
+  await page.route('**/api/v1/companies', (route) => json(route, { companies: [company], current_company_id: companyId }));
+  await page.route('**/api/v1/client/employee_intake_settings**', (route) => json(route, { data: { enabled: false } }));
+  await page.route('**/api/v1/client/employees**', (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === 'POST') {
+      const { employee } = route.request().postDataJSON();
+      onCreate?.(employee);
+      return json(route, {
+        data: { ...staff[0], first_name: employee.first_name, last_name: employee.last_name },
+        change_request: { id: 77, status: 'pending' },
+        message: `${employee.first_name} ${employee.last_name} is saved and waiting for approval. ${firm} has it now and will approve it. There's nothing else you need to do.`,
+      }, 201);
+    }
+    const match = url.pathname.match(/employees\/(\d+)$/);
+    if (match) return json(route, { data: staff.find((row) => row.id === Number(match[1])) });
+    const search = (url.searchParams.get('search') || '').toLowerCase();
+    const status = url.searchParams.get('status') || 'active';
+    const data = staff.filter((row) => (status === 'all' || row.status === status || (status === 'active' && row.portal_pending_approval))
+      && `${row.first_name} ${row.last_name}`.toLowerCase().includes(search));
+    return json(route, { data, meta: { current_page: 1, total_pages: 1, total_count: data.length, per_page: 50 } });
+  });
+}
+
+test('an approval-first new hire sends its payment method and says who has it', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  let sent: Record<string, unknown> | undefined;
+  await newHireFixture(page, (employee) => { sent = employee; });
+  await page.goto(`${employeesPath}/new`);
+
+  const method = page.getByLabel('How this employee is paid');
+  await expect(method).toBeEnabled();
+  await expect(page.getByText(`Sent to ${firm} with the rest of this new hire for approval.`)).toBeVisible();
+  await expect(page.getByLabel('Salary Type')).toHaveCount(0);
+  await method.selectOption('paper_check');
+
+  await page.getByLabel('First Name').fill('Wren');
+  await page.getByLabel('Last Name').fill('Okabe');
+  await page.locator('[name="ssn"]').fill('900112233');
+  await page.getByLabel(/Re-enter Social Security Number/).fill('900112233');
+  await page.getByLabel('Date of Birth').fill('1994-02-03');
+  await page.getByLabel('Hire Date').fill('2026-12-20');
+  await page.getByRole('textbox', { name: /^Hourly Rate|^Pay Rate/ }).first().fill('9.25');
+  await page.getByLabel('Address Line 1').fill('12 Sample Way');
+  await page.getByLabel('City', { exact: true }).fill('Hagåtña');
+  await page.getByLabel('State', { exact: true }).fill('GU');
+  await page.getByLabel('ZIP Code').fill('96910');
+  const effective = page.getByLabel(/^Effective date/);
+  if (await effective.count()) await effective.fill('2026-12-20');
+  await expect(page.getByText('Copy the box they checked in Step 1(c) of their W-4.')).toBeVisible();
+  await page.getByRole('button', { name: /Create Employee|Save employee/ }).click();
+
+  await expect(page.getByText(`Wren Okabe is saved and waiting for approval. ${firm} has it now and will approve it. There's nothing else you need to do.`)).toBeVisible();
+  expect(sent).toMatchObject({ first_name: 'Wren', employment_type: 'hourly', payment_delivery_method: 'paper_check' });
+});
+
+test('the Employees list says who is waiting, keeps every letter, and its header stays solid', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await newHireFixture(page);
+  await page.goto(employeesPath);
+
+  const table = page.getByRole('table');
+  await expect(table.getByText('Waiting for approval')).toBeVisible();
+  await expect(table.getByText('Inactive')).toHaveCount(0);
+
+  const headerBackgrounds = await table.locator('thead th').evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).backgroundColor));
+  expect(headerBackgrounds.every((color) => color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent')).toBe(true);
+  const headerTops = await table.locator('thead th').evaluateAll((cells) => cells.map((cell) => Math.round(cell.getBoundingClientRect().top)));
+  expect(new Set(headerTops).size).toBe(1);
+  const labelCenters = await table.locator('thead th > *').evaluateAll((labels) => labels.map((label) => {
+    const box = label.getBoundingClientRect();
+    return Math.round(box.top + box.height / 2);
+  }));
+  expect(Math.max(...labelCenters) - Math.min(...labelCenters)).toBeLessThanOrEqual(1);
+
+  const search = page.getByRole('textbox', { name: 'Search employees' });
+  await search.pressSequentially('Noel Tamar', { delay: 15 });
+  await expect(search).toHaveValue('Noel Tamar');
+  await expect(page).toHaveURL(/search=Noel\+Tamar/);
+  await expect(table.getByRole('button', { name: 'Noel Tamar' })).toBeVisible();
+  await expect(search).toHaveValue('Noel Tamar');
+});
+
+test('a former employee shows their dates and an active one shows how to report a leaver', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await newHireFixture(page);
+
+  await page.goto(`${employeesPath}/603/overview`);
+  await expect(page.getByText(/Employment ended\s*Nov 27, 2026/)).toBeVisible();
+  await expect(page.getByText(/Last day worked\s*Nov 24, 2026/)).toBeVisible();
+  await expect(page.getByText('Someone left?')).toHaveCount(0);
+
+  await page.goto(`${employeesPath}/602/overview`);
+  await expect(page.getByRole('link', { name: `Message ${firm} with their last day.` })).toHaveAttribute('href', '/messages');
+  await expect(page.getByText('Employment ended')).toHaveCount(0);
+});
