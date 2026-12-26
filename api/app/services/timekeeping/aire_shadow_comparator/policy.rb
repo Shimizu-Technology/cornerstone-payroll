@@ -37,7 +37,7 @@ module Timekeeping
 
           last_end = last
           result = TimekeepingBreak.evaluate_compensation(break_type: kind, started_at: first, ended_at: last,
-            fully_relieved: row["fully_relieved"], minimum_unpaid_meal_seconds: 1800)
+            fully_relieved: row["fully_relieved"], minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS)
           Interval.new(first, last, result.fetch(:paid))
         end
         seconds = PolicyEvaluator.shift_compensable_time_on_day(shift, work_date: date,

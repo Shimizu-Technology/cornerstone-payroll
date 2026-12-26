@@ -424,7 +424,7 @@ module Timekeeping
     end
 
     # Ends the worker's active break on their open shift, evaluating meal
-    # compensation (fully_relieved + company minimum meal duration) and the
+    # compensation (fully_relieved + the break's recorded minimum) and the
     # long-break pay rule, authored by the reviewer with a required reason and
     # idempotent action_key.
     def end_break!(company:, actor:, employee_id:, shift_id:, action_key:, reason:, ended_at: nil,
@@ -1001,11 +1001,11 @@ module Timekeeping
       break_plans = parsed_breaks.map do |item|
         rule, relief, comp = Timekeeping::MealReliefPolicy.evaluate(policy: policy, break_type: item[:break_type],
           started_at: item[:started_at], ended_at: item[:ended_at], requested_relief: item[:fully_relieved],
-          worker_answer: nil, minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds)
+          worker_answer: nil, minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS)
         { item: item, rule: rule, relief: relief, comp: comp }
       end
       simulated_breaks = break_plans.map do |plan|
-        TimekeepingBreak.new(break_type: plan[:item][:break_type], minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+        TimekeepingBreak.new(break_type: plan[:item][:break_type], minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS,
           status: "completed", started_at: plan[:item][:started_at], ended_at: plan[:item][:ended_at],
           duration_seconds: plan[:comp][:duration_seconds], fully_relieved: plan[:comp][:fully_relieved],
           paid: plan[:comp][:paid], qualifying_unpaid_meal: plan[:comp][:qualifying_unpaid_meal])
@@ -1167,7 +1167,7 @@ module Timekeeping
         brk = TimekeepingBreak.create!(
           company: ctx[:company], clock_subject: ctx[:subject], employee: ctx[:employee], shift: shift,
           module_switch: ctx[:activation], actor_user: ctx[:actor], employee_account_link: nil,
-          break_type: item[:break_type], minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+          break_type: item[:break_type], minimum_unpaid_meal_seconds: TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS,
           capture_channel: CHANNEL, status: "completed", started_at: item[:started_at], ended_at: item[:ended_at],
           start_work_date: start_calendar[:work_date], end_work_date: end_calendar[:work_date],
           workweek_started_on: start_calendar[:workweek_started_on], timezone: start_calendar[:timezone],

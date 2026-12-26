@@ -92,7 +92,7 @@ afterEach(() => {
 
 const option = (id: string, name: string, kind: string) => ({
   id, company_break_type_id: id, built_in_key: null, name, kind, paid: kind !== 'unpaid_meal',
-  expected_minutes: kind === 'paid_rest' ? 10 : null, minimum_unpaid_minutes: kind === 'unpaid_meal' ? 30 : null,
+  expected_minutes: kind === 'paid_rest' ? 10 : null,
 });
 
 function breakResult(action: string, brk: Record<string, unknown>, status: string, actionKey: unknown): Response {
@@ -119,7 +119,7 @@ describe('phone clock breaks and lunch (W-B2)', () => {
     const user = userEvent.setup();
     const grid = await screen.findByTestId('clock-break-buttons');
     expect(within(grid).getAllByRole('button').map((b) => b.textContent)).toEqual(['Smoke break · paid', 'Lunch · unpaid', 'Prayer break · paid']);
-    expect(screen.getByTestId('clock-break-hint').textContent).toContain('Lunch: 30+ min; shorter counts as paid.');
+    expect(screen.getByTestId('clock-break-hint').textContent).toContain('Lunch: unpaid.');
     await user.click(within(grid).getByRole('button', { name: 'Prayer break · paid' }));
     await waitFor(() => expect(starts).toHaveLength(1));
     expect(starts[0]).toMatchObject({ shift_id: '801', break_type: 'paid_rest', company_break_type_id: '9' });

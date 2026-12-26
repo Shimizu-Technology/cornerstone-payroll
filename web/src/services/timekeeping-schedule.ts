@@ -136,7 +136,6 @@ export interface NotClockedInRow {
 export interface WhosWorking {
   break_types?: StaffAssistedBreakType[];
   rest_break_minutes?: number;
-  minimum_unpaid_meal_minutes?: number;
   // Ask "I did no work" after lunch (W-B); off by default.
   meal_relief_question?: boolean;
   // The offered breaks: company types or built-ins (W-B).
@@ -195,7 +194,6 @@ export interface StaffAssistedBreakOption {
   kind: StaffAssistedBreakType;
   paid: boolean;
   expected_minutes: number;
-  minimum_unpaid_minutes: number | null;
 }
 
 export interface WorkerWorkSiteChoice {
@@ -233,7 +231,6 @@ export interface RecordableWorker {
 export interface TeamActivity {
   break_types?: StaffAssistedBreakType[];
   rest_break_minutes?: number;
-  minimum_unpaid_meal_minutes?: number;
   // Ask "I did no work" after lunch (W-B); off by default.
   meal_relief_question?: boolean;
   // The offered breaks: company types or built-ins (W-B).

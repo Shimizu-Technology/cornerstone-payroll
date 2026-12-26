@@ -195,7 +195,7 @@ describe('worker screen (4.5 to 4.7)', () => {
     expect(screen.getByText('since Sunday 10:00 PM · 11:00:00')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Short break, 15 min · Paid' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Lunch, Unpaid if 30+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Lunch, Unpaid if off duty the whole time' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/yesterday/i);
   });
 

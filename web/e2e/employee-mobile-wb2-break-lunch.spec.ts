@@ -60,7 +60,7 @@ const lunch = (over: Record<string, unknown> = {}) => ({
 
 const option = (id: string, name: string, kind: string, minutes: number | null) => ({
   id, company_break_type_id: id, built_in_key: null, name, kind, paid: kind !== 'unpaid_meal',
-  expected_minutes: kind === 'unpaid_meal' ? null : minutes, minimum_unpaid_minutes: kind === 'unpaid_meal' ? minutes : null,
+  expected_minutes: kind === 'unpaid_meal' ? null : minutes,
 });
 
 async function mockClock(page: Page, now: string, state: Record<string, unknown>, posts: Array<{ path: string; body: Record<string, unknown> }> = []): Promise<void> {
@@ -72,7 +72,7 @@ async function mockClock(page: Page, now: string, state: Record<string, unknown>
     if (path === '/employee/clock') {
       return json(route, {
         can_clock: true, timezone: 'Pacific/Guam', server_now: now, local_date: '2026-12-07',
-        break_types: ['unpaid_meal'], rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, meal_relief_question: false,
+        break_types: ['unpaid_meal'], rest_break_minutes: 10, meal_relief_question: false,
         recent_shifts: [], ...current,
       });
     }
@@ -106,7 +106,7 @@ for (const width of [390, 1280]) {
       const grid = page.getByTestId('clock-break-buttons');
       await expect(grid.getByRole('button')).toHaveCount(1);
       await expect(grid.getByRole('button')).toHaveText('Lunch · unpaid');
-      await expect(page.getByTestId('clock-break-hint')).toContainText('Lunch: 30+ min; shorter counts as paid.');
+      await expect(page.getByTestId('clock-break-hint')).toContainText('Lunch: unpaid.');
       await expectTapTargets(page, '[data-testid="clock-break-buttons"] .emp-btn');
       await expectFits(page);
       await snap(page, '01-default-lunch');

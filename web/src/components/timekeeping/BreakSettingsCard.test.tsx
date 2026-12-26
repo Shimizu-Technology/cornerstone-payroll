@@ -11,13 +11,11 @@ const builtInLunch: BreakOption = {
   kind: 'unpaid_meal',
   paid: false,
   expected_minutes: 30,
-  minimum_unpaid_minutes: 30,
 };
 
 const value: BreakPolicy = {
   break_types: ['paid_rest', 'unpaid_meal'],
   rest_break_minutes: 15,
-  minimum_unpaid_meal_minutes: 30,
   long_rest_threshold_minutes: 30,
   long_meal_threshold_minutes: 90,
   meal_relief_question: false,
@@ -32,23 +30,20 @@ describe('Break settings', () => {
   it.each(['client', 'staff'] as const)('shows live pay rules and saves only edits for %s', async (audience) => {
     const save = vi.fn().mockResolvedValue(undefined);
     render(<BreakSettingsCard audience={audience} value={value} save={save} reload={vi.fn()} />);
-    const meal = screen.getByLabelText('Minimum unpaid lunch (minutes)') as HTMLInputElement;
-    expect(meal.min).toBe('30');
-    expect(screen.getByText(/A lunch of at least 30 minutes counts as unpaid with no question asked/)).toBeTruthy();
-    fireEvent.change(meal, { target: { value: '45' } });
+    expect(screen.queryByLabelText(/Minimum unpaid lunch/)).toBeNull();
+    expect(screen.getByText('A lunch is unpaid whatever its length.')).toBeTruthy();
+    expect(screen.getByText(/A completed lunch counts as unpaid with no question asked/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText(/^On-duty meal \(advanced\)/));
-    expect(screen.getByText(/A lunch of at least 45 minutes/)).toBeTruthy();
-    expect(screen.getByText('How breaks are paid under federal and Guam rules')).toBeTruthy();
+    expect(screen.getByText('How breaks are paid')).toBeTruthy();
     expect(screen.getByText(/29 CFR 785.18/)).toBeTruthy();
-    expect(screen.getByText(/29 CFR 785.19/)).toBeTruthy();
     fireEvent.click(screen.getByText('Save break settings'));
-    expect(save).toHaveBeenCalledWith({ minimum_unpaid_meal_minutes: 45, break_types: [...value.break_types, 'on_duty_meal'] }, 7);
+    expect(save).toHaveBeenCalledWith({ break_types: [...value.break_types, 'on_duty_meal'] }, 7);
     expect(await screen.findByText('Break settings saved.')).toBeTruthy();
   });
 
   it('offers lunch only by default, with short paid breaks opt-in and on-duty meals advanced', () => {
     render(<BreakSettingsCard audience="client" value={lunchOnly} save={vi.fn()} reload={vi.fn()} />);
-    expect((screen.getByLabelText(/^Lunch break \(unpaid, 30\+ min\)/) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(/^Lunch break \(unpaid\)/) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText(/^Short paid breaks \(rest\)/) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByLabelText(/^On-duty meal \(advanced\)/) as HTMLInputElement).checked).toBe(false);
   });
@@ -58,21 +53,20 @@ describe('Break settings', () => {
     render(<BreakSettingsCard audience="client" value={lunchOnly} save={save} reload={vi.fn()} />);
     const toggle = screen.getByLabelText(/^Ask “I did no work” after lunch/) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
-    expect(screen.getByText(/Off: lunches that meet the minimum count as unpaid/)).toBeTruthy();
+    expect(screen.getByText(/Off: every completed lunch counts as unpaid/)).toBeTruthy();
     fireEvent.click(toggle);
     expect(screen.getByText(/Workers answer after each lunch/)).toBeTruthy();
     expect(screen.getByText(/did no work for the entire break/)).toBeTruthy();
-    expect(screen.getByText(/lasting at least 30 minutes/)).toBeTruthy();
     fireEvent.click(screen.getByText('Save break settings'));
     expect(save).toHaveBeenCalledWith({ meal_relief_question: true }, 7);
     expect(await screen.findByText('Break settings saved.')).toBeTruthy();
   });
 
-  it('guards the floor, whole minutes and long-break limits, even for a disabled option', () => {
+  it('guards the rest length in whole minutes, even for a disabled option', () => {
     render(<BreakSettingsCard audience="client" value={value} save={vi.fn()} reload={vi.fn()} />);
     const button = screen.getByText('Save break settings').closest('button')!;
     fireEvent.click(screen.getByLabelText(/^Lunch break \(unpaid/));
-    for (const [field, invalid] of [['Minimum unpaid lunch', ['0', '29', '30.5', '91']], ['Paid rest length', ['', '0', '1.5', '31']]] as const) {
+    for (const [field, invalid] of [['Paid rest length', ['', '0', '1.5', '31']]] as const) {
       const input = screen.getByLabelText(new RegExp(field)) as HTMLInputElement;
       const original = input.value;
       for (const raw of invalid) {
@@ -96,7 +90,7 @@ describe('Break settings', () => {
     expect(reload).toHaveBeenCalledOnce();
   });
 
-  it('adds a custom paid break, refuses an unpaid break under 30 minutes in plain words, and saves the list', async () => {
+  it('adds a custom paid break, shows an unpaid break as unpaid at any length, and saves the list', async () => {
     const saveBreakTypes = vi.fn().mockResolvedValue(undefined);
     render(<BreakSettingsCard audience="client" value={lunchOnly} save={vi.fn()} saveBreakTypes={saveBreakTypes} reload={vi.fn()} />);
     fireEvent.click(screen.getByText('Customize break types'));
@@ -107,18 +101,16 @@ describe('Break settings', () => {
     fireEvent.change(names[1], { target: { value: 'Dinner' } });
     const kinds = within(form).getAllByLabelText('Paid or unpaid');
     fireEvent.change(kinds[1], { target: { value: 'unpaid_meal' } });
-    const minimums = within(form).getAllByLabelText('Unpaid minimum (min)');
-    fireEvent.change(minimums[1], { target: { value: '20' } });
-    expect(within(form).getByText(/An unpaid break needs a minimum of at least 30 minutes/)).toBeTruthy();
+    expect(within(form).queryByLabelText('Unpaid minimum (min)')).toBeNull();
+    expect(within(form).getAllByText('Unpaid, any length').length).toBe(2);
     const saveButton = within(form).getByText('Save break types').closest('button')!;
-    expect(saveButton.disabled).toBe(true);
     fireEvent.change(kinds[1], { target: { value: 'paid_rest' } });
     fireEvent.change(within(form).getAllByLabelText('Length (min)')[1], { target: { value: '10' } });
     expect(saveButton.disabled).toBe(false);
     fireEvent.click(saveButton);
     expect(saveBreakTypes).toHaveBeenCalledWith([
-      { built_in_key: 'unpaid_meal', name: 'Lunch', kind: 'unpaid_meal', expected_minutes: 30, minimum_unpaid_minutes: 30 },
-      { name: 'Dinner', kind: 'paid_rest', expected_minutes: 10, minimum_unpaid_minutes: null },
+      { built_in_key: 'unpaid_meal', name: 'Lunch', kind: 'unpaid_meal', expected_minutes: 30 },
+      { name: 'Dinner', kind: 'paid_rest', expected_minutes: 10 },
     ], 7);
     expect(await screen.findByText('Break types saved.')).toBeTruthy();
   });
@@ -133,7 +125,7 @@ describe('Break settings', () => {
     fireEvent.change(within(form).getAllByLabelText('Length (min)')[0], { target: { value: '15' } });
     fireEvent.click(within(form).getByText('Save break types').closest('button')!);
     expect(saveBreakTypes).toHaveBeenLastCalledWith([
-      { name: 'Lunch', kind: 'paid_rest', expected_minutes: 15, minimum_unpaid_minutes: null },
+      { name: 'Lunch', kind: 'paid_rest', expected_minutes: 15 },
     ], 7);
     expect(await screen.findByText('Break types saved.')).toBeTruthy();
 
@@ -144,7 +136,7 @@ describe('Break settings', () => {
     fireEvent.change(select, { target: { value: 'unpaid_meal' } });
     fireEvent.click(within(again).getByText('Save break types').closest('button')!);
     expect(saveBreakTypes).toHaveBeenLastCalledWith([
-      { name: 'Lunch', kind: 'unpaid_meal', expected_minutes: 30, minimum_unpaid_minutes: 30 },
+      { name: 'Lunch', kind: 'unpaid_meal', expected_minutes: 30 },
     ], 7);
   });
 
@@ -154,7 +146,7 @@ describe('Break settings', () => {
       custom_break_types: true,
       break_options: [
         { ...builtInLunch, id: '12', company_break_type_id: '12', name: 'Lunch' },
-        { id: '13', company_break_type_id: '13', built_in_key: null, name: 'Coffee', kind: 'paid_rest', paid: true, expected_minutes: 10, minimum_unpaid_minutes: null },
+        { id: '13', company_break_type_id: '13', built_in_key: null, name: 'Coffee', kind: 'paid_rest', paid: true, expected_minutes: 10 },
       ],
     };
     render(<BreakSettingsCard audience="staff" value={custom} save={vi.fn()} saveBreakTypes={vi.fn()} reload={vi.fn()} />);
@@ -175,16 +167,17 @@ describe('Break settings', () => {
     custom_break_types: true,
     break_options: [
       { ...builtInLunch, id: '12', company_break_type_id: '12', name: 'Lunch' },
-      { ...builtInLunch, id: '14', company_break_type_id: '14', built_in_key: null, name: 'Dinner', expected_minutes: 60, minimum_unpaid_minutes: 45 },
+      { ...builtInLunch, id: '14', company_break_type_id: '14', built_in_key: null, name: 'Dinner', expected_minutes: 60 },
     ],
   };
 
-  it('quotes each custom unpaid break’s own minimum in both question modes', () => {
+  it('quotes no minimum for custom unpaid breaks in either question mode', () => {
     render(<BreakSettingsCard audience="staff" value={customDinner} save={vi.fn()} reload={vi.fn()} />);
-    expect(screen.getByText(/A lunch of at least the break’s configured minimum \(Lunch: 30 min, Dinner: 45 min\) counts as unpaid/)).toBeTruthy();
-    expect(screen.queryByText(/A lunch of at least 30 minutes/)).toBeNull();
+    expect(screen.getByText(/A completed lunch counts as unpaid with no question asked/)).toBeTruthy();
+    expect(screen.queryByText(/minimum/i)).toBeNull();
     fireEvent.click(screen.getByLabelText(/^Ask “I did no work” after lunch/));
-    expect(screen.getByText(/lasting at least the break’s configured minimum \(Lunch: 30 min, Dinner: 45 min\)/)).toBeTruthy();
+    expect(screen.getByText(/did no work for the entire break/)).toBeTruthy();
+    expect(screen.queryByText(/minimum/i)).toBeNull();
   });
 
   it('locks every editor control while a save is pending and while the editor is disabled', async () => {
@@ -196,7 +189,6 @@ describe('Break settings', () => {
     const controls = () => [
       ...within(form).getAllByLabelText('Name'),
       ...within(form).getAllByLabelText('Length (min)'),
-      ...within(form).getAllByLabelText('Unpaid minimum (min)'),
       within(form).getByText('Add a break').closest('button')!,
       within(form).getByText('Archive Dinner').closest('button')!,
       within(form).getByText('Cancel').closest('button')!,
