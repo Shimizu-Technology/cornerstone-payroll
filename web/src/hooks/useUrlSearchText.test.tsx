@@ -100,4 +100,21 @@ describe('useUrlSearchText', () => {
     await waitFor(() => expect(screen.getByTestId('address').textContent).toBe('?status=all&search=Wren'));
     expect(box).toHaveProperty('value', 'Wren');
   });
+
+  it('drops a pending write on Back, even when both entries have the same search text', async () => {
+    renderBox(['/employees?status=active', '/employees?status=all']);
+    const box = screen.getByRole('textbox', { name: 'Search employees' });
+    await userEvent.type(box, 'Ma', { delay: null });
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+    expect(box).toHaveProperty('value', '');
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(screen.getByTestId('address').textContent).toBe('?status=active');
+    expect(box).toHaveProperty('value', '');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Forward' }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(screen.getByTestId('address').textContent).toBe('?status=all');
+    expect(box).toHaveProperty('value', '');
+  });
 });

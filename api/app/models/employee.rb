@@ -703,11 +703,13 @@ class Employee < ApplicationRecord
 
   # The last day worked recorded with the current separation, which can be
   # earlier than termination_date (the day employment ended). Only the date:
-  # the reason and notes stay with the event.
+  # the reason and notes stay with the event. The event must match the current
+  # termination_date: a record ended without an event (a W-2/1099
+  # reclassification) has none, and an earlier separation's date doesn't apply.
   def separation_last_worked_on
-    return nil unless status == "terminated"
+    return nil unless status == "terminated" && termination_date
 
-    employee_status_events.where(event_type: "terminated").order(effective_date: :desc, id: :desc).pick(:last_worked_on)
+    employee_status_events.where(event_type: "terminated", effective_date: termination_date).order(id: :desc).pick(:last_worked_on)
   end
 
   # The legal name with its suffix ("Jr.", "III") for records and payroll

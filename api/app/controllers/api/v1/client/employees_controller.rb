@@ -45,6 +45,7 @@ module Api
           employees = employees.page(params[:page]).per(bounded_per_page(default: DEFAULT_PER_PAGE, max: MAX_PER_PAGE))
 
           page_employees = employees.to_a
+          @listing = true
           @new_hire_states = NewHireApprovalState.for(page_employees)
           readiness_by_id = if EmployeeContactProjection.requested?(params)
             {}
@@ -68,7 +69,6 @@ module Api
           end
           data = serialize_employee(@employee, include_department: true, include_document_readiness: true, contact_context: contact_context, readiness: readiness)
           data.merge!(minimum_wage_context(@employee))
-          data["last_worked_on"] = @employee.separation_last_worked_on&.iso8601
           if can_edit_compensation_timing?
             data["compensation_effective_dates"] = ClientCompensationEffectiveDatesSerializer.new(@employee).as_json
           end
@@ -833,6 +833,8 @@ module Api
           )
           data.delete(BIRTH_DATE_KEY) if birth_dates_hidden?
           data["new_hire_approval_state"] = new_hire_approval_state(employee)
+          # One person's page (show, and every action that returns the person); not lists.
+          data["last_worked_on"] = employee.separation_last_worked_on&.iso8601 unless @listing
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: false)

@@ -34,11 +34,13 @@ RSpec.describe "Former employee last day", type: :request do
     allow_any_instance_of(Api::V1::Admin::BaseController).to receive(:current_company).and_return(company)
 
     EmployeeStatusTransitionService.terminate!(employee: former, actor: staff_admin, attributes: {
-      effective_date: today - 2, last_worked_on: today - 5, reason_category: "involuntary", notes: "Private staff note"
+      effective_date: today - 2, last_worked_on: today - 5, reason_category: "involuntary", internal_notes: "Private staff note"
     })
   end
 
   it "gives managers and viewers of the same company the dates, without the reason or notes" do
+    event = former.employee_status_events.sole
+    expect(event).to have_attributes(internal_notes: "Private staff note", reason_category: "involuntary")
     [ client_manager, client_viewer ].each do |user|
       @acting_user = user
       get "/api/v1/client/employees/#{former.id}"
@@ -48,6 +50,7 @@ RSpec.describe "Former employee last day", type: :request do
       expect(data).to include("status" => "terminated", "termination_date" => (today - 2).iso8601, "last_worked_on" => (today - 5).iso8601)
       expect(response.body).not_to include("Private staff note")
       expect(response.body).not_to include("involuntary")
+      expect(data.keys).not_to include("internal_notes", "reason_category", "status_history")
     end
   end
 
@@ -72,5 +75,30 @@ RSpec.describe "Former employee last day", type: :request do
 
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("data", "last_worked_on")).to eq((today - 5).iso8601)
+  end
+
+  it "returns the last day with the person after a termination, but not on lists" do
+    leaver = create(:employee, :hourly, company: company, first_name: "Kit", last_name: "Sample")
+
+    post "/api/v1/admin/employees/#{leaver.id}/terminate",
+      params: { termination: { effective_date: (today - 1).iso8601, last_worked_on: (today - 3).iso8601, reason_category: "voluntary" } }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("data", "last_worked_on")).to eq((today - 3).iso8601)
+
+    get "/api/v1/client/employees", params: { status: "terminated" }
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("data").map { |row| row.key?("last_worked_on") }.uniq).to eq([ false ])
+    get "/api/v1/admin/employees", params: { status: "terminated" }
+    expect(response.parsed_body.fetch("data").map { |row| row.key?("last_worked_on") }.uniq).to eq([ false ])
+  end
+
+  it "never shows an earlier separation's last day" do
+    EmployeeStatusTransitionService.reactivate!(employee: former.reload, actor: staff_admin, attributes: { effective_date: (today - 1).iso8601 })
+    # A W-2/1099 reclassification ends the old record without a status event.
+    former.reload.update!(status: "terminated", termination_date: today)
+
+    expect(former.separation_last_worked_on).to be_nil
+    get "/api/v1/client/employees/#{former.id}"
+    expect(response.parsed_body.dig("data", "last_worked_on")).to be_nil
   end
 end

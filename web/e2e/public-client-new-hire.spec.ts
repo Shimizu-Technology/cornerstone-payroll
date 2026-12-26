@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { w4FieldHelp as w4Help } from '../src/lib/w4-field-help';
 
 // Lane 3 (payroll usability): an approval-first client adds a new hire with a
 // payment method, sees who has it, and finds a former employee's dates. All
@@ -97,7 +98,7 @@ test('an approval-first new hire sends its payment method and says who has it', 
   await box(/^State/).fill('GU');
   await box(/^ZIP Code/).fill('96910');
   await box(/^Effective date/).fill('2026-12-20');
-  await expect(page.getByText('Copy the box they checked in Step 1(c) of their W-4.')).toBeVisible();
+  await expect(page.getByText(w4Help.filing_status)).toBeVisible();
   await page.getByRole('button', { name: /Create Employee|Save employee/ }).click();
 
   await expect(page.getByText(`Wren Okabe is saved and waiting for approval. ${firm} has it now and will approve it. There's nothing else you need to do.`)).toBeVisible();

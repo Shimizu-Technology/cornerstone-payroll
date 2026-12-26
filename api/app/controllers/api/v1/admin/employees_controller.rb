@@ -44,6 +44,7 @@ module Api
           employees = employees.includes(:department, :employee_wage_rates, :employee_work_profiles, :employee_w4_elections)
             .preload(:employee_wage_rate_versions, :employee_compensation_changes)
           employees = employees.page(params[:page]).per(params[:per_page] || 25)
+          @listing = true
           @new_hire_states = NewHireApprovalState.for(employees.to_a) unless EmployeeContactProjection.requested?(params)
 
           render json: {
@@ -78,7 +79,6 @@ module Api
             include_delivery_consents: true,
             contact_context: contact_context
           )
-          employee["last_worked_on"] = @employee.separation_last_worked_on&.iso8601
           render json: { data: employee }
         end
 
@@ -813,6 +813,8 @@ module Api
             except: [ :intake_exception, :ssn_encrypted, :bank_account_number_encrypted, :bank_routing_number_encrypted ]
           )
           data["new_hire_approval_state"] = @new_hire_states ? @new_hire_states[employee.id] : NewHireApprovalState.of(employee)
+          # One person's page (show, and every action that returns the person); not lists.
+          data["last_worked_on"] = employee.separation_last_worked_on&.iso8601 unless @listing
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: can_review_employee_intake?)
