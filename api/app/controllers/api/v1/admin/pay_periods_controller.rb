@@ -19,18 +19,18 @@ module Api
         audit_actions :approve, :commit, :run_payroll, :record_client_approval,
                       :create_correction_run, :refresh_setup, :generate_fit_check,
                       :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours,
-                      :discard_worksheet_draft
+                      :discard_worksheet_draft, :add_usual_pay
         before_action :set_pay_period, only: [
           :show, :review_wage_warning, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
           :promoted_payment_preview, :prepare_promoted_payment,
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
           :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours,
-          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft, :discard_certified_hours
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft, :discard_certified_hours, :add_usual_pay
         ]
         around_action :with_financial_pay_period_lock, only: [
           :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check,
-          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft, :add_usual_pay
         ]
 
         # GET /api/v1/admin/pay_periods
@@ -176,6 +176,38 @@ module Api
           end
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # POST /api/v1/admin/pay_periods/:id/add_usual_pay
+        # "Add their usual pay" for salaried people missing from this run: the
+        # standard calculation, for everyone already in it plus them, at their
+        # pay on the period's end date. Only people the expected entries offer
+        # it to (fixed salary, not in the run, nothing blocking their setup, on
+        # a run that pays base salary); anyone else needs Enter pay.
+        def add_usual_pay
+          requested = Array(params[:employee_ids]).map { |value| strict_employee_id(value) }
+          if requested.empty? || requested.any?(&:nil?) || requested.uniq.size != requested.size
+            return render json: { error: "Choose who to add." }, status: :unprocessable_entity
+          end
+          offered = PayrollExpectedEntries.new(@pay_period).usual_pay_employee_ids
+          refused = requested - offered
+          if refused.any?
+            names = Employee.where(company_id: @pay_period.company_id, id: refused).order(:last_name, :first_name).map(&:full_name)
+            return render json: { error: "Usual pay can't be added for #{names.presence&.to_sentence || 'this person'}. Use Enter pay instead.",
+              code: "usual_pay_unavailable", employee_ids: refused }, status: :unprocessable_entity
+          end
+          @worksheet_drafts.ensure_no_pending!("Adding usual pay")
+          existing = @pay_period.payroll_items.pluck(:employee_id)
+          return unless source_coverage_acknowledged?
+
+          @worksheet_drafts.guard_pending!("Adding usual pay")
+          @adding_usual_pay = requested
+          # The same request a worksheet calculation makes, with no new inputs:
+          # saved hours and amounts stay as they are.
+          %i[hours salary_overrides bonuses tips tips_paid_out service_charge_wages loan_deductions
+            named_loan_payments custom_earnings custom_deductions payroll_adjustments payroll_field_inputs].each { |key| params.delete(key) }
+          params[:employee_ids] = (existing + requested).uniq
+          run_payroll
         end
 
         # POST /api/v1/admin/pay_periods
@@ -423,7 +455,7 @@ module Api
             return render json: { error: "Can only run payroll on draft or calculated pay periods" }, status: :unprocessable_entity
           end
           # refresh_setup already refused pending draft edits and passes no worksheet.
-          @worksheet_drafts.before_calculate!(worksheet_expectation) unless @refreshing_setup
+          @worksheet_drafts.before_calculate!(worksheet_expectation) unless @refreshing_setup || @adding_usual_pay
           return unless source_coverage_acknowledged?
 
           if params.key?(:named_loan_payments) && !params[:named_loan_payments].respond_to?(:to_unsafe_h)
@@ -1318,10 +1350,10 @@ module Api
 
         def audit_record_metadata(record)
           return {} unless record.is_a?(PayPeriod)
-          return {} unless %w[run_payroll refresh_setup approve unapprove commit void].include?(action_name)
+          return {} unless %w[run_payroll refresh_setup add_usual_pay approve unapprove commit void].include?(action_name)
 
           summary = AuditRecordSnapshot.pay_period_business_summary(record)
-          if %w[run_payroll refresh_setup].include?(action_name) && defined?(@payroll_audit_results) && @payroll_audit_results
+          if %w[run_payroll refresh_setup add_usual_pay].include?(action_name) && defined?(@payroll_audit_results) && @payroll_audit_results
             summary[:employees_processed] = @payroll_audit_results.fetch(:success, []).size
             summary[:employees_failed] = @payroll_audit_results.fetch(:errors, []).size
             summary[:outcome] = summary[:employees_failed].positive? ? "partial" : "completed"
@@ -1337,15 +1369,18 @@ module Api
             metadata[:acknowledged_verification_item_ids] = @acknowledged_verification_items.pluck(:id)
             metadata[:acknowledged_verification_items] = @acknowledged_verification_items
           end
+          if action_name == "add_usual_pay" && @adding_usual_pay.present?
+            metadata[:usual_pay_employee_ids] = @adding_usual_pay
+          end
           if action_name == "run_payroll" && @payroll_input_changes.present?
             metadata[:input_change_count] = @payroll_input_changes.size
             metadata[:input_changes] = @payroll_input_changes.first(AUDITED_INPUT_CHANGE_LIMIT)
           end
-          if %w[run_payroll refresh_setup].include?(action_name) && params[:source_coverage_reason].present?
+          if %w[run_payroll refresh_setup add_usual_pay].include?(action_name) && params[:source_coverage_reason].present?
             metadata[:source_coverage_reason] = params[:source_coverage_reason].to_s.strip.truncate(1000)
             metadata[:source_coverage_acknowledged] = params[:source_coverage_acknowledged] == true
           end
-          if %w[run_payroll refresh_setup].include?(action_name) && defined?(@payroll_review_package) && @payroll_review_package
+          if %w[run_payroll refresh_setup add_usual_pay].include?(action_name) && defined?(@payroll_review_package) && @payroll_review_package
             metadata[:review_revision] = {
               id: @payroll_review_package.id,
               revision: @payroll_review_package.revision,

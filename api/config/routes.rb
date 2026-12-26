@@ -1157,6 +1157,7 @@ Rails.application.routes.draw do
             post "drafts/:draft_id/post", action: :post_draft, as: :post_draft
             post :messages
             post :seen
+            post :start_payroll
             patch :firm_deadlines
             get :activity
           end
@@ -1592,6 +1593,7 @@ Rails.application.routes.draw do
             post :run_payroll
             post :discard_certified_hours
             post :refresh_setup
+            post :add_usual_pay
             get :correction_preflight
             post :reopen_unpaid
             post :complete_rollback_review

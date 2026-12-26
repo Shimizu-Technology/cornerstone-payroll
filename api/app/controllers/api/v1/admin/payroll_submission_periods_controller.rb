@@ -99,6 +99,24 @@ module Api
           render json: { error: error.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
         end
 
+        # "Start this payroll": finds or creates the one pay run for these
+        # dates and links it to the client's files, so staff can use them
+        # without picking them again.
+        def start_payroll
+          skip_default_audit_log!
+          result = PayrollSubmissions::StartPayroll.new(period: saved_period!, actor: current_user, catalog: payroll_catalog,
+            confirm_pay_date: ActiveModel::Type::Boolean.new.cast(params[:confirm_pay_date]) == true,
+            expected_organization_id: authorized_company_organization_id).call
+          entry = payroll_catalog.resolve(@entry.record.id)
+          render json: { data: payroll_serializer.detail(entry), pay_period_id: result.pay_period.id, created: result.created },
+            status: result.created ? :created : :ok
+        rescue PayrollSubmissions::StartPayroll::Refused => error
+          render json: { error: error.message }, status: :unprocessable_entity
+        rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => error
+          render json: { error: error.message, code: "pay_date_confirmation_required", payday_decision: error.decision.as_json },
+            status: :unprocessable_entity
+        end
+
         # Sent by the page after it was shown in the foreground, with the
         # latest client update it displayed. Later updates stay unread.
         def seen
