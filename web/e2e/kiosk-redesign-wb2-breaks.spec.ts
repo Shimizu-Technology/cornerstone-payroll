@@ -49,7 +49,7 @@ const shift = {
 const lunchOnly = { status: 'working', active_shift: shift, break_types: ['unpaid_meal'], meal_relief_question: false, allowed_work_categories: [] };
 const option = (id: string, name: string, kind: string, minutes: number) => ({
   id, company_break_type_id: id, built_in_key: null, name, kind, paid: kind !== 'unpaid_meal',
-  expected_minutes: kind === 'unpaid_meal' ? null : minutes, minimum_unpaid_minutes: kind === 'unpaid_meal' ? minutes : null,
+  expected_minutes: kind === 'unpaid_meal' ? null : minutes,
 });
 
 /** Answers the lunch's end as the server would: its length and whether it ended up paid. */
@@ -82,13 +82,14 @@ for (const size of SIZES) {
       await screenIs(page, 'worker');
       const lunch = page.locator('[data-kiosk-action="startMealBreak"]');
       await expect(lunch).toContainText('Lunch');
-      await expect(lunch).toContainText('Unpaid · 30+ min');
+      await expect(lunch).toContainText('Unpaid');
+      await expect(lunch).not.toContainText('min');
       await expect(page.locator('[data-kiosk-break-option]')).toHaveCount(1);
       await shot(page, size.name, '01-default-lunch');
       await step(page, '[data-kiosk-action="startMealBreak"]', 'success');
       const start = state.calls.find((call) => call.path === '/breaks/start');
       expect(start?.body).toMatchObject({ break_type: 'unpaid_meal' });
-      await expect(page.locator('main')).toContainText('unpaid when 30+ min');
+      await expect(page.locator('main')).toContainText("Lunch · unpaid. Sign in again when you're back.");
       await shot(page, size.name, '02-lunch-started');
       expect(errors).toEqual([]);
     });
