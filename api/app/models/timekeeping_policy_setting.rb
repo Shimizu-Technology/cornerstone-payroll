@@ -2,8 +2,10 @@
 
 # A company's timekeeping policy (p1.08 B5, defaults-policy-research-memo 3).
 # Companies without a row read the defaults through
-# Timekeeping::PolicySettings.for. The 30-minute meal floor and the meal
-# relief question still apply when a company chooses a longer minimum.
+# Timekeeping::PolicySettings.for. A completed lunch is unpaid whatever its
+# length (Dec 26, 2026), so there is no meal minimum to choose. The
+# minimum_unpaid_meal_minutes column is ignored: code from before that day,
+# still running during a deploy, reads it, and it is dropped later.
 class TimekeepingPolicySetting < ApplicationRecord
   LONG_BREAK_PAY_POLICIES = %w[paid_until_reviewed unpaid_until_reviewed].freeze
   # unpaid_until_reviewed waits for the long-break correction follow-up
@@ -15,9 +17,10 @@ class TimekeepingPolicySetting < ApplicationRecord
     "for long breaks and the manager's correction of a long unpaid meal) before it can be turned on. " \
     "Long breaks stay paid until a manager reviews them."
   MEAL_PAY_REPORTING_MODES = %w[separate combined].freeze
+
+  self.ignored_columns += %w[minimum_unpaid_meal_minutes]
   BOUNDS = {
     "rest_break_minutes" => 1..60,
-    "minimum_unpaid_meal_minutes" => 30..180,
     "long_meal_threshold_minutes" => 60..180,
     "long_rest_threshold_minutes" => 20..60,
     "stale_shift_hours" => 13..24,
@@ -27,7 +30,6 @@ class TimekeepingPolicySetting < ApplicationRecord
   }.freeze
   DEFAULTS = {
     "rest_break_minutes" => 15,
-    "minimum_unpaid_meal_minutes" => 30,
     "long_break_pay_policy" => "paid_until_reviewed",
     "long_meal_threshold_minutes" => 90,
     "long_rest_threshold_minutes" => 30,
@@ -36,8 +38,8 @@ class TimekeepingPolicySetting < ApplicationRecord
     "unscheduled_long_shift_hours" => 12,
     "late_delivery_review_seconds" => 120,
     "meal_pay_reporting_mode" => "separate",
-    # Off: a lunch of at least its minimum counts as unpaid with no question
-    # (company policy), and the worker can still report working through it.
+    # Off: a completed lunch counts as unpaid with no question (company
+    # policy), and the worker can still report working through it.
     "meal_relief_question" => false
   }.freeze
   SETTING_FIELDS = DEFAULTS.keys.freeze
@@ -60,8 +62,6 @@ class TimekeepingPolicySetting < ApplicationRecord
   end
   validates :rest_break_minutes, comparison: { less_than_or_equal_to: :long_rest_threshold_minutes },
     if: -> { rest_break_minutes && long_rest_threshold_minutes }
-  validates :minimum_unpaid_meal_minutes, comparison: { less_than_or_equal_to: :long_meal_threshold_minutes },
-    if: -> { minimum_unpaid_meal_minutes && long_meal_threshold_minutes }
   validates :kiosk_wording_approval_note, length: { maximum: WORDING_NOTE_MAX }
   validates :version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validate :long_break_pay_policy_enabled, if: -> { new_record? || will_save_change_to_long_break_pay_policy? }

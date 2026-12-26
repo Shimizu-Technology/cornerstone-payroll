@@ -174,7 +174,7 @@ describe('phone clock: live time and background refresh', () => {
 });
 
 describe('phone clock: the background read never gets in the way', () => {
-  const lunchOption = { id: '8', company_break_type_id: '8', built_in_key: null, name: 'Lunch', kind: 'unpaid_meal', paid: false, expected_minutes: null, minimum_unpaid_minutes: 30 };
+  const lunchOption = { id: '8', company_break_type_id: '8', built_in_key: null, name: 'Lunch', kind: 'unpaid_meal', paid: false, expected_minutes: null };
   const onLunchState = () => clockState({
     status: 'on_break', server_now: '2026-12-06T10:15:10+10:00', break_options: [lunchOption],
     active_shift: shift({ status: 'on_break', active_break: lunch, breaks: [lunch] }),

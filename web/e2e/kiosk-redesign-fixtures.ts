@@ -240,8 +240,8 @@ export const WORKERS = {
     active_shift: shift('2026-12-07T08:59:40+10:00'),
     stop_earlier: { earliest_stop_at: '2026-12-07T08:59:40.000000+10:00' },
   },
-  // A meal of 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
-  meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00') },
+  // A lunch started under the old 30-minute minimum, 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
+  meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: { ...breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00'), minimum_unpaid_meal_seconds: 1_800 } },
 } satisfies Record<string, Record<string, unknown>>;
 export type WorkerName = keyof typeof WORKERS;
 

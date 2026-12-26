@@ -3,8 +3,9 @@
 module Timekeeping
   # A company's timekeeping policy (p1.08 B5, defaults-policy-research-memo
   # 3). A company without a row reads the researched defaults, and reading
-  # never writes one. The meal minimum is captured at break start. Other rules
-  # read the setting at the break end or clock-out they
+  # never writes one. A completed lunch is unpaid whatever its length (Dec
+  # 26, 2026); each break still records the meal minimum it started with
+  # (TimekeepingBreak::UNPAID_MEAL_MINIMUM_SECONDS). Other rules read the setting at the break end or clock-out they
   # are evaluating and record the threshold they used, so a later change never
   # rewrites history (memo 3.4).
   module PolicySettings
@@ -15,16 +16,22 @@ module Timekeeping
     # kiosk) for a supervisor to mark the lunch paid (29 CFR 785.19). Revision
     # 6 (complete relief from duty wording) and earlier approvals need
     # re-approval.
-    KIOSK_WORDING_REVISION = "revision-7"
+    #
+    # Revision 8 (Dec 26, 2026): a lunch is unpaid whatever its length; the
+    # clocks no longer say a short lunch is paid. Revision 7 approvals need
+    # re-approval.
+    KIOSK_WORDING_REVISION = "revision-8"
     # Real companies can't turn on the kiosk or phone clock until a staff
     # member records the client's wording confirmation (memo 5.2, 6).
     KIOSK_WORDING_APPROVAL_BLOCKER =
       "Record the client's approval of the time clock rules and worker wording in Timekeeping policy before turning on Phone clock."
 
-    BREAK_FIELDS = %w[rest_break_minutes minimum_unpaid_meal_minutes break_types meal_relief_question].freeze
+    BREAK_FIELDS = %w[rest_break_minutes break_types meal_relief_question].freeze
+    # Sent by clients from before Dec 26, 2026, when a company chose a lunch
+    # minimum. Accepted and ignored, so an open settings page can still save.
+    IGNORED_FIELDS = %w[minimum_unpaid_meal_minutes].freeze
     UNITS = {
       "rest_break_minutes" => "minutes",
-      "minimum_unpaid_meal_minutes" => "minutes",
       "long_meal_threshold_minutes" => "minutes",
       "long_rest_threshold_minutes" => "minutes",
       "stale_shift_hours" => "hours",
@@ -51,10 +58,6 @@ module Timekeeping
       :version, :persisted, :kiosk_wording_approved_at, :kiosk_wording_approved_by_user_id,
       :kiosk_wording_approved_revision, :kiosk_wording_approval_note, :updated_by_user_id, :updated_at
     ) do
-      def minimum_unpaid_meal_seconds
-        minimum_unpaid_meal_minutes * 60
-      end
-
       # What every clock surface reads: the offered kinds, the resolved
       # offerings (company types or built-ins) and whether the after-lunch
       # question is asked. company is needed for the offerings.
@@ -62,7 +65,6 @@ module Timekeeping
         config = {
           "break_types" => types,
           "rest_break_minutes" => rest_break_minutes,
-          "minimum_unpaid_meal_minutes" => minimum_unpaid_meal_minutes,
           "meal_relief_question" => meal_relief_question
         }
         return config unless company
@@ -127,7 +129,7 @@ module Timekeeping
     end
 
     def update_break_settings!(company:, attributes:, expected_version:, authorize:)
-      unless attributes.is_a?(Hash) && (attributes.keys.map(&:to_s) - BREAK_FIELDS).empty?
+      unless attributes.is_a?(Hash) && (attributes.keys.map(&:to_s) - BREAK_FIELDS - IGNORED_FIELDS).empty?
         raise Error.new("invalid_policy_settings", "Send only break settings.")
       end
 
@@ -359,15 +361,6 @@ module Timekeeping
     def save_row!(row)
       return save_or_conflict!(row) if row.valid?
 
-      if row.errors[:minimum_unpaid_meal_minutes].any?
-        range = TimekeepingPolicySetting::BOUNDS.fetch("minimum_unpaid_meal_minutes")
-        threshold = row.long_meal_threshold_minutes
-        threshold_range = TimekeepingPolicySetting::BOUNDS.fetch("long_meal_threshold_minutes")
-        ceiling = threshold_range.cover?(threshold) ? [ range.max, threshold ].min : range.max
-        row.errors.delete(:minimum_unpaid_meal_minutes)
-        row.errors.add(:minimum_unpaid_meal_minutes, "must be between #{range.min} and #{ceiling} minutes.")
-      end
-
       raise Error.new(
         row.errors.added?(:long_break_pay_policy, TimekeepingPolicySetting::UNPAID_UNTIL_REVIEWED_UNAVAILABLE) ? "long_break_pay_policy_unavailable" : "invalid_policy_settings",
         row.errors.full_messages.join(" "),
@@ -386,7 +379,7 @@ module Timekeeping
         raise Error.new("invalid_policy_settings", "Send at least one timekeeping policy setting.")
       end
 
-      attributes = attributes.transform_keys(&:to_s)
+      attributes = attributes.transform_keys(&:to_s).except(*IGNORED_FIELDS)
       unknown = attributes.keys - TimekeepingPolicySetting::SETTING_FIELDS - [ "break_types" ]
       if unknown.any?
         raise Error.new("unknown_policy_setting", "These aren't timekeeping policy settings: #{unknown.sort.join(', ')}.")

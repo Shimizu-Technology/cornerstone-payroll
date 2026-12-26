@@ -2,7 +2,7 @@
 
 module Timekeeping
   # "I worked during lunch" (W-B safety valve, 29 CFR 785.19). With the
-  # after-lunch question off, a lunch that met its minimum counts as unpaid by
+  # after-lunch question off, a completed lunch counts as unpaid by
   # company policy; this is how the worker says it wasn't a real break.
   #
   # Append-only: the report is a worker_report exception

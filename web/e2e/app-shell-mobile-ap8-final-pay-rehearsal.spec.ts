@@ -85,7 +85,7 @@ const moduleRow = (extra: Partial<CompanyModule>): CompanyModule => ({
 });
 
 const policyValues: TimekeepingPolicyValues = {
-  rest_break_minutes: 15, minimum_unpaid_meal_minutes: 30, long_break_pay_policy: 'paid_until_reviewed', long_meal_threshold_minutes: 90,
+  rest_break_minutes: 15, long_break_pay_policy: 'paid_until_reviewed', long_meal_threshold_minutes: 90,
   long_rest_threshold_minutes: 30, stale_shift_hours: 14, stale_shift_post_schedule_hours: 3, unscheduled_long_shift_hours: 12,
   late_delivery_review_seconds: 120, meal_pay_reporting_mode: 'separate',
 };

@@ -62,7 +62,6 @@ function session(worker: Partial<KioskWorker> = {}): KioskSessionResponse {
       break_types: ['paid_rest', 'unpaid_meal'],
       // These journeys were written with the after-lunch question on (W-B1 makes it opt-in).
       meal_relief_question: true,
-      minimum_unpaid_meal_minutes: 30,
       stop_earlier: { earliest_stop_at: '2026-12-07T08:00:00.000000+10:00' },
       ...worker,
     },

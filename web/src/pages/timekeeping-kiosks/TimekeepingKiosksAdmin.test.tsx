@@ -181,7 +181,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
   it('saves client breaks once and omits them from subsequent kiosk settings writes', async () => {
     vi.spyOn(clientKioskPinHelpApi, 'getHelp').mockImplementation(staffKioskPinHelpApi.getHelp);
     const policy = {
-      version: 4, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+      version: 4, rest_break_minutes: 10,
       long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest', 'unpaid_meal'],
     };
     const get = vi.spyOn(api, 'get').mockImplementation(async (path) =>
@@ -213,20 +213,20 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
     vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
     const policy = {
       version: 4, kiosk_wording: { can_manage: false }, break_types: ['paid_rest', 'unpaid_meal'],
-      settings: { rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+      settings: { rest_break_minutes: 10,
         long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60 },
     };
     vi.spyOn(api, 'get').mockResolvedValue(policy);
     const put = vi.spyOn(api, 'put').mockResolvedValue({
-      ...policy, version: 5, settings: { ...policy.settings, minimum_unpaid_meal_minutes: 45 },
+      ...policy, version: 5, settings: { ...policy.settings },
     });
     renderPage('/timekeeping-kiosks?tab=settings');
-    fireEvent.change(await screen.findByLabelText('Minimum unpaid lunch (minutes)'), { target: { value: '45' } });
+    fireEvent.change(await screen.findByLabelText('Paid rest length (minutes)'), { target: { value: '12' } });
     expect(screen.queryByText('Timekeeping policy')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Save break settings' }));
     await screen.findByText('Break settings saved.');
     expect(put).toHaveBeenCalledWith('/admin/timekeeping_policy_settings', {
-      settings: { minimum_unpaid_meal_minutes: 45 }, expected_version: 4,
+      settings: { rest_break_minutes: 12 }, expected_version: 4,
     }, { companyId: 1 });
   });
 
@@ -388,7 +388,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       vi.spyOn(clientKioskPinHelpApi, 'getHelp').mockImplementation(staffKioskPinHelpApi.getHelp);
       vi.spyOn(api, 'get').mockImplementation(async (path) =>
         String(path).includes('break_settings')
-          ? { version: 1, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30, long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest'] }
+          ? { version: 1, rest_break_minutes: 10, long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest'] }
           : workspace({ settings: { identification_mode: 'pin_only', pin_length: 6, pin_max: 8, break_types: ['paid_rest'] } }));
       render(<FeedbackProvider><MemoryRouter initialEntries={['/companies/1/timekeeping-kiosks?tab=settings']}>
         <TimekeepingKiosks audience="client" />

@@ -749,7 +749,7 @@ function undoOfferFor(result: PhoneClockActionResult, requestStartedAt: number =
     const choice: ClockBreakType | ClockBreakOption = brk.companyBreakTypeId
       ? {
         id: brk.companyBreakTypeId, companyBreakTypeId: brk.companyBreakTypeId, builtInKey: null, name: breakName(brk),
-        kind: brk.breakType, paid: false, expectedMinutes: null, minimumUnpaidMinutes: null,
+        kind: brk.breakType, paid: false, expectedMinutes: null,
       }
       : brk.breakType;
     return { kind: 'restart_lunch', shiftId: result.shift.id, choice, label: breakName(brk), durationSeconds: brk.durationSeconds, expiresAt };
@@ -1626,13 +1626,10 @@ function breakButtonLabel(option: ClockBreakOption): string {
 }
 
 /** The one hint line under the break buttons: lengths and what counts as paid. */
-function breakOptionsHint(options: ClockBreakOption[], asksMealRelief: boolean, lunchMinutes: number): string {
+function breakOptionsHint(options: ClockBreakOption[], asksMealRelief: boolean): string {
   return options.map((option) => {
     if (option.kind === 'unpaid_meal') {
-      const minutes = option.minimumUnpaidMinutes ?? lunchMinutes;
-      return asksMealRelief
-        ? `${option.name}: unpaid if you're off duty ${minutes}+ min; shorter counts as paid.`
-        : `${option.name}: ${minutes}+ min; shorter counts as paid.`;
+      return asksMealRelief ? `${option.name}: unpaid if you're off duty the whole time.` : `${option.name}: unpaid.`;
     }
     if (option.kind === 'on_duty_meal') return `${option.name}: paid, you stay on duty.`;
     return option.expectedMinutes ? `${option.name}: ${option.expectedMinutes} min.` : `${option.name}: paid.`;
@@ -1777,7 +1774,6 @@ function ClockActionControls({
   // W-B1: the company's breaks (lunch only by default) and whether the after-lunch question is asked.
   const breakOptions = data.breakOptions ?? builtInBreakOptions(data.breakTypes ?? ['unpaid_meal'], data);
   const asksMealRelief = data.mealReliefQuestion === true;
-  const lunchMinutes = data.minimumUnpaidMealMinutes ?? 30;
   const canSubmit = data.canClock && !isViewOnly;
   const allowedSites = data.workChoices?.allowedSites ?? [];
   const allowedCategories = data.workChoices?.allowedWorkCategories ?? [];
@@ -1868,8 +1864,10 @@ function ClockActionControls({
               {activeBreak.breakType !== 'unpaid_meal'
                 ? ' (paid)'
                 : asksMealRelief
-                  ? ` · Unpaid only if you do no work for the entire break and it lasts at least ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60} min.`
-                  : ` · Unpaid · ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60}+ min. A shorter lunch counts as paid.`}
+                  ? ` · Unpaid only if you do no work for the entire break${lunchMinimumPhrase(activeBreak, ' and it lasts at least')}.`
+                  : lunchMinimumMinutes(activeBreak) > 0
+                    ? ` · Unpaid · ${lunchMinimumMinutes(activeBreak)}+ min. A shorter lunch counts as paid.`
+                    : ' · Unpaid.'}
             </p>
           )}
           <BreakTotalsLine shift={active} />
@@ -2070,7 +2068,7 @@ function ClockActionControls({
                       </EmpButton>
                     ))}
                   </div>
-                  <p className="emp-hint" data-testid="clock-break-hint">{breakOptionsHint(breakOptions, asksMealRelief, lunchMinutes)}</p>
+                  <p className="emp-hint" data-testid="clock-break-hint">{breakOptionsHint(breakOptions, asksMealRelief)}</p>
                 </div>
               )}
               <WorkCategorySwitcher clock={clock} disabled={submitting} />
@@ -2524,15 +2522,28 @@ function OriginalPunches({ punches }: { punches: ClockPunch[] }): ReactElement |
   );
 }
 
-/** Why a break was paid or not. A short meal is paid for its length, whatever the off-duty answer was. */
+/**
+ * The minimum a lunch recorded at start, in minutes: 0 from Dec 26, 2026 (a lunch of any length is unpaid),
+ * 30 on a lunch recorded earlier, which keeps its own rule.
+ */
+function lunchMinimumMinutes(brk: ClockBreak): number {
+  return Math.floor((brk.minimumUnpaidMealSeconds ?? 0) / 60);
+}
+
+function lunchMinimumPhrase(brk: ClockBreak, lead: string): string {
+  const minutes = lunchMinimumMinutes(brk);
+  return minutes > 0 ? `${lead} ${minutes} min` : '';
+}
+
+/** Why a break was paid or not. A lunch recorded before Dec 26, 2026 is paid when under its 30-minute minimum. */
 function breakPayTag(brk: ClockBreak): string {
   if (brk.status === 'active') return 'In progress';
-  const minimumSeconds = brk.minimumUnpaidMealSeconds ?? 1800;
+  const minimumSeconds = brk.minimumUnpaidMealSeconds ?? 0;
   // Unpaid by company policy, with no question asked (W-B1): a plain "unpaid", no off-duty wording.
   if (brk.qualifyingUnpaidMeal && brk.mealReliefSource === 'company_policy') return 'Unpaid';
-  if (brk.qualifyingUnpaidMeal) return `Unpaid · ${minimumSeconds / 60}+ min off duty`;
+  if (brk.qualifyingUnpaidMeal) return minimumSeconds > 0 ? `Unpaid · ${minimumSeconds / 60}+ min off duty` : 'Unpaid · off duty';
   if (brk.breakType !== 'unpaid_meal') return 'Paid';
-  if (brk.durationSeconds !== null && brk.durationSeconds < minimumSeconds) return `Paid · under ${minimumSeconds / 60} min`;
+  if (minimumSeconds > 0 && brk.durationSeconds !== null && brk.durationSeconds < minimumSeconds) return `Paid · under ${minimumSeconds / 60} min`;
   if (brk.mealReliefSource === 'company_policy') return 'Paid';
   return brk.fullyRelieved === false ? 'Paid · interrupted' : 'Paid · off duty not confirmed';
 }
@@ -3265,7 +3276,6 @@ function ManualRecoveryCard({
   const offeredBreakTypes: readonly ClockBreakType[] = data.breakTypes && data.breakTypes.length > 0
     ? data.breakTypes
     : ['unpaid_meal'];
-  const minUnpaidMealMinutes = data.minimumUnpaidMealMinutes ?? 30;
   // The after-lunch relief question is the company's choice (W-B1, off by default): with it off the
   // checkboxes are hidden and no answer is sent, so the company's lunch policy applies.
   const asksMealRelief = data.mealReliefQuestion === true;
@@ -3649,7 +3659,7 @@ function ManualRecoveryCard({
                   </div>
                   {item.breakType === 'unpaid_meal' && !asksMealRelief && (
                     <p className="text-xs text-neutral-600">
-                      Lunch is unpaid when it lasts at least {minUnpaidMealMinutes} min. A shorter lunch counts as paid.
+                      Lunch is unpaid, whatever its length.
                     </p>
                   )}
                   {item.breakType === 'unpaid_meal' && asksMealRelief && (
@@ -3666,7 +3676,7 @@ function ManualRecoveryCard({
                         <span>Fully relieved of all duty (uninterrupted)</span>
                       </label>
                       <p className="text-xs text-neutral-600">
-                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted lunches stay paid.
+                        Unpaid only if off duty for the whole lunch; an interrupted lunch stays paid.
                       </p>
                     </div>
                   )}

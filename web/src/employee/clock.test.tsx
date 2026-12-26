@@ -1351,7 +1351,6 @@ describe('employee phone clock UI', () => {
         server_now: '2026-12-05T10:15:00+10:00',
         local_date: '2026-12-05',
         rest_break_minutes: 20,
-        minimum_unpaid_meal_minutes: 45,
         break_types: ['paid_rest', 'unpaid_meal'],
         active_shift: serverShift,
         recent_shifts: [serverShift],
@@ -1399,7 +1398,7 @@ describe('employee phone clock UI', () => {
     render(<EmployeeApp />);
     const paidRestBtn = await screen.findByRole('button', { name: 'Short break · paid' });
     expect(screen.getByRole('button', { name: 'Lunch · unpaid' })).toBeTruthy();
-    expect(screen.getByTestId('clock-break-hint').textContent).toBe('Short break: 20 min. Lunch: 45+ min; shorter counts as paid.');
+    expect(screen.getByTestId('clock-break-hint').textContent).toBe('Short break: 20 min. Lunch: unpaid.');
     expect(screen.queryByRole('button', { name: /On-duty meal/ })).toBeNull();
     await userEvent.click(paidRestBtn);
 
@@ -2260,7 +2259,6 @@ describe('employee phone clock UI', () => {
         can_clock: true,
         break_types: ['paid_rest', 'unpaid_meal'],
         meal_relief_question: true,
-        minimum_unpaid_meal_minutes: 30,
         timezone: 'Pacific/Guam',
         server_now: '2026-12-06T09:00:00+10:00',
         local_date: '2026-12-06',

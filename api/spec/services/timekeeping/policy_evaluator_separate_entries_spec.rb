@@ -13,8 +13,9 @@ RSpec.describe Timekeeping::PolicyEvaluator do
     guam.local(2026, 12, day, hour, minute, 0)
   end
 
-  def meal(started_at, seconds)
-    paid = seconds < TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
+  # minimum: the meal minimum the break recorded (1800 before Dec 26, 2026; 0 since, so any relieved lunch is unpaid).
+  def meal(started_at, seconds, minimum: 1800)
+    paid = seconds < minimum
     TimekeepingBreak.new(
       break_type: "unpaid_meal", status: "completed", started_at: started_at, ended_at: started_at + seconds,
       duration_seconds: seconds, paid: paid, fully_relieved: !paid, qualifying_unpaid_meal: !paid
@@ -159,6 +160,62 @@ RSpec.describe Timekeeping::PolicyEvaluator do
       second_night = shift(2, at(21, 30, day: 22), at(5, 30, day: 23))
 
       expect(summary(second_night, [ first_night, second_night ])["split_shift_exceeds_14_hours"]).to be(false)
+    end
+  end
+
+  describe "a short unpaid lunch (any-length lunch rule, Dec 26, 2026)" do
+    it "comes out of the day's paid time and overtime, but doesn't count as the 5-hour meal" do
+      lunch = meal(at(12), 20 * 60, minimum: 0)
+      expect(lunch).to have_attributes(paid: false, qualifying_unpaid_meal: true)
+      day = shift(1, at(8), at(17, 30), breaks: [ lunch ])
+      seconds = described_class.shift_compensable_time_on_day(day, work_date: Date.new(2026, 12, 21), now: at(23),
+        breaks: [ lunch ]).exact_seconds
+      expect(seconds).to eq((9 * 3600) + (10 * 60))
+      week = described_class.allocate_workweek_overtime(
+        day_entries: 5.times.map { |n| { work_date: Date.new(2026, 12, 21 + n), exact_seconds: seconds, reported_seconds: seconds } },
+        weekly_threshold_seconds: 40 * 3600
+      )
+      expect(week.fetch(:days).values.sum { |row| row.fetch(:exact_overtime_seconds) }).to eq((5 * seconds) - (40 * 3600))
+      expect(missed_meal?(summary(day, [ day ]))).to be(true)
+
+      old_rule = shift(2, at(8, day: 22), at(17, 30, day: 22), breaks: [ meal(at(12, day: 22), 20 * 60) ])
+      expect(described_class.shift_compensable_time_on_day(old_rule, work_date: Date.new(2026, 12, 22), now: at(23, day: 23),
+        breaks: old_rule.breaks).exact_seconds).to eq(9.5 * 3600)
+    end
+
+    it "never resets the 5-hour clock, on a recorded or a corrected shift" do
+      [ false, true ].each do |corrected|
+        short = shift(1, at(8), at(16, 20), breaks: [ meal(at(12), 20 * 60, minimum: 0) ], corrected: corrected)
+        expect(summary(short, [ short ])).to include("meal_required" => true, "qualifying_unpaid_meal_taken" => false)
+
+        full = shift(2, at(8), at(16, 30), breaks: [ meal(at(12), 30 * 60, minimum: 0) ], corrected: corrected)
+        expect(missed_meal?(summary(full, [ full ]))).to be(false)
+      end
+    end
+
+    it "is not counted as work in the stretch around it" do
+      # 4 h 50 min worked before a 40-minute gap; 6 hours worked in the day.
+      morning = shift(1, at(8), at(13, 10), breaks: [ meal(at(11), 20 * 60, minimum: 0) ])
+      afternoon = shift(2, at(13, 50), at(15))
+
+      [ morning, afternoon ].each { |target| expect(missed_meal?(summary(target, [ morning, afternoon ]))).to be(false) }
+    end
+
+    it "comes out of the stretch for the part a correction still covers" do
+      # Corrected to 20 unpaid minutes: 4 h 55 min worked before a 45-minute gap.
+      morning = shift(1, at(8), at(13, 15), breaks: [ meal(at(11), 25 * 60, minimum: 0) ], corrected: true, unpaid: 20 * 60)
+      afternoon = shift(2, at(14), at(15))
+
+      expect(missed_meal?(summary(morning, [ morning, afternoon ]))).to be(false)
+    end
+
+    it "leaves a correction's unpaid time to the full lunch after it" do
+      day = shift(1, at(8), at(16, 30), corrected: true, unpaid: 1800,
+        breaks: [ meal(at(10), 20 * 60, minimum: 0), meal(at(13), 1800, minimum: 0) ])
+      evening = shift(2, at(16, 40), at(17, 40))
+
+      expect(missed_meal?(summary(day, [ day, evening ]))).to be(false)
+      expect(missed_meal?(summary(evening, [ day, evening ]))).to be(false)
     end
   end
 

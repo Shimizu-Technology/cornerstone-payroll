@@ -14,8 +14,9 @@ RSpec.describe Timekeeping::PolicyEvaluator do
     guam.local(year, month, day, hour, minute, second)
   end
 
-  def brk(started_at, seconds, type: "unpaid_meal", id: nil)
-    paid = type != "unpaid_meal" || seconds < TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
+  # minimum: the meal minimum the break recorded (1800 before Dec 26, 2026; 0 since, so any relieved lunch is unpaid).
+  def brk(started_at, seconds, type: "unpaid_meal", id: nil, minimum: 1800)
+    paid = type != "unpaid_meal" || seconds < minimum
     TimekeepingBreak.new(
       id: id, break_type: type, status: "completed", started_at: started_at, ended_at: started_at + seconds,
       duration_seconds: seconds, paid: paid, fully_relieved: type == "unpaid_meal" ? !paid : nil,
@@ -85,6 +86,14 @@ RSpec.describe Timekeeping::PolicyEvaluator do
     it "keeps the flag when the only break is 15 minutes or 29m59s" do
       [ 900, 1799 ].each do |seconds|
         target = shift(1, at(8), at(16, 30), breaks: [ brk(at(12), seconds) ])
+        expect(summary(target, date_of_birth: minor_dob)).to include("minor_break_missing" => true), seconds.to_s
+      end
+    end
+
+    it "keeps the flag when the only break is an unpaid lunch under 30 minutes (any-length lunch rule)" do
+      [ 900, 1799 ].each do |seconds|
+        target = shift(1, at(8), at(16, 30), breaks: [ brk(at(12), seconds, minimum: 0) ])
+        expect(target.breaks.sole).to have_attributes(paid: false, qualifying_unpaid_meal: true)
         expect(summary(target, date_of_birth: minor_dob)).to include("minor_break_missing" => true), seconds.to_s
       end
     end
