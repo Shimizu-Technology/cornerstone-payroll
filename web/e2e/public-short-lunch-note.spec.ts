@@ -121,7 +121,7 @@ for (const viewport of VIEWPORTS) {
 
       await (withNote
         ? row.getByRole('button', { name: "Open Juniper Testwell's shift to mark the lunch paid" })
-        : row.getByRole('button', { name: /Juniper Testwell's shift$/ })).click();
+        : row.getByRole('button', { name: /^(Fix|Review) Juniper Testwell's shift$/ })).click();
       const dialog = page.getByRole('dialog');
       const panel = dialog.getByTestId('lunch-paid-panel');
       await expect(panel).toBeVisible();
