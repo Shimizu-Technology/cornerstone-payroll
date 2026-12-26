@@ -650,6 +650,27 @@ describe('CertifiedPayrollReports', () => {
       expect(await screen.findByText('#1 (Revision 1) is a draft. Check it, mark it ready and sign it again.')).toBeTruthy();
     });
 
+    it('labels a modification that names itself as it is, and sends trimmed labels, dropping a label only padded with spaces', async () => {
+      mockSigned(report({ status: 'signed', version: 'v-signed', signature,
+        wd_references: [{ regime_key: 'federal_dbra', wd_number: 'GU20260010', modification_number: 'Rev 27' }] }));
+      vi.mocked(api.post).mockResolvedValue({ report: report({ id: 32, label: '#1 (Revision 1)', revision_number: 1, revision_kind: 'non_money' }) });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Revise this report' }));
+      expect(screen.getByLabelText('GU20260010 (now Rev 27)')).toBeTruthy();
+      const code = screen.getByLabelText('Code (now CARP)');
+      await userEvent.type(code, '  ');
+      const laborer = screen.getByLabelText('Code (now LAB)');
+      await userEvent.clear(laborer);
+      await userEvent.type(laborer, '  LAB-1 ');
+      await userEvent.type(screen.getByLabelText('Reason (printed on the form)'), 'Laborer code');
+      await userEvent.click(screen.getByRole('button', { name: 'Build revision' }));
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/revise', {
+        version: 'v-signed', reason: 'Laborer code', kind: 'non_money',
+        labels: { classifications: [{ classification_id: 1, code: 'LAB-1', name: 'Laborer: Common or General' }], wd_modifications: [], worker_identifiers: [] },
+      }, { companyId: 4 }));
+    });
+
     it('shows why a signed report needs a revision and builds a pay correction, showing a refusal in plain words', async () => {
       const notice = 'A paycheck on this report has a supplemental correction the report doesn\'t show. Build a pay correction revision once the corrected pay is committed.';
       mockSigned(report({ status: 'signed', version: 'v-signed', signature, correction_notice: notice }));
@@ -670,7 +691,7 @@ describe('CertifiedPayrollReports', () => {
 
     it('offers to rebuild a stale label revision draft as a pay correction, bound to the version and digest seen', async () => {
       const draft = report({ label: '#1 (Revision 1)', revision_number: 1, revision_kind: 'non_money', stale: true, version: 'v-draft',
-        conversion_money_sha256: 'e'.repeat(64),
+        conversion_sha256: 'e'.repeat(64),
         revision_note: 'Revised report: revision 1 of payroll #1 replaces revision 0. Labels or the statement were corrected; amounts are unchanged.' });
       mockSigned(draft);
       vi.mocked(api.post).mockResolvedValue({ report: { ...draft, stale: false, revision_kind: 'correction' } });
@@ -680,19 +701,19 @@ describe('CertifiedPayrollReports', () => {
       expect(screen.queryByRole('button', { name: 'Revise this report' })).toBeNull();
       await userEvent.click(screen.getByRole('button', { name: 'Rebuild as a pay correction' }));
       await waitFor(() => expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/rebuild',
-        { version: 'v-draft', convert_to: 'correction', money_sha256: 'e'.repeat(64) }, { companyId: 4 }));
+        { version: 'v-draft', convert_to: 'correction', conversion_sha256: 'e'.repeat(64) }, { companyId: 4 }));
     });
 
     it('offers to rebuild a pay correction draft whose correction was voided as a label or statement revision', async () => {
       const draft = report({ label: '#1 (Revision 1)', revision_number: 1, revision_kind: 'correction', stale: true, version: 'v-draft',
-        conversion_money_sha256: 'f'.repeat(64) });
+        conversion_sha256: 'f'.repeat(64) });
       mockSigned(draft);
       vi.mocked(api.post).mockResolvedValue({ report: { ...draft, stale: false, revision_kind: 'non_money' } });
       renderPage();
       await userEvent.click(await screen.findByRole('button', { name: /Report #1/ }));
       await userEvent.click(await screen.findByRole('button', { name: 'Rebuild as a label or statement revision' }));
       await waitFor(() => expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/reports/31/rebuild',
-        { version: 'v-draft', convert_to: 'non_money', money_sha256: 'f'.repeat(64) }, { companyId: 4 }));
+        { version: 'v-draft', convert_to: 'non_money', conversion_sha256: 'f'.repeat(64) }, { companyId: 4 }));
     });
 
     it('shows the needs-revision notice on the collapsed report too', async () => {

@@ -49,4 +49,14 @@ RSpec.describe CertifiedPayroll::RevisionLabels do
     expect { described_class.normalize!({ "worker_identifiers" => [ { "employee_id" => worker.id, "worker_identifier" => other } ] }, subject_report) }
       .to raise_error(CertifiedPayroll::Setup::Invalid, /isn't this worker's/)
   end
+
+  it "refuses two changes to the same label in one revision rather than let their order decide" do
+    own = CertifiedPayroll::WorkerId.call(company_id: company.id, employee_id: worker.id)
+    subject_report = report(wd_references: [ mod1 ])
+    twice = ->(key, entry, other) { described_class.normalize!({ key => [ entry, other ] }, subject_report, source_references: [ mod1 ]) }
+    expect { twice.call("wd_modifications", mod1.merge("corrected_modification_number" => "2"), mod1.merge("corrected_modification_number" => "3")) }
+      .to raise_error(CertifiedPayroll::Setup::Invalid, "Change each wage determination once in a revision.")
+    expect { twice.call("worker_identifiers", { "employee_id" => worker.id, "worker_identifier" => own }, { "employee_id" => worker.id.to_s, "worker_identifier" => own }) }
+      .to raise_error(CertifiedPayroll::Setup::Invalid, "Change each worker once in a revision.")
+  end
 end

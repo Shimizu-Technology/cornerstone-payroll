@@ -564,7 +564,7 @@ export interface CertifiedReportRecord {
   message?: string;
   snapshot?: CertifiedReportSnapshot;
   /** Detail only (CP-1.8b): a stale revision draft's money digest after a rebuild, sent back to switch its kind. */
-  conversion_money_sha256?: string | null;
+  conversion_sha256?: string | null;
   /** Detail only: the live report on the next later week, which keeps this one from being Final (by week order). */
   later_report_label?: string | null;
   /** The Statement of Compliance signature (CP-1.7), once the report is signed. */
@@ -795,8 +795,8 @@ export const certifiedPayrollApi = {
     return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/${action}`, { version }, { companyId });
   },
   /** A stale revision draft rebuilt as the other kind (CP-1.8b), bound to the version and money digest the operator saw. */
-  rebuildAsKind(companyId: number, reportId: number, version: string, convertTo: CertifiedRevisionKind, moneySha256: string): Promise<{ report: CertifiedReportRecord }> {
-    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/rebuild`, { version, convert_to: convertTo, money_sha256: moneySha256 }, { companyId });
+  rebuildAsKind(companyId: number, reportId: number, version: string, convertTo: CertifiedRevisionKind, conversionSha256: string): Promise<{ report: CertifiedReportRecord }> {
+    return api.post<{ report: CertifiedReportRecord }>(`${BASE}/reports/${reportId}/rebuild`, { version, convert_to: convertTo, conversion_sha256: conversionSha256 }, { companyId });
   },
   /** A new revision of a signed or submitted report (CP-1.8b). It needs a new signature. */
   reviseReport(companyId: number, reportId: number, payload: { version: string; reason: string; kind: CertifiedRevisionKind; labels?: CertifiedRevisionLabels }): Promise<{ report: CertifiedReportRecord }> {

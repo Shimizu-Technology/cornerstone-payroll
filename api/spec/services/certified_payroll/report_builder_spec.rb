@@ -59,4 +59,31 @@ RSpec.describe CertifiedPayroll::ReportBuilder do
       expect(builder.send(:split_by_premium, lines)).to eq([ lines ])
     end
   end
+
+  # CP-1.8b: a non-money revision proves its amounts didn't move by this digest, so every figure a row prints or derives
+  # pay from is in it, and the corrections list (provenance) isn't.
+  describe "the tie-out money digest" do
+    let(:row) do
+      { "employee_id" => 1, "st_hours" => "32.0000", "ot_hours" => "0.0000", "basic_rate" => "30.0000", "ot_rate" => "45.0000",
+        "st_basic_amount" => "960.00", "ot_premium_amount" => "0.00", "fringe_credit_total" => "0.00",
+        "applied_wd_fringe_credit_total" => "0.00", "cash_in_lieu_rates" => [ "5.0000" ], "cash_in_lieu_total" => "160.00",
+        "apprentice" => false, "apprentice_level" => nil, "project_gross" => "1120.00", "daily" => [], "classification_code" => "CARP" }
+    end
+    let(:worker) { { "employee_id" => 1, "all_work" => { "gross" => "1120.00" } } }
+
+    def money(rows, workers = [ worker ])
+      allow(builder).to receive(:lines).and_return([])
+      builder.send(:tie_out, rows, workers).fetch("money_sha256")
+    end
+
+    it "moves with a cent on any row figure or the apprentice status, and not with a label or the corrections list" do
+      base = money([ row ])
+      { "st_basic_amount" => "960.01", "ot_premium_amount" => "0.01", "applied_wd_fringe_credit_total" => "0.01",
+        "cash_in_lieu_rates" => [ "5.0100" ], "apprentice" => true, "apprentice_level" => "Level 1" }.each do |field, value|
+        expect(money([ row.merge(field => value) ])).not_to eq(base), field
+      end
+      expect(money([ row.merge("classification_code" => "CARP-F") ])).to eq(base)
+      expect(money([ row ], [ worker.deep_merge("all_work" => { "corrections" => [ { "payroll_item_id" => 9 } ] }) ])).to eq(base)
+    end
+  end
 end

@@ -480,12 +480,12 @@ function ReportDetail({ companyId, reportId, canManage, portalExports, projectId
                   report.final_report ? `Report ${report.label} is no longer marked Final.` : `Report ${report.label} is marked Final.`); }}>
                 {report.final_report ? 'Unmark Final' : 'Mark as Final report'}
               </Button>
-              {report.revision_kind && report.stale && report.conversion_money_sha256 && (() => {
+              {report.revision_kind && report.stale && report.conversion_sha256 && (() => {
                 const target = report.revision_kind === 'non_money' ? 'correction' : 'non_money';
-                const money = report.conversion_money_sha256;
+                const digest = report.conversion_sha256;
                 return (
                   <Button variant="secondary" className="min-h-11" loading={busy === 'convert'} loadingLabel="Rebuilding…"
-                    onClick={() => { void run('convert', () => certifiedPayrollApi.rebuildAsKind(companyId, report.id, report.version, target, money),
+                    onClick={() => { void run('convert', () => certifiedPayrollApi.rebuildAsKind(companyId, report.id, report.version, target, digest),
                       target === 'correction' ? `Report ${report.label} rebuilt as a pay correction.` : `Report ${report.label} rebuilt as a label or statement revision.`); }}>
                     {target === 'correction' ? 'Rebuild as a pay correction' : 'Rebuild as a label or statement revision'}
                   </Button>

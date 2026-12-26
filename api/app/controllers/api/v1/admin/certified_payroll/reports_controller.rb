@@ -69,13 +69,16 @@ module Api
               else
                 projects.find { |row| row.status == "active" } || projects.first
               end
+              reports = project ? reports_for(project) : []
+              # One batch for every report's correction notice (four queries, not four per report).
+              notices = ::CertifiedPayroll::Reports.correction_notices(reports)
               render json: {
                 can_manage: can_build?,
                 projects: projects.map { |row| { id: row.id, code: row.code, name: row.name, status: row.status,
                                                  requires_no_work_reports: row.requires_no_work_reports } },
                 project: project && project_json(project),
-                weeks: project ? ::CertifiedPayroll::Reports.weeks(project).reverse.map { |week| week_json(week) } : [],
-                reports: project ? reports_for(project).map { |report| report_json(report) } : [],
+                weeks: project ? ::CertifiedPayroll::Reports.weeks(project, notices: notices).reverse.map { |week| week_json(week) } : [],
+                reports: reports.map { |report| report_json(report, notices: notices) },
                 portal_exports: portal_exports_json(project, activations)
               }
             end
@@ -104,10 +107,10 @@ module Api
           end
 
           # version: the report as the operator saw it. convert_to (CP-1.8b): switch a revision draft between correction and
-          # non_money; it also needs money_sha256, the digest the page showed (conversion_money_sha256).
+          # non_money; it also needs conversion_sha256, the digest the page showed (money and record).
           def rebuild
             report = ::CertifiedPayroll::Reports.rebuild!(report: find_report, actor: current_user, convert_to: params[:convert_to],
-              expected_version: params[:version].presence&.to_s, expected_money_sha256: params[:money_sha256].presence&.to_s,
+              expected_version: params[:version].presence&.to_s, expected_conversion_sha256: params[:conversion_sha256].presence&.to_s,
               revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }
           end
@@ -335,7 +338,8 @@ module Api
             }
           end
 
-          def report_json(report, detail: false)
+          # notices: correction notices already batched for the page (Reports.correction_notices).
+          def report_json(report, detail: false, notices: nil)
             snapshot = report.calculation_snapshot
             json = {
               id: report.id, project_id: report.project_id, project_code: report.project.code, label: report.label,
@@ -353,7 +357,7 @@ module Api
               revision_note: (block = ::CertifiedPayroll::Reports.revision_block(report)) &&
                 ::CertifiedPayroll::Reports.revision_note(report.payroll_sequence_number, block.fetch("number"), block.fetch("kind")),
               # Why the pay on this live report is no longer what's committed (a void, a reversal, a supplemental correction), or nil.
-              correction_notice: ::CertifiedPayroll::Reports.correction_notice(report),
+              correction_notice: notices ? notices[report.id] : ::CertifiedPayroll::Reports.correction_notice(report),
               # The form a PDF download is drawn on (CP-1.6): the signed form's once signed (CP-1.7), a DRAFT before.
               pdf_format: report.signature&.form_version || ::CertifiedPayroll::ReportFormats::CURRENT_WH347,
               signature: signature_json(report.signature),
@@ -367,8 +371,8 @@ module Api
             # The Final box is only for the project's last week: the page shows which report stands in the way.
             later = report.live? ? ::CertifiedPayroll::Reports.later_report(report) : nil
             json.merge(::CertifiedPayroll::Reports.freshness(report)).merge(snapshot: snapshot, later_report_label: later&.label,
-              # CP-1.8b: a stale revision draft's money digest after a rebuild, which a kind conversion sends back.
-              conversion_money_sha256: ::CertifiedPayroll::Reports.conversion_money_sha256(report))
+              # CP-1.8b: a stale revision draft's digest after a rebuild (money and record), which a kind conversion sends back.
+              conversion_sha256: ::CertifiedPayroll::Reports.pending_conversion_sha256(report))
           end
         end
       end

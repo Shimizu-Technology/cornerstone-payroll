@@ -512,7 +512,10 @@ module CertifiedPayroll
     def tie_out(rows, workers)
       line_payload = lines.sort_by { |line| [ line.payroll_item_id, line.line_index ] }
         .map { |line| { "payroll_item_id" => line.payroll_item_id }.merge(Line.from_record(line).canonical) }
-      money_fields = %w[employee_id st_hours ot_hours basic_rate ot_rate fringe_credit_total cash_in_lieu_total project_gross daily]
+      # Every figure a row prints or derives pay from, apprentice status included, so a non-money revision can't move any of them.
+      money_fields = %w[employee_id st_hours ot_hours basic_rate ot_rate st_basic_amount ot_premium_amount fringe_credit_total
+                        applied_wd_fringe_credit_total cash_in_lieu_rates cash_in_lieu_total apprentice apprentice_level
+                        project_gross daily]
       {
         "lines_sha256" => self.class.digest(line_payload),
         "money_sha256" => self.class.digest(

@@ -46,7 +46,7 @@ module CertifiedPayroll
       end
     end
 
-    REVISION_KEYS = %w[kind number replaces_report_id replaces_snapshot_sha256 replaces_money_sha256].freeze
+    REVISION_KEYS = %w[kind number replaces_report_id replaces_snapshot_sha256 replaces_money_sha256 replaces_record_sha256].freeze
 
     # A revision block in its fixed key order (see stored).
     def canonical_revision(revision)
@@ -132,6 +132,15 @@ module CertifiedPayroll
       end
     end
 
+    # One change per label in one revision: two for the same classification,
+    # WD reference (after an edit is spread to the references it stands for)
+    # or worker would leave which one wins to their order.
+    def one_each!(list, label, &key)
+      raise Setup::Invalid, "Change each #{label} once in a revision." if list.map(&key).uniq.size != list.size
+
+      list
+    end
+
     def text!(value, field, limit)
       text = value.to_s.strip
       raise Setup::Invalid, "Enter the corrected #{field}." if text.empty?
@@ -164,7 +173,7 @@ module CertifiedPayroll
         { "classification_id" => id,
           "code" => text!(entry.fetch("code", row["classification_code"]), "classification code", CODE_LIMIT),
           "name" => text!(entry.fetch("name", row["classification_name"]), "classification name", NAME_LIMIT) }
-      end.uniq { |entry| entry["classification_id"] }
+      end.then { |list| one_each!(list, "classification") { |entry| entry["classification_id"] } }
     end
 
     # An edit names a reference as the report shows it. Corrections can make
@@ -190,7 +199,7 @@ module CertifiedPayroll
         raise Setup::Invalid, "That wage determination isn't on this report." if targets.empty?
 
         targets.map { |source| source.merge("corrected_modification_number" => corrected) }
-      end.uniq { |entry| wd_key(entry) }
+      end.then { |list| one_each!(list, "wage determination") { |entry| wd_key(entry) } }
     end
 
     # A worker ID can only be that worker's own: their company-scoped
@@ -211,7 +220,7 @@ module CertifiedPayroll
         end
 
         { "employee_id" => id, "worker_identifier" => value }
-      end.uniq { |entry| entry["employee_id"] }
+      end.then { |list| one_each!(list, "worker") { |entry| entry["employee_id"] } }
     end
   end
 end

@@ -108,7 +108,7 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       correction = supplemental.payroll_items.sole
       expect(reports.correction_notice(original.reload)).to match(/has a supplemental correction the report doesn't show/)
       # A label revision can't hide a pay change.
-      expect { revise!(original, kind: "non_money", reason: "Labels") }.to raise_error(CertifiedPayroll::Setup::Conflict, /Amounts on this report changed/)
+      expect { revise!(original, kind: "non_money", reason: "Labels") }.to raise_error(CertifiedPayroll::Setup::Conflict, /Amounts or the paychecks behind this report changed/)
 
       revision = revise!(original)
       expect_one_live!(revision, original)
@@ -215,20 +215,20 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       original = signed_report!
       revision = revise!(original, kind: "non_money", reason: "Box 5 was answered wrong")
       expect(revision.calculation_snapshot.dig("revision", "labels")).to eq(CertifiedPayroll::RevisionLabels.empty)
-      expect(reports.conversion_money_sha256(revision)).to be_nil
+      expect(reports.pending_conversion_sha256(revision)).to be_nil
 
       supplemental, = IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
         pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
       expect(reports.freshness(revision.reload)).to eq(stale: true)
       expect { reports.mark_ready!(report: revision, actor: admin) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Rebuild it/)
       expect { reports.rebuild!(report: revision, actor: admin) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Rebuild it as a pay correction/)
-      digest = reports.conversion_money_sha256(revision)
-      convert = ->(target, kind, version: target.reload.version, money: digest) do
-        reports.rebuild!(report: target, actor: admin, convert_to: kind, expected_version: version, expected_money_sha256: money)
+      digest = reports.pending_conversion_sha256(revision)
+      convert = ->(target, kind, version: target.reload.version, conversion: digest) do
+        reports.rebuild!(report: target, actor: admin, convert_to: kind, expected_version: version, expected_conversion_sha256: conversion)
       end
       expect { reports.rebuild!(report: revision, actor: admin, convert_to: "correction") }.to raise_error(CertifiedPayroll::Setup::Invalid, /Reload/)
       expect { convert.call(revision, "correction", version: "stale") }.to raise_error(CertifiedPayroll::Setup::Conflict, /changed since you opened it/)
-      expect { convert.call(revision, "correction", money: "0" * 64) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Payroll for this week changed/)
+      expect { convert.call(revision, "correction", conversion: "0" * 64) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Payroll for this week changed/)
       expect { convert.call(revision, "non_money") }.to raise_error(CertifiedPayroll::Setup::Conflict, /already a label or statement revision/)
 
       rebuilt = convert.call(revision, "correction")
@@ -242,14 +242,16 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       PayPeriodCorrectionService.void!(authorization: rollback, pay_period: supplemental.reload, actor: admin, reason: "Bonus was paid twice",
         acknowledge_later_runs: true)
       expect { reports.rebuild!(report: rebuilt.reload, actor: admin) }.to raise_error(CertifiedPayroll::Setup::Conflict, /back to the revision it replaces/)
-      back = reports.conversion_money_sha256(rebuilt.reload)
-      expect(back).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
-      relabelled = convert.call(rebuilt, "non_money", money: back)
+      back = reports.pending_conversion_sha256(rebuilt.reload)
+      expect(back).to eq(reports.conversion_sha256(original.calculation_snapshot))
+      relabelled = convert.call(rebuilt, "non_money", conversion: back)
       expect(reports.revision_kind(relabelled)).to eq("non_money")
       expect(relabelled.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
     end
 
-    it "treats supplementals that net to zero as no pay change" do
+    # The rule: a non-money revision needs the same money and the same record (runs, paychecks, supplementals, frozen
+    # lines). Supplementals that net to zero leave the money as it was but add paychecks, so they are a pay correction.
+    it "takes supplementals that net to zero as a pay correction, never a label revision" do
       run = committed_week!
       original = signed_report!
       [ 100, 0 ].each do |bonus|
@@ -258,10 +260,46 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       end
       corrections = PayrollItem.where(employee: worker).where.not(correction_for_payroll_item_id: nil)
       expect(corrections.pluck(:gross_pay).sum).to eq(0)
-      expect { revise!(original) }.to raise_error(CertifiedPayroll::Setup::Conflict, /Pay on this report hasn't changed/)
-      revision = revise!(original, kind: "non_money", reason: "Both bonuses on the form")
+      expect { revise!(original, kind: "non_money", reason: "Both bonuses on the form") }
+        .to raise_error(CertifiedPayroll::Setup::Conflict, /Amounts or the paychecks behind this report changed/)
+      revision = revise!(original, reason: "Both bonuses on the form")
+      expect(reports.revision_kind(revision)).to eq("correction")
       expect(all_work(revision)["corrections"].size).to eq(2)
       expect(revision.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
+      expect(reports.record_sha256(revision.calculation_snapshot)).not_to eq(reports.record_sha256(original.calculation_snapshot))
+    end
+
+    it "takes a void and replace with the same amounts as a pay correction, never a label revision" do
+      run = committed_week!
+      original = signed_report!
+      PayPeriodCorrectionService.void!(authorization: rollback, pay_period: run.reload, actor: admin, reason: "Wrong pay date",
+        acknowledge_later_runs: true)
+      replacement = PayPeriodCorrectionService.create_correction_run!(source_pay_period: run.reload, actor: admin, reason: "Redo")
+      certified_calculate!(replacement, worker)
+      certified_commit!(replacement, admin)
+
+      expect { revise!(original, kind: "non_money", reason: "Same hours") }
+        .to raise_error(CertifiedPayroll::Setup::Conflict, /Amounts or the paychecks behind this report changed/)
+      revision = revise!(original, reason: "Reissued on the right pay date")
+      expect(revision.source_pay_period_ids).to eq([ replacement.id ])
+      expect(revision.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
+      expect(revision.calculation_snapshot.dig("revision", "replaces_record_sha256"))
+        .to eq(reports.record_sha256(original.calculation_snapshot))
+      expect(AuditLog.where(action: "certified_payroll_report#revise").last.metadata)
+        .to include("before_record_sha256" => reports.record_sha256(original.calculation_snapshot),
+          "after_record_sha256" => reports.record_sha256(revision.calculation_snapshot))
+    end
+
+    # The frozen lines can't change after commit, so a figure that moves only on the report is simulated on read.
+    { st_basic_amount: ->(value) { value + BigDecimal("0.01") }, ot_premium_amount: ->(value) { value + BigDecimal("0.01") },
+      is_apprentice: ->(_value) { true }, apprentice_level: ->(_value) { "Level 1" } }.each do |field, change|
+      it "refuses a label revision when #{field} moves" do
+        committed_week!
+        original = signed_report!
+        allow_any_instance_of(PayrollItemCertifiedLine).to receive(field).and_wrap_original { |method, *args| change.call(method.call(*args)) }
+        expect { revise!(original, kind: "non_money", reason: "Labels") }
+          .to raise_error(CertifiedPayroll::Setup::Conflict, /Amounts or the paychecks behind this report changed/)
+      end
     end
   end
 end

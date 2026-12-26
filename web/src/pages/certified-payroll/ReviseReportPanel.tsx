@@ -65,13 +65,21 @@ export function ReviseReportPanel({ companyId, report, onRevised, onStale }: {
     setIdentifiers({});
   }
 
-  // Only the labels the operator changed are sent.
+  // A bare number reads "Mod 3"; a number that already names itself ("Rev 27") is shown as it is.
+  function modificationLabel(number: string): string {
+    return /^\d+$/.test(number) ? `Mod ${number}` : number;
+  }
+
+  // Only the labels the operator changed are sent, trimmed.
   function labels(): CertifiedRevisionLabels {
     return {
       classifications: classifications.flatMap((row) => {
         const edit = codes[row.classification_id];
-        if (!edit || (edit.code === row.code && edit.name === row.name)) return [];
-        return [{ classification_id: row.classification_id, code: edit.code, name: edit.name }];
+        if (!edit) return [];
+        const code = edit.code.trim();
+        const name = edit.name.trim();
+        if (code === row.code && name === row.name) return [];
+        return [{ classification_id: row.classification_id, code, name }];
       }),
       wd_modifications: references.flatMap((reference) => {
         const corrected = modifications[referenceKey(reference)];
@@ -174,7 +182,7 @@ export function ReviseReportPanel({ companyId, report, onRevised, onStale }: {
               <legend className="text-sm font-medium text-neutral-950">Wage determination modification numbers</legend>
               <div className="grid gap-2 sm:grid-cols-2">
                 {references.map((reference) => (
-                  <Input key={referenceKey(reference)} label={`${reference.wd_number} (now Mod ${reference.modification_number})`}
+                  <Input key={referenceKey(reference)} label={`${reference.wd_number} (now ${modificationLabel(reference.modification_number)})`}
                     value={modifications[referenceKey(reference)] ?? reference.modification_number} maxLength={40}
                     onChange={(event) => setModifications((value) => ({ ...value, [referenceKey(reference)]: event.target.value }))} />
                 ))}
