@@ -141,7 +141,7 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
       post "#{base}/#{report.id}/sign", params: sign_params(report, admin, official), headers: headers, as: :json
       expect(response).to have_http_status(:ok), -> { response.body }
       signature = CertifiedPayrollSignature.sole
-      post "#{base}/#{report.id}/revise", params: { reason: "Corrected a classification", version: report.reload.version }, headers: headers, as: :json
+      post "#{base}/#{report.id}/revise", params: { reason: "Corrected a classification", kind: "non_money", version: report.reload.version }, headers: headers, as: :json
       expect(response).to have_http_status(:created), -> { response.body }
       expect(report.reload.status).to eq("superseded")
 
@@ -161,7 +161,7 @@ RSpec.describe "Certified payroll Statement of Compliance signatures", type: :re
       post "#{base}/#{report.id}/wet_signature", params: sign_params(report, admin, official).merge(file: uploaded_scan(scan)), headers: headers
       expect(response).to have_http_status(:ok), -> { response.body }
       signature = CertifiedPayrollSignature.sole
-      post "#{base}/#{report.id}/revise", params: { reason: "Corrected a classification", version: report.reload.version }, headers: headers, as: :json
+      post "#{base}/#{report.id}/revise", params: { reason: "Corrected a classification", kind: "non_money", version: report.reload.version }, headers: headers, as: :json
       expect(response).to have_http_status(:created), -> { response.body }
 
       get "#{base}/#{report.id}/pdf", headers: headers

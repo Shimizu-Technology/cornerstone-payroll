@@ -69,13 +69,16 @@ module Api
               else
                 projects.find { |row| row.status == "active" } || projects.first
               end
+              reports = project ? reports_for(project) : []
+              # One batch for every report's correction notice (four queries, not four per report).
+              notices = ::CertifiedPayroll::Reports.correction_notices(reports)
               render json: {
                 can_manage: can_build?,
                 projects: projects.map { |row| { id: row.id, code: row.code, name: row.name, status: row.status,
                                                  requires_no_work_reports: row.requires_no_work_reports } },
                 project: project && project_json(project),
-                weeks: project ? ::CertifiedPayroll::Reports.weeks(project).reverse.map { |week| week_json(week) } : [],
-                reports: project ? reports_for(project).map { |report| report_json(report) } : [],
+                weeks: project ? ::CertifiedPayroll::Reports.weeks(project, notices: notices).reverse.map { |week| week_json(week) } : [],
+                reports: reports.map { |report| report_json(report, notices: notices) },
                 portal_exports: portal_exports_json(project, activations)
               }
             end
@@ -103,8 +106,12 @@ module Api
             render json: { report: report_json(report.reload, detail: true) }
           end
 
+          # version: the report as the operator saw it. convert_to (CP-1.8b): switch a revision draft between correction and
+          # non_money; it also needs conversion_sha256, the digest the page showed (money and record).
           def rebuild
-            report = ::CertifiedPayroll::Reports.rebuild!(report: find_report, actor: current_user, revalidate: revalidate)
+            report = ::CertifiedPayroll::Reports.rebuild!(report: find_report, actor: current_user, convert_to: params[:convert_to],
+              expected_version: params[:version].presence&.to_s, expected_conversion_sha256: params[:conversion_sha256].presence&.to_s,
+              revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }
           end
 
@@ -225,9 +232,12 @@ module Api
             render json: { report: report_json(signature.report.reload, detail: true), signature: signature_json(signature) }
           end
 
+          # CP-1.8b: kind is correction (the pay changed: void and replace, or a supplemental correction) or non_money
+          # (labels or the statement; labels holds classifications, wd_modifications and worker_identifiers). Labels are
+          # checked strictly by RevisionLabels, so anything that isn't a label is refused rather than dropped.
           def revise
-            report = ::CertifiedPayroll::Reports.revise!(report: find_report, reason: params[:reason], actor: current_user,
-              expected_version: expected_version!, revalidate: revalidate)
+            report = ::CertifiedPayroll::Reports.revise!(report: find_report, reason: params[:reason], kind: params[:kind],
+              labels: params[:labels], actor: current_user, expected_version: expected_version!, revalidate: revalidate)
             render json: { report: report_json(report.reload, detail: true) }, status: :created
           end
 
@@ -328,7 +338,8 @@ module Api
             }
           end
 
-          def report_json(report, detail: false)
+          # notices: correction notices already batched for the page (Reports.correction_notices).
+          def report_json(report, detail: false, notices: nil)
             snapshot = report.calculation_snapshot
             json = {
               id: report.id, project_id: report.project_id, project_code: report.project.code, label: report.label,
@@ -340,7 +351,13 @@ module Api
               built_at: report.built_at.iso8601, built_by_name: report.built_by&.name,
               ready_at: report.ready_at&.iso8601, ready_by_name: report.ready_by&.name, version: report.version,
               # A late report (CertifiedPayroll::Reports.weeks): numbered after a later week's report, with the WH-347 note.
-              late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.report_notes(report).first,
+              late_after_report_id: report.late_after_report_id, late_note: ::CertifiedPayroll::Reports.late_note_for(report),
+              # CP-1.8b: correction or non_money on a revision (nil on revision 0), and the "Revised" note the form carries.
+              revision_kind: ::CertifiedPayroll::Reports.revision_kind(report),
+              revision_note: (block = ::CertifiedPayroll::Reports.revision_block(report)) &&
+                ::CertifiedPayroll::Reports.revision_note(report.payroll_sequence_number, block.fetch("number"), block.fetch("kind")),
+              # Why the pay on this live report is no longer what's committed (a void, a reversal, a supplemental correction), or nil.
+              correction_notice: notices ? notices[report.id] : ::CertifiedPayroll::Reports.correction_notice(report),
               # The form a PDF download is drawn on (CP-1.6): the signed form's once signed (CP-1.7), a DRAFT before.
               pdf_format: report.signature&.form_version || ::CertifiedPayroll::ReportFormats::CURRENT_WH347,
               signature: signature_json(report.signature),
@@ -353,7 +370,9 @@ module Api
 
             # The Final box is only for the project's last week: the page shows which report stands in the way.
             later = report.live? ? ::CertifiedPayroll::Reports.later_report(report) : nil
-            json.merge(::CertifiedPayroll::Reports.freshness(report)).merge(snapshot: snapshot, later_report_label: later&.label)
+            # Freshness and, for a stale revision draft that can switch kind (CP-1.8b), the digest a conversion sends back,
+            # from one build.
+            json.merge(::CertifiedPayroll::Reports.detail_state(report)).merge(snapshot: snapshot, later_report_label: later&.label)
           end
         end
       end

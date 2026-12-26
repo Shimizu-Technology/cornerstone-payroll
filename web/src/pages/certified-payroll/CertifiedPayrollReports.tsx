@@ -21,8 +21,9 @@ import {
   type PortalExportsSummary,
 } from '@/services/certified-payroll';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
+import { ReviseReportPanel } from './ReviseReportPanel';
 import { SignatureSummary, SignReportPanel } from './SignReportPanel';
-import { shortDate, wh347Filename } from './labels';
+import { modificationLabel, shortDate, wh347Filename } from './labels';
 
 const STATUS_LABELS: Record<CertifiedReportStatus, string> = {
   draft: 'Draft',
@@ -46,7 +47,7 @@ const WEEK_STATE_LABELS: Record<CertifiedReportWeek['state'], string> = {
   waiting: 'Waiting for payroll',
   no_work_needed: 'No Work report needed',
   not_ready: 'Not ready',
-  blocked_correction: 'Needs correction support',
+  blocked_correction: 'Needs support review',
   waiting_on_earlier: 'Waiting on an earlier week',
 };
 
@@ -68,7 +69,7 @@ function listText(items: string[]): string {
 }
 
 function referenceText(reference: CertifiedReportWdReference): string {
-  return `${reference.wd_number} Mod ${reference.modification_number}`;
+  return `${reference.wd_number} ${modificationLabel(reference.modification_number)}`;
 }
 
 function hours(value: string): string {
@@ -302,12 +303,14 @@ function ProjectWeeks({
                           : `${report.totals?.workers ?? 0} worker${report.totals?.workers === 1 ? '' : 's'} · project gross $${report.totals?.project_gross ?? '0.00'}`}
                       </span>
                       {report.late_note && <span className="block text-sm text-neutral-600">{report.late_note}</span>}
+                      {report.correction_notice && <span className="block text-sm font-medium text-warning-800">{report.correction_notice}</span>}
                     </span>
                     <span className="flex flex-wrap gap-2">
                       <Badge variant={STATUS_VARIANTS[report.status]}>{STATUS_LABELS[report.status]}</Badge>
                       {report.no_work_performed && <Badge variant="outline">No Work</Badge>}
                       {report.final_report && <Badge variant="info">Final</Badge>}
                       {report.late_after_report_id !== null && <Badge variant="outline">Late</Badge>}
+                      {report.correction_notice && <Badge variant="warning">Needs revision</Badge>}
                     </span>
                   </button>
                   {openReportId === report.id && (
@@ -409,7 +412,9 @@ function ReportDetail({ companyId, reportId, canManage, portalExports, projectId
           {isDraft ? 'Rebuild it before marking it ready.' : report.status === 'ready_for_signature' ? 'Reopen it and rebuild it.' : 'It needs a revision.'}
         </Alert>
       )}
+      {report.correction_notice && <Alert tone="warning">{report.correction_notice}</Alert>}
       {report.late_note && <p className="text-sm text-neutral-700">{report.late_note}</p>}
+      {report.revision_note && <p className="text-sm text-neutral-700">{report.revision_note}</p>}
       {report.revision_reason && <p className="text-sm text-neutral-700">Revised: {report.revision_reason}</p>}
       <dl className="grid gap-2 text-sm sm:grid-cols-3">
         <div><dt className="text-neutral-600">Wage determinations</dt><dd className="font-medium text-neutral-950">{report.wd_references.map(referenceText).join(', ') || 'None'}</dd></div>
@@ -475,6 +480,17 @@ function ReportDetail({ companyId, reportId, canManage, portalExports, projectId
                   report.final_report ? `Report ${report.label} is no longer marked Final.` : `Report ${report.label} is marked Final.`); }}>
                 {report.final_report ? 'Unmark Final' : 'Mark as Final report'}
               </Button>
+              {report.revision_kind && report.stale && report.conversion_sha256 && (() => {
+                const target = report.revision_kind === 'non_money' ? 'correction' : 'non_money';
+                const digest = report.conversion_sha256;
+                return (
+                  <Button variant="secondary" className="min-h-11" loading={busy === 'convert'} loadingLabel="Rebuilding…"
+                    onClick={() => { void run('convert', () => certifiedPayrollApi.rebuildAsKind(companyId, report.id, report.version, target, digest),
+                      target === 'correction' ? `Report ${report.label} rebuilt as a pay correction.` : `Report ${report.label} rebuilt as a label or statement revision.`); }}>
+                    {target === 'correction' ? 'Rebuild as a pay correction' : 'Rebuild as a label or statement revision'}
+                  </Button>
+                );
+              })()}
               <Button className="min-h-11" loading={busy === 'ready'} loadingLabel="Checking…" disabled={report.stale}
                 onClick={() => { void run('ready', () => certifiedPayrollApi.reportAction(companyId, report.id, 'ready', report.version), `Report ${report.label} is ready for signature.`); }}>
                 Mark ready for signature
@@ -485,6 +501,21 @@ function ReportDetail({ companyId, reportId, canManage, portalExports, projectId
             <p id={`final-blocked-${report.id}`} className="text-sm text-neutral-600 sm:basis-full">
               Report {laterReportLabel} covers a later week, so only the project's last report can be marked Final.
             </p>
+          )}
+          {(report.status === 'signed' || report.status === 'submitted') && (
+            <div className="sm:basis-full">
+              <ReviseReportPanel companyId={companyId} report={report}
+                onRevised={(revision) => {
+                  setAttempt((value) => value + 1);
+                  onChanged(`${revision.label} is a draft. Check it, mark it ready and sign it again.`);
+                }}
+                onStale={(reason) => {
+                  setError(reason);
+                  setAttempt((value) => value + 1);
+                  onStale();
+                }}
+              />
+            </div>
           )}
           {report.status === 'ready_for_signature' && (
             <Button variant="secondary" className="min-h-11" loading={busy === 'reopen'}

@@ -151,6 +151,38 @@ RSpec.describe "Certified payroll weekly reports", type: :request do
       expect(response.parsed_body.dig("report", "snapshot_sha256")).to eq(report["snapshot_sha256"])
     end
 
+    it "revises a signed report by kind (CP-1.8b): labels with amounts unchanged, and refuses anything that isn't a label" do
+      post base, params: { project_id: project.id, week_starting_on: "2026-06-07" }, headers: headers, as: :json
+      report = CertifiedPayrollReport.find(response.parsed_body.dig("report", "id"))
+      report = ready_report!(report, admin)
+      sign_report_directly!(report, admin)
+      labels = { classifications: [ { classification_id: j2.fetch(:laborer).id, code: "LAB-1", name: "Laborer (Group 1)" } ] }
+
+      post "#{base}/#{report.id}/revise", params: { reason: "Pay", version: report.reload.version }, headers: headers, as: :json
+      expect([ response.status, response.parsed_body["error"] ]).to eq([ 409, CertifiedPayroll::Reports::AMOUNTS_UNCHANGED ])
+      post "#{base}/#{report.id}/revise", params: { reason: "Labels", kind: "non_money", version: report.version,
+        labels: { classifications: [ { classification_id: j2.fetch(:laborer).id, project_gross: "1.00" } ] } }, headers: headers, as: :json
+      expect([ response.status, response.parsed_body["error"] ]).to eq([ 422, "Only labels change in this revision: project_gross isn't a label." ])
+      expect(report.reload.status).to eq("signed")
+
+      post "#{base}/#{report.id}/revise", params: { reason: "Wrong classification label", kind: "non_money", version: report.version,
+        labels: labels }, headers: headers, as: :json
+      expect(response).to have_http_status(:created), -> { response.body }
+      revision = response.parsed_body.fetch("report")
+      expect(revision).to include("label" => "#1 (Revision 1)", "status" => "draft", "revision_kind" => "non_money", "correction_notice" => nil,
+        "revision_note" => "Revised report: revision 1 of payroll #1 replaces revision 0. Labels or the statement were corrected; amounts are unchanged.",
+        "stale" => false)
+      expect(revision.dig("snapshot", "rows").map { |row| [ row["classification_code"], row["project_gross"] ] })
+        .to eq([ [ "LAB-1", "300.00" ], [ "CARP", "299.68" ] ])
+      expect(revision.dig("snapshot", "workers", 0, "all_work", "gross")).to eq("797.27")
+
+      get "#{base}/#{revision['id']}/pdf", headers: headers
+      expect(response).to have_http_status(:ok), -> { response.body }
+      get base, params: { project_id: project.id }, headers: headers
+      expect(response.parsed_body["reports"].map { |row| [ row["label"], row["status"], row["revision_kind"] ] })
+        .to eq([ [ "#1 (Revision 1)", "draft", "non_money" ], [ "#1", "superseded", nil ] ])
+    end
+
     it "answers 403 to staff without payroll operations and to client users, and writes nothing" do
       # A time supervisor is staff without payroll operations; the role needs the phone clock on.
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
