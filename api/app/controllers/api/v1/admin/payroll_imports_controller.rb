@@ -570,7 +570,8 @@ module Api
               effective_settings.tips_already_paid_default?
           end
           preview_data = preview_from_source_package(source_package)
-          tip_confirmation = tip_confirmation_for(source_package, tips_paid_out_from_tips, offered: tip_choice_offered)
+          tip_confirmation = tip_confirmation_for(source_package, tips_paid_out_from_tips, offered: tip_choice_offered,
+            effective_settings: effective_settings)
           tips_paid_out_from_tips = tip_confirmation.fetch("tips_paid_out_from_tips")
           # The universal workbook applies each row's own tip treatment from the
           # client's setting (or the row's YES/NO), so the review shows that
@@ -625,6 +626,7 @@ module Api
           persist_previewed_extra_hours_baselines!(import_record, client_prefill || pending_prefill)
           preview[:tips_paid_out_from_tips] = ActiveModel::Type::Boolean.new.cast(import_record.raw_data.to_h["tips_paid_out_from_tips"])
           preview[:tip_treatment_confirmed] = import_record.raw_data.to_h["tip_treatment_confirmed"].present?
+          preview[:tip_treatment_confirmed_source] = import_record.raw_data.to_h.dig("tip_treatment_confirmed", "source")
           {
             import_id: import_record.id, preview: preview, source_package: source_package_json(source_package),
             pay_period: { start_date: @pay_period.start_date, end_date: @pay_period.end_date },
@@ -1041,7 +1043,7 @@ module Api
         # Uploading the workbook with the fallback offered beside it is an
         # explicit choice, ticked or not. A new version that keeps the same
         # workbook bytes keeps the choice made for it.
-        def tip_confirmation_for(source_package, uploaded_flag, offered:)
+        def tip_confirmation_for(source_package, uploaded_flag, offered:, effective_settings: nil)
           if offered
             return { "tips_paid_out_from_tips" => uploaded_flag,
               "tip_treatment_confirmed" => { "source" => "upload", "user_id" => current_user.id, "at" => Time.current.iso8601 } }
@@ -1056,7 +1058,32 @@ module Api
               "tip_treatment_confirmed" => kept["tip_treatment_confirmed"].merge("carried_from_import_id" => previous_record.id) }
           end
 
+          # An older workbook doesn't say per person. When the client's setup
+          # saves how they pay tips, that answers it: the review shows the
+          # answer and where it came from, and staff can still change it.
+          saved = effective_settings && legacy_workbook?(source_package) && saved_client_tips_default(effective_settings)
+          if saved
+            return { "tips_paid_out_from_tips" => saved == "already_paid_out",
+              "tip_treatment_confirmed" => { "source" => "client_setting", "tips_default" => saved,
+                "setting_source" => effective_settings.source, "user_id" => current_user.id, "at" => Time.current.iso8601 } }
+          end
+
           { "tips_paid_out_from_tips" => uploaded_flag, "tip_treatment_confirmed" => nil }
+        end
+
+        # How this client pays tips, when someone saved it for them; nil when
+        # the value is only a firm, plan or platform default.
+        def saved_client_tips_default(settings)
+          saved = case settings.source
+          when "company_intake_settings"
+            @pay_period.company.payroll_intake_settings.to_h[settings.source_type].to_h["tips_default"].present?
+          when "operating_profile", "operating_profile_tips"
+            features = CompanyFeatures.for(@pay_period.company, on: @pay_period.end_date)
+            resolver = features.config_resolver
+            features.persisted? && (resolver.layered? ? resolver.resolve("tips.default").provenance == :client :
+              features.profile.options.to_h.dig("tips", "default").present?)
+          end
+          settings.tips_default if saved && OperatingProfileCatalog::TIPS_DEFAULTS.include?(settings.tips_default)
         end
 
         def included_hand_edited_hours(import_record, included_employee_ids)
