@@ -22,7 +22,7 @@ export function ShortLunchNote({
       data-break-id={lunch.break_id}
       className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-info-200 bg-info-50 px-2.5 py-1.5"
     >
-      <p className="flex min-w-0 flex-1 items-start gap-1.5 text-xs text-neutral-800">
+      <p className="flex min-w-0 flex-1 basis-60 items-start gap-1.5 text-xs text-neutral-800">
         <Info aria-hidden="true" className="mt-px size-3.5 shrink-0 text-primary-700" />
         <span className="min-w-0 [overflow-wrap:anywhere]">
           {prefix ? <span className="font-medium">{prefix} · </span> : null}
