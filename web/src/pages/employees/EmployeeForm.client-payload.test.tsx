@@ -69,6 +69,16 @@ describe('Client employee form payload', () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
+  it('keeps the payment method closed when an approval-first client edits existing staff', async () => {
+    mocks.company = { id: 1, active: true, employee_lifecycle_mode: 'approval_first', organization_name: 'Tasa Bookkeeping' };
+    mocks.get.mockResolvedValue({ data: { ...hourly, payment_delivery_method: 'paper_check' } });
+    view(7);
+    const method = await screen.findByLabelText('How this employee is paid') as HTMLSelectElement;
+    await waitFor(() => expect(method.value).toBe('paper_check'));
+    expect(method.disabled).toBe(true);
+    expect(screen.getByText('To change this, send Tasa Bookkeeping a message.')).toBeTruthy();
+  });
+
   it('creates a partial client-managed hire without recording a default payment method or W-4', async () => {
     mocks.company = { id: 1, active: true, employee_lifecycle_mode: 'client_managed' };
     mocks.create.mockResolvedValue({ data: hourly, message: 'Saved as Incomplete' });

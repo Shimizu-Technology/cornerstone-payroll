@@ -2,15 +2,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MemoryRouter, useLocation, useNavigate } from 'react-router';
+import { MemoryRouter, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { useUrlSearchText } from './useUrlSearchText';
 
 function SearchBox() {
   const location = useLocation();
   const navigate = useNavigate();
+  const [, setParams] = useSearchParams();
   const [text, setText] = useUrlSearchText('search');
   return (
     <>
+      <button type="button" onClick={() => navigate(-1)}>Back</button>
+      <button type="button" onClick={() => navigate(1)}>Forward</button>
+      <button type="button" onClick={() => setParams((current) => { const next = new URLSearchParams(current); next.set('status', 'all'); return next; })}>Show everyone</button>
       <input aria-label="Search employees" value={text} onChange={(event) => setText(event.target.value)} />
       <output data-testid="address">{location.search}</output>
       <button type="button" onClick={() => navigate('?status=all')}>Clear search</button>
@@ -18,9 +22,10 @@ function SearchBox() {
   );
 }
 
-const renderBox = (entry = '/employees?page=3') => render(
-  <MemoryRouter initialEntries={[entry]}><SearchBox /></MemoryRouter>,
-);
+const renderBox = (entry: string | string[] = '/employees?page=3') => {
+  const entries = Array.isArray(entry) ? entry : [entry];
+  return render(<MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}><SearchBox /></MemoryRouter>);
+};
 
 afterEach(cleanup);
 
@@ -70,5 +75,29 @@ describe('useUrlSearchText', () => {
     await userEvent.clear(box);
     await waitFor(() => expect(screen.getByTestId('address').textContent).toBe(''));
     expect(box).toHaveProperty('value', '');
+  });
+
+  it('follows Back and Forward', async () => {
+    renderBox(['/employees?search=Mia', '/employees?search=Noel']);
+    const box = screen.getByRole('textbox', { name: 'Search employees' });
+    expect(box).toHaveProperty('value', 'Noel');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(box).toHaveProperty('value', 'Mia');
+    await userEvent.click(screen.getByRole('button', { name: 'Forward' }));
+    expect(box).toHaveProperty('value', 'Noel');
+  });
+
+  it('keeps the text and the other filter when that filter changes mid-typing', async () => {
+    renderBox('/employees');
+    const box = screen.getByRole('textbox', { name: 'Search employees' });
+    await userEvent.type(box, 'Wr', { delay: null });
+    await userEvent.click(screen.getByRole('button', { name: 'Show everyone' }));
+    expect(screen.getByTestId('address').textContent).toBe('?status=all');
+    expect(box).toHaveProperty('value', 'Wr');
+    await userEvent.type(box, 'en', { delay: null });
+
+    await waitFor(() => expect(screen.getByTestId('address').textContent).toBe('?status=all&search=Wren'));
+    expect(box).toHaveProperty('value', 'Wren');
   });
 });

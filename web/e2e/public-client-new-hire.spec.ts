@@ -18,7 +18,9 @@ const person = (id: number, first: string, last: string, extra: Record<string, u
 });
 
 const staff = [
-  person(601, 'Wren', 'Okabe', { status: 'inactive', portal_pending_approval: true, pay_rate: 0, payment_delivery_method: null }),
+  person(601, 'Wren', 'Okabe', { status: 'inactive', portal_pending_approval: true, new_hire_approval_state: 'waiting', pay_rate: 0, payment_delivery_method: null }),
+  person(604, 'Sage', 'Rivera', { status: 'inactive', portal_pending_approval: true, new_hire_approval_state: 'not_approved', pay_rate: 0, payment_delivery_method: null }),
+  person(605, 'Ione', 'Rest', { status: 'inactive' }),
   person(602, 'Noel', 'Tamar'),
   person(603, 'Mia', 'Larkspur', { status: 'terminated', termination_date: '2026-11-27', last_worked_on: '2026-11-24' }),
   ...['Ari', 'Bex', 'Cato', 'Dov', 'Esme', 'Fynn', 'Gale', 'Hollis', 'Ines', 'Jory', 'Kit', 'Lume', 'Mavi', 'Nico']
@@ -57,8 +59,12 @@ async function newHireFixture(page: Page, onCreate?: (employee: Record<string, u
     const match = url.pathname.match(/employees\/(\d+)$/);
     if (match) return json(route, { data: staff.find((row) => row.id === Number(match[1])) });
     const search = (url.searchParams.get('search') || '').toLowerCase();
-    const status = url.searchParams.get('status') || 'active';
-    const data = staff.filter((row) => (status === 'all' || row.status === status || (status === 'active' && row.portal_pending_approval))
+    // Same rule as the real API: status=active means active only, unless the
+    // Employees page asks for new hires too (include_new_hires=true).
+    const status = url.searchParams.get('status');
+    const withNewHires = status === 'active' && url.searchParams.get('include_new_hires') === 'true';
+    const data = staff.filter((row) => (!status || row.status === status
+      || (withNewHires && row.status === 'inactive' && row.portal_pending_approval))
       && `${row.first_name} ${row.last_name}`.toLowerCase().includes(search));
     return json(route, { data, meta: { current_page: 1, total_pages: 1, total_count: data.length, per_page: 50 } });
   });
@@ -105,7 +111,9 @@ test('the Employees list says who is waiting, keeps every letter, and its header
 
   const table = page.getByRole('table');
   await expect(table.getByText('Waiting for approval')).toBeVisible();
+  await expect(table.getByText('Not approved')).toBeVisible();
   await expect(table.getByText('Inactive')).toHaveCount(0);
+  await expect(table.getByRole('button', { name: 'Ione Rest' })).toHaveCount(0);
 
   const headerBackgrounds = await table.locator('thead th').evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).backgroundColor));
   expect(headerBackgrounds.every((color) => color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent')).toBe(true);
@@ -133,6 +141,15 @@ test('a former employee shows their dates and an active one shows how to report 
   await expect(page.getByText(/Employment ended\s*Nov 27, 2026/)).toBeVisible();
   await expect(page.getByText(/Last day worked\s*Nov 24, 2026/)).toBeVisible();
   await expect(page.getByText('Someone left?')).toHaveCount(0);
+
+  await page.goto(`${employeesPath}/604/overview`);
+  await expect(page.getByText('Not approved', { exact: true })).toBeVisible();
+  await expect(page.getByText(`${firm} didn't approve this new hire.`, { exact: false })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'See why in Change requests' })).toHaveAttribute('href', '/change-requests');
+
+  await page.goto(`${employeesPath}/601/overview`);
+  await expect(page.getByText('Waiting for approval', { exact: true })).toBeVisible();
+  await expect(page.getByText(`${firm} has this new hire and will approve it. There's nothing else you need to do.`)).toBeVisible();
 
   await page.goto(`${employeesPath}/602/overview`);
   await expect(page.getByRole('link', { name: `Message ${firm} with their last day.` })).toHaveAttribute('href', '/messages');
