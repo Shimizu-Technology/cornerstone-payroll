@@ -9,7 +9,10 @@ import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextare
 import { acceptStringForSlot, DEFAULT_MOSA_DESCRIPTOR, templateFormatsForSlot } from '@/lib/importSources';
 import { formatCurrency } from '@/lib/utils';
 import { parseDecimalHundredths } from '@/lib/extraHoursPreview';
-import { CHANGE_KINDS, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type PeriodDetail, type PickerEmployee, type SubmissionRevision } from '@/services/payrollSubmissions';
+import { CHANGE_KINDS, clientPayrollSubmissionsApi, type ChangeKind, type ChangeRow, type ExtraHoursConfig, type HoursReportCheck, type PeriodDetail, type PickerEmployee, type SubmissionRevision } from '@/services/payrollSubmissions';
+import { formatDate, formatDateRange } from '@/lib/display-date';
+import { formatGuam } from '@/lib/payrollSubmissionFormat';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 import type { PayrollIntakeDescriptor, PayrollIntakeFileSlot } from '@/services/api';
 
 type DraftRow = ChangeRow & { key: string };
@@ -132,9 +135,25 @@ function FieldError({ messages }: { messages?: string[] }): ReactElement | null 
   </div>;
 }
 
-export function SubmissionForm({ period, current, onSent, onCancel }: {
+// Said beside the field a Replace opened on.
+function ReplacedNote({ name }: { name: string }): ReactElement {
+  return <p className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-950 [overflow-wrap:anywhere]">
+    {name} won’t be used once you send this. Choose the file to use instead.
+  </p>;
+}
+
+// The hours report whose printed dates the server can read before sending.
+const HOURS_REPORT_ROLE = 'revel_payroll';
+
+// replace: the client pressed Replace on one sent file. The form opens on that
+// file's field, and the old file is left out of what is sent.
+export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
   period: PeriodDetail; current?: SubmissionRevision; onSent: (detail: PeriodDetail, outcome: string, notices?: string[]) => void; onCancel?: () => void;
+  replace?: { role: string; documentId?: number };
 }): ReactElement {
+  const firm = useFirmName();
+  const Firm = sentenceStart(firm);
+  const sentAt = current ? formatGuam(current.submitted_at) : '';
   const explicitDescriptor = period.intake_descriptor ?? null;
   const descriptor = explicitDescriptor ?? DEFAULT_MOSA_DESCRIPTOR;
   const extraHoursConfig = resolveExtraHoursConfig(period, descriptor);
@@ -150,8 +169,14 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
   const [attachments, setAttachments] = useState<File[]>([]);
   const [excelSupporting, setExcelSupporting] = useState(false);
   const carryable = current?.documents.filter(d => d.document && (d.role === 'attachment' || portalSlots.some(slot => slot.portal_role === d.role))) || [];
-  const [keep, setKeep] = useState<number[]>(carryable.map(d => d.document!.id));
-  const [noChanges, setNoChanges] = useState(current?.no_changes ?? false);
+  const replaced = replace ? carryable.find(d => d.document?.id === replace.documentId) : undefined;
+  const [keep, setKeep] = useState<number[]>(carryable.map(d => d.document!.id).filter(id => id !== replaced?.document?.id));
+  // "Anything else changed?" An update starts from what was sent last time; a first send asks.
+  const [anythingElse, setAnythingElse] = useState<'yes' | 'no' | null>(current ? (current.no_changes ? 'no' : 'yes') : null);
+  const noChanges = anythingElse === 'no';
+  const [askAnythingElse, setAskAnythingElse] = useState(false);
+  const anythingElseRef = useRef<HTMLFieldSetElement>(null);
+  const [hoursCheck, setHoursCheck] = useState<{ file: File; result: HoursReportCheck } | null>(null);
   const [rows, setRows] = useState<DraftRow[]>(() => {
     const defaults = (period.standing_changes || []).filter(row => !row.availability_error);
     const previous = (current?.changes || []).filter(row => !row.availability_error);
@@ -161,7 +186,8 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
       .map(row => ({ ...row, skipped: row.allow_none === false ? undefined : row.skipped, key: crypto.randomUUID() }));
   });
   const [workbookChoice, setWorkbookChoice] = useState<'attach' | 'link' | 'none' | ''>(
-    current?.workbook_choice || (current?.documents.some(d => d.role === linkableRole) ? 'attach' : current?.changes_link_url ? 'link' : '')
+    replace?.role === linkableRole ? 'attach'
+      : current?.workbook_choice || (current?.documents.some(d => d.role === linkableRole) ? 'attach' : current?.changes_link_url ? 'link' : '')
   );
   const [link, setLink] = useState(current?.changes_link_url || '');
   const [notes, setNotes] = useState(current?.notes || '');
@@ -229,6 +255,35 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
     }
   }, [period.end_date]);
   useEffect(() => { void loadEmployees(); }, [loadEmployees]);
+
+  // Replace opens on the file being replaced.
+  const replaceRole = replace?.role;
+  useEffect(() => {
+    if (!replaceRole) return;
+    const slot = portalSlots.find(item => item.portal_role === replaceRole);
+    const label = slot ? slot.portal_label || slot.label : 'Other files';
+    const input = Array.from(formRef.current?.querySelectorAll<HTMLInputElement>('input[type="file"]') || []).find(item => item.getAttribute('aria-label') === label);
+    input?.closest('fieldset')?.scrollIntoView?.({ block: 'center' });
+    input?.focus({ preventScroll: true });
+    // Only when the form opens for a Replace.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replaceRole]);
+
+  // Before sending, the server reads the dates printed in the hours report
+  // (not its file name) and the form warns when they aren't this payday's.
+  const hoursReport = descriptor.key === 'mosa_revel' ? slotFiles[HOURS_REPORT_ROLE] || null : null;
+  useEffect(() => {
+    if (!hoursReport) { setHoursCheck(null); return; }
+    let live = true;
+    clientPayrollSubmissionsApi.checkHoursReport(period.ref, hoursReport)
+      .then(response => { if (live) setHoursCheck({ file: hoursReport, result: response.data }); })
+      // A failed check says nothing; the send still goes through its own checks.
+      .catch(() => { if (live) setHoursCheck(null); });
+    return () => { live = false; };
+  }, [hoursReport, period.ref]);
+  const hoursWarning = hoursReport && hoursCheck?.file === hoursReport && hoursCheck.result.matches === false && hoursCheck.result.start_date && hoursCheck.result.end_date
+    ? `This report is for ${formatDateRange(hoursCheck.result.start_date, hoursCheck.result.end_date)}, but ${period.pay_date ? `the ${formatDate(period.pay_date)} payday` : 'this payday'} is for ${formatDateRange(period.start_date, period.end_date)}. Check that you chose the right report. You can still send it.`
+    : null;
 
   const setSlotFile = (portalRole: string, file: File | null): void => {
     setSlotFiles(currentFiles => ({ ...currentFiles, [portalRole]: file }));
@@ -369,7 +424,14 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
         catch { block({ changes_link_url: ['Enter a full https:// link'] }); return; }
       }
     }
-    if (!noChanges && !rows.some(row => !row.skipped)) { block({ changes: ['List the changes this period or choose "No changes this period"'] }); return; }
+    if (!anythingElse) {
+      // Not an error: the question just needs an answer before sending.
+      setAskAnythingElse(true);
+      anythingElseRef.current?.scrollIntoView?.({ block: 'center' });
+      anythingElseRef.current?.querySelector<HTMLInputElement>('input[type="radio"]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!noChanges && !rows.some(row => !row.skipped)) { block({ changes: ['Add what changed, or answer No to “Anything else changed?”'] }); return; }
     if (linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && !excelSupporting) { block({ attachment: ['Use the Excel file as the tips & loans workbook or confirm it is supporting material.'] }); return; }
     const sentWorkbook = linkableSlot && workbookChoice === 'attach' ? workbook : null;
     const sentLink = linkableSlot && workbookChoice === 'link' ? link.trim() : '';
@@ -452,8 +514,8 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
       lastError.current = null;
       // Replaces this form's last error toast, if any.
       notify(response.outcome === 'duplicate'
-        ? { tone: 'info', message: 'Nothing changed, so no new revision was made.' }
-        : { tone: 'success', message: current ? `Update sent. Revision ${response.data.current_revision} is with Cornerstone.` : 'Payroll files sent. Cornerstone will review them next.' });
+        ? { tone: 'info', message: 'Nothing changed, so nothing new was sent.' }
+        : { tone: 'success', message: current ? `Update sent. ${Firm} will use these files instead of the ones you sent ${sentAt}.` : `Payroll files sent to ${firm}.` });
       onSent(response.data, response.outcome, response.notices);
     } catch (err) {
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
@@ -470,8 +532,8 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
   const changeErrors = Object.entries(details).filter(([key]) => key.startsWith('changes') && key !== 'changes_link_url').flatMap(([, messages]) => messages);
   return (
     <form ref={formRef} onSubmit={submit} className="space-y-5" aria-labelledby="send-files-title" noValidate>
-      <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{current ? `Send an update (becomes revision ${current.revision + 1})` : 'Send this period’s payroll files'}</h3>
-      {current && <p className="text-sm text-neutral-700">Your update is saved as a new revision. Revision {current.revision} stays on this page, marked superseded.</p>}
+      <h3 id="send-files-title" className="text-lg font-semibold text-neutral-950">{replaced ? `Replace ${replaced.file_name}` : current ? 'Send an update' : 'Send this payday’s files'}</h3>
+      {current && <p className="text-sm text-neutral-700">{Firm} will use what you send now instead of what you sent {sentAt}. Anything you don’t change is sent again as it was.</p>}
 
       {portalSlots.map((slot, index) => {
         const label = slot.portal_label || slot.label;
@@ -512,7 +574,8 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
               </label>)}
               <FieldError messages={details.workbook_choice} />
               {workbookChoice === 'attach' && <div className="space-y-2">
-                {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from revision {current?.revision}. Choose a file to replace it.</p>}
+                {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
+                {replaced?.role === slot.portal_role && !chosen && <ReplacedNote name={replaced.file_name} />}
                 <input key={inputKeys[slot.portal_role] || 0} aria-label={label} type="file" accept={acceptStringForSlot(slot)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
                 {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
                 {!chosen && <FieldError messages={details[slot.portal_role]} />}
@@ -534,9 +597,11 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
             </legend>
             {hint?.split('\n\n').map((paragraph, at) => <p key={at} className="text-sm text-neutral-600">{paragraph}</p>)}
             {templateButtons}
-            {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from revision {current?.revision}. Choose a file to replace it.</p>}
+            {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from what you sent {sentAt}. Choose a file to replace it.</p>}
+            {replaced?.role === slot.portal_role && !chosen && <ReplacedNote name={replaced.file_name} />}
             <input key={inputKeys[slot.portal_role] || 0} aria-label={label} type="file" accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
             {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role, label)} problems={[slotFileProblem(chosen, slot, templateOnly), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
+            {chosen && slot.portal_role === HOURS_REPORT_ROLE && hoursWarning && <p role="status" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-950">{hoursWarning}</p>}
             {!chosen && <FieldError messages={details[slot.portal_role]} />}
           </fieldset>
         );
@@ -544,7 +609,7 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
 
       {rows.some(row => row.standing_change_id) && <fieldset className="min-w-0 space-y-3">
         <legend className="text-sm font-semibold text-neutral-900">Payroll entries this period</legend>
-        <p className="text-sm text-neutral-600">Enter this period’s pay and hours. Cornerstone reviews these before payroll.</p>
+        <p className="text-sm text-neutral-600">Enter this period’s pay and hours. {Firm} reviews these before payroll.</p>
         {rows.filter(row => row.standing_change_id).map(row => {
           const rowLabel = row.label || row.employee_name || '';
           const extraMode = row.kind === 'extra_hours' ? extraHoursModeForRow(row) : null;
@@ -592,22 +657,48 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
           </div>;
         })}
       </fieldset>}
-      <fieldset className="min-w-0 space-y-3">
-        <legend className="text-sm font-semibold text-neutral-900">Other changes this period</legend>
-        <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
-          <input type="checkbox" className="h-5 w-5" checked={noChanges} onChange={e => setNoChanges(e.target.checked)} />
-          No changes this period
-        </label>
-        {rows.some(row => row.standing_change_id) && (
-          <p className="text-sm text-neutral-600">This choice does not change your payroll entries above.</p>
-        )}
-        {!noChanges && <>
+      <fieldset className="min-w-0 space-y-2">
+        <legend className="text-sm font-semibold text-neutral-900">Other files <span className="font-normal text-neutral-600">(optional: new-hire documents, timesheets)</span></legend>
+        {carryable.filter(d => d.role === 'attachment').map(d => (
+          <label key={d.document!.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5" checked={keep.includes(d.document!.id)} onChange={e => setKeep(list => e.target.checked ? [...list, d.document!.id] : list.filter(id => id !== d.document!.id))} /><span className="break-words [overflow-wrap:anywhere]">Keep {d.file_name}</span></label>
+        ))}
+        {replaced?.role === 'attachment' && <ReplacedNote name={replaced.file_name} />}
+        <input aria-label="Other files" type="file" multiple accept={OTHER_FILE_EXTENSIONS.join(',')} onChange={e => { addAttachments(Array.from(e.target.files || [])); e.target.value = ''; }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+        {linkableSlot && !hasNewWorkbook && attachments.filter(file => /\.xlsx?$/i.test(file.name)).map((file, index) => <div key={`${file.name}-${index}`} className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3">
+          <p className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{file.name}: Is this the tips &amp; loans workbook?</p>
+          <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full text-left" onClick={() => { setSlotFile(linkableRole, file); setWorkbookChoice('attach'); removeAttachment(file, false); }}><span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{keptWorkbook ? `Use this as the tips & loans workbook (replaces the one you sent ${sentAt})` : 'Yes, move to workbook slot'}</span></Button>
+
+        </div>)}
+        {linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && <label className="flex min-h-11 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 shrink-0" checked={excelSupporting} onChange={e => setExcelSupporting(e.target.checked)} /><span className="min-w-0">These Excel files are supporting material, not the tips &amp; loans workbook</span></label>}
+        {attachments.length > 0 && <ul className="space-y-2" aria-label="Other files to send">{attachments.map((file, index) => <ChosenFile key={`${file.name}-${index}`} file={file} disabled={busy} problems={attachmentProblems(file)} onRemove={() => removeAttachment(file)} />)}</ul>}
+        <FieldError messages={[...setProblems, ...(details.attachment || []).filter(message => !attachments.some(file => message.startsWith(`${file.name}:`))).map(plainFileMessage), ...(details.files || []), ...(details.keep_document_ids || [])]} />
+      </fieldset>
+
+      <fieldset ref={anythingElseRef} aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined}
+        className={`min-w-0 space-y-3 ${askAnythingElse && !anythingElse ? 'rounded-lg border border-warning-300 bg-warning-50 p-3' : ''}`}>
+        <legend className="text-sm font-semibold text-neutral-900">Anything else changed this payday?</legend>
+        <p className="text-sm text-neutral-600">
+          {explicitDescriptor?.key === 'mosa_revel' ? 'Anything not in the Revel report' : 'Anything not in your files'}: a new hire, a raise, extra hours, time off, a deduction, a direct deposit.
+          {rows.some(row => row.standing_change_id) ? ' Your payroll entries above stay as you entered them.' : ''}
+        </p>
+        {askAnythingElse && !anythingElse && <p id="anything-else-ask" className="text-sm font-medium text-warning-950">Answer this, then press Send again.</p>}
+        <div className="flex flex-col gap-1 sm:flex-row sm:gap-6">
+          <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
+            <input type="radio" name="anything-else" className="h-5 w-5" checked={anythingElse === 'no'} onChange={() => setAnythingElse('no')} />
+            No, nothing else changed
+          </label>
+          <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
+            <input type="radio" name="anything-else" className="h-5 w-5" checked={anythingElse === 'yes'} onChange={() => setAnythingElse('yes')} />
+            Yes, add what changed
+          </label>
+        </div>
+        {anythingElse === 'yes' && <>
           <p className="text-sm text-neutral-600">
             {explicitDescriptor?.key === 'mosa_revel'
-              ? 'Only list what is different from the Revel report. Cornerstone reviews every change before it reaches payroll.'
+              ? `Only list what is different from the Revel report. ${Firm} reviews every change before it reaches payroll.`
               : explicitDescriptor?.key === 'cornerstone_workbook'
-                ? 'Only list anything not already included in the payroll workbook. Cornerstone reviews every change before it reaches payroll.'
-                : 'Only list anything not already included in your payroll files. Cornerstone reviews every change before it reaches payroll.'}
+                ? `Only list anything not already included in the payroll workbook. ${Firm} reviews every change before it reaches payroll.`
+                : `Only list anything not already included in your payroll files. ${Firm} reviews every change before it reaches payroll.`}
           </p>
           {employeeState === 'loading' && <p role="status" className="text-sm text-neutral-600">Loading employees…</p>}
           {employeeState === 'error' && <div role="alert" className="flex flex-col gap-2 rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800 sm:flex-row sm:items-center sm:justify-between">
@@ -714,27 +805,12 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
       </fieldset>
 
       <FieldError messages={changeErrors} />
-      <LabeledTextarea label="Notes for Cornerstone (optional)" value={notes} onChange={e => setNotes(e.target.value)} rows={3} />
+      <LabeledTextarea label={`Notes for ${firm} (optional)`} value={notes} onChange={e => setNotes(e.target.value)} rows={3} />
       <FieldError messages={details.notes} />
 
-      <fieldset className="min-w-0 space-y-2">
-        <legend className="text-sm font-semibold text-neutral-900">Other files <span className="font-normal text-neutral-600">(optional: new-hire documents, timesheets)</span></legend>
-        {carryable.filter(d => d.role === 'attachment').map(d => (
-          <label key={d.document!.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5" checked={keep.includes(d.document!.id)} onChange={e => setKeep(list => e.target.checked ? [...list, d.document!.id] : list.filter(id => id !== d.document!.id))} /><span className="break-words [overflow-wrap:anywhere]">Keep {d.file_name}</span></label>
-        ))}
-        <input aria-label="Other files" type="file" multiple accept={OTHER_FILE_EXTENSIONS.join(',')} onChange={e => { addAttachments(Array.from(e.target.files || [])); e.target.value = ''; }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
-        {linkableSlot && !hasNewWorkbook && attachments.filter(file => /\.xlsx?$/i.test(file.name)).map((file, index) => <div key={`${file.name}-${index}`} className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3">
-          <p className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{file.name}: Is this the tips &amp; loans workbook?</p>
-          <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full text-left" onClick={() => { setSlotFile(linkableRole, file); setWorkbookChoice('attach'); removeAttachment(file, false); }}><span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{keptWorkbook ? `Use this as the tips & loans workbook (replaces the one from revision ${current?.revision})` : 'Yes, move to workbook slot'}</span></Button>
-
-        </div>)}
-        {linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && <label className="flex min-h-11 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 shrink-0" checked={excelSupporting} onChange={e => setExcelSupporting(e.target.checked)} /><span className="min-w-0">These Excel files are supporting material, not the tips &amp; loans workbook</span></label>}
-        {attachments.length > 0 && <ul className="space-y-2" aria-label="Other files to send">{attachments.map((file, index) => <ChosenFile key={`${file.name}-${index}`} file={file} disabled={busy} problems={attachmentProblems(file)} onRemove={() => removeAttachment(file)} />)}</ul>}
-        <FieldError messages={[...setProblems, ...(details.attachment || []).filter(message => !attachments.some(file => message.startsWith(`${file.name}:`))).map(plainFileMessage), ...(details.files || []), ...(details.keep_document_ids || [])]} />
-      </fieldset>
-
+      {!anythingElse && <p className="text-sm text-neutral-600">Before you send, answer “Anything else changed this payday?”</p>}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : 'Send to Cornerstone'}</Button>
+        <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : `Send to ${firm}`}</Button>
         {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}
       </div>
     </form>

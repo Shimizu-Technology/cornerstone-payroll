@@ -87,6 +87,8 @@ export type PeriodDetail = PeriodSummary & {
 };
 export type PickerEmployee = { id: number; name: string; variable_salary?: boolean; hourly?: boolean; contractor?: boolean; wage_rates?: { id: number; label: string; rate: string | number | null }[] };
 type Detail = { data: PeriodDetail };
+/** matches: null when the report's dates couldn't be read. */
+export type HoursReportCheck = { start_date: string | null; end_date: string | null; matches: boolean | null };
 
 const encode = (ref: string): string => encodeURIComponent(ref);
 type EmployeeRow = { id: number; first_name: string; last_name: string; employment_type?: string; salary_type?: string; contractor_pay_type?: string; wage_rates?: { id?: number; label: string; rate: string | number | null }[] };
@@ -131,6 +133,12 @@ export const clientPayrollSubmissionsApi = {
     return api.get<PayrollIntakeProfile>(`/client/intake_profile${query}`);
   },
   submit: (ref: string, form: FormData) => api.postForm<Detail & { outcome: 'created' | 'replayed' | 'duplicate'; notices?: string[] }>(`/client/payroll_submission_periods/${encode(ref)}/submissions`, form),
+  /** The dates printed in an hours report the client chose, read before sending. Nothing is saved. */
+  checkHoursReport: (ref: string, file: File) => {
+    const form = new FormData();
+    form.append('revel_payroll', file);
+    return api.postForm<{ data: HoursReportCheck }>(`/client/payroll_submission_periods/${encode(ref)}/check_hours_report`, form);
+  },
   downloadTemplate: (ref: string, format: 'xlsx' | 'csv') =>
     api.getBlobWithParams(`/client/payroll_submission_periods/${encode(ref)}/template`, { file_format: format }),
   decide: (ref: string, data: { decision: 'approve' | 'request_changes'; draft_id: number; note?: string }) =>

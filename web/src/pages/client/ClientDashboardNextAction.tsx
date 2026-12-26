@@ -8,6 +8,7 @@ import { clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { clientPeriodState, type ClientPeriodState } from '@/lib/clientPeriodState';
 import { employeesPath, payRunPath, payRunsPath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
 import type { ClientAttentionItem, ClientNextAction } from '@/services/api';
+import { sentenceStart, useFirmName } from '@/hooks/useFirmName';
 
 const PRIMARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full bg-primary-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2';
 const SECONDARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full border border-neutral-300 bg-white px-5 py-2.5 text-sm font-semibold text-neutral-900 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2';
@@ -21,9 +22,9 @@ const NOTHING_YET = new Set(['not_open', 'not_started']);
 // A server without client_state yet: the state its own action status means.
 const OLDER_STATES: Record<string, string> = { files_sent: 'files_sent', approved: 'approved', changes_requested: 'changes_requested', being_prepared: 'preparing', not_open: 'not_open' };
 
-function actionState(action: ClientNextAction): ClientPeriodState {
+function actionState(action: ClientNextAction, firm: string): ClientPeriodState {
   const older = action.kind === 'waiting_on_cornerstone' || action.kind === 'schedule_only' ? OLDER_STATES[action.status ?? ''] : undefined;
-  return clientPeriodState({ ...action, client_state: action.client_state ?? older });
+  return clientPeriodState({ ...action, client_state: action.client_state ?? older }, firm);
 }
 
 type ActionCopy = { eyebrow: string; title: string; body: string; link?: { to: string; label: string; primary: boolean } };
@@ -33,19 +34,20 @@ function filesPath(ref: string): string {
 }
 
 // readOnly: a client viewer or a View As session, who can never act here.
-function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: boolean, readOnly: boolean): ActionCopy {
+function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: boolean, readOnly: boolean, firm: string): ActionCopy {
   const canAct = action.can_act === true;
-  const state = actionState(action);
+  const state = actionState(action, firm);
+  const Firm = sentenceStart(firm);
   switch (action.kind) {
     case 'approve_payroll':
       return {
         eyebrow: 'Next step',
         title: canAct ? 'Approve payroll' : 'Payroll is waiting for approval',
         body: canAct
-          ? 'Cornerstone published a payroll preview. Review it and approve it, or ask for a change.'
+          ? `${Firm} published a payroll preview. Review it and approve it, or ask for a change.`
           : readOnly
-            ? 'Cornerstone published a payroll preview. A client manager approves it; you can view it.'
-            : 'Cornerstone published a payroll preview. An authorized approver reviews and approves payroll.',
+            ? `${Firm} published a payroll preview. A client manager approves it; you can view it.`
+            : `${Firm} published a payroll preview. An authorized approver reviews and approves payroll.`,
         link: action.pay_period_id
           ? { to: payRunPath(companyId, action.pay_period_id), label: canAct ? 'Open payroll preview' : 'View payroll preview', primary: canAct }
           : undefined,
@@ -56,10 +58,10 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
         const files = one ? 'a file' : `${action.requested_count ?? 'some'} files`;
         return {
           eyebrow: 'Next step',
-          title: canAct ? 'Send requested files' : 'Cornerstone requested files',
+          title: canAct ? 'Send requested files' : `${Firm} requested files`,
           body: canAct
-            ? `Cornerstone asked for ${files} for this pay period and is waiting on ${one ? 'it' : 'them'}. Reply with ${one ? 'it' : 'them'} in the period’s conversation in Messages.`
-            : `Cornerstone asked for ${files} for this pay period. A client manager sends ${one ? 'it' : 'them'}; you can view the request in Messages.`,
+            ? `${Firm} asked for ${files} for this pay period and is waiting on ${one ? 'it' : 'them'}. Reply with ${one ? 'it' : 'them'} in the period’s conversation in Messages.`
+            : `${Firm} asked for ${files} for this pay period. A client manager sends ${one ? 'it' : 'them'}; you can view the request in Messages.`,
           link: action.thread_id
             ? { to: `/messages?thread_id=${action.thread_id}`, label: canAct ? 'Send requested files' : 'View request in Messages', primary: canAct }
             : acceptsFiles && action.period_ref ? { to: filesPath(action.period_ref), label: 'Open pay period files', primary: canAct } : undefined,
@@ -70,8 +72,8 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
         title: canAct ? 'Send payroll files' : 'Payroll files are due',
         body: canAct
           ? action.status === 'changes_requested'
-            ? 'Cornerstone needs updated files for this pay period.'
-            : 'This pay period is open. Send your payroll files so Cornerstone can prepare payroll.'
+            ? `${Firm} needs updated files for this pay period.`
+            : `This pay period is open. Send your payroll files so ${firm} can prepare payroll.`
           : 'This pay period is open for files. A client manager sends them; you can view the period.',
         link: action.period_ref
           ? { to: filesPath(action.period_ref), label: canAct ? 'Send payroll files' : 'View pay period files', primary: canAct }
@@ -86,7 +88,7 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
       const link = action.pay_period_id
         ? { to: payRunPath(companyId, action.pay_period_id), label: 'View payroll preview', primary: false }
         : filesLink;
-      return { eyebrow: 'Payroll status', title: 'Waiting on Cornerstone', body, link };
+      return { eyebrow: 'Payroll status', title: `Waiting on ${firm}`, body, link };
     }
     case 'schedule_only':
       return {
@@ -96,10 +98,10 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
           ? state.sentence
           : acceptsFiles
             ? `This pay period opens for files on ${formatDate(action.opens_on)}. Nothing to send before then.`
-            : 'Cornerstone prepares this payroll after the pay period ends.',
+            : `${Firm} prepares this payroll after the pay period ends.`,
       };
     default:
-      return { eyebrow: 'Payroll', title: 'No payroll in progress', body: 'Cornerstone will set up the next pay period.' };
+      return { eyebrow: 'Payroll', title: 'No payroll in progress', body: `${Firm} will set up the next pay period.` };
   }
 }
 
@@ -114,10 +116,11 @@ function badgeVariant(action: ClientNextAction, highlighted: boolean): 'success'
 
 /** B-04: the one next step the server chose for this company. */
 export function ClientNextActionCard({ action, companyId, acceptsFiles, readOnly }: { action: ClientNextAction; companyId: number; acceptsFiles: boolean; readOnly: boolean }): ReactElement {
-  const copy = actionCopy(action, companyId, acceptsFiles, readOnly);
+  const firm = useFirmName();
+  const copy = actionCopy(action, companyId, acceptsFiles, readOnly, firm);
   const purposeLabel = action.kind === 'approve_payroll' ? clientRunPurposeLabel({ run_purpose: action.run_purpose }) : null;
   const range = action.start_date && action.end_date ? formatDateRange(action.start_date, action.end_date) : '';
-  const state = actionState(action);
+  const state = actionState(action, firm);
   // The approval badge says who can approve; every other badge is the shared status.
   const badge = action.kind === 'approve_payroll' ? action.status_label : state.badge;
   const highlighted = action.can_act === true;
