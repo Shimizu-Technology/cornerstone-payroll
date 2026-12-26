@@ -4,6 +4,8 @@ module EmployeeContactHygiene
   class ClearSharedEmailService
     class Error < StandardError; end
     class Forbidden < Error; end
+    # close_links_only was asked for, but some matching records can be cleared now.
+    class Conflict < Error; end
 
     Result = Struct.new(
       :company_id,
@@ -14,10 +16,14 @@ module EmployeeContactHygiene
       :inactive_cleared_count,
       :employee_ids,
       :retained_employee_ids,
+      :retained_access_closed_employee_ids,
       keyword_init: true
     )
 
-    def initialize(company:, email:, actor:, ip_address: nil, user_agent: nil, request_id: nil)
+    # close_links_only: the panel's "Close shared-inbox links", promised to
+    # change no email; refused if any matching record could be cleared now.
+    def initialize(company:, email:, actor:, ip_address: nil, user_agent: nil, request_id: nil, close_links_only: false)
+      @close_links_only = close_links_only
       @company = company
       @raw_email = email
       @actor = actor
@@ -55,7 +61,8 @@ module EmployeeContactHygiene
             active_cleared_count: 0,
             inactive_cleared_count: 0,
             employee_ids: [],
-            retained_employee_ids: []
+            retained_employee_ids: [],
+            retained_access_closed_employee_ids: []
           )
           next
         end
@@ -69,6 +76,11 @@ module EmployeeContactHygiene
         active_count = matching.count(&:active?)
         inactive_count = cleared_ids.size - active_count
         placeholder = EmployeeContactValidator.placeholder_email?(normalized_email, organization_id: @company.organization_id)
+        # Checked before any write: a hold released since the report loaded
+        # must not turn "close links" into a clear.
+        if @close_links_only && matching.any?
+          raise Conflict, "Some records with this email can now be cleared, so no links were closed. Refresh the report and review the clear."
+        end
 
         # Only kept workers still have the address and it is no longer marked
         # (a retry after a clear, then an unmark): nothing can change, so
@@ -82,7 +94,8 @@ module EmployeeContactHygiene
             active_cleared_count: 0,
             inactive_cleared_count: 0,
             employee_ids: [],
-            retained_employee_ids: retained_ids
+            retained_employee_ids: retained_ids,
+            retained_access_closed_employee_ids: []
           )
           next
         end
@@ -110,7 +123,8 @@ module EmployeeContactHygiene
             active_cleared_count: 0,
             inactive_cleared_count: 0,
             employee_ids: [],
-            retained_employee_ids: retained_ids
+            retained_employee_ids: retained_ids,
+            retained_access_closed_employee_ids: []
           )
           next
         end
@@ -162,7 +176,8 @@ module EmployeeContactHygiene
           active_cleared_count: active_count,
           inactive_cleared_count: inactive_count,
           employee_ids: cleared_ids,
-          retained_employee_ids: retained_ids
+          retained_employee_ids: retained_ids,
+          retained_access_closed_employee_ids: closed_ids
         )
       end
 

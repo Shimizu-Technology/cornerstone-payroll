@@ -35,8 +35,8 @@ RSpec.describe "Admin Employee Contact Hygiene with retained certified payroll",
     allow_any_instance_of(Company).to receive(:contained?).and_return(false)
   end
 
-  def clear!
-    post path, headers: { "X-Company-Id" => company.id.to_s }, params: { company_id: company.id, email: shared }
+  def clear!(**extra)
+    post path, headers: { "X-Company-Id" => company.id.to_s }, params: { company_id: company.id, email: shared, **extra }
   end
 
   def receipts
@@ -79,6 +79,34 @@ RSpec.describe "Admin Employee Contact Hygiene with retained certified payroll",
 
     expect { clear! }.not_to change(AuditLog, :count)
     expect(link.reload.invite_generation).to eq(2)
+  end
+
+  describe "close_links_only (the panel's Close shared-inbox links)" do
+    it "closes what was emailed to the shared inbox, changes no email, and says so" do
+      w4_link = open_w4_link!
+
+      clear!(close_links_only: true)
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["data"]).to include("cleared_count" => 0, "retained_employee_ids" => [ worker.id ],
+        "retained_access_closed_employee_ids" => [ worker.id ])
+      expect(response.parsed_body["message"]).to end_with("Links emailed to #{shared} were closed for 1 of them.")
+      expect(w4_link.reload.status).to eq("revoked")
+      expect(worker.reload.email).to eq(shared)
+    end
+
+    it "refuses with a 409 and changes nothing when a record can be cleared now (a hold released since the report)" do
+      other = create(:employee, company: company, email: shared)
+      w4_link = open_w4_link!
+
+      expect { clear!(close_links_only: true) }.not_to change(AuditLog, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "clearable_records_changed")
+      expect(response.parsed_body["error"]).to match(/can now be cleared.*Refresh the report/)
+      expect([ worker.reload.email, other.reload.email ]).to eq([ shared, shared ])
+      expect(w4_link.reload.status).to eq("pending")
+    end
   end
 
   it "leaves a printed sign-up code open: it never went to the shared inbox" do
@@ -147,7 +175,8 @@ RSpec.describe "Admin Employee Contact Hygiene with retained certified payroll",
     expect(response.parsed_body["data"]).to include("cleared_count" => 1, "retained_employee_ids" => [ worker.id ])
     expect(response.parsed_body["message"]).to eq(
       "Cleared #{shared} from 1 employee record at #{company.name}. 1 employee on certified payroll that must be kept " \
-      "(29 CFR 5.5(a)(3)) kept #{shared}; change their email to a real address instead of clearing it."
+      "(29 CFR 5.5(a)(3)) kept #{shared}; change their email to a real address instead of clearing it. " \
+      "Links emailed to #{shared} were closed for 1 of them."
     )
     expect([ worker.reload.email, other.reload.email ]).to eq([ shared, nil ])
     expect(w4_link.reload).to have_attributes(status: "revoked", revoke_reason: "email_changed", exchange_session_digest: nil)

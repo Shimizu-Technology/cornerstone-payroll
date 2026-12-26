@@ -162,6 +162,7 @@ export function SharedInboxReportPanel({
       const response = await staffContactHygieneApi.clearSharedEmails({
         company_id: pendingTarget.company.company_id,
         email: pendingTarget.entry.email,
+        ...(pendingCloseOnly ? { close_links_only: true } : {}),
       }, pendingTarget.company.company_id);
       setSuccessMessage(response.message);
       const clearedCompanyId = pendingTarget.company.company_id;
@@ -174,7 +175,8 @@ export function SharedInboxReportPanel({
       await loadReport();
       onCleared?.(clearedCompanyId, clearedEmail, clearedCount);
     } catch (caught) {
-      setClearError(caught instanceof Error ? caught.message : 'Could not clear this email address.');
+      const fallback = pendingCloseOnly ? 'Could not close links for this email address.' : 'Could not clear this email address.';
+      setClearError(caught instanceof Error ? caught.message : fallback);
     } finally {
       setClearing(false);
     }
@@ -337,7 +339,7 @@ export function SharedInboxReportPanel({
                                         <Trash2 className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
                                         Clear to blank
                                       </Button>
-                                    ) : (
+                                    ) : entry.total_count > 0 && (
                                       <Button
                                         variant="outline"
                                         size="sm"

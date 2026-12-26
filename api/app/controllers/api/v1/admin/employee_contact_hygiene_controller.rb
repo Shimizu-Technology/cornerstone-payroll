@@ -129,7 +129,8 @@ module Api
                 actor: current_user,
                 ip_address: request.remote_ip,
                 user_agent: request.user_agent,
-                request_id: request.request_id
+                request_id: request.request_id,
+                close_links_only: ActiveModel::Type::Boolean.new.cast(params[:close_links_only]) == true
               ).call!
             end
           end
@@ -148,6 +149,10 @@ module Api
             message += " #{retained_count} #{'employee'.pluralize(retained_count)} on certified payroll that must be kept " \
               "(29 CFR 5.5(a)(3)) kept #{result.email}; change their email to a real address instead of clearing it."
           end
+          closed_count = result.retained_access_closed_employee_ids.size
+          if closed_count.positive?
+            message += " Links emailed to #{result.email} were closed for #{closed_count} of them."
+          end
 
           render json: {
             data: {
@@ -156,6 +161,7 @@ module Api
               email: result.email,
               cleared_count: result.cleared_count,
               retained_employee_ids: result.retained_employee_ids,
+              retained_access_closed_employee_ids: result.retained_access_closed_employee_ids,
               active_cleared_count: result.active_cleared_count,
               inactive_cleared_count: result.inactive_cleared_count
             },
@@ -163,6 +169,8 @@ module Api
           }
         rescue EmployeeContactHygiene::ClearSharedEmailService::Forbidden => e
           render json: { error: e.message }, status: :forbidden
+        rescue EmployeeContactHygiene::ClearSharedEmailService::Conflict => e
+          render json: { error: e.message, code: "clearable_records_changed" }, status: :conflict
         rescue EmployeeContactHygiene::ClearSharedEmailService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         end

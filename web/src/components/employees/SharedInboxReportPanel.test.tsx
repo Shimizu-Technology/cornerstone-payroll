@@ -92,7 +92,7 @@ describe('SharedInboxReportPanel', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Clear 2 records' }));
 
-    await waitFor(() => expect(clearSharedEmails).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(clearSharedEmails).toHaveBeenCalledWith({ company_id: 9, email: 'front@kitchen.example' }, 9));
     await waitFor(() => expect(sharedEmails).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(/kept for certified payroll retention/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Clear to blank/ })).toBeNull();
@@ -127,7 +127,28 @@ describe('SharedInboxReportPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close links' }));
 
     await waitFor(() => expect(clearSharedEmails).toHaveBeenCalledWith(
-      { company_id: 9, email: 'front@kitchen.example' }, 9,
+      { company_id: 9, email: 'front@kitchen.example', close_links_only: true }, 9,
     ));
+  });
+
+  it('says it could not close links when the close-only request fails without a message', async () => {
+    sharedEmails.mockResolvedValue(placeholderReport(1, 1));
+    clearSharedEmails.mockRejectedValueOnce('network');
+
+    render(<SharedInboxReportPanel activeCompanyId={9} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Close shared-inbox links/ }));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Close links' }));
+
+    expect(await screen.findByText('Could not close links for this email address.')).toBeTruthy();
+  });
+
+  it('offers neither action for an address with no records left', async () => {
+    sharedEmails.mockResolvedValue(placeholderReport(0, 0));
+
+    render(<SharedInboxReportPanel activeCompanyId={9} />);
+    expect((await screen.findAllByText('front@kitchen.example')).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /Close shared-inbox links/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Clear to blank/ })).toBeNull();
   });
 });
