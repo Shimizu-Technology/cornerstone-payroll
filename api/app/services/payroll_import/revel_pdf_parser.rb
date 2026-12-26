@@ -56,6 +56,21 @@ module PayrollImport
         end
       end
 
+      # The dates the report itself prints, so a renamed file still shows its
+      # real period; the file name only when the text has none. nil when
+      # neither says.
+      def report_period(file)
+        source_name = file.respond_to?(:original_filename) ? file.original_filename.to_s : nil
+        return new(file.path).report_period(source_name: source_name) if file.respond_to?(:path)
+
+        tempfile = save_to_temp(file)
+        begin
+          new(tempfile.path).report_period(source_name: source_name)
+        ensure
+          tempfile.unlink if tempfile
+        end
+      end
+
       private
 
       def save_to_temp(file)
@@ -94,6 +109,10 @@ module PayrollImport
           source_name: source_name.presence || File.basename(file_path)
         }
       }
+    end
+
+    def report_period(source_name: nil)
+      detect_period(extract_text, nil) || detect_period(nil, source_name)
     end
 
     private
