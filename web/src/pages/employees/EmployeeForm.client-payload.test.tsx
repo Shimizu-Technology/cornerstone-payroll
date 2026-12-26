@@ -57,7 +57,8 @@ describe('Client employee form payload', () => {
   it('keeps approval-first entry fields and validation when the mode is locked', async () => {
     mocks.company = { id: 1, active: true, employee_lifecycle_mode: 'approval_first' };
     view();
-    expect((screen.getByLabelText('How this employee is paid') as HTMLSelectElement).disabled).toBe(true);
+    // A new hire's payment method goes to the firm with the rest of the hire.
+    expect((screen.getByLabelText('How this employee is paid') as HTMLSelectElement).disabled).toBe(false);
     expect(screen.queryByText(/save with just a name/)).toBeNull();
     expect(screen.queryByLabelText('Record a received W-4')).toBeNull();
     expect(screen.getByRole('button', { name: 'Create Employee' })).toBeTruthy();

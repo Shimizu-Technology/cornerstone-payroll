@@ -2850,14 +2850,14 @@ export function EmployeeForm() {
 
               {clientManaged && <p className="mb-2 text-sm text-neutral-600">Enter at least one: the signed date or a reference to the signed form.</p>}
               <div className="mb-4 grid gap-4 md:grid-cols-2">
-                <label className="text-sm font-medium text-gray-700">Signed date on source W-4{!clientManaged && ' (optional)'}
-                  <Input name="w4_signed_on" error={getFieldError('w4_signed_on')} type="date" value={form.w4_signed_on || ''} onChange={(event) => handleChange('w4_signed_on', event.target.value || null)} />
-                  {isClient && <span className="mt-1 block text-xs font-normal text-gray-500">{w4FieldHelp.signed_on}</span>}
-                </label>
-                <label className="text-sm font-medium text-gray-700">Source document / reference{!clientManaged && ' (optional)'}
-                  <Input maxLength={255} value={clientManaged && !w4SourceFocused ? maskLifecycleNote(form.w4_source_reference || '') : form.w4_source_reference || ''} onFocus={() => setW4SourceFocused(true)} onBlur={() => setW4SourceFocused(false)} onChange={(event) => handleChange('w4_source_reference', event.target.value)} placeholder="Signed W-4 filename or verified source reference" />
-                  {isClient && <span className="mt-1 block text-xs font-normal text-gray-500">{w4FieldHelp.source_reference}</span>}
-                </label>
+                <div>
+                  <label htmlFor="employee-w4-signed-on" className="mb-1 block text-sm font-medium text-gray-700">Signed date on source W-4{!clientManaged && ' (optional)'}</label>
+                  <Input id="employee-w4-signed-on" name="w4_signed_on" error={getFieldError('w4_signed_on')} helperText={isClient ? w4FieldHelp.signed_on : undefined} type="date" value={form.w4_signed_on || ''} onChange={(event) => handleChange('w4_signed_on', event.target.value || null)} />
+                </div>
+                <div>
+                  <label htmlFor="employee-w4-source-reference" className="mb-1 block text-sm font-medium text-gray-700">Source document / reference{!clientManaged && ' (optional)'}</label>
+                  <Input id="employee-w4-source-reference" maxLength={255} helperText={isClient ? w4FieldHelp.source_reference : undefined} value={clientManaged && !w4SourceFocused ? maskLifecycleNote(form.w4_source_reference || '') : form.w4_source_reference || ''} onFocus={() => setW4SourceFocused(true)} onBlur={() => setW4SourceFocused(false)} onChange={(event) => handleChange('w4_source_reference', event.target.value)} placeholder="Signed W-4 filename or verified source reference" />
+                </div>
                 {w4SignedAfterEffective && (w4DateOrderEnforced ? (
                   <p role="alert" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-900 md:col-span-2">
                     Set the effective date on or after {form.w4_signed_on}, when this W-4 was signed. Payroll doesn't use a W-4 for paychecks dated before it was signed.
