@@ -23,7 +23,12 @@ RSpec.describe "Payroll from the client's files", type: :request do
     allow(ClientDocumentScanner).to receive(:adapter).and_return(ClientDocumentScanner::Noop.new)
     allow(R2StorageService).to receive(:new).and_return(storage)
     config = create(:annual_tax_config, **AnnualTaxConfig::OFFICIAL_2026_PAYROLL_TAXES, tax_year: 2024)
-    create(:filing_status_config, annual_tax_config: config, filing_status: "single", standard_deduction: 8600)
+    single = create(:filing_status_config, annual_tax_config: config, filing_status: "single", standard_deduction: 8600)
+    # IRS Publication 15-T (2026), annual standard table, single, Worksheet 1A.
+    [ [ 0, 7500, 0 ], [ 7500, 19900, 0.10 ], [ 19900, 57900, 0.12 ], [ 57900, 113200, 0.22 ],
+      [ 113200, 209275, 0.24 ], [ 209275, 263725, 0.32 ], [ 263725, 648100, 0.35 ], [ 648100, nil, 0.37 ] ].each_with_index do |(min, max, rate), index|
+      create(:tax_bracket, filing_status_config: single, bracket_order: index + 1, min_income: min, max_income: max, rate: rate)
+    end
     ensure_verified_test_tax_years(2023)
   end
 
