@@ -170,6 +170,12 @@ class UserInviteEmailService
 
     def invite_subject(user)
       return "You're invited to #{TAX_STAFF_BRAND_NAME} Staff Access" if user.tax_only?
+      if user.client?
+        firm = firm_name(user)
+        business = client_business_name(user)
+        return "#{firm} invited you to #{business} on #{BRAND_NAME}" if firm && business
+        return "#{firm} invited you to #{BRAND_NAME}" if firm
+      end
 
       "You're invited to #{BRAND_NAME}"
     end
@@ -205,6 +211,26 @@ class UserInviteEmailService
           info_body_html: tax_only_info_body_html(user, destination),
           footer_first_line: tax_only_footer_first_line(destination)
         )
+      elsif user.client?
+        firm = firm_name(user)
+        business = client_business_name(user)
+        inviter = h(invited_by&.name.presence || invited_by&.email.presence || "Someone")
+        added = [ inviter, (" at #{h(firm)}" if firm), " added you", (" to #{h(business)}" if business), "." ].join
+        render_invite_template(
+          user: user,
+          invited_by: invited_by,
+          button_link: button_link,
+          display_url: display_url,
+          title: "#{BRAND_NAME} Invitation",
+          monogram: "CP",
+          brand_heading: BRAND_NAME,
+          eyebrow: "Invitation",
+          heading_html: business ? "You're invited to<br>#{h(business)}" : "You've been invited to join<br>#{h(BRAND_NAME)}",
+          role_line_html: "#{added} #{h(client_can_do(user))}",
+          info_body_html: client_info_body_html(user),
+          button_label: "Set up my sign-in",
+          footer_first_line: "If you already have a sign-in, use it to sign in."
+        )
       else
         render_invite_template(
           user: user,
@@ -220,6 +246,30 @@ class UserInviteEmailService
           footer_first_line: "If you already have an account, sign in normally."
         )
       end
+    end
+
+    def firm_name(user)
+      user.organization&.name.to_s.squish.presence
+    end
+
+    # The business a client login is for, when it is for exactly one.
+    def client_business_name(user)
+      names = user.company_assignments.active_access.includes(:company).filter_map { |assignment| assignment.company&.name.to_s.squish.presence }.uniq
+      names.one? ? names.first : nil
+    end
+
+    def client_can_do(user)
+      user.client_viewer? ? "You can look at payroll, but you can't change anything." : "You can send payroll files and approve payroll."
+    end
+
+    def client_info_body_html(user)
+      <<~SNIPPET
+        <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
+          Tap the button below to set up your sign-in for
+          <strong style="color: #111827;">#{h(user.email)}</strong>.
+          You'll choose a password, then add your mobile number. To keep payroll safe, we text you a code each time you sign in.
+        </p>
+      SNIPPET
     end
 
     def payroll_info_body_html(user)
@@ -320,7 +370,9 @@ class UserInviteEmailService
       eyebrow:,
       heading_html:,
       info_body_html:,
-      footer_first_line:
+      footer_first_line:,
+      role_line_html: nil,
+      button_label: "Accept Invitation"
     )
       inviter = h(invited_by&.name.presence || invited_by&.email.presence || "An administrator")
       role = h(role_label(user))
@@ -385,7 +437,7 @@ class UserInviteEmailService
                     <tr>
                       <td style="padding: 20px 32px 0 32px; text-align: center;">
                         <p style="margin: 0; font-size: 14px; line-height: 1.7; color: #6b7280;">
-                          #{inviter} has added you as <strong style="color: #111827;">#{role}</strong>.
+                          #{role_line_html || %(#{inviter} has added you as <strong style="color: #111827;">#{role}</strong>.)}
                         </p>
                       </td>
                     </tr>
@@ -413,7 +465,7 @@ class UserInviteEmailService
                           <tr>
                             <td style="border-radius: 6px; background-color: #2563eb;">
                               <a href="#{h(button_link)}" target="_blank" style="display: inline-block; padding: 13px 36px; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; letter-spacing: 0.01em;">
-                                Accept Invitation
+                                #{h(button_label)}
                               </a>
                             </td>
                           </tr>
