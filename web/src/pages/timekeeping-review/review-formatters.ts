@@ -356,7 +356,8 @@ export function formatBreakLabel(
       }
       return `${name} · Paid`;
     }
-    if (!shiftBreak.qualifying_unpaid_meal) return `${name} · Unpaid`;
+    // Any lunch is unpaid, but only 30 minutes counts as the full meal the 5-hour rule asks for.
+    if (!shiftBreak.qualifying_unpaid_meal || (shiftBreak.duration_seconds ?? 0) < 1800) return `${name} · Unpaid`;
     // A company that renamed the break (say "Dinner") gets neutral wording.
     return `${name} · Unpaid · ${name === 'Lunch' ? 'Full lunch break' : 'Full meal break'}`;
   }

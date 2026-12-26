@@ -573,9 +573,9 @@ module Timekeeping
 
     # The longest run of work around this shift with no meal, from exact
     # instants: the worker's entries merged on one timeline, cut by every
-    # off-clock gap of 30+ minutes and every qualifying unpaid meal (or an
-    # unpaid meal still running). Short gaps between entries stay inside the
-    # run but are not counted as worked time.
+    # off-clock gap of 30+ minutes and every unpaid meal of 30+ minutes (or an
+    # unpaid meal still running). Shorter gaps and shorter unpaid lunches stay
+    # inside the run but are not counted as worked time.
     def meal_continuous_work_rational(shift:, breaks:, related_shifts:, now:)
       rows = unique_shifts([ shift ] + Array(related_shifts)).filter_map do |row|
         start_r = row.clocked_in_at.to_r
@@ -583,7 +583,8 @@ module Timekeeping
         next if end_r <= start_r
 
         row_breaks = same_shift?(row, shift) ? breaks : loaded_or_fetched_breaks(row)
-        { start: start_r, end: end_r, target: same_shift?(row, shift), meals: meal_reset_intervals(row, row_breaks, start_r, end_r, now) }
+        meals = unpaid_meals_on_timeline(row, row_breaks, start_r, end_r, now)
+        { start: start_r, end: end_r, target: same_shift?(row, shift), meals: meals.fetch(:full), short_meals: meals.fetch(:short) }
       end
       target = rows.find { |row| row[:target] }
       return 0r unless target
@@ -592,16 +593,19 @@ module Timekeeping
       long_gaps = on_clock.each_cons(2).map { |a, b| [ a[1], b[0], false ] }
         .select { |s, e, _| (e - s) >= MINOR_BREAK_MIN_INTERVAL_SECONDS }
       cuts = merge_intervals(long_gaps + rows.flat_map { |row| row[:meals] })
+      short_meals = merge_intervals(rows.flat_map { |row| row[:short_meals] })
+      covered = ->(intervals, s, e) { intervals.sum(0r) { |is, ie, _| [ [ ie, e ].min - [ is, s ].max, 0r ].max } }
       segments = split_timeline(on_clock.first[0], on_clock.last[1], cuts)
-      segments.select { |s, e| s < target[:end] && e > target[:start] }.map do |s, e|
-        on_clock.sum(0r) { |os, oe, _| [ [ oe, e ].min - [ os, s ].max, 0r ].max }
-      end.max || 0r
+      segments.select { |s, e| s < target[:end] && e > target[:start] }
+        .map { |s, e| covered.call(on_clock, s, e) - covered.call(short_meals, s, e) }.max || 0r
     end
 
-    def meal_reset_intervals(row, row_breaks, start_r, end_r, now)
+    # Full meals (30+ minutes, or still running) reset the 5-hour clock; short
+    # ones only come out of the worked time.
+    def unpaid_meals_on_timeline(row, row_breaks, start_r, end_r, now)
       row_end = row.clocked_out_at || now
       meals = if row.respond_to?(:corrected?) && row.corrected?
-        corrected_meal_resets(row, matching_corrected_unpaid_breaks(row, shift_end: row_end, breaks: row_breaks))
+        corrected_unpaid_meals(row, matching_corrected_unpaid_breaks(row, shift_end: row_end, breaks: row_breaks))
       else
         row_breaks.select do |brk|
           next false if brk.respond_to?(:undone?) && brk.undone?
@@ -611,18 +615,21 @@ module Timekeeping
             (brk.respond_to?(:unpaid_meal?) && brk.unpaid_meal? && !brk.completed? && brk.ended_at.nil? && row.clocked_out_at.nil?)
         end
       end
-      meals.filter_map do |brk|
-        b_start = [ brk.started_at.to_r, start_r ].max
-        b_end = [ (brk.ended_at || now).to_r, end_r ].min
-        [ b_start, b_end, false ] if b_end > b_start
+      full, short = meals.partition { |brk| brk.ended_at.nil? || meal_period?(brk) }
+      { full: full, short: short }.transform_values do |list|
+        list.filter_map do |brk|
+          b_start = [ brk.started_at.to_r, start_r ].max
+          b_end = [ (brk.ended_at || now).to_r, end_r ].min
+          [ b_start, b_end, false ] if b_end > b_start
+        end
       end
     end
 
-    # On a corrected shift a meal resets the clock only while the correction's
+    # On a corrected shift a meal counts only while the correction's
     # unpaid seconds still cover it, taken in time order (as
     # minor_rest_breaks does), so two 30-minute lunches on a shift corrected
     # down to 30 unpaid minutes in all count as one lunch, not two.
-    def corrected_meal_resets(row, meals)
+    def corrected_unpaid_meals(row, meals)
       unpaid_left = row.unpaid_break_seconds.to_i
       meals.sort_by(&:started_at).select do |brk|
         seconds = brk.duration_seconds.to_i
@@ -752,7 +759,6 @@ module Timekeeping
     # the raw statutory day facts unchanged because payroll day fingerprints
     # hash them; the top-level meal_required carries the exemption.
     def shift_policy_summary(shift:, breaks:, exceptions:, related_shifts:, now:, extra_exceptions: nil, date_of_birth: nil, exempt: false)
-      totals = break_totals(breaks)
       end_instant = shift.clocked_out_at || now
       elapsed_seconds = end_instant >= shift.clocked_in_at ? TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, end_instant) : 0
 

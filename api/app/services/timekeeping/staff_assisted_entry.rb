@@ -424,7 +424,7 @@ module Timekeeping
     end
 
     # Ends the worker's active break on their open shift, evaluating meal
-    # compensation (fully_relieved + company minimum meal duration) and the
+    # compensation (fully_relieved + the break's recorded minimum) and the
     # long-break pay rule, authored by the reviewer with a required reason and
     # idempotent action_key.
     def end_break!(company:, actor:, employee_id:, shift_id:, action_key:, reason:, ended_at: nil,

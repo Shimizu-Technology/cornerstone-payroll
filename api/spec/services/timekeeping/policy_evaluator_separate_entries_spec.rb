@@ -182,6 +182,24 @@ RSpec.describe Timekeeping::PolicyEvaluator do
       expect(described_class.shift_compensable_time_on_day(old_rule, work_date: Date.new(2026, 12, 22), now: at(23, day: 23),
         breaks: old_rule.breaks).exact_seconds).to eq(9.5 * 3600)
     end
+
+    it "never resets the 5-hour clock, on a recorded or a corrected shift" do
+      [ false, true ].each do |corrected|
+        short = shift(1, at(8), at(16, 20), breaks: [ meal(at(12), 20 * 60, minimum: 0) ], corrected: corrected)
+        expect(summary(short, [ short ])).to include("meal_required" => true, "qualifying_unpaid_meal_taken" => false)
+
+        full = shift(2, at(8), at(16, 30), breaks: [ meal(at(12), 30 * 60, minimum: 0) ], corrected: corrected)
+        expect(missed_meal?(summary(full, [ full ]))).to be(false)
+      end
+    end
+
+    it "is not counted as work in the stretch around it" do
+      # 4 h 50 min worked before a 40-minute gap; 6 hours worked in the day.
+      morning = shift(1, at(8), at(13, 10), breaks: [ meal(at(11), 20 * 60, minimum: 0) ])
+      afternoon = shift(2, at(13, 50), at(15))
+
+      [ morning, afternoon ].each { |target| expect(missed_meal?(summary(target, [ morning, afternoon ]))).to be(false) }
+    end
   end
 
   describe "missed meal across separate entries" do
