@@ -300,7 +300,7 @@ export function EmployeeList() {
     setSearchParams(newParams, { replace });
   };
 
-  const [searchText, handleSearch] = useUrlSearchText(search, (value) => updateFilter('search', value, true));
+  const [searchText, handleSearch] = useUrlSearchText('search');
 
   const toggleSort = (column: 'name' | 'department' | 'rate' | 'status') => {
     const nextDirection = sortBy === column && sortDirection === 'asc' ? 'desc' : 'asc';
@@ -627,7 +627,6 @@ export function EmployeeList() {
                                 onToggle={toggleSort}
                                 stickyLeft
                                 sentenceCase
-                                className="bg-gray-50"
                               />
                               <SortableHead
                                 label="Department"
@@ -636,7 +635,6 @@ export function EmployeeList() {
                                 direction={sortDirection}
                                 onToggle={toggleSort}
                                 sentenceCase
-                                className="bg-gray-50"
                               />
                               <SortableHead
                                 label="Pay rate"
@@ -645,9 +643,8 @@ export function EmployeeList() {
                                 direction={sortDirection}
                                 onToggle={toggleSort}
                                 sentenceCase
-                                className="bg-gray-50"
                               />
-                              <TableHead className="bg-gray-50">Paid by</TableHead>
+                              <TableHead><span className="inline-flex min-h-11 items-center">Paid by</span></TableHead>
                               <SortableHead
                                 label="Status"
                                 column="status"
@@ -655,9 +652,8 @@ export function EmployeeList() {
                                 direction={sortDirection}
                                 onToggle={toggleSort}
                                 sentenceCase
-                                className="bg-gray-50"
                               />
-                              <TableHead className="text-right">Actions</TableHead>
+                              <TableHead className="text-right"><span className="inline-flex min-h-11 items-center">Actions</span></TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>

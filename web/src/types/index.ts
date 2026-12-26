@@ -627,6 +627,8 @@ export interface Employee {
   date_of_birth?: string;
   hire_date?: string | null;
   termination_date?: string;
+  /** Show only: the last day worked recorded with the current separation. */
+  last_worked_on?: string | null;
   current_work_profile?: EmployeeWorkProfile | null;
   guam_minimum_wages?: [effectiveOn: string, amount: string | number][];
   wage_check_work_profiles?: Pick<EmployeeWorkProfile, 'effective_on' | 'ends_on' | 'overtime_status' | 'salary_covers_weekly_hours'>[];

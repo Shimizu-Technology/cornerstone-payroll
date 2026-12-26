@@ -2,20 +2,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MemoryRouter, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { useUrlSearchText } from './useUrlSearchText';
 
 function SearchBox() {
-  const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const [text, setText] = useUrlSearchText(params.get('search') || '', (value) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set('search', value);
-    else next.delete('search');
-    next.delete('page');
-    setParams(next, { replace: true });
-  });
+  const [text, setText] = useUrlSearchText('search');
   return (
     <>
       <input aria-label="Search employees" value={text} onChange={(event) => setText(event.target.value)} />
@@ -63,6 +56,12 @@ describe('useUrlSearchText', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Clear search' }));
     expect(box).toHaveProperty('value', '');
+  });
+
+  it('keeps the other filters and goes back to the first page', async () => {
+    renderBox('/employees?status=all&page=4');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search employees' }), 'Ka', { delay: null });
+    await waitFor(() => expect(screen.getByTestId('address').textContent).toBe('?status=all&search=Ka'));
   });
 
   it('can be emptied', async () => {

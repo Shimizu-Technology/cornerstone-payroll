@@ -223,7 +223,7 @@ export function PayPeriods() {
     if (key !== 'page') next.delete('page');
     setSearchParams(next, { replace });
   };
-  const [searchText, setSearchText] = useUrlSearchText(searchTerm, (value) => updateViewParam('search', value, true));
+  const [searchText, setSearchText] = useUrlSearchText('search');
   const loadRequestIdRef = useRef(0);
   const activeCompanyIdRef = useRef(activeCompanyId);
   const payPeriodViewKeyRef = useRef(payPeriodViewKey);

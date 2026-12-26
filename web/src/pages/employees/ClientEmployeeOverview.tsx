@@ -33,6 +33,7 @@ import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { useAuth } from '@/contexts/AuthContext';
 import { ClientEmployeeStatusActions } from './ClientEmployeeStatusActions';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
+import { EmploymentEndedDates } from '@/components/employees/EmploymentEndedDates';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
 export function ClientEmployeeOverview() {
@@ -148,6 +149,7 @@ export function ClientEmployeeOverview() {
               <Badge variant={status.variant}>{status.label}</Badge>
               <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
             </div>
+            <EmploymentEndedDates employee={employee} />
             {showSomeoneLeft && <p className="text-sm text-neutral-700">
               Someone left? <Link to="/messages" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">Message {firmName} with their last day.</Link>
             </p>}

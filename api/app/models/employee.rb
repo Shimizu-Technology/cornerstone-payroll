@@ -701,6 +701,15 @@ class Employee < ApplicationRecord
     [ first_name, middle_name, last_name ].compact_blank.join(" ")
   end
 
+  # The last day worked recorded with the current separation, which can be
+  # earlier than termination_date (the day employment ended). Only the date:
+  # the reason and notes stay with the event.
+  def separation_last_worked_on
+    return nil unless status == "terminated"
+
+    employee_status_events.where(event_type: "terminated").order(effective_date: :desc, id: :desc).pick(:last_worked_on)
+  end
+
   # The legal name with its suffix ("Jr.", "III") for records and payroll
   # documents. W-2GU prints the coded suffix in its own box.
   def legal_name

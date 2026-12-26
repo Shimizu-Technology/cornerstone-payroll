@@ -21,7 +21,12 @@ const Table = forwardRef<HTMLTableElement, TableProps>(
         ref={ref}
         className={cn(
           'w-full caption-bottom text-sm',
-          stickyHeader && '[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-20',
+          // Sticky header cells need their own background and bottom edge, or
+          // rows scrolling under them show through (Employees list, tester G2).
+          stickyHeader && [
+            '[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-20',
+            "[&_thead_th]:after:pointer-events-none [&_thead_th]:after:absolute [&_thead_th]:after:inset-x-0 [&_thead_th]:after:bottom-0 [&_thead_th]:after:h-px [&_thead_th]:after:bg-neutral-200 [&_thead_th]:after:content-['']",
+          ],
           className
         )}
         {...props}
@@ -80,7 +85,7 @@ const TableHead = forwardRef<HTMLTableCellElement, ThHTMLAttributes<HTMLTableCel
     <th
       ref={ref}
       className={cn(
-        'px-6 py-3 text-left text-xs font-medium text-neutral-600',
+        'bg-neutral-50 px-6 py-3 text-left align-middle text-xs font-medium text-neutral-600',
         stickyLeft && 'sticky left-0 z-50 border-r border-neutral-200 bg-neutral-50 shadow-[12px_0_18px_-14px_rgba(15,23,42,0.55)]',
         className
       )}

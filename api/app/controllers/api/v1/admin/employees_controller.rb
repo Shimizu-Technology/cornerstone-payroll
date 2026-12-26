@@ -77,6 +77,7 @@ module Api
             include_delivery_consents: true,
             contact_context: contact_context
           )
+          employee["last_worked_on"] = @employee.separation_last_worked_on&.iso8601
           render json: { data: employee }
         end
 

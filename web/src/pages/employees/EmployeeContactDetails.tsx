@@ -226,7 +226,7 @@ export function EmployeeContactDetails({
     setSearchParams(next, { replace });
   };
 
-  const [searchText, setSearchText] = useUrlSearchText(search, (value) => updateFilter('search', value, true));
+  const [searchText, setSearchText] = useUrlSearchText('search');
 
   const setPage = (nextPage: number): void => {
     const clamped = Math.max(1, Math.min(nextPage, meta?.total_pages || nextPage));

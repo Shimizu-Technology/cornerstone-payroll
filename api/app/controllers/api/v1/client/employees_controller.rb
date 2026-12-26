@@ -67,6 +67,7 @@ module Api
           end
           data = serialize_employee(@employee, include_department: true, include_document_readiness: true, contact_context: contact_context, readiness: readiness)
           data.merge!(minimum_wage_context(@employee))
+          data["last_worked_on"] = @employee.separation_last_worked_on&.iso8601
           if can_edit_compensation_timing?
             data["compensation_effective_dates"] = ClientCompensationEffectiveDatesSerializer.new(@employee).as_json
           end
