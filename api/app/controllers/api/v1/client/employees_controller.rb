@@ -125,7 +125,7 @@ module Api
               **w4_receipt_payload(result),
               applied_direct_fields: result.applied_direct_fields,
               contact_warnings: result.contact_warnings || [],
-              message: "Employee profile created. Payroll-sensitive details were submitted for approval as request ##{result.change_request.id}."
+              message: new_hire_waiting_message(result.employee)
             }, status: :created
           end
         rescue ModuleSwitch::Off => e
@@ -877,6 +877,12 @@ module Api
             code: "lifecycle_mode_changed",
             employee_lifecycle_mode: mode || CompanyFeatures.for(current_company).employee_lifecycle_mode
           }, status: :conflict
+        end
+
+        def new_hire_waiting_message(employee)
+          firm = current_company.organization&.name.presence || "Your payroll team"
+          "#{employee.full_name} is saved and waiting for approval. #{firm} has it now and will approve it. " \
+            "There's nothing else you need to do."
         end
 
         def create_client_managed_message(result)

@@ -71,6 +71,7 @@ import {
 import { PayRateHistory } from '@/components/employees/PayRateHistory';
 import { formatDate } from '@/lib/display-date';
 import { DirectDepositSetupNote, EmployeeReadinessCard } from './EmployeeReadinessCard';
+import { w4FieldHelp } from '@/lib/w4-field-help';
 import type { ContactEmployee, Department, Employee, EmployeeContactWarning, EmployeeFormData, FilingStatus, EmploymentType, PayFrequency, PaymentDeliveryMethod, ContractorType, ContractorPayType, EmployeeWageRate, PayrollAdjustmentTreatment, EmployeePayrollField, PayrollFieldDefinition, PayrollFieldKind, PayrollFieldTaxTreatment, PayrollFieldCategory, PayrollFieldReportingGroup, PayrollFieldAmountType } from '@/types';
 
 const isContactField = (field: string): field is ContactField =>
@@ -268,6 +269,11 @@ export function EmployeeForm() {
     (activation?.companyId === companyId && activation.previousCompany === activeCompany)
   );
   const intake = useEmployeeIntakeSettings(companyId, isClient, !clientManaged);
+  // An approval-first client picks a new hire's payment method with the rest of
+  // the hire. Existing staff keep asking the firm: approving a change there can
+  // reopen an approved payroll, which the approval screen doesn't show.
+  const newHireForApproval = isClient && !clientManaged && !isEditing;
+  const firmName = activeCompany?.organization_name || 'your payroll team';
   const verifyItemId = !isClient && isEditing ? parsePositiveRouteId(searchParams.get('verify_item_id') ?? undefined) : undefined;
   const maskTaxIds = isClient || Boolean(verifyItemId);
   const taxIdInputType = clientManaged || verifyItemId ? 'password' : 'text';
@@ -2264,21 +2270,25 @@ export function EmployeeForm() {
                   name="payment_delivery_method"
                   error={getFieldError('payment_delivery_method')}
                   value={form.payment_delivery_method || ''}
-                  disabled={isClient && !clientManaged}
+                  disabled={isClient && !clientManaged && !newHireForApproval}
                   onChange={(event) => handleChange('payment_delivery_method', (event.target.value || null) as PaymentDeliveryMethod | null)}
                 >
                   <option value="" disabled={clientManaged && Boolean(loadedEmployee?.payment_delivery_method)}>
                     {clientManaged ? isEditing && loadedEmployee?.readiness?.items.some((item) => item.key === 'payment_method' && item.complete)
-                      ? 'Paper check (default)' : 'Choose a payment method' : 'Paper check (default; not reviewed)'}
+                      ? 'Paper check (default)' : 'Choose a payment method' : newHireForApproval ? 'Not sure yet' : 'Paper check (default; not reviewed)'}
                   </option>
                   <option value="paper_check">Paper check</option>
-                  <option value="direct_deposit">{clientManaged ? 'Direct deposit' : 'Direct deposit — print earnings stub'}</option>
+                  <option value="direct_deposit">{isClient ? 'Direct deposit' : 'Direct deposit — print earnings stub'}</option>
                 </Select>
                 <p className="mt-1 text-xs leading-5 text-neutral-600">
-                  {clientManaged ? 'Applies to future payroll.' : isClient ? 'Ask the payroll team to verify or change this setting.' : 'This is the default for future runs. Existing runs keep their own method. Printing a stub does not send a bank transfer.'}
+                  {clientManaged ? 'Applies to future payroll.'
+                    : newHireForApproval ? `Sent to ${firmName} with the rest of this new hire for approval.`
+                      : isClient ? `To change this, send ${firmName} a message.` : 'This is the default for future runs. Existing runs keep their own method. Printing a stub does not send a bank transfer.'}
                 </p>
               </div>
             </div>
+            {newHireForApproval && form.payment_delivery_method === 'direct_deposit' &&
+              <div className="mt-3"><DirectDepositSetupNote /></div>}
             {clientManaged && form.payment_delivery_method === 'direct_deposit' &&
               (loadedEmployee?.payment_delivery_method !== 'direct_deposit' || loadedEmployee.readiness?.direct_deposit_missing_bank_details) &&
               <div className="mt-3"><DirectDepositSetupNote /></div>}
@@ -2797,6 +2807,7 @@ export function EmployeeForm() {
                       <option value="married">Married Filing Jointly</option>
                       <option value="head_of_household">Head of Household</option>
                     </Select>
+                    {isClient && <p className="mt-1 text-xs text-gray-500">{w4FieldHelp.filing_status}</p>}
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="employee-field-16">
@@ -2809,7 +2820,7 @@ export function EmployeeForm() {
                       value={form.w4_form_version}
                       onChange={(e) => handleChange('w4_form_version', Number(e.target.value) || 2020)}
                     />
-                    <p className="mt-1 text-xs text-gray-500">Pre-2020 forms are recorded but blocked from the 2020+ calculation engine.</p>
+                    <p className="mt-1 text-xs text-gray-500">{isClient ? w4FieldHelp.form_year : 'Pre-2020 forms are recorded but blocked from the 2020+ calculation engine.'}</p>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="employee-field-17">
@@ -2825,7 +2836,7 @@ export function EmployeeForm() {
                     />
                     <p className="mt-1 text-xs text-gray-500">{clientManaged && isEditing && loadedEmployee?.readiness
                       ? `Defaults to the next open payday, ${formatDate(loadedEmployee.readiness.w4_on)}.`
-                      : allowsUnverifiedBlank('withholding_election') ? 'Leave blank if the employee withholding election has not been received. Payroll needs a separate reviewed withholding decision.' : 'Record the date this withholding election became effective.'}</p>
+                      : allowsUnverifiedBlank('withholding_election') ? 'Leave blank if the employee withholding election has not been received. Payroll needs a separate reviewed withholding decision.' : isClient ? w4FieldHelp.effective_date : 'Record the date this withholding election became effective.'}</p>
                     {/* Staff accept the hire date explicitly; a silent default could date the election before the W-4 was signed. */}
                     {!isEditing && form.hire_date && form.w4_effective_on !== form.hire_date && (
                       <button type="button" className="mt-1 inline-flex min-h-9 items-center text-sm font-semibold text-primary-700 underline" onClick={() => handleChange('w4_effective_on', form.hire_date)}>
@@ -2841,9 +2852,11 @@ export function EmployeeForm() {
               <div className="mb-4 grid gap-4 md:grid-cols-2">
                 <label className="text-sm font-medium text-gray-700">Signed date on source W-4{!clientManaged && ' (optional)'}
                   <Input name="w4_signed_on" error={getFieldError('w4_signed_on')} type="date" value={form.w4_signed_on || ''} onChange={(event) => handleChange('w4_signed_on', event.target.value || null)} />
+                  {isClient && <span className="mt-1 block text-xs font-normal text-gray-500">{w4FieldHelp.signed_on}</span>}
                 </label>
                 <label className="text-sm font-medium text-gray-700">Source document / reference{!clientManaged && ' (optional)'}
                   <Input maxLength={255} value={clientManaged && !w4SourceFocused ? maskLifecycleNote(form.w4_source_reference || '') : form.w4_source_reference || ''} onFocus={() => setW4SourceFocused(true)} onBlur={() => setW4SourceFocused(false)} onChange={(event) => handleChange('w4_source_reference', event.target.value)} placeholder="Signed W-4 filename or verified source reference" />
+                  {isClient && <span className="mt-1 block text-xs font-normal text-gray-500">{w4FieldHelp.source_reference}</span>}
                 </label>
                 {w4SignedAfterEffective && (w4DateOrderEnforced ? (
                   <p role="alert" className="rounded-lg border border-warning-200 bg-warning-50 p-3 text-sm text-warning-900 md:col-span-2">
@@ -2854,7 +2867,7 @@ export function EmployeeForm() {
                     This W-4 applies to paychecks dated on or after {form.w4_signed_on}, when it was signed. Earlier paychecks use the previous W-4, or default withholding (single, no adjustments) if there isn't one.
                   </p>
                 ))}
-                <p className="text-xs text-gray-500 md:col-span-2">The signed date identifies the source document. Paychecks dated on or after both the effective date and the signed date use this election. Recorded dates show when it was entered here; importing a record does not establish when a form was signed.</p>
+                {!isClient && <p className="text-xs text-gray-500 md:col-span-2">The signed date identifies the source document. Paychecks dated on or after both the effective date and the signed date use this election. Recorded dates show when it was entered here; importing a record does not establish when a form was signed.</p>}
               </div>
               {clientManaged && !lifecycleContext?.own_record && clientW4Date &&
                 (lifecycleContext?.approved_pay_date && clientW4Date <= lifecycleContext.approved_pay_date
@@ -2877,7 +2890,7 @@ export function EmployeeForm() {
                   </span>
                 </label>
                 <p className="mt-1 text-xs text-gray-500 ml-7">
-                  When checked, withholding uses the higher rate schedule to account for multiple income sources.
+                  {isClient ? w4FieldHelp.multiple_jobs : 'When checked, withholding uses the higher rate schedule to account for multiple income sources.'}
                 </p>
               </div>
 
@@ -2897,7 +2910,7 @@ export function EmployeeForm() {
                       onBlur={() => commitW4CurrencyDraft('w4_dependent_credit')}
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      Enter the total annual amount from Step 3 of the employee’s signed W-4, including any other credits.
+                      {isClient ? w4FieldHelp.dependent_credit : 'Enter the total annual amount from Step 3 of the employee’s signed W-4, including any other credits.'}
                     </p>
                   </div>
                 </div>
@@ -2919,7 +2932,7 @@ export function EmployeeForm() {
                       onBlur={() => commitW4CurrencyDraft('w4_step4a_other_income')}
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      Annual estimate of non-job income (interest, dividends, etc.)
+                      {isClient ? w4FieldHelp.other_income : 'Annual estimate of non-job income (interest, dividends, etc.)'}
                     </p>
                   </div>
                   <div>
@@ -2934,7 +2947,7 @@ export function EmployeeForm() {
                       onBlur={() => commitW4CurrencyDraft('w4_step4b_deductions')}
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      Annual amount if deductions exceed the standard deduction
+                      {isClient ? w4FieldHelp.deductions : 'Annual amount if deductions exceed the standard deduction'}
                     </p>
                   </div>
                   <div>
@@ -2949,7 +2962,7 @@ export function EmployeeForm() {
                       onBlur={() => commitW4CurrencyDraft('additional_withholding')}
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      Extra amount to withhold each pay period
+                      {isClient ? w4FieldHelp.extra_withholding : 'Extra amount to withhold each pay period'}
                     </p>
                   </div>
                 </div>

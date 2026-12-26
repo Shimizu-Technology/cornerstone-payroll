@@ -9,6 +9,7 @@ import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { formatCurrency } from '@/lib/utils';
 import { formatW4FilingStatus, formatW4RunSummary } from '@/lib/w4-display';
+import { w4FieldHelp } from '@/lib/w4-field-help';
 import {
   DEFAULT_W4_EDITIONS,
   defaultW4EditionYear,
@@ -406,6 +407,7 @@ export function StaffPaperW4Section({
                   value={value.w4_signed_on}
                   onChange={(event) => update({ w4_signed_on: event.target.value })}
                   error={getFieldError('w4_signed_on')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.signed_on}
                   required
                 />
               </div>
@@ -423,7 +425,7 @@ export function StaffPaperW4Section({
                   value={value.received_on}
                   onChange={(event) => update({ received_on: event.target.value })}
                   error={getFieldError('received_on')}
-                  helperText="Guam date the employer received the paper form."
+                  helperText={staffEntry ? 'Guam date the employer received the paper form.' : w4FieldHelp.received_on}
                   required
                 />
               </div>
@@ -445,6 +447,7 @@ export function StaffPaperW4Section({
                     </option>
                   ))}
                 </Select>
+                {!staffEntry && <p className="mt-1 text-xs text-neutral-500">{w4FieldHelp.form_year}</p>}
                 {getFieldError('w4_form_version') && (
                   <p className="mt-1 text-sm text-danger-600">{getFieldError('w4_form_version')}</p>
                 )}
@@ -551,9 +554,9 @@ export function StaffPaperW4Section({
                   {!value.nonresident_alien && <option value="married">Married filing jointly</option>}
                   {!value.nonresident_alien && <option value="head_of_household">Head of household</option>}
                 </Select>
-                {value.withholding_exempt && (
+                {value.withholding_exempt ? (
                   <p className="mt-1 text-xs text-neutral-500">Stored as Single placeholder per IRS Form W-4 instructions.</p>
-                )}
+                ) : !staffEntry && <p className="mt-1 text-xs text-neutral-500">{w4FieldHelp.filing_status}</p>}
                 {getFieldError('filing_status') && (
                   <p className="mt-1 text-sm text-danger-600">{getFieldError('filing_status')}</p>
                 )}
@@ -569,7 +572,9 @@ export function StaffPaperW4Section({
                     onChange={(event) => update({ w4_step2_multiple_jobs: event.target.checked })}
                     className="h-4 w-4 shrink-0 rounded border-neutral-300 text-primary-600 focus:ring-primary-500 disabled:opacity-50"
                   />
-                  <span>Step 2(c) Multiple jobs or spouse works</span>
+                  <span>Step 2(c) Multiple jobs or spouse works
+                    {!staffEntry && <span className="mt-0.5 block text-xs text-neutral-500">{w4FieldHelp.multiple_jobs}</span>}
+                  </span>
                 </label>
               </div>
             </div>
@@ -588,6 +593,7 @@ export function StaffPaperW4Section({
                   value={value.withholding_exempt ? '0' : value.w4_dependent_credit}
                   onChange={(event) => update({ w4_dependent_credit: event.target.value })}
                   error={getFieldError('w4_dependent_credit')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.dependent_credit}
                 />
               </div>
               <div>
@@ -603,6 +609,7 @@ export function StaffPaperW4Section({
                   value={value.withholding_exempt ? '0' : value.w4_step4a_other_income}
                   onChange={(event) => update({ w4_step4a_other_income: event.target.value })}
                   error={getFieldError('w4_step4a_other_income')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.other_income}
                 />
               </div>
               <div>
@@ -618,6 +625,7 @@ export function StaffPaperW4Section({
                   value={value.withholding_exempt ? '0' : value.w4_step4b_deductions}
                   onChange={(event) => update({ w4_step4b_deductions: event.target.value })}
                   error={getFieldError('w4_step4b_deductions')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.deductions}
                 />
               </div>
               <div>
@@ -633,6 +641,7 @@ export function StaffPaperW4Section({
                   value={value.withholding_exempt ? '0' : value.additional_withholding}
                   onChange={(event) => update({ additional_withholding: event.target.value })}
                   error={getFieldError('additional_withholding')}
+                  helperText={staffEntry ? undefined : w4FieldHelp.extra_withholding}
                 />
               </div>
             </div>
