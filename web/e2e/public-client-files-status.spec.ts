@@ -138,7 +138,7 @@ for (const viewport of VIEWPORTS) {
 
       // First send: last period's report, renamed with this period's dates.
       await page.goto('/payroll-files/10');
-      const input = page.getByLabel('Revel hours report (PDF)');
+      const input = page.getByLabel('Revel hours report (PDF)', { exact: true });
       await input.setInputFiles(lastPeriodsReport);
       if (after) {
         const warning = page.getByText(/^This report is for Nov 30 – Dec 13, 2026/);
