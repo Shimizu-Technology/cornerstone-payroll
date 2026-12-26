@@ -75,6 +75,8 @@ class ClientInboxQuery
     review_packages = PayrollReviewPackage.summary.where(id: rows.select { |row| row["kind"] == "payroll_review" }.map { |row| row["id"] }).index_by(&:id)
     hr_task_ids = rows.select { |row| row["kind"] == "hr_task" }.map { |row| row["id"] }
     hr_tasks = hr_task_ids.any? ? EmployeeHrTask.includes(:employee).where(id: hr_task_ids).index_by(&:id) : {}
+    @received_period_ids = PayrollSubmissionPeriod.where(id: rows.select { |row| row["kind"] == "payroll_submission" && row["waiting"] }.map { |row| row["id"] },
+      status: %w[received in_review]).pluck(:id).to_set
     { data: rows.map { |row| serialize(row, requests, review_packages, hr_tasks, today) }, meta: { next_cursor: next_cursor, per_page: per_page } }
   rescue ActiveSupport::MessageVerifier::InvalidSignature, KeyError, ArgumentError => error
     raise ArgumentError, "Invalid inbox cursor" if @params[:cursor].present?
@@ -148,7 +150,7 @@ class ClientInboxQuery
           ELSE to_char(p.start_date, 'Mon FMDD') || '–' || to_char(p.end_date, 'FMDD, YYYY') END,
         latest.created_at, COALESCE(actor.name, latest.actor_name_snapshot, 'Former portal user'),
         (latest.created_at >= ? AND latest.id > COALESCE(r.last_seen_event_id, 0)),
-        (p.status IN ('submitted', 'approved', 'changes_requested'))
+        (p.status IN ('submitted', 'approved', 'changes_requested') OR (p.status IN ('received', 'in_review') AND #{files_not_in_payroll_sql}))
       FROM payroll_submission_periods p
       JOIN LATERAL (SELECT e.id, e.created_at, e.actor_id, e.actor_name_snapshot FROM payroll_submission_status_events e
         WHERE e.payroll_submission_period_id = p.id AND e.actor_audience = 'client' AND e.created_at <= ?
@@ -213,6 +215,20 @@ class ClientInboxQuery
       conditions << "kind <> 'hr_task'" if includes_hr_kind? && hr_task_company_ids.any?
     end
     "SELECT inbox.*, c.name AS company_name, (c.payroll_environment = 'migration_rehearsal' AND c.test_workspace_purpose IS DISTINCT FROM 'demo') AS practice_copy, (c.demo = TRUE OR (c.payroll_environment = 'migration_rehearsal' AND c.test_workspace_purpose = 'demo')) AS demo FROM (#{sql}) inbox JOIN companies c ON c.id = inbox.company_id#{conditions.any? ? " WHERE #{conditions.join(' AND ')}" : ''}"
+  end
+
+  # Confirmed files still wait on staff until they are used in a payroll or
+  # set aside: the latest revision has no applied import and no recorded
+  # reason for not using it, and no finished payroll covers the period.
+  def files_not_in_payroll_sql
+    <<~SQL.squish
+      EXISTS (SELECT 1 FROM payroll_submissions cur WHERE cur.payroll_submission_period_id = p.id
+        AND cur.revision = (SELECT MAX(s2.revision) FROM payroll_submissions s2 WHERE s2.payroll_submission_period_id = p.id)
+        AND NOT EXISTS (SELECT 1 FROM payroll_submission_imports psi WHERE psi.current_submission_id = cur.id AND psi.applied_at IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM payroll_submission_status_events rs WHERE rs.payroll_submission_period_id = p.id
+          AND rs.event = 'resolve_source' AND rs.payroll_submission_id = cur.id))
+      AND NOT EXISTS (SELECT 1 FROM pay_periods lp WHERE lp.id = p.pay_period_id AND lp.status = 'committed')
+    SQL
   end
 
   def verification_company_ids(scoped_companies)
@@ -289,6 +305,8 @@ class ClientInboxQuery
         state == "approved" ? "Approved · Handled" : "Changes requested · Handled"
       end
       payload.merge!(pay_period_id: package.pay_period_id, state: state, state_label: state_label)
+    elsif row["kind"] == "payroll_submission" && @received_period_ids&.include?(row["id"].to_i)
+      payload.merge!(state: "received", state_label: "Received · not in a payroll yet")
     elsif (task = hr_tasks[row["id"].to_i]) && row["kind"] == "hr_task"
       definition = HrTaskCatalog.fetch(task.task_key)
       employee_name = task.employee.full_name
