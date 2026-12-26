@@ -208,7 +208,8 @@ RSpec.describe "Payroll from the client's files", type: :request do
       act_as(world, create(:user, company: other, role: "admin"), world[:company])
       add([ world[:noel].id ])
       expect(response).to have_http_status(:forbidden)
-      act_as(world, world[:staff], other)
+      sibling = create(:company, organization: world[:company].organization)
+      act_as(world, create(:user, company: world[:company], role: "org_admin"), sibling)
       add([ world[:noel].id ])
       expect(response).to have_http_status(:not_found)
       act_as(world, create(:user, company: world[:company], role: "client"))
@@ -263,15 +264,16 @@ RSpec.describe "Payroll from the client's files", type: :request do
     end
 
     it "refuses when more than one run matches" do
-      2.times do
-        create(:pay_period, company: world[:company], start_date: world[:period].start_date, end_date: world[:period].end_date,
-          pay_date: Date.new(2024, 1, 19))
-      end
-      world[:period].update_columns(pay_period_id: nil)
-      start_payroll(world)
+      dates = { start_date: Date.new(2024, 1, 15), end_date: Date.new(2024, 1, 28) }
+      2.times { create(:pay_period, company: world[:company], pay_date: Date.new(2024, 2, 2), **dates) }
+      ambiguous = PayrollSubmissionPeriod.create!(company: world[:company], source: "pay_period", pay_date: Date.new(2024, 2, 2), **dates)
+      expect(ambiguous.reload.pay_period_id).to be_nil
+      send_files(ambiguous, world[:staff], "%PDF-1.4\n% synthetic\n%%EOF\n")
+      post "/api/v1/admin/payroll_submission_periods/#{ambiguous.id}/start_payroll", as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("More than one payroll has these dates")
-      expect(world[:period].reload.pay_period_id).to be_nil
+      expect(ambiguous.reload.pay_period_id).to be_nil
+      expect(PayPeriod.where(company: world[:company], **dates).count).to eq(2)
     end
 
     it "keeps the payday check: a pay date that needs confirming is asked about, then saved once confirmed" do
@@ -302,7 +304,8 @@ RSpec.describe "Payroll from the client's files", type: :request do
       act_as(world, create(:user, company: other, role: "admin"), world[:company])
       start_payroll(world)
       expect(response).to have_http_status(:forbidden)
-      act_as(world, world[:staff], other)
+      sibling = create(:company, organization: world[:company].organization)
+      act_as(world, create(:user, company: world[:company], role: "org_admin"), sibling)
       start_payroll(world)
       expect(response).to have_http_status(:not_found)
       act_as(world, create(:user, company: world[:company], role: "client"))
