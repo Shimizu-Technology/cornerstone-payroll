@@ -8,7 +8,7 @@ class PayrollExpectedEntries
 
   def payload
     # Only open runs need entries: commit checks them while the run is still approved.
-    return { fields: [], missing_regulars: [], outstanding: [], added_back: [] } unless @period.regular_cycle? && @period.regular_run? &&
+    return { fields: [], missing_regulars: [], outstanding: [], added_back: [], people: nil } unless @period.regular_cycle? && @period.regular_run? &&
       @period.status.in?(%w[draft calculated approved])
 
     fields = PayrollStandingChange.where(company_id: @period.company_id).active.ordered
@@ -30,7 +30,12 @@ class PayrollExpectedEntries
     regulars = missing_regulars(fields.select { |field| field[:availability_error].blank? }.map { |field| field[:employee_id] })
     outstanding = fields.select { |field| field[:required] && field[:status] == "missing" && field[:availability_error].blank? }.map { |field| field[:label] } +
       regulars.reject { |row| row[:resolved] }.map { |row| row[:label] }
-    { fields: fields, missing_regulars: regulars, outstanding: outstanding, added_back: added_back }
+    { fields: fields, missing_regulars: regulars, outstanding: outstanding, added_back: added_back, people: people(regulars) }
+  end
+
+  # The people "Add their usual pay" may calculate, and nobody else.
+  def usual_pay_employee_ids
+    payload[:missing_regulars].select { |row| row[:usual_pay] }.map { |row| row[:employee_id] }
   end
 
   private
@@ -128,6 +133,50 @@ class PayrollExpectedEntries
     end.map(&:id)
   end
 
+  # "23 of 25 people are in this payroll": who has pay in it, against
+  # them plus everyone still listed as missing and not yet answered.
+  def people(regulars)
+    open_rows = regulars.reject { |row| row[:resolved] }
+    in_run = (items.map(&:employee_id).uniq - open_rows.map { |row| row[:employee_id] }).size
+    { in_run: in_run, expected: in_run + open_rows.size }
+  end
+
+  def compensation(employee)
+    (@compensation ||= {})[employee.id] ||= employee.payroll_compensation_on(@period.end_date)
+  end
+
+  def fixed_salary?(employee)
+    pay = compensation(employee)
+    pay.employment_type == "salary" && pay.salary_type != "variable"
+  end
+
+  # Active staff on a fixed salary on the period's end date who can be paid
+  # in it. They are expected on every run that pays base salary, even before
+  # their first payroll, so a run made from hourly files can't leave them out.
+  def fixed_salary_ids
+    return [] unless @period.includes_base_salary?
+
+    @period.company.employees.where(status: "active").eligible_for_period(@period.start_date, @period.end_date)
+      .preload(:employee_compensation_changes).select { |employee| fixed_salary?(employee) }.map(&:id)
+  end
+
+  # "Add their usual pay" runs the standard calculation with this person's
+  # salary. Offered only where that calculation would pay them: a run that
+  # pays base salary and can still be calculated, a fixed salary above zero,
+  # nobody already paid or answered, and nothing in their setup blocking pay.
+  def usual_pay?(employee, resolved)
+    return false if resolved || !@period.includes_base_salary? || !@period.status.in?(%w[draft calculated]) || !@period.can_edit?
+    return false unless fixed_salary?(employee) && compensation(employee).pay_rate.to_d.positive?
+    return false if @period.payroll_items.exists?(employee_id: employee.id)
+
+    usual_pay_eligible_ids.include?(employee.id)
+  end
+
+  def usual_pay_eligible_ids
+    @usual_pay_eligible_ids ||= Employee.where(company_id: @period.company_id)
+      .eligible_for_payroll_run(@period).where(status: "active").pluck(:id).to_set
+  end
+
   def missing_regulars(covered)
     company = @period.company
     recent = PayPeriod.where(company_id: company.id, status: "committed", cycle: "regular", run_purpose: "regular",
@@ -139,14 +188,16 @@ class PayrollExpectedEntries
     # missing until staff enter their hours.
     awaiting = items.select { |item| awaiting_hours?(item) }.map(&:employee_id)
     paid = items.map(&:employee_id) - awaiting
-    candidates = Employee.where(company_id: company.id, status: "active", id: counts.keys).where.not(id: covered + paid)
-      .order(:last_name, :first_name).to_a
+    candidates = Employee.where(company_id: company.id, status: "active", id: counts.keys + fixed_salary_ids).where.not(id: covered + paid)
+      .preload(:employee_compensation_changes).order(:last_name, :first_name).to_a
     salaried = salary_default_ids(candidates)
     candidates.reject { |employee| salaried.include?(employee.id) }.map do |employee|
         resolution = resolutions.find { |row| row.employee_id == employee.id && row.payroll_standing_change_id.nil? }
         exclusion = exclusions.find { |row| row.employee_id == employee.id }
-        { employee_id: employee.id, label: employee.full_name, resolved: resolution.present? || exclusion.present?, excluded: exclusion.present?,
-          awaiting_hours: awaiting.include?(employee.id), note: exclusion&.reason || resolution&.note }
+        resolved = resolution.present? || exclusion.present?
+        { employee_id: employee.id, label: employee.full_name, resolved: resolved, excluded: exclusion.present?,
+          awaiting_hours: awaiting.include?(employee.id), note: exclusion&.reason || resolution&.note,
+          salaried: compensation(employee).employment_type == "salary", usual_pay: usual_pay?(employee, resolved) }
       end
   end
 end
