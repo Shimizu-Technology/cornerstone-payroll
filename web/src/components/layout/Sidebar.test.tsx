@@ -112,7 +112,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
-/** Opens every folded sidebar group (Client setup, Your firm…) and the account menu. */
+/** Opens every folded sidebar group (This client's setup, Your firm…) and the account menu. */
 function openEverything(): void {
   for (const fold of screen.queryAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'))) {
     fireEvent.click(fold);
@@ -167,17 +167,17 @@ describe('Accountant personal connection navigation', () => {
 
 });
 
-describe('Re-keying log navigation', () => {
+describe('Entries to copy into the books navigation', () => {
   it('shows the re-keying log only when a reachable client can log or has logged sessions', () => {
     const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Entries to copy into the books' })).toBeNull();
     unmount();
 
     actor.accountingHandoff = true;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.getByRole('link', { name: 'Re-keying log' }).getAttribute('href')).toBe('/reports/accounting-handoff');
+    expect(screen.getByRole('link', { name: 'Entries to copy into the books' }).getAttribute('href')).toBe('/reports/accounting-handoff');
   });
 
   it('never shows it to client users or staff without payroll operations', () => {
@@ -185,14 +185,14 @@ describe('Re-keying log navigation', () => {
     actor.allowed = false;
     const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Entries to copy into the books' })).toBeNull();
     unmount();
 
     actor.allowed = true;
     actor.role = 'client';
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     openEverything();
-    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Entries to copy into the books' })).toBeNull();
   });
 });
 

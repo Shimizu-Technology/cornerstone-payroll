@@ -15,6 +15,8 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
+import { ClientInviteCard } from '@/components/clients/ClientInviteCard';
+import { useAuth } from '@/contexts/AuthContext';
 
 interface DashboardPayload { companyId: number | null; stats: DashboardResponse['stats'] }
 /** Clients whose Home came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
@@ -34,6 +36,9 @@ export function Dashboard(): ReactElement {
   const portalCounts = usePortalCounts();
   const { activeCompanyId, activeCompany } = useCompany();
   const readOnlyWorkspace = !canWriteCompany(activeCompany);
+  const { isAdmin, hasCapability } = useAuth();
+  // The same firm admins who invite in Users & access; the server checks again.
+  const canInvite = isAdmin && hasCapability('manage_organization') && !readOnlyWorkspace && !!activeCompanyId && !!activeCompany;
   const [loading, setLoading] = useState(true);
   const [dashboardPayload, setDashboardPayload] = useState<DashboardPayload | null>(null);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -117,6 +122,8 @@ export function Dashboard(): ReactElement {
         <StatCard title="YTD net pay" value={formatCurrency(stats?.ytd_totals?.net_pay ?? 0)} subtitle={`${stats?.ytd_totals?.payroll_count ?? 0} pay periods${importedCount ? ` · ${importedCount} imported` : ''}`} loading={loading} />
         <StatCard title="YTD gross pay" value={formatCurrency(stats?.ytd_totals?.gross_pay ?? 0)} loading={loading} />
       </div>
+      {canInvite && activeCompanyId && activeCompany && <ClientInviteCard key={activeCompanyId} companyId={activeCompanyId} companyName={activeCompany.name} />}
+
       {lastAdjustment && <Card><CardContent className="pt-5">
         <Link className="block rounded-lg text-primary-800 underline focus-visible:outline-2 focus-visible:outline-offset-4" to={recentHref(lastAdjustment)}>
           <span className="font-semibold">Last adjustment payroll</span> · {lastAdjustment.run_purpose?.replaceAll('_', ' ')} · Pay date {formatDate(lastAdjustment.pay_date)}
