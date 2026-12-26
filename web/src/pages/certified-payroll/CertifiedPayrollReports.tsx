@@ -23,7 +23,7 @@ import {
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
 import { ReviseReportPanel } from './ReviseReportPanel';
 import { SignatureSummary, SignReportPanel } from './SignReportPanel';
-import { shortDate, wh347Filename } from './labels';
+import { modificationLabel, shortDate, wh347Filename } from './labels';
 
 const STATUS_LABELS: Record<CertifiedReportStatus, string> = {
   draft: 'Draft',
@@ -69,7 +69,7 @@ function listText(items: string[]): string {
 }
 
 function referenceText(reference: CertifiedReportWdReference): string {
-  return `${reference.wd_number} Mod ${reference.modification_number}`;
+  return `${reference.wd_number} ${modificationLabel(reference.modification_number)}`;
 }
 
 function hours(value: string): string {

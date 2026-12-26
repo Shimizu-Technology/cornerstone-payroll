@@ -118,6 +118,11 @@ export function wh347Filename(
   return `WH-347_${code}_Payroll_${report.payroll_sequence_number}${revision}_week_ending_${report.week_ending_on}_${mark}.pdf`;
 }
 
+/** A bare modification number reads "Mod 3"; one that already names itself ("Rev 27") is shown as it is. */
+export function modificationLabel(number: string): string {
+  return /^\d+$/.test(number) ? `Mod ${number}` : number;
+}
+
 const WORKER_ID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const MASKED_PREFIX = 'XXX-XX-';
 export const COMPLETE_WORKER_ID = new RegExp(`^(?:XXX-XX-\\d{4}|W-[${WORKER_ID_ALPHABET}]{8})$`);
@@ -129,6 +134,8 @@ export const COMPLETE_WORKER_ID = new RegExp(`^(?:XXX-XX-\\d{4}|W-[${WORKER_ID_A
  */
 export function constrainWorkerId(raw: string): string {
   const value = raw.toUpperCase();
+  // A lone "W" stays as it is, so Backspace from "W-" can clear the field.
+  if (value === 'W') return value;
   if (value.startsWith('W')) {
     return `W-${[...value.slice(1).replace(/^-/, '')].filter((char) => WORKER_ID_ALPHABET.includes(char)).join('').slice(0, 8)}`;
   }

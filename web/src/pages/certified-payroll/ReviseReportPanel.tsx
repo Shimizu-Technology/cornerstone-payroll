@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError } from '@/services/api';
-import { COMPLETE_WORKER_ID, constrainWorkerId } from './labels';
+import { COMPLETE_WORKER_ID, constrainWorkerId, modificationLabel } from './labels';
 import {
   certifiedPayrollApi,
   type CertifiedReportRecord,
@@ -63,11 +63,6 @@ export function ReviseReportPanel({ companyId, report, onRevised, onStale }: {
     setCodes({});
     setModifications({});
     setIdentifiers({});
-  }
-
-  // A bare number reads "Mod 3"; a number that already names itself ("Rev 27") is shown as it is.
-  function modificationLabel(number: string): string {
-    return /^\d+$/.test(number) ? `Mod ${number}` : number;
   }
 
   // Only the labels the operator changed are sent, trimmed.
@@ -171,7 +166,7 @@ export function ReviseReportPanel({ companyId, report, onRevised, onStale }: {
                 return (
                   <div key={row.classification_id} className="grid gap-2 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)]">
                     <Input label={`Code (now ${row.code})`} value={edit.code} maxLength={40} onChange={(event) => change({ code: event.target.value })} />
-                    <Input label="Name" value={edit.name} maxLength={160} onChange={(event) => change({ name: event.target.value })} />
+                    <Input label={`Name for ${row.code}`} value={edit.name} maxLength={160} onChange={(event) => change({ name: event.target.value })} />
                   </div>
                 );
               })}

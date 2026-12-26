@@ -517,7 +517,7 @@ module CertifiedPayroll
 
         revision = revision_block(report)
         result = builder_for(report, project, revision: revision).build!
-        unchanged = revision && same_as_replaced?(report.company_id, replaced_snapshot!(report, revision), result.snapshot)
+        unchanged = revision && same_as_replaced?(report, revision, result.snapshot)
         if convert_to
           raise Setup::Conflict, "Only a revision can change between a pay correction and a label or statement revision." unless revision
           raise Setup::Conflict, "This revision is already #{KIND_NAMES.fetch(convert_to)}." if revision["kind"] == convert_to
@@ -559,15 +559,34 @@ module CertifiedPayroll
     # The digest a rebuild of a stale revision draft would give now (money and
     # record), or nil: what the page sends back to convert it (rebuild!'s
     # convert_to).
-    def pending_conversion_sha256(report)
-      return unless report.draft? && revision_block(report)
+    # Only when the conversion would succeed: a non-money draft whose amounts
+    # or record moved, or a pay correction draft back to the replaced
+    # revision's. A draft that is stale but stays its kind (a second
+    # supplemental on a pay correction, a header change on a label revision)
+    # just rebuilds, so nothing is offered. fresh: a build already made.
+    def pending_conversion_sha256(report, fresh = nil)
+      revision = revision_block(report)
+      return unless report.draft? && revision
 
-      fresh = builder_for(report).build!
+      fresh ||= builder_for(report).build!
       return if fresh.snapshot_sha256 == report.snapshot_sha256
 
-      conversion_sha256(fresh.snapshot, report.company_id)
-    rescue ReportBuilder::NotReady
+      unchanged = same_as_replaced?(report, revision, fresh.snapshot)
+      legal = (revision["kind"] == "non_money" && !unchanged) || (revision["kind"] == "correction" && unchanged)
+      legal ? conversion_sha256(fresh.snapshot, report.company_id) : nil
+    rescue ReportBuilder::NotReady, Setup::Conflict
       nil
+    end
+
+    # freshness and pending_conversion_sha256 from one build, for the report page.
+    def detail_state(report)
+      return { stale: false, conversion_sha256: nil } unless report.live?
+
+      fresh = builder_for(report).build!
+      stale = fresh.snapshot_sha256 != report.snapshot_sha256
+      { stale: stale, conversion_sha256: stale ? pending_conversion_sha256(report, fresh) : nil }
+    rescue ReportBuilder::NotReady => error
+      { stale: true, message: error.message, conversion_sha256: nil }
     end
 
     # The WD references the report's frozen lines carry, before any label
@@ -656,16 +675,16 @@ module CertifiedPayroll
         else
           RevisionLabels.empty
         end
-        prior_money = money_sha256(report.calculation_snapshot)
+        # The report being revised is the replaced revision: its digests, recomputed, or a refusal if they can't be.
+        prior = digests!(report.calculation_snapshot, report.company_id)
         block = { "kind" => kind, "number" => report.revision_number + 1, "replaces_report_id" => report.id,
-                  "replaces_snapshot_sha256" => report.snapshot_sha256, "replaces_money_sha256" => prior_money,
-                  "replaces_record_sha256" => record_sha256(report.calculation_snapshot, report.company_id),
-                  "labels" => RevisionLabels.merge(prior_labels, edits) }
+                  "replaces_snapshot_sha256" => report.snapshot_sha256, "replaces_money_sha256" => prior.fetch(:money),
+                  "replaces_record_sha256" => prior.fetch(:record), "labels" => RevisionLabels.merge(prior_labels, edits) }
         result = ReportBuilder.new(project: project, week_starting_on: report.week_starting_on,
           notes: [ late_note_for(report), revision_note(report.payroll_sequence_number, block["number"], kind) ].compact,
           revision: block).build!
-        fresh_money = money_sha256(result.snapshot)
-        unchanged = same_as_replaced?(report.company_id, report.calculation_snapshot, result.snapshot)
+        fresh = digests!(result.snapshot, report.company_id)
+        unchanged = fresh == prior
         raise Setup::Conflict, AMOUNTS_CHANGED if kind == "non_money" && !unchanged
         raise Setup::Conflict, AMOUNTS_UNCHANGED if kind == "correction" && unchanged
 
@@ -680,53 +699,73 @@ module CertifiedPayroll
         persist!(revision)
         audit!(locked, actor, switch, "revise", revision, supersedes_report_id: report.id, reason: reason, kind: kind,
           label_changes: RevisionLabels.count(edits), before_snapshot_sha256: report.snapshot_sha256,
-          after_snapshot_sha256: revision.snapshot_sha256, before_money_sha256: prior_money, after_money_sha256: fresh_money,
-          before_record_sha256: block["replaces_record_sha256"], after_record_sha256: record_sha256(result.snapshot, report.company_id),
+          after_snapshot_sha256: revision.snapshot_sha256, before_money_sha256: prior.fetch(:money), after_money_sha256: fresh.fetch(:money),
+          before_record_sha256: prior.fetch(:record), after_record_sha256: fresh.fetch(:record),
           **correction_changes(report.calculation_snapshot, result.snapshot))
         revision
       end
     end
 
+    SNAPSHOT_UNREADABLE = "This report's saved figures can't be read. Ask support to review the report."
+    LINES_MISSING = "The frozen payroll lines for this report can't be found. Ask support to review the report."
+    REPLACED_MISSING = "The revision this one replaces can't be found. Ask support to review the report."
+
     # The money digest of a snapshot, recomputed from its own rows and
     # workers with the current formula (ReportBuilder.money_digest), never
     # read from the stored tie_out: a report built before the formula last
     # changed keeps its old digest, and comparing it with a fresh one would
-    # refuse a label revision and allow an empty pay correction.
+    # refuse a label revision and allow an empty pay correction. Every digest
+    # here fails closed: what can't be read is refused, never compared as nil.
     def money_sha256(snapshot)
-      return unless snapshot.is_a?(Hash)
-
+      check_snapshot!(snapshot)
       ReportBuilder.money_digest(snapshot["rows"], snapshot["workers"])
     end
 
     # The record behind a snapshot: the runs, paychecks, supplementals and
     # frozen lines it read (sources, in canonical form) and the digest of
     # those lines, recomputed from the frozen line records (which can't change
-    # once committed) rather than read from the stored tie_out.
+    # once committed) rather than read from the stored tie_out. Every line it
+    # names must still be there.
     def record_sha256(snapshot, company_id)
-      return unless snapshot.is_a?(Hash)
-
-      sources = snapshot["sources"].is_a?(Hash) ? snapshot["sources"] : {}
-      line_ids = Array(sources["line_ids"])
+      check_snapshot!(snapshot)
+      sources = snapshot["sources"]
+      line_ids = Array(sources["line_ids"]).uniq
       lines = line_ids.empty? ? [] : PayrollItemCertifiedLine.where(company_id: company_id, id: line_ids).to_a
+      raise Setup::Conflict, LINES_MISSING unless lines.size == line_ids.size
+
       ReportBuilder.digest("lines" => ReportBuilder.lines_digest(lines), "sources" => ReportBuilder.canonical(sources))
     end
 
+    def digests!(snapshot, company_id)
+      { money: money_sha256(snapshot), record: record_sha256(snapshot, company_id) }
+    end
+
+    def check_snapshot!(snapshot)
+      raise Setup::Conflict, SNAPSHOT_UNREADABLE unless snapshot.is_a?(Hash) && snapshot["sources"].is_a?(Hash)
+    end
+
     def conversion_sha256(snapshot, company_id)
-      ReportBuilder.digest("money" => money_sha256(snapshot), "record" => record_sha256(snapshot, company_id))
+      digests = digests!(snapshot, company_id)
+      ReportBuilder.digest("money" => digests.fetch(:money), "record" => digests.fetch(:record))
     end
 
-    # Whether a snapshot is exactly what the replaced revision showed: the
-    # same money and the same record, both recomputed from the replaced
-    # report's own snapshot. The digests stored in the revision block are
-    # evidence only.
-    def same_as_replaced?(company_id, replaced_snapshot, snapshot)
-      money_sha256(snapshot) == money_sha256(replaced_snapshot) &&
-        record_sha256(snapshot, company_id) == record_sha256(replaced_snapshot, company_id)
+    # Whether a revision draft's fresh snapshot is exactly what the revision
+    # it replaces showed: the same money and the same record, both recomputed.
+    # The digests stored in the revision block are evidence only.
+    def same_as_replaced?(report, revision, snapshot)
+      digests!(snapshot, report.company_id) == digests!(replaced_snapshot!(report, revision), report.company_id)
     end
 
+    # The replaced revision's snapshot, found by the draft's own
+    # supersedes_report_id (which can't change) within its company and
+    # project; the revision block must agree with it.
     def replaced_snapshot!(report, revision)
-      replaced = CertifiedPayrollReport.find_by(company_id: report.company_id, id: revision["replaces_report_id"])
-      raise Setup::Conflict, "The revision this one replaces can't be found. Ask support to review the report." unless replaced
+      id = report.supersedes_report_id
+      named = revision["replaces_report_id"]
+      raise Setup::Conflict, REPLACED_MISSING if id.nil? || (!named.nil? && named != id)
+
+      replaced = CertifiedPayrollReport.find_by(company_id: report.company_id, project_id: report.project_id, id: id)
+      raise Setup::Conflict, REPLACED_MISSING unless replaced&.calculation_snapshot.is_a?(Hash)
 
       replaced.calculation_snapshot
     end

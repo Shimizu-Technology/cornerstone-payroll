@@ -156,8 +156,7 @@ module CertifiedPayroll
       raise Setup::Invalid, "Choose the #{field} from the report."
     end
 
-    def own_identifiers(company_id, employee_id)
-      employee = Employee.find_by(company_id: company_id, id: employee_id)
+    def own_identifiers(company_id, employee)
       return [] unless employee
 
       [ WorkerId.call(company_id: company_id, employee_id: employee.id), employee.ssn_last_four && "XXX-XX-#{employee.ssn_last_four}" ].compact
@@ -206,6 +205,8 @@ module CertifiedPayroll
     # WorkerId, or XXX-XX- and the last four digits of their own SSN.
     def worker_identifiers!(entries, snapshot, company_id)
       workers = Array(snapshot["workers"])
+      ids = entries.map { |entry| integer!(entry["employee_id"], "worker") }
+      employees = ids.empty? ? {} : Employee.where(company_id: company_id, id: ids).index_by(&:id)
       entries.map do |entry|
         id = integer!(entry["employee_id"], "worker")
         raise Setup::Invalid, "That worker isn't on this report." unless workers.any? { |worker| worker["employee_id"] == id }
@@ -215,7 +216,7 @@ module CertifiedPayroll
           raise Setup::Invalid, "Enter the worker ID as XXX-XX- and the last four SSN digits, or as the W- worker ID. " \
             "A full SSN never goes on the report."
         end
-        unless own_identifiers(company_id, id).include?(value)
+        unless own_identifiers(company_id, employees[id]).include?(value)
           raise Setup::Invalid, "That worker ID isn't this worker's. Use their W- worker ID or XXX-XX- and the last four digits of their own SSN."
         end
 

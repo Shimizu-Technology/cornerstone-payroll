@@ -370,9 +370,9 @@ module Api
 
             # The Final box is only for the project's last week: the page shows which report stands in the way.
             later = report.live? ? ::CertifiedPayroll::Reports.later_report(report) : nil
-            json.merge(::CertifiedPayroll::Reports.freshness(report)).merge(snapshot: snapshot, later_report_label: later&.label,
-              # CP-1.8b: a stale revision draft's digest after a rebuild (money and record), which a kind conversion sends back.
-              conversion_sha256: ::CertifiedPayroll::Reports.pending_conversion_sha256(report))
+            # Freshness and, for a stale revision draft that can switch kind (CP-1.8b), the digest a conversion sends back,
+            # from one build.
+            json.merge(::CertifiedPayroll::Reports.detail_state(report)).merge(snapshot: snapshot, later_report_label: later&.label)
           end
         end
       end

@@ -168,7 +168,7 @@ for (const viewport of VIEWPORTS) {
       const form = page.getByRole('form', { name: 'Revise report #1' });
       await form.getByRole('radio', { name: /Labels or the statement only/ }).check();
       await form.getByLabel('Code (now CARP)').fill('CARP-F');
-      await form.getByLabel('Name').fill('Carpenter (Form Work)');
+      await form.getByLabel('Name for CARP').fill('Carpenter (Form Work)');
       await form.getByLabel('GU20260010 (now Mod 1)').fill('2');
       await form.getByLabel('Reason (printed on the form)').fill('Classification code and WD modification were wrong');
       await expectNoSidewaysScroll(page);

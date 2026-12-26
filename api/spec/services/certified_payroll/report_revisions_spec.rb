@@ -249,6 +249,63 @@ RSpec.describe "Certified payroll report revisions (CP-1.8b)" do
       expect(relabelled.calculation_snapshot.dig("tie_out", "money_sha256")).to eq(original.calculation_snapshot.dig("tie_out", "money_sha256"))
     end
 
+    it "offers no kind conversion for a pay correction draft that a second supplemental made stale" do
+      run = committed_week!
+      original = signed_report!
+      issue = ->(bonus) do
+        IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: bonus },
+          pay_date: Date.new(2026, 6, 26), reason: "Bonus #{bonus}", actor: admin)
+      end
+      issue.call(25)
+      revision = revise!(original)
+      issue.call(40)
+      expect(reports.freshness(revision.reload)).to eq(stale: true)
+      expect(reports.pending_conversion_sha256(revision)).to be_nil
+      expect(reports.detail_state(revision)).to eq(stale: true, conversion_sha256: nil)
+      # It just rebuilds as the pay correction it is.
+      expect(all_work(reports.rebuild!(report: revision, actor: admin).reload)["corrections"].size).to eq(2)
+    end
+
+    # Fail closed: a snapshot whose record can't be recomputed is refused, never compared as a mismatch (which
+    # would let a pay correction through).
+    it "refuses a revision when the frozen lines a report names can't be found, superseding nothing" do
+      run = committed_week!
+      report = reports.build!(project: project.reload, week_starting_on: week.iso8601, actor: admin)
+      broken = report.calculation_snapshot.deep_dup
+      broken["sources"]["line_ids"] += [ 0 ]
+      report.update_column(:calculation_snapshot, broken)
+      original = ready_report!(report.reload, admin)
+      raw_signature!(report: original, official: designate_official!(company, admin),
+        pdf_storage_key: "certified_payroll/company_#{company.id}/signed_reports/2026/07/#{SecureRandom.uuid}.pdf")
+      original.update!(status: "signed")
+      IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
+        pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
+
+      expect { revise!(original) }.to raise_error(CertifiedPayroll::Setup::Conflict, CertifiedPayroll::Reports::LINES_MISSING)
+      expect { revise!(original, kind: "non_money", reason: "Labels") }
+        .to raise_error(CertifiedPayroll::Setup::Conflict, CertifiedPayroll::Reports::LINES_MISSING)
+      expect(original.reload.status).to eq("signed")
+      expect(CertifiedPayrollReport.where(project_id: project.id).count).to eq(1)
+    end
+
+    it "refuses to rebuild or convert a revision draft whose replaced revision doesn't match the one it supersedes" do
+      run = committed_week!
+      original = signed_report!
+      revision = revise!(original, kind: "non_money", reason: "Box 5 was answered wrong")
+      IssueCorrectivePaycheckService.issue!(original_pay_period: run.reload, employee: worker, corrected_inputs: { bonus: 25 },
+        pay_date: Date.new(2026, 6, 26), reason: "Add the missed safety bonus", actor: admin)
+      expect(reports.pending_conversion_sha256(revision.reload)).to be_present
+
+      other = revision.calculation_snapshot.deep_dup
+      other["revision"]["replaces_report_id"] = revision.id
+      revision.update_column(:calculation_snapshot, other)
+      before = revision.reload.snapshot_sha256
+      expect { reports.rebuild!(report: revision, actor: admin) }
+        .to raise_error(CertifiedPayroll::Setup::Conflict, CertifiedPayroll::Reports::REPLACED_MISSING)
+      expect(reports.pending_conversion_sha256(revision)).to be_nil
+      expect(revision.reload).to have_attributes(snapshot_sha256: before, status: "draft")
+    end
+
     # A report signed before the money digest last changed keeps the digest the older formula stored. Revisions
     # recompute both sides with the current formula, so the stored value can't decide either kind.
     it "compares money by recomputing it, not by the digest a report signed under an older formula stored" do
