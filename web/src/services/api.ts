@@ -1127,6 +1127,8 @@ export const clientEmployeesApi = {
      * client viewers or companies without payroll submissions enabled receive 403.
      */
     rates_on?: string;
+    /** With status "active": also list new hires waiting for (or not given) approval. Employees page only. */
+    include_new_hires?: boolean;
   }) => api.get<{ data: Employee[]; meta: PaginationMeta }>('/client/employees', params),
   get: (id: number) =>
     api.get<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }>(`/client/employees/${id}`),

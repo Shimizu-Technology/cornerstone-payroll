@@ -105,6 +105,7 @@ export function ClientEmployeeOverview() {
     : employeePaymentDelivery(employee);
   const status = employeeStatusBadge(employee);
   const firmName = activeCompany?.organization_name || 'your payroll team';
+  const FirmName = firmName.charAt(0).toUpperCase() + firmName.slice(1);
   // Until clients can report a leaver here (Phase 1B), point approval-first managers to the firm.
   const showSomeoneLeft = !clientManaged && !viewOnly && employee.status === 'active';
   const dates = employee.compensation_effective_dates;
@@ -150,6 +151,12 @@ export function ClientEmployeeOverview() {
               <Badge variant={employee.payment_delivery_method || (clientManaged && !missingPayment) ? 'info' : 'warning'}>{delivery.label}</Badge>
             </div>
             <EmploymentEndedDates employee={employee} />
+            {employee.new_hire_approval_state === 'waiting' && <p className="text-sm text-neutral-700">
+              {FirmName} has this new hire and will approve it. There's nothing else you need to do.
+            </p>}
+            {employee.new_hire_approval_state === 'not_approved' && <p className="text-sm text-neutral-700">
+              {FirmName} didn't approve this new hire. <Link to="/change-requests" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">See why in Change requests</Link>{viewOnly ? '.' : ', then fix it with Edit employee and save to send it again.'}
+            </p>}
             {showSomeoneLeft && <p className="text-sm text-neutral-700">
               Someone left? <Link to="/messages" className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-900">Message {firmName} with their last day.</Link>
             </p>}

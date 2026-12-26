@@ -168,6 +168,8 @@ export function EmployeeList() {
             sort_by: sortBy,
             sort_direction: sortDirection,
             ...(needsAttention ? { needs_attention: true } : {}),
+            // Someone the manager just added shows on the default list, marked as waiting.
+            ...(listStatus === 'active' ? { include_new_hires: true } : {}),
           })
         : await employeesApi.list({
             company_id: companyId,

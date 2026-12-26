@@ -44,6 +44,7 @@ module Api
           employees = employees.includes(:department, :employee_wage_rates, :employee_work_profiles, :employee_w4_elections)
             .preload(:employee_wage_rate_versions, :employee_compensation_changes)
           employees = employees.page(params[:page]).per(params[:per_page] || 25)
+          @new_hire_states = NewHireApprovalState.for(employees.to_a) unless EmployeeContactProjection.requested?(params)
 
           render json: {
             data: employees.map do |e|
@@ -811,6 +812,7 @@ module Api
           data = employee.as_json(
             except: [ :intake_exception, :ssn_encrypted, :bank_account_number_encrypted, :bank_routing_number_encrypted ]
           )
+          data["new_hire_approval_state"] = @new_hire_states ? @new_hire_states[employee.id] : NewHireApprovalState.of(employee)
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: can_review_employee_intake?)

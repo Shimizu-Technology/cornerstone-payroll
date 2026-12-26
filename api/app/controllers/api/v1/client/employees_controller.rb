@@ -45,6 +45,7 @@ module Api
           employees = employees.page(params[:page]).per(bounded_per_page(default: DEFAULT_PER_PAGE, max: MAX_PER_PAGE))
 
           page_employees = employees.to_a
+          @new_hire_states = NewHireApprovalState.for(page_employees)
           readiness_by_id = if EmployeeContactProjection.requested?(params)
             {}
           else
@@ -703,7 +704,15 @@ module Api
           else scope.not_w9_intake
           end
           scope = scope.where(department_id: params[:department_id]) if params[:department_id].present?
-          scope = scope.where(status: params[:status]) if params[:status].present?
+          scope = if params[:status] == "active" && params[:include_new_hires] == "true"
+            # The Employees page's default list also shows new hires the firm hasn't
+            # approved yet. Only that page asks; pickers and counts keep plain "active".
+            scope.where(status: "active").or(scope.where(status: "inactive", portal_pending_approval: true))
+          elsif params[:status].present?
+            scope.where(status: params[:status])
+          else
+            scope
+          end
           scope = scope.where(employment_type: params[:employment_type]) if params[:employment_type].present?
           if params[:search].present?
             tokens = params[:search].to_s.strip.split(/\s+/).map do |token|
@@ -806,6 +815,10 @@ module Api
           [ catalog, entry ]
         end
 
+        def new_hire_approval_state(employee)
+          @new_hire_states ? @new_hire_states[employee.id] : NewHireApprovalState.of(employee)
+        end
+
         def contact_page_or_full(employee, contact_context, readiness: nil)
           return EmployeeContactProjection.call(employee, context: contact_context) if EmployeeContactProjection.requested?(params)
 
@@ -819,6 +832,7 @@ module Api
                       :ssa_address_line1, :ssa_address_line2 ]
           )
           data.delete(BIRTH_DATE_KEY) if birth_dates_hidden?
+          data["new_hire_approval_state"] = new_hire_approval_state(employee)
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: false)

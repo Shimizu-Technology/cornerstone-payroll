@@ -627,6 +627,8 @@ export interface Employee {
   date_of_birth?: string;
   hire_date?: string | null;
   termination_date?: string;
+  /** A client-added new hire: waiting for the firm, or not approved. Null for anyone else. */
+  new_hire_approval_state?: 'waiting' | 'not_approved' | null;
   /** Show only: the last day worked recorded with the current separation. */
   last_worked_on?: string | null;
   current_work_profile?: EmployeeWorkProfile | null;

@@ -25,6 +25,8 @@ const Table = forwardRef<HTMLTableElement, TableProps>(
           // rows scrolling under them show through (Employees list, tester G2).
           stickyHeader && [
             '[&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-20',
+            // Only cells that don't set their own background (e.g. a highlighted column).
+            "[&_thead_th:not([class*='bg-'])]:bg-neutral-50",
             "[&_thead_th]:after:pointer-events-none [&_thead_th]:after:absolute [&_thead_th]:after:inset-x-0 [&_thead_th]:after:bottom-0 [&_thead_th]:after:h-px [&_thead_th]:after:bg-neutral-200 [&_thead_th]:after:content-['']",
           ],
           className
@@ -85,7 +87,7 @@ const TableHead = forwardRef<HTMLTableCellElement, ThHTMLAttributes<HTMLTableCel
     <th
       ref={ref}
       className={cn(
-        'bg-neutral-50 px-6 py-3 text-left align-middle text-xs font-medium text-neutral-600',
+        'px-6 py-3 text-left text-xs font-medium text-neutral-600',
         stickyLeft && 'sticky left-0 z-50 border-r border-neutral-200 bg-neutral-50 shadow-[12px_0_18px_-14px_rgba(15,23,42,0.55)]',
         className
       )}
