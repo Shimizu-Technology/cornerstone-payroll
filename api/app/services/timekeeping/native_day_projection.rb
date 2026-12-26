@@ -772,7 +772,8 @@ module Timekeeping
         summary["unpaid_meal_seconds"] += seconds
         if seconds.positive? && brk.qualifying_unpaid_meal?
           summary["qualifying_unpaid_meal_seconds"] += seconds
-          summary["qualifying_unpaid_meal_count"] += 1
+          # Counts the meals the 5-hour rule accepts (PolicyEvaluator::MEAL_PERIOD_SECONDS); a shorter lunch is unpaid but isn't one.
+          summary["qualifying_unpaid_meal_count"] += 1 if PolicyEvaluator.meal_period?(brk)
         end
       end
 

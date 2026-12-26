@@ -23,6 +23,10 @@ module Timekeeping
     MINOR_AGE_YEARS = 18
     MINOR_BREAK_REQUIRED_THRESHOLD_SECONDS = 4 * 3600
     MINOR_BREAK_MIN_INTERVAL_SECONDS = 30 * 60
+    # The meal the 5-hour rule asks for (22 GCA § 3107) is 30 minutes. Since
+    # Dec 26, 2026 a shorter lunch is unpaid too, but it doesn't count as that
+    # meal, so the missed-meal flag still fires.
+    MEAL_PERIOD_SECONDS = 30 * 60
     CompensableTime = Data.define(:exact_seconds, :reported_seconds)
     NO_COMPENSABLE_TIME = CompensableTime.new(0r, 0r)
 
@@ -771,7 +775,7 @@ module Timekeeping
       day_worked = workday_eval[:max_workday_seconds]
       if shift.respond_to?(:corrected?) && shift.corrected?
         qualifying_meals = matching_corrected_unpaid_breaks(shift, shift_end: end_instant, breaks: breaks).select do |b|
-          shift.unpaid_break_seconds.to_i >= b.duration_seconds.to_i
+          shift.unpaid_break_seconds.to_i >= b.duration_seconds.to_i && meal_period?(b)
         end
         qualifying_unpaid_meal_taken = qualifying_meals.any?
         on_duty_meal_taken = without_replaced_breaks(breaks, shift).any? do |b|
@@ -780,7 +784,7 @@ module Timekeeping
             b.started_at >= shift.clocked_in_at && b.ended_at <= end_instant
         end
       else
-        qualifying_unpaid_meal_taken = totals.fetch("qualifying_unpaid_meal_count").positive?
+        qualifying_unpaid_meal_taken = breaks.any? { |b| b.completed? && b.qualifying_unpaid_meal? && meal_period?(b) }
         on_duty_meal_taken = breaks.any? { |b| b.completed? && b.on_duty_meal? }
       end
 
@@ -876,6 +880,10 @@ module Timekeeping
         "split_shift_emergency_pending_approval" => split_emergency_pending_approval,
         "split_shift_emergency_effective" => split_emergency_approved
       }
+    end
+
+    def meal_period?(brk)
+      brk.duration_seconds.to_i >= MEAL_PERIOD_SECONDS
     end
 
     def loaded_or_fetched_breaks(shift)

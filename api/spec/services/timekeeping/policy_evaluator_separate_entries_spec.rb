@@ -13,8 +13,9 @@ RSpec.describe Timekeeping::PolicyEvaluator do
     guam.local(2026, 12, day, hour, minute, 0)
   end
 
-  def meal(started_at, seconds)
-    paid = seconds < TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
+  # minimum: the meal minimum the break recorded (1800 before Dec 26, 2026; 0 since, so any relieved lunch is unpaid).
+  def meal(started_at, seconds, minimum: 1800)
+    paid = seconds < minimum
     TimekeepingBreak.new(
       break_type: "unpaid_meal", status: "completed", started_at: started_at, ended_at: started_at + seconds,
       duration_seconds: seconds, paid: paid, fully_relieved: !paid, qualifying_unpaid_meal: !paid
@@ -159,6 +160,27 @@ RSpec.describe Timekeeping::PolicyEvaluator do
       second_night = shift(2, at(21, 30, day: 22), at(5, 30, day: 23))
 
       expect(summary(second_night, [ first_night, second_night ])["split_shift_exceeds_14_hours"]).to be(false)
+    end
+  end
+
+  describe "a short unpaid lunch (any-length lunch rule, Dec 26, 2026)" do
+    it "comes out of the day's paid time and overtime, but doesn't count as the 5-hour meal" do
+      lunch = meal(at(12), 20 * 60, minimum: 0)
+      expect(lunch).to have_attributes(paid: false, qualifying_unpaid_meal: true)
+      day = shift(1, at(8), at(17, 30), breaks: [ lunch ])
+      seconds = described_class.shift_compensable_time_on_day(day, work_date: Date.new(2026, 12, 21), now: at(23),
+        breaks: [ lunch ]).exact_seconds
+      expect(seconds).to eq((9 * 3600) + (10 * 60))
+      week = described_class.allocate_workweek_overtime(
+        day_entries: 5.times.map { |n| { work_date: Date.new(2026, 12, 21 + n), exact_seconds: seconds, reported_seconds: seconds } },
+        weekly_threshold_seconds: 40 * 3600
+      )
+      expect(week.fetch(:days).values.sum { |row| row.fetch(:exact_overtime_seconds) }).to eq((5 * seconds) - (40 * 3600))
+      expect(missed_meal?(summary(day, [ day ]))).to be(true)
+
+      old_rule = shift(2, at(8, day: 22), at(17, 30, day: 22), breaks: [ meal(at(12, day: 22), 20 * 60) ])
+      expect(described_class.shift_compensable_time_on_day(old_rule, work_date: Date.new(2026, 12, 22), now: at(23, day: 23),
+        breaks: old_rule.breaks).exact_seconds).to eq(9.5 * 3600)
     end
   end
 
