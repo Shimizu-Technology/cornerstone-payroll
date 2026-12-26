@@ -344,6 +344,19 @@ RSpec.describe "Check print runs", :check_write_guard, type: :request do
     ))
   end
 
+  it "answers a PDF download whose organization changed under the lock with the organization-changed conflict" do
+    print_run.update!(status: "confirmed", confirmed_at: Time.current, confirmed_by: admin_user)
+    allow_any_instance_of(Api::V1::Admin::CheckPrintRunsController)
+      .to receive(:release_ready!).and_raise(CheckWriteLock::OrganizationChanged, "moved")
+    allow(R2StorageService).to receive(:new).and_call_original
+
+    get "/api/v1/admin/check_print_runs/#{print_run.id}/pdf"
+
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "organization_changed")
+    expect(R2StorageService).not_to have_received(:new)
+  end
+
   it "does not expose storage details when a generated package download fails" do
     print_run.update!(status: "confirmed", confirmed_at: Time.current, confirmed_by: admin_user)
     allow_any_instance_of(R2StorageService)

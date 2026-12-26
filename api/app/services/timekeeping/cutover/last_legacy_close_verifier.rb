@@ -125,12 +125,17 @@ module Timekeeping
         @proof[:audit_ids] = logs.map(&:id)
 
         review = scope(PayrollReviewPackage).current.order(:revision).last
-        seals = scope(PayrollSourceSeal).order(:id)
+        # Only the three original stages. A release confirmation (W-F) is a
+        # person's statement after commit, never proof of what commit saw, so
+        # it neither makes this pass nor demands seals by itself.
+        seals = scope(PayrollSourceSeal).where(stage: PayrollSourceFreshness::ORIGINAL_STAGES).order(:id)
         @staff = seals.where(stage: "staff_approval", sealed_at: approved).last
         commit = seals.where(stage: "commit").last
         # With no clock subjects Rails skips both seals. Require the immutable
         # approved revision instead. Never downgrade a partially sealed run.
-        sealed = seals.exists? || PayrollSourceFreshness.applies?(@period)
+        # Under the W-F hold rule, seals are required only when one exists or
+        # the rule would hold this unsealed run.
+        sealed = seals.exists? || seals_required?
         if @period.client_payroll_approval_required? || review&.approved? || !sealed
           verify_review(review)
         end
@@ -148,6 +153,13 @@ module Timekeeping
           end
         end
         @proof.merge!(payable_revision_sha256: current.payable_revision_digest, source_sha256: current.source_digest)
+      end
+
+      def seals_required?
+        freshness = PayrollSourceFreshness.new(@period)
+        return freshness.applies? unless freshness.rule_on?
+
+        freshness.missing_seal_hold_code.present?
       end
 
       def verify_seal(seal, current, actor_id, at)
