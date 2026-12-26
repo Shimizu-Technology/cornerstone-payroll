@@ -5,8 +5,8 @@ import { ExpectedEntriesPanel } from './ExpectedEntriesPanel';
 import type { PayPeriod } from '@/types';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
-const mocks = vi.hoisted(() => ({ post: vi.fn(), delete: vi.fn() }));
-vi.mock('@/services/api', () => ({ default: mocks }));
+const mocks = vi.hoisted(() => ({ post: vi.fn(), delete: vi.fn(), addUsualPay: vi.fn() }));
+vi.mock('@/services/api', () => ({ default: mocks, payPeriodsApi: { addUsualPay: mocks.addUsualPay } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const period = { id: 1, status: 'draft', expected_entries: { fields: [
   { id: 4, label: 'Manual hours', employee_id: 7, employee_wage_rate_id: 2, wage_rate: '20', kind: 'extra_hours', required: true, allow_none: true, status: 'missing', value: '0' },
@@ -87,8 +87,8 @@ it('offers amount-free resolutions and undo on approved runs while pay entry req
   expect(screen.queryByRole('button', { name: 'Enter pay for Regular Worker' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'None this period' }));
   await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/admin/pay_periods/1/entry_resolutions', expect.objectContaining({ payroll_standing_change_id: 4 })));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Not paid this period' })).toHaveProperty('disabled', false));
-  fireEvent.click(screen.getByRole('button', { name: 'Not paid this period' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /Not paid this time/ })).toHaveProperty('disabled', false));
+  fireEvent.click(screen.getByRole('button', { name: /Not paid this time/ }));
   await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/admin/pay_periods/1/entry_resolutions', expect.objectContaining({ employee_id: 8 })));
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
   view.rerender(<ExpectedEntriesPanel {...props} payPeriod={{ ...period, status: 'approved', expected_entries: { fields: [{ ...period.expected_entries!.fields[0], status: 'none' }], missing_regulars: [{ employee_id: 8, label: 'Regular Worker', resolved: true }], outstanding: [] } }} />);
@@ -137,7 +137,7 @@ it('shows add-back feedback only on the selected employee while all other writes
   render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={excluded} disabled={false} onRestore={restore} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: 'Add back to this run' }));
   expect(screen.getByRole('button', { name: 'Adding back…' }).getAttribute('aria-busy')).toBe('true');
-  expect(screen.getByRole('button', { name: 'Not paid this period' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: /Not paid this time/ })).toHaveProperty('disabled', true);
   expect(screen.getByRole('status').lastElementChild?.textContent).toBe('Adding employee back to this run…');
 });
 
@@ -182,10 +182,52 @@ it('offers an honest no-hours answer for a usually-paid worker added back with i
   const awaiting = { ...period, expected_entries: { fields: [], missing_regulars: [{ employee_id: 8, label: 'Regular Worker', resolved: false, awaiting_hours: true }], outstanding: ['Regular Worker'] } };
   const props = { onUnapprove: vi.fn(), disabled: false, onRestore: vi.fn(), onCalculate: vi.fn(), onSaved: vi.fn().mockResolvedValue(undefined), onEnterPay: vi.fn() };
   const view = render(<ExpectedEntriesPanel {...props} payPeriod={awaiting} />);
-  expect(screen.queryByRole('button', { name: 'Not paid this period' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Not paid this time/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'No hours this period' }));
   await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/admin/pay_periods/1/entry_resolutions', { employee_id: 8, payroll_standing_change_id: undefined, note: '' }));
   view.rerender(<ExpectedEntriesPanel {...props} payPeriod={{ ...awaiting, expected_entries: { ...awaiting.expected_entries, missing_regulars: [{ ...awaiting.expected_entries.missing_regulars[0], resolved: true }], outstanding: [] } }} />);
   expect(screen.getByText('Regular Worker · No hours this period')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Undo no hours for Regular Worker' })).toBeTruthy();
+});
+
+const imported = { id: 1, status: 'calculated', client_files: { period_id: 3, revision: 1, submission_id: 5, submitted_at: '2027-01-11T01:00:00Z', status: 'imported', blocks_calculation: false },
+  expected_entries: { fields: [], missing_regulars: [
+    { employee_id: 21, label: 'Grace Steady', resolved: false, salaried: true, usual_pay: true },
+    { employee_id: 22, label: 'Mia Variable', resolved: false, salaried: true, usual_pay: false },
+  ], outstanding: ['Grace Steady', 'Mia Variable'], people: { in_run: 23, expected: 25 } } } as PayPeriod;
+
+it('says who is missing from the files at the top, and adds usual pay only where offered', async () => {
+  mocks.addUsualPay.mockResolvedValue({ pay_period: imported, results: { success: [], skipped: [], errors: [] } });
+  const saved = vi.fn().mockResolvedValue(undefined);
+  const enter = vi.fn();
+  render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={imported} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={saved} onEnterPay={enter} />);
+  const headline = screen.getByTestId('people-in-run');
+  expect(headline.textContent).toContain('23 of 25 people are in this payroll.');
+  expect(headline.textContent).toContain('Not in the files: Grace Steady (salaried), Mia Variable (salaried).');
+  expect(screen.queryByRole('button', { name: 'Add usual pay for Mia Variable' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Enter pay for Mia Variable' }));
+  expect(enter).toHaveBeenCalledWith(22);
+  expect(screen.getByRole('button', { name: 'Not paid this time: Grace Steady' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Add usual pay for Grace Steady' }));
+  await waitFor(() => expect(mocks.addUsualPay).toHaveBeenCalledWith(1, [21]));
+  await waitFor(() => expect(saved).toHaveBeenCalled());
+  expect(await screen.findByText("Added Grace Steady's usual pay and recalculated.")).toBeTruthy();
+});
+
+it('shows why usual pay could not be added and keeps the person missing', async () => {
+  mocks.addUsualPay.mockResolvedValue({ pay_period: imported, results: { success: [], skipped: [], errors: [{ employee_id: 21, name: 'Grace Steady', error: 'W-4 is missing' }] } });
+  render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={imported} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Add usual pay for Grace Steady' }));
+  expect(await screen.findByText('Grace Steady: W-4 is missing')).toBeTruthy();
+  expect(screen.getByText(/Grace Steady \(salaried\) · Missing/)).toBeTruthy();
+});
+
+it('says "Not in this payroll yet" and hides the headline once everyone is answered', () => {
+  const manual = { ...imported, client_files: null };
+  const view = render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={manual} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
+  expect(screen.getByTestId('people-in-run').textContent).toContain('Not in this payroll yet: Grace Steady (salaried)');
+  const answered = { ...manual, expected_entries: { ...manual.expected_entries!, outstanding: [], people: { in_run: 23, expected: 23 },
+    missing_regulars: manual.expected_entries!.missing_regulars.map(row => ({ ...row, resolved: true, usual_pay: false })) } };
+  view.rerender(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={answered} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
+  expect(screen.queryByTestId('people-in-run')).toBeNull();
 });
