@@ -5,6 +5,7 @@ import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { HoursAlertSummary, WorkCategorySegments } from '@/components/timekeeping/ClockRulesReview';
 import { ShiftHistory } from '@/components/timekeeping/ShiftReviewExtras';
 import { formatGuamInstant } from '@/lib/guam-instant';
+import { shortLunchNoteText } from '@/lib/short-lunch';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -254,6 +255,9 @@ function LunchPaidActions({
   const keysRef = useRef<Record<string, string>>({});
   const exportCheckId = useId();
   const lunches = lunchRows(shift);
+  // The server's short-lunch note (under 20 minutes), shown beside the lunch's Mark paid button.
+  const canMarkPaid = !shift.self_review_blocked && (!shift.period_lock || canCorrectLocked);
+  const shortById = new Map((shift.short_lunches ?? []).map((lunch) => [lunch.break_id, shortLunchNoteText(lunch, canMarkPaid)]));
   if (lunches.length === 0) return null;
 
   const waiting = lunches.some((row) => row.reportWaiting);
@@ -342,6 +346,11 @@ function LunchPaidActions({
               {row.durationSeconds != null ? ` · ${formatDurationWords(row.durationSeconds)}` : ''}
               {row.reportWaiting && shift.lunch_paid_sources ? (
                 <span className="block text-xs font-medium text-warning-800">Worker reported working through this lunch</span>
+              ) : null}
+              {shortById.has(row.breakId) && !row.markedPaid ? (
+                <span data-testid="short-lunch-note" className="block text-xs font-medium text-neutral-700">
+                  {shortById.get(row.breakId)}
+                </span>
               ) : null}
             </span>
             {row.markedPaid ? (

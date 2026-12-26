@@ -161,6 +161,7 @@ module Timekeeping
           "late_count" => 0,
           "unscheduled_count" => 0,
           "review_flag_count" => 0,
+          "short_lunches" => [],
           "currently" => "off"
         }
       end
@@ -178,6 +179,10 @@ module Timekeeping
         entry = add_worker.call(employee)
         effective = Timekeeping::ShiftReview.effective_shift_proxy_for(shift)
         entry["worked_seconds"] += Timekeeping::PolicyEvaluator.effective_worked_seconds(effective, now: now, breaks: shift.breaks.to_a)
+        # Manager-only note (ShortLunch); it never changes the hours above.
+        entry["short_lunches"].concat(
+          Timekeeping::ShortLunch.for_shift(effective, breaks: shift.breaks.reject(&:undone?), exceptions: shift.shift_exceptions.to_a)
+        )
         entry["shift_count"] += 1
         if (attendance = shift.attendance)
           entry["#{attendance.attendance_status}_count"] += 1
