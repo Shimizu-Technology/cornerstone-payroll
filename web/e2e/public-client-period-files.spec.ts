@@ -52,7 +52,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     const submissions: unknown[] = [];
     await mockClient(page, submissions);
     await page.goto('/payroll-files/9');
-    await expect(page.getByRole('heading', { name: 'Send this period’s payroll files' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Send this payday’s files' })).toBeVisible();
 
     // The hours file: choose it, then remove it without refreshing.
     await page.getByLabel('Revel hours report (PDF)').setInputFiles(pdf);
@@ -65,7 +65,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     const refusal = "AGENTS.md can't be sent. Use a PDF, a photo, Word, Excel or a text file.";
     await expect(page.getByText(refusal, { exact: true })).toHaveCount(1);
     await page.getByLabel('No tips or loans this period').check();
-    await page.getByLabel('No changes this period').check();
+    await page.getByLabel('No, nothing else changed').check();
     await page.getByRole('button', { name: 'Send to Cornerstone' }).click();
     await expect(page.locator('[data-feedback-portal] [role="alert"]')).toContainText(`${refusal} Remove it or choose another file`);
     expect(submissions).toHaveLength(0);

@@ -676,8 +676,9 @@ export function SubmissionForm({ period, current, onSent, onCancel, replace }: {
 
       <fieldset ref={anythingElseRef} aria-describedby={askAnythingElse && !anythingElse ? 'anything-else-ask' : undefined}
         className={`min-w-0 space-y-3 ${askAnythingElse && !anythingElse ? 'rounded-lg border border-warning-300 bg-warning-50 p-3' : ''}`}>
-        <legend className="text-sm font-semibold text-neutral-900">Anything else changed this payday?</legend>
-        <p className="text-sm text-neutral-600">
+        {/* Floated so a highlighted box draws its border around the question, not through it. */}
+        <legend className="float-left w-full text-sm font-semibold text-neutral-900">Anything else changed this payday?</legend>
+        <p className="clear-left text-sm text-neutral-600">
           {explicitDescriptor?.key === 'mosa_revel' ? 'Anything not in the Revel report' : 'Anything not in your files'}: a new hire, a raise, extra hours, time off, a deduction, a direct deposit.
           {rows.some(row => row.standing_change_id) ? ' Your payroll entries above stay as you entered them.' : ''}
         </p>
