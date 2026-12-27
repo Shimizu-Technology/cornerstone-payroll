@@ -242,6 +242,7 @@ describe('Employee app status report', () => {
       started_at: '2026-12-21T01:00:00Z', finished_at: null, started_by: 'Sample Manager', results: [] } });
     const user = openPage();
     const table = await screen.findByRole('table');
+    expect(await screen.findByRole('link', { name: 'Invite people' })).toBeTruthy();
     expect(within(table).getByRole('button', { name: 'Invite Cy Placeholder' })).toBeTruthy();
     expect(within(table).queryByRole('button', { name: 'Invite Ana Sample' })).toBeNull();
     expect(within(table).queryByRole('button', { name: 'Invite Ben Example' })).toBeNull();
@@ -262,6 +263,9 @@ describe('Employee app status report', () => {
     await screen.findByRole('table');
     await waitFor(() => expect(mocks.get).toHaveBeenCalledWith('/client/employee_app_rollout/7', undefined, { companyId: 7 }));
     expect(screen.queryByRole('button', { name: /^Invite (Ana|Ben|Cy)/ })).toBeNull();
+    // The link to the app page stays, without offering to invite.
+    expect(screen.queryByRole('link', { name: 'Invite people' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('href')).toBe('/companies/7/employee-app/rollout');
   });
   describe('row Invite and groups already going out', () => {
     const group = (overrides: Record<string, unknown> = {}) => ({ id: 90, operation: 'invite', state: 'running', total: 1, done: 0, sent: 0,

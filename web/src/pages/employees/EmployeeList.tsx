@@ -80,7 +80,8 @@ export function EmployeeList() {
   // A practice-copy client adds employees through the client profile flow,
   // which the staff payroll permission above does not cover.
   const canAddEmployee = isClient
-    ? canWriteClientEmployeeProfile(activeCompany) && !(clientManaged && (isClientViewer || activeCompany?.client_view_only))
+    // A viewer can't add anyone in either mode: the server refuses the new-hire request too.
+    ? canWriteClientEmployeeProfile(activeCompany) && !isClientViewer && !activeCompany?.client_view_only
     : !readOnlyWorkspace;
   const returnTo = currentAppPath(location.pathname, location.search);
   const openEmployee = (employeeId: number): void => {

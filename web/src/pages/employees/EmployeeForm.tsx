@@ -1851,7 +1851,7 @@ export function EmployeeForm() {
   const ssnComparisonReady = ssnDigits.length === 9 && ssnConfirmationDigits.length === 9;
   const ssnsMatch = ssnComparisonReady && ssnDigits === ssnConfirmationDigits;
 
-  if (!canOpenEmployeeForm(activeCompany, { isClient, clientManaged, isClientViewer: Boolean(isClientViewer) })) {
+  if (!canOpenEmployeeForm(activeCompany, { isClient, isClientViewer: Boolean(isClientViewer) })) {
     return <section className="space-y-4 rounded-xl border border-neutral-200 bg-white p-6" aria-label="Read-only employee access">
       <h1 className="text-xl font-semibold text-neutral-900">Employee details are read-only</h1>
       <p className="text-sm leading-6 text-neutral-700">{companyReadOnlyMessage(activeCompany)}</p>

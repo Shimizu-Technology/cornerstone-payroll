@@ -8,6 +8,7 @@ import { adminPortalFileRequestsApi, clientPortalFileRequestsApi, type PortalFil
 import { MessageComposer } from './MessageComposer';
 import { CATEGORY_LABELS, type PortalDocumentsApi } from './portalFiles';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
+import { WhoToCall } from './WhoToCall';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { supportToken } from '@/support/grant';
 import { useFeedback } from '@/components/ui/action-feedback';
@@ -117,7 +118,10 @@ export function FileRequestCard({ request, audience, onChanged }: {
       {request.resolved_at && <p className="mt-2 text-xs text-neutral-700">{request.status === 'accepted' ? 'Accepted' : 'Closed'} by {request.resolved_by_name || (client ? firm : 'Cornerstone')} on {formatGuam(request.resolved_at)}</p>}
       {error && <p role="alert" className="mt-2 text-sm text-danger-700">{error}</p>}
 
-      {audience === 'client' && outstanding && viewOnly && <ViewOnlyNotice className="mt-4" />}
+      {audience === 'client' && outstanding && viewOnly && <div className="mt-4 space-y-2">
+        <ViewOnlyNotice does="sends requested files" />
+        <WhoToCall question="Questions about this request?" />
+      </div>}
       {client && request.status === 'requested' && !viewOnly && !supportToken && <p className="mt-2 text-xs text-neutral-700">You send the file below the messages.</p>}
 
       {audience === 'staff' && outstanding && (

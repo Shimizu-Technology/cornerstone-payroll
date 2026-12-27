@@ -15,6 +15,7 @@ module EmployeeAppRolloutActions
   included do
     before_action :disable_response_caching
     before_action :check_rollout_company
+    before_action :refuse_support_session!, only: %i[change bulk_invite bulk_resend]
     before_action :require_rollout_access, only: %i[change bulk_invite bulk_resend]
 
     rescue_from ActiveRecord::RecordNotFound do
@@ -41,7 +42,7 @@ module EmployeeAppRolloutActions
 
   def show
     summary = rollout.summary(actor: current_user)
-    render json: { data: summary.merge(can_manage_invites: can_manage_invites?, can_print_codes: staff_actions?,
+    render json: { data: summary.merge(can_manage_invites: can_manage_invites?, can_print_codes: can_print_codes?,
       max_wave_size: MAX_WAVE_SIZE, max_batch_size: EmployeeAppInviteBatch::MAX_SIZE,
       invite_batch: batch_payload(EmployeeAppInviteBatch.latest(current_company))) }
   end
@@ -158,7 +159,7 @@ module EmployeeAppRolloutActions
   def batch_payload(batch)
     return unless batch
 
-    batch.nudge! unless Current.view_as_grant
+    batch.nudge! unless Current.impersonated_session?
     batch.payload(for_staff: current_user.staff_member?)
   end
 
@@ -176,6 +177,16 @@ module EmployeeAppRolloutActions
     EmployeeLinks.require_invitation_management!(current_user, current_company)
   end
 
+  # A support session (View As, or Clerk's Sign in as) only looks: no invite,
+  # resend, unlock, revoke, reset or printed code goes out under someone
+  # else's sign-in. View As is already refused as read only
+  # (ViewAsEnforcement); this refuses Sign in as with the tracker's words.
+  def refuse_support_session!
+    return unless Current.impersonated_session?
+
+    render json: { error: OnboardingForms::Guard::IMPERSONATION_MESSAGE, code: "impersonated" }, status: :forbidden
+  end
+
   # A support session (View As, or Clerk's Sign in as) only looks: no Invite buttons.
   def can_manage_invites?
     !Current.impersonated_session? && EmployeeLinks.manage_invitations_allowed?(current_user, current_company)
@@ -183,6 +194,11 @@ module EmployeeAppRolloutActions
 
   def staff_actions?
     EmployeeLinks.staff_management_allowed?(current_user, current_company)
+  end
+
+  # A support session makes no printed sign-up codes either.
+  def can_print_codes?
+    !Current.impersonated_session? && staff_actions?
   end
 
   # Invites are always sent to the address on the employee's record; a
@@ -200,11 +216,13 @@ module EmployeeAppRolloutActions
 
   def employee_payload(record)
     access = rollout.latest_access(record)
-    manages_access = EmployeeLinks.access_management_allowed?(current_user, current_company)
+    manages_access = !Current.impersonated_session? &&
+      EmployeeLinks.access_management_allowed?(current_user, current_company)
     rollout.employee_status(record, access, include_issuer: current_user.staff_member?).merge(
       enabled: rollout.enabled, can_manage_invites: can_manage_invites?,
-      staff_actions: staff_actions?, can_print_codes: staff_actions?,
-      can_replace_phone_login: staff_actions? && StaffRolePolicy.allowed?(current_user, :reset_two_step_sign_in, company: current_company),
+      staff_actions: staff_actions?, can_print_codes: can_print_codes?,
+      can_replace_phone_login: !Current.impersonated_session? && staff_actions? &&
+        StaffRolePolicy.allowed?(current_user, :reset_two_step_sign_in, company: current_company),
       can_unlock: manages_access,
       can_revoke: manages_access && (staff_actions? || !access&.former?),
       # A client manager can't re-invite an employee whose own app login was

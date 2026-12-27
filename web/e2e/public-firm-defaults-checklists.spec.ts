@@ -371,11 +371,11 @@ async function expectTappableInView(page: Page, target: Locator) {
   expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
   expect(box.height).toBeGreaterThanOrEqual(44);
 }
-/** All four Organization Package tabs show without scrolling sideways; on a phone each is a 44px target and a repeat tap moves nothing (UI-07). */
+/** All five Organization Package tabs show without scrolling sideways; on a phone each is a 44px target and a repeat tap moves nothing (UI-07). */
 async function expectTabsInView(page: Page, width: number) {
   const tablist = page.getByRole('tablist', { name: 'Organization settings' });
   const tabs = await tablist.getByRole('tab').all();
-  expect(tabs).toHaveLength(4);
+  expect(tabs).toHaveLength(5);
   expect(await tablist.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
   for (const tab of tabs) {
     const box = (await tab.boundingBox())!;

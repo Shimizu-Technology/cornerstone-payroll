@@ -155,6 +155,7 @@ export function organizationPackagePath(tab?: string): string {
 /** The Organization Package tabs other screens link straight to. */
 export const FIRM_DEFAULTS_TAB = 'firm-defaults';
 export const FIRM_CHECKLISTS_TAB = 'checklists';
+export const FIRM_CLIENT_CONTACT_TAB = 'client-contact';
 
 /** How this client runs (Company Operating Profile). */
 export function companyOperatingProfilePath(companyId: number): string {
