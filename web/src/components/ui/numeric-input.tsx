@@ -115,7 +115,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
         input.setSelectionRange(0, length);
       }
       selectOnMouseUp.current = false;
-      engaged.current = true;
+      if (event.button === 0) engaged.current = true;
       onMouseUp?.(event);
     };
 
@@ -149,6 +149,7 @@ export const NumericInput = forwardRef<HTMLInputElement, NumericInputProps>(
           const next = event.target.value;
           const pattern = allowsNegative ? PARTIAL_NUMBER_PATTERN : /^\d*(?:\.\d*)?$/;
           engaged.current = true;
+          selectOnMouseUp.current = false;
           if (!pattern.test(next)) return;
 
           setDraft(next);

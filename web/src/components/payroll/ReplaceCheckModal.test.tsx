@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ReplaceCheckModal } from './ReplaceCheckModal';
@@ -60,4 +60,39 @@ it('adds hours up across earning entries, and still lets a tip be fixed on a pay
   await user.click(screen.getByDisplayValue('169'));
   await user.keyboard('172');
   expect(screen.getByText(/342 hours is too many for one paycheck/)).toBeTruthy();
+});
+
+it('never shows or submits a preview made for earlier inputs, even one that answers late', async () => {
+  const user = userEvent.setup();
+  const item = { id: 11, employee_id: 2, employee_name: 'Synthetic Employee', employment_type: 'hourly', pay_rate: 15,
+    hours_worked: 80, overtime_hours: 0, gross_pay: 1200, net_pay: 1000, check_number: '1004' } as PayrollItem;
+  const result = (net_pay: number) => ({ mode: 'replace', original: { gross_pay: 1200, net_pay: 1000 }, corrected: { gross_pay: net_pay, net_pay }, deltas: {}, meta: { is_zero_change: false } });
+  const answers: ((value: unknown) => void)[] = [];
+  mocks.replaceCheckPreview.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+  mocks.replaceCheck.mockResolvedValue({});
+  render(<ReplaceCheckModal open onOpenChange={vi.fn()} payPeriod={{ id: 12, status: 'committed', start_date: '2026-12-14', end_date: '2026-12-27' } as PayPeriod} payrollItem={item} onReplaced={vi.fn()} />);
+  await user.type(screen.getByPlaceholderText(/./), 'Hours were entered wrong');
+  const submit = screen.getAllByRole('button').at(-1) as HTMLButtonElement;
+  const hours = screen.getByDisplayValue('80');
+  await user.click(hours);
+  await user.keyboard('90');
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  expect(submit.disabled).toBe(true);
+
+  // The hours change while the first preview is still on its way, then it answers.
+  await user.clear(hours);
+  await user.type(hours, '100');
+  await act(async () => { answers[0](result(1111)); });
+  expect(document.body.textContent).not.toContain('1,111.00');
+  expect(submit.disabled).toBe(true);
+  await vi.waitFor(() => expect(mocks.replaceCheckPreview.mock.calls.at(-1)![1]).toEqual({ corrected_inputs: expect.objectContaining({ hours_worked: 100 }) }));
+  await act(async () => { answers.at(-1)!(result(1222)); });
+  await vi.waitFor(() => expect(submit.disabled).toBe(false));
+  expect(document.body.textContent).toContain('1,222.00');
+
+  // A preview already on screen goes away with the next change, before the new one is asked for.
+  await user.type(hours, '1');
+  expect(document.body.textContent).not.toContain('1,222.00');
+  expect(submit.disabled).toBe(true);
+  expect(mocks.replaceCheck).not.toHaveBeenCalled();
 });

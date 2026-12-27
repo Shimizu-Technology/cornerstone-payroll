@@ -28,3 +28,8 @@ it('still catches a typo when the dates are missing or wrong', () => {
   expect(tooManyHoursMessage({ hours_worked: 9080 }, null)).toContain('9,080');
   expect(tooManyHoursMessage({ hours_worked: '9080' }, null, '2026-12-27', '2026-12-14')).toContain('9,080');
 });
+
+it('is not thrown off by decimals that do not add up exactly', () => {
+  expect(tooManyHoursMessage({ hours_worked: 335.8, overtime_hours: 0.1, holiday_hours: 0.1 }, null, ...dates)).toBeNull();
+  expect(tooManyHoursMessage({ hours_worked: 340.3 }, { hours_worked: 170.1, overtime_hours: 170.2 }, ...dates)).toBeNull();
+});

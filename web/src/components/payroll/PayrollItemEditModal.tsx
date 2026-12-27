@@ -15,7 +15,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Select } from '@/components/ui/select';
 import { payrollItemsApi } from '@/services/api';
 import { payrollFieldRequestedAmount } from '@/lib/payroll-field-request';
-import { tooManyHoursMessage } from '@/lib/periodHours';
+import { hoursAcrossEntries, tooManyHoursMessage } from '@/lib/periodHours';
 import { formatCurrency } from '@/lib/utils';
 import type { EmployeeWageRate, PayrollItem, PayrollItemWageRateHours, PayrollAdjustmentTreatment, PayrollItemFieldEntry } from '@/types';
 
@@ -60,6 +60,9 @@ interface PayrollItemEditModalProps {
   payPeriodId: number;
   /** The payroll's pay date (YYYY-MM-DD); check dates must share its tax year. */
   payDate?: string;
+  /** The payroll's first and last day, for its hours limit. */
+  startDate?: string;
+  endDate?: string;
   item: PayrollItem | null;
   onSaved: (updated: PayrollItem) => void;
   onRemoved?: (id: number) => void;
@@ -103,6 +106,8 @@ export function PayrollItemEditModal({
   onOpenChange,
   payPeriodId,
   payDate,
+  startDate,
+  endDate,
   item,
   onSaved,
   onRemoved,
@@ -218,6 +223,11 @@ export function PayrollItemEditModal({
   const isContractorHourly = isContractor && contractorPayType === 'hourly';
   const isContractorFlat = isContractor && contractorPayType !== 'hourly';
   const hasMultiRate = (item.employment_type === 'hourly' || isContractorHourly) && fields.wage_rate_hours.length > 1;
+  const hoursError = tooManyHoursMessage(
+    hasMultiRate ? hoursAcrossEntries(fields.wage_rate_hours) : fields,
+    hasMultiRate && item.wage_rate_hours?.length ? hoursAcrossEntries(item.wage_rate_hours) : item, startDate, endDate,
+  );
+  const hoursAlert = hoursError && <p role="alert" className="mb-2 text-sm text-red-700">{hoursError}</p>;
   const employeeAdditionalWithholding = Number(item.additional_withholding || 0);
   const employeePaidPayrollFieldEntries = fields.payroll_field_entries.filter(entry => entry.tax_treatment !== 'employer_contribution');
   const employerContributionPayrollFieldEntries = fields.payroll_field_entries.filter(entry => entry.tax_treatment === 'employer_contribution');
@@ -321,7 +331,6 @@ export function PayrollItemEditModal({
     setSaving(true);
     setError(null);
     try {
-      const hoursError = tooManyHoursMessage(fields, item);
       if (hoursError) throw new Error(hoursError);
       if (customDeductionsDirty) {
         const invalid = fields.custom_deductions.find(deduction => deduction.amount == null || !Number.isFinite(deduction.amount) || deduction.amount <= 0);
@@ -497,6 +506,7 @@ export function PayrollItemEditModal({
           {!isSalary && !isContractorFlat && (
             <div>
               <h4 className="text-sm font-medium text-gray-700 mb-2">Hours</h4>
+              {hoursAlert}
               {item.wage_rate_hours?.some(entry => entry.source_bucket_key) && <p className="mb-3 text-xs text-neutral-600">Imported hours and earning rates are retained. Use source review and the correction workflow to change work.</p>}
               {hasMultiRate ? (
                 <div className="space-y-3">
@@ -598,6 +608,7 @@ export function PayrollItemEditModal({
           {isSalary && (
             <div>
               <h4 className="text-sm font-medium text-gray-700 mb-2">Salary</h4>
+              {hoursAlert}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor={`${inputId}-salary_override`} className="block text-xs text-gray-500 mb-1">

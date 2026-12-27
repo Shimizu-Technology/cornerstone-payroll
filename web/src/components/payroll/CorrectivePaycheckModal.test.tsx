@@ -291,3 +291,14 @@ it('replaces the old hours when you click and type, and refuses hours the period
   await new Promise(resolve => { setTimeout(resolve, 500); });
   expect(api.preview.mock.calls.length).toBe(calls);
 });
+
+it('can retry loading a paycheck that already has more hours than the limit', async () => {
+  api.preview.mockRejectedValueOnce(new Error('Connection unavailable')).mockResolvedValue({ ...preview(350), recorded: snapshot(350, 5250) });
+  const { user } = setup({ ...item, hours_worked: 350 } as PayrollItem);
+  await screen.findByText('Connection unavailable');
+  expect(screen.queryByText(/hours is too many/)).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Refresh correction preview' }));
+  const hours = screen.getByLabelText('Regular hours') as HTMLInputElement;
+  await waitFor(() => expect(hours.disabled).toBe(false));
+  expect(screen.queryByText(/hours is too many/)).toBeNull();
+});

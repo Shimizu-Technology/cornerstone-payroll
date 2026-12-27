@@ -422,7 +422,33 @@ it('refuses hours no paycheck could hold, before saving anything', async () => {
   mountSaved({ ...savedItem, hours_worked: 80, custom_deductions: [] } as PayrollItem);
   await user.click(screen.getByRole('textbox', { name: 'Regular' }));
   await user.keyboard('9080');
+  // Said beside the hours at once, not only after Save.
+  expect(screen.getByRole('alert').textContent).toContain('9,080 hours is too many for one paycheck');
   await user.click(screen.getByRole('button', { name: 'Save & Recalculate' }));
-  expect(await screen.findByText(/9,080 hours is too many for one paycheck/)).toBeTruthy();
+  expect((await screen.findAllByText(/9,080 hours is too many for one paycheck/)).length).toBeGreaterThan(0);
   expect(mocks.update).not.toHaveBeenCalled();
+});
+
+it('allows the hours a month-long payroll can hold', async () => {
+  const user = userEvent.setup();
+  const monthly = { ...savedItem, hours_worked: 80, custom_deductions: [] } as PayrollItem;
+  mocks.update.mockResolvedValue({ payroll_item: monthly });
+  mocks.recalculate.mockResolvedValue({ payroll_item: monthly });
+  render(<PayrollItemEditModal open onOpenChange={vi.fn()} payPeriodId={3} startDate="2026-12-01" endDate="2026-12-31" item={monthly} onSaved={vi.fn()} />);
+  await user.click(screen.getByRole('textbox', { name: 'Regular' }));
+  await user.keyboard('400');
+  expect(screen.queryByRole('alert')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Save & Recalculate' }));
+  await waitFor(() => expect(mocks.update.mock.calls[0]?.[2]).toMatchObject({ hours_worked: 400 }));
+});
+
+it('compares split hours with the split hours already saved, so they can always be lowered', async () => {
+  const user = userEvent.setup();
+  const entry = (label: string) => ({ employee_wage_rate_id: 1, label, rate: 25, regular_hours: 180, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, active: true });
+  mountSaved({ ...savedItem, hours_worked: 340, custom_deductions: [], wage_rate_hours: [entry('One'), entry('Two')] } as unknown as PayrollItem);
+  await user.click(screen.getByRole('textbox', { name: 'One Regular' }));
+  await user.keyboard('170');
+  expect(screen.queryByRole('alert')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Save & Recalculate' }));
+  await waitFor(() => expect(mocks.update).toHaveBeenCalled());
 });

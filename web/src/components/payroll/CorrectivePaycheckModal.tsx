@@ -180,7 +180,8 @@ export function CorrectivePaycheckModal({
   const inputError = Object.entries(form).filter(([key]) => !['pay_date', 'reason', 'notes'].includes(key))
     .some(([, value]) => value !== '' && (!Number.isFinite(Number(value)) || !/^-?\d+(?:\.\d{1,2})?$/.test(value)))
     ? 'Hours and money must use no more than two decimal places. Review the value before requesting a preview or issuing.'
-    : tooManyHoursMessage(form, baseline, originalPayPeriod.start_date, originalPayPeriod.end_date);
+    // Until the recorded hours load, nothing can be typed and there is nothing to compare with.
+    : baseline && tooManyHoursMessage(form, baseline, originalPayPeriod.start_date, originalPayPeriod.end_date);
 
   const payDateError = form.pay_date && form.pay_date.slice(0, 4) !== originalPayPeriod.pay_date.slice(0, 4)
     ? 'Prior-year corrections require a separately reviewed prior-year process; this paycheck cannot move wages between tax years.'

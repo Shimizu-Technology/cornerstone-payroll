@@ -7,7 +7,7 @@ import { NumericInput } from './numeric-input';
 
 afterEach(cleanup);
 
-function Controlled({ initial, onValueChange, ...props }: { initial: number; onValueChange: (value: number | null) => void; restoreOnEmpty?: boolean }) {
+function Controlled({ initial, onValueChange, ...props }: { initial: number; onValueChange: (value: number | null) => void; restoreOnEmpty?: boolean; readOnly?: boolean }) {
   const [value, setValue] = useState<number | null>(initial);
   return <NumericInput aria-label="Amount" value={value} onValueChange={(next) => { setValue(next); onValueChange(next); }} {...props} />;
 }
@@ -81,4 +81,28 @@ it('keeps what someone dragged over, and stops Safari from dropping the selectio
   input.setSelectionRange(1, 3);
   expect(fireEvent.mouseUp(input)).toBe(true);
   expect([input.selectionStart, input.selectionEnd]).toEqual([1, 3]);
+});
+
+it('leaves a read-only number alone', async () => {
+  const user = userEvent.setup();
+  const onValueChange = vi.fn();
+  render(<Controlled initial={80} onValueChange={onValueChange} readOnly />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  await user.click(input);
+  await user.keyboard('90');
+  expect(input.selectionStart).toBe(input.selectionEnd);
+  expect(input.value).toBe('80');
+  expect(onValueChange).not.toHaveBeenCalled();
+});
+
+it('a right click does not use up the first click', () => {
+  render(<Controlled initial={80} onValueChange={vi.fn()} />);
+  const input = screen.getByRole('textbox', { name: 'Amount' }) as HTMLInputElement;
+  input.focus();
+  fireEvent.mouseDown(input, { button: 2 });
+  fireEvent.mouseUp(input, { button: 2 });
+  input.setSelectionRange(1, 1);
+  fireEvent.mouseDown(input);
+  fireEvent.mouseUp(input);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
 });
