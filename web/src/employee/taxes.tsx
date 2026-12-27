@@ -182,7 +182,7 @@ function W4Card({ who }: { who: string }): ReactElement {
 
 export function TaxesTab(): ReactElement {
   const { state, readOnly, isFormer } = useReadySession();
-  const { features, w2Delivery } = state.info;
+  const { features, w2Delivery, taxFormsDue } = state.info;
   const contractor = state.info.workerType === '1099';
   // Fetched on every visit, so a copy withdrawn since the last one shows as withdrawn.
   const forms = useEmployeeData<TaxForm[]>(features.taxForms ? 'tax-forms' : null, (api, linkId, signal) => api.taxForms(linkId, signal), { refreshOnEntry: true });
@@ -208,11 +208,11 @@ export function TaxesTab(): ReactElement {
         {features.taxForms ? <TaxFormsList contractor={false} forms={forms} consents={consents} who={who} /> : (
           <Card title="W-2GU">
             <div className="space-y-4">
-              <Placeholder icon={FileText} title="Your W-2GU comes on paper">
-                <p>Your Wage and Tax Statement for the year. Tax forms aren't posted in this app.</p>
+              <Placeholder icon={FileText} title={taxFormsDue ? 'Your W-2GU comes on paper' : 'A W-2GU comes on paper'}>
+                <p>{taxFormsDue ? 'Your Wage and Tax Statement for the year.' : 'You get one, a Wage and Tax Statement, for each year you were paid as an employee.'} Tax forms aren't posted in this app.</p>
               </Placeholder>
               <TaxFormDue kind="w2gu" />
-              <W2PaperLine consents={consents} who={who} />
+              <W2PaperLine consents={consents} who={who} only />
             </div>
           </Card>
         )}

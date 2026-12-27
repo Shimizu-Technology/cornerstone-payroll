@@ -662,7 +662,7 @@ describe('employee app shell', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
 
-    expect(await screen.findByText('Your W-2GU comes on paper')).toBeTruthy();
+    expect(await screen.findByText('A W-2GU comes on paper')).toBeTruthy();
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/tax_forms'))).toBe(false);
   });
 

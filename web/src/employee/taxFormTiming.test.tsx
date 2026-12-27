@@ -97,6 +97,17 @@ describe('a returning worker with an earlier year posted', () => {
     expect(screen.getAllByRole('heading', { name: `2026 ${name}` })).toHaveLength(1);
   });
 
+  it.each([
+    [DUE, 'Your W-2GU comes on paper'], [undefined, 'A W-2GU comes on paper'],
+  ])('with forms on paper only (date %o), promises one only when the server sends its date', (taxFormsDue, title) => {
+    session({ taxFormsDue });
+    data();
+    render(<MemoryRouter><TaxesTab /></MemoryRouter>);
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByTestId('w2-paper-line').textContent).toBe('To find out how it reaches you, ask Ana Example.');
+    if (!taxFormsDue) expect(document.body.textContent).not.toMatch(/Your W-2GU|Your paper copy|comes too|due to you/);
+  });
+
   it('promises no new form when the server sends no date, as for someone who left the year before', () => {
     session({ taxFormsDue: undefined, features: withForms }, { isFormer: true });
     data({ forms: [posted('w2gu', 2025)] });
