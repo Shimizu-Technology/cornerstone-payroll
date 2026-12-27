@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuditLogEntry } from '@/services/api';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useNavigate } from 'react-router';
 import { AuditLogs } from './AuditLogs';
 
 const apiMocks = vi.hoisted(() => ({
@@ -136,6 +136,40 @@ describe('AuditLogs pagination', () => {
 
     expect(await screen.findAllByText('Morgan Manager downloaded the payroll register · 2 access records')).toHaveLength(2);
     expect(apiMocks.list).toHaveBeenCalledTimes(3);
+  });
+
+  it('starts from page 1 when Back or the menu link changes the filters in the link', async () => {
+    const row = (id: number, label: string): AuditLogEntry => ({ ...change, id, display_action: label, request_id: `request-${id}` });
+    apiMocks.list.mockImplementation((params: { page: number; company_id?: number }) => {
+      const prefix = params.company_id === 8 ? 'Kitchen' : 'Firm';
+      return Promise.resolve(response([row(params.page * 10 + (params.company_id ?? 0), `${prefix} change page ${params.page}`)], params.page, 2));
+    });
+    function Navigation() {
+      const navigate = useNavigate();
+      return <>
+        <button type="button" onClick={() => navigate(-1)}>Browser back</button>
+        <button type="button" onClick={() => navigate('/settings/audit-logs')}>Menu link</button>
+      </>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/settings/audit-logs', '/settings/audit-logs?company_id=8']} initialIndex={1}>
+        <Navigation /><AuditLogs />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more activity' }));
+    expect((await screen.findAllByText('Kitchen change page 2')).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Browser back' }));
+    expect((await screen.findAllByText('Firm change page 1')).length).toBeGreaterThan(0);
+    expect(screen.queryAllByText(/Kitchen change|Firm change page 2/)).toHaveLength(0);
+    expect(apiMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, company_id: undefined }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more activity' }));
+    expect((await screen.findAllByText('Firm change page 2')).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Menu link' }));
+    await waitFor(() => expect(apiMocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 })));
+    await waitFor(() => expect(screen.queryAllByText('Firm change page 2')).toHaveLength(0));
   });
 
   it('ignores a stale pending page after the filters change', async () => {

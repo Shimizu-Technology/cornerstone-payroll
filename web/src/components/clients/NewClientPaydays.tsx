@@ -33,6 +33,7 @@ interface NewClientPaydaysProps {
 export function NewClientPaydays({ value, onChange, onPreviewChange, disabled = false }: NewClientPaydaysProps): ReactElement {
   const id = useId();
   const [preview, setPreview] = useState<PaydayPreviewState>({ status: 'idle' });
+  const [attempt, setAttempt] = useState(0);
   const { mode, frequency, first_pay_date: firstPayDate, pay_date_offset_days: offset } = value;
 
   useEffect(() => {
@@ -47,17 +48,19 @@ export function NewClientPaydays({ value, onChange, onPreviewChange, disabled = 
         .then((response) => setPreview({ status: 'ready', preview: response.payday_preview }))
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
-          setPreview({
-            status: 'invalid',
-            message: error instanceof ApiError || error instanceof Error ? error.message : 'Could not show the paydays. Try again.',
-          });
+          // The rules refused the schedule: say why. Anything else is the
+          // request failing, which a retry (or Save, which checks again) fixes.
+          const refused = error instanceof ApiError && (error.data as { code?: unknown } | undefined)?.code === 'pay_schedule_invalid';
+          setPreview(refused
+            ? { status: 'invalid', message: error.message }
+            : { status: 'failed', message: 'The paydays didn’t load. Try again, or save: the server checks them either way.' });
         });
     }, 250);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [mode, frequency, firstPayDate, offset]);
+  }, [mode, frequency, firstPayDate, offset, attempt]);
 
   useEffect(() => { onPreviewChange?.(preview); }, [preview, onPreviewChange]);
 
@@ -97,19 +100,27 @@ export function NewClientPaydays({ value, onChange, onPreviewChange, disabled = 
             </Select>
           </div>
           <p className="text-xs text-neutral-600">Monthly pay, or a pattern like the 2nd and 4th Friday? Choose “I don’t know yet” and set it on Pay schedule after saving.</p>
-          <PreviewPanel state={preview} />
+          <PreviewPanel state={preview} onRetry={() => setAttempt((value) => value + 1)} />
         </>
       )}
     </fieldset>
   );
 }
 
-function PreviewPanel({ state }: { state: PaydayPreviewState }): ReactElement {
+function PreviewPanel({ state, onRetry }: { state: PaydayPreviewState; onRetry: () => void }): ReactElement {
   if (state.status === 'idle') {
     return <p className="min-h-11 text-sm text-neutral-600">Enter the first payday to see the first three.</p>;
   }
   if (state.status === 'loading') {
     return <p role="status" className="min-h-11 text-sm text-neutral-600">Working out the first three paydays…</p>;
+  }
+  if (state.status === 'failed') {
+    return (
+      <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning-300 bg-warning-50 px-4 py-3 text-sm text-warning-950 sm:flex-row sm:items-center sm:justify-between">
+        <span>{state.message}</span>
+        <button type="button" onClick={onRetry} className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-2">Show the paydays again</button>
+      </div>
+    );
   }
   if (state.status === 'invalid') {
     return <p role="alert" className="rounded-lg border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-800">{state.message}</p>;
@@ -129,7 +140,7 @@ function PreviewPanel({ state }: { state: PaydayPreviewState }): ReactElement {
             </span>
             <span className="text-sm text-neutral-700">
               For {formatDateRange(payday.period_start, payday.period_end)}
-              {(payday.moved || payday.needs_decision) && payday.reason && (
+              {(payday.moved || payday.needs_decision || payday.calendar_unavailable) && payday.reason && (
                 <span className="mt-1 block text-neutral-700">{payday.reason}</span>
               )}
             </span>

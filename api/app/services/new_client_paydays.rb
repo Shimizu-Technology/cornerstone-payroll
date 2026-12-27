@@ -28,7 +28,10 @@ module NewClientPaydays
 
   # Raises Invalid, in plain words, before anything is saved.
   def plan(raw)
-    raw = (raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h).with_indifferent_access
+    raw = raw.to_unsafe_h if raw.is_a?(ActionController::Parameters)
+    raise Invalid, "Choose how often they're paid." unless raw.is_a?(Hash)
+
+    raw = raw.with_indifferent_access
     frequency = raw[:frequency].to_s
     raise Invalid, "Choose how often they're paid." unless FREQUENCIES.include?(frequency)
 
@@ -57,7 +60,9 @@ module NewClientPaydays
   end
 
   # The first paydays the schedule makes, with nothing saved. company is an
-  # unsaved Company in the firm (for its holiday rule) or the saved client.
+  # unsaved Company in the firm or the saved client; either way PaydayRule
+  # reads the firm's weekend and holiday rule through CompanyFeatures (the
+  # legacy profile built for an unsaved company holds the company itself).
   def preview(plan, company:, actor:)
     schedule = CompanyPaySchedule.new(plan.schedule_attributes.merge(
       company: company, effective_on: plan.effective_on, source: "operator_confirmed",
@@ -82,6 +87,9 @@ module NewClientPaydays
         scheduled_on: schedule.scheduled_pay_date_for(period_end).iso8601,
         moved: decision&.moved? && decision.shifted? || false,
         needs_decision: decision&.needs_decision? || false,
+        # A year the bank holiday calendar doesn't cover: the date is the
+        # scheduled one, unchecked, and the reason says to check it by hand.
+        calendar_unavailable: decision&.status == "calendar_unavailable",
         reason: decision&.reason
       }
     end

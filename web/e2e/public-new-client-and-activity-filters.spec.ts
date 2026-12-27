@@ -67,7 +67,9 @@ async function mockApi(page: Page, fixture: Fixture) {
       }
       const created = client(44, body.company.name);
       companies.push(created);
-      return json(route, { company: created }, 201);
+      // The server answers with what it saved, so the confirmation never waits on the preview.
+      const saved = body.pay_schedule ? { frequency: body.pay_schedule.frequency, first_period_start: PREVIEW.first_period_start, paydays: PREVIEW.paydays } : null;
+      return json(route, { company: created, pay_schedule: saved, repeated: false }, 201);
     }
     if (path === '/admin/audit_logs/workers') {
       return json(route, { data: [
@@ -142,6 +144,7 @@ for (const width of [1280, 390]) {
         company: { name: 'Lagoon Café' },
         pay_schedule: { frequency: 'biweekly', first_pay_date: '2027-01-15', pay_date_offset_days: 6 },
       });
+      expect(String(fixture.creates[0].request_key)).toMatch(/^[A-Za-z0-9_-]{8,100}$/);
       expect(fixture.previews.at(-1)).toEqual({ pay_schedule: { frequency: 'biweekly', first_pay_date: '2027-01-15', pay_date_offset_days: 6 } });
       await expect(page.getByRole('button', { name: 'Open Lagoon Café' })).toBeVisible();
       await expectNoSidewaysScroll(page);

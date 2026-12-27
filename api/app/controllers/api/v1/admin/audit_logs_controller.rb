@@ -185,6 +185,17 @@ module Api
             logs = logs.where(user_id: params[:user_id])
           end
           logs = logs.where(action: params[:event_action]) if params[:event_action].present?
+          logs = logs.where("action ILIKE ?", "%#{AuditLog.sanitize_sql_like(params[:action_filter])}%") if params[:action_filter].present?
+          if params[:record_type].present?
+            definition = RecordActivityQuery::RECORD_TYPES[params[:record_type]]
+            logs = definition ? logs.where(record_type: definition.fetch(:audit_aliases)) : logs.where("record_type ILIKE ?", "%#{AuditLog.sanitize_sql_like(params[:record_type])}%")
+          end
+          logs = logs.where(record_id: params[:record_id]) if params[:record_id].present?
+          logs = logs.and(worker_history_scope) if @worker_filter
+          logs = logs.where("created_at >= ?", Time.zone.parse(params[:from])) if params[:from].present?
+          logs = logs.where("created_at <= ?", Time.zone.parse(params[:to])) if params[:to].present?
+          # Last, so the document-access subquery only reads rows the worker,
+          # date, action and record filters already kept.
           if params[:event_category].present?
             logs = if params[:event_category] == "document_access"
               document_access_scope(logs)
@@ -199,15 +210,6 @@ module Api
               logs.where("event_category IS NULL OR event_category <> ?", params[:exclude_event_category])
             end
           end
-          logs = logs.where("action ILIKE ?", "%#{AuditLog.sanitize_sql_like(params[:action_filter])}%") if params[:action_filter].present?
-          if params[:record_type].present?
-            definition = RecordActivityQuery::RECORD_TYPES[params[:record_type]]
-            logs = definition ? logs.where(record_type: definition.fetch(:audit_aliases)) : logs.where("record_type ILIKE ?", "%#{AuditLog.sanitize_sql_like(params[:record_type])}%")
-          end
-          logs = logs.where(record_id: params[:record_id]) if params[:record_id].present?
-          logs = logs.and(worker_history_scope) if @worker_filter
-          logs = logs.where("created_at >= ?", Time.zone.parse(params[:from])) if params[:from].present?
-          logs = logs.where("created_at <= ?", Time.zone.parse(params[:to])) if params[:to].present?
           logs
         end
 

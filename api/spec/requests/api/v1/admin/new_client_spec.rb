@@ -196,7 +196,9 @@ RSpec.describe "Api::V1::Admin::Companies new client", type: :request do
       "payday more than 7 days after the period" => { frequency: "weekly", first_pay_date: "2027-01-15", pay_date_offset_days: 9 },
       "twice a month on a date no period ends before" => { frequency: "semimonthly", first_pay_date: "2027-01-22", pay_date_offset_days: 5 },
       "monthly, which has no automatic dates" => { frequency: "monthly", first_pay_date: "2027-01-29", pay_date_offset_days: 0 },
-      "no first payday" => { frequency: "biweekly", first_pay_date: "", pay_date_offset_days: 3 }
+      "no first payday" => { frequency: "biweekly", first_pay_date: "", pay_date_offset_days: 3 },
+      "a schedule sent as text" => "weekly",
+      "a schedule sent as a list" => %w[weekly 2027-01-15]
     }.each do |label, schedule|
       it "a schedule the rules refuse (#{label}) saves nothing" do
         post "/api/v1/admin/companies/payday_preview", params: { pay_schedule: schedule }
@@ -229,6 +231,99 @@ RSpec.describe "Api::V1::Admin::Companies new client", type: :request do
       expect(response).to have_http_status(:created)
       expect(Company.find_by!(name: "Distant Bistro").organization_id).to eq(other_organization.id)
       expect(organization.companies.where(name: "Distant Bistro")).to be_empty
+    end
+  end
+
+  describe "review 1" do
+    before { organization.update!(client_limit: nil) }
+
+    let(:creation_rows) { AuditLog.where(action: "companies#create") }
+
+    it "records one client-created row for a client saved with paydays, in the same transaction" do
+      expect { create_client(name: "Harbor Kite Shop") }.to change(creation_rows, :count).by(1)
+
+      company = Company.find_by!(name: "Harbor Kite Shop")
+      expect(creation_rows.sole).to have_attributes(company_id: company.id, record_id: company.id, record_type: "companies",
+        user_id: owner.id, organization_id: organization.id, subject_name: "Harbor Kite Shop")
+      expect(AuditLog.where(company_id: company.id).where.not(action: "companies#create")).to exist
+    end
+
+    it "records one client-created row for a client saved without paydays" do
+      expect { create_client(name: "Quiet Lantern Cafe", pay_schedule: nil) }.to change(creation_rows, :count).by(1)
+      expect(creation_rows.sole.company_id).to eq(Company.find_by!(name: "Quiet Lantern Cafe").id)
+    end
+
+    it "writes no client-created row when the schedule fails after the client row is written" do
+      allow(CompanyPayScheduleChangeService).to receive(:call!).and_raise(CompanyPayScheduleChangeService::ChangeError, "No")
+
+      expect { create_client }.not_to change(AuditLog, :count)
+    end
+
+    it "the payday preview saves nothing and writes no history row" do
+      expect { post "/api/v1/admin/companies/payday_preview", params: { pay_schedule: biweekly } }
+        .not_to change { [ AuditLog.count, Company.count, CompanyPaySchedule.count ] }
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "answers Save with the schedule and first paydays the server saved" do
+      create_client(name: "Saved Dates Diner")
+
+      saved = response.parsed_body.fetch("pay_schedule")
+      expect(saved).to include("frequency" => "biweekly", "first_period_start" => "2026-12-27")
+      expect(saved.fetch("paydays").pluck("pay_date")).to eq(%w[2027-01-15 2027-01-29 2027-02-12])
+      expect(real_paydays(Company.find_by!(name: "Saved Dates Diner"))).to eq(saved.fetch("paydays").pluck("pay_date"))
+
+      create_client(name: "No Dates Diner", pay_schedule: nil)
+      expect(response.parsed_body.fetch("pay_schedule")).to be_nil
+    end
+
+    it "a repeated Create with the same request key returns the first client" do
+      key = "form-key-0001"
+      post "/api/v1/admin/companies", params: { company: { name: "Twice Clicked Bakery" }, pay_schedule: biweekly, request_key: key }
+      expect(response).to have_http_status(:created)
+      first_id = response.parsed_body.dig("company", "id")
+
+      expect {
+        post "/api/v1/admin/companies", params: { company: { name: "Twice Clicked Bakery" }, pay_schedule: biweekly, request_key: key }
+      }.not_to change { [ Company.count, CompanyPaySchedule.count, AuditLog.count ] }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("repeated" => true)
+      expect(response.parsed_body.dig("company", "id")).to eq(first_id)
+      expect(response.parsed_body.dig("pay_schedule", "paydays").pluck("pay_date")).to eq(%w[2027-01-15 2027-01-29 2027-02-12])
+    end
+
+    it "the repeat answers with the first client even when that client filled the firm's last spot" do
+      organization.update!(client_limit: Company.where(organization: organization).count + 1)
+      key = "form-key-limit"
+      post "/api/v1/admin/companies", params: { company: { name: "Last Spot Grill" }, request_key: key }
+      expect(response).to have_http_status(:created)
+
+      post "/api/v1/admin/companies", params: { company: { name: "Last Spot Grill" }, request_key: key }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("company", "name")).to eq("Last Spot Grill")
+    end
+
+    it "a different key, or another person's key, makes a new client" do
+      post "/api/v1/admin/companies", params: { company: { name: "Key One Noodles" }, request_key: "form-key-aaaa" }
+      expect { post "/api/v1/admin/companies", params: { company: { name: "Key Two Noodles" }, request_key: "form-key-bbbb" } }
+        .to change(Company, :count).by(1)
+
+      second_owner = create(:user, organization: organization, company: home_company, role: "admin")
+      allow_any_instance_of(Api::V1::Admin::CompaniesController).to receive(:current_user) { second_owner }
+      allow_any_instance_of(Api::V1::Admin::CompaniesController).to receive(:current_user_id) { second_owner.id }
+      expect { post "/api/v1/admin/companies", params: { company: { name: "Key Three Noodles" }, request_key: "form-key-aaaa" } }
+        .to change(Company, :count).by(1)
+      expect(response).to have_http_status(:created)
+    end
+
+    it "shows the server's reason for a year the holiday calendar doesn't cover" do
+      post "/api/v1/admin/companies/payday_preview",
+        params: { pay_schedule: { frequency: "weekly", first_pay_date: "2046-01-05", pay_date_offset_days: 5 } }
+
+      expect(response).to have_http_status(:ok)
+      first = response.parsed_body.dig("payday_preview", "paydays", 0)
+      expect(first).to include("calendar_unavailable" => true, "pay_date" => "2046-01-05")
+      expect(first.fetch("reason")).to include("2046 isn't supported")
     end
   end
 

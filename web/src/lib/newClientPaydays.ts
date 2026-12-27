@@ -25,4 +25,6 @@ export type PaydayPreviewState =
   | { status: 'idle' }
   | { status: 'loading' }
   | { status: 'ready'; preview: PaydayPreview }
-  | { status: 'invalid'; message: string };
+  | { status: 'invalid'; message: string }
+  /** The preview request itself failed (offline, server trouble): the schedule may be fine. */
+  | { status: 'failed'; message: string };

@@ -103,6 +103,8 @@ module Api
           end
           return render json: { error: "Your login isn't part of a firm." }, status: :unprocessable_entity unless current_user.organization
 
+          # Nothing is saved, so nothing goes in the history either.
+          @skip_default_audit_log = true
           plan = NewClientPaydays.plan(params.fetch(:pay_schedule, {}))
           company = Company.new(organization: current_user.organization, name: "New client")
           render json: {
@@ -167,17 +169,35 @@ module Api
           end
 
           company.pay_frequency = payday_plan.frequency if payday_plan
-          company.organization.save_company_within_client_limit!(company) do |locked_org, saved_company|
-            assign_initial_company_entitlements!(
-              locked_org: locked_org,
-              company: saved_company,
-              requested: requested_entitlements,
-              elevated: elevated_entitlements
-            )
-            create_initial_pay_schedule!(saved_company, payday_plan) if payday_plan
+          request_key = new_client_request_key
+          organization = company.organization
+          repeated = nil
+          # The firm's lock serializes a repeated Create (a double click, a
+          # retry) behind the first: it then finds the first client's history
+          # row by its request key and answers with that client.
+          OrganizationLock.with_lock(organization.id, mode: "FOR NO KEY UPDATE") do
+            repeated = repeated_new_client(organization, request_key)
+            next if repeated
+
+            organization.save_company_within_client_limit!(company) do |locked_org, saved_company|
+              assign_initial_company_entitlements!(
+                locked_org: locked_org,
+                company: saved_company,
+                requested: requested_entitlements,
+                elevated: elevated_entitlements
+              )
+              record_client_created!(saved_company, request_key)
+              create_initial_pay_schedule!(saved_company, payday_plan) if payday_plan
+            end
           end
-          @created_company_for_audit = company
-          render json: { company: company_payload(company, detailed: true) }, status: :created
+          @skip_default_audit_log = true
+          created = repeated || company
+          @created_company_for_audit = created
+          render json: {
+            company: company_payload(created, detailed: true),
+            pay_schedule: saved_pay_schedule_payload(created),
+            repeated: repeated.present?
+          }, status: repeated ? :ok : :created
         rescue NewClientPaydays::Invalid, CompanyPayScheduleChangeService::ChangeError => e
           render json: { error: e.message, code: "pay_schedule_invalid" }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
@@ -470,6 +490,60 @@ module Api
 
         # Inside the client's own transaction, under the firm lock: a schedule
         # the rules refuse raises, and nothing of the client is kept.
+        NEW_CLIENT_REQUEST_KEY = /\A[A-Za-z0-9_-]{8,100}\z/
+        NEW_CLIENT_REPEAT_WINDOW = 1.day
+
+        # The form's key for one New client attempt; anything else is ignored.
+        def new_client_request_key
+          key = params[:request_key].to_s
+          key.match?(NEW_CLIENT_REQUEST_KEY) ? key : nil
+        end
+
+        def repeated_new_client(organization, request_key)
+          return unless request_key
+
+          log = AuditLog.where(organization_id: organization.id, action: "companies#create", record_type: "companies", user_id: current_user.id)
+            .where("created_at >= ?", NEW_CLIENT_REPEAT_WINDOW.ago)
+            .where("metadata ->> 'request_key' = ?", request_key)
+            .order(id: :desc).first
+          log && organization.companies.find_by(id: log.record_id)
+        end
+
+        # One "client created" row, written in the same transaction as the
+        # client (a schedule's own history rows would otherwise hold back the
+        # request's default row). It carries the form's request key.
+        def record_client_created!(company, request_key)
+          AuditLog.record!(
+            actor: current_audit_actor,
+            organization_id: company.organization_id,
+            company_id: company.id,
+            action: "companies#create",
+            record_type: "companies",
+            record_id: company.id,
+            subject_name: company.name,
+            metadata: {
+              http_method: request.request_method,
+              path: request.path,
+              changed_fields: safe_changed_fields - %w[request_key],
+              response_status: 201,
+              request_key: request_key
+            }.compact,
+            ip_address: request.remote_ip,
+            user_agent: request.user_agent,
+            request_id: request.request_id,
+            event_category: "activity"
+          )
+        end
+
+        # What was saved: the schedule and its first paydays, from the same
+        # code as the preview, so the confirmation never shows guessed dates.
+        def saved_pay_schedule_payload(company)
+          schedule = company.company_pay_schedules.where(confirmation_status: "confirmed").order(:effective_on).first
+          return unless schedule && schedule.period_rule != "manual" && schedule.pay_date_rule != "manual"
+
+          { frequency: schedule.frequency, first_period_start: schedule.effective_on.iso8601, paydays: NewClientPaydays.paydays(schedule) }
+        end
+
         def create_initial_pay_schedule!(company, plan)
           CompanyPayScheduleChangeService.call!(
             company: company,

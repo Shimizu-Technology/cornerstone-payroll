@@ -179,4 +179,25 @@ RSpec.describe "Api::V1::Admin::AuditLogs client and worker filters", type: :req
       end
     end
   end
+
+  it "narrows by worker, date and action before leaving out document access (one small subquery)" do
+    headers = as(org_admin)
+    statements = []
+    capture = ->(*, payload) { statements << payload[:sql] if payload[:sql].include?("NOT IN (SELECT") }
+
+    ActiveSupport::Notifications.subscribed(capture, "sql.active_record") do
+      get "/api/v1/admin/audit_logs", headers: headers, params: {
+        company_id: kitchen.id, employee_id: ada.id, from: "2026-01-01T00:00:00Z", action_filter: "compensation",
+        exclude_event_category: "document_access"
+      }
+    end
+
+    expect(response).to have_http_status(:ok)
+    expect(subjects).to eq([ "Ada Quillfeather" ])
+    expect(statements).not_to be_empty
+    statements.each do |sql|
+      subquery = sql[sql.index("NOT IN (SELECT")..]
+      expect(subquery).to include('"audit_logs"."record_id"').and include("created_at >=").and include("action ILIKE")
+    end
+  end
 end

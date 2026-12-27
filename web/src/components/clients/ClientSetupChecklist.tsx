@@ -2,6 +2,9 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { CheckCircle2, Circle } from 'lucide-react';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { useCompany } from '@/contexts/CompanyContext';
+import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { canWriteCompany } from '@/lib/company-write-access';
 import { payScheduleSettingsPath } from '@/lib/pay-period-readiness';
 import { newEmployeePath } from '@/lib/routes';
 import { payScheduleSettingsApi, type CompanyPayScheduleSetting } from '@/services/api';
@@ -14,9 +17,12 @@ interface ClientSetupChecklistProps {
   hasPayroll: boolean;
 }
 
-/** A schedule with automatic paydays that someone confirmed, in effect now or starting later. */
+/**
+ * A schedule someone confirmed, in effect now or starting later. Hand-set
+ * dates (monthly, "2nd and 4th Friday") count: the paydays are decided.
+ */
 function paydaysSet(schedule?: CompanyPayScheduleSetting | null): boolean {
-  return !!schedule && schedule.confirmation_status === 'confirmed' && schedule.period_rule !== 'manual' && schedule.pay_date_rule !== 'manual';
+  return !!schedule && schedule.confirmation_status === 'confirmed';
 }
 
 /**
@@ -26,6 +32,10 @@ function paydaysSet(schedule?: CompanyPayScheduleSetting | null): boolean {
  */
 export function ClientSetupChecklist({ companyId, companyName, employeeCount, hasPayroll }: ClientSetupChecklistProps): ReactElement | null {
   const [paydays, setPaydays] = useState<{ companyId: number; set: boolean } | null>(null);
+  const { activeCompany } = useCompany();
+  // The same checks as the Pay schedule page and the employee form.
+  const canSetPaydays = useSelectedCompanyCapability('manage_client_configuration', companyId) && canWriteCompany(activeCompany, 'manage_client_configuration');
+  const canAddEmployee = canWriteCompany(activeCompany);
 
   useEffect(() => {
     if (hasPayroll) return undefined;
@@ -41,8 +51,14 @@ export function ClientSetupChecklist({ companyId, companyName, employeeCount, ha
 
   if (hasPayroll || !paydays || paydays.companyId !== companyId) return null;
   const items = [
-    { key: 'paydays', label: 'Paydays and first pay date', done: paydays.set, href: payScheduleSettingsPath(companyId), action: 'Set up paydays' },
-    { key: 'employees', label: 'First employee', done: employeeCount > 0, href: newEmployeePath(companyId), action: 'Add an employee' },
+    {
+      key: 'paydays', label: 'Paydays and first pay date', done: paydays.set, href: payScheduleSettingsPath(companyId), action: 'Set up paydays',
+      allowed: canSetPaydays, whoDoesIt: 'A firm owner, admin or manager sets these on Pay schedule.',
+    },
+    {
+      key: 'employees', label: 'First employee', done: employeeCount > 0, href: newEmployeePath(companyId), action: 'Add an employee',
+      allowed: canAddEmployee, whoDoesIt: 'This workspace is read-only for you, so someone with write access adds employees.',
+    },
   ];
   if (items.every((item) => item.done)) return null;
 
@@ -64,11 +80,13 @@ export function ClientSetupChecklist({ companyId, companyName, employeeCount, ha
                 <span className="font-semibold text-neutral-950">{item.label}</span>
                 <span className={item.done ? 'text-success-700' : 'text-warning-800'}>{item.done ? 'Done' : 'Still to do'}</span>
               </span>
-              {!item.done && (
+              {!item.done && (item.allowed ? (
                 <Link to={item.href} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline underline-offset-2">
                   {item.action}
                 </Link>
-              )}
+              ) : (
+                <span className="text-sm text-neutral-600 sm:max-w-xs sm:text-right">{item.whoDoesIt}</span>
+              ))}
             </li>
           ))}
         </ul>

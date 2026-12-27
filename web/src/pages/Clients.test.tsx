@@ -29,6 +29,7 @@ const apiMocks = vi.hoisted(() => ({
   archiveTestWorkspace: vi.fn(),
   restoreTestWorkspace: vi.fn(),
   activeCompanyId: 6,
+  switchable: [{ id: 6 }, { id: 44 }, { id: 45 }] as Array<{ id: number }>,
   auth: { isAdmin: true, isAccountant: false, isManager: false, hasCapability: (capability: string) => capability === 'staff_workspace' },
 }));
 
@@ -51,7 +52,7 @@ vi.mock('@/services/newClient', async (importOriginal) => {
   return { ...actual, newClientApi: newClientMocks };
 });
 vi.mock('@/contexts/CompanyContext', () => ({
-  useCompany: () => ({ refreshCompanies, switchCompany, activeCompanyId: apiMocks.activeCompanyId }),
+  useCompany: () => ({ refreshCompanies, switchCompany, activeCompanyId: apiMocks.activeCompanyId, companies: apiMocks.switchable }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => apiMocks.auth,
@@ -635,7 +636,12 @@ describe('Client create/edit field labels', () => {
     apiMocks.create.mockResolvedValue({ company: target });
     newClientMocks.capacity.mockResolvedValue({ client_capacity: underLimit });
     newClientMocks.paydayPreview.mockResolvedValue({ payday_preview: preview });
-    newClientMocks.create.mockResolvedValue({ company: { ...target, id: 44, name: 'Synthetic labelled client' } });
+    apiMocks.switchable = [{ id: 6 }, { id: 44 }, { id: 45 }];
+    switchCompany.mockReturnValue(true);
+    newClientMocks.create.mockImplementation((_company: unknown, schedule: unknown) => Promise.resolve({
+      company: { ...target, id: 44, name: 'Synthetic labelled client' },
+      pay_schedule: schedule ? { frequency: 'biweekly', first_period_start: preview.first_period_start, paydays: preview.paydays } : null,
+    }));
     refreshCompanies.mockResolvedValue(undefined);
   });
 
@@ -677,7 +683,7 @@ describe('Client create/edit field labels', () => {
       name: 'Synthetic labelled client', ein: '12-3456789', pay_frequency: 'monthly',
       check_stock_type: 'bottom_check', next_check_number: 5001,
       simple_payroll_register_enabled: false, historical_payroll_enabled: false, client_payroll_approval_required: false,
-    }), null);
+    }), null, expect.any(String));
     expect(await screen.findByText(/Paydays are still to do/)).toBeTruthy();
     expect(apiMocks.update).not.toHaveBeenCalled();
     expect(apiMocks.create).not.toHaveBeenCalled();
@@ -705,11 +711,89 @@ describe('Client create/edit field labels', () => {
     await waitFor(() => expect(newClientMocks.create).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'Synthetic payday client' }),
       { frequency: 'biweekly', first_pay_date: '2027-01-15', pay_date_offset_days: 6 },
+      expect.any(String),
     ));
     expect(await screen.findByText('First paydays: Jan 15, 2027, Jan 29, 2027, Feb 12, 2027.')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Open Synthetic labelled client' }));
     expect(switchCompany).toHaveBeenCalledWith(44);
     expect(navigate).toHaveBeenCalledWith('/app');
+  });
+
+  it('says what the server saved when Save comes before the preview has loaded', async () => {
+    newClientMocks.paydayPreview.mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    render(<FeedbackProvider scopeKey="client-save-before-preview"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.');
+    await user.type(screen.getByRole('textbox', { name: /^Client Name/ }), 'Synthetic quick client');
+    fireDate(screen.getByLabelText('First payday'), '2027-01-15');
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+    expect(await screen.findByText('First paydays: Jan 15, 2027, Jan 29, 2027, Feb 12, 2027.')).toBeTruthy();
+    expect(screen.queryByText(/Paydays are still to do/)).toBeNull();
+  });
+
+  it('a double click on Create Client sends one Create, with the form’s request key', async () => {
+    let finish!: (value: unknown) => void;
+    newClientMocks.create.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const user = userEvent.setup();
+    render(<FeedbackProvider scopeKey="client-double-click"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.');
+    await user.click(screen.getByRole('radio', { name: 'I don’t know yet' }));
+    await user.type(screen.getByRole('textbox', { name: /^Client Name/ }), 'Synthetic double client');
+    const create = screen.getByRole('button', { name: 'Create Client' });
+    act(() => { fireEvent.click(create); fireEvent.click(create); });
+    expect(newClientMocks.create).toHaveBeenCalledTimes(1);
+    const key = newClientMocks.create.mock.calls[0][2];
+    expect(typeof key).toBe('string');
+    expect(key.length).toBeGreaterThanOrEqual(8);
+    await act(async () => { finish({ company: { ...target, id: 45, name: 'Synthetic double client' }, pay_schedule: null }); });
+    expect(await screen.findByText('Synthetic double client added')).toBeTruthy();
+  });
+
+  it('keeps the same request key when Create is retried in the same form, and a new one for the next form', async () => {
+    const { ApiError } = await import('@/services/api');
+    newClientMocks.create.mockRejectedValueOnce(new (ApiError as unknown as new (message: string, data: unknown) => Error)('Network trouble', {}));
+    const user = userEvent.setup();
+    render(<FeedbackProvider scopeKey="client-retry-key"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.');
+    await user.click(screen.getByRole('radio', { name: 'I don’t know yet' }));
+    await user.type(screen.getByRole('textbox', { name: /^Client Name/ }), 'Synthetic retry client');
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+    expect(await screen.findByText('Network trouble')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+    await waitFor(() => expect(newClientMocks.create).toHaveBeenCalledTimes(2));
+    expect(newClientMocks.create.mock.calls[1][2]).toBe(newClientMocks.create.mock.calls[0][2]);
+
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.');
+    await user.click(screen.getByRole('radio', { name: 'I don’t know yet' }));
+    await user.type(screen.getByRole('textbox', { name: /^Client Name/ }), 'Synthetic next client');
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+    await waitFor(() => expect(newClientMocks.create).toHaveBeenCalledTimes(3));
+    expect(newClientMocks.create.mock.calls[2][2]).not.toBe(newClientMocks.create.mock.calls[0][2]);
+  });
+
+  it('enables Open only once the new client can be selected, and stays put if switching fails', async () => {
+    apiMocks.switchable = [{ id: 6 }];
+    const user = userEvent.setup();
+    const view = render(<FeedbackProvider scopeKey="client-open-wait"><Clients /></FeedbackProvider>);
+    await user.click(await screen.findByRole('button', { name: 'Add New Client' }));
+    await screen.findByText('Your firm has 9 of 10 clients. You can add 1 more.');
+    await user.click(screen.getByRole('radio', { name: 'I don’t know yet' }));
+    await user.type(screen.getByRole('textbox', { name: /^Client Name/ }), 'Synthetic waiting client');
+    await user.click(screen.getByRole('button', { name: 'Create Client' }));
+    const open = await screen.findByRole('button', { name: 'Open Synthetic labelled client' });
+    expect(open.hasAttribute('disabled')).toBe(true);
+
+    apiMocks.switchable = [{ id: 6 }, { id: 44 }];
+    switchCompany.mockReturnValue(false);
+    view.rerender(<FeedbackProvider scopeKey="client-open-wait"><Clients /></FeedbackProvider>);
+    expect(screen.getByRole('button', { name: 'Open Synthetic labelled client' }).hasAttribute('disabled')).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Open Synthetic labelled client' }));
+    expect(switchCompany).toHaveBeenCalledWith(44);
+    expect(navigate).not.toHaveBeenCalledWith('/app');
   });
 
   it('says the firm is at its limit and who to ask before anything is typed', async () => {

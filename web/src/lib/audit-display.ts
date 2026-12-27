@@ -122,7 +122,7 @@ function rateLines(value: unknown): string {
   if (!Array.isArray(value)) return '—';
   const active = value.filter((row): row is Record<string, unknown> => typeof row === 'object' && row !== null && row.active !== false);
   if (active.length === 0) return 'None';
-  return active.map((row) => `${typeof row.label === 'string' && row.label ? row.label : 'Rate'}: ${money(row.rate)}`).join('\n');
+  return active.map((row) => `${typeof row.label === 'string' && row.label ? row.label : 'Rate'}: ${money(row.rate)}${row.is_primary === true ? ' (primary)' : ''}`).join('\n');
 }
 
 /** A pay change records before and after snapshots, not changed_fields: read them field by field. */

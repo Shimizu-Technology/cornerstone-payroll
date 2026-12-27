@@ -29,7 +29,7 @@ import { PortalAlertRecipientsPanel } from '@/components/client-portal/PortalAle
 import { ClientCapacityNotice } from '@/components/clients/ClientCapacityNotice';
 import { NewClientPaydays } from '@/components/clients/NewClientPaydays';
 import { EMPTY_NEW_CLIENT_PAYDAYS, newClientPaySchedule, type NewClientPaydaysValue, type PaydayPreviewState } from '@/lib/newClientPaydays';
-import { capacityFromRefusal, newClientApi, type ClientCapacity, type PreviewPayday } from '@/services/newClient';
+import { capacityFromRefusal, newClientApi, newClientRequestKey, type ClientCapacity, type PreviewPayday } from '@/services/newClient';
 import type { CompanyDetail, CompanyListItem, CompanyFormData, MigrationPromotionPreview, MigrationRehearsalPreview, PromotionPaymentDisposition, TestWorkspaceCopyMode, TestWorkspacePreview } from '@/services/api';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -149,7 +149,7 @@ export function Clients() {
   const workspaceNameId = useId();
   const renameNameId = useId();
   const clientFormId = useId();
-  const { refreshCompanies, switchCompany, activeOrganizationId, activeCompanyId } = useCompany();
+  const { refreshCompanies, switchCompany, activeOrganizationId, activeCompanyId, companies: switchableCompanies } = useCompany();
   const { user, isAdmin: canManageClients, isAccountant, isManager, hasCapability } = useAuth();
   const canSeeRecordHistory = hasCapability('staff_workspace');
   const { notify } = useFeedback();
@@ -214,6 +214,10 @@ export function Clients() {
   const [capacityStatus, setCapacityStatus] = useState<'idle' | 'loading' | 'ready' | 'unavailable'>('idle');
   const [limitReachedAtOpen, setLimitReachedAtOpen] = useState(false);
   const capacityRequestRef = useRef(0);
+  // One key per New client form: a repeated Create gets the first client back.
+  const newClientKeyRef = useRef(newClientRequestKey());
+  // Set before the first await, so a second click can't send a second Create.
+  const savingRef = useRef(false);
   const [paydays, setPaydays] = useState<NewClientPaydaysValue>(EMPTY_NEW_CLIENT_PAYDAYS);
   const [paydayPreview, setPaydayPreview] = useState<PaydayPreviewState>({ status: 'idle' });
   const [createdClient, setCreatedClient] = useState<{ id: number; name: string; paydays: PreviewPayday[] | null } | null>(null);
@@ -491,6 +495,7 @@ export function Clients() {
     setCreatedClient(null);
     setFormError(null);
     setShowForm(true);
+    newClientKeyRef.current = newClientRequestKey();
     const requestId = ++capacityRequestRef.current;
     setCapacity(null);
     setLimitReachedAtOpen(false);
@@ -757,6 +762,8 @@ export function Clients() {
       return;
     }
 
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setFormError(null);
 
@@ -792,12 +799,13 @@ export function Clients() {
           setFormError(paydayPreview.message);
           return;
         }
-        const created = await newClientApi.create(form, schedule);
+        const created = await newClientApi.create(form, schedule, newClientKeyRef.current);
         handleCancel();
+        // What the server saved, not the preview: it may not have loaded yet.
         setCreatedClient({
           id: created.company.id,
           name: created.company.name,
-          paydays: schedule && paydayPreview.status === 'ready' ? paydayPreview.preview.paydays : null,
+          paydays: created.pay_schedule?.paydays.length ? created.pay_schedule.paydays : null,
         });
         await load();
         refreshCompanies();
@@ -823,6 +831,7 @@ export function Clients() {
         setFormError(err instanceof Error ? err.message : 'Failed to save');
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -894,7 +903,10 @@ export function Clients() {
                 )}
               </div>
               <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
-                <Button onClick={() => { switchCompany(createdClient.id); navigate('/app'); }}>
+                <Button
+                  disabled={!switchableCompanies.some((company) => company.id === createdClient.id)}
+                  onClick={() => { if (switchCompany(createdClient.id)) navigate('/app'); }}
+                >
                   Open {createdClient.name}<ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
                 </Button>
                 <Button variant="outline" onClick={() => setCreatedClient(null)} aria-label={`Dismiss: ${createdClient.name} added`}>

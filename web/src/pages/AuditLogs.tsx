@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router';
+import { useLocation, useSearchParams } from 'react-router';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactElement } from 'react';
 import { Header } from '@/components/layout/Header';
@@ -71,7 +71,14 @@ function CompanyActivityHistory(): ReactElement {
   const [workersError, setWorkersError] = useState(false);
   const [workerName, setWorkerName] = useState<string | null>(null);
   const [selectedLogId, setSelectedLogId] = useState<number | null>(null);
-  const [page, setPage] = useState(1);
+  // The page belongs to one visit of one link. When the link changes any way
+  // (a filter, Back, the menu link, a pasted link), the list starts again from
+  // page 1 instead of adding the new list's page 2 onto the old one.
+  const location = useLocation();
+  const filtersKey = `${location.key}?${searchParams.toString()}`;
+  const [paging, setPaging] = useState<{ filtersKey: string; page: number }>({ filtersKey, page: 1 });
+  if (paging.filtersKey !== filtersKey) setPaging({ filtersKey, page: 1 });
+  const page = paging.filtersKey === filtersKey ? paging.page : 1;
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
@@ -88,7 +95,6 @@ function CompanyActivityHistory(): ReactElement {
       });
       return next;
     }, { replace: true });
-    setPage(1);
   }, [setSearchParams]);
 
   const fetchLogs = useCallback(async () => {
@@ -233,7 +239,7 @@ function CompanyActivityHistory(): ReactElement {
 
   const clearFilters = (): void => {
     if (searchParams.toString()) setSearchParams({}, { replace: true });
-    setPage(1);
+    setPaging({ filtersKey: '', page: 1 });
   };
 
   const groups = useMemo(() => groupAuditEntries(logs), [logs]);
@@ -515,7 +521,7 @@ function CompanyActivityHistory(): ReactElement {
                   <Button
                     className="min-h-11"
                     variant="outline"
-                    onClick={() => loadMoreError ? void fetchLogs() : setPage((value) => Math.min(totalPages, value + 1))}
+                    onClick={() => loadMoreError ? void fetchLogs() : setPaging({ filtersKey, page: Math.min(totalPages, page + 1) })}
                     disabled={isLoadingMore}
                   >
                     <ChevronDown className="mr-2 h-4 w-4" aria-hidden="true" />
