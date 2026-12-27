@@ -7,7 +7,7 @@ import { EmployeeApiError, type PhoneCutoffNotice, type PhoneCutoffState, type P
 import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 
 const session = vi.hoisted(() => ({
-  current: null as unknown as { api: Record<string, unknown>; state: { link: { id: string }; info: { features: { phoneClock: boolean } } }; isViewOnly: boolean },
+  current: null as unknown as { api: Record<string, unknown>; state: { link: { id: string }; info: { features: { phoneClock: boolean }; workerType?: string } }; isViewOnly: boolean },
 }));
 vi.mock('./contexts', () => ({ useReadySession: () => session.current }));
 
@@ -30,10 +30,10 @@ function waiting(over: Partial<PhoneWaitingForApproval> = {}): PhoneWaitingForAp
   };
 }
 
-function setSession(api: Record<string, unknown>, over: { linkId?: string; phoneClock?: boolean } = {}) {
+function setSession(api: Record<string, unknown>, over: { linkId?: string; phoneClock?: boolean; workerType?: string } = {}) {
   session.current = {
     api, isViewOnly: false,
-    state: { link: { id: over.linkId ?? 'link-1' }, info: { features: { phoneClock: over.phoneClock ?? true } } },
+    state: { link: { id: over.linkId ?? 'link-1' }, info: { features: { phoneClock: over.phoneClock ?? true }, workerType: over.workerType } },
   };
 }
 
@@ -45,6 +45,22 @@ beforeEach(() => vi.restoreAllMocks());
 afterEach(() => cleanup());
 
 describe('PhoneCutoffNoticeBlock (#879)', () => {
+  it('names the company, never a manager, to a contractor (review 1, point 5)', async () => {
+    const cutoffNotice = vi.fn().mockResolvedValue(state(null, waiting()));
+    setSession({ cutoffNotice, acknowledgeCutoffNotice: vi.fn() }, { workerType: '1099' });
+    render(<PhoneCutoffNoticeBlock available />);
+    await settle();
+    expect(screen.getByText(/^The company reviews your time for Dec 1–15\./)).toBeTruthy();
+    cleanup();
+
+    setSession({ cutoffNotice: vi.fn().mockResolvedValue(state({ stage: 'locked' }, waiting({ cutoffPassed: true, period: { startDate: '2026-11-15', endDate: '2026-11-30' } }))), acknowledgeCutoffNotice: vi.fn() }, { workerType: '1099' });
+    render(<PhoneCutoffNoticeBlock available />);
+    await settle();
+    expect(screen.getByText(/The company can still review them\./)).toBeTruthy();
+    expect(screen.getByText(/Tell the company about any missed punch\./)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/manager/i);
+  });
+
   it('shows the current notice after a 409 on acknowledge instead of swallowing it', async () => {
     const cutoffNotice = vi.fn()
       .mockResolvedValueOnce(state())

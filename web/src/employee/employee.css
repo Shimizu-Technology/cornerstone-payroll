@@ -13,6 +13,9 @@
 @source "../EmployeeApp.tsx";
 @source "../components/AppErrorFallback.tsx";
 @source "../components/account";
+/* The pay stub PDF viewer on a phone (its scroll box, zoom widths and toolbar buttons). */
+@source "../components/documents/PdfPreview.tsx";
+@source "../components/ui/button-styles.ts";
 
 /* As in index.css: a bare border uses the light line color, not the text color. */
 @layer base {
@@ -391,6 +394,22 @@ html:has(.emp-shell) {
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
+}
+
+/* Scrolled to, it stops above the phone tabs and the phone's bottom inset, not under them. */
+.emp-clear-tabbar {
+  scroll-margin-bottom: calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px) + 16px);
+}
+
+/* A pay stub PDF on a phone runs edge to edge, past the page's side padding. */
+.emp-pdf-bleed {
+  margin-inline: -16px;
+}
+
+@media (min-width: 600px) {
+  .emp-pdf-bleed {
+    margin-inline: -24px;
+  }
 }
 
 /* Phone tabs, fixed to the bottom. */
@@ -1297,6 +1316,18 @@ html:has(.emp-shell) {
   .emp-ytd-only { display: table-row; }
   .emp-stub-table-ytd-only { display: table; }
   .emp-no-current-earnings { display: none; }
+  /* The column shows from here, so the phone's line-by-line section isn't needed. */
+  .emp-ytd-lines { display: none; }
+}
+
+.emp-details.emp-ytd-lines {
+  border-top: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
+  border-radius: 0;
+}
+
+.emp-ytd-lines h4 {
+  margin-bottom: 4px;
 }
 
 .emp-security-profile :is(button, [role="button"], a[href]) {

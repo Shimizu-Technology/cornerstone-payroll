@@ -64,7 +64,8 @@ for (const width of [390, 1280]) {
       await expect(page.getByText('Graphic design · Contractor (1099)')).toBeVisible();
       const latest = page.getByRole('region', { name: 'Latest pay' });
       await expect(latest).toContainText(NO_TAX);
-      await expect(page.getByRole('region', { name: 'This year so far' })).toContainText('Total pay');
+      // One year total, named as the PDF names it (round 1, I1 and I2).
+      await expect(page.getByRole('region', { name: 'This year so far' })).toContainText('Paid this year');
       await expect(page.getByText(/Pay before taxes/)).toHaveCount(0);
       await shot(page, 'contractor-01-home', width);
     });

@@ -7,18 +7,27 @@
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { BadgeCheck, KeyRound, LogOut, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
-import { askManager } from './brand';
+import { askManager, type EmployeeBrand } from './brand';
+import { contractorWording } from './contractor-wording';
 import type { Address, AddressRequest, EmergencyContact, EmployeeProfile } from './contracts';
-import { useBrand, useEmployeeAuth, useReadySession } from './contexts';
+import { useBrand, useEmployeeAuth, useIsContractor, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
 import { MyJobCard } from './job';
 import { formatPhone } from '@/lib/display-phone';
 import { addressLines, longDate } from './format';
 import { useSignOut } from './hooks';
 import { changeKioskPin, generateKioskPin, guamDate, guamTime, kioskPinProblems, loadKioskPin, WEAK_PIN_HINT, type KioskPinProblems, type KioskPinStatus } from './kiosk-pin';
+import { securityLinkState } from './routing';
 import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
+
+/** The company by name, or "your employer" (a contractor: "the company") when the app has no branding. */
+function companyFor(brand: EmployeeBrand, contractor: boolean, capital = false): string {
+  if (!brand.isFallback) return brand.name;
+  const word = contractor ? 'the company' : 'your employer';
+  return capital ? word[0].toUpperCase() + word.slice(1) : word;
+}
 
 const PHONE_DIGITS = /^\+?[\d\s().-]+$/;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -299,6 +308,7 @@ function AddressForm({ initial, requestId, onSaved, onClose }: { initial: Addres
   const [address, setAddress] = useState(initial);
   const [problems, setProblems] = useState<Partial<Record<keyof Address, string>>>({});
   const change = useChange();
+  const contractor = useIsContractor();
   const set = (field: keyof Address) => (event: { target: { value: string } }): void => setAddress((a) => ({ ...a, [field]: event.target.value }));
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -312,7 +322,7 @@ function AddressForm({ initial, requestId, onSaved, onClose }: { initial: Addres
     if (Object.keys(next).length > 0) return;
     const saved = await change.run('address', () => api.requestAddressChange(state.link.id, { ...address, state: normalizedState }, requestId));
     if (saved) {
-      onSaved(saved, requestId ? 'Request updated.' : `Request sent to ${brand.isFallback ? 'your employer' : brand.name}.`);
+      onSaved(saved, requestId ? 'Request updated.' : `Request sent to ${companyFor(brand, contractor)}.`);
       onClose();
     }
   };
@@ -334,7 +344,7 @@ function AddressForm({ initial, requestId, onSaved, onClose }: { initial: Addres
         />
       </div>
       <Field label="ZIP code" autoComplete="postal-code" inputMode="numeric" value={address.zip} onChange={set('zip')} error={problems.zip} className="emp-field-short" />
-      <p className="emp-hint">{brand.isFallback ? 'Your employer' : brand.name} checks the new address before it's used.</p>
+      <p className="emp-hint">{companyFor(brand, contractor, true)} checks the new address before it's used.</p>
       <StepUpNote />
       <ChangeProblem change={change} />
       <FormButtons saving={change.saving} label={requestId ? 'Save request' : 'Send request'} onCancel={onClose} />
@@ -356,7 +366,8 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
   const cancel = useChange();
   const request = profile.addressRequest;
   const pending = request?.status === 'pending' ? request : null;
-  const company = brand.isFallback ? 'your employer' : brand.name;
+  const contractor = state.info.workerType === '1099';
+  const company = companyFor(brand, contractor);
 
   const cancelRequest = async (): Promise<void> => {
     if (!pending) return;
@@ -413,13 +424,13 @@ function AddressCard({ profile, onSaved, editable, notice }: ProfileProps): Reac
               {request?.status === 'superseded' && (
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2"><RequestStatus request={request} />{request.decidedAt && <span className="emp-hint">{longDate(request.decidedAt)}</span>}</div>
-                  <p className="text-neutral-700">Replaced by a change from your employer. The address above is the one on file now.</p>
+                  <p className="text-neutral-700">Replaced by a change from {contractor ? 'the company' : 'your employer'}. The address above is the one on file now.</p>
                 </div>
               )}
               {request?.status === 'rejected' && (
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2"><RequestStatus request={request} />{request.decidedAt && <span className="emp-hint">{longDate(request.decidedAt)}</span>}</div>
-                  <p className="text-neutral-700">{request.decisionNote ?? `Your request to change it to ${addressLines(request.requested).join(', ')} wasn't approved. ${askManager(brand, 'Questions? Ask your manager')}`}</p>
+                  <p className="text-neutral-700">{request.decisionNote ?? `Your request to change it to ${addressLines(request.requested).join(', ')} wasn't approved. ${askManager(brand, 'Questions? Ask your manager', contractor)}`}</p>
                 </div>
               )}
               {editable && (profile.otherRequestPending
@@ -547,6 +558,21 @@ function EmergencyCard({ profile, onSaved, editable, notice }: ProfileProps): Re
 // ---------- Read-only details ----------
 
 function LegalCard({ profile }: { profile: EmployeeProfile }): ReactElement {
+  const brand = useBrand();
+  // A contractor may file under an EIN, and has no manager: plain words for them (round 1, I2).
+  if (useIsContractor()) {
+    return (
+      <Card title="Legal name and tax number">
+        <div className="space-y-4">
+          <DetailRow label="Legal name" value={profile.legalName} />
+          <div className="emp-notice-inline" role="note">
+            <p className="font-bold">{askManager(brand, 'To change these, ask your manager', true)}</p>
+            <p className="text-neutral-700">Cornerstone runs payroll and keeps your legal name and tax number on your tax records.</p>
+          </div>
+        </div>
+      </Card>
+    );
+  }
   return (
     <Card title="Name and Social Security number">
       <div className="space-y-4">
@@ -569,11 +595,12 @@ function LegalCard({ profile }: { profile: EmployeeProfile }): ReactElement {
 
 function PaymentCard({ profile }: { profile: EmployeeProfile }): ReactElement | null {
   const brand = useBrand();
+  const contractor = useIsContractor();
   if (!profile.paymentMethod) return null;
   return (
     <Card title="How you're paid">
       <DetailRow label="Payment method" value={profile.paymentMethod === 'direct_deposit' ? 'Direct deposit' : 'Paper check'} />
-      <p className="emp-hint mt-2">{brand.isFallback ? 'To change it, ask your employer.' : `To change it, ask ${brand.name}.`}</p>
+      <p className="emp-hint mt-2">{`To change it, ask ${companyFor(brand, contractor)}.`}</p>
     </Card>
   );
 }
@@ -581,12 +608,13 @@ function PaymentCard({ profile }: { profile: EmployeeProfile }): ReactElement | 
 function AccountCard(): ReactElement {
   const signOut = useSignOut();
   const { state, chooseLink, isViewOnly } = useReadySession();
+  const contractor = state.info.workerType === '1099';
   return (
     <div className="emp-form-buttons">
       {state.links.length > 1 && <EmpButton variant="secondary" onClick={() => chooseLink(null)}>Switch employer</EmpButton>}
       {/* A support view is someone else's account: no account settings there. */}
       {!isViewOnly && (
-        <EmpButtonLink variant="secondary" to={SECURITY_PATH}>
+        <EmpButtonLink variant="secondary" to={SECURITY_PATH} state={securityLinkState(contractor)}>
           <ShieldCheck aria-hidden="true" className="size-6" />
           Sign-in &amp; security
         </EmpButtonLink>
@@ -620,6 +648,7 @@ function kioskPinChangeMessage(error: unknown): string {
 }
 
 function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; onSaved: (next: KioskPinStatus) => void; onClose: () => void }): ReactElement {
+  const words = useIsContractor() ? contractorWording : (text: string) => text;
   const { api, state, reportError } = useReadySession();
   const { stepUp, openAccountSettings } = useEmployeeAuth();
   const [pin, setPin] = useState('');
@@ -685,7 +714,7 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
       <StepUpNote />
       {error && (
         <FormMessage tone="bad">
-          <p>{error}</p>
+          <p>{words(error)}</p>
           {needsTwoStep && <EmpButton variant="secondary" className="emp-btn-small mt-2" onClick={openAccountSettings}>Set up two-step sign-in</EmpButton>}
         </FormMessage>
       )}
@@ -703,6 +732,7 @@ export function KioskPinCard(): ReactElement | null {
   const { api, readOnly, state: session, reportError } = useReadySession();
   const { stepUp, openAccountSettings } = useEmployeeAuth();
   const brand = useBrand();
+  const contractor = session.info.workerType === '1099';
   const enabled = session.info.features.phoneClock === true && !readOnly;
   const { state, reload, update } = useEmployeeData<KioskPinStatus | null>(enabled ? 'kiosk-pin' : null, loadKioskPin, { refreshOnEntry: true });
   const [editing, setEditing] = useState(false);
@@ -715,7 +745,7 @@ export function KioskPinCard(): ReactElement | null {
   if (state.status === 'error') return <Card title="Time clock PIN"><LoadProblem kind={state.kind} onRetry={reload} what="your time clock PIN" /></Card>;
   const status = state.data;
   if (!status) return null;
-  const manager = askManager(brand, 'ask your manager');
+  const manager = askManager(brand, 'ask your manager', contractor);
   const pinOnly = status.identificationMode === 'pin_only';
   const canChoose = status.canChange || (pinOnly && status.pinSelfSetPending);
   const getNewPin = async (): Promise<void> => {
@@ -758,7 +788,7 @@ export function KioskPinCard(): ReactElement | null {
         )}
         {generateError && (
           <FormMessage tone="bad">
-            <p>{generateError}</p>
+            <p>{contractor ? contractorWording(generateError) : generateError}</p>
             {generateNeedsTwoStep && <EmpButton variant="secondary" className="emp-btn-small mt-2" onClick={openAccountSettings}>Set up two-step sign-in</EmpButton>}
           </FormMessage>
         )}
@@ -789,7 +819,7 @@ export function KioskPinCard(): ReactElement | null {
                 ? 'Not set yet — choose your own PIN or get a new one'
                 : status.setBy === 'you'
                   ? `Set by you on ${guamDate(status.configuredAt)}`
-                  : `Set by your manager on ${guamDate(status.configuredAt)}`}
+                  : `Set by ${contractor ? 'the company' : 'your manager'} on ${guamDate(status.configuredAt)}`}
               badge={canChoose && !status.pinSelfSetPending && status.setBy === 'staff' ? <Chip tone="warn" icon={KeyRound}>Change it to one only you know</Chip> : undefined}
               action={canChoose ? <ChangeButton label={pinOnly ? 'Choose my own PIN' : 'Change time clock PIN'} onClick={() => { setNotice(null); setEditing(true); }} /> : undefined}
             />
@@ -798,7 +828,7 @@ export function KioskPinCard(): ReactElement | null {
         <p className="emp-hint">
           {canChoose
             ? (pinOnly ? `Type your PIN at the time clock, then press Continue if the time clock asks. Keep it private. You can change it here, or ${manager}.` : `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`)
-            : `Your company's time clock gives out PINs automatically, so you can't choose your own. Keep yours private. Forgot it? ${askManager(brand, 'Ask your manager')}`}
+            : `Your company's time clock gives out PINs automatically, so you can't choose your own. Keep yours private. Forgot it? ${askManager(brand, 'Ask your manager', contractor)}`}
         </p>
         {!editing && status.canGenerate && !generatedPin && (
           <EmpButton variant="secondary" disabled={generating} onClick={() => { void getNewPin(); }}>
@@ -832,7 +862,7 @@ function ProfileCards(): ReactElement {
       {/* A view-only look at a former employee shows what they'd see; the banner already says it's view only. */}
       {isFormer && (
         <div className="emp-notice-inline emp-span-all" role="note">
-          <p className="text-neutral-700">Your details can't be changed here after your job ends. If you move, tell {brand.isFallback ? 'your employer' : brand.name} so your {session.info.workerType === '1099' ? '1099-NEC' : 'W-2'} reaches you.</p>
+          <p className="text-neutral-700">Your details can't be changed here after your job ends. If you move, tell {companyFor(brand, session.info.workerType === '1099')} so your {session.info.workerType === '1099' ? '1099-NEC' : 'W-2'} reaches you.</p>
         </div>
       )}
       {isViewOnly && !isFormer && (

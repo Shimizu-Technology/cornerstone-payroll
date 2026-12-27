@@ -268,7 +268,122 @@ RSpec.describe PayStubGenerator do
     rows = nil
     allow(pdf).to receive(:table) { |data, **_options| rows = data }
     generator.send(:render_earnings, pdf)
+    # A contractor statement with no hours prints no Hours column; these examples read it as "—".
+    rows = rows.map { |row| row.dup.insert(1, "—") } unless rows.first.include?("Hours")
     rows.drop(1).take(rows.length - 2)
+  end
+
+  describe "a 1099 contractor's statement (round 1, I2 and I4)" do
+    def statement_text(item)
+      PDF::Reader.new(StringIO.new(described_class.new(item.reload, employee_copy: true).generate)).pages.map(&:text).join("\n")
+    end
+
+    def earnings_header(item)
+      pdf = Prawn::Document.new
+      header = nil
+      allow(pdf).to receive(:table) { |data, **_options| header = data.first }
+      described_class.new(item.reload).send(:render_earnings, pdf)
+      header
+    end
+
+    let(:contractor) do
+      create(:employee, :contractor, company: company, first_name: "Elliot", last_name: "Vale", pay_rate: 1500,
+        ssn_encrypted: "900-70-4321")
+    end
+    let(:fee_item) do
+      create(:payroll_item, pay_period: pay_period, employee: contractor, employment_type: "contractor", pay_rate: 1500,
+        hours_worked: 0, bonus: 0, reported_tips: 0, custom_earnings: [], gross_pay: 1500, net_pay: 1500, ytd_gross: 1500, ytd_net: 1500)
+    end
+
+    it "says Contractor, not Employee, has no Hours column with no hours paid, and names the year total" do
+      text = statement_text(fee_item)
+      expect(text).to include("Contractor:", "Contractor ID:", "SSN:", "XXX-XX-4321", "Paid this year")
+      expect(text).not_to match(/Employee|Gross Earnings/)
+      expect(earnings_header(fee_item)).to eq([ "Description", "Rate", "Current", "YTD" ])
+    end
+
+    it "prints a business contractor's EIN masked, and no SSN line" do
+      contractor.update_columns(contractor_type: "business", business_name: "Vale Flight LLC", contractor_ein: "98-7654321")
+      text = statement_text(fee_item)
+      expect(text).to include("EIN:", "XX-XXX4321")
+      expect(text).not_to include("SSN:")
+      expect(text).not_to include("98-7654321")
+      expect(text).not_to include("987654321")
+    end
+
+    it "prints the EIN an individual contractor's 1099 is filed under when there is no SSN" do
+      contractor.update_columns(ssn_encrypted: nil, contractor_ein: "98-7654321")
+      expect(contractor.reload.form_1099_tin).to eq(type: "EIN", digits: "987654321")
+      text = statement_text(fee_item)
+      expect(text).to include("EIN:", "XX-XXX4321")
+      expect(text).not_to include("SSN:", "98-7654321", "987654321")
+    end
+
+    it "keeps every amount: the fee, the totals and the year to date" do
+      text = statement_text(fee_item)
+      expect(text).to include("Contract Fee", "GROSS PAY")
+      expect(text.scan("$1,500.00").length).to be >= 4
+      expect(text).to include("NET PAY", "YEAR-TO-DATE SUMMARY", "Non-Taxable Pay", "Deductions")
+    end
+
+    it "keeps the Hours column for a contractor paid by the hour" do
+      contractor.update_columns(contractor_pay_type: "hourly", pay_rate: 40)
+      fee_item.update!(pay_rate: 40, hours_worked: 10, gross_pay: 400, net_pay: 400, ytd_gross: 400, ytd_net: 400)
+      expect(earnings_header(fee_item)).to eq([ "Description", "Hours", "Rate", "Current", "YTD" ])
+    end
+
+    # Review 1, point 2: the words follow the paycheck's saved type, not the
+    # worker's type today, and the tax number line never leaks partial digits.
+    it "keeps Employee words on a W-2 paycheck of someone who is now a contractor" do
+      employee.update_columns(employment_type: "contractor", contractor_type: "business", contractor_pay_type: "flat_fee",
+        business_name: "Stub Flight LLC", contractor_ein: "98-7650011")
+      text = statement_text(payroll_item)
+      expect(text).to include("Employee:", "Employee ID:", "SSN:", "Gross Earnings")
+      expect(text).not_to include("Contractor", "Paid this year", "EIN:", "XX-XXX0011")
+      expect(earnings_header(payroll_item)).to eq([ "Description", "Hours", "Rate", "Current", "YTD" ])
+    end
+
+    it "keeps Contractor words on a contractor paycheck of someone who is now on W-2" do
+      contractor.update_columns(employment_type: "hourly", contractor_type: nil, contractor_pay_type: nil)
+      text = statement_text(fee_item)
+      expect(text).to include("Contractor:", "Contractor ID:", "SSN:", "XXX-XX-4321", "Paid this year")
+      expect(text).not_to match(/Employee|Gross Earnings/)
+      expect(earnings_header(fee_item)).to eq([ "Description", "Rate", "Current", "YTD" ])
+    end
+
+    it "prints no digits for a contractor with no tax number on file" do
+      contractor.update_columns(ssn_encrypted: nil, contractor_ein: nil)
+      text = statement_text(fee_item)
+      expect(text).to include("SSN:", "XXX-XX-****")
+      expect(text).not_to include("EIN:")
+    end
+
+    it "prints no partial digits from a malformed SSN or EIN" do
+      contractor.update_columns(ssn_encrypted: "900-70-43", contractor_ein: "98-76543")
+      expect(contractor.reload.form_1099_tin).to be_nil
+      text = statement_text(fee_item)
+      expect(text).to include("SSN:", "XXX-XX-****")
+      expect(text).not_to include("EIN:", "7043", "6543", "0704")
+    end
+
+    it "with both numbers on file prints the SSN for an individual and the EIN for a business" do
+      contractor.update_columns(contractor_ein: "98-7650022")
+      individual = statement_text(fee_item)
+      expect(individual).to include("SSN:", "XXX-XX-4321")
+      expect(individual).not_to include("EIN:", "0022")
+
+      contractor.update_columns(contractor_type: "business", business_name: "Vale Flight LLC")
+      business = statement_text(fee_item)
+      expect(business).to include("EIN:", "XX-XXX0022")
+      expect(business).not_to include("SSN:", "4321")
+    end
+
+    it "leaves an employee's statement as it was" do
+      text = statement_text(payroll_item)
+      expect(text).to include("Employee:", "Employee ID:", "SSN:", "Gross Earnings")
+      expect(text).not_to include("Paid this year")
+      expect(earnings_header(payroll_item)).to eq([ "Description", "Hours", "Rate", "Current", "YTD" ])
+    end
   end
 
   it "prints a calculated salary field bonus once with its YTD, preserving gross" do
@@ -457,6 +572,77 @@ RSpec.describe PayStubGenerator do
       expect(reader.page_count).to eq(2)
       expect(reader.pages.first.text).to include("GROSS PAY", "TOTAL DEDUCTIONS")
       expect(reader.pages.last.text).to include("NET PAY", "YEAR-TO-DATE SUMMARY", "Gross Earnings", "Net Pay")
+    end
+
+    # Review 2, point 2: a paycheck saved without earning rows is named by its
+    # own pay type, not the worker's type today, and keeps its amounts.
+    describe "a paycheck saved without earning rows after the worker changes type" do
+      def saved_without_rows(worker, type, **attributes)
+        item = calculated_item(worker, type, Date.new(2026, 1, 15), **attributes)
+        item.payroll_item_earnings.destroy_all
+        item
+      end
+
+      def printed(item) = [ statement_rows(item), statement_lines(item).last ]
+
+      it "prints a contractor's fee as Contract Fee after the worker moves to salary" do
+        worker = create(:employee, :contractor, company: company, pay_rate: 1_500)
+        item = saved_without_rows(worker, "contractor")
+        rows, = printed(item)
+        expect(rows).to eq([ [ "Contract Fee", "—", "$1,500.00", "$1,500.00", "—" ] ])
+
+        worker.update_columns(employment_type: "salary", salary_type: "annual", contractor_type: nil, pay_rate: 52_000)
+        after_rows, text = printed(item)
+        expect(after_rows).to eq(rows)
+        expect(text).to include("Contract Fee")
+        expect(text).not_to include("Salary", "/yr")
+        expect(after_rows.sum { |row| money(row[3]) }).to eq(item.gross_pay)
+      end
+
+      it "prints a salaried paycheck as Salary after the worker becomes a contractor" do
+        worker = salaried_worker
+        item = saved_without_rows(worker, "salary")
+        rows, = printed(item)
+        expect(rows).to eq([ [ "Salary", "—", "$41,234.56/yr", "$1,585.94", "$1,585.94" ] ])
+
+        worker.update_columns(employment_type: "contractor", contractor_type: "individual", contractor_pay_type: "flat_fee")
+        after_rows, text = printed(item)
+        # The line's own YTD prints "—" once the worker's type no longer matches the paycheck
+        # (PayrollEarningsYtdBreakdown#unstored_pay_basis_established?); the year total stays.
+        expect(after_rows.map { |row| row.first(4) }).to eq(rows.map { |row| row.first(4) })
+        expect(text).to include("Gross Earnings $1,585.94")
+        expect(text).to include("Salary")
+        expect(text).not_to include("Contract Fee")
+        expect(after_rows.sum { |row| money(row[3]) }).to eq(item.gross_pay)
+      end
+
+      it "keeps an hourly contractor's hours after the worker moves to a flat fee or to W-2" do
+        worker = create(:employee, :contractor, company: company, contractor_pay_type: "hourly", pay_rate: 40)
+        item = saved_without_rows(worker, "contractor", hours_worked: 10)
+        rows, = printed(item)
+        expect(rows).to eq([ [ "Regular", "10.00", "$40.00", "$400.00", "—" ] ])
+
+        worker.update_columns(contractor_pay_type: "flat_fee", pay_rate: 1_500)
+        expect(printed(item).first).to eq(rows)
+        worker.update_columns(employment_type: "hourly", contractor_type: nil, contractor_pay_type: nil, pay_rate: 20)
+        after_rows, text = printed(item)
+        expect(after_rows).to eq(rows)
+        expect(text).not_to include("Contract Fee", "Salary")
+        expect(after_rows.sum { |row| money(row[3]) }).to eq(item.gross_pay)
+      end
+
+      it "reads the pay type the paycheck's calculation saved before the amounts" do
+        worker = create(:employee, :contractor, company: company, pay_rate: 400)
+        item = saved_without_rows(worker, "contractor", hours_worked: 10)
+        # A flat fee of $400 with 10 hours on the clock: the saved type says it was not paid by the hour.
+        item.update_columns(calculation_context_snapshot: { "employee" => { "contractor_pay_type" => "flat_fee" } }, pay_rate: 40)
+        worker.update_columns(contractor_pay_type: "hourly", pay_rate: 40)
+        expect(statement_rows(item)).to eq([ [ "Contract Fee", "—", "$40.00", "$400.00", "—" ] ])
+
+        item.update_columns(calculation_context_snapshot: { "employee" => { "contractor_pay_type" => "hourly" } })
+        worker.update_columns(contractor_pay_type: "flat_fee", pay_rate: 1_500)
+        expect(statement_rows(item)).to eq([ [ "Regular", "10.00", "$40.00", "$400.00", "—" ] ])
+      end
     end
 
     it "itemizes items saved without earning rows under their existing labels" do

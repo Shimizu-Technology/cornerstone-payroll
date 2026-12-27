@@ -73,12 +73,18 @@ function ContactCard({ contact }: { contact: HelpContact }): ReactElement {
   );
 }
 
-// w2: only for W-2 employees; a 1099 contractor gets no W-2GU.
-const QUESTIONS: ReadonlyArray<{ q: string; a: (company: string) => ReactElement | string; w2?: true }> = [
-  { q: 'Why is my pay different this time?', a: () => 'Open the pay stub and check the hours and each line. The line under take-home pay compares hours with your last check, and shows the dollar difference too when amounts are shown.' },
+// w2: only for W-2 employees; a 1099 contractor gets no W-2GU. A contractor's answers name no
+// manager and no hours unless they apply (round 1, I2).
+const QUESTIONS: ReadonlyArray<{ q: string; a: (company: string, contractor: boolean) => ReactElement | string; w2?: true }> = [
+  {
+    q: 'Why is my pay different this time?',
+    a: (_company, contractor) => (contractor
+      ? 'Open the pay stub and check each line. The line under take-home pay shows the dollar difference from your last payment when amounts are shown.'
+      : 'Open the pay stub and check the hours and each line. The line under take-home pay compares hours with your last check, and shows the dollar difference too when amounts are shown.'),
+  },
   { q: 'My address or phone number changed', a: (company) => `Update your phone, email and emergency contacts in My info. A new home address is sent to ${company} to approve.` },
   { q: 'Where is my W-2GU?', a: () => 'In Tax forms, once it is posted. You also get a paper copy.', w2: true },
-  { q: 'Something on my pay stub looks wrong', a: (company) => `Ask your manager at ${company}. They can check it with payroll.` },
+  { q: 'Something on my pay stub looks wrong', a: (company, contractor) => (contractor ? `Ask ${company}.` : `Ask your manager at ${company}.`) + ' They can check it with payroll.' },
   {
     q: 'Add this app to your Home Screen',
     a: () => (
@@ -131,7 +137,7 @@ export function HelpTab(): ReactElement {
   const { state, reload } = useHelpContacts();
   const { state: session } = useReadySession();
   const contractor = session.info.workerType === '1099';
-  const company = brand.isFallback ? 'your employer' : brand.name;
+  const company = brand.isFallback ? (contractor ? 'the company' : 'your employer') : brand.name;
   return (
     <Page title="Help">
       <div className="emp-cards-grid">
@@ -146,7 +152,7 @@ export function HelpTab(): ReactElement {
               <div className="space-y-4">
                 {state.status === 'error' && <LoadProblem kind={state.kind} onRetry={reload} what="the Help contacts" />}
                 <Placeholder icon={CircleHelp} title="Questions about your pay or this app?">
-                  <p>{askManager(brand)}</p>
+                  <p>{askManager(brand, undefined, contractor)}</p>
                 </Placeholder>
                 <CallCompany />
               </div>
@@ -155,7 +161,7 @@ export function HelpTab(): ReactElement {
         <Card title="Common questions">
           <div className="emp-faq">
             {QUESTIONS.filter(({ w2 }) => !(w2 && contractor)).map(({ q, a }) => {
-              const answer = a(company);
+              const answer = a(company, contractor);
               return (
                 <details key={q} className="emp-details">
                   <summary>{q}</summary>
@@ -170,7 +176,7 @@ export function HelpTab(): ReactElement {
         {terms && (
           <Card title="Terms and privacy">
             <ul className="space-y-1">
-              <li><a className="emp-link" href={terms.termsUrl} target="_blank" rel="noreferrer">Employee App Terms</a></li>
+              <li><a className="emp-link" href={terms.termsUrl} target="_blank" rel="noreferrer">{contractor ? 'App Terms' : 'Employee App Terms'}</a></li>
               <li><a className="emp-link" href={terms.privacyUrl} target="_blank" rel="noreferrer">Privacy Notice</a></li>
             </ul>
           </Card>

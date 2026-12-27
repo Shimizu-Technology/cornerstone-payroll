@@ -162,6 +162,17 @@ describe('kioskReducer', () => {
     expect(idle(c).entry).toEqual({ step: 'code', code: '', digits: '', codeKept: false });
   });
 
+  it('says a half-typed entry was cleared, and says nothing when nothing was typed (round 1, N2)', () => {
+    const cleared = run(digits(ready(), '24', 0), { type: 'PARTIAL_TIMEOUT', now: 200 + PARTIAL_CLEAR_MS });
+    expect(idle(cleared)).toMatchObject({ message: { kind: 'partialCleared' }, messageUntil: 200 + PARTIAL_CLEAR_MS + 15_000 });
+    // The next digit starts fresh and takes the message away.
+    expect(idle(run(cleared, { type: 'DIGIT', digit: '1', now: 20_000 }))).toMatchObject({ message: null, entry: { digits: '1' } });
+
+    // Typed, then deleted back to nothing: the clear has nothing to say.
+    const emptied = run(digits(ready(), '2', 0), { type: 'DELETE', now: 300 });
+    expect(idle(run(emptied, { type: 'PARTIAL_TIMEOUT', now: 300 + PARTIAL_CLEAR_MS })).message).toBeNull();
+  });
+
   it('exit messages last 15 s and clear on the next digit', () => {
     let m = run(signedIn(), { type: 'CLEAR', message: { kind: 'done', still: 'still.clocked_out' }, now: 10_000 });
     expect(idle(m).message).toEqual({ kind: 'done', still: 'still.clocked_out' });
@@ -223,6 +234,15 @@ describe('kioskReducer', () => {
       const busy = run(fromStop, { type: 'SETUP_SUBMIT' });
       expect(run(busy, { type: 'SETUP_BACK', now: 0 })).toBe(busy);
       expect(run(setup(), { type: 'SETUP_BACK', now: 0 }).state.kind).toBe('setup');
+    });
+
+    it('a status anchors the server clock where its request left, not at the reply (review 2, point 4)', () => {
+      const booted = run(setup(), { type: 'DEVICE_READY', snapshot: pinOnly, sentAt: 1_000, now: 6_000 });
+      expect(booted.config.serverClock).toEqual({ serverMs: Date.parse(pinOnly.server_now!), atMono: 1_000 });
+      const checked = run(booted, { type: 'STATUS_OK', snapshot: pinOnly, sentAt: 20_000, now: 24_000 });
+      expect(checked.config.serverClock).toEqual({ serverMs: Date.parse(pinOnly.server_now!), atMono: 20_000 });
+      // Without a send time it falls back to the reply, as before.
+      expect(run(booted, { type: 'STATUS_OK', snapshot: pinOnly, now: 30_000 }).config.serverClock?.atMono).toBe(30_000);
     });
 
     it('a pairing shows ready once, then Start opens idle on its own blocks', () => {
@@ -410,6 +430,9 @@ describe('kioskReducer', () => {
       expect(run(keep, { type: 'DELIVERY_SAVED_LATE', actionKey: 'k2', now: 12_000 })).toBe(keep);
       const late = run(keep, { type: 'DELIVERY_SAVED_LATE', actionKey: 'k1', now: 12_000 });
       expect(idle(late)).toMatchObject({ message: { kind: 'savedLate', action: 'clock_in' }, messageUntil: 27_000 });
+      expect(run(keep, { type: 'DELIVERY_ENDED_LATE', actionKey: 'k2', now: 12_000 })).toBe(keep);
+      const ended = run(keep, { type: 'DELIVERY_ENDED_LATE', actionKey: 'k1', now: 12_000 });
+      expect(idle(ended)).toMatchObject({ message: { kind: 'unconfirmed', action: 'clock_in' }, messageUntil: 27_000 });
     });
 
     it('Clock in for a new shift opens the actions on the fresh session, with no PIN', () => {
@@ -460,16 +483,24 @@ describe('kioskReducer', () => {
     it('Undo hides at its deadline however often taps keep the screen up, and a failed Undo never outlasts the 60 s cap', () => {
       const result = { action: 'clock_out' } as KioskClockActionResponse;
       const saving = run(signedIn('working'), { type: 'BEGIN_SAVE', pending, now: 3_000 });
-      // Tapped at 3 s, so Undo is offered until 15 s; it shows at 4 s with a 10 s window.
+      // Undo is offered until 15 s; it shows at 4 s, and the screen stays up at least until Undo ends (round 1, N2).
       let m = run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 15_000, now: 4_000 });
-      expect(m.state).toMatchObject({ kind: 'success', canUndo: true, undoUntil: 15_000, windowMs: 10_000, clearsAt: 14_000 });
+      expect(m.state).toMatchObject({ kind: 'success', canUndo: true, undoUntil: 15_000, windowMs: 11_000, clearsAt: 15_000 });
       m = run(m, { type: 'SUCCESS_TAP', now: 8_000 }, { type: 'SUCCESS_TAP', now: 12_000 });
-      expect(m.state).toMatchObject({ canUndo: true, clearsAt: 22_000 });
+      expect(m.state).toMatchObject({ canUndo: true, clearsAt: 23_000 });
       expect(run(m, { type: 'UNDO_CLOSE', now: 14_999 })).toBe(m);
       const closed = run(m, { type: 'UNDO_CLOSE', now: 15_000 });
-      expect(closed.state).toMatchObject({ kind: 'success', canUndo: false, keepSession: true, clearsAt: 22_000 });
-      // Taps keep restarting the same 10 s the bar shows, never 15 s.
-      expect(run(closed, { type: 'SUCCESS_TAP', now: 16_000 }).state).toMatchObject({ clearsAt: 26_000 });
+      // Nothing else needs the session once Undo is gone, so the controller ends it now (review 1, 4).
+      expect(closed.state).toMatchObject({ kind: 'success', canUndo: false, keepSession: false, clearsAt: 23_000 });
+      // Taps keep restarting the same window the bar shows.
+      expect(run(closed, { type: 'SUCCESS_TAP', now: 16_000 }).state).toMatchObject({ clearsAt: 27_000 });
+      // A lunch report on the same screen still needs the session after Undo closes.
+      const withReport = run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 15_000, lunchReport: { breakId: '9', endedAt: null }, now: 4_000 });
+      expect(run(withReport, { type: 'UNDO_CLOSE', now: 15_000 }).state).toMatchObject({ canUndo: false, keepSession: true });
+
+      // An Undo with only a few seconds left still gets the screen's usual 10 s.
+      expect(run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 6_000, now: 4_000 }).state)
+        .toMatchObject({ canUndo: true, windowMs: 10_000, clearsAt: 14_000 });
 
       // An Undo answered past its deadline doesn't bring the button back, and the screen still ends by shownAt + 60 s.
       const late = run(m, { type: 'UNDO_START' }, { type: 'UNDO_FAILED', errorKey: 'success.undoFailed', now: 62_000 });

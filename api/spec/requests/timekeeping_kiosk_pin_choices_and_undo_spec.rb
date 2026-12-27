@@ -614,6 +614,39 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       end
     end
 
+    # The tablet shows Undo until 12 s after the recorded punch time (UNDO_OFFER_MS, round 1 N2): a tap at
+    # that last moment, on a slow connection, still lands inside the server's 15 s (UNDO_WINDOW_SECONDS).
+    it "takes an Undo tapped at the tablet's last visible moment, and refuses one past the server's 15 s" do
+      expect(Timekeeping::Kiosk::UNDO_WINDOW_SECONDS).to eq(15)
+      session = start_session!(device_token, worker_pin)
+      session_token = session.fetch("session_token")
+      post "/api/v1/kiosk/clock/in",
+        params: { work_category_id: category.id, assignment_version: session.dig("worker", "assignment_version") }.to_json,
+        headers: kiosk_headers(device_token, session_token, action_key: "last-moment-ci")
+      expect(response).to have_http_status(:created), response.body
+      recorded = Time.zone.parse(response.parsed_body.dig("shift", "clocked_in_at"))
+
+      # 12 s on the tablet plus 2.5 s for the Undo request to arrive.
+      travel_to(recorded + 14.5.seconds, with_usec: true)
+      post "/api/v1/kiosk/actions/last-moment-ci/undo", params: {}.to_json, headers: kiosk_headers(device_token, session_token)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("undone" => true, "undone_action" => "clock_in")
+
+      # On a whole second: the API sends clocked_in_at to the second, which can only make the tablet stop sooner.
+      travel_to(Time.current + 1.second)
+      session = start_session!(device_token, worker_pin)
+      session_token = session.fetch("session_token")
+      post "/api/v1/kiosk/clock/in",
+        params: { work_category_id: category.id, assignment_version: session.dig("worker", "assignment_version") }.to_json,
+        headers: kiosk_headers(device_token, session_token, action_key: "too-late-ci")
+      expect(response).to have_http_status(:created), response.body
+      recorded = Time.zone.parse(response.parsed_body.dig("shift", "clocked_in_at"))
+      travel_to(recorded + 15.5.seconds, with_usec: true)
+      post "/api/v1/kiosk/actions/too-late-ci/undo", params: {}.to_json, headers: kiosk_headers(device_token, session_token)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("undo_window_expired")
+    end
+
     it "supports 3-way reset (generate, custom, worker_self_set) on staff PIN help and blocks undo when a later action exists" do
       # Staff PIN help supports custom and worker_self_set reset modes.
       post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_a.id}/reset",

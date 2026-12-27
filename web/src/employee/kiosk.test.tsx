@@ -285,10 +285,10 @@ describe('KioskScreen', () => {
     expect(screen.getByText("You're still clocked out.")).toBeTruthy();
     expect(endSpy).not.toHaveBeenCalled();
 
-    // Clock in again and let the 10-second auto-return clear to idle and end the session.
+    // Clock in again and let the auto-return clear to idle and end the session, once Undo's 12 s are up.
     await tapForward('Clock in');
     expect(screen.getByRole('heading', { name: "You're clocked in" })).toBeTruthy();
-    await flush(10_200);
+    await flush(12_200);
     expect(endSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana');
     expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
   });

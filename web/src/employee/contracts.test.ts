@@ -88,7 +88,7 @@ describe('employee API contracts', () => {
       other_pay: [],
       ytd: { gross: '13000.00', net: '11000.00' },
     });
-    expect(detail?.earnings).toEqual([{ label: 'Regular', hours: '38.50', rate: '15.00', amount: '577.50', ytd: '12000.00', kind: 'regular' }]);
+    expect(detail?.earnings).toEqual([{ label: 'Regular', hours: '38.50', rate: '15.00', amount: '577.50', ytd: '12000.00', kind: 'regular', payBasis: null }]);
     expect(detail?.ytdNet).toBe('11000.00');
     expect(detail?.taxes).toEqual([{ label: 'Federal/Guam Income Tax', amount: '20.00', ytd: '400.00', kind: null, displayLabel: null }]);
     expect(detail?.earlierVersions).toEqual([]);

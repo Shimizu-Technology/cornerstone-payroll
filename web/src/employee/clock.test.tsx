@@ -179,9 +179,16 @@ describe('employee phone clock UI', () => {
     await userEvent.click(within(confirm).getByRole('button', { name: 'Clock out now' }));
     expect(await within(clockCard).findByText(/Clocked out — saved at.*7h 45m \(overnight shift\)/)).toBeTruthy();
 
-    await userEvent.click(within(clockCard).getByRole('link', { name: 'View time history' }));
+    // Home puts the clock first, and "View time history" opens the clock screen at the history (round 1, M1 and N2).
+    const cards = [...document.querySelectorAll('main section h2')].map((h) => h.textContent);
+    expect(cards[0]).toBe('Time clock');
+    const history = within(clockCard).getByRole('link', { name: 'View time history' });
+    expect(history.getAttribute('href')).toBe('/clock#recent-shifts');
+    await userEvent.click(history);
     expect(await screen.findByRole('heading', { level: 1, name: 'Time clock' })).toBeTruthy();
     const shiftsList = await screen.findByRole('list', { name: 'Recent shifts' });
+    expect(document.getElementById('recent-shifts')?.contains(shiftsList)).toBe(true);
+    expect(document.activeElement?.textContent).toBe('Recent shifts');
     expect(within(shiftsList).getByText('Overnight')).toBeTruthy();
     expect(within(shiftsList).getByText(/7h 45m/)).toBeTruthy();
   });
