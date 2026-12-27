@@ -1154,7 +1154,7 @@ export function StubDetailView({
           </>
         )}
 
-        <YearByLine groups={[
+        <YearByLine key={stub.id} groups={[
           { caption: contractor ? 'Total pay' : 'Pay before taxes', lines: stub.earnings },
           { caption: 'Taxes', lines: stub.taxes.map((line) => ({ label: line.displayLabel ?? line.label, ytd: line.ytd })) },
           { caption: 'Deductions', lines: stub.deductions },

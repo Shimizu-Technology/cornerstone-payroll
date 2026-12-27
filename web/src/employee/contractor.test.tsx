@@ -146,13 +146,14 @@ describe('a contractor in the employee app', () => {
     expect(await within(stub).findByText('12.5 hours')).toBeTruthy();
   });
 
-  it('shows where the 1099-NEC will be in Tax forms, with no W-2GU, W-4 or W-2GU paperless choice', async () => {
+  it('shows where a 1099-NEC goes in Tax forms without promising one, with no W-2GU, W-4 or W-2GU paperless choice', async () => {
     window.history.pushState({}, '', '/taxes');
     const fetchMock = routes('1099');
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
     expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
-    expect(await screen.findByText("Your 1099-NEC will be posted here when it's ready")).toBeTruthy();
+    expect(await screen.findByText('No tax forms here yet')).toBeTruthy();
+    expect(screen.getByText(/Not every contractor gets a 1099-NEC\./)).toBeTruthy();
     expect(screen.queryByText(/W-2GU/)).toBeNull();
     expect(screen.queryByText(/W-4/)).toBeNull();
     // The list is read, so a posted 1099-NEC shows once it's issued.
@@ -176,7 +177,7 @@ describe('a contractor in the employee app', () => {
     // A withdrawn 1099-NEC isn't reposted in the app; the corrected one comes on paper.
     expect(screen.getByText('Your corrected 1099-NEC will be sent to you on paper. It replaces the earlier one.')).toBeTruthy();
     expect(screen.queryByText(/post it here/)).toBeNull();
-    expect(screen.queryByText("Your 1099-NEC will be posted here when it's ready")).toBeNull();
+    expect(screen.queryByText(/will be posted here|No tax forms here yet/)).toBeNull();
     expect(screen.queryByText(/W-2GU/)).toBeNull();
   });
 
@@ -212,8 +213,11 @@ describe('a contractor in the employee app', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
-    expect(await screen.findByText('Your 1099-NEC comes on paper')).toBeTruthy();
-    expect(screen.getByText(/A paper copy comes too\./)).toBeTruthy();
+    // No form is promised: the server sent no year for one (paid under the threshold, or not at all).
+    expect(await screen.findByText('A 1099-NEC comes on paper')).toBeTruthy();
+    expect(screen.getByText(/Not every contractor gets one\./)).toBeTruthy();
+    expect(screen.queryByText(/comes too/)).toBeNull();
+    expect(screen.getByTestId('nec-paper-line').textContent).toMatch(/^To find out how it reaches you, ask /);
     expect(screen.queryByText(/No taxes are withheld/)).toBeNull();
     expect(calledPaths(fetchMock)).not.toContain('/employee/tax_forms');
   });
@@ -392,6 +396,10 @@ describe('a contractor reads the company, not an employer (review 1, point 5)', 
     // The header line under the company name, shown from 600 px.
     expect(document.querySelector('.emp-brand-sub')?.textContent).toBe('Contractor pay');
     expect(document.querySelector('header')?.textContent).not.toMatch(/Employee/);
+    // Sign-in & security opens before the session: the link tells it a contractor is asking (review 2, point 7).
+    await userEvent.setup().click(within(await screen.findByRole('main')).getByRole('link', { name: 'Sign-in & security' }));
+    expect(window.location.pathname).toBe('/security');
+    expect((window.history.state as { usr?: unknown } | null)?.usr).toEqual({ contractor: true });
   });
 
   it('keeps Employer, Employee ID and Employee pay for an employee', async () => {
@@ -465,6 +473,25 @@ describe('a phone stub lists this year line by line (review 1, point 7)', () => 
     expect(within(section).getByRole('region', { name: 'Total pay this year' }).textContent).toBe('Total payContract Fee$•••Amount hidden');
     expect(section.textContent).not.toContain('6,000');
     expect(screen.getByTestId('stub-line-rate').textContent).toBe('Rate $•••Amount hidden');
+  });
+
+  it('starts closed again on the next stub (review 2, point 5)', async () => {
+    localStorage.setItem(HIDE_AMOUNTS_KEY, 'false');
+    window.history.pushState({}, '', '/pay/701');
+    const older = { ...STATEMENT, id: 702, pay_period: { ...STATEMENT.pay_period, start_date: '2026-10-18', end_date: '2026-10-31', pay_date: '2026-11-06' }, check_date: '2026-11-06' };
+    vi.stubGlobal('fetch', routes('w2', {
+      '/employee/statements': () => Response.json({ statements: [STATEMENT, older], years: [2026], next_page: null }),
+      '/employee/statements/701': () => Response.json(EMPLOYEE_DETAIL),
+      '/employee/statements/702': () => Response.json({ ...EMPLOYEE_DETAIL, ...older }),
+    }));
+    render(<EmployeeApp />);
+    const section = await openSection();
+    expect((section as HTMLDetailsElement).open).toBe(true);
+    await userEvent.setup().click((await screen.findAllByRole('link', { name: /^Older:/ }))[0]);
+    await screen.findAllByRole('link', { name: /^Newer:/ });
+    const next = await screen.findByTestId('ytd-by-line');
+    expect((next as HTMLDetailsElement).open).toBe(false);
+    expect(next.querySelectorAll('section')).toHaveLength(0);
   });
 
   it('is left out on a wider screen, where the table has the This year column', async () => {

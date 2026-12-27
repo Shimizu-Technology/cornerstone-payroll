@@ -56,6 +56,22 @@ describe('HelpTab', () => {
     expect(screen.getByText('When do I get my W-2GU?')).toBeTruthy();
   });
 
+  it('reads the contacts once, fresh, and names the same person in the card and the answers', async () => {
+    const ana = { name: 'Ana Example', role: null, phone: '6715550123', email: null, textOk: false };
+    const ben = { ...ana, name: 'Ben Example' };
+    stableSession.memory.set('link-1:help-contacts', [ana]);
+    stableSession.api.helpContacts = vi.fn().mockResolvedValue([ben]);
+    try {
+      render(<MemoryRouter><HelpTab /></MemoryRouter>);
+      expect(await screen.findByText('Ben Example')).toBeTruthy();
+      expect(stableSession.api.helpContacts).toHaveBeenCalledTimes(1);
+      expect(document.body.textContent).toContain('give it to Ben Example');
+      expect(document.body.textContent).not.toContain('Ana Example');
+    } finally {
+      stableSession.memory.clear();
+    }
+  });
+
   it('leaves the W-2GU question out for a 1099 contractor', () => {
     stableSession.state.info.workerType = '1099';
     try {

@@ -121,6 +121,22 @@ for (const width of [390, 1280]) {
       await snap(page, 'tax-forms-signing-off', true);
     });
 
+    test('a returning worker still sees when this year\'s W-2GU comes, above last year\'s', async ({ page }) => {
+      await open(page, '/taxes', {
+        taxForms: [{ id: '9', tax_year: 2025, kind: 'w2gu', status: 'posted', corrected: false, posted_at: '2026-01-20T00:00:00Z', pdf_available: true, available_through: '2027-10-15' }],
+        context: { features: { ...context.features, tax_forms: true, profile_requests: false } },
+      });
+      await expect(page.getByRole('heading', { name: '2025 W-2GU' })).toBeVisible();
+      await check(async () => {
+        await expect(page.getByRole('heading', { name: '2026 W-2GU', exact: true })).toBeVisible();
+        await expect(page.getByTestId('tax-form-due-w2gu')).toHaveText(/Your 2026 W-2GU is due to you by Mon, Feb 1, 2027\./);
+        await expect(page.getByRole('link', { name: 'Check your address' })).toHaveCount(0);
+        await expect(page.getByTestId('w2-paper-line').first()).toContainText('If you moved, tell Rina Calvo (General manager).');
+        await noSidewaysScroll(page);
+      });
+      await snap(page, 'tax-forms-returning-worker', true);
+    });
+
     test('Tax forms lead to changing the W-4 when online signing is on', async ({ page }) => {
       await open(page, '/taxes', { taxForms: [], context: { features: allOn } });
       await expect(page.getByRole('heading', { level: 1, name: 'Tax forms' })).toBeVisible();

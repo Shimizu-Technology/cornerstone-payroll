@@ -402,11 +402,11 @@ describe('Employee app masked pay amounts by default (Track K)', () => {
     expectMaskedDomClean(taxes.container);
     taxes.unmount();
 
-    // Before any W-2GU is posted: still says what the form is, not how to file.
+    // Before any W-2GU is posted: says when one shows, not how to file.
     vi.stubGlobal('fetch', mockEmployeeRoutes({ '/employee/tax_forms': () => Response.json({ tax_forms: [] }) }));
     const noForms = render(<EmployeeApp />);
-    expect(await screen.findByText("Your W-2GU will be posted here when it's ready")).toBeTruthy();
-    expect(screen.getByText('Your Wage and Tax Statement for the year. It shows your wages and the taxes withheld from your pay.')).toBeTruthy();
+    expect(await screen.findByText('No tax forms here yet')).toBeTruthy();
+    expect(screen.getByText(/your W-2GU for it goes here after that year ends\./)).toBeTruthy();
     expect(screen.queryByText(/tax return|when you file/i)).toBeNull();
     noForms.unmount();
     vi.stubGlobal('fetch', mockEmployeeRoutes());

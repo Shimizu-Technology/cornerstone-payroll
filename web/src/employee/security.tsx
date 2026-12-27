@@ -3,6 +3,7 @@
 // without the employee session, because once REQUIRE_MFA is on the API refuses
 // pay screens (mfa_enrollment_required) until the second step is set up here.
 import type { ReactElement } from 'react';
+import { useLocation } from 'react-router';
 import { askManager } from './brand';
 import { useBrand, useEmployeeAuth } from './contexts';
 import { useDocumentTitle } from './hooks';
@@ -14,11 +15,14 @@ export function SecurityScreen(): ReactElement {
   useDocumentTitle('Sign-in & security');
   const brand = useBrand();
   const { AccountSecurityPanel } = useEmployeeAuth();
+  // A contractor has no manager to ask (review 2, point 7). This screen opens before the employee
+  // session, so the app's own links say who is asking (securityLinkState); otherwise it's an employee.
+  const contractor = (useLocation().state as { contractor?: unknown } | null)?.contractor === true;
   return (
     <main className="emp-auth emp-auth-top emp-auth-wide space-y-4">
       <h1 className="emp-h1">Sign-in &amp; security</h1>
       <div className="emp-security-profile min-w-0">
-        <AccountSecurityPanel recovery={askManager(brand, 'Lost your phone? Use a backup code or ask your manager')} />
+        <AccountSecurityPanel recovery={askManager(brand, 'Lost your phone? Use a backup code or ask your manager', contractor)} />
       </div>
       <p className="text-sm text-neutral-700">
         When you finish, tap Done.

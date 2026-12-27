@@ -9,11 +9,9 @@
 import type { ReactElement } from 'react';
 import { CalendarDays, Mail, MapPin, Smartphone } from 'lucide-react';
 import { Link } from 'react-router';
-import type { DeliveryConsentsState } from './contracts';
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
-import { useEmployeeData } from './useEmployeeData';
-import { useWhoToTell } from './helpContacts';
+import type { DeliveryConsents } from './deliveryConsents';
 
 import { taxFormDueText, type TaxFormKind } from './taxFormDue';
 
@@ -30,40 +28,42 @@ export function TaxFormDue({ kind }: { kind: TaxFormKind }): ReactElement | null
   );
 }
 
-/** How the paper W-2GU reaches the worker, from the company's setting alone. */
-function W2DeliveryLine(): ReactElement {
+/** How the paper W-2GU reaches the worker, from the company's setting alone. `only`: paper is the only copy, so nothing "comes too". */
+function W2DeliveryLine({ who, only }: { who: string; only: boolean }): ReactElement {
   const { state, isFormer } = useReadySession();
-  const who = useWhoToTell();
   const delivery = isFormer ? 'mailed_last' : state.info.w2Delivery;
+  const copy = only ? 'It is' : 'Your paper copy is';
   if (delivery === 'mailed_last') {
-    return <p className="emp-inline-icon"><Mail aria-hidden="true" className="size-5 shrink-0" />Your paper copy is mailed to your last address on file.</p>;
+    return <p className="emp-inline-icon"><Mail aria-hidden="true" className="size-5 shrink-0" />{copy} mailed to your last address on file.</p>;
   }
   if (delivery === 'mailed') {
     return (
       <p className="emp-inline-icon">
         <Mail aria-hidden="true" className="size-5 shrink-0" />
-        <span>Your paper copy is mailed to your home address. <Link to="/my-info" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>Check your address</Link></span>
+        {/* My info shows the address only while contact updates are on. */}
+        <span>{copy} mailed to your home address. {state.info.features.profileRequests
+          ? <Link to="/my-info" className="emp-link-inline" onClick={focusHeadingOnNextScreen}>Check your address</Link>
+          : <>If you moved, tell {who}.</>}</span>
       </p>
     );
   }
   if (delivery === 'handed_out') {
-    return <p className="emp-inline-icon"><MapPin aria-hidden="true" className="size-5 shrink-0" />Your paper copy is handed out at work.</p>;
+    return <p className="emp-inline-icon"><MapPin aria-hidden="true" className="size-5 shrink-0" />{copy} handed out at work.</p>;
   }
-  return <p className="text-neutral-700">A paper copy comes too. To find out how it reaches you, ask {who}.</p>;
+  return <p className="text-neutral-700">{only ? '' : 'A paper copy comes too. '}To find out how it reaches you, ask {who}.</p>;
 }
 
 /**
  * The W-2GU paper line. Paper stops only for a worker who chose to get it in
  * the app and whose choice the server says is in effect (paperContinues false);
  * until then the paper copy comes the usual way, whatever they chose.
+ * The page loads the answers and who to name once, for every card on it.
  */
-export function W2PaperLine(): ReactElement {
+export function W2PaperLine({ consents: { state: consents }, who, only = false }: { consents: DeliveryConsents; who: string; only?: boolean }): ReactElement | null {
   const { state } = useReadySession();
-  const consentOpen = state.info.features.deliveryConsent;
-  // The same session copy the consent cards on this page use.
-  const { state: consents } = useEmployeeData<DeliveryConsentsState>(consentOpen ? 'delivery-consents' : null,
-    (api, linkId, signal) => api.deliveryConsents(linkId, signal));
-  const item = consentOpen && consents.status === 'ready' ? consents.data.consents.find((row) => row.kind === 'w2gu') : undefined;
+  // Say nothing about paper until the worker's own answer is in.
+  if (state.info.features.deliveryConsent && consents.status === 'loading') return null;
+  const item = state.info.features.deliveryConsent && consents.status === 'ready' ? consents.data.consents.find((row) => row.kind === 'w2gu') : undefined;
   if (item && !item.paperContinues) {
     return (
       <p className="emp-inline-icon" data-testid="w2-paper-line">
@@ -75,13 +75,12 @@ export function W2PaperLine(): ReactElement {
   return (
     <div className="space-y-1" data-testid="w2-paper-line">
       {item?.answer === 'paperless' && <p className="text-neutral-700">You chose to get your W-2GU in this app. A paper copy still comes for now:</p>}
-      <W2DeliveryLine />
+      <W2DeliveryLine who={who} only={only} />
     </div>
   );
 }
 
 /** A contractor's 1099-NEC always comes on paper too: there is no paperless choice for it. */
-export function ContractorPaperLine(): ReactElement {
-  const who = useWhoToTell();
+export function ContractorPaperLine({ who }: { who: string }): ReactElement {
   return <p className="text-neutral-700" data-testid="nec-paper-line">A paper copy comes too. To find out how it reaches you, ask {who}.</p>;
 }

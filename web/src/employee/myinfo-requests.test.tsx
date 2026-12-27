@@ -34,6 +34,11 @@ describe('a change already waiting on My info', () => {
     expect(screen.getByTestId('other-request-note').textContent).toMatch(/^A manager at Harbor Finch Kitchen asked for a change to your details\./);
   });
 
+  it('says "A manager" when the app doesn\'t know the company\'s name', () => {
+    render(<OtherRequestNote request={{ from: 'manager', address: true, sentOn: null }} brand={{ ...brand, isFallback: true }} contractor={false} />);
+    expect(screen.getByTestId('other-request-note').textContent).toMatch(/^A manager asked for a change to your address\./);
+  });
+
   it('reads who and when from the server, and nothing else', () => {
     const profile = parseProfile({
       other_request_pending: true,

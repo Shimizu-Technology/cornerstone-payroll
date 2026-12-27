@@ -46,8 +46,8 @@ module Api
             next_payday_expected: next_payday&.expected == true,
             # How paper W-2s reach employees: "mailed", "handed_out", or nil when not set (M4-5).
             w2_delivery: employee_access_context.company.w2_delivery,
-            # The next W-2GU or 1099-NEC: its tax year and the date it's due to the worker.
-            tax_forms_due: EmployeeProfiles::TaxFormsDue.for,
+            # The W-2GU or 1099-NEC this worker is due next: its tax year and date, or nil.
+            tax_forms_due: EmployeeProfiles::TaxFormsDue.for(employee_access_context.employee),
             demo: employee_access_context.company.demo?,
             features: open_features,
             **(task ? { w4_task: W4HrTasks.portal_status(task) } : {}),

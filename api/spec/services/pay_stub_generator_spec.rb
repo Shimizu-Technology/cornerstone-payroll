@@ -574,6 +574,77 @@ RSpec.describe PayStubGenerator do
       expect(reader.pages.last.text).to include("NET PAY", "YEAR-TO-DATE SUMMARY", "Gross Earnings", "Net Pay")
     end
 
+    # Review 2, point 2: a paycheck saved without earning rows is named by its
+    # own pay type, not the worker's type today, and keeps its amounts.
+    describe "a paycheck saved without earning rows after the worker changes type" do
+      def saved_without_rows(worker, type, **attributes)
+        item = calculated_item(worker, type, Date.new(2026, 1, 15), **attributes)
+        item.payroll_item_earnings.destroy_all
+        item
+      end
+
+      def printed(item) = [ statement_rows(item), statement_lines(item).last ]
+
+      it "prints a contractor's fee as Contract Fee after the worker moves to salary" do
+        worker = create(:employee, :contractor, company: company, pay_rate: 1_500)
+        item = saved_without_rows(worker, "contractor")
+        rows, = printed(item)
+        expect(rows).to eq([ [ "Contract Fee", "—", "$1,500.00", "$1,500.00", "—" ] ])
+
+        worker.update_columns(employment_type: "salary", salary_type: "annual", contractor_type: nil, pay_rate: 52_000)
+        after_rows, text = printed(item)
+        expect(after_rows).to eq(rows)
+        expect(text).to include("Contract Fee")
+        expect(text).not_to include("Salary", "/yr")
+        expect(after_rows.sum { |row| money(row[3]) }).to eq(item.gross_pay)
+      end
+
+      it "prints a salaried paycheck as Salary after the worker becomes a contractor" do
+        worker = salaried_worker
+        item = saved_without_rows(worker, "salary")
+        rows, = printed(item)
+        expect(rows).to eq([ [ "Salary", "—", "$41,234.56/yr", "$1,585.94", "$1,585.94" ] ])
+
+        worker.update_columns(employment_type: "contractor", contractor_type: "individual", contractor_pay_type: "flat_fee")
+        after_rows, text = printed(item)
+        # The line's own YTD prints "—" once the worker's type no longer matches the paycheck
+        # (PayrollEarningsYtdBreakdown#unstored_pay_basis_established?); the year total stays.
+        expect(after_rows.map { |row| row.first(4) }).to eq(rows.map { |row| row.first(4) })
+        expect(text).to include("Gross Earnings $1,585.94")
+        expect(text).to include("Salary")
+        expect(text).not_to include("Contract Fee")
+        expect(after_rows.sum { |row| money(row[3]) }).to eq(item.gross_pay)
+      end
+
+      it "keeps an hourly contractor's hours after the worker moves to a flat fee or to W-2" do
+        worker = create(:employee, :contractor, company: company, contractor_pay_type: "hourly", pay_rate: 40)
+        item = saved_without_rows(worker, "contractor", hours_worked: 10)
+        rows, = printed(item)
+        expect(rows).to eq([ [ "Regular", "10.00", "$40.00", "$400.00", "—" ] ])
+
+        worker.update_columns(contractor_pay_type: "flat_fee", pay_rate: 1_500)
+        expect(printed(item).first).to eq(rows)
+        worker.update_columns(employment_type: "hourly", contractor_type: nil, contractor_pay_type: nil, pay_rate: 20)
+        after_rows, text = printed(item)
+        expect(after_rows).to eq(rows)
+        expect(text).not_to include("Contract Fee", "Salary")
+        expect(after_rows.sum { |row| money(row[3]) }).to eq(item.gross_pay)
+      end
+
+      it "reads the pay type the paycheck's calculation saved before the amounts" do
+        worker = create(:employee, :contractor, company: company, pay_rate: 400)
+        item = saved_without_rows(worker, "contractor", hours_worked: 10)
+        # A flat fee of $400 with 10 hours on the clock: the saved type says it was not paid by the hour.
+        item.update_columns(calculation_context_snapshot: { "employee" => { "contractor_pay_type" => "flat_fee" } }, pay_rate: 40)
+        worker.update_columns(contractor_pay_type: "hourly", pay_rate: 40)
+        expect(statement_rows(item)).to eq([ [ "Contract Fee", "—", "$40.00", "$400.00", "—" ] ])
+
+        item.update_columns(calculation_context_snapshot: { "employee" => { "contractor_pay_type" => "hourly" } })
+        worker.update_columns(contractor_pay_type: "flat_fee", pay_rate: 1_500)
+        expect(statement_rows(item)).to eq([ [ "Regular", "10.00", "$40.00", "$400.00", "—" ] ])
+      end
+    end
+
     it "itemizes items saved without earning rows under their existing labels" do
       worker = salaried_worker
       prior = calculated_item(worker, "salary", Date.new(2026, 1, 15), bonus: 100)

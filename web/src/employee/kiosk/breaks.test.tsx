@@ -782,6 +782,44 @@ describe('break options and lunch report (W-B2)', () => {
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 
+  it('a failed Undo keeps the session while the lunch report is still offered (review 2, point 3)', async () => {
+    await boot(['unpaid_meal']);
+    api.endBreak.mockResolvedValue(endResult({ paid: false, qualifying_unpaid_meal: true }));
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('expired', 409, 'undo_window_expired'));
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00', lunchOnly)));
+    await tap('Back to work, End my lunch');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Too late to undo here');
+    expect(screen.getByRole('button', { name: /^Worked during lunch\?/ })).toBeTruthy();
+    expect(vi.mocked(kioskApi.endSession)).not.toHaveBeenCalled();
+    await tap('Done');
+    expect(vi.mocked(kioskApi.endSession)).toHaveBeenCalledTimes(1);
+  });
+
+  it('(b) after a sleep, the lunch report is gone with the success screen: nobody can send it as the last worker (final review, item 1)', async () => {
+    await boot(['unpaid_meal']);
+    api.endBreak.mockResolvedValue(endResult({ paid: false, qualifying_unpaid_meal: true }));
+    const report = vi.spyOn(kioskApi, 'reportWorkedLunch');
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00', lunchOnly)));
+    await tap('Back to work, End my lunch');
+    expect(screen.getByRole('button', { name: /^Worked during lunch\?/ })).toBeTruthy();
+    try {
+      for (const state of ['hidden', 'visible'] as const) {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+      await flush();
+      expect(heading('Enter your PIN')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /^Worked during lunch\?/ })).toBeNull();
+      expect(document.body.textContent).not.toContain('Luis');
+      expect(report).not.toHaveBeenCalled();
+      expect(vi.mocked(kioskApi.endSession)).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
   it('a lunch under two minutes says Undo keeps you on lunch', async () => {
     await boot(['unpaid_meal']);
     api.endBreak.mockResolvedValue(endResult({ paid: false, started_at: '2026-12-07T08:59:20+10:00', duration_seconds: 47 }));

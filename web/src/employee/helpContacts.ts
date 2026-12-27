@@ -9,9 +9,11 @@ import { useEmployeeData, type DataState } from './useEmployeeData';
 /**
  * The company's Help contacts. A 404 means none yet (never "access ended").
  * Help reads them fresh on every visit; other screens reuse what's in session memory.
+ * A page calls this once and passes the answer down: two cards that each ask on a
+ * first visit would each send the request.
  */
-export function useHelpContacts({ fresh = false }: { fresh?: boolean } = {}): { state: DataState<HelpContact[]>; reload: () => void } {
-  const { state, reload } = useEmployeeData<HelpContact[]>('help-contacts', (api, linkId, signal) => api.helpContacts(linkId, signal)
+export function useHelpContacts({ fresh = false, enabled = true }: { fresh?: boolean; enabled?: boolean } = {}): { state: DataState<HelpContact[]>; reload: () => void } {
+  const { state, reload } = useEmployeeData<HelpContact[]>(enabled ? 'help-contacts' : null, (api, linkId, signal) => api.helpContacts(linkId, signal)
     .catch((error: unknown) => {
       if (error instanceof EmployeeApiError && error.kind === 'not_found') return [];
       throw error;
@@ -27,11 +29,14 @@ export function whoToTell(contacts: HelpContact[] | null, brand: EmployeeBrand, 
   return brand.isFallback ? 'your manager' : `your manager at ${brand.name}`;
 }
 
-/** The person to tell, from the Help contacts once loaded; the fallback until then and when they can't load. */
-export function useWhoToTell(): string {
+/**
+ * The person to tell, from the Help contacts once loaded; the fallback until then and when they can't load.
+ * `enabled: false` skips the request on a page that won't name anyone.
+ */
+export function useWhoToTell({ enabled = true }: { enabled?: boolean } = {}): string {
   const brand = useBrand();
   const contractor = useIsContractor();
-  const { state } = useHelpContacts();
+  const { state } = useHelpContacts({ enabled });
   return whoToTell(state.status === 'ready' ? state.data : null, brand, contractor);
 }
 

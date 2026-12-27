@@ -67,12 +67,16 @@ export function CallCompany({ variant = 'primary' }: { variant?: 'primary' | 'se
  * With `fallbackTitle`, the fallback is Help's own card; without it, one line.
  * `hint` shows only when there is a button to press.
  */
-export function ContactsOrFallback({ lead, fallbackTitle, hint, fresh = false }: {
-  lead: string; fallbackTitle?: string; hint?: string; fresh?: boolean;
+export function ContactsOrFallback(props: { lead: string; fallbackTitle?: string; hint?: string }): ReactElement {
+  return <ContactsCard {...props} contacts={useHelpContacts()} />;
+}
+
+/** The same card for a page that already loaded the contacts, so they're asked for once. */
+export function ContactsCard({ contacts: { state, reload }, lead, fallbackTitle, hint }: {
+  contacts: ReturnType<typeof useHelpContacts>; lead: string; fallbackTitle?: string; hint?: string;
 }): ReactElement {
   const brand = useBrand();
   const contractor = useIsContractor();
-  const { state, reload } = useHelpContacts({ fresh });
   if (state.status === 'loading') return <SkeletonRows rows={2} label="Loading Help contacts" />;
   if (state.status === 'ready' && state.data.length > 0) {
     return (
