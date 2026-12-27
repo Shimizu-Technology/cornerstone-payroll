@@ -170,45 +170,69 @@ class PayrollExpectedEntries
   # in it. They are expected on every calculated run that pays base salary,
   # even before their first payroll, so a run made from hourly files can't
   # leave them out. A draft not yet calculated lists nobody new: its first
-  # calculation adds salaried staff from the default roster. Someone already
-  # in another payroll for these dates isn't expected here.
+  # calculation adds salaried staff from the default roster. Someone whose
+  # salary another payroll for these dates already pays isn't expected here,
+  # nor is someone payroll can't pay yet because their setup isn't finished:
+  # the pay run lists them under "Not included — incomplete setup", and they
+  # don't block approval, as before.
   def fixed_salary_ids
     return [] unless @period.includes_base_salary?
     return [] if @period.draft? && @period.calculated_at.nil?
 
     @period.company.employees.where(status: "active").eligible_for_period(@period.start_date, @period.end_date)
-      .where.not(id: salary_paid_elsewhere.keys)
+      .where(id: usual_pay_eligible_ids.to_a).where.not(id: salary_paid_elsewhere.keys)
       .preload(:employee_compensation_changes).select { |employee| fixed_salary?(employee) }.map(&:id)
   end
 
-  # Employee => the other live regular, correction or final payroll that
-  # already has them for any of these dates. Drafts count too: paying them
-  # here as well would pay them twice once both are committed.
-  def paid_elsewhere
-    other_runs.transform_values(&:first)
-  end
+  # The other live payrolls (drafts too: both would pay once committed) for
+  # any of these dates, by who is in them. What each one means is in
+  # OtherRun; the table is in the specs ("paid in another payroll").
+  OtherRun = Data.define(:id, :run_purpose, :includes_base_salary) do
+    # It pays base salary, whatever its purpose: the salary calculation pays
+    # it on any run that includes base salary.
+    def pays_salary? = includes_base_salary
 
-  # The same, counting only runs that pay base salary: a run that doesn't
-  # hasn't paid anyone's salary, so a salaried person is still owed it here.
-  def salary_paid_elsewhere
-    other_runs.select { |_employee_id, (_run_id, base_salary)| base_salary }.transform_values(&:first)
+    # A final paycheck settles what they're owed, salary or not: never a
+    # second full salary beside it.
+    def final? = run_purpose == "final"
+
+    # Regular, correction and final runs pay hours too.
+    def pays_hours? = run_purpose.in?(%w[regular correction final])
   end
 
   def other_runs
     @other_runs ||= begin
-      runs = PayPeriod.where(company_id: @period.company_id, cycle: "regular", run_purpose: %w[regular correction final],
-        parallel_run: false, test_workspace_role: nil, status: %w[draft calculated approved committed])
+      runs = PayPeriod.where(company_id: @period.company_id, cycle: "regular", parallel_run: false, test_workspace_role: nil,
+        status: %w[draft calculated approved committed])
         .where.not(id: @period.id).where("correction_status IS DISTINCT FROM 'voided'")
         .where("start_date <= ? AND end_date >= ?", @period.end_date, @period.start_date)
-      PayrollItem.financially_reportable.where(pay_period_id: runs.select(:id)).joins(:pay_period)
-        .order("pay_periods.includes_base_salary DESC", :pay_period_id)
-        .pluck(:employee_id, :pay_period_id, "pay_periods.includes_base_salary")
-        .each_with_object({}) { |(employee_id, run_id, base_salary), found| found[employee_id] ||= [ run_id, base_salary ] }
+      PayrollItem.financially_reportable.where(pay_period_id: runs.select(:id)).joins(:pay_period).order(:pay_period_id)
+        .pluck(:employee_id, :pay_period_id, "pay_periods.run_purpose", "pay_periods.includes_base_salary")
+        .each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |(employee_id, run_id, purpose, base_salary), found|
+          found[employee_id] << OtherRun.new(id: run_id, run_purpose: purpose, includes_base_salary: base_salary)
+        end
     end
   end
 
+  # Employee => the first other payroll that pays their salary.
+  def salary_paid_elsewhere
+    @salary_paid_elsewhere ||= other_runs.filter_map do |employee_id, runs|
+      run = runs.find(&:pays_salary?)
+      [ employee_id, run.id ] if run
+    end.to_h
+  end
+
+  # The other payroll to name on someone's row, if any. For a fixed salary:
+  # one that pays their salary, else a final paycheck run (kept listed, so
+  # staff decide). For anyone else: one that pays hours.
   def elsewhere_for(employee)
-    fixed_salary?(employee) ? salary_paid_elsewhere[employee.id] : paid_elsewhere[employee.id]
+    runs = other_runs.fetch(employee.id, [])
+    run = if fixed_salary?(employee)
+      runs.find(&:pays_salary?) || runs.find(&:final?)
+    else
+      runs.find(&:pays_hours?) || runs.find(&:pays_salary?)
+    end
+    run&.id
   end
 
   # Hired, brought back or leaving partway through, or paid differently
@@ -216,15 +240,32 @@ class PayrollExpectedEntries
   # enter the amount for this payday.
   def partial_period_note(employee)
     returned = returned_on(employee)
+    last_day = last_day_in_period(employee)
     if employee.hire_date && employee.hire_date > @period.start_date
       "Started #{employee.hire_date.strftime('%b %-d')}. Enter the amount for the days worked."
     elsif returned
       "Returned #{returned.strftime('%b %-d')}. Enter the amount for the days worked."
-    elsif employee.termination_date && employee.termination_date < @period.end_date
-      "Last day #{employee.termination_date.strftime('%b %-d')}. Enter the amount for the days worked."
+    elsif last_day
+      "Last day #{last_day.strftime('%b %-d')}. Enter the amount for the days worked."
     elsif pay_changed?(employee)
       PAY_CHANGED_NOTE
     end
+  end
+
+  # The last day worked when they left before the period's last day. A
+  # termination's date is their last day (EmployeeStatusTransitionService;
+  # someone terminated on the first day is still paid for it); an inactive
+  # date is their first day away. Read from the status history too, since
+  # bringing someone back clears termination_date.
+  def last_day_in_period(employee)
+    days = employee.employee_status_events.filter_map do |event|
+      case event.event_type
+      when "terminated" then event.effective_date
+      when "deactivated" then event.effective_date - 1
+      end
+    end
+    days << employee.termination_date if employee.termination_date
+    days.select { |day| day >= @period.start_date && day < @period.end_date }.min
   end
 
   PAY_CHANGED_NOTE = "Pay changed during this period. Enter the amount for this payday."
@@ -241,7 +282,7 @@ class PayrollExpectedEntries
   def pay_changed?(employee)
     first = employee.payroll_compensation_on(@period.start_date)
     last = compensation(employee)
-    %i[pay_rate employment_type salary_type pay_frequency].any? { |field| first.public_send(field) != last.public_send(field) }
+    EmployeeCompensationChangeService::COMPENSATION_ATTRIBUTES.any? { |field| first.public_send(field) != last.public_send(field) }
   end
 
   def pay_note(employee)

@@ -118,12 +118,15 @@ RSpec.describe PayrollExpectedEntries do
       expect(data[:outstanding]).to be_empty
     end
 
-    it "lists without offering usual pay when their setup blocks pay, and stops once they're paid" do
+    # As on main: the pay run names them under "Not included — incomplete
+    # setup", so they don't hold up approval here.
+    it "doesn't expect them while their setup blocks pay, then offers usual pay, and stops once they're paid" do
       hire
       allow(PayrollReadinessPolicy).to receive(:company_has_gated_employees?).and_return(true)
       allow(PayrollReadinessPolicy).to receive(:blocked_employee_ids_for).and_return([ hire.id ])
       hire.update_column(:readiness_gate_enforced, true)
-      expect(data[:missing_regulars].sole).to include(employee_id: hire.id, salaried: true, usual_pay: false)
+      expect(data[:missing_regulars]).to be_empty
+      expect(data[:outstanding]).to be_empty
       allow(PayrollReadinessPolicy).to receive(:blocked_employee_ids_for).and_return([])
       expect(data[:missing_regulars].sole).to include(usual_pay: true)
       create(:payroll_item, :salary, pay_period: period, employee: hire, gross_pay: 1500)

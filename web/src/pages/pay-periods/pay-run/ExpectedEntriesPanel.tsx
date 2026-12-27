@@ -10,6 +10,8 @@ import { AddBackNotice } from './AddBackNotice';
 import { addBackSummary } from './addBackText';
 import type { AddBackNoticeState } from './usePayRunController';
 
+const USUAL_PAY_HINT = 'Add their usual pay recalculates this payroll. Everyone’s entered hours and rates stay as they are.';
+
 export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay, onCalculate, onRestore, onUnapprove, addBackNotice = null }: {
   onUnapprove: () => void | Promise<void>;
   onRestore: (employeeId: number) => Promise<AddBackResult | undefined | void>;
@@ -99,6 +101,8 @@ export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay,
       {field.status === 'none' && <Button variant="outline" disabled={disabled || busy} loading={pending?.key === 'resolve:f' + field.id} loadingLabel="Undoing…" onClick={() => resolve(field.employee_id, field.id, true)}>Undo none for {field.label}</Button>}
     </div>)}
     {!!data.missing_regulars.length && <h3 className="font-semibold">Not in this payroll</h3>}
+    {/* Said before the click: the button recalculates the run. */}
+    {!approved && data.missing_regulars.some(row => row.usual_pay && !row.resolved && !row.excluded) && <p className="text-sm text-neutral-700">{USUAL_PAY_HINT}</p>}
     {data.missing_regulars.map(row => <div key={row.employee_id} className="flex flex-col gap-3 border-t border-neutral-200 pt-3 sm:flex-row sm:flex-wrap sm:items-center">
       {/* Someone added back with import amounts is paid; staff confirm no hours, not "not paid". */}
       <div className="min-w-0 break-words sm:flex-1 sm:basis-48"><p className="font-medium">{row.label}{row.salaried ? ' (salaried)' : ''} · {row.resolved ? (row.awaiting_hours && !row.excluded ? 'No hours this period' : 'Not paid this time') : 'Missing'}</p>

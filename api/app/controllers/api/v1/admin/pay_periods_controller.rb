@@ -191,6 +191,13 @@ module Api
           end
           offered = PayrollExpectedEntries.new(@pay_period).usual_pay_employee_ids
           refused = requested - offered
+          # A second tab or a double click: they were just added.
+          already = @pay_period.payroll_items.where(employee_id: refused).includes(:employee).map(&:employee).compact
+          if already.any?
+            names = already.sort_by { |employee| [ employee.last_name.to_s, employee.first_name.to_s ] }.map(&:full_name)
+            return render json: { error: "#{names.to_sentence} #{names.one? ? 'is' : 'are'} already in this payroll. Reload to see their pay.",
+              code: "usual_pay_already_added", employee_ids: already.map(&:id) }, status: :unprocessable_entity
+          end
           if refused.any?
             names = Employee.where(company_id: @pay_period.company_id, id: refused).order(:last_name, :first_name).map(&:full_name)
             return render json: { error: "Usual pay can't be added for #{names.presence&.to_sentence || 'this person'}. Use Enter pay instead.",
@@ -203,11 +210,12 @@ module Api
           end
           @worksheet_drafts.ensure_no_pending!("Adding usual pay")
           existing_items = @pay_period.payroll_items.preload(employee: :employee_compensation_changes).to_a
-          # The calculation prices by the pay type on the period's end date, so
-          # a row whose pay type changed would be repriced. Staff recalculate
-          # that change themselves first.
-          if (changed = existing_items.find { |item| item.employee && item.employment_type != item.employee.payroll_compensation_on(@pay_period.end_date).employment_type })
-            return render json: { error: "#{changed.employee.full_name}'s pay type changed. Recalculate this payroll first, then add usual pay.",
+          # Kept rows keep their rate, but the calculation reads the pay type,
+          # salary type, pay frequency and contractor pay type as of the
+          # period's last day, so any of them changing since the row was
+          # worked out would reprice it. Staff recalculate that themselves.
+          if (changed = existing_items.find { |item| usual_pay_basis_changed?(item) })
+            return render json: { error: "#{changed.employee&.full_name || 'Someone in this payroll'}'s pay type changed. Recalculate this payroll first, then add usual pay.",
               code: "usual_pay_pay_type_changed" }, status: :unprocessable_entity
           end
           existing = existing_items.map(&:employee_id)
@@ -2282,6 +2290,28 @@ module Api
         end
 
         # Open payroll pays the rate in effect on the pay period end date (M3-4).
+        # The basis the row was worked out with (saved on it by the
+        # calculator) against the employee's basis on the period's last day.
+        # A row without that record can't be shown unchanged, so it counts as
+        # changed.
+        def usual_pay_basis_changed?(item)
+          return true unless item.employee
+
+          saved = item.calculation_context_snapshot.to_h["employee"]
+          return true unless saved.is_a?(Hash)
+
+          # Read as the calculator reads it (PayrollCalculator#employee_value):
+          # a correction reference row uses the employee's own fields.
+          current = if item.timekeeping_source == "correction_reference"
+            item.employee
+          else
+            item.employee.payroll_compensation_on(@pay_period.end_date)
+          end
+          EmployeeCompensationChangeService::BASIS_ATTRIBUTES.any? do |field|
+            !saved.key?(field) || saved[field].presence != current.public_send(field).presence
+          end
+        end
+
         # refresh_setup keeps every saved rate; add_usual_pay keeps the rates
         # of the people already in the run.
         def preserve_entered_rates?(employee)

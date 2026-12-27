@@ -204,6 +204,8 @@ it('says who is missing from the files at the top, and adds usual pay only where
   const headline = screen.getByTestId('people-in-run');
   expect(headline.textContent).toContain('23 of 25 people are in this payroll.');
   expect(headline.textContent).toContain('Not in the files: Grace Steady (salaried), Mia Variable (salaried).');
+  // Said before the click: it recalculates the run and keeps what's entered.
+  expect(screen.getByText('Add their usual pay recalculates this payroll. Everyone’s entered hours and rates stay as they are.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Add their usual pay: Mia Variable' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Enter pay: Mia Variable' }));
   expect(enter).toHaveBeenCalledWith(22);
@@ -225,6 +227,18 @@ it('shows why usual pay could not be added and keeps the person missing', async 
   expect(screen.getByText(/Grace Steady \(salaried\) · Missing/)).toBeTruthy();
 });
 
+it('says so when a second tab or click already added them', async () => {
+  mocks.addUsualPay.mockRejectedValue(new Error('Grace Steady is already in this payroll. Reload to see their pay.'));
+  render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={imported} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Add their usual pay: Grace Steady' }));
+  expect(await screen.findByText('Grace Steady is already in this payroll. Reload to see their pay.')).toBeTruthy();
+});
+
+it('does not explain the recalculation on an approved payroll, where the button is not offered', () => {
+  render(<ExpectedEntriesPanel onUnapprove={vi.fn()} payPeriod={{ ...imported, status: 'approved' }} disabled={false} onRestore={vi.fn()} onCalculate={vi.fn()} onSaved={vi.fn()} onEnterPay={vi.fn()} />);
+  expect(screen.queryByText('Add their usual pay recalculates this payroll. Everyone’s entered hours and rates stay as they are.')).toBeNull();
+});
+
 it('says why usual pay is not offered, and names who is owed an entry or has no hours or pay', () => {
   const partial = { ...imported, expected_entries: { ...imported.expected_entries!,
     people: { in_run: 21, expected: 25, owed: ['Morgan Owner · Pay this period'], no_hours_or_pay: ['Pat Idle'] },
@@ -236,6 +250,7 @@ it('says why usual pay is not offered, and names who is owed an entry or has no 
   expect(headline).toContain('In the run with no hours or pay: Pat Idle.');
   expect(screen.getByText('Started Dec 25. Enter the amount for the days worked.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Add their usual pay: Grace Steady' })).toBeNull();
+  expect(screen.queryByText('Add their usual pay recalculates this payroll. Everyone’s entered hours and rates stay as they are.')).toBeNull();
   expect(screen.getByRole('button', { name: 'Enter pay: Grace Steady' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Not paid this time: Grace Steady' })).toBeTruthy();
 });
