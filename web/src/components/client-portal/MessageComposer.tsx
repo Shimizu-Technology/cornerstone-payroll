@@ -30,6 +30,11 @@ type Props = {
   disabled?: boolean;
   rows?: number;
   actions?: ReactNode;
+  /** Answering a file request: one upload button (no library picker), with its own label. */
+  uploadLabel?: string;
+  uploadOnly?: boolean;
+  /** Keep Send and Upload in view at the bottom of the screen while the form is on it. */
+  stickyActions?: boolean;
   /** The toast after a successful send. */
   sentMessage?: string;
   onSend: (payload: ComposerSend) => Promise<ComposerSent>;
@@ -45,7 +50,7 @@ function uploadMessage(error: unknown): string {
 // the message is then sent with its own retry key. A failure at either step
 // keeps the text and every file that already uploaded, and a retry reuses
 // both keys, so nothing is saved twice.
-export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, sentMessage = 'Message sent.', onSend }: Props): ReactElement {
+export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, uploadLabel = 'Upload and attach', uploadOnly = false, stickyActions = false, sentMessage = 'Message sent.', onSend }: Props): ReactElement {
   const { notify } = useFeedback();
   const statusId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -198,13 +203,13 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
         onChange={event => { addFiles(Array.from(event.target.files || [])); event.target.value = ''; }} />
       {error && <p role="alert" className="whitespace-pre-line text-sm text-danger-700">{error}</p>}
       <p id={statusId} role="status" aria-live="polite" className="text-sm text-neutral-600">{status}</p>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={`flex flex-wrap items-center gap-2 ${stickyActions ? 'sticky bottom-0 z-10 -mx-1 bg-white px-1 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]' : ''}`}>
         <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => fileInput.current?.click()}>
-          <Paperclip className="mr-2 h-4 w-4" aria-hidden />Upload and attach
+          <Paperclip className="mr-2 h-4 w-4" aria-hidden />{uploadLabel}
         </Button>
-        <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => setPickerOpen(true)}>
+        {!uploadOnly && <Button type="button" variant="outline" disabled={busy || room <= 0} onClick={() => setPickerOpen(true)}>
           <FolderOpen className="mr-2 h-4 w-4" aria-hidden />Choose existing file
-        </Button>
+        </Button>}
         {actions}
         <Button type="submit" disabled={busy} className="ml-auto">
           <Send className="mr-2 h-4 w-4" aria-hidden />{sending ? 'Sending…' : submitLabel}

@@ -122,6 +122,8 @@ module PortalNotifications
           build_payroll_commit_receipt_message(event: events.first, app_user: app_user)
         elsif self.class.payroll_review_batch?(events)
           build_payroll_review_message(audience: audience, events: events, app_user: app_user)
+        elsif audience == "client" && events.all? { |event| event.event_type == "file_requested" }
+          build_file_request_message(audience: audience, events: events)
         else
           build_portal_message(audience: audience, delivery_mode: delivery_mode, events: events)
         end
@@ -256,6 +258,8 @@ module PortalNotifications
       return [ :w9_status, event.company_id ] if event.event_type == "w9_status_changed"
       return [ :w9_link_reported, event.metadata["employee_id"] ] if event.event_type == "w9_link_reported"
       return [ :w4_link_reported, event.metadata["employee_id"] ] if event.event_type == "w4_link_reported"
+      # One email per request, so each one can say its own due date and link to it.
+      return [ :file_requested, event.company_id, event.metadata["file_request_id"] ] if event.event_type == "file_requested"
       return :file_requests if FILE_REQUEST_EVENTS.include?(event.event_type)
       return [ :contact_confirmation, event.company_id ] if event.event_type == "employee_contact_confirmation_requested"
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
@@ -420,6 +424,34 @@ module PortalNotifications
       )
     end
 
+    # A file request, told plainly: who asked (the firm, by its own name),
+    # that it is a file request, and by when. Never the request's title,
+    # which staff type and could be private. The link opens that request.
+    def build_file_request_message(audience:, events:)
+      event = events.first
+      company = event.company
+      firm = safe_display_text(company.organization&.name)
+      company_name = safe_display_text(company.name) || "your company"
+      request = PortalFileRequest.find_by(id: event.metadata["file_request_id"], company_id: event.company_id)
+      due = request&.due_on ? "It's needed by #{request.due_on.strftime('%b %-d, %Y')}." : "It has no due date."
+      heading = "#{firm || 'Your payroll firm'} asked for a file"
+      subject = "#{heading} — #{company_name}"
+      footer_lines = [ footer ]
+      if company.demo?
+        subject = "[Demo] #{subject}"
+        footer_lines.unshift("Demo company. Not a real payroll record.")
+      end
+
+      EmployeeEmails::Message.new(
+        brand: portal_brand(audience: audience, events: events, subtitle: "Portal"),
+        subject: subject, preheader: "A file request for #{company_name}. #{due}",
+        heading: heading,
+        paragraphs: [ company_name, "#{firm || 'Your payroll firm'} sent you a file request in the portal. #{due}",
+                      "Open the request to see which file is needed and send it." ],
+        action: { label: "Open the request", url: portal_url(audience, events) }, footer_lines: footer_lines
+      )
+    end
+
     # One kind of received form: all W-4s or all W-9s. The dispatcher batches
     # them on their own (destination_group), so a mix only comes from an
     # older batch, which reads as a general update.
@@ -493,6 +525,10 @@ module PortalNotifications
         return payroll_review_url(audience: audience, company_id: event.company_id, pay_period_id: event.subject_id)
       end
       if group.is_a?(Array)
+        if group.first == :file_requested
+          query = { thread_id: event.metadata["thread_id"], request: event.metadata["file_request_id"] }.compact.to_query
+          return "#{base}/messages#{query.present? ? "?#{query}" : ''}"
+        end
         return "#{base}/year-end?year=#{group.last}" if group.first.in?(%i[tax_form_paper w2_posting])
         return "#{base}/contact-changes-to-confirm" if group.first == :contact_confirmation
         return "#{base}/employees/#{group.last}" if group.first.in?(%i[w9_link_reported w4_link_reported])
