@@ -97,8 +97,6 @@ export function ClientPayPeriods(): ReactElement {
         periodStatusLabel(period),
         period.can_decide_payroll_review ? "Needs your approval" : "",
         period.test_workspace_role === 'baseline' ? 'Paid (copied history)' : null,
-        period.source.label,
-        period.source.detail,
       ]
         .filter(Boolean)
         .join(' ')
@@ -160,10 +158,9 @@ export function ClientPayPeriods(): ReactElement {
                     <PeriodStatusBadge period={period} />
                   </div>
                   <div className="mt-4 grid grid-cols-2 gap-3">
-                    <MobileField label="Net pay" value={formatCurrency(period.total_net ?? 0)} />
-                    <MobileField label="Gross pay" value={formatCurrency(period.total_gross ?? 0)} />
-                    <MobileField label="Employees" value={period.employee_count} />
-                    <MobileField label="Source" value={period.source.label} />
+                    <MobileField label="Take-home pay" value={formatCurrency(period.total_net ?? 0)} />
+                    <MobileField label="Pay before taxes" value={formatCurrency(period.total_gross ?? 0)} />
+                    <MobileField label="People" value={period.employee_count} />
                   </div>
                   <Button className="mt-4 w-full" variant={period.can_decide_payroll_review ? 'primary' : 'outline'} onClick={() => openPeriod(period)}>
                     {period.can_decide_payroll_review ? 'Review & Approve' : 'View Payroll'}
@@ -178,19 +175,20 @@ export function ClientPayPeriods(): ReactElement {
                 <TableRow>
                   <TableHead>Pay period</TableHead>
                   <TableHead>Pay date</TableHead>
-                  <TableHead>Employees</TableHead>
-                  <TableHead>Gross pay</TableHead>
-                  <TableHead>Net pay</TableHead>
-                  <TableHead>Source</TableHead>
+                  <TableHead>People</TableHead>
+                  <TableHead>Pay before taxes</TableHead>
+                  <TableHead>Take-home pay</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead className="text-right"><span className="sr-only">Open</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody striped>
                 {visiblePayPeriods.map((period) => {
                   const purposeLabel = clientRunPurposeLabel(period);
                   return (
-                  <TableRow key={period.key}>
+                  // The whole row opens the payroll for a mouse; its button is the keyboard way in.
+                  // The button stops its click so the page opens once.
+                  <TableRow key={period.key} className="cursor-pointer hover:bg-primary-50/50" onClick={() => openPeriod(period)}>
                     <TableCell className="font-medium text-gray-900">
                       <div className="flex flex-wrap items-center gap-2">
                         <span>{formatDateRange(period.start_date, period.end_date)}</span>
@@ -201,12 +199,11 @@ export function ClientPayPeriods(): ReactElement {
                     <TableCell>{period.employee_count}</TableCell>
                     <TableCell>{formatCurrency(period.total_gross ?? 0)}</TableCell>
                     <TableCell>{formatCurrency(period.total_net ?? 0)}</TableCell>
-                    <TableCell><Badge variant={period.record_type === 'imported' ? 'warning' : 'default'}>{period.source.label}</Badge></TableCell>
                     <TableCell>
                       <PeriodStatusBadge period={period} />
                     </TableCell>
-                    <TableCell className="text-right">
-                      <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-11" onClick={() => openPeriod(period)}>
+                    <TableCell className="w-px whitespace-nowrap text-right">
+                      <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-11" onClick={(event) => { event.stopPropagation(); openPeriod(period); }}>
                         {period.can_decide_payroll_review ? 'Review & approve' : 'View'}
                       </Button>
                     </TableCell>

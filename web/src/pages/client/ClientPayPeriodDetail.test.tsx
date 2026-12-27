@@ -382,11 +382,11 @@ function reviewPeriod(overrides: Record<string, unknown> = {}) {
     totals: serverTotals, can_download_payroll: false,
     payroll_items: [
       { id: 1, employee_id: 1, employee_name: 'Ana Check', employment_type: 'hourly', payment_method: 'paper_check', gross_pay: 1800, net_pay: 1500,
-        reported_tips: '340.0', tips_paid_in_cash: '0.0', taxes_total: '275.00', total_deductions: 300 },
+        reported_tips: '340.0', tips_paid_in_cash: '0.0', taxes_total: '275.00', other_deductions: '25.0', total_deductions: 300 },
       { id: 2, employee_id: 2, employee_name: 'Ben Deposit', employment_type: 'salary', payment_method: 'direct_deposit', gross_pay: 3411.11, net_pay: 2663.71,
-        reported_tips: '410.0', tips_paid_in_cash: '410.0', taxes_total: '337.40', total_deductions: 747.4 },
+        reported_tips: '410.0', tips_paid_in_cash: '410.0', taxes_total: '337.40', other_deductions: '0.0', total_deductions: 747.4 },
       { id: 3, employee_id: 3, employee_name: 'Cy Leave', employment_type: 'hourly', payment_method: 'none', gross_pay: 0, net_pay: 0,
-        reported_tips: '0.0', tips_paid_in_cash: '0.0', taxes_total: '0.00', total_deductions: 0 },
+        reported_tips: '0.0', tips_paid_in_cash: '0.0', taxes_total: '0.00', other_deductions: '0.0', total_deductions: 0 },
     ],
     ...overrides,
   };
@@ -420,12 +420,14 @@ it('shows how each person is paid and their tips, sorts by pay, and opens a phon
   const row = await screen.findByRole('row', { name: /Ben Deposit/ });
   expect(within(row).getByText('Salary · Bank deposit')).toBeTruthy();
   expect(screen.getAllByRole('columnheader').map(th => th.textContent?.trim())).toEqual([
-    'Employee', 'Hours', 'Rate', 'Pay before taxes', 'Tips', 'Taxes', 'Tips paid in cash', 'Total deductions', 'Take-home pay',
+    'Employee', 'Hours', 'Rate', 'Pay before taxes', 'Tips', 'Taxes', 'Tips paid in cash', 'Other deductions', 'Total deductions', 'Take-home pay',
   ]);
   const cells = within(row).getAllByRole('cell').map(cell => cell.textContent?.trim());
   expect(cells[4]).toBe('$410.00');
   expect(cells[5]).toBe('$337.40');
   expect(cells[6]).toBe('$410.00');
+  expect(cells[7]).toBe('$0.00');
+  expect(cells[8]).toBe('$747.40');
 
   const names = () => within(screen.getByRole('table')).getAllByRole('row').slice(1).map(r => within(r).getAllByRole('cell')[0].querySelector('p')?.textContent);
   expect(names()).toEqual(['Ana Check', 'Ben Deposit', 'Cy Leave']);
