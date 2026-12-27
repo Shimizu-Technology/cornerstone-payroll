@@ -260,6 +260,8 @@ export function InvoiceNew() {
     if (next) askedAt.current = Date.now();
     setAskState(next);
   }, []);
+  // The last press got no answer, so what the server said before it may no longer be true.
+  const [unanswered, setUnanswered] = useState(false);
   const [pollingStopped, setPollingStopped] = useState(false);
   const [firmForm, setFirmForm] = useState({ name: '', address: '', email: '' });
   const [customerDraft, setCustomerDraft] = useState<CustomerDraft | null>(null);
@@ -297,6 +299,7 @@ export function InvoiceNew() {
   /** What the server says now about this page's invoice. */
   const applyAnswer = useCallback((answer: InvoiceSaveAndSendResult) => {
     setResult(answer);
+    setUnanswered(false);
     upsertRecipient(answer.invoice?.invoice_recipient);
     const numbered = answer.invoice && (answer.invoice.archived || answer.invoice.base_status !== 'draft');
     setPage((current) => ({ ...current, saved: true, form: numbered ? formFromInvoice(answer.invoice) : current.form }));
@@ -405,6 +408,7 @@ export function InvoiceNew() {
         const next = await invoicesApi.saveAndSendState(pollingKey);
         if (active) {
           upsertRecipient(next.invoice?.invoice_recipient);
+          setUnanswered(false);
           setResult((current) => current && JSON.stringify(current.email_state) === JSON.stringify(next.email_state)
             ? { ...current, invoice: next.invoice } : next);
         }
@@ -591,6 +595,12 @@ export function InvoiceNew() {
       const refused = !answer.saved || answer.step === 'confirm' || answer.step === 'deleted';
       applyAnswer(answer);
       if (answer.email_state?.next_action === 'none') setCorrectedEmail(null);
+      // The draft isn't what was confirmed: show the draft as saved, so the
+      // form, the total and the next question agree with the answer.
+      if (confirmed && answer.step === 'confirm'
+        && (Number(answer.invoice.total_amount) !== confirmed.total || answer.invoice.invoice_recipient_id !== confirmed.recipientId)) {
+        setForm(() => formFromInvoice(answer.invoice));
+      }
       if (confirmed && !refused) {
         setPage((current) => ({
           ...current,
@@ -608,7 +618,8 @@ export function InvoiceNew() {
       if (body?.invoice && (body.saved || body.step === 'deleted')) {
         remember(body as InvoiceSaveAndSendResult);
       } else if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
-        // No answer to go by: say only what is known.
+        // No answer to go by: say only what is known, without the older answer beside it.
+        setUnanswered(true);
         setProblem(noAnswerMessage(mode, issued ? invoiceNumber : null));
       } else {
         setProblem(errorMessage(error, mode === 'draft' ? 'The draft wasn’t saved. Try again.' : 'Nothing was saved or sent. Try again.'));
@@ -668,6 +679,7 @@ export function InvoiceNew() {
     if (busyRef.current) return;
     setPage({ ...freshPage(), form: { ...emptyForm(), profileId: form.profileId } });
     setResult(null);
+    setUnanswered(false);
     setCorrectedEmail(null);
     setProblem(null);
     setCustomerDraft(null);
@@ -942,7 +954,7 @@ export function InvoiceNew() {
               <div className="mt-5 space-y-3" aria-live="polite">
                 {problem && <Alert tone="error">{problem}</Alert>}
                 {/* The server's answer to this press, else what it says now about the invoice's email. */}
-                {result?.error ? <Alert tone="error">{result.error}</Alert> : emailState && (
+                {!unanswered && (result?.error ? <Alert tone="error">{result.error}</Alert> : emailState && (
                   <Alert tone={emailState.tone} data-testid="invoice-email-state">
                     {emailState.sending
                       ? <span className="flex items-start gap-2"><Loader2 aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 animate-spin motion-reduce:animate-none" /><span>{emailState.sentence}</span></span>
@@ -951,8 +963,8 @@ export function InvoiceNew() {
                         : emailState.sentence}
                     {emailState.sending && pollingStopped && <span className="mt-1 block">It’s waiting in the send queue and goes out within a few minutes. You can leave this page.</span>}
                   </Alert>
-                )}
-                {result?.notice && <Alert tone="info">{result.notice}</Alert>}
+                ))}
+                {!unanswered && result?.notice && <Alert tone="info">{result.notice}</Alert>}
               </div>
 
               {canSend && (

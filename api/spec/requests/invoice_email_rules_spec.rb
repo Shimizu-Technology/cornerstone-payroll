@@ -9,6 +9,7 @@ require "rails_helper"
 # service is stubbed and its calls are counted.
 RSpec.describe "Invoice email rules", type: :request do
   include ActiveJob::TestHelper
+  include ActiveSupport::Testing::TimeHelpers
 
   let!(:firm) { create(:company, name: "Lagoon Ledger Co", email: "office@lagoon-ledger.example") }
   let(:organization) { firm.organization }
@@ -144,6 +145,71 @@ RSpec.describe "Invoice email rules", type: :request do
       patch "/api/v1/admin/invoice_send_schedules/#{panel.id}", params: { retry: true }, as: :json
       expect(response).to have_http_status(:unprocessable_entity), response.body
       expect(response.parsed_body["error"]).to include("$250.00", "Check the message")
+    end
+
+    describe "changing a send that waits, after a part payment" do
+      let(:words) { { subject: "Your invoice", body: "Hello, $450.00 is due by January 12. Thank you." } }
+      let(:waiting) do
+        schedule = issued_with_send
+        schedule.update_columns(status: "cancelled")
+        post "/api/v1/admin/invoice_send_schedules", params: {
+          invoice_id: schedule.invoice_id, recipients: [ "books@harbor-bakery.example" ], send_at: 1.hour.from_now.iso8601, **words
+        }, as: :json
+        expect(response).to have_http_status(:created), response.body
+        InvoiceSendSchedule.find(response.parsed_body.dig("invoice_send_schedule", "id"))
+      end
+
+      # The Invoices page always sends the subject and message back.
+      def change_and_run(schedule, **changes)
+        patch "/api/v1/admin/invoice_send_schedules/#{schedule.id}",
+              params: { recipients: [ "books@harbor-bakery.example" ], send_at: 2.hours.from_now.iso8601, **words, **changes }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        travel_to(3.hours.from_now) { InvoiceScheduledSender.send!(schedule.id) }
+        schedule.reload
+      end
+
+      it "still refuses the old words when only the time or address changed" do
+        pay(waiting.invoice, "200.00")
+
+        change_and_run(waiting, recipients: [ "accounts@harbor-bakery.example" ])
+        expect(messages).to be_empty
+        expect(waiting).to have_attributes(status: "failed")
+        expect(waiting.last_error).to include("$450.00 was due", "$250.00 is due now")
+      end
+
+      it "still refuses them when only the subject changed, because the message names the old amount" do
+        pay(waiting.invoice, "200.00")
+
+        change_and_run(waiting, subject: "Your December invoice")
+        expect(messages).to be_empty
+        expect(waiting).to have_attributes(status: "failed")
+      end
+
+      it "sends a message written again for the amount due now" do
+        pay(waiting.invoice, "200.00")
+
+        change_and_run(waiting, body: "Hello, $250.00 is due by January 12. Thank you.")
+        expect(waiting).to have_attributes(status: "sent")
+        expect(messages.sole[:text]).to include("$250.00 is due")
+      end
+
+      it "sends a new subject with the invoice's own message made for the amount due now" do
+        waiting.update_columns(rendered_subject: nil, rendered_body: nil)
+        pay(waiting.invoice, "200.00")
+
+        change_and_run(waiting, subject: "Your December invoice", body: "")
+        expect(waiting).to have_attributes(status: "sent")
+        expect(messages.sole).to include(subject: "Your December invoice")
+        expect(messages.sole[:text]).to include("The amount due is $250.00")
+      end
+    end
+
+    it "says an email scheduled for later is waiting, not being sent" do
+      schedule = issued_with_send
+      expect(email_state).to include("sending" => true)
+
+      schedule.update_columns(send_at: 2.days.from_now)
+      expect(email_state).to include("sending" => false, "next_action" => "none", "sentence" => a_string_including("is waiting to go on"))
     end
   end
 

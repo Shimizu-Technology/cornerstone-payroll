@@ -146,7 +146,7 @@ class InvoiceEmailState
       send_to: send_to,
       seen_send_id: latest&.id,
       deleted: invoice.archived?,
-      sending: active.present? && !closed?
+      sending: active.present? && !closed? && !waiting?(active)
     }
   end
 
@@ -226,8 +226,23 @@ class InvoiceEmailState
     { text_amount_due: (format("%.2f", due_now) if schedule.rendered_subject.present? || schedule.rendered_body.present?) }
   end
 
+  # The same after a pending send is changed. Call it once the change is saved.
+  # The amount due usually stands in the message, so words count as written for
+  # today's amount only when the message itself changed, or when it is left
+  # blank (it is then made at sending) and the subject changed. A new time or
+  # address keeps the amount the words were written for, and the sender still
+  # refuses them once that changed.
+  def rewritten_metadata(schedule)
+    return {} unless schedule.saved_change_to_rendered_body? ||
+                     (schedule.saved_change_to_rendered_subject? && schedule.rendered_body.blank?)
+
+    written_metadata(schedule)
+  end
+
   private
 
+  # Scheduled for later, so nothing is going out yet.
+  def waiting?(send) = send.status == "pending" && send.send_at > Time.current
   def number = invoice.display_number
   def to(send) = send.recipients.join(", ")
   def due_now = BigDecimal(invoice.balance_due.to_s).round(2)
@@ -262,7 +277,7 @@ class InvoiceEmailState
 
       return "Its waiting email to #{to(send)} won't be sent."
     end
-    if send.status == "pending" && send.send_at > Time.current
+    if waiting?(send)
       return "Invoice #{number}'s email to #{to(send)} is waiting to go on " \
              "#{send.send_at.in_time_zone('Pacific/Guam').strftime('%b %-d at %-l:%M %p')}."
     end
@@ -306,7 +321,7 @@ class InvoiceEmailState
   end
 
   def active_message(send)
-    if send.status == "pending" && send.send_at > Time.current
+    if waiting?(send)
       "Invoice #{number} already has an email waiting to go to #{to(send)} on " \
         "#{send.send_at.in_time_zone('Pacific/Guam').strftime('%b %-d at %-l:%M %p')}. Change or cancel that one instead."
     else

@@ -77,8 +77,9 @@ module Api
               if updates.present?
                 metadata = { send_schedule_id: schedule.id, send_at: schedule.send_at.iso8601,
                              recipients: schedule.recipients, subject: schedule.rendered_subject }.compact
-                # New words are kept with the amount due they were written for.
-                metadata.merge!(state.written_metadata(schedule)) if updates.key?(:rendered_subject) || updates.key?(:rendered_body)
+                # The page sends the words back every time; only new words are
+                # kept with today's amount due.
+                metadata.merge!(state.rewritten_metadata(schedule))
                 InvoiceEvent.record!(invoice: schedule.invoice, event_type: "email_schedule_updated", actor: current_user, metadata: metadata)
               end
             end
