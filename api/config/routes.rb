@@ -1962,6 +1962,7 @@ Rails.application.routes.draw do
           collection do
             post :import
             post :save_and_send
+            get :save_and_send_state
           end
           member do
             patch :update_status

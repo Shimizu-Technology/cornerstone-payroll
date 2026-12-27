@@ -55,13 +55,19 @@ class InvoiceSendSchedule < ApplicationRecord
   end
   private_class_method :send_lock_key
 
-  # The email service may have taken it: a send that stopped after it was
-  # handed over (or a worker that stopped mid-send) can't say it didn't go.
   UNCONFIRMED_ERROR = "Not confirmed by the email service"
   INTERRUPTED_ERROR = "Sending was interrupted"
 
+  # first_claimed_at is when this send was first handed to the email service,
+  # under its provider key (invoice-send-<id>); the sender stamps it just
+  # before handing over. Blank means the email service never had it. (Sends
+  # claimed before this rule stamped it at the claim, so they count as handed
+  # over: the safe side.)
+  def handed_over? = first_claimed_at.present?
+
+  # A stopped send the email service may have taken: it may have gone out.
   def delivery_unknown?
-    status == "failed" && last_error.to_s.start_with?(UNCONFIRMED_ERROR, INTERRUPTED_ERROR)
+    status == "failed" && handed_over?
   end
 
   private

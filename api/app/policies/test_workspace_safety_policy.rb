@@ -106,7 +106,7 @@ class TestWorkspaceSafetyPolicy
   # Firm books are shared live records even while a copied payroll client is
   # selected. New finance actions fail closed until reviewed as read-only.
   FINANCE_READ_ACTIONS = {
-    "api/v1/admin/invoices" => %w[index show preview_pdf download_artifact],
+    "api/v1/admin/invoices" => %w[index show preview_pdf download_artifact save_and_send_state],
     "api/v1/admin/invoice_receivables" => %w[show statement],
     "api/v1/admin/expenses" => %w[index show export download_artifact],
     "api/v1/admin/finance_overviews" => %w[show],

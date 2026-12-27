@@ -26,28 +26,14 @@ module Api
           send_now = ActiveModel::Type::Boolean.new.cast(params[:send_now])
           send_at = send_now ? Time.current : Time.iso8601(params.require(:send_at))
           schedule = Invoice.transaction do
-            # The same lock the one-page "Save and send" takes, so two screens
-            # never email one invoice twice at the same time. Everything about
-            # the invoice is checked after it, as it is now.
-            invoice.lock!
-            refuse_unsendable!(invoice)
-            recipients = InvoiceSendSchedule.normalize_recipients(params[:recipients].presence || invoice.invoice_recipient.email)
-            refuse_active_send!(invoice)
-
-            row = InvoiceSendSchedule.create!(
-              organization: invoice.organization,
-              finance_book: current_finance_book,
-              invoice: invoice,
-              created_by: current_user,
-              recipients: recipients,
-              send_at: send_at,
-              rendered_subject: content[:rendered_subject],
-              rendered_body: content[:rendered_body]
+            # The invoice's row lock first, as on every path that emails an
+            # invoice; InvoiceEmailState decides under it.
+            state = InvoiceEmailState.lock(invoice.id)
+            state.queue_from_invoices!(
+              recipients: InvoiceSendSchedule.normalize_recipients(params[:recipients].presence || state.invoice.invoice_recipient.email),
+              send_at: send_at, subject: content[:rendered_subject], body: content[:rendered_body],
+              actor: current_user, finance_book: current_finance_book
             )
-            InvoiceEvent.record!(invoice: invoice, event_type: "email_scheduled", actor: current_user,
-                                 metadata: { send_schedule_id: row.id, send_at: send_at.iso8601, recipients: recipients,
-                                             subject: row.rendered_subject }.compact)
-            row
           end
           if send_now
             begin
@@ -61,7 +47,7 @@ module Api
           render json: { invoice_send_schedule: payload(schedule) }, status: :created
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
-        rescue ArgumentError => e
+        rescue ArgumentError, InvoiceEmailState::Refused => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
@@ -70,19 +56,10 @@ module Api
           # The invoice first, then its send, in the same order as every other
           # path (save and send, create), so two screens never deadlock.
           Invoice.transaction do
-            invoice = Invoice.lock.find(schedule.invoice_id)
+            state = InvoiceEmailState.lock(schedule.invoice_id)
             schedule.lock!
             if params[:retry] == true || params[:retry] == "true"
-              raise ArgumentError, "Only failed invoice emails can be retried" unless schedule.status == "failed"
-              if schedule.first_claimed_at.present? && schedule.first_claimed_at <= 24.hours.ago
-                raise ArgumentError, "The provider idempotency window has expired; verify delivery and create a new schedule"
-              end
-              refuse_unsendable!(invoice)
-              refuse_active_send!(invoice, except: schedule)
-
-              schedule.update!(status: "pending", last_error: nil)
-              InvoiceEvent.record!(invoice: schedule.invoice, event_type: "email_retry_requested", actor: current_user,
-                                   metadata: { send_schedule_id: schedule.id })
+              state.retry_from_invoices!(schedule, actor: current_user)
             elsif schedule.status != "pending"
               raise ArgumentError, "Only pending invoice emails can be cancelled or changed"
             elsif params[:cancel] == true || params[:cancel] == "true"
@@ -98,9 +75,11 @@ module Api
               updates.merge!(email_content_params)
               schedule.update!(updates)
               if updates.present?
-                InvoiceEvent.record!(invoice: schedule.invoice, event_type: "email_schedule_updated", actor: current_user,
-                                     metadata: { send_schedule_id: schedule.id, send_at: schedule.send_at.iso8601,
-                                                 recipients: schedule.recipients, subject: schedule.rendered_subject }.compact)
+                metadata = { send_schedule_id: schedule.id, send_at: schedule.send_at.iso8601,
+                             recipients: schedule.recipients, subject: schedule.rendered_subject }.compact
+                # New words are kept with the amount due they were written for.
+                metadata.merge!(state.written_metadata(schedule)) if updates.key?(:rendered_subject) || updates.key?(:rendered_body)
+                InvoiceEvent.record!(invoice: schedule.invoice, event_type: "email_schedule_updated", actor: current_user, metadata: metadata)
               end
             end
           end
@@ -109,7 +88,7 @@ module Api
           render json: { error: "Scheduled email not found" }, status: :not_found
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
-        rescue ArgumentError => e
+        rescue ArgumentError, InvoiceEmailState::Refused => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
@@ -126,30 +105,6 @@ module Api
           content[:rendered_subject] = params[:subject].to_s.squish.presence if params.key?(:subject)
           content[:rendered_body] = params[:body].to_s.strip.presence if params.key?(:body)
           content
-        end
-
-        def refuse_unsendable!(invoice)
-          raise ArgumentError, "Invoice #{invoice.display_number} was deleted, so it can't be emailed" if invoice.archived?
-          raise ArgumentError, "Only unpaid open invoices can be scheduled for email" unless invoice.open? && invoice.balance_due.positive?
-          raise ArgumentError, "An issued PDF is required" unless invoice.primary_artifact&.content_type == "application/pdf"
-        end
-
-        # One waiting email per invoice: pending, queued or sending.
-        def refuse_active_send!(invoice, except: nil)
-          active = InvoiceSendSchedule.where(invoice_id: invoice.id, status: %w[pending queued sending])
-          active = active.where.not(id: except.id) if except
-          active = active.order(:id).last
-          raise ArgumentError, active_send_message(invoice, active) if active
-        end
-
-        def active_send_message(invoice, schedule)
-          to = schedule.recipients.join(", ")
-          if schedule.status == "pending" && schedule.send_at > Time.current
-            "Invoice #{invoice.display_number} already has an email waiting to go to #{to} on " \
-              "#{schedule.send_at.in_time_zone('Pacific/Guam').strftime('%b %-d at %-l:%M %p')}. Change or cancel that one instead."
-          else
-            "Invoice #{invoice.display_number} is already being emailed to #{to}. Wait for that email to finish before sending another."
-          end
         end
 
         # subject/body are null until the send is claimed when the schedule

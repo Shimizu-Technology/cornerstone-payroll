@@ -198,7 +198,7 @@ RSpec.describe "Invoice: save and send races", type: :request do
     arrived = Queue.new
     release = Queue.new
     # Held inside the invoice's row lock, after "is there a live send?".
-    hold_first(:save_and_send_unsendable, arrived, release, only_if: -> { Invoice.connection.transaction_open? })
+    hold_first(:save_and_send_change, arrived, release, only_if: -> { Invoice.connection.transaction_open? })
     this_page = request_in_thread(:post, "/api/v1/admin/invoices/save_and_send", send_params(key, seen_send_id: cancelled.id))
     pop(arrived)
     invoices_page = request_in_thread(:post, "/api/v1/admin/invoice_send_schedules",
@@ -227,7 +227,7 @@ RSpec.describe "Invoice: save and send races", type: :request do
     first = result(request_in_thread(:post, "/api/v1/admin/invoices/save_and_send", send_params(SecureRandom.uuid)))
     expect(first.first).to eq(200), first.inspect
     schedule = InvoiceSendSchedule.where(invoice_id: first.last.dig("invoice", "id")).sole
-    schedule.update_columns(status: "failed", attempts: 1, first_claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
+    schedule.update_columns(status: "failed", attempts: 1, claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
 
     holding = Queue.new
     release = Queue.new
@@ -257,5 +257,73 @@ RSpec.describe "Invoice: save and send races", type: :request do
 
     expect(result(retry_request).first).to eq(200)
     expect(schedule.reload.status).to eq("pending")
+  end
+
+  # Holds the invoice's row on its own connection until released.
+  def hold_invoice(invoice_id)
+    holding = Queue.new
+    release = Queue.new
+    @releases << release
+    holder = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        Invoice.transaction do
+          Invoice.lock.find(invoice_id)
+          holding << true
+          pop(release)
+        end
+      end
+    end
+    @workers << holder
+    pop(holding)
+    release
+  end
+
+  def send_row_free?(schedule_id)
+    InvoiceSendSchedule.transaction do
+      InvoiceSendSchedule.connection.execute("SELECT id FROM invoice_send_schedules WHERE id = #{Integer(schedule_id)} FOR UPDATE NOWAIT")
+    end
+    true
+  rescue ActiveRecord::LockWaitTimeout, ActiveRecord::StatementInvalid
+    false
+  end
+
+  # The sender takes the invoice's row before its send's, when it claims and
+  # when it records the delivery, like every other path (review 4).
+  it "locks the invoice before the send in the sender, both to claim and to record the delivery" do
+    first = result(request_in_thread(:post, "/api/v1/admin/invoices/save_and_send", send_params(SecureRandom.uuid)))
+    expect(first.first).to eq(200), first.inspect
+    schedule = InvoiceSendSchedule.where(invoice_id: first.last.dig("invoice", "id")).sole
+    allow(StagingMailTransport).to receive(:available?).and_return(true)
+    allow(ENV).to receive(:[]).and_call_original
+    allow(ENV).to receive(:[]).with("INVOICE_MAILER_FROM_EMAIL").and_return("invoices@example.com")
+    delivering = Queue.new
+    answer = Queue.new
+    @releases << answer
+    allow(StagingMailTransport).to receive(:deliver) do
+      delivering << true
+      pop(answer)
+      { "id" => "synthetic-ordered" }
+    end
+
+    claim_release = hold_invoice(schedule.invoice_id)
+    sender = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection { InvoiceScheduledSender.send!(schedule.id) }
+    end
+    @workers << sender
+    sleep 0.5
+    expect(sender).to be_alive # waiting for the invoice to claim
+    expect(send_row_free?(schedule.id)).to be(true)
+    claim_release << true
+    pop(delivering)
+
+    record_release = hold_invoice(schedule.invoice_id)
+    answer << true
+    sleep 0.5
+    expect(sender).to be_alive # waiting for the invoice to record the delivery
+    expect(send_row_free?(schedule.id)).to be(true)
+    record_release << true
+
+    expect(sender.join(30)).to be_truthy
+    expect(schedule.reload).to have_attributes(status: "sent", provider_reference: "synthetic-ordered")
   end
 end

@@ -7123,12 +7123,36 @@ export interface InvoiceFirmDetails {
   address: string | null;
 }
 
-/** The answer to Save and send: the saved invoice and its newest email, if any. */
+/**
+ * What has happened to a saved invoice's email, decided on the server from all
+ * of its sends (InvoiceEmailState). The page draws only this, never a copy.
+ */
+export interface InvoiceEmailState {
+  /** The plain sentence: what happened to its email and what to do now. */
+  sentence: string;
+  tone: 'success' | 'info' | 'warning' | 'error';
+  /** send: a new email, confirmed first. send_again: the stopped one again. none: nothing to do. */
+  next_action: 'send' | 'send_again' | 'none';
+  /** Send again repeats the stopped send itself, so it can go without asking again. */
+  repeat: boolean;
+  /** Said in the confirmation of a new email while an earlier one may have gone. */
+  confirm_note: string | null;
+  /** Where the next email goes unless the person corrects it. */
+  send_to: string[];
+  /** The newest send, as the person sees it now. */
+  seen_send_id: number | null;
+  deleted: boolean;
+  /** An email is waiting or being sent: the page checks again until it settles. */
+  sending: boolean;
+}
+
+/** The answer to Save and send: the saved invoice, its newest email and its email state. */
 export interface InvoiceSaveAndSendResult {
-  /** False only when the invoice was deleted (step "deleted"). */
+  /** False when nothing was saved, or the invoice was deleted. */
   saved: boolean;
   invoice: Invoice;
   send_schedule: InvoiceSendSchedule | null;
+  email_state: InvoiceEmailState;
   /**
    * Which step stopped, when one did: confirm (something changed after it was
    * confirmed), issue (no PDF), email, or deleted (deleted in Invoices).
@@ -7150,6 +7174,8 @@ export interface InvoiceSaveAndSendRequest {
   confirmed_amount_due?: string;
   /** The newest send the person saw when confirming; a newer failed or cancelled one isn't repeated. */
   seen_send_id?: number | null;
+  /** The confirmation said an earlier email may have gone, and the person sent anyway. */
+  unknown_acknowledged?: boolean;
 }
 
 export const invoiceRecipientsApi = {
@@ -7229,6 +7255,9 @@ export const invoicesApi = {
   /** Save, issue and email in one step. The same requestKey never makes or sends a second invoice. */
   saveAndSend: (data: InvoiceSaveAndSendRequest): Promise<InvoiceSaveAndSendResult> =>
     api.post<InvoiceSaveAndSendResult>('/admin/invoices/save_and_send', data),
+  /** The invoice saved from this page's key, as it is now (404 when nothing was saved yet). */
+  saveAndSendState: (requestKey: string): Promise<InvoiceSaveAndSendResult> =>
+    api.get<InvoiceSaveAndSendResult>('/admin/invoices/save_and_send_state', { request_key: requestKey }),
   import: (data: {
     file: File;
     invoice_recipient_id: number;

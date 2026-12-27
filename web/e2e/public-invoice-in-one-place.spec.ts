@@ -27,8 +27,10 @@ function json(route: Route, body: unknown, status = 200): Promise<void> {
 
 type Options = {
   failIssueOnce?: boolean;
-  /** The first email fails (just now, or two days ago). */
+  /** The first email fails before the email service had it. */
   failEmailOnce?: boolean;
+  /** The first email's answer from the email service is lost (just now, or two days ago): it may have gone. */
+  failEmailUnknownOnce?: boolean;
   failEmailOld?: boolean;
   /** Someone cancels the first email before it goes. */
   cancelOnPoll?: boolean;
@@ -45,12 +47,22 @@ type Options = {
   queueFailOnce?: boolean;
   profile?: Record<string, unknown>;
   clients?: Client[];
+  /** A page coming back to an invoice already saved under its key (see reloadTo). */
+  seed?: { key: string; invoice: Record<string, unknown>; schedules?: Partial<Schedule>[]; paid?: number };
 };
-type Schedule = { id: number; invoice_id: number; recipients: string[]; status: string; attempts: number; last_error: string | null; send_at: string; created_at: string; organization_id: number; first_claimed_at?: string | null };
+type Schedule = {
+  id: number; invoice_id: number; recipients: string[]; status: string; attempts: number; last_error: string | null; send_at: string; created_at: string;
+  organization_id: number; first_claimed_at?: string | null;
+  /** The amount due in the text handed to the email service. */
+  renderedDue?: number;
+  /** Seeded rows stay as they are when the job runs. */
+  held?: boolean;
+};
 type Client = { company_id: number; name: string; email: string | null; address: string | null; customer: Record<string, unknown> | null; customer_removed?: boolean };
 
 const FIRM = { name: 'Lagoon Ledger Co', email: 'office@lagoon-ledger.example', phone: null, address: '1 Example Way\nHagåtña, GU 96910' };
-const LIVE = ['pending', 'queued', 'sending', 'sent'];
+const ACTIVE = ['pending', 'queued', 'sending'];
+const DAY_MS = 24 * 3600 * 1000;
 const sameEmails = (left: string[], right: string[]) => left.map((email) => email.toLowerCase()).sort().join(',') === right.map((email) => email.toLowerCase()).sort().join(',');
 const money = (value: number) => `$${value.toFixed(2)}`;
 
@@ -84,11 +96,114 @@ async function fixture(page: Page, options: Options = {}) {
     confirmedTotals: [] as string[],
     confirmedRecipients: [] as number[],
     confirmedAmountsDue: [] as string[],
+    acknowledged: [] as boolean[],
+    stateRequests: 0,
   };
   for (const client of state.clients) if (client.customer) state.recipients.push(client.customer);
+  if (options.seed) {
+    state.invoices.set(options.seed.key, options.seed.invoice);
+    state.paid = options.seed.paid ?? 0;
+    for (const [index, row] of (options.seed.schedules ?? []).entries()) {
+      state.schedules.push({ id: 80 + index, organization_id: 1, invoice_id: options.seed.invoice.id as number, recipients: ['books@harbor-bakery.example'],
+        status: 'pending', attempts: 1, last_error: null, send_at: '2026-12-28T00:00:00Z', created_at: '2026-12-28T00:00:00Z', first_claimed_at: null,
+        renderedDue: 450, held: true, ...row });
+    }
+  }
   const invoiceList = () => [...state.invoices.values()];
   const withPayments = (invoice: Record<string, unknown>) => (invoice.base_status === 'draft' ? invoice
     : { ...invoice, amount_paid: state.paid, balance_due: invoice.base_status === 'voided' ? 0 : Math.max(0, (invoice.total_amount as number) - state.paid) });
+  const sendsFor = (invoice: Record<string, unknown>) => state.schedules.filter((row) => row.invoice_id === invoice.id).sort((left, right) => left.id - right.id);
+  const unknownDelivery = (row: Schedule) => row.status === 'failed' && Boolean(row.first_claimed_at);
+
+  // As the server's InvoiceEmailState: what happened to the invoice's email,
+  // from all of its sends, and what may happen next.
+  const emailState = (raw: Record<string, unknown>) => {
+    const invoice = withPayments(raw);
+    const sends = sendsFor(raw);
+    const newestFirst = [...sends].reverse();
+    const active = newestFirst.find((row) => ACTIVE.includes(row.status));
+    const lastSent = newestFirst.find((row) => row.status === 'sent');
+    const latest = sends.at(-1);
+    const found = newestFirst.find((row) => row.status === 'sent' || unknownDelivery(row));
+    const unknown = found?.status === 'sent' ? undefined : found;
+    const stopped = latest && !active && ['failed', 'cancelled'].includes(latest.status) ? latest : undefined;
+    const number = invoice.invoice_number as string;
+    const due = invoice.balance_due as number;
+    const draft = invoice.base_status === 'draft';
+    const unsendable = draft ? null
+      : invoice.base_status === 'voided' ? `Invoice ${number} was voided, so it can't be emailed.`
+        : due <= 0 ? `Invoice ${number} is already paid in full, so there's nothing to email.`
+          : invoice.base_status !== 'open' ? `Invoice ${number} can't be emailed while it's ${invoice.status as string}.` : null;
+    const closed = Boolean(invoice.archived) || Boolean(unsendable);
+    const to = (row: Schedule) => row.recipients.join(', ');
+    const repeatable = (row: Schedule) => (row.first_claimed_at
+      ? Date.now() - Date.parse(row.first_claimed_at) < DAY_MS && row.renderedDue === due : true);
+    const next = invoice.archived ? 'none' : draft ? 'send' : unsendable || active || lastSent ? 'none' : !latest ? 'send'
+      : latest.status === 'cancelled' ? 'send_again' : repeatable(latest) ? 'send_again' : 'send';
+    let sentence: string;
+    if (invoice.archived && draft) sentence = 'This invoice was deleted in Invoices, so nothing was saved or sent. Start another invoice to bill again.';
+    else if (draft) sentence = "Saved as a draft. It's in your invoice list; nothing was sent. You can keep editing here and send it when you're ready.";
+    else if (invoice.archived && !sends.length) sentence = `Invoice ${number} was deleted in Invoices, so it wasn't emailed. Nothing more will be sent.`;
+    else {
+      const lines: string[] = [];
+      if (invoice.archived) lines.push(`Invoice ${number} was deleted in Invoices.`);
+      if (lastSent) lines.push(`Invoice ${number} was emailed to ${to(lastSent)}.`);
+      if (unknown) lines.push(`It isn't known whether invoice ${number}'s email to ${to(unknown)} went out: the email service didn't confirm it.`);
+      if (stopped && !unknownDelivery(stopped)) {
+        lines.push(stopped.status === 'cancelled' ? `The email for invoice ${number} to ${to(stopped)} was cancelled, so it wasn't sent.`
+          : `Invoice ${number}'s email to ${to(stopped)} didn't go: ${(stopped.last_error || '').replace(/^[A-Z][A-Za-z:]*(Error|Exception):\s*/, '').replace(/^./, (c) => c.toUpperCase())}`);
+      }
+      if (active) {
+        lines.push(closed ? (active.status === 'sending' ? `Its email to ${to(active)} was already being sent, so it may have gone.` : `Its waiting email to ${to(active)} won't be sent.`)
+          : `Invoice ${number} is being emailed to ${to(active)}.`);
+      }
+      if (!sends.length) lines.push(`Invoice ${number} is saved and numbered, but it hasn't been emailed.`);
+      if (invoice.archived) lines.push('Nothing more will be sent.');
+      else if (unsendable) lines.push(unsendable);
+      else if (!active && !lastSent && next === 'send_again') {
+        lines.push(latest!.status === 'cancelled' ? 'To send it now, press Send again and confirm.'
+          : unknownDelivery(latest!) ? "Press Send again to try once more: if it did go, the email service won't send it twice."
+            : "Press Send again to try once more; it won't make a second invoice.");
+      } else if (!active && !lastSent && next === 'send') {
+        lines.push(!latest ? 'To email it, press Send and confirm.'
+          : unknown ? 'Check with the customer whether it arrived. To send a new email anyway, press Send and confirm.'
+            : `To send it with the standard message for ${money(due)}, press Send and confirm.`);
+      }
+      sentence = lines.join(' ');
+    }
+    const onFile = (invoice.invoice_recipient as { email?: string } | undefined)?.email;
+    return {
+      sentence,
+      tone: closed ? 'warning' : active || draft ? 'info' : lastSent && !stopped ? 'success' : latest?.status === 'cancelled' ? 'warning' : latest ? 'error' : 'info',
+      next_action: next,
+      repeat: next === 'send_again' && latest?.status === 'failed',
+      confirm_note: unknown && !closed ? `It isn't known whether the earlier email to ${to(unknown)} went out. If it did, the customer gets this one as well.` : null,
+      send_to: next === 'send_again' ? latest!.recipients : onFile ? [onFile] : latest?.recipients ?? [],
+      seen_send_id: latest?.id ?? null,
+      deleted: Boolean(invoice.archived),
+      sending: Boolean(active) && !closed,
+    };
+  };
+  const payloadFor = (invoice: Record<string, unknown>) => ({
+    saved: !invoice.archived, invoice: withPayments(invoice), send_schedule: sendsFor(invoice).at(-1) ?? null, email_state: emailState(invoice),
+  });
+  // The send job runs between checks: the first try fails or is cancelled when asked to.
+  const runJob = () => {
+    for (const row of state.schedules) {
+      if (row.status !== 'pending' || row.held) continue;
+      row.attempts += 1;
+      const invoice = invoiceList().find((item) => item.id === row.invoice_id)!;
+      const due = withPayments(invoice).balance_due as number;
+      if ((options.failEmailOnce || options.failEmailUnknownOnce || options.failEmailOld) && !state.emailFailed) {
+        state.emailFailed = true;
+        Object.assign(row, { status: 'failed', last_error: 'RuntimeError: the email service is not answering.', renderedDue: due,
+          first_claimed_at: options.failEmailOnce ? null : new Date(Date.now() - (options.failEmailOld ? 2 * DAY_MS : 0)).toISOString() });
+      } else if (options.cancelOnPoll && !state.cancelled) {
+        state.cancelled = true;
+        row.status = 'cancelled';
+      } else { Object.assign(row, { status: 'sent', renderedDue: due }); state.emailsSent += 1; }
+    }
+  };
 
   page.on('console', (message) => { if (message.type() === 'error') console.log(`console error: ${message.text()}`); });
   await page.route('**/api/v1/**', async (route) => {
@@ -152,6 +267,12 @@ async function fixture(page: Page, options: Options = {}) {
       return json(route, { invoice_recipient: saved });
     }
     if (path === '/admin/invoice_recipients') return json(route, { invoice_recipients: state.recipients.filter((row) => row.active !== false) });
+    if (path === '/admin/invoices/save_and_send_state') {
+      state.stateRequests += 1;
+      runJob();
+      const invoice = state.invoices.get(url.searchParams.get('request_key') || '');
+      return invoice ? json(route, payloadFor(invoice)) : json(route, { saved: false, error: 'Nothing has been saved from this page yet.' }, 404);
+    }
     if (path === '/admin/invoices/save_and_send') {
       if (options.dropSendOnce && !body.draft_only && !state.sendDropped) { state.sendDropped = true; return route.abort('connectionreset'); }
       state.saveRequests += 1;
@@ -168,15 +289,14 @@ async function fixture(page: Page, options: Options = {}) {
           credit_total: 0, status: 'draft', base_status: 'draft', archived: false, created_at: '2026-12-28T00:00:00Z', updated_at: '2026-12-28T00:00:00Z' };
         state.invoices.set(body.request_key, invoice);
       }
-      if (options.deleteOnSend) {
-        Object.assign(invoice, { archived: true });
-        return json(route, { saved: false, step: 'deleted', invoice, send_schedule: null, error: 'This invoice was deleted in Invoices, so nothing was saved or sent. Start another invoice to bill again.' }, 410);
-      }
+      const reply = (extra: Record<string, unknown> = {}, status = 200) => json(route, { ...payloadFor(invoice!), saved: true, ...extra }, status);
+      if (options.deleteOnSend) Object.assign(invoice, { archived: true });
+      if (invoice.archived) return reply({ saved: false, step: 'deleted', error: emailState(invoice).sentence }, 410);
       if (invoice.base_status === 'draft') {
         Object.assign(invoice, { invoice_recipient_id: customer.id, recipient_name: customer.name, invoice_recipient: customer, invoice_date: body.invoice.invoice_date,
-          due_date: body.invoice.due_date, total_amount: total, subtotal_amount: total, balance_due: total, line_item_count: lines.length });
+          due_date: body.invoice.due_date, total_amount: total, subtotal_amount: total, balance_due: total, line_item_count: lines.length, line_items: body.invoice.line_items });
       }
-      if (body.draft_only) return json(route, { saved: true, invoice, send_schedule: null });
+      if (body.draft_only) return reply();
       if (options.issueElsewhereOnce && !state.issuedElsewhere) {
         state.issuedElsewhere = true;
         const other = { id: 77, organization_id: 1, company_id: 12, name: 'Reef Diner Sample', email: 'pay@reef-diner.example', address: null, active: true, payment_terms: 'Net 15', template_type: 'standard', default_rate: null };
@@ -184,13 +304,10 @@ async function fixture(page: Page, options: Options = {}) {
         Object.assign(invoice, { invoice_recipient_id: 77, recipient_name: other.name, invoice_recipient: other, base_status: 'open', status: 'open',
           issued_at: '2026-12-28T00:00:00Z', has_artifact: true });
       }
-      const current = withPayments(invoice);
-      const latest = state.schedules.filter((row) => row.invoice_id === invoice!.id).sort((left, right) => right.id - left.id)[0] ?? null;
-      const answer = (extra: Record<string, unknown>, status = 200) => json(route, { saved: true, invoice: current, send_schedule: latest, ...extra }, status);
       state.confirmedTotals.push(body.confirmed_total);
       state.confirmedRecipients.push(body.confirmed_recipient_id);
       state.confirmedAmountsDue.push(body.confirmed_amount_due);
-      const confirmAgain = (error: string) => answer({ step: 'confirm', error }, 409);
+      state.acknowledged.push(Boolean(body.unknown_acknowledged));
       const changed = (): string | null => {
         const now = withPayments(invoice!);
         if (body.confirmed_recipient_id !== now.invoice_recipient_id) return `This invoice is now for ${now.recipient_name}, not the customer you confirmed. Nothing was sent. Check who it’s for and send again.`;
@@ -202,57 +319,48 @@ async function fixture(page: Page, options: Options = {}) {
       };
       if (invoice.base_status === 'draft') {
         const change = changed();
-        if (change) return confirmAgain(change);
-        if (!sameEmails([String(customer.email)], body.recipients)) return confirmAgain('The customer’s email changed. Nothing was sent. Check the email and send again.');
+        if (change) return reply({ step: 'confirm', error: change }, 409);
+        if (!sameEmails([String(customer.email)], body.recipients)) return reply({ step: 'confirm', error: 'The customer’s email changed. Nothing was sent. Check the email and send again.' }, 409);
         if (options.failIssueOnce && !state.issueFailed) {
           state.issueFailed = true;
-          return answer({ step: 'issue', error: 'Saved as a draft, but the invoice PDF couldn’t be made, so nothing was sent. Send again to try once more.' }, 422);
+          return reply({ step: 'issue', error: 'Saved as a draft, but the invoice PDF couldn’t be made, so nothing was sent. Send again to try once more.' }, 422);
         }
         Object.assign(invoice, { base_status: 'open', status: 'open', issued_at: '2026-12-28T00:00:00Z', has_artifact: true });
         if (options.queueFailOnce && !state.queueFailed) {
           state.queueFailed = true;
-          return json(route, { saved: true, invoice: withPayments(invoice), send_schedule: null, step: 'email',
-            error: `Invoice ${invoice.invoice_number as string} is saved and numbered, but its email couldn’t be queued, so it wasn’t sent. Send again to try once more.` }, 422);
+          return reply({ step: 'email', error: `Invoice ${invoice.invoice_number as string} is saved and numbered, but its email couldn’t be queued, so it wasn’t sent. Press Send to try once more.` }, 422);
         }
       }
       // As the server, under the invoice's lock: a live or sent email as it is,
-      // then a send not seen, then the confirmation again.
-      const issuedNow = withPayments(invoice);
-      if (latest && LIVE.includes(latest.status)) {
-        const notice = sameEmails(latest.recipients, body.recipients) ? undefined : `Invoice ${issuedNow.invoice_number}’s email is already going to ${latest.recipients.join(', ')}.`;
-        return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, notice });
+      // then a send not seen, then the confirmation again, then the rules for
+      // another email.
+      const sends = sendsFor(invoice);
+      const live = [...sends].reverse().find((row) => ACTIVE.includes(row.status)) ?? [...sends].reverse().find((row) => row.status === 'sent');
+      if (live) {
+        const notice = sameEmails(live.recipients, body.recipients) ? undefined : `Invoice ${invoice.invoice_number as string}’s email is already going to ${live.recipients.join(', ')}.`;
+        return reply({ notice, send_schedule: live });
       }
-      if (latest && latest.id !== body.seen_send_id) {
-        return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, step: 'email', error: `The email for invoice ${issuedNow.invoice_number} changed while you were away. Nothing was sent.` }, 409);
-      }
+      const latest = sends.at(-1);
+      if (latest && latest.id !== body.seen_send_id) return reply({ step: 'email', error: emailState(invoice).sentence }, 409);
       const change = changed();
-      if (change) return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, step: 'confirm', error: change }, 409);
-      const retryable = (row: Schedule) => !row.first_claimed_at || Date.now() - new Date(row.first_claimed_at).getTime() < 24 * 3600 * 1000;
-      if (latest && latest.status === 'failed' && sameEmails(latest.recipients, body.recipients)) {
-        if (!retryable(latest)) return json(route, { saved: true, invoice: issuedNow, send_schedule: latest, step: 'email', error: 'It failed more than a day ago, so it can’t be tried again from here.' }, 422);
+      if (change) return reply({ step: 'confirm', error: change }, 409);
+      const now = emailState(invoice);
+      if (now.next_action === 'none') return reply({ step: 'email', error: now.sentence }, 422);
+      if (latest?.status === 'failed' && now.next_action === 'send_again' && sameEmails(latest.recipients, body.recipients)) {
         Object.assign(latest, { status: 'pending', last_error: null });
-        return json(route, { saved: true, invoice: issuedNow, send_schedule: latest });
+        return reply();
+      }
+      if (now.confirm_note && !body.unknown_acknowledged) {
+        return reply({ step: 'confirm', error: `It isn't known whether invoice ${invoice.invoice_number as string}'s email went out: the email service didn't confirm it. Check with the customer whether it arrived. If you send a new email and the first did go, they get both.` }, 409);
       }
       state.schedulesCreated += 1;
-      const schedule: Schedule = { id: 90 + state.schedulesCreated, organization_id: 1, invoice_id: invoice.id as number, recipients: body.recipients, status: 'pending', attempts: 0, last_error: null, send_at: '2026-12-28T00:00:00Z', created_at: '2026-12-28T00:00:00Z', first_claimed_at: null };
-      state.schedules.push(schedule);
-      return json(route, { saved: true, invoice: issuedNow, send_schedule: schedule });
+      state.schedules.push({ id: 90 + state.schedulesCreated, organization_id: 1, invoice_id: invoice.id as number, recipients: body.recipients, status: 'pending', attempts: 0,
+        last_error: null, send_at: '2026-12-28T00:00:00Z', created_at: '2026-12-28T00:00:00Z', first_claimed_at: null });
+      return reply();
     }
     if (path === '/admin/invoice_send_schedules') {
       const invoiceId = Number(url.searchParams.get('invoice_id'));
-      // The job runs between polls: the first try fails or is cancelled when asked to.
-      for (const row of state.schedules) {
-        if (row.status !== 'pending') continue;
-        row.attempts += 1;
-        if ((options.failEmailOnce || options.failEmailOld) && !state.emailFailed) {
-          state.emailFailed = true;
-          Object.assign(row, { status: 'failed', last_error: 'RuntimeError: the email service is not answering.',
-            first_claimed_at: new Date(Date.now() - (options.failEmailOld ? 2 * 24 * 3600 * 1000 : 0)).toISOString() });
-        } else if (options.cancelOnPoll && !state.cancelled) {
-          state.cancelled = true;
-          row.status = 'cancelled';
-        } else { row.status = 'sent'; state.emailsSent += 1; }
-      }
+      runJob();
       return json(route, { invoice_send_schedules: invoiceId ? state.schedules.filter((row) => row.invoice_id === invoiceId) : state.schedules });
     }
     if (path === '/admin/invoices') return json(route, { invoices: invoiceList().map(withPayments) });
@@ -269,6 +377,62 @@ async function fixture(page: Page, options: Options = {}) {
   });
   return state;
 }
+
+// Coming back to /tools/invoices/new with an invoice already saved under the
+// page's key. The browser also holds an answer stored by an older version of
+// the page (an error and a step); it must never be shown.
+const SEED_KEY = '6f1c2a3e-1b2c-4d5e-8f90-123456789abc';
+const HARBOR = { id: 30, organization_id: 1, company_id: 11, name: 'Harbor Bakery Sample', email: 'books@harbor-bakery.example', address: '12 Sample Street', active: true, payment_terms: 'Net 15', template_type: 'standard', default_rate: null };
+const PROFILE = { id: 5, organization_id: 1, name: FIRM.name, legal_name: FIRM.name, email: FIRM.email, address: FIRM.address, numbering_style: 'yearly', next_invoice_number_preview: 'INV-2026-0002', invoice_prefix: 'INV', service_catalog: [], active: true, is_default: true };
+const STALE_ERROR = 'An old answer from before the reload.';
+const seededInvoice = (extra: Record<string, unknown> = {}) => ({
+  id: 71, organization_id: 1, company_id: 11, invoice_number: 'INV-2026-0001', invoice_billing_profile_id: 5, billing_profile_name: FIRM.name,
+  invoice_recipient_id: 30, recipient_name: HARBOR.name, invoice_recipient: HARBOR, invoice_date: '2026-12-28', due_date: '2027-01-12', currency: 'USD',
+  origin: 'native', discount_type: 'none', discount_value: 0, discount_amount: 0, subtotal_amount: 450, total_amount: 450, amount_paid: 0, credit_total: 0,
+  balance_due: 450, status: 'open', base_status: 'open', archived: false, has_artifact: true, line_item_count: 1, payment_terms: 'Net 15',
+  line_items: [{ id: 1, description: 'Payroll services for December 2026', quantity: 1, rate: 450, position: 0, line_kind: 'service_fee' }],
+  created_at: '2026-12-28T00:00:00Z', updated_at: '2026-12-28T00:00:00Z', ...extra,
+});
+
+async function storePage(page: Page): Promise<void> {
+  const stored = {
+    key: SEED_KEY, saved: true, confirmation: null,
+    form: {
+      profileId: '5', recipientId: '30', companyId: '11', invoice_date: '2026-12-28', due_date: '2027-01-12', invoice_number: '', payment_terms: 'Net 15',
+      notes: '', customer_reference: '', service_period_start: '', service_period_end: '', discount_type: 'none', discount_value: '',
+      line_items: [{ localId: 'typed-1', description: 'Typed before the reload', quantity: 1, rate: 300 }],
+    },
+    result: { saved: true, step: 'email', error: STALE_ERROR, invoice: seededInvoice(), send_schedule: null },
+  };
+  await page.addInitScript(([key, value]) => { if (!sessionStorage.getItem(key)) sessionStorage.setItem(key, value); }, ['invoice-new:1:1:1', JSON.stringify(stored)]);
+}
+
+const FAILED = { status: 'failed', last_error: 'RuntimeError: the email service is not answering.' };
+const justNow = () => new Date().toISOString();
+const SEND_BUTTONS = ['Save and send', 'Send', 'Send again', 'Send to this address'];
+type ReloadState = {
+  name: string; invoice?: Record<string, unknown> | null; schedules?: Partial<Schedule>[]; paid?: number;
+  says: string | null; buttons: string[]; typed?: boolean; deleted?: boolean;
+};
+const RELOAD_STATES: ReloadState[] = [
+  { name: 'nothing saved yet', invoice: null, says: null, buttons: ['Save and send'], typed: true },
+  { name: 'a saved draft', invoice: { base_status: 'draft', status: 'draft', invoice_number: 'DRAFT-71' }, says: "Saved as a draft. It's in your invoice list; nothing was sent.", buttons: ['Save and send'], typed: true },
+  { name: 'a deleted draft', invoice: { base_status: 'draft', status: 'draft', invoice_number: 'DRAFT-71', archived: true }, says: 'This invoice was deleted in Invoices, so nothing was saved or sent.', buttons: [], deleted: true },
+  { name: 'numbered, never emailed', says: "Invoice INV-2026-0001 is saved and numbered, but it hasn't been emailed. To email it, press Send and confirm.", buttons: ['Send'] },
+  { name: 'waiting to go', schedules: [{ status: 'pending' }], says: 'Invoice INV-2026-0001 is being emailed to books@harbor-bakery.example.', buttons: [] },
+  { name: 'being sent', schedules: [{ status: 'sending', first_claimed_at: justNow() }], says: 'Invoice INV-2026-0001 is being emailed to books@harbor-bakery.example.', buttons: [] },
+  { name: 'sent', schedules: [{ status: 'sent' }], says: 'Invoice INV-2026-0001 was emailed to books@harbor-bakery.example.', buttons: [] },
+  { name: 'failed before the email service had it', schedules: [FAILED], says: "Invoice INV-2026-0001's email to books@harbor-bakery.example didn't go: The email service is not answering. Press Send again to try once more; it won't make a second invoice.", buttons: ['Send again'] },
+  { name: 'failed, then part paid', schedules: [FAILED], paid: 200, says: "didn't go: The email service is not answering. Press Send again to try once more; it won't make a second invoice.", buttons: ['Send again'] },
+  { name: 'may have gone', schedules: [{ ...FAILED, first_claimed_at: justNow() }], says: "It isn't known whether invoice INV-2026-0001's email to books@harbor-bakery.example went out: the email service didn't confirm it. Press Send again to try once more: if it did go, the email service won't send it twice.", buttons: ['Send again'] },
+  { name: 'may have gone, then part paid', schedules: [{ ...FAILED, first_claimed_at: justNow() }], paid: 200, says: "It isn't known whether invoice INV-2026-0001's email to books@harbor-bakery.example went out: the email service didn't confirm it. Check with the customer whether it arrived. To send a new email anyway, press Send and confirm.", buttons: ['Send'] },
+  { name: 'cancelled', schedules: [{ status: 'cancelled' }], says: "The email for invoice INV-2026-0001 to books@harbor-bakery.example was cancelled, so it wasn't sent. To send it now, press Send again and confirm.", buttons: ['Send again'] },
+  { name: 'sent, then another cancelled', schedules: [{ status: 'sent' }, { status: 'cancelled' }], says: "Invoice INV-2026-0001 was emailed to books@harbor-bakery.example. The email for invoice INV-2026-0001 to books@harbor-bakery.example was cancelled, so it wasn't sent.", buttons: [] },
+  { name: 'paid in full', paid: 450, says: "Invoice INV-2026-0001 is saved and numbered, but it hasn't been emailed. Invoice INV-2026-0001 is already paid in full, so there's nothing to email.", buttons: [] },
+  { name: 'voided after it failed', invoice: { base_status: 'voided', status: 'voided' }, schedules: [FAILED], says: "didn't go: The email service is not answering. Invoice INV-2026-0001 was voided, so it can't be emailed.", buttons: [] },
+  { name: 'deleted after it failed', invoice: { archived: true }, schedules: [FAILED], says: "Invoice INV-2026-0001 was deleted in Invoices. Invoice INV-2026-0001's email to books@harbor-bakery.example didn't go: The email service is not answering. Nothing more will be sent.", buttons: [], deleted: true },
+  { name: 'deleted after it was sent', invoice: { archived: true }, schedules: [{ status: 'sent' }], says: 'Invoice INV-2026-0001 was deleted in Invoices. Invoice INV-2026-0001 was emailed to books@harbor-bakery.example. Nothing more will be sent.', buttons: [], deleted: true },
+];
 
 async function startFromInvoices(page: Page) {
   await page.goto('/tools/invoices');
@@ -388,7 +552,7 @@ for (const viewport of VIEWPORTS) {
       await confirm.getByRole('button', { name: 'Yes, send it' }).click();
       await expect(page.getByRole('dialog')).toHaveCount(0);
 
-      await expect(page.getByText('Invoice INV-2026-0001 for $450.00 was emailed to books@harbor-bakery.example with the PDF attached.')).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText('Invoice INV-2026-0001 was emailed to books@harbor-bakery.example.')).toBeVisible({ timeout: 10_000 });
       await expect(page.getByTestId('invoice-total')).toHaveText('$450.00');
       await expect(page).toHaveURL(/\/tools\/invoices\/new$/);
       if (width === 1280) await toTop(page);
@@ -438,10 +602,11 @@ for (const viewport of VIEWPORTS) {
       await page.getByLabel('Description').fill('Payroll services for December 2026');
       await page.getByLabel('Price (USD)').fill('450');
       await confirmSend(page);
-      await expect(page.getByText('Invoice INV-2026-0001 is saved, but its email to books@harbor-bakery.example didn’t go: The email service is not answering. Press Send again', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText("Invoice INV-2026-0001's email to books@harbor-bakery.example didn't go: The email service is not answering. Press Send again", { exact: false })).toBeVisible({ timeout: 10_000 });
       await shot(page, 'send-failed', width);
+      // The same confirmation, the same send: it goes again without asking.
       await page.getByRole('button', { name: 'Send again' }).click();
-      await expect(page.getByText('Invoice INV-2026-0001 for $450.00 was emailed to books@harbor-bakery.example with the PDF attached.')).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText('Invoice INV-2026-0001 was emailed to books@harbor-bakery.example.')).toBeVisible({ timeout: 10_000 });
       expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 1, emailsSent: 1 });
     });
 
@@ -456,7 +621,7 @@ for (const viewport of VIEWPORTS) {
       await confirmSend(page);
       await expect(page.getByText('Saved as a draft, but the invoice PDF couldn’t be made, so nothing was sent.', { exact: false })).toBeVisible();
       await page.getByRole('button', { name: 'Send again' }).click();
-      await expect(page.getByText(/Invoice INV-2026-0001 for \$450\.00 was emailed/)).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText(/Invoice INV-2026-0001 was emailed/)).toBeVisible({ timeout: 10_000 });
       expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 1, emailsSent: 1 });
     });
 
@@ -470,7 +635,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByLabel('Price (USD)').fill('450');
 
       await page.getByRole('button', { name: 'Save as draft' }).dblclick();
-      await expect(page.getByText('Saved as a draft. It’s in your invoice list; nothing was sent.', { exact: false })).toBeVisible();
+      await expect(page.getByText("Saved as a draft. It's in your invoice list; nothing was sent.", { exact: false })).toBeVisible();
       expect(state.saveRequests).toBe(1);
 
       await page.getByRole('button', { name: 'Save and send' }).dblclick();
@@ -505,7 +670,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByLabel('Description').fill('Payroll services for December 2026');
       await page.getByLabel('Price (USD)').fill('450');
       await page.getByRole('button', { name: 'Save as draft' }).click();
-      await expect(page.getByText('Saved as a draft. It’s in your invoice list; nothing was sent.', { exact: false })).toBeVisible();
+      await expect(page.getByText("Saved as a draft. It's in your invoice list; nothing was sent.", { exact: false })).toBeVisible();
       await shot(page, 'draft-saved', width);
       expect(state).toMatchObject({ invoicesCreated: 1, schedulesCreated: 0, emailsSent: 0 });
       expect([...state.invoices.values()][0].base_status).toBe('draft');
@@ -514,7 +679,8 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Save and send' }).click();
       await expect(page.getByRole('dialog', { name: 'Send this invoice?' }).getByTestId('confirm-total')).toHaveText('$475.00');
       await page.getByRole('dialog', { name: 'Send this invoice?' }).getByRole('button', { name: 'Yes, send it' }).click();
-      await expect(page.getByText('Invoice INV-2026-0001 for $475.00 was emailed', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText('Invoice INV-2026-0001 was emailed', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state.confirmedTotals).toEqual(['475.00']);
       expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 1, emailsSent: 1 });
     });
 
@@ -536,7 +702,7 @@ for (const viewport of VIEWPORTS) {
       await settle(page);
       await shot(page, 'confirm-again', width);
       await confirm.getByRole('button', { name: 'Yes, send it' }).click();
-      await expect(page.getByText('Invoice INV-2026-0001 for $450.00 was emailed to pay@reef-diner.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText('Invoice INV-2026-0001 was emailed to pay@reef-diner.example', { exact: false })).toBeVisible({ timeout: 10_000 });
       expect(state.confirmedRecipients).toEqual([30, 31]);
       expect(state.schedules.map((row) => row.recipients)).toEqual([['pay@reef-diner.example']]);
       expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 1, emailsSent: 1 });
@@ -551,7 +717,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByLabel('Description')).toBeEnabled({ timeout: 5_000 });
 
       await confirmSend(page);
-      await expect(page.getByText('its email to books@harbor-bakery.example didn’t go', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText("email to books@harbor-bakery.example didn't go", { exact: false })).toBeVisible({ timeout: 10_000 });
       await page.getByRole('button', { name: 'Send again' }).click();
       await expect(page.getByRole('button', { name: 'Start another invoice' })).toBeDisabled();
       await expect(page.getByText('was emailed to books@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
@@ -593,11 +759,12 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByLabel('Description')).not.toHaveValue(/Invalid Date/);
     });
 
-    test('a day-old failure isn’t offered again; a corrected address is confirmed and sent', async ({ page }) => {
+    test('a day-old email that may have gone isn’t repeated; a corrected address is confirmed, with that said, and sent', async ({ page }) => {
       const state = await fixture(page, { failEmailOld: true });
       await fillBasics(page);
       await confirmSend(page);
-      await expect(page.getByText('It failed more than a day ago, so it can’t be tried again from here.', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText("It isn't known whether invoice INV-2026-0001's email to books@harbor-bakery.example went out", { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText('Check with the customer whether it arrived.', { exact: false })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Send again' })).toHaveCount(0);
       await expect(page.getByText(/24|idempotency|unpaid open/)).toHaveCount(0);
 
@@ -609,8 +776,10 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Send to this address' }).click();
       const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
       await expect(confirm).toContainText('accounts@harbor-bakery.example');
+      await expect(confirm.getByTestId('confirm-note')).toHaveText("It isn't known whether the earlier email to books@harbor-bakery.example went out. If it did, the customer gets this one as well.");
       await confirm.getByRole('button', { name: 'Yes, send it' }).click();
-      await expect(page.getByText('Invoice INV-2026-0001 for $450.00 was emailed to accounts@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText('Invoice INV-2026-0001 was emailed to accounts@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state.acknowledged.at(-1)).toBe(true);
       expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 2, emailsSent: 1 });
 
       // Coming back shows the newest email, not the first.
@@ -622,7 +791,7 @@ for (const viewport of VIEWPORTS) {
       const state = await fixture(page, { cancelOnPoll: true });
       await fillBasics(page);
       await confirmSend(page);
-      await expect(page.getByText('The email for invoice INV-2026-0001 to books@harbor-bakery.example was cancelled, so it wasn’t sent.', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText("The email for invoice INV-2026-0001 to books@harbor-bakery.example was cancelled, so it wasn't sent.", { exact: false })).toBeVisible({ timeout: 10_000 });
 
       state.paid = 200; // recorded on the Invoices page meanwhile
       await page.reload();
@@ -688,7 +857,7 @@ for (const viewport of VIEWPORTS) {
       const state = await fixture(page, { failEmailOnce: true });
       await fillBasics(page);
       await confirmSend(page);
-      await expect(page.getByText('its email to books@harbor-bakery.example didn’t go', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText("email to books@harbor-bakery.example didn't go", { exact: false })).toBeVisible({ timeout: 10_000 });
 
       state.paid = 200; // recorded on the Invoices page meanwhile
       await page.reload();
@@ -713,7 +882,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByLabel('Send to')).toHaveValue('pay@reef-diner.example');
       expect(state.schedulesCreated).toBe(0);
 
-      await page.getByRole('button', { name: 'Send again' }).click();
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
       const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
       await expect(confirm).toContainText('Reef Diner Sample');
       await expect(confirm).toContainText('pay@reef-diner.example');
@@ -757,7 +926,7 @@ for (const viewport of VIEWPORTS) {
       await confirmSend(page);
       const notQueued = page.getByText('Invoice INV-2026-0001 is saved and numbered, but its email couldn’t be queued', { exact: false });
       await expect(notQueued).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Send again' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
 
       const invoiceId = [...state.invoices.values()][0].id as number;
       state.schedules.push({ id: 120, organization_id: 1, invoice_id: invoiceId, recipients: ['books@harbor-bakery.example'], status: 'sent', attempts: 1,
@@ -771,11 +940,11 @@ for (const viewport of VIEWPORTS) {
       const state = await fixture(page, { failEmailOnce: true });
       await fillBasics(page);
       await confirmSend(page);
-      await expect(page.getByText('its email to books@harbor-bakery.example didn’t go', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText("email to books@harbor-bakery.example didn't go", { exact: false })).toBeVisible({ timeout: 10_000 });
 
       Object.assign([...state.invoices.values()][0], { base_status: 'voided', status: 'voided' }); // voided in Invoices
       await page.reload();
-      await expect(page.getByText('Invoice INV-2026-0001 was voided, so it can’t be emailed.', { exact: false })).toBeVisible();
+      await expect(page.getByText("Invoice INV-2026-0001 was voided, so it can't be emailed.", { exact: false })).toBeVisible();
       await expect(page.getByText(/Press Send again|corrected address/)).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Send again' })).toHaveCount(0);
       await expect(page.getByLabel('Send to')).toHaveCount(0);
@@ -785,7 +954,7 @@ for (const viewport of VIEWPORTS) {
       const state = await fixture(page, { failEmailOld: true });
       await fillBasics(page);
       await confirmSend(page);
-      await expect(page.getByText('It failed more than a day ago', { exact: false })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText("It isn't known whether", { exact: false })).toBeVisible({ timeout: 10_000 });
 
       await page.getByLabel('Send to').fill('accounts@harbor-bakery.example, not-an-address');
       await expect(page.getByText('Enter up to 10 email addresses, separated by commas.')).toBeVisible();
@@ -797,6 +966,100 @@ for (const viewport of VIEWPORTS) {
       await confirm.getByRole('button', { name: 'Yes, send it' }).click();
       await expect(page.getByText('was emailed to accounts@harbor-bakery.example, owner@harbor-bakery.example', { exact: false })).toBeVisible({ timeout: 10_000 });
       expect(state.schedules.at(-1)?.recipients).toEqual(['accounts@harbor-bakery.example', 'owner@harbor-bakery.example']);
+    });
+
+    for (const reload of RELOAD_STATES) {
+      test(`coming back to ${reload.name} shows only what the server says now`, async ({ page }) => {
+        test.skip(width !== 1280, 'the states are the same at every width');
+        await fixture(page, {
+          profile: PROFILE, clients: [{ company_id: 11, name: HARBOR.name, email: HARBOR.email, address: HARBOR.address, customer: { ...HARBOR, active: false }, customer_removed: true }],
+          seed: reload.invoice === null ? undefined : { key: SEED_KEY, invoice: seededInvoice(reload.invoice ?? {}), schedules: reload.schedules, paid: reload.paid },
+        });
+        await storePage(page);
+        await page.goto('/tools/invoices/new');
+        const panel = page.getByRole('complementary', { name: 'Total and send' });
+        await expect(panel).toBeVisible();
+        if (reload.says) await expect(panel.getByTestId('invoice-email-state')).toContainText(reload.says);
+        else await expect(panel.getByTestId('invoice-email-state')).toHaveCount(0);
+        await expect(page.getByText(STALE_ERROR)).toHaveCount(0);
+        for (const name of SEND_BUTTONS) {
+          await expect(panel.getByRole('button', { name, exact: true })).toHaveCount(reload.buttons.includes(name) ? 1 : 0);
+        }
+        // The customer is shown even when it's no longer in the customer list.
+        if (!reload.typed) await expect(panel.getByText(/^For Harbor Bakery Sample/)).toBeVisible();
+        await expect(page.getByLabel('Description')).toHaveValue(reload.typed ? 'Typed before the reload' : 'Payroll services for December 2026');
+        await expect(page.getByLabel('Send to')).toHaveCount(reload.buttons.some((name) => name.startsWith('Send')) ? 1 : 0);
+        if (reload.paid === 200) await expect(page.getByTestId('invoice-amount-due')).toContainText('$250.00');
+        if (reload.deleted) {
+          await expect(panel.getByRole('button', { name: 'Start another invoice' })).toBeVisible();
+          await expect(panel.getByRole('link', { name: 'Open it in Invoices' })).toHaveCount(0);
+        }
+      });
+    }
+
+    test('a draft whose PDF failed and that was then issued in Invoices offers Send, and never with an empty address', async ({ page }) => {
+      const state = await fixture(page, { failIssueOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      const pdfFailed = page.getByText('Saved as a draft, but the invoice PDF couldn’t be made', { exact: false });
+      await expect(pdfFailed).toBeVisible();
+
+      Object.assign([...state.invoices.values()][0], { base_status: 'open', status: 'open', has_artifact: true }); // issued in Invoices, no email
+      await page.reload();
+      await expect(page.getByText("Invoice INV-2026-0001 is saved and numbered, but it hasn't been emailed. To email it, press Send and confirm.")).toBeVisible();
+      await expect(pdfFailed).toHaveCount(0);
+      await expect(page.getByLabel('Description')).toBeDisabled();
+
+      await page.getByLabel('Send to').fill('');
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await page.getByLabel('Send to').fill('books@harbor-bakery.example');
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm).toContainText('books@harbor-bakery.example');
+      await expect(confirm.getByTestId('confirm-note')).toHaveCount(0);
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('Invoice INV-2026-0001 was emailed to books@harbor-bakery.example.')).toBeVisible({ timeout: 10_000 });
+      expect(state).toMatchObject({ invoicesCreated: 1, numbersUsed: 1, schedulesCreated: 1, emailsSent: 1 });
+    });
+
+    test('an email that may have gone, then a part payment: Send says so, and the new email is for the amount due now', async ({ page }) => {
+      const state = await fixture(page, { failEmailUnknownOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      await expect(page.getByText("if it did go, the email service won't send it twice", { exact: false })).toBeVisible({ timeout: 10_000 });
+
+      state.paid = 200; // recorded on the Invoices page meanwhile
+      await page.reload();
+      await expect(page.getByText('Check with the customer whether it arrived. To send a new email anyway, press Send and confirm.', { exact: false })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Send again' })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      const confirm = page.getByRole('dialog', { name: 'Send this invoice?' });
+      await expect(confirm.getByTestId('confirm-amount-due')).toHaveText('$250.00');
+      await expect(confirm.getByTestId('confirm-note')).toContainText("It isn't known whether the earlier email to books@harbor-bakery.example went out.");
+      await settle(page);
+      await shot(page, 'may-have-gone', width);
+      await confirm.getByRole('button', { name: 'Yes, send it' }).click();
+      await expect(page.getByText('Invoice INV-2026-0001 was emailed to books@harbor-bakery.example.', { exact: false })).toBeVisible({ timeout: 10_000 });
+      expect(state.acknowledged.at(-1)).toBe(true);
+      expect(state.confirmedAmountsDue.at(-1)).toBe('250.00');
+      expect(state).toMatchObject({ invoicesCreated: 1, schedulesCreated: 2, emailsSent: 1 });
+    });
+
+    test('an error from before a reload is gone once the invoice was deleted in Invoices', async ({ page }) => {
+      const state = await fixture(page, { queueFailOnce: true });
+      await fillBasics(page);
+      await confirmSend(page);
+      const notQueued = page.getByText('its email couldn’t be queued', { exact: false });
+      await expect(notQueued).toBeVisible();
+
+      Object.assign([...state.invoices.values()][0], { archived: true }); // deleted in Invoices
+      await page.reload();
+      await expect(page.getByText("Invoice INV-2026-0001 was deleted in Invoices, so it wasn't emailed. Nothing more will be sent.")).toBeVisible();
+      await expect(notQueued).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Start another invoice' })).toBeVisible();
+      expect(state.schedulesCreated).toBe(0);
     });
   });
 }

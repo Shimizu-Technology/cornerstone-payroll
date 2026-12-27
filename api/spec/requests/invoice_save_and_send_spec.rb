@@ -263,7 +263,8 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
       save_and_send(key, recipient.id)
       invoice = Invoice.find(response.parsed_body.dig("invoice", "id"))
       schedule = InvoiceSendSchedule.where(invoice: invoice).sole
-      schedule.update_columns(status: "failed", attempts: 1, first_claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
+      # Stopped before the email service had it (no first_claimed_at).
+      schedule.update_columns(status: "failed", attempts: 1, claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
 
       # The same request again (a retry or Back) reports the failure; it doesn't resend.
       save_and_send(key, recipient.id)
@@ -380,7 +381,7 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
 
       save_and_send(key, recipient.id)
       expect(response).to have_http_status(:conflict), response.body
-      expect(response.parsed_body["error"]).to include("was cancelled, so nothing was sent", "press Send again and confirm")
+      expect(response.parsed_body["error"]).to include("was cancelled, so it wasn't sent", "press Send again and confirm")
       expect(InvoiceSendSchedule.where(invoice_id: response.parsed_body.dig("invoice", "id")).pluck(:status)).to eq([ "cancelled" ])
 
       save_and_send(key, recipient.id, seen_send_id: schedule_id)
@@ -398,20 +399,23 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
       expect(InvoiceSendSchedule.where(invoice_id: invoice_id).sole.recipients).to eq([ "books@harbor-bakery.example" ])
     end
 
-    it "doesn't try a day-old failure again, but sends to a corrected address, in plain words" do
+    it "doesn't repeat a day-old send that may have gone; a new email is confirmed knowing that, in plain words" do
       allow(InvoiceSendJob).to receive(:perform_later)
       save_and_send(key, recipient.id)
       schedule = InvoiceSendSchedule.find(response.parsed_body.dig("send_schedule", "id"))
       schedule.update_columns(status: "failed", attempts: 1, first_claimed_at: 25.hours.ago, last_error: "ArgumentError: Mailbox unavailable")
 
       save_and_send(key, recipient.id, seen_send_id: schedule.id)
-      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("step" => "confirm")
       error = response.parsed_body["error"]
-      expect(error).to include("didn't go: Mailbox unavailable.", "more than a day ago", "corrected address")
-      expect(error).not_to match(/24|idempotency|unpaid open/i)
+      expect(error).to include("isn't known whether", "Check with the customer whether it arrived")
+      expect(error).not_to match(/24|idempotency|unpaid open|didn't go/i)
+      expect(response.parsed_body["email_state"]).to include("next_action" => "send", "repeat" => false)
+      expect(response.parsed_body.dig("email_state", "confirm_note")).to include("isn't known whether the earlier email")
       expect(schedule.reload.status).to eq("failed")
 
-      save_and_send(key, recipient.id, recipients: [ "accounts@harbor-bakery.example" ], seen_send_id: schedule.id)
+      save_and_send(key, recipient.id, recipients: [ "accounts@harbor-bakery.example" ], seen_send_id: schedule.id, unknown_acknowledged: true)
       expect(response).to have_http_status(:ok), response.body
       rows = InvoiceSendSchedule.where(invoice_id: schedule.invoice_id).order(:id)
       expect(rows.map { |row| [ row.status, row.recipients ] }).to eq([
@@ -444,7 +448,9 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
 
       save_and_send(key, recipient.id, seen_send_id: schedule.id)
       expect(response).to have_http_status(:unprocessable_entity), response.body
-      expect(response.parsed_body["error"]).to eq("Invoice #{invoice.invoice_number} is already paid in full, so there's nothing to email.")
+      expect(response.parsed_body["error"]).to include("was cancelled, so it wasn't sent",
+                                                       "Invoice #{invoice.invoice_number} is already paid in full, so there's nothing to email.")
+      expect(response.parsed_body["error"]).not_to include("Press Send again")
     end
 
     it "makes the confirmed amount due and the email agree when part is already paid" do
@@ -614,7 +620,7 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
       save_and_send(key, recipient.id)
       expect(response).to have_http_status(:gone), response.body
       error = response.parsed_body["error"]
-      expect(error).to include("was deleted in Invoices", "already emailed to books@harbor-bakery.example", "Nothing more was sent")
+      expect(error).to include("was deleted in Invoices", "was emailed to books@harbor-bakery.example", "Nothing more will be sent")
       expect(error).not_to include("nothing was saved or sent")
     end
 
@@ -632,7 +638,7 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
 
     it "doesn't say Press Send again about a voided invoice's failed email" do
       schedule = sent_once
-      schedule.update_columns(status: "failed", attempts: 1, first_claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
+      schedule.update_columns(status: "failed", attempts: 1, claimed_at: 1.minute.ago, last_error: "RuntimeError: provider down")
       schedule.invoice.update_columns(status: "voided")
 
       save_and_send(key, recipient.id)
@@ -658,9 +664,9 @@ RSpec.describe "Invoice: save and send from one page", type: :request do
     it "refuses the Invoices page's email when the invoice was voided after its check" do
       invoice = sent_once.invoice
       InvoiceSendSchedule.where(invoice: invoice).update_all(status: "sent")
-      allow_any_instance_of(Invoice).to receive(:lock!).and_wrap_original do |original, *args|
-        Invoice.where(id: original.receiver.id).update_all(status: "voided")
-        original.call(*args)
+      allow(InvoiceEmailState).to receive(:lock).and_wrap_original do |original, invoice_id|
+        Invoice.where(id: invoice_id).update_all(status: "voided")
+        original.call(invoice_id)
       end
 
       post "/api/v1/admin/invoice_send_schedules", params: { invoice_id: invoice.id, recipients: [ "books@harbor-bakery.example" ], send_now: true }, as: :json

@@ -13,11 +13,15 @@ require "digest"
 #   wait for each other on a dedicated advisory lock (safe through a pooler).
 # - The confirmed customer and total are compared again under the invoice's
 #   row lock, before a number is taken (InvoiceArtifactStorageService).
-# - The email step takes the invoice's row lock first, then decides: deleted,
-#   an email already live or sent (returned as it is), a send the person
-#   hasn't seen (reported, never quietly repeated), then the confirmation
-#   (customer, total, amount due) checked again, then one new send. Every
-#   check about an issued invoice happens under that lock.
+# - The email step takes the invoice's row lock first and asks
+#   InvoiceEmailState, the one place that decides whether an invoice's email
+#   may be queued: deleted, an email already live or sent (returned as it
+#   is), a send the person hasn't seen (told, never quietly repeated), then
+#   the confirmation (customer, total, amount due) checked again, then the
+#   stopped send again when that is safe, or one new email.
+# - Every answer carries email_state: what happened to the invoice's email in
+#   one sentence, and what can be done next. The page draws from it, and asks
+#   for it again after a reload (save_and_send_state).
 # Each step commits on its own: when saving works and sending doesn't, the
 # saved invoice stays and the answer says which step stopped.
 #
@@ -28,12 +32,7 @@ module InvoiceSaveAndSendActions
   extend ActiveSupport::Concern
 
   SAVE_AND_SEND_KEY = /\A[A-Za-z0-9-]{16,64}\z/
-  ACTIVE_SEND_STATUSES = %w[pending queued sending].freeze
-  LIVE_SEND_STATUSES = (ACTIVE_SEND_STATUSES + %w[sent]).freeze
   SAVE_AND_SEND_LOCK_WAIT_SECONDS = 20
-  # A failed send is tried again under its own provider key only while the
-  # provider still remembers it (InvoiceSendSchedulesController#update).
-  SEND_RETRY_WINDOW = 24.hours
   ISSUE_ERRORS = [
     ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, R2StorageService::UploadError,
     R2StorageService::DownloadError, Prawn::Errors::CannotFit, ArgumentError
@@ -86,7 +85,23 @@ module InvoiceSaveAndSendActions
     render json: { errors: [ "Invoice number has already been taken" ] }, status: :unprocessable_entity
   end
 
+  # The invoice this page saved under its key and its email state, as they
+  # are now: what the page draws after a reload.
+  def save_and_send_state
+    invoice = save_and_send_lookup(save_and_send_key!)
+    return render json: { saved: false, error: "Nothing has been saved from this page yet." }, status: :not_found unless invoice
+
+    render json: save_and_send_payload(invoice).merge(saved: !invoice.archived?)
+  rescue ArgumentError, ActionController::ParameterMissing => e
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+
   private
+
+  def save_and_send_lookup(key)
+    invoice_scope.payroll_visible.where(created_by_id: current_user&.id)
+                 .where("invoices.source_metadata ->> 'save_and_send_key' = ?", key).order(:id).first
+  end
 
   def save_and_send_key!
     key = params.require(:request_key).to_s
@@ -143,8 +158,7 @@ module InvoiceSaveAndSendActions
   # while it is still a draft, or a new draft. A deleted one is returned as it
   # is and never changed.
   def save_and_send_invoice!(key)
-    existing = invoice_scope.payroll_visible.where(created_by_id: current_user&.id)
-      .where("invoices.source_metadata ->> 'save_and_send_key' = ?", key).order(:id).first
+    existing = save_and_send_lookup(key)
     return existing if existing&.archived?
     return update_save_and_send_draft!(existing) if existing
 
@@ -205,7 +219,7 @@ module InvoiceSaveAndSendActions
     end
 
     # An issued invoice that can't be emailed any more is answered by the send step.
-    return nil if save_and_send_unsendable(invoice)
+    return nil if InvoiceEmailState.unsendable_reason(invoice)
 
     due = BigDecimal(invoice.balance_due.to_s).round(2)
     return nil if due == confirmed[:amount_due]
@@ -222,34 +236,8 @@ module InvoiceSaveAndSendActions
   end
 
   def render_save_and_send_deleted(invoice)
-    render json: {
-      saved: false,
-      step: "deleted",
-      invoice: InvoicePayloadBuilder.call(invoice, detailed: true),
-      send_schedule: nil,
-      error: deleted_message(invoice)
-    }, status: :gone
-  end
-
-  # Nothing more goes out for a deleted invoice; what went before is said as it was.
-  def deleted_message(invoice)
-    again = "Start another invoice to bill again."
-    return "This invoice was deleted in Invoices, so nothing was saved or sent. #{again}" if invoice.draft?
-
-    number = invoice.display_number
-    latest = InvoiceSendSchedule.where(invoice_id: invoice.id, finance_book_id: current_finance_book.id).order(:id).last
-    to = latest&.recipients&.join(", ")
-    case latest&.status
-    when "sent"
-      "Invoice #{number} was deleted in Invoices. It was already emailed to #{to}. Nothing more was sent. #{again}"
-    when "sending"
-      "Invoice #{number} was deleted in Invoices while its email to #{to} was being sent, so that email may have gone. " \
-        "Nothing more was sent. #{again}"
-    when "pending", "queued"
-      "Invoice #{number} was deleted in Invoices, so its waiting email to #{to} won't be sent. #{again}"
-    else
-      "Invoice #{number} was deleted in Invoices, so it wasn't emailed. #{again}"
-    end
+    render json: save_and_send_payload(invoice).merge(saved: false, step: "deleted", error: InvoiceEmailState.new(invoice).sentence),
+           status: :gone
   end
 
   def render_save_and_send_issue_failed(invoice, error)
@@ -267,14 +255,12 @@ module InvoiceSaveAndSendActions
   def send_saved_invoice(invoice, recipients, confirmed)
     outcome = ensure_invoice_email!(invoice, recipients, confirmed)
     current = Invoice.find(invoice.id)
-    return render_save_and_send_deleted(current) if outcome[:deleted]
     return render_save_and_send_changed(current, outcome[:change]) if outcome[:change]
+    return render_save_and_send_refused(current, outcome[:refused]) if outcome[:refused]
 
     payload = save_and_send_payload(current, outcome[:schedule])
     payload[:notice] = outcome[:notice] if outcome[:notice]
-    return render json: payload unless outcome[:error]
-
-    render json: payload.merge(step: "email", error: outcome[:error]), status: outcome[:status] || :unprocessable_entity
+    render json: payload
   rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, ArgumentError => e
     Rails.logger.warn("Invoice save and send: email step failed for invoice #{invoice.id}: #{e.class}: #{e.message}")
     reason = e.is_a?(ActiveRecord::RecordInvalid) ? e.record.errors.full_messages.to_sentence.presence : nil
@@ -282,139 +268,42 @@ module InvoiceSaveAndSendActions
     render json: save_and_send_payload(current).merge(
       step: "email",
       error: "Invoice #{current.display_number} is saved and numbered, but its email couldn't be queued, so it wasn't sent." \
-             "#{reason ? " #{reason}." : ''} Send again to try once more."
+             "#{reason ? " #{reason}." : ''} Press Send to try once more."
     ), status: :unprocessable_entity
   end
 
   # Under the invoice's row lock (taken first, as on every path that emails an
-  # invoice), in this order:
-  # - deleted: nothing goes out.
-  # - its newest send is pending, queued, sending or sent: that one is kept and
-  #   answered as it is; never a second.
-  # - failed or cancelled since the person last looked (seen_send_id): told,
-  #   not repeated. Sending again is a new, confirmed choice.
-  # - what was confirmed (customer, total, amount due) is checked again.
-  # - failed, seen, same address: tried again under its own provider key
-  #   while the provider still remembers it.
-  # - otherwise (none yet, cancelled and seen, or a corrected address): a new send.
+  # invoice), InvoiceEmailState decides; the confirmation is checked again
+  # between "is there one already?" and queueing a new one.
   def ensure_invoice_email!(invoice, recipients, confirmed)
-    seen = params[:seen_send_id].presence&.to_i
-    to_enqueue = nil
+    queued = nil
     outcome = Invoice.transaction do
-      locked = Invoice.lock.find(invoice.id)
-      next { deleted: true } if locked.archived?
+      state = InvoiceEmailState.lock(invoice.id)
+      existing = state.existing_for_page(recipients: recipients, seen_send_id: params[:seen_send_id].presence&.to_i)
+      next existing if existing
 
-      latest = InvoiceSendSchedule.where(invoice_id: locked.id, finance_book_id: current_finance_book.id).order(:id).last
-      next { schedule: latest, notice: other_address_notice(locked, latest, recipients) } if latest&.status.in?(LIVE_SEND_STATUSES)
-      next { schedule: latest, error: stopped_send_message(locked, latest), status: :conflict } if latest && latest.id != seen
-
-      change = save_and_send_change(locked, confirmed, recipients)
+      change = save_and_send_change(state.invoice, confirmed, recipients)
       next { change: change } if change
 
-      problem = save_and_send_unsendable(locked)
-      next { schedule: latest, error: problem } if problem
-
-      if latest&.status == "failed" && same_recipients?(latest.recipients, recipients)
-        next { schedule: latest, error: expired_send_message(locked, latest) } unless send_retryable?(latest)
-
-        latest.update!(status: "pending", last_error: nil)
-        InvoiceEvent.record!(invoice: locked, event_type: "email_retry_requested", actor: current_user,
-                             metadata: { send_schedule_id: latest.id })
-        to_enqueue = latest
-        next { schedule: latest }
-      end
-
-      send_at = Time.current
-      row = InvoiceSendSchedule.create!(organization: locked.organization, finance_book: current_finance_book,
-                                        invoice: locked, created_by: current_user, recipients: recipients, send_at: send_at)
-      InvoiceEvent.record!(invoice: locked, event_type: "email_scheduled", actor: current_user,
-                           metadata: { send_schedule_id: row.id, send_at: send_at.iso8601, recipients: recipients })
-      to_enqueue = row
-      { schedule: row }
+      queued = state.queue_from_page!(recipients: recipients, actor: current_user, finance_book: current_finance_book,
+                                      acknowledged: ActiveModel::Type::Boolean.new.cast(params[:unknown_acknowledged]))
+      { schedule: queued }
+    rescue InvoiceEmailState::Refused => e
+      { refused: e }
     end
-    enqueue_invoice_email(to_enqueue) if to_enqueue
+    enqueue_invoice_email(queued) if queued
     outcome
   end
 
-  def save_and_send_unsendable(invoice)
-    number = invoice.display_number
-    return "Invoice #{number} was voided, so it can't be emailed." if invoice.voided?
-    return "Invoice #{number} is already paid in full, so there's nothing to email." if invoice.issued? && !invoice.balance_due.positive?
-    return "Invoice #{number} can't be emailed while it's #{invoice.status}." unless invoice.open?
-    return nil if invoice.primary_artifact&.content_type == "application/pdf"
+  def render_save_and_send_refused(invoice, refused)
+    return render_save_and_send_deleted(invoice) if refused.kind == :deleted
 
-    "Invoice #{number} has no PDF yet, so it can't be emailed. Open it in Invoices to make the PDF."
-  end
-
-  # What happened to a send the person hasn't seen, and what they can do now.
-  # "Press Send again" only while sending again can work.
-  def stopped_send_message(invoice, schedule)
-    number = invoice.display_number
-    to = schedule.recipients.join(", ")
-    unsendable = save_and_send_unsendable(invoice)
-    if schedule.status == "cancelled"
-      return "The email for invoice #{number} to #{to} was cancelled, so nothing was sent. " +
-             (unsendable || "To send it now, press Send again and confirm.")
+    step, status = case refused.kind
+    when :acknowledge then [ "confirm", :conflict ]
+    when :stopped then [ "email", :conflict ]
+    else [ "email", :unprocessable_entity ]
     end
-
-    what = failed_send_sentence(number, schedule)
-    return "#{what} #{unsendable}" if unsendable
-
-    "#{what} " + (send_retryable?(schedule) ? retry_advice(schedule) : expired_send_advice)
-  end
-
-  def expired_send_message(invoice, schedule)
-    "#{failed_send_sentence(invoice.display_number, schedule)} #{expired_send_advice}"
-  end
-
-  # A send that stopped after the email service had it may have gone out.
-  def failed_send_sentence(number, schedule)
-    to = schedule.recipients.join(", ")
-    if schedule.delivery_unknown?
-      "It isn't known whether invoice #{number}'s email to #{to} went out: the email service didn't confirm it."
-    else
-      "Invoice #{number}'s email to #{to} didn't go: #{plain_send_error(schedule.last_error)}"
-    end
-  end
-
-  def retry_advice(schedule)
-    return "Press Send again to try once more." unless schedule.delivery_unknown?
-
-    "Press Send again to try once more: if it did go, the email service won't send it twice."
-  end
-
-  def expired_send_advice
-    "It failed more than a day ago, so it can't be tried again from here. Check with the customer whether it arrived, " \
-      "or send it to a corrected address."
-  end
-
-  def other_address_notice(invoice, schedule, recipients)
-    return nil if same_recipients?(schedule.recipients, recipients)
-
-    to = schedule.recipients.join(", ")
-    asked = recipients.join(", ")
-    if schedule.status == "sent"
-      "Invoice #{invoice.display_number} was already emailed to #{to}, so it wasn't sent again to #{asked}."
-    else
-      "Invoice #{invoice.display_number}'s email is already going to #{to}, so it isn't going to #{asked} as well."
-    end
-  end
-
-  def send_retryable?(schedule)
-    schedule.first_claimed_at.nil? || schedule.first_claimed_at > SEND_RETRY_WINDOW.ago
-  end
-
-  def same_recipients?(left, right)
-    Array(left).map { |email| email.to_s.downcase }.sort == Array(right).map { |email| email.to_s.downcase }.sort
-  end
-
-  # The provider's reason without the code's error class ("ArgumentError: ...").
-  def plain_send_error(value)
-    text = value.to_s.sub(/\A[A-Z][A-Za-z:]*(Error|Exception):\s*/, "").strip
-    text = "The invoice was no longer open with an amount due." if text == "Invoice is no longer unpaid and open"
-    text = text.presence || "The email service didn't say why."
-    text = "#{text[0].upcase}#{text[1..]}"
-    text.end_with?(".", "!", "?") ? text : "#{text}."
+    render json: save_and_send_payload(invoice).merge(step: step, error: refused.message), status: status
   end
 
   # The pending schedule is durable; the minute dispatcher picks it up if the
@@ -425,15 +314,21 @@ module InvoiceSaveAndSendActions
     Rails.logger.error("Save and send enqueue failed for schedule #{schedule.id}: #{e.class}: #{e.message}")
   end
 
-  def save_and_send_payload(invoice, schedule = :latest)
-    schedule = InvoiceSendSchedule.where(invoice_id: invoice.id, finance_book_id: current_finance_book.id).order(:id).last if schedule == :latest
+  def save_and_send_payload(invoice, schedule = nil)
+    state = InvoiceEmailState.new(invoice)
+    schedule ||= state.latest
     {
       saved: true,
       invoice: InvoicePayloadBuilder.call(invoice, detailed: true),
       send_schedule: schedule && schedule.as_json(only: %i[id organization_id invoice_id recipients send_at status attempts
                                                            provider_reference last_error claimed_at first_claimed_at sent_at
-                                                           created_at]).merge("delivery_unknown" => schedule.delivery_unknown?)
+                                                           created_at]).merge("delivery_unknown" => schedule.delivery_unknown?),
+      email_state: state.to_h
     }
+  end
+
+  def same_recipients?(left, right)
+    Array(left).map { |email| email.to_s.downcase }.sort == Array(right).map { |email| email.to_s.downcase }.sort
   end
 
   def save_and_send_money(value)
