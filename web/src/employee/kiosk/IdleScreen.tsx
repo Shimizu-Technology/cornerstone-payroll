@@ -93,6 +93,12 @@ export function IdleMessagePanel({
           body={t('exit.savedLate.b')}
         />
       );
+    case 'undoAfterSleep':
+      // Existing words: what the success screen would have said, now that it has closed (final review, item 1).
+      if (message.outcome === 'undone') {
+        return <Panel tone="info" role="status" size="big" title={t('notice.undone.t', { action: t(`act.${message.action}`) })} />;
+      }
+      return <Panel tone="err" role="status" size="big" title={t(message.outcome === 'unknown' ? 'success.undoUnknown' : 'success.undoExpired')} />;
     default:
       return null;
   }

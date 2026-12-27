@@ -95,11 +95,13 @@ module EmployeeDocuments
         current: Digest::SHA256.hexdigest(current.sort.to_json), older: older)
     end
 
-    # Earnings as the five-column table printed them: each line (rate,
-    # current, YTD; every cell filled) gets its "—" Hours cell back. The gross
-    # total row leaves Hours and Rate blank, so it reads the same either way.
+    # Earnings as the five-column table printed them: each line ends in rate,
+    # current and YTD (every cell filled), and gets its "—" Hours cell back just
+    # before the rate. A label ending in a number or a dash ("Phase 1.00") adds
+    # cells in front, which stay where they are. The gross total row leaves
+    # Hours and Rate blank (two cells), so it reads the same either way.
     def with_hours_column(figures)
-      figures.merge("EARNINGS" => figures["EARNINGS"].map { |entry| entry.size == 3 ? [ "—", *entry ] : entry })
+      figures.merge("EARNINGS" => figures["EARNINGS"].map { |entry| entry.size >= 3 ? [ *entry[0...-3], "—", *entry.last(3) ] : entry })
     end
 
     def rows(page)

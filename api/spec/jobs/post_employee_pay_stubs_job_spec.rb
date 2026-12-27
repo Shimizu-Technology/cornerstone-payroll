@@ -563,6 +563,38 @@ RSpec.describe PostEmployeePayStubsJob do
       end
     end
 
+    # Final review, item 2: a custom line whose label ends in a number ("Phase 1.00") prints that
+    # number as one more cell; its Hours "—" still goes back just before the rate.
+    context "with a flat-fee contractor's custom line whose label ends in a number" do
+      let(:employee) { create(:employee, :contractor, company: company, pay_rate: 1_000, updated_at: Time.utc(2026, 8, 1)) }
+      let(:item) do
+        create(:payroll_item, pay_period: period, employee: employee, employment_type: "contractor", pay_rate: 1_000,
+          hours_worked: 0, bonus: 0, reported_tips: 0, custom_earnings: [ { "label" => "Phase 1.00", "amount" => 50 } ],
+          gross_pay: 1_050, net_pay: 1_050, payment_delivery_method: "direct_deposit")
+      end
+
+      def older_figures(bytes) = EmployeeDocuments::PrintedFigures.digest(bytes)
+
+      it "gives the digest the five-column stub had" do
+        item
+        run_at(cutoff)
+        document = documents.sole
+        text = posted_text(document)
+        expect(text).to include("Phase 1.00 — $50.00")
+        expect(text).not_to include("Hours")
+        generator = PayStubGenerator.new(item.reload, employee_copy: true)
+        allow(generator).to receive(:contractor_statement?).and_return(false)
+        five_column = generator.generate
+        expect(PDF::Reader.new(StringIO.new(five_column)).pages.map(&:text).join("\n").gsub(/\s+/, " ")).to include("Phase 1.00 — — $50.00")
+        figures = older_figures(PayStubGenerator.new(item.reload, employee_copy: true).generate)
+        expect(figures.older.attributes).to eq(older_figures(five_column).attributes)
+        # The digests main stores for this same stub, read by running this example on main.
+        expect(figures.older.attributes).to eq(
+          printed_figures_sha256: "b5cad9d9aaf46c859ed798df90f180de953e79b043fa56a6aacf2e7753a0f920",
+          current_figures_sha256: "80e74588c406503342a79458153ab3297afd6d7d9bc5f5e5b7c648278a26fcb4")
+      end
+    end
+
     it "stores an hourly employee's printed figures exactly as before" do
       item
       run_at(cutoff)
