@@ -6,7 +6,7 @@ import { useBrand, useEmployeeSession, useIsContractor } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useSignOut } from './hooks';
 import { NO_DESTINATIONS, type WorkspaceDestinations } from './time-only-contracts';
-import { SECURITY_PATH, TIME_ONLY_PATH } from './routing';
+import { SECURITY_PATH, securityLinkState, TIME_ONLY_PATH } from './routing';
 import { useOnline } from './useOnline';
 import { BrandMark, DemoPill } from './ui';
 import { ViewOnlyBanner, type ViewOnlyGrant } from './ViewOnlyBanner';
@@ -109,6 +109,7 @@ function PhoneAccountMenu({ destinations }: { destinations: WorkspaceDestination
   const firstName = ready?.info.firstName ?? null;
   const canSwitchEmployer = Boolean(ready && ready.links.length > 1);
   const showSecurityLink = Boolean(ready && !isViewOnly);
+  const contractor = ready?.info.workerType === '1099';
   const supervisorWorkspaceUrl = isViewOnly ? undefined : ready?.info.supervisorWorkspaceUrl;
 
   return (
@@ -155,6 +156,7 @@ function PhoneAccountMenu({ destinations }: { destinations: WorkspaceDestination
           {showSecurityLink && (
             <Link
               to={SECURITY_PATH}
+              state={securityLinkState(contractor)}
               className="emp-account-item"
               onClick={() => setOpen(false)}
             >

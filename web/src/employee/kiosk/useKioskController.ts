@@ -56,6 +56,7 @@ import {
   type WorkerNotice,
   type WorkerState,
 } from './state';
+import type { StringKey } from './strings.en';
 import { INPUT_LOCK_MS } from './tapGuard';
 import { deadlineFromServer, monotonicNow, serverNowMs, SLEEP_GAP_MS, useSleepGap } from './timers';
 import { activeShiftPaidSeconds, breakOptionsFor } from './view';
@@ -545,11 +546,12 @@ export function useKioskController({
       return;
     }
     send({ type: 'BOOT' });
+    const sentAt = monotonicNow();
     kioskApi.status(token)
       .then((res) => {
         if (bootSeqRef.current !== seq) return;
         heartbeatFailuresRef.current = 0;
-        send({ type: 'DEVICE_READY', snapshot: res, now: monotonicNow() });
+        send({ type: 'DEVICE_READY', snapshot: res, sentAt, now: monotonicNow() });
       })
       .catch((err: unknown) => {
         if (bootSeqRef.current !== seq) return;
@@ -602,11 +604,12 @@ export function useKioskController({
     if (!token || statusInFlightRef.current) return;
     const seq = bootSeqRef.current;
     statusInFlightRef.current = true;
+    const sentAt = monotonicNow();
     kioskApi.status(token)
       .then((res) => {
         if (tokenRef.current !== token || bootSeqRef.current !== seq) return;
         heartbeatFailuresRef.current = 0;
-        send({ type: 'STATUS_OK', snapshot: res, now: monotonicNow() });
+        send({ type: 'STATUS_OK', snapshot: res, sentAt, now: monotonicNow() });
         onOk?.();
       })
       .catch((err: unknown) => {
@@ -1577,14 +1580,32 @@ export function useKioskController({
     queue.tick();
   }, sleepWatch, SLEEP_GAP_MS, lastTickRef);
 
+  // Undo is gone: nothing else needs the session, so end it on the server now, even if taps keep the
+  // success screen up for a while (review 1, 4). Done and the auto-return then have nothing to end.
+  const closeUndo = useCallback((slept: boolean) => {
+    send({ type: 'UNDO_CLOSE', now: monotonicNow(), slept });
+    const s = modelRef.current.state;
+    if (s.kind === 'success' && !s.canUndo && !s.keepSession && s.session) endServerSession(s.session);
+  }, [send, endServerSession]);
+
   // A tablet that wakes on any screen resumes unattended deliveries at once, idle and the result screens included (9).
+  // A success screen that was hidden (the tablet slept) stops offering Undo: its clock may not have counted
+  // the sleep, so it can't tell whether the server's 15 s are over (review 2, 4).
   useEffect(() => {
+    let hiddenOnSuccess = false;
     const onWake = () => {
-      if (document.visibilityState === 'visible') queue.tick();
+      const s = modelRef.current.state;
+      if (document.visibilityState !== 'visible') {
+        hiddenOnSuccess = s.kind === 'success' && s.canUndo;
+        return;
+      }
+      if (hiddenOnSuccess && s.kind === 'success' && s.canUndo && !s.undoing) closeUndo(true);
+      hiddenOnSuccess = false;
+      queue.tick();
     };
     document.addEventListener('visibilitychange', onWake);
     return () => document.removeEventListener('visibilitychange', onWake);
-  }, [queue]);
+  }, [queue, closeUndo]);
 
   // ----- Success (4.12) -----
   const successClearsAt = model.state.kind === 'success' && !model.state.undoing ? model.state.clearsAt : null;
@@ -1597,14 +1618,8 @@ export function useKioskController({
   const undoUntil = model.state.kind === 'success' && model.state.canUndo && !model.state.undoing ? model.state.undoUntil : null;
   useEffect(() => {
     if (undoUntil === null) return undefined;
-    return scheduleAt(undoUntil, () => {
-      send({ type: 'UNDO_CLOSE', now: monotonicNow() });
-      // Nothing else needs the session once Undo is gone: end it on the server now, even if taps keep
-      // the success screen up for a while (review 1, 4). Done and the auto-return then have nothing to end.
-      const s = modelRef.current.state;
-      if (s.kind === 'success' && !s.canUndo && !s.keepSession && s.session) endServerSession(s.session);
-    });
-  }, [undoUntil, send, endServerSession]);
+    return scheduleAt(undoUntil, () => closeUndo(false));
+  }, [undoUntil, closeUndo]);
 
   const undo = useCallback(() => {
     const s = modelRef.current.state;
@@ -1616,6 +1631,13 @@ export function useKioskController({
     const undoEpoch = epochRef.current;
     const onUndoScreen = () => epochRef.current === undoEpoch && modelRef.current.state.kind === 'success';
     send({ type: 'UNDO_START' });
+    // A failed Undo that leaves nothing to undo and nothing else needing the session ends it on the server
+    // now, once, as Undo closing does; never when the server has already ended it (review 2, 3).
+    const failed = (errorKey: StringKey, serverEnded: boolean) => {
+      send({ type: 'UNDO_FAILED', errorKey, now: monotonicNow() });
+      const sNow = modelRef.current.state;
+      if (!serverEnded && sNow.kind === 'success' && !sNow.canUndo && !sNow.keepSession && sNow.session) endServerSession(sNow.session);
+    };
     // No answer may still mean it was undone. The server checks for a replay before its 15 s window,
     // so the same request is safe to send again while the session lives.
     const attempt = (resendsLeft: number) => {
@@ -1633,7 +1655,8 @@ export function useKioskController({
             const sNow = modelRef.current.state;
             const live = sNow.kind === 'success' && sNow.session !== null && monotonicNow() < sNow.session.deadline;
             if (resendsLeft > 0 && live) attempt(resendsLeft - 1);
-            else send({ type: 'UNDO_FAILED', errorKey: 'success.undoUnknown', now: monotonicNow() });
+            // Past its deadline the server has already ended the session.
+            else failed('success.undoUnknown', !live);
             return;
           }
           const code = err instanceof KioskApiError ? err.code : '';
@@ -1642,11 +1665,11 @@ export function useKioskController({
             || code === 'undo_not_latest'
             || code === 'action_not_found'
             || isSessionInvalidCode(code);
-          send({ type: 'UNDO_FAILED', errorKey: expired ? 'success.undoExpired' : 'success.undoFailed', now: monotonicNow() });
+          failed(expired ? 'success.undoExpired' : 'success.undoFailed', isSessionInvalidCode(code));
         });
     };
     attempt(UNDO_RESENDS);
-  }, [handleDeviceError, send]);
+  }, [endServerSession, handleDeviceError, send]);
 
   const newShift = useCallback(() => {
     const s = modelRef.current.state;

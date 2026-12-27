@@ -99,6 +99,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/components/ErrorBoundary.tsx",
     "web/src/components/StagingContext.css",
     "web/src/components/StagingContext.tsx",
+    "web/src/components/documents/PdfPreview.tsx",
     "web/src/components/payroll/PayLateHours.tsx",
     "web/src/lib/analytics-routes.ts",
     "web/src/lib/analytics.ts",
