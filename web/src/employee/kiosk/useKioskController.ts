@@ -839,10 +839,10 @@ export function useKioskController({
       : { kind: 'privacy', still: stillKeyFor(s.session.data.worker) }), endServer);
   }, [clearToIdle, exitMessage]);
 
-  /** Leaving the "we don't know" card: the tablet keeps trying, unattended, on the grant (4.15). */
+  /** Leaving a punch with no answer yet, on the "we don't know" card or (after a sleep) mid-save: the tablet keeps trying, unattended, on the grant (4.15). */
   const leaveFailed = useCallback((endServer: boolean) => {
     const s = modelRef.current.state;
-    if (s.kind !== 'saveFailed') return;
+    if (s.kind !== 'saveFailed' && s.kind !== 'saving') return;
     const { kind, actionKey } = s.pending;
     // A leaving report has no grant to keep trying on: it ends with the session (8.10).
     if (kind === 'leaving') queue.abandon(actionKey);
@@ -1609,29 +1609,42 @@ export function useKioskController({
   // must never see the last worker's name, start their new shift or report their lunch, and its clock
   // may not have counted the sleep (final review, item 1). The punch is already saved. An Undo already
   // sent is marked at once: it settles, Undo never comes back, and then the screen closes too.
-  // Any other signed-in screen hidden for 15 s or more ends as "Still here?" running out does, with the
-  // same message. Only the wall clock counts a sleep on every tablet, so it measures how long this was;
-  // if someone changes the tablet's time meanwhile, the worst case is signing in again.
+  // Hidden for 15 s or more, whatever screen it wakes on ends, because an answer can land while it's hidden:
+  // a worker screen as "Still here?" running out does, a sign-in unseen, a punch still sending left to the
+  // queue. Only the wall clock counts a sleep on every tablet, so it measures how long this was; if someone
+  // changes the tablet's time meanwhile, the worst case is signing in again.
   useEffect(() => {
-    let hiddenOnSuccess = false;
-    let hiddenSignedInAt: number | null = null;
+    let hidden: { at: number; mono: number; onSuccess: boolean } | null = null;
     const onWake = () => {
       const s = modelRef.current.state;
       if (document.visibilityState !== 'visible') {
-        hiddenOnSuccess = s.kind === 'success';
-        hiddenSignedInAt = s.kind === 'worker' || s.kind === 'saveFailed' ? Date.now() : null;
+        // The first event counts: a repeat must not shorten the sleep.
+        hidden ??= { at: Date.now(), mono: monotonicNow(), onSuccess: s.kind === 'success' };
         if (s.kind === 'success' && s.undoing) send({ type: 'SUCCESS_SLEPT' });
         return;
       }
-      if (hiddenOnSuccess && s.kind === 'success' && !s.undoing) leaveSuccessAfterSleep();
-      hiddenOnSuccess = false;
-      if (hiddenSignedInAt !== null && Date.now() - hiddenSignedInAt >= HIDDEN_SIGN_OUT_MS) stillHereTimedOut();
-      hiddenSignedInAt = null;
+      const slept = hidden;
+      hidden = null;
+      if (slept) {
+        const long = Math.max(Date.now() - slept.at, monotonicNow() - slept.mono) >= HIDDEN_SIGN_OUT_MS;
+        if (s.kind === 'success') {
+          // A result that came in during a short cover was never seen, so it stays for its own worker.
+          if (slept.onSuccess || long) leaveSuccessAfterSleep();
+        } else if (long && s.kind === 'saving') {
+          leaveFailed(true);
+        } else if (long && s.kind === 'checking') {
+          clearToIdle({ kind: 'signInAgain' }, false);
+          // The old request's answer is closed unseen; it mustn't hold up the next person's sign-in.
+          signInFlightRef.current = false;
+        } else if (long) {
+          stillHereTimedOut();
+        }
+      }
       queue.tick();
     };
     document.addEventListener('visibilitychange', onWake);
     return () => document.removeEventListener('visibilitychange', onWake);
-  }, [queue, send, leaveSuccessAfterSleep, stillHereTimedOut]);
+  }, [clearToIdle, leaveFailed, queue, send, leaveSuccessAfterSleep, stillHereTimedOut]);
 
   // ----- Success (4.12) -----
   const successClearsAt = model.state.kind === 'success' && !model.state.undoing ? model.state.clearsAt : null;
