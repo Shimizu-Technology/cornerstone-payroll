@@ -178,7 +178,12 @@ for (const viewport of VIEWPORTS) {
       await panel.getByLabel('Who?').selectOption({ label: 'Mia Sample' });
       await expect(panel).toContainText('Paper check');
       await expect(panel).not.toContainText('Paid by');
-      await panel.scrollIntoViewIfNeeded();
+      // Forward is still returning the page to its place for a moment; a person's own scroll would stop it.
+      await expect(async () => {
+        await panel.evaluate(element => element.scrollIntoView({ block: 'center' }));
+        await page.waitForTimeout(200);
+        await expect(panel).toBeInViewport({ ratio: 0.5, timeout: 100 });
+      }).toPass();
       await shot(page, 'payday-missing-check', viewport.width);
       await panel.getByRole('button', { name: `Tell ${FIRM}` }).click();
       await expect(page).toHaveURL(/\/messages$/);
