@@ -23,6 +23,7 @@ import { Amount, HideAmountsToggle } from './HideAmounts';
 import { JobLine } from './job';
 import { DeliveryNotice } from './deliveryNotice';
 import { DeliveryHomeCards } from './paperless';
+import { W9RequestCard } from './w9Card';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData, type DataState } from './useEmployeeData';
 import { useMediaQuery } from './useMediaQuery';
@@ -379,6 +380,8 @@ export function HomeTab(): ReactElement {
         </Suspense>
       )}
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info} />}
+      {/* A contractor's W-9, in the same place as the W-4 prompt (piece 3b). */}
+      {session.info.workerType === '1099' && <W9RequestCard key={`w9:${session.link.id}`} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
         <div className="emp-home-grid">

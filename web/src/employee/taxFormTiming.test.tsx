@@ -25,7 +25,8 @@ function session(info: Partial<EmployeeContextInfo>, extra: Record<string, unkno
       workerType: 'w2', w2Delivery: null, taxFormsDue: DUE,
       features: { stubs: true, taxForms: false, profileRequests: true, deliveryConsent: false }, ...info,
     } },
-    readOnly: false, isFormer: false, ...extra,
+    // Tax forms reads a contractor's W-9 from the context (w9Request.ts); nothing is waiting here.
+    readOnly: false, isFormer: false, memory: new Map(), api: { context: vi.fn(() => new Promise(() => {})) }, reportError: vi.fn(), ...extra,
   });
 }
 

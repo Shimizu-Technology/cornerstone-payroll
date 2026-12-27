@@ -59,3 +59,22 @@ RSpec.describe W9TinCheck do
     end
   end
 end
+
+# The employee app filters its choices with this table (web/src/employee/w9-contracts.ts,
+# checked against the same file by w9-contracts.test.ts).
+RSpec.describe W9Digital do
+  contract = JSON.parse(Rails.root.join("../docs/contracts/fixtures/w9_number_kinds.v1.json").read)
+
+  it "allows the kinds of number the app offers for each classification" do
+    expect(contract.fetch("allowed_tin_types").keys).to match_array(W9Digital::TAX_CLASSIFICATIONS)
+    contract.fetch("allowed_tin_types").each do |classification, kinds|
+      expect(W9Digital.allowed_tin_types(classification)).to match_array(kinds), classification
+    end
+  end
+
+  it "applies line 3b where the app shows it" do
+    contract.fetch("line3b_applies").each do |row|
+      expect(W9Digital.line3b_applicable?(row.fetch("classification"), row.fetch("llc_tax_code"))).to eq(row.fetch("applies")), row.inspect
+    end
+  end
+end

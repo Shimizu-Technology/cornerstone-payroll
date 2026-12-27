@@ -104,6 +104,12 @@ export interface EmployeeContextInfo {
   w4Task?: { state: 'open' | 'submitted'; dueOn: string | null };
   /** A W-4 request the employer emailed from the forms tracker, while it is open. */
   w4Request?: { state: 'open' | 'submitted'; wording: W4RequestWording };
+  /**
+   * A contractor's W-9 (piece 3b): "open" while the company waits for one from
+   * them, with whether signing online works here; "signed" while the one they
+   * signed waits for review. Absent for employees and in a support view.
+   */
+  w9Request?: W9RequestInfo;
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;
   /** The next W-2GU or 1099-NEC: its tax year and the day it's due to the worker (Jan 31, or the next weekday). */
@@ -135,6 +141,17 @@ export interface EmployeeContextInfo {
   terms?: EmployeeTerms & { accepted: boolean; changedDocuments?: ('terms' | 'privacy')[] };
 }
 
+export type W9RequestInfo =
+  | { state: 'open'; requestedOn: string | null; canSignOnline: boolean }
+  | { state: 'signed'; signedOn: string | null };
+
+function parseW9Request(value: unknown): W9RequestInfo | null {
+  const body = record(value);
+  if (body?.state === 'open') return { state: 'open', requestedOn: isoDate(body.requested_on), canSignOnline: body.can_sign_online === true };
+  if (body?.state === 'signed') return { state: 'signed', signedOn: isoDate(body.signed_on) };
+  return null;
+}
+
 export type W4RequestWording = 'please_complete' | 'optional_update' | 'redo_requested' | 'exempt_renewal';
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -147,6 +164,8 @@ export function parseContext(data: unknown): EmployeeContextInfo {
   const w4RequestWording = oneOf(w4Request?.wording, ['please_complete', 'optional_update', 'redo_requested', 'exempt_renewal'] as const)
     ?? 'optional_update';
   const supervisorWorkspaceUrl = httpsOrLocalUrl(body.supervisor_workspace_url);
+  // Only a contractor has a W-9 (ContextController#open_w9_request).
+  const w9Request = body.worker_type === '1099' ? parseW9Request(body.w9_request) : null;
   const due = record(body.tax_forms_due);
   const dueOn = isoDate(due?.due_on);
   const taxFormsDue = dueOn && typeof due?.tax_year === 'number' && Number.isInteger(due.tax_year) ? { taxYear: due.tax_year, dueOn } : null;
@@ -159,6 +178,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
     nextPaydayExpected: bool(body.next_payday_expected),
     ...(w4State ? { w4Task: { state: w4State, dueOn: isoDate(w4Task?.due_on) } } : {}),
     ...(w4RequestState ? { w4Request: { state: w4RequestState, wording: w4RequestWording } } : {}),
+    ...(w9Request ? { w9Request } : {}),
     w2Delivery: oneOf(body.w2_delivery, ['mailed', 'handed_out'] as const),
     ...(taxFormsDue ? { taxFormsDue } : {}),
     demo: bool(body.demo),

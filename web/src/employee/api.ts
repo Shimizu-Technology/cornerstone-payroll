@@ -8,6 +8,9 @@
 // from missing records. Recognized 403s handle two-step sign-in and step-up.
 // Response shapes live in contracts.ts.
 import { parseEntryChangeRequest, parseEntryChanges, type EntryChangeRequest, type EntryChangesState } from './entry-changes-contracts';
+import {
+  parseW9Form, parseW9Preview, parseW9Receipt, w9ProblemFrom, type W9FormInfo, type W9Preview, type W9Receipt,
+} from './w9-contracts';
 import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, type W4Entries, type W4History,
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
@@ -498,9 +501,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     if (!response.ok) {
       let code: unknown = null;
       let errorBody: unknown = null;
-      let w4Problem: W4ApiProblem | undefined;
+      let formProblem: Error | undefined;
       const isW4 = url.pathname.startsWith(`${base.path}/employee/w4`);
-      if ((isW4 && [403, 404, 409, 422, 503].includes(response.status)) || response.status === 403 || ((stepUp || method !== 'GET') && [409, 422, 429].includes(response.status))) {
+      // A W-9 refusal in its own words: a field's plain reason, a stale review, Form W-8 guidance.
+      const isW9Write = method === 'POST' && url.pathname.startsWith(`${base.path}/employee/w9/`);
+      if ((isW4 && [403, 404, 409, 422, 503].includes(response.status)) || (isW9Write && [409, 422, 503].includes(response.status))
+        || response.status === 403 || ((stepUp || method !== 'GET') && [409, 422, 429].includes(response.status))) {
         const body: unknown = await response.json().catch(() => null);
         const hint = stepUp && response.status === 403 ? reverificationHint(body) : null;
         if (hint) throw new StepUpRequiredError(hint);
@@ -508,17 +514,18 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         errorBody = body;
         const message = record(body)?.error;
         if (isW4 && typeof code === 'string' && code.startsWith('w4_') && typeof message === 'string') {
-          w4Problem = new W4ApiProblem(code, message);
+          formProblem = new W4ApiProblem(code, message);
         }
+        if (isW9Write && [409, 422, 503].includes(response.status)) formProblem = w9ProblemFrom(response.status, body) ?? undefined;
       }
       const error = errorForStatus(response.status, response.headers.get('Retry-After'), code, errorBody);
       if (error.kind === 'not_found' && linkId && url.pathname !== contextUrl.pathname && !signal?.aborted) {
         // A missing record and a closed link have the same response. Only the
         // separate context check can confirm that the link itself stopped working.
         await send(contextUrl, { linkId, signal }, 'application/json');
-        throw w4Problem ?? new EmployeeApiError('resource_not_found', response.status);
+        throw formProblem ?? new EmployeeApiError('resource_not_found', response.status);
       }
-      throw w4Problem ?? error;
+      throw formProblem ?? error;
     }
     return response;
   }
@@ -646,6 +653,27 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       w4_entries: W4Entries; typed_name: string }): Promise<W4Receipt> {
       // Request a fresh token. Stale MFA returns to the confirmation step.
       return w4Data('/employee/w4/sign', { linkId, method: 'POST', body, stepUp: true });
+    },
+    /** The W-9 form's wording and whether this contractor can sign it. Opened only when they open the form: it can add a draft signing version. */
+    async w9Form(linkId: string, signal: AbortSignal): Promise<W9FormInfo> {
+      const form = parseW9Form(await request<unknown>('/employee/w9', { linkId, signal }));
+      if (!form) throw new EmployeeApiError('server');
+      return form;
+    },
+    /** The tax number step: the server's rules, with a plain reason. The number goes only in the body. */
+    async checkW9Tin(linkId: string, body: { tin_type: string; tin: string; line3a_tax_classification: string }): Promise<void> {
+      await request('/employee/w9/check_tin', { linkId, method: 'POST', body: { w9: body } });
+    },
+    async previewW9(linkId: string, entries: Record<string, unknown>): Promise<W9Preview> {
+      const preview = parseW9Preview(await request<unknown>('/employee/w9/preview', { linkId, method: 'POST', body: { w9: entries }, stepUp: true }));
+      if (!preview) throw new EmployeeApiError('server');
+      return preview;
+    },
+    async signW9(linkId: string, body: { w9: Record<string, unknown>; payload_sha256: string; preview_token: string; typed_name: string;
+      signer_title?: string; ceremony_version_id: string }): Promise<W9Receipt> {
+      const receipt = parseW9Receipt(await request<unknown>('/employee/w9/sign', { linkId, method: 'POST', body, stepUp: true }));
+      if (!receipt) throw new EmployeeApiError('server');
+      return receipt;
     },
     async helpContacts(linkId: string, signal?: AbortSignal): Promise<HelpContact[]> {
       return parseHelpContacts(await request<unknown>('/employee/help', { linkId, signal }));

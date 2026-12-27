@@ -12,6 +12,7 @@ import { useEmployeeData } from './useEmployeeData';
 import { WITHHOLDING_PATH } from './withholding';
 import { ContractorPaperLine, TaxFormDue, W2PaperLine } from './taxFormTiming';
 import { PaperW4 } from './w4Paper';
+import { W9RequestCard } from './w9Card';
 
 const FORM_TEXT = {
   w2gu: {
@@ -145,6 +146,7 @@ export function TaxesTab(): ReactElement {
     return (
       <Page title="Tax forms">
         <div className="emp-cards-grid">
+          <W9RequestCard />
           {state.info.features.taxForms ? <TaxFormsList contractor /> : <ContractorPlaceholder inApp={false} />}
         </div>
       </Page>
